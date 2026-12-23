@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -161,5 +162,94 @@ func TestTheCopyOfARestoredDumpRecordsItsSourceItsBuildStartAndItsReadyTimeOnce(
 	}
 	if again.ReadyAt == nil || !again.ReadyAt.Equal(ready) {
 		t.Errorf("copy.json after the copy ran again is ready at %v, want the first ready time %s", again.ReadyAt, ready)
+	}
+}
+
+// copyCLIOptions is the copy's options as loadgen copy parses args beside the flags of an in-cluster
+// target; a test runs them on a storetest target of its own.
+func copyCLIOptions(t *testing.T, args ...string) copyOptions {
+	t.Helper()
+	dsn := filepath.Join(t.TempDir(), "dsn")
+	if err := os.WriteFile(dsn, []byte("postgres://user@127.0.0.1:5432/dispatch?sslmode=disable\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, opts, err := parseCopyCLI(append([]string{"-dsn-file", dsn, "-target", "incluster", "-namespace", "loadtest-ns"}, args...))
+	if err != nil {
+		t.Fatalf("loadgen copy %v: %v", args, err)
+	}
+	return opts
+}
+
+// TestCopyMarkReadyWritesTheReadyTimeOnceAndRefusesASecond: -mark-ready writes into copy.json the
+// time a copy whose build went on past its ranking is ready, keeping the rest of the record; a
+// second write, at another time, is refused naming the first, which copy.json keeps; and a
+// directory with no copy.json is refused.
+func TestCopyMarkReadyWritesTheReadyTimeOnceAndRefusesASecond(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	target := newStoreTestCopyTarget(t, storetest.Open(t))
+	out := t.TempDir()
+	if err := writeCopyRecordFile(out, &copyRecord{Schema: copySchema, CopyID: "prepared", Multiple: 10}); err != nil {
+		t.Fatal(err)
+	}
+	frozen := time.Date(2026, 12, 22, 10, 41, 7, 250_000_000, time.UTC)
+	if _, err := copyDatabase(ctx, target, copyCLIOptions(t, "-mark-ready", "2026-12-22T10:41:07.250Z", "-out", out)); err != nil {
+		t.Fatalf("loadgen copy -mark-ready: %v", err)
+	}
+	rec, err := readCopyRecordFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.ReadyAt == nil || !rec.ReadyAt.Equal(frozen) || rec.CopyID != "prepared" || rec.Multiple != 10 {
+		t.Fatalf("copy.json after -mark-ready is ready at %v, copy %q at multiple %d; want ready at %s, the rest as it was", rec.ReadyAt, rec.CopyID, rec.Multiple, frozen)
+	}
+	_, err = copyDatabase(ctx, target, copyCLIOptions(t, "-mark-ready", "2026-12-22T11:00:00Z", "-out", out))
+	if err == nil || !strings.Contains(err.Error(), "2026-12-22T10:41:07.25Z") {
+		t.Errorf("a second -mark-ready answered %v, want it refused naming the ready time already written", err)
+	}
+	if rec, err = readCopyRecordFile(out); err != nil {
+		t.Fatal(err)
+	}
+	if rec.ReadyAt == nil || !rec.ReadyAt.Equal(frozen) {
+		t.Errorf("copy.json after a refused second -mark-ready is ready at %v, want the first %s", rec.ReadyAt, frozen)
+	}
+	if _, err := copyDatabase(ctx, target, copyCLIOptions(t, "-mark-ready", "2026-12-22T10:41:07Z", "-out", t.TempDir())); err == nil {
+		t.Error("-mark-ready wrote a ready time where no copy.json is")
+	}
+}
+
+// TestCopyRankingMarksTheCopyReadyUnlessItsBuildGoesOn: the copy's ranking (-rank -rank-side copy)
+// ends the build of a copy on the pod's database, so it marks the copy ready as it ranks; with
+// -defer-ready, for a build that goes on past it, it leaves ready_at for -mark-ready.
+func TestCopyRankingMarksTheCopyReadyUnlessItsBuildGoesOn(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	target := newStoreTestCopyTarget(t, storetest.Open(t))
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("a-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ranked := func(extra ...string) *copyRecord {
+		t.Helper()
+		out := t.TempDir()
+		if err := writeCopyRecordFile(out, &copyRecord{Schema: copySchema, CopyID: "copy", Multiple: 2, ProjectSpans: []copyProjectSpan{{Project: "ACME", Issues: 3}}}); err != nil {
+			t.Fatal(err)
+		}
+		args := append([]string{"-rank", "-rank-side", "copy", "-server", "http://127.0.0.1:1", "-token-file", token, "-out", out}, extra...)
+		if _, err := copyDatabase(ctx, target, copyCLIOptions(t, args...)); err != nil {
+			t.Fatalf("loadgen copy %v: %v", args, err)
+		}
+		rec, err := readCopyRecordFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	before := time.Now()
+	if rec := ranked(); rec.ReadyAt == nil || rec.ReadyAt.Before(before) || rec.ReadyAt.After(time.Now()) {
+		t.Errorf("the copy's ranking left it ready at %v, want the time it ranked, after %s", rec.ReadyAt, before)
+	}
+	if rec := ranked("-defer-ready"); rec.ReadyAt != nil {
+		t.Errorf("the copy's ranking with -defer-ready marked it ready at %s, want ready_at left for -mark-ready", rec.ReadyAt)
 	}
 }

@@ -111,10 +111,10 @@
 # clock, ends at the prewarm's end once its window has run --prewarm-duration, at its yield file, at
 # the instance's life and at the hub's store watch's cut, which stops nothing of the run, touching
 # its window's end file each time and recording how it ended, the bytes read and left and the
-# projected end (shape-past-60); (ggg) shape records --copy-build-start, --copy-ready-at, --start-by
-# and the replay's warm-up start, bounds the measured graph wait at --start-by, and a run that would
-# start its warm-up past it, before or after that wait, sends no load, records itself late from its
-# own steps and exits 75 (shape-start-by).
+# projected end (shape-past-60); (ggg) shape records the copy's build start and ready time as its
+# --reuse-copy copy.json gives them, --start-by and the replay's warm-up start, bounds the measured
+# graph wait at --start-by, and a run that would start its warm-up past it, before or after that
+# wait, sends no load, records itself late from its own steps and exits 75 (shape-start-by).
 set -euo pipefail
 
 readonly -a cluster_test_parts=(refusals path typing open-docs units daemons waits rollout runner-job cloudsql-up github-fake-up cloudsql-broker cloudsql-no-dispatch copy copy-broker copy-resumes restore copy-pod replay-mix replay-mix-pod replay-mix-fault-delay replay-mix-fault-plant replay-mix-kill replay-mix-kill-outbox-holder replay-mix-rollout replay-mix-fleet replay-mix-rollback-after-ddl replay-mix-creds run-job incluster-up incluster-replay-mix-fleet reuse reuse-foreign tenfold tenfold-reuse tenfold-github-fake github-fake-heads tenfold-seed migrate-order migrate-failed migrate-absent start-sites layout-split layout-samples layout-json stand-ins stand-ins-refusals stand-ins-legion-file-store sign-in background prewindow rollout-split merge-group-cancel
@@ -1198,6 +1198,22 @@ case $verb in
         [ -f "$FAKE_DIR/rank-clone-done" ]
         exit $?
         ;;
+      # loadgen copy -mark-ready T on the runner's copy.json (prepare's write of the copy's ready
+      # time), each call into mark-ready-runs: as loadgen's, it writes T as ready_at once and
+      # refuses a copy.json that holds one already, naming it.
+      *"/work/loadgen copy -mark-ready "*)
+        printf '%s\n' "$c" >>"$FAKE_DIR/mark-ready-runs"
+        mark_at=${c##*-mark-ready }
+        mark_at=${mark_at%% *}
+        mark_file=$FAKE_DIR/runner/work/copy/copy.json
+        mark_was=$(jq -r '.ready_at // empty' "$mark_file" 2>/dev/null) || mark_was=""
+        if [ -n "$mark_was" ]; then
+          echo "loadgen copy: copy.json's ready_at is $mark_was already: a copy records the time it is ready once, so $mark_at is not written" >&2
+          exit 1
+        fi
+        mkdir -p "${mark_file%/*}"
+        { cat -- "$mark_file" 2>/dev/null || echo '{}'; } | jq --arg t "$mark_at" '.ready_at = $t' >"$mark_file.tmp" && mv -- "$mark_file.tmp" "$mark_file"
+        ;;
       "sh -c while :; do"*)
         if [ -n "${FAKE_SAMPLE:-}" ]; then
           printf 'usage_usec 123456\nthrottled_usec 0\ncpu_max 1600000 100000\nmemory_current 1048576\ninactive_file 4096\nmemory_max 34359738368\nend\n'
@@ -1217,6 +1233,14 @@ case $verb in
       # the last exec of the runner that answers, and a step has nothing left but its wait.
       "sh -c name="*)
         printf '%s\n' "${cmd[*]:4}" >>"$FAKE_DIR/runner-starts"
+        # The copy's ranking marks the copy ready in the runner's copy.json, as loadgen's does, once,
+        # at the time it ranks, but with -defer-ready.
+        if [[ $c == *"/work/loadgen copy -rank -rank-side copy "* && $c != *" -defer-ready "* ]]; then
+          rank_file=$FAKE_DIR/runner/work/copy/copy.json
+          mkdir -p "${rank_file%/*}"
+          { cat -- "$rank_file" 2>/dev/null || echo '{}'; } | jq --arg t "$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)" '.ready_at //= $t' >"$rank_file.tmp" &&
+            mv -- "$rank_file.tmp" "$rank_file"
+        fi
         if [[ $c == *"/work/loadgen mix-credentials "* ]]; then
           printf '%s\n' "$c" >>"$FAKE_DIR/mix-credentials-runs"
         fi
@@ -2755,7 +2779,7 @@ reset_fake() {
     "$fake/run-objects.json" "$fake/events.json" \
     "$fake"/sq.*.yaml "$fake/scratch-sql.yaml" "$fake/scratch-sql-calls" "$fake/scratch-sql-events" "$fake/psql-runs" "$fake/pod-calls" \
     "$fake/cloudsql-dispatch-db" "$fake/hnsw-runs" "$fake/prewarm-runs" "$fake/job-files-runs" "$fake/judge-input-runs" "$fake/runner-cps" \
-    "$fake/neighbour-runs" "$fake/graph-runs" "$fake/graph-stall-logs" "$fake/fill-read" "$fake/named.yaml" "$fake"/*-lock.json \
+    "$fake/neighbour-runs" "$fake/graph-runs" "$fake/graph-stall-logs" "$fake/fill-read" "$fake/named.yaml" "$fake"/*-lock.json "$fake/mark-ready-runs" \
     "$fake/before-probed" "$fake/before-running" "$fake/before-lock" "$fake"/catalog.*.yaml "$fake/catalog-events" \
     "$fake"/recall.* "$fake/recall-events" "$fake/recall-ready-polls" "$fake/recall-indexes" "$fake"/secret.*.json "$fake/steps-current" "$fake/copy-marker"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore" "$fake"/recall-cm.* "$fake"/recall-work.* "$fake/graph-jobs" "$fake/window-end-files"
@@ -5113,6 +5137,10 @@ grep -qE '^/work/loadgen seed-finish -pg-file "\$f" -timeout 15m( sh)?$' "$fake/
   fail "the seed-finish call is not loadgen seed-finish -pg-file with copy's own -timeout 15m: $(grep -- /work/loadgen "$fake/runner-starts")"
 grep -qE '/work/loadgen copy -rank -rank-side copy .* -server http://dispatch.loadtest-test.svc:8766 -out /work/copy' "$fake/runner-starts" ||
   fail "the copy ranking is not loadgen copy -rank -rank-side copy through the copy's Dispatch: $(grep -- /work/loadgen "$fake/runner-starts")"
+# The copy's ranking ends the build of the copy cluster.sh copy makes, so it marks the copy ready as
+# it ranks, and no later step writes the copy's ready time.
+jq -e '.ready_at | strings' "$fake/runner/work/copy/copy.json" >/dev/null && [ ! -e "$fake/mark-ready-runs" ] ||
+  fail "copy's ranking did not mark the copy ready, or a later step wrote its ready time: $(cat "$fake/runner/work/copy/copy.json" 2>/dev/null) $(cat "$fake/mark-ready-runs" 2>/dev/null)"
 # Step 4 scaled the copy's Dispatch up (one replica). Only the multiply takes the source's
 # snapshot and its build's start; state.json records them with the multiple.
 grep -qE 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" || fail "copy did not scale the copy's Dispatch to 1"
@@ -8350,7 +8378,8 @@ jq -e --arg h "$scratch_addr" --arg i "$inst" --arg p "$cloudsql_prod_addr" --ar
 # dispatch-fill (a Dispatch with no NATS) up until the row reads done, then down and deleted, the
 # drop of the meaning graphs, the 1x clone; then the copy (its ranking copy, the multiply, its
 # Dispatch, its seed-finish), the 10x count with -compare, the read of its largest meaning graph,
-# the instance's databases, the neighbour seed, the freeze, the checkpoint, job-files, down.
+# the instance's databases, the neighbour seed, the freeze, the checkpoint, frozen_at, the copy's
+# ready time written, job-files, down.
 clone_at=$(awk '$2 == "clone" { print $1; exit }' "$fake/scratch-sql-calls")
 ct=$(awk -v m="$(kline '-f /work/mark.sql')" 'NR < m && /-check-target/ { n = NR } END { print n }' "$fake/kubectl.log")
 m1_delete_at=$(awk -v i="$m1inst" '$2 == "delete" && $3 == i { print $1; exit }' "$fake/scratch-sql-calls")
@@ -8369,7 +8398,7 @@ in_order "create=$(head -n1 "$fake/scratch-sql-calls" | cut -d' ' -f1)" "up=$(kl
   "largest-graph=$(kline 'cat /work/copy/hnsw-m10.json')" "graph-builds=$(kline 'logs dispatch-5d9c -c envoy-dispatch')" \
   "databases=$(kline 'select datname from pg_database order by 1')" "neighbour-seed=$(kline '/work/loadgen neighbour-seed')" \
   "vacuum=$(kline 'VACUUM (FREEZE, ANALYZE)')" "checkpoint=$(kline 'CHECKPOINT')" "frozen-at=$(kline "select to_char(now() at time zone 'UTC'")" \
-  "job-files=$(kline 'sh -c cd /work/copy ')" \
+  "mark-ready=$(kline '/work/loadgen copy -mark-ready ')" "job-files=$(kline 'sh -c cd /work/copy ')" \
   "down=$(kline 'delete jobs -l dispatch-loadtest/run=' last)"
 ! grep -qi 'maintenance_work_mem' "$fake/kubectl.log" "$fake/pod-calls" || fail "prepare set maintenance_work_mem: $(grep -i maintenance_work_mem "$fake/pod-calls")"
 # The disk holds the restored 10 GiB with 30% free up to multiple 490 of its 7000 GiB, which the
@@ -8449,6 +8478,11 @@ jq -e --arg i "$inst" --arg s "$restore_snapshot" '.instance.name == $i and .sna
   and .graph_build_timeout == "18h"' \
   "$prep_json" >/dev/null ||
   fail "prepare.json lacks the instance, the dump's snapshot, the size, a step's times, the fills and the copy's steps inside the copy, the dropped graphs, the --dispatch-env, the restore's start or frozen_at, or records a graph wait: $(cat "$prep_json")"
+# The copy's build ends at the freeze, after its ranking: the ranking left ready_at unwritten, and
+# the one write of it gives copy.json the copy server's frozen_at.
+jq -e --slurpfile p "$prep_json" '.ready_at == $p[0].frozen_at' "$fake/runner/work/copy/copy.json" >/dev/null &&
+  [ "$(grep -c -- '-mark-ready ' "$fake/mark-ready-runs")" = 1 ] ||
+  fail "copy.json's ready_at is not prepare.json's frozen_at, written once: $(cat "$fake/runner/work/copy/copy.json" 2>/dev/null) frozen_at $(jq -r .frozen_at "$prep_json") $(cat "$fake/mark-ready-runs" 2>/dev/null)"
 # The records of the restored size against the disk, of each file before the multiply, of the
 # settings and extensions, of the largest meaning graph's build and of the databases.
 jq -e '.disk == {restored_bytes: 10737418240, data_disk_size_gb: 7000, holds_multiple: 490}
@@ -8628,7 +8662,7 @@ FAKE_SCRATCH_TRACK_IO=stuck run_cluster prepare "${up_args[@]}" --dispatch-commi
   fail "prepare went on with a track_io_timing flag the tool's set left off: exit $RC: $(cat "$tmp/out")"
 [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create set" ] && [ ! -f "$fake/lock.json" ] ||
   fail "prepare with the flag left off did not stop after the set, before up: $(scratch_verbs)"
-pass "prepare runs the tool's create from PART, up on the name and login Secret of its instance line (opening nothing there) with --dispatch-env set on every Dispatch it starts before it serves, the restore's guarded steps, the restored size held to the instance's disk (the largest multiple it holds the multiply's -max-multiple), the mark after the target guard and before anything else connects (the guard, given both prefixes, refused before it and passed after it; prepare.json's mark, guard_sha256, guard_before and guard_after), the head's migrate Job on dispatch, each --before-multiply-sql in the order given with whether it blocks writes, the database's settings and extensions, the meaning_vectors fill by dispatch-fill (a Dispatch with no NATS) until its row reads done, the drop of each meaning graph (in prepare.json), the 1x clone; then, at once, on the clone its guard, dispatch-m1 with no NATS and seed-finish -only meaning_vectors, the 1x HNSW count and the clone's delete, and on the instance copy with its ranking, multiply and probe and its seed-finish timed as fills-after-multiply and by its parts, joined before the 10x count with -compare; the largest meaning graph's build time from the pods' log, the instance's databases, loadgen neighbour-seed with the profile and the schemas, VACUUM (FREEZE, ANALYZE) and CHECKPOINT, then the copy server's now() as frozen_at, job-files of instance.json, copy.json, the counts, prepare.json and neighbour-seed.json, then down, keeping the instance; the restore and copy take --run-start as their run start, and prepare refuses --maintenance-work-mem, --graph-wait-estimate, --graph-wait-measured, --graph-start-bound, either neighbour file without the other and a missing --mark-sql, --guard-sql or --neighbour-prefix; a disk too small and track_io_timing off stop it naming them, a refused mark stops it naming psql's error, a paused fill stops it before any server, a refused compare before the freeze naming the index, a failed 1x reading or multiply deletes the clone once, a failed SQL stops it before the copy, and each leaves the instance with its delete command; a build line missing leaves largest_graph null with its note"
+pass "prepare runs the tool's create from PART, up on the name and login Secret of its instance line (opening nothing there) with --dispatch-env set on every Dispatch it starts before it serves, the restore's guarded steps, the restored size held to the instance's disk (the largest multiple it holds the multiply's -max-multiple), the mark after the target guard and before anything else connects (the guard, given both prefixes, refused before it and passed after it; prepare.json's mark, guard_sha256, guard_before and guard_after), the head's migrate Job on dispatch, each --before-multiply-sql in the order given with whether it blocks writes, the database's settings and extensions, the meaning_vectors fill by dispatch-fill (a Dispatch with no NATS) until its row reads done, the drop of each meaning graph (in prepare.json), the 1x clone; then, at once, on the clone its guard, dispatch-m1 with no NATS and seed-finish -only meaning_vectors, the 1x HNSW count and the clone's delete, and on the instance copy with its ranking, multiply and probe and its seed-finish timed as fills-after-multiply and by its parts, joined before the 10x count with -compare; the largest meaning graph's build time from the pods' log, the instance's databases, loadgen neighbour-seed with the profile and the schemas, VACUUM (FREEZE, ANALYZE) and CHECKPOINT, then the copy server's now() as frozen_at, which copy.json's ready_at takes once (its ranking leaving it unwritten), job-files of instance.json, copy.json, the counts, prepare.json and neighbour-seed.json, then down, keeping the instance; the restore and copy take --run-start as their run start, and prepare refuses --maintenance-work-mem, --graph-wait-estimate, --graph-wait-measured, --graph-start-bound, either neighbour file without the other and a missing --mark-sql, --guard-sql or --neighbour-prefix; a disk too small and track_io_timing off stop it naming them, a refused mark stops it naming psql's error, a paused fill stops it before any server, a refused compare before the freeze naming the index, a failed 1x reading or multiply deletes the clone once, a failed SQL stops it before the copy, and each leaves the instance with its delete command; a build line missing leaves largest_graph null with its note"
 }
 
 part_shape() {
@@ -8642,8 +8676,8 @@ da=$(delete_after 6)
 # The prepared copy's record: its dump's snapshot an hour ago, 24 hours after which is every graph
 # wait's -deadline; one names no snapshot.
 local reuse_nosnap=$tmp/shape-copy-nosnap.json deadline
-jq -n --arg s "$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)" '{schema: 1, copy_id: "copy-20261219T030000Z", finished_at: "2026-12-20T05:00:00Z",
-  source: {kind: "dump", snapshot_time: $s}}' >"$reuse"
+jq -n --arg s "$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)" --arg b "$(date -u -d '-50 min' +%Y-%m-%dT%H:%M:%SZ)" --arg r "$(date -u -d '-10 min' +%Y-%m-%dT%H:%M:%S.250Z)" \
+  '{schema: 1, copy_id: "copy-20261219T030000Z", finished_at: "2026-12-20T05:00:00Z", source: {kind: "dump", snapshot_time: $s, build_started_at: $b}, ready_at: $r}' >"$reuse"
 deadline=$(date -u -d "@$(($(date -u -d "$(jq -r .source.snapshot_time "$reuse")" +%s) + 86400))" +%Y-%m-%dT%H:%M:%SZ)
 jq 'del(.source)' "$reuse" >"$reuse_nosnap"
 printf '# the search family'"'"'s relations\nembeddings\nissues\n' >"$hot"
@@ -8915,7 +8949,7 @@ in_order "related-checks=$(kline 'from related_checks r where')" "job-files=$(aw
 jq -e --arg snap "$(jq -r .source.snapshot_time "$reuse")" --arg c "$prep" '.dump_snapshot == $snap and .copy == $c and .wave == 1 and .kind == "first"
   and (.replay_start | test("^[0-9]{4}-"))' "$fake/runner/work/steps/shape/run.json" >/dev/null ||
   fail "run.json does not record the dump's snapshot, the copy, the wave, the kind and the measured replay's start: $(cat "$fake/runner/work/steps/shape/run.json" 2>/dev/null)"
-jq -e '.prewarm == ["restart", "restart:DISPATCH_MEANING_VECTOR_ARMS=off,DISPATCH_MEANING_PREWARM_SESSIONS=3", "stop:DISPATCH_MEANING_PREWARM_SCOPE=rerank"] and .search_request_line_p95_s == 0.8 and .prewarm_skipped == false and .void_step == null
+jq -e --slurpfile c "$reuse" '.prewarm == ["restart", "restart:DISPATCH_MEANING_VECTOR_ARMS=off,DISPATCH_MEANING_PREWARM_SESSIONS=3", "stop:DISPATCH_MEANING_PREWARM_SCOPE=rerank"] and .search_request_line_p95_s == 0.8 and .prewarm_skipped == false and .void_step == null
   and ([.prewarm_steps[] | {step, kind, settings}] == [{step: "prewarm-restart", kind: "restart", settings: {}},
     {step: "prewarm-restart-2", kind: "restart", settings: {DISPATCH_MEANING_VECTOR_ARMS: "off", DISPATCH_MEANING_PREWARM_SESSIONS: "3"}},
     {step: "prewarm-stop", kind: "stop", settings: {DISPATCH_MEANING_PREWARM_SCOPE: "rerank"}}])
@@ -8930,9 +8964,13 @@ jq -e '.prewarm == ["restart", "restart:DISPATCH_MEANING_VECTOR_ARMS=off,DISPATC
   and ([.steps[].step] == ["graphs-warm-shape", "graphs-warm-headroom-1.2", "graphs-warm-headroom-1.5"])
   and all(.steps[]; (.started_at | test("^[0-9]{4}-")) and (.ended_at | test("^[0-9]{4}-")))
   and .late == false and .prewarm_rate_exit == {shape: 0, "headroom-1.2": 0, "headroom-1.5": 0, "prewarm-restart": 0, "prewarm-restart-2": 0, "prewarm-stop": 0}
-  and (. as $d | all("copy_build_started_at", "copy_ready_at", "start_by", "run_started_at"; . as $k | $d | has($k) and .[$k] == null))' \
+  and .copy_build_started_at == $c[0].source.build_started_at and .copy_ready_at == $c[0].ready_at and .start_by == null and .run_started_at == null' \
   "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
-  fail "shape.json does not record the --dispatch-env, each --graph-bound, the neighbour connections, the settings, the warm-up, each graph wait's times, no void or late step, the search p95, that the prewarm steps ran, each prewarm-rate exit, and with no --start-by no copy times and, the replay having written no warm-up, no start: $(cat "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
+  fail "shape.json does not record the --dispatch-env, each --graph-bound, the neighbour connections, the settings, the warm-up, each graph wait's times, no void or late step, the search p95, that the prewarm steps ran, each prewarm-rate exit, the copy's build start and ready time as its copy.json gives them and, with no --start-by and the replay having written no warm-up, no start-by and no start: $(cat "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
+# The clone, its set and the prewarm steps leave the copy's copy.json, ready_at among it, as the run
+# was given it.
+cmp -s "$reuse" "$fake/runner/work/copy/copy.json" ||
+  fail "the run changed its copy's copy.json: $(cat "$fake/runner/work/copy/copy.json" 2>/dev/null), given $(cat "$reuse")"
 ! grep -rqF -- "$cloudsql_pw" "$fake/kubectl.log" "$fake/kubectl-calls.log" "$fake/psql-runs" "$fake/prewarm-runs" "$fake/graph-runs" "$fake/runner-starts" "$run_dir" ||
   fail "the clone's password is on a command line or in a recorded file"
 # Each step writes its name into the runner's /work/steps/current as it starts, which the campaign
@@ -9258,12 +9296,16 @@ pass "shape --base-build, the base's control run: its measured replay runs with 
 }
 
 part_shape_start_by() {
-# ---- shape --copy-build-start, --copy-ready-at and --start-by: a run starts within its copy's 24 h ---
+# ---- shape --start-by: a run starts within 24 hours of the ready time its copy.json gives ---------
 
-local part=start1 inst prep=${cloudsql_prefix}prep1-a1b2c3 reuse=$tmp/start-by-copy.json bad flags
+local part=start1 inst prep=${cloudsql_prefix}prep1-a1b2c3 reuse=$tmp/start-by-copy.json unready=$tmp/start-by-copy-unready.json bad flags
 inst=$(scratch_full "$part")
-jq -n --arg s "$(date -u -d '-8 hour' +%Y-%m-%dT%H:%M:%SZ)" '{schema: 1, copy_id: "copy-20261219T030000Z", finished_at: "2026-12-20T05:00:00Z",
-  source: {kind: "dump", snapshot_time: $s}}' >"$reuse"
+# reuse_at BUILT READY: the prepared copy's copy.json, as prepare writes it: its dump's snapshot 8
+# hours ago, its build's start BUILT (the restore's start) and its ready time READY.
+reuse_at() {
+  jq -n --arg s "$(date -u -d '-8 hour' +%Y-%m-%dT%H:%M:%SZ)" --arg b "$1" --arg r "$2" '{schema: 1, copy_id: "copy-20261219T030000Z",
+    finished_at: "2026-12-20T05:00:00Z", source: {kind: "dump", snapshot_time: $s, build_started_at: $b}, ready_at: $r}' >"$reuse"
+}
 local start_args=(--prepared "$prep" --instance-part "$part" --reuse-copy "$reuse" --prod-address "$cloudsql_prod_addr" "${tool_args[@]}"
   --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --warmup 30m "${embed_args[@]}"
   --graph-bound 'ask_part>10000' --graph-bound 'comment_block>10000' --graph-bound 'document_block>10000' --graph-bound 'issue>=5100'
@@ -9271,42 +9313,44 @@ local start_args=(--prepared "$prep" --instance-part "$part" --reuse-copy "$reus
 # The copy built 6 hours ago and ready 4 hours ago, so --start-by, 20 hours on, is not the dump's
 # snapshot plus 24 hours, 16 hours on.
 local built ready by da
-built=$(date -u -d '-6 hour' +%Y-%m-%dT%H:%M:%SZ) ready=$(date -u -d '-4 hour' +%Y-%m-%dT%H:%M:%SZ) by=$(date -u -d '+20 hour' +%Y-%m-%dT%H:%M:%SZ)
+built=$(date -u -d '-6 hour' +%Y-%m-%dT%H:%M:%SZ) ready=$(date -u -d '-4 hour' +%Y-%m-%dT%H:%M:%S.250Z) by=$(date -u -d '+20 hour' +%Y-%m-%dT%H:%M:%SZ)
+reuse_at "$built" "$ready"
+jq 'del(.ready_at)' "$reuse" >"$unready"
 da=$(delete_after 6)
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-start-by FAKE_FAST_SLEEP='70 30 10'
 scratch_env "$inst"
-for bad in "--copy-build-start 2026-12-22 --copy-ready-at $ready --start-by $by|--copy-build-start '2026-12-22' is not" \
-  "--copy-build-start $built --copy-ready-at 2026-12-22T25:00:00Z --start-by $by|--copy-ready-at '2026-12-22T25:00:00Z' is not" \
-  "--copy-build-start $built --copy-ready-at $ready --start-by 2026-12-22T10:00:00+01:00|--start-by '2026-12-22T10:00:00+01:00' is not" \
-  "--copy-build-start $built --copy-ready-at $ready --start-by $built|--start-by $built is before --copy-ready-at $ready" \
-  "--copy-ready-at $ready --start-by $by|no --copy-build-start" "--copy-build-start $built --copy-ready-at $ready|no --start-by" \
-  "--start-by $by|no --copy-build-start"; do
+# The copy's times are its copy.json's alone, so a run names none of its own.
+for bad in "--start-by 2026-12-22T10:00:00+01:00|--start-by '2026-12-22T10:00:00+01:00' is not" \
+  "--start-by $built|--start-by $built is before the copy's ready time $ready" \
+  "--start-by $by --copy-ready-at $by|shape takes no --copy-ready-at" "--start-by $by --copy-build-start $built|shape takes no --copy-build-start"; do
   read -r -a flags <<<"${bad%%|*}"
   run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$da" "${flags[@]}"
   { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "shape took '${bad%%|*}': $(cat "$tmp/out")"
 done
+run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]/#$reuse/$unready}" --delete-after "$da" --start-by "$by"
+{ ((RC != 0)) && grep -qF -- "--reuse-copy '$unready' names no ready_at" "$tmp/out"; } || fail "shape took --start-by on a copy.json that names no ready time: $(cat "$tmp/out")"
 no_create || fail "a refused shape created something"
 [ ! -s "$fake/scratch-sql-calls" ] || fail "a refused shape ran the tool: $(cat "$fake/scratch-sql-calls")"
 
 # --data-cache: the fake writes summary.json's warm-up start only with the data cache on.
-run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$da" --data-cache \
-  --copy-build-start "$built" --copy-ready-at "$ready" --start-by "$by"
+run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$da" --data-cache --start-by "$by"
 ((RC == 0)) || fail "shape on time for its --start-by exited $RC: $(cat "$tmp/out")"
 jq -e --arg b "$built" --arg r "$ready" --arg s "$by" '.copy_build_started_at == $b and .copy_ready_at == $r and .start_by == $s
   and .run_started_at == "2026-12-22T10:00:00Z" and .late == false' "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
-  fail "shape.json does not record the copy's build start, its ready time, --start-by and the replay's warm-up start as given: $(jq -c '{copy_build_started_at, copy_ready_at, start_by, run_started_at, late}' "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
+  fail "shape.json does not record the copy's build start and ready time as its copy.json gives them, --start-by and the replay's warm-up start: $(jq -c '{copy_build_started_at, copy_ready_at, start_by, run_started_at, late}' "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
 grep -qF -- " -deadline $by " "$fake/graph-runs" && grep -q '^replay-mix-shape ' "$fake/runner-starts" ||
   fail "the measured graph wait is not bound at --start-by $by, or the replay did not run: $(cat "$fake/graph-runs" 2>/dev/null)"
 
 local fda fbuilt fready fby
 fda=$(date -u -d "@$((clock_start + 6 * 3600))" +%Y-%m-%dT%H:%M:%SZ)
-fbuilt=$(date -u -d "@$((clock_start - 7200))" +%Y-%m-%dT%H:%M:%SZ) fready=$(date -u -d "@$((clock_start - 3600))" +%Y-%m-%dT%H:%M:%SZ)
+fbuilt=$(date -u -d "@$((clock_start - 7200))" +%Y-%m-%dT%H:%M:%SZ) fready=$(date -u -d "@$((clock_start - 3600))" +%Y-%m-%dT%H:%M:%S.250Z)
 fby=$(date -u -d "@$((clock_start - 1))" +%Y-%m-%dT%H:%M:%SZ)
+reuse_at "$fbuilt" "$fready"
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-start-by-passed
 run_cluster_fake_clock shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$fda" \
-  --copy-build-start "$fbuilt" --copy-ready-at "$fready" --start-by "$fby" --pause-after-measured --pause-max 1m
+  --start-by "$fby" --pause-after-measured --pause-max 1m
 ((RC == 75)) || fail "shape past its --start-by exited $RC, not 75: $(cat "$tmp/out")"
 ! grep -qE '^(replay-mix|pg|neighbour)-' "$fake/runner-starts" && [ ! -s "$fake/graph-runs" ] && ! grep -qF 'run -source mix' "$fake/kubectl.log" ||
   fail "a run past its --start-by waited for the graphs or started its replay: $(grep -E '^(replay-mix|pg|neighbour)-' "$fake/runner-starts")"
@@ -9333,7 +9377,7 @@ for end_case in walkable deadline; do
   graph_late=""
   [ "$end_case" != deadline ] || graph_late=shape
   FAKE_GRAPH_LATE=$graph_late FAKE_GRAPH_TAKES=7200 run_cluster_fake_clock shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" \
-    --delete-after "$fda" --copy-build-start "$fbuilt" --copy-ready-at "$fready" --start-by "$gby"
+    --delete-after "$fda" --start-by "$gby"
   ((RC == 75)) || fail "shape whose graph wait ended past its --start-by ($end_case) exited $RC, not 75: $(cat "$tmp/out")"
   grep -qF -- " -deadline $gby " "$fake/graph-runs" ||
     fail "the measured graph wait ($end_case) is not bound at --start-by $gby: $(cat "$fake/graph-runs" 2>/dev/null)"
@@ -9349,7 +9393,7 @@ for end_case in walkable deadline; do
   [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone delete" ] && [ ! -f "$fake/lock.json" ] ||
     fail "a run whose graph wait ended past its --start-by ($end_case) did not run down and delete its clone: $(scratch_verbs)"
 done
-pass "shape refuses a malformed --copy-build-start, --copy-ready-at or --start-by by name, a --start-by before --copy-ready-at, and any of the three without the rest; records the three and the measured replay's warm-up start in shape.json; bounds the measured graph wait at --start-by; and a run past --start-by before its replay, or whose graph wait ends past it, walkable or at its deadline, starts no replay, records late {cause: own_steps, at, start_by}, ships its records, runs down, deletes its clone and exits 75"
+pass "shape takes the copy's build start and ready time from its --reuse-copy copy.json alone (no --copy-build-start or --copy-ready-at): it refuses a malformed --start-by by name, one before the copy's ready time, and one on a copy.json that names no ready time; records both times as the copy.json gives them, --start-by and the measured replay's warm-up start in shape.json; bounds the measured graph wait at --start-by; and a run past --start-by before its replay, or whose graph wait ends past it, walkable or at its deadline, starts no replay, records late {cause: own_steps, at, start_by}, ships its records, runs down, deletes its clone and exits 75"
 }
 
 part_derive() {
@@ -9410,6 +9454,10 @@ in_order "clone=$(awk '$2 == "clone" { print $1 }' "$fake/scratch-sql-calls")" "
   "job-files=$(kline 'shift 2; exec /work/loadgen job-files')" "down=$(kline 'delete jobs -l dispatch-loadtest/run=' last)"
 [ "$(grep -c 'VACUUM (FREEZE, ANALYZE)\|CHECKPOINT' "$fake/pod-calls")" = 2 ] || fail "derive did not freeze and checkpoint dispatch once each: $(cat "$fake/pod-calls")"
 grep -qE "^derive [^ ]+ instance.json derive.json$" "$fake/job-files-runs" || fail "derive's job-files does not ship instance.json and derive.json: $(cat "$fake/job-files-runs")"
+# n4-48's move is part of its runs' start, not a copy's build: their copy.json is the prepared copy's,
+# so the move writes no ready time and stages no copy.json.
+[ ! -e "$fake/mark-ready-runs" ] && [ ! -e "$fake/runner/work/copy/copy.json" ] ||
+  fail "derive wrote a copy's ready time: $(cat "$fake/mark-ready-runs" "$fake/runner/work/copy/copy.json" 2>/dev/null)"
 jq -e --arg p "$prep" --arg i "$inst" '.prepared == $p and .instance.name == $i and .instance.tier == "db-custom-N4-48-393216"
   and .database_size_bytes == 10737418240 and [.steps[].step] == ["clone", "set", "up", "vacuum", "checkpoint"]
   and all(.steps[]; (.started_at | test("^[0-9]{4}-")) and (.ended_at | test("^[0-9]{4}-")))
@@ -9432,7 +9480,7 @@ grep -qF 'the copy target guard refused' "$tmp/out" || fail "derive's stop does 
 [ ! -f "$fake/lock.json" ] || fail "the failed derive did not run down"
 grep -qF -- "delete $inst" "$tmp/out" || fail "the failed derive does not name the clone's delete command: $(cat "$tmp/out")"
 [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone set" ] || fail "the failed derive deleted the clone a person reads: $(scratch_verbs)"
-pass "derive clones the prepared instance, sets its shape, brings the copy up on it behind its guard, reads the dump's snapshot the clone holds, freezes and checkpoints, reads the copy server's now() as frozen_at, ships instance.json and derive.json (with dump_snapshot, finished_at, frozen_at, disk_type and --shapes), runs down and keeps the clone until its delete-after; it refuses a missing, malformed or repeated --shapes; a refused guard stops it before the freeze and leaves the clone with its delete command; it takes no --variant-sql"
+pass "derive clones the prepared instance, sets its shape, brings the copy up on it behind its guard, reads the dump's snapshot the clone holds, freezes and checkpoints, reads the copy server's now() as frozen_at, ships instance.json and derive.json (with dump_snapshot, finished_at, frozen_at, disk_type and --shapes) and no copy.json, writes no ready time, runs down and keeps the clone until its delete-after; it refuses a missing, malformed or repeated --shapes; a refused guard stops it before the freeze and leaves the clone with its delete command; it takes no --variant-sql"
 }
 
 part_embed_query_delays() {

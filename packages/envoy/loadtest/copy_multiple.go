@@ -209,7 +209,7 @@ func countCopySearchWindows(ctx context.Context, pool *store.Pool, rec *copyReco
 }
 
 // logCopyTimes prints the times the copy's freshness is judged by: its source's snapshot, the start
-// of its build and, once its ranking has marked it, the time it is ready.
+// of its build and, once the copy is marked ready, the time it is ready.
 func logCopyTimes(logger *log.Logger, rec *copyRecord) {
 	ready := "not yet"
 	if rec.ReadyAt != nil {

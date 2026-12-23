@@ -732,7 +732,8 @@
 #       into hnsw-m1.json, of each HNSW index of embeddings and of meaning_vectors' partitions
 #       (hnsw-m1), and the clone deleted (delete-m1); and on the instance, copy at --multiple or the
 #       floors' multiple (copy, and its steps: ranking, the source's; multiply; probe, the probe
-#       projects), whose seed-finish waits for the fills after the multiply and for the graphs
+#       projects), whose ranking of the copy runs with -defer-ready, as the copy's build goes on past
+#       it, and whose seed-finish waits for the fills after the multiply and for the graphs
 #       built at the multiple (fills-after-multiply), and its parts, each from the copy's Dispatch's
 #       start, which begins them, to seed-finish's read of it settled (the line after its wait in
 #       its log): graph-build-sized (meaning_vectors), search-items-rebuild (search_items_fill) and
@@ -756,16 +757,19 @@
 #       neighbour-schema's; each needs the other), loadgen neighbour-seed -profile -schema then makes
 #       the test-owned databases loadtest_neighbour_* the shared shape runs' neighbour load runs on,
 #       from the runner on the instance's DSN (neighbour-seed). Then VACUUM (FREEZE, ANALYZE) and
-#       CHECKPOINT on dispatch in the SQL pod; loadgen job-files of instance.json, copy.json, the
+#       CHECKPOINT on dispatch in the SQL pod, which end the copy's build: its ready time is frozen_at,
+#       the copy server's now() read once the checkpoint has ended, which loadgen copy -mark-ready
+#       writes once into copy.json's ready_at (a ready_at already there stops prepare); loadgen
+#       job-files of instance.json, copy.json, the
 #       census and the rankings, hnsw-m1.json, hnsw-m10.json, prepare.json (the instance, whose name
 #       is the prepared copy's; the dump's snapshot, as snapshot; each step's start and end;
-#       frozen_at, the copy server's now() read once the checkpoint has ended; the database's size,
+#       frozen_at; the database's size,
 #       the dropped graphs, the run's
 #       --dispatch-env, the restore's start (build_started_at) and --graph-build-timeout, and the records above) and
 #       neighbour-seed.json to the Job's log; and down, which keeps the instance
 #       until --delete-after, when the sweeper deletes it: shape and derive clone it before then, and
-#       every shape run starts within 24 hours of the dump's snapshot, which the judge holds it to
-#       (run.dump_age_hours). Any failure after the create runs down and leaves the instance for a
+#       every shape run starts within 24 hours of the copy's ready time, which the judge holds it to
+#       (run.ready_to_start_hours). Any failure after the create runs down and leaves the instance for a
 #       person to read, naming it and its delete command. prepare refuses a --flag of
 #       shared_buffers or effective_cache_size: every shape keeps Cloud SQL's default of each. Each
 #       --dispatch-env NAME=VALUE is up's (above): set on every Dispatch Deployment the run starts,
@@ -798,14 +802,15 @@
 #                  [--prewarm STEP[,STEP...] --prewarm-duration D --prewarm-at OFFSET
 #                   [--prewarm-past-60 ID [--prewarm-past-60-size D] --prewarm-scope-bytes N]]
 #                  [--hub-claim-bytes N] [--pause-after-measured --pause-max D]
-#                  [--copy-build-start T --copy-ready-at T --start-by T]
+#                  [--start-by T]
 #                  <up's flags but the database's> <replay-mix's flags, --warmup of 30m or more>
 #       One shape's run, as one Job: the tool's clone of the prepared (or derived) instance from
 #       PART (its full name and login Secret from the tool's instance line, which every later verb
 #       and up take) and, given SHAPE flags, its set to them, each verb's request and return times in
 #       verbs.json; up --database cloudsql on the clone's address and its login Secret (the clone's
 #       own, which the tool names), with --dispatch-env on every Dispatch Deployment before it
-#       serves; start --reuse-copy with the prepared copy's copy.json; dispatch's settings and
+#       serves; start --reuse-copy with the copy.json of the copy the run clones (a derived copy's runs,
+#       its prepared copy's); dispatch's settings and
 #       extensions, read in the SQL pod as prepare reads them (shape.json's settings), where a
 #       track_io_timing off stops the run before its replay, naming it (before up, the clone's
 #       track_io_timing flag as the tool's last answer gives it, set on through the tool where it is
@@ -1010,12 +1015,13 @@
 #       loadgen judge-input -base-build, and shape.json records base_build true with that
 #       sentence; it refuses --graph-bound and --prewarm-log-pattern, and, as a control, --headroom
 #       and --prewarm.
-#       --copy-build-start T, --copy-ready-at T and --start-by T (each a UTC time
-#       YYYY-MM-DDTHH:MM:SSZ, all three or none, each refused by name, and --start-by refused before
-#       --copy-ready-at) are the copy's build start (its restore's start), its ready time and the
-#       latest the measured replay's warm-up may start (the campaign gives the copy's ready time
-#       plus 24 hours). shape.json records them as copy_build_started_at, copy_ready_at and
-#       start_by (null without them), and run_started_at, the measured replay's warm-up start
+#       The copy's build start and its ready time are the --reuse-copy copy.json's
+#       source.build_started_at and ready_at, copied as it gives them and never measured again;
+#       shape.json records them as copy_build_started_at and copy_ready_at (null where it gives
+#       none). --start-by T (a UTC time YYYY-MM-DDTHH:MM:SSZ, refused by name, and refused where that
+#       copy.json names no ready_at or before it) is the latest the measured replay's warm-up may
+#       start (the campaign gives the copy's ready time plus 24 hours); shape.json records it as
+#       start_by (null without it), and run_started_at, the measured replay's warm-up start
 #       (summary.json's warmup start: when its replay began to send load; null where the replay
 #       wrote none). A run whose clock is past --start-by just before its replay, or once its
 #       measured graph wait ends (walkable, or at its -deadline, --start-by), is late from its own
@@ -2034,8 +2040,9 @@ REPLAY_GRAPHS_WARM="" REPLAY_VOID=""
 # prewarm-rate exit; PREWARM_STREAM_PIDS the followers streaming the Dispatch pods' prewarm lines.
 REPLAY_LATE="" SHAPE_LATE='{"late": false}' SHAPE_DUMP_SNAPSHOT="" SHAPE_DUMP_DEADLINE_S=0 SHAPE_PREWARM_RATES='{}' PREWARM_STREAM_PIDS=()
 SHAPE_LATE_NOTE="the shape's own prewarm wait would have started the run after the dump turned 24 hours old: the run is late, and the campaign's late-run rule decides whether its shape stops or the run moves to the next dump"
-# shape's --copy-build-start, --copy-ready-at and --start-by as given (empty without them), and
-# --start-by's epoch second: a run on a copy starts within 24 hours of the copy's ready time, so no
+# shape's copy times, the --reuse-copy copy.json's source.build_started_at and ready_at as it gives
+# them (empty where it gives none), and --start-by as given (empty without it) with its epoch
+# second: a run on a copy starts within 24 hours of the copy's ready time, so no
 # measured warm-up starts past it. A run that would is late from its own steps (shape_own_late,
 # SHAPE_OWN_LATE) and ends with SHAPE_OWN_LATE_EXIT, which no other end of shape uses.
 SHAPE_COPY_BUILD_START="" SHAPE_COPY_READY_AT="" SHAPE_START_BY="" SHAPE_START_BY_S=0 SHAPE_OWN_LATE="" SHAPE_OWN_LATE_EXIT=75
@@ -5138,6 +5145,10 @@ COPY_SEED_FINISH_STARTED="" COPY_SEED_FINISH_ENDED="" COPY_STEPS='[]' COPY_DISPA
 # multiply takes as -max-multiple.
 COPY_MAX_MULTIPLE=""
 
+# COPY_DEFER_READY: set where the copy's build goes on past its ranking (prepare's freeze), so the
+# ranking runs with -defer-ready and leaves copy.json's ready_at to the build's last step.
+COPY_DEFER_READY=""
+
 # COPY_DSN_ENV_PREFIX: the runner sh's lines that compose the DSN of database DSN_DBNAME (dispatch
 # when unset) from the runner's own env (DSN_HOST, DSN_PORT, DSN_USER, DSN_PASSWORD, DSN_SSLMODE,
 # manifests/runner.yaml) into a mode-600 file "$f" as a postgres:// URL, the user and the password
@@ -5360,9 +5371,10 @@ copy_run() {
   copy_detached copy-seed-finish "$SEED_FINISH_JOB_SECONDS" "loadgen seed-finish" "$(seed_finish_script copy-seed-finish)"
   COPY_SEED_FINISH_ENDED=$(utc_ms)
 
-  # Step 5: the copy's ranking, through the copy's Dispatch. copy.json is then complete.
-  note "copy: ranking the copy through the copy's Dispatch (loadgen copy -rank -rank-side copy)"
-  script=$(copy_script copy-rank-copy dispatch "-rank -rank-side copy" "-server http://${P}dispatch.$NS.svc:8766 -out $COPY_DIR")
+  # Step 5: the copy's ranking, through the copy's Dispatch. copy.json is then complete, and ready
+  # unless the build goes on (COPY_DEFER_READY).
+  note "copy: ranking the copy through the copy's Dispatch (loadgen copy -rank -rank-side copy${COPY_DEFER_READY:+ -defer-ready})"
+  script=$(copy_script copy-rank-copy dispatch "-rank -rank-side copy${COPY_DEFER_READY:+ -defer-ready}" "-server http://${P}dispatch.$NS.svc:8766 -out $COPY_DIR")
   copy_detached copy-rank-copy 5400 "loadgen copy -rank -rank-side copy" "$script"
   note "copy done: copy.json, census-<snapshot>.md and the two rankings are in the runner pod at $COPY_DIR; replay-mix's replay_collect and replay_judge (loadgen job-files) write them to the Job's log (the Job has no Dispatch credential to upload them)"
 }
@@ -11334,11 +11346,13 @@ cmd_prepare() {
 # subshell whose failure stops prepare at once through SIGUSR1) and copy on the instance, timed whole
 # and by its steps (the source's ranking, the multiply, the probe projects), whose seed-finish fills
 # what the multiply left to fill and builds the graphs at the multiple, timed as
-# fills-after-multiply and by its parts (prepare_seed_finish_steps); they join (prepare_m1_join)
+# fills-after-multiply and by its parts (prepare_seed_finish_steps), and whose ranking leaves
+# copy.json's ready_at unwritten (COPY_DEFER_READY); they join (prepare_m1_join)
 # before the count at copy.json's multiple with -compare; then the largest meaning graph's build
 # time (prepare_largest_graph); the instance's databases (prepare_databases); the neighbour seed;
-# the freeze (scratch_freeze); prepare.json and job-files (prepare_ship); and down. The instance
-# stays (scratch_kept_exit), and the 1x clone is deleted either way.
+# the freeze (scratch_freeze); copy.json's ready_at (prepare_ready); prepare.json and job-files
+# (prepare_ship); and down. The instance stays (scratch_kept_exit), and the 1x clone is deleted
+# either way.
 prepare_run() {
   local part=$1 delete_after=$2 private=$3 name started snapshot multiple i
   SCRATCH_STEPS='[]' PREPARE_GRAPH_DROP=null PREPARE_BEFORE_WRITES='[]'
@@ -11374,6 +11388,7 @@ prepare_run() {
   PREPARE_M1_PID=$!
   snapshot=$(copy_snapshot prepare)
   started=$(utc_ms)
+  COPY_DEFER_READY=1
   copy_run "$COPY_MULTIPLE" "$COPY_BASELINES" "$private" false "$snapshot" ""
   scratch_step copy "$started"
   # shellcheck disable=SC2016 # $c is jq's variable
@@ -11390,6 +11405,7 @@ prepare_run() {
   prepare_databases
   [ -z "${OPT[neighbour-profile]:-}" ] || prepare_neighbour_seed "$name"
   scratch_freeze
+  prepare_ready
   prepare_ship
   down_run
   RUN_TAKEN=""
@@ -11992,6 +12008,19 @@ scratch_freeze() {
   ((rc == 0)) && [[ $SCRATCH_SIZE =~ ^[0-9]+$ ]] || die "$CMD: reading database dispatch's size failed ('$SCRATCH_SIZE'); $log says why"
 }
 
+# prepare_ready: copy.json's ready_at in the runner written once, by loadgen copy -mark-ready behind
+# the copy's guard, as frozen_at (SCRATCH_FROZEN_AT): the copy's build ends at the freeze, after its
+# ranking (which left ready_at unwritten, COPY_DEFER_READY), the count at its multiple and the
+# neighbour databases. frozen_at itself, not a later read of a clock, so that prepare.json, copy.json
+# and every run timed from the copy name one ready time. A refused or failed write stops prepare.
+prepare_ready() {
+  local output rc=0
+  note "prepare: the copy is ready at its freeze, $SCRATCH_FROZEN_AT (loadgen copy -mark-ready)"
+  output=$(runner_exec -t 600 sh -c "$(copy_script mark-ready dispatch "-mark-ready $SCRATCH_FROZEN_AT" "-out $COPY_DIR")" sh 2>&1) || rc=$?
+  [ -z "$output" ] || note "$output"
+  ((rc == 0)) || die "prepare: loadgen copy -mark-ready $SCRATCH_FROZEN_AT ended with $rc (above), so copy.json names no ready time"
+}
+
 # prepare_ship: prepare.json (the instance as the tool described it, whose name is the prepared
 # copy's; the dump's snapshot; each step's start and end; frozen_at, the copy server's now() once
 # the freeze's checkpoint ended (SCRATCH_FROZEN_AT); the mark (PREPARE_MARK), the guard's sha256 and
@@ -12000,9 +12029,10 @@ scratch_freeze() {
 # each --before-multiply-sql blocks writes (PREPARE_BEFORE_WRITES); the settings and extensions
 # (SCRATCH_SETTINGS) and the instance's track_io_timing flag as the tool answered it, set where it
 # was not on (SCRATCH_TRACK_IO); the largest meaning graph's build time, or null and why; and the instance's
-# databases before the neighbour seed), then loadgen job-files of instance.json, copy.json, the
-# census and the rankings, the two HNSW counts, prepare.json and, with --neighbour-profile,
-# neighbour-seed.json, from the runner's copy step directory to the Job's log.
+# databases before the neighbour seed), then loadgen job-files of instance.json, copy.json (its
+# ready_at frozen_at, prepare_ready), the census and the rankings, the two HNSW counts, prepare.json
+# and, with --neighbour-profile, neighbour-seed.json, from the runner's copy step directory to the
+# Job's log.
 prepare_ship() {
   local files=(instance.json copy.json hnsw-m1.json hnsw-m10.json prepare.json)
   [ -z "${OPT[neighbour-profile]:-}" ] || files+=(neighbour-seed.json)
@@ -12080,7 +12110,9 @@ scratch_clone_opts() {
 # shape runs to clone, as one Job (derive_run).
 cmd_derive() {
   scratch_shape_split "$@"
-  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image shapes" "$UP_BOOLEAN_FLAGS" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  # derive replays nothing, so up's --mix is no flag of it.
+  local up_flags=" $UP_VALUE_FLAGS "
+  parse "${up_flags/ mix / } prepared instance-part delete-after tool-configmap tool-key scratch-sql-image shapes" "$UP_BOOLEAN_FLAGS" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   local prepared=${OPT[prepared]:-} part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-}
   scratch_target_opts derive
@@ -12163,13 +12195,13 @@ cmd_shape() {
   scratch_shape_split "$@"
   dispatch_env_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
-  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns wave run-kind hub-claim-bytes pause-max copy-build-start copy-ready-at start-by $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns wave run-kind hub-claim-bytes pause-max start-by $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   local prepared=${OPT[prepared]:-} part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-} reuse=${OPT[reuse-copy]:-} f
   scratch_target_opts shape
   scratch_tool_opts shape
   scratch_clone_opts shape "$prepared" "$part" "$delete_after"
-  [ -n "$reuse" ] || die "shape: --reuse-copy <copy.json> is required: the prepared copy's copy.json, which start --reuse-copy brings up on the clone"
+  [ -n "$reuse" ] || die "shape: --reuse-copy <copy.json> is required: the copy.json of the copy the run clones, which start --reuse-copy brings up on the clone"
   [ -f "$reuse" ] || die "shape: --reuse-copy '$reuse' is not a file"
   replay_mix_check_opts shape
   [ -n "${OPT[legion-sample]:-}" ] ||
@@ -12203,7 +12235,7 @@ cmd_shape() {
   esac
   [ "${OPT[run-kind]}" != control-delay ] || [ -n "${OPT[fault-delay]:-}" ] ||
     die "shape: --run-kind control-delay is the head's run with a delay on the search route, so it needs --fault-delay (the campaign's is 'GET /api/v1/search=2s')"
-  shape_start_opts
+  shape_start_opts "$reuse"
   REPLAY_BASE_BUILD=${OPT[base-build]:-}
   if [ -n "$REPLAY_BASE_BUILD" ]; then
     [ "${OPT[run-kind]}" = control ] || die "shape: --base-build runs the control, so its --run-kind is control, not '${OPT[run-kind]}'"
@@ -12278,26 +12310,24 @@ cmd_shape() {
   [ -z "$SHAPE_OWN_LATE" ] || exit "$SHAPE_OWN_LATE_EXIT"
 }
 
-# shape_start_opts: --copy-build-start, --copy-ready-at and --start-by, all three or none, each a UTC
-# time YYYY-MM-DDTHH:MM:SSZ, and --start-by not before --copy-ready-at, each refusal naming the flag,
-# into SHAPE_COPY_BUILD_START, SHAPE_COPY_READY_AT, SHAPE_START_BY and SHAPE_START_BY_S.
+# shape_start_opts REUSE: the copy's build start and ready time, REUSE's source.build_started_at and
+# ready_at as it gives them (empty where it gives none), into SHAPE_COPY_BUILD_START and
+# SHAPE_COPY_READY_AT; and --start-by, a UTC time YYYY-MM-DDTHH:MM:SSZ, into SHAPE_START_BY and
+# SHAPE_START_BY_S, refused by name where malformed, where REUSE names no ready time, or before it.
 shape_start_opts() {
-  local f t given=0 missing=""
-  local -A at=()
-  for f in copy-build-start copy-ready-at start-by; do
-    if [ -n "${OPT[$f]+set}" ]; then given=$((given + 1)); else missing+="${missing:+ and }no --$f"; fi
-  done
-  ((given > 0)) || return 0
-  ((given == 3)) ||
-    die "shape: --copy-build-start, --copy-ready-at and --start-by come together, and this run gives $missing: the copy's build start (its restore's start), its ready time, and the latest the measured replay's warm-up may start"
-  for f in copy-build-start copy-ready-at start-by; do
-    [[ ${OPT[$f]} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && t=$(date -u -d "${OPT[$f]}" +%s 2>/dev/null) &&
-      [ "$(hold_at "$t")" = "${OPT[$f]}" ] || die "shape: --$f '${OPT[$f]}' is not a UTC time YYYY-MM-DDTHH:MM:SSZ"
-    at[$f]=$t
-  done
-  ((${at[start-by]} >= ${at[copy-ready-at]})) ||
-    die "shape: --start-by ${OPT[start-by]} is before --copy-ready-at ${OPT[copy-ready-at]}: a run on a copy starts once the copy is ready"
-  SHAPE_COPY_BUILD_START=${OPT[copy-build-start]} SHAPE_COPY_READY_AT=${OPT[copy-ready-at]} SHAPE_START_BY=${OPT[start-by]} SHAPE_START_BY_S=${at[start-by]}
+  local reuse=$1 by=${OPT[start-by]-} by_s ready_s
+  SHAPE_COPY_BUILD_START=$(jq -r '.source.build_started_at // empty' "$reuse") && SHAPE_COPY_READY_AT=$(jq -r '.ready_at // empty' "$reuse") ||
+    die "shape: --reuse-copy '$reuse' is not a copy.json"
+  [ -n "${OPT[start-by]+set}" ] || return 0
+  [[ $by =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && by_s=$(date -u -d "$by" +%s 2>/dev/null) && [ "$(hold_at "$by_s")" = "$by" ] ||
+    die "shape: --start-by '$by' is not a UTC time YYYY-MM-DDTHH:MM:SSZ"
+  [ -n "$SHAPE_COPY_READY_AT" ] ||
+    die "shape: --reuse-copy '$reuse' names no ready_at, the time its copy was ready, from which --start-by runs"
+  ready_s=$(date -u -d "$SHAPE_COPY_READY_AT" +%s 2>/dev/null) ||
+    die "shape: the ready_at '$SHAPE_COPY_READY_AT' of --reuse-copy '$reuse' is not a time"
+  ((by_s >= ready_s)) ||
+    die "shape: --start-by $by is before the copy's ready time $SHAPE_COPY_READY_AT (--reuse-copy's ready_at): a run on a copy starts once the copy is ready"
+  SHAPE_START_BY=$by SHAPE_START_BY_S=$by_s
 }
 
 shape_start_passed() { [ -n "$SHAPE_START_BY" ] && (($(now) > SHAPE_START_BY_S)); }
@@ -12587,8 +12617,9 @@ shape_pause() {
 # measured step (SHAPE_PAUSE, null without --pause-after-measured), and the measured warm-up: whether the
 # clone's data cache is on, the file that ends it then, its least and most seconds, and the measured
 # replay's own record of it (summary.json's warmup: its start, its end and what ended it), null
-# where the replay wrote none; with --copy-build-start, --copy-ready-at and --start-by as given (null
-# without them) and run_started_at, that record's start, when the run's replay began to send load.
+# where the replay wrote none; with the copy's build start and ready time as its copy.json gives
+# them (null where it gives none), --start-by as given (null without it) and run_started_at, that
+# record's start, when the run's replay began to send load.
 shape_record() {
   local bounds record max=$SHAPE_WARMUP_S
   [ -z "$SHAPE_CACHE_ON" ] || max=$SHAPE_CACHE_WARMUP_SECONDS

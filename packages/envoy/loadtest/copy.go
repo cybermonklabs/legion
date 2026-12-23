@@ -1,6 +1,9 @@
 package main
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // The copy record (K4 of dispatch://INFRA-7159's plan): copy.json, written by loadgen copy and
 // read by the replay, the access probe, the judge and c-copy. It holds counts, keys, sizes and
@@ -98,8 +101,9 @@ type copyRecord struct {
 	Source copySource `json:"source"`
 	// MultipleRule says how Multiple was chosen, and from which counts.
 	MultipleRule copyMultipleRule `json:"multiple_rule"`
-	// ReadyAt is when the copy's build ended, which its ranking marks once (markReady): each run
-	// on the copy starts at most 24 hours after it.
+	// ReadyAt is when the copy's build ended, which its ranking marks once (markReady), or, for a
+	// build that goes on past its ranking, its last step writes once (setReady): each run on the copy
+	// starts at most 24 hours after it.
 	ReadyAt *time.Time `json:"ready_at,omitempty"`
 }
 
@@ -109,6 +113,17 @@ func (r *copyRecord) markReady(at time.Time) {
 	if r.ReadyAt == nil {
 		r.ReadyAt = &at
 	}
+}
+
+// setReady records at as the time the copy is ready, at the end of a build that went on past its
+// ranking. A copy already ready is refused, naming its time: the copy records that time once.
+func (r *copyRecord) setReady(at time.Time) error {
+	if r.ReadyAt != nil {
+		return fmt.Errorf("copy.json's ready_at is %s already: a copy records the time it is ready once, so %s is not written",
+			r.ReadyAt.UTC().Format(time.RFC3339Nano), at.UTC().Format(time.RFC3339Nano))
+	}
+	r.ReadyAt = &at
+	return nil
 }
 
 // The kinds of copySource.Kind.

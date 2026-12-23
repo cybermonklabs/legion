@@ -204,7 +204,8 @@ var errFakeCampaignCrash = errors.New("the issue pod was replaced")
 // "fast", twenty times as many where "slow", forty times as many after its measured step where
 // "long-later-steps") and then ends as outcomes give its shape and kind's
 // attempt ("pass" where none is given); its files are what cluster.sh's Job writes to its log for
-// its args, a copy frozen frozenBefore[COPY] before its end (a minute where none is given). A run
+// its args, a copy frozen frozenBefore[COPY] before its end (a minute where none is given), its
+// copy.json ready at that freeze (no ready time where "unready") from a build started at its create. A run
 // with --pause-after-measured waits after its measured step, its status reads not moving it on,
 // until it is resumed or its --pause-max passes. Its ResourceQuota holds storage bytes (none where
 // 0) and claims (none where 0), other claims holding otherUsed: a made Job's hub claims count from
@@ -523,12 +524,16 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 		f.disks[inst] = argAfter(a, "--storage-type")
 		write(shapeInstanceFile, map[string]any{"name": inst, "tier": argAfter(a, "--tier"), "edition": argAfter(a, "--edition"),
 			"dataDiskType": argAfter(a, "--storage-type"), "dataDiskSizeGb": argAfter(a, "--storage-gb"), "zone": "example-zone-b", "address": "10.1.0.6"})
-		frozen := cmp.Or(f.frozenBefore[st.Jobs[slices.IndexFunc(st.Jobs, func(j *campaignJob) bool { return j.Name == name })].Copy], time.Minute)
+		frozenAt := f.clock.now().Add(-cmp.Or(f.frozenBefore[st.Jobs[slices.IndexFunc(st.Jobs, func(j *campaignJob) bool { return j.Name == name })].Copy], time.Minute))
 		before := map[bool]string{true: "passed", false: "refused"}[j.outcome == "guard-open"]
 		write("prepare.json", map[string]any{"snapshot": snapshot, "instance": map[string]any{"name": inst},
 			"guard_before": before, "guard_after": "passed", "mark": map[string]any{"sha256": strings.Repeat("b", 64), "instance": inst},
-			"frozen_at": f.clock.now().Add(-frozen), "steps": []any{map[string]any{"step": "restore", "started_at": j.createdAt, "ended_at": f.clock.now()}}})
-		write("copy.json", map[string]any{"multiple": 10})
+			"frozen_at": frozenAt, "steps": []any{map[string]any{"step": "restore", "started_at": j.createdAt, "ended_at": f.clock.now()}}})
+		copied := map[string]any{"schema": 1, "copy_id": name, "multiple": 10, "source": map[string]any{"kind": copySourceDump, "snapshot_time": snapshot, "build_started_at": j.createdAt}}
+		if j.outcome != "unready" {
+			copied["ready_at"] = frozenAt
+		}
+		write("copy.json", copied)
 	case campaignRoleDerive:
 		f.disks[inst] = argAfter(a, "--storage-type")
 		write(shapeInstanceFile, map[string]any{"name": inst, "tier": argAfter(a, "--tier"), "dataDiskType": argAfter(a, "--storage-type"), "zone": "example-zone-b"})
@@ -1843,8 +1848,10 @@ func TestCampaignEndsAnUnjudgedStepForARunWaitingForAPlace(t *testing.T) {
 
 // No dump's window stops the campaign: a prepared copy ready too late for a clone of it within 24
 // hours of the snapshot stops nothing and asks no question, its runs' 24 hours counted from its ready
-// time. Each run is given its copy's build start (its restore's start), its ready time and its
-// start-by, 24 hours after that ready time; n4-48's are its prepared copy's, its move's aside.
+// time. Each run is given the copy.json of the copy it clones, which start --reuse-copy brings up and
+// whose ready_at its shape.json copies, and its start-by, 24 hours after that ready_at: an A' run the
+// A' copy's, every other run the prepared copy's, n4-48's included, whose move leaves that file as
+// its prepare wrote it, ready at its freeze.
 func TestCampaignCountsEachRunsTwentyFourHoursFromItsCopysReadyTime(t *testing.T) {
 	late := newTestCampaign(t, nil)
 	// The restores end two polls later, 5 minutes before the snapshot plus 24 hours, the prepared copy
@@ -1872,17 +1879,110 @@ func TestCampaignCountsEachRunsTwentyFourHoursFromItsCopysReadyTime(t *testing.T
 			continue
 		}
 		made++
-		from := prepared
+		from := tableCopyPrepared
 		if j.Shape == "n4-48-inrow" {
-			from = copyOfState(st, 1, tableCopyAPrime)
+			from = tableCopyAPrime
 		}
-		want := []string{stampUTC(tc.cluster.jobs[from.Job].createdAt), stampUTC(*from.Ready), stampUTC(from.Ready.Add(24 * time.Hour))}
-		if got := []string{argAfter(j.Args, "--copy-build-start"), argAfter(j.Args, "--copy-ready-at"), argAfter(j.Args, "--start-by")}; !slices.Equal(got, want) {
-			t.Errorf("%s's %s run was given the build start, ready time and start-by %v, want the copy %s's %v", j.Shape, j.Kind, got, from.Key, want)
+		dir := filepath.Join(tc.state, "dumps", "1", "copies", from)
+		frozen, _, err := readStepFile[struct {
+			FrozenAt time.Time `json:"frozen_at"`
+		}](filepath.Join(dir, "prepare.json"), "prepare", "a copy's prepare.json", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reuse := argAfter(j.Args, "--reuse-copy")
+		copied, _, err := readStepFile[struct {
+			ReadyAt *time.Time `json:"ready_at"`
+		}](reuse, "copy", "a run's copy.json", false)
+		if err != nil || reuse != filepath.Join(dir, "copy.json") || copied.ReadyAt == nil || !copied.ReadyAt.Equal(frozen.FrozenAt) ||
+			argAfter(j.Args, "--start-by") != stampUTC(frozen.FrozenAt.Add(24*time.Hour)) {
+			t.Errorf("%s's %s run was given the copy.json %s (%v), ready at %v, and the start-by %s; want the copy %s's, ready at its freeze %s, and 24 hours after it",
+				j.Shape, j.Kind, reuse, err, copied.ReadyAt, argAfter(j.Args, "--start-by"), from, frozen.FrozenAt)
 		}
 	}
 	if made < 7 {
 		t.Errorf("the campaign made %d runs on dump 1, want at least its seven first runs", made)
+	}
+}
+
+// An A' run is judged on the A' copy's own copy.json: its step directory, as replay-mix makes it from
+// the --reuse-copy file start --reuse-copy staged, gives loadgen judge -floors tenfold the A' copy's
+// ready time, so run.ready_to_start_hours is the run's start less it, not less the prepared copy's.
+func TestCampaignJudgesAnAPrimeRunFromTheAPrimeCopysReadyTime(t *testing.T) {
+	tc := newTestCampaign(t, map[string][]string{tableCopyAPrime: {"slow"}})
+	if err := tc.run(tc.start...); err != nil {
+		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	st := tc.stateNow()
+	run := jobOfState(st, "n4-48-inrow", shapeKindFirst)
+	if run == nil || len(run.Args) == 0 {
+		t.Fatalf("the campaign made no first run of the A' shape n4-48-inrow: %+v", run)
+	}
+	frozenAt := func(key string) time.Time {
+		t.Helper()
+		rec, _, err := readStepFile[struct {
+			FrozenAt time.Time `json:"frozen_at"`
+		}](filepath.Join(tc.state, "dumps", "1", "copies", key, "prepare.json"), "prepare", "a copy's prepare.json", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec.FrozenAt
+	}
+	aprime, prepared := frozenAt(tableCopyAPrime), frozenAt(tableCopyPrepared)
+	if !aprime.After(prepared.Add(time.Hour)) {
+		t.Fatalf("the A' copy was frozen at %s, the prepared copy at %s, want the A' copy hours later", aprime, prepared)
+	}
+	measured, _, err := readStepFile[struct {
+		ReplayStart time.Time `json:"replay_start"`
+	}](filepath.Join(run.Dir, campaignMeasuredFile), "run", "a run's record", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := t.TempDir()
+	copied, err := os.ReadFile(argAfter(run.Args, "--reuse-copy"))
+	if err == nil {
+		err = os.WriteFile(filepath.Join(step, copyRecordFile), copied, 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts, err := readStepCopyFacts(step)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := measured.ReplayStart
+	writeJudgeStepJSON(t, step, judgeInputFile, judgeInputJSON{Run: reportRun{Window: reportWindow{From: start, To: start.Add(time.Hour)}},
+		Copy: facts, Load: &loadFacts{RunStart: start, WindowSeconds: 3600}})
+	var exit exitStatusError
+	if err := judgeCommand(context.Background(), []string{"-step", step, "-floors", floorsTenfold}, cloudsqlTestTokens, loggingPacing{}); err != nil && !errors.As(err, &exit) {
+		t.Fatalf("loadgen judge -floors tenfold on the A' run's step: %v", err)
+	}
+	rep, _, err := readStepFile[report](filepath.Join(step, reportFile), "report", "the judge's report", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := measureByID(t, rep.Measures, measureRunReadyToStart)
+	if m.Value == nil {
+		t.Fatalf("the A' run's %s is unmeasured: %s", measureRunReadyToStart, m.Reason)
+	}
+	if want := start.Sub(aprime).Hours(); math.Abs(*m.Value-want) > 1e-9 {
+		t.Errorf("the A' run's %s is %g (%s), want %g hours from the A' copy's ready time %s to the run's start %s, not %g from the prepared copy's",
+			measureRunReadyToStart, *m.Value, m.Reason, want, aprime, start, start.Sub(prepared).Hours())
+	}
+}
+
+// A copy's runs are timed from the ready time its copy.json names, the end of its build: a copy.json
+// that names none stops the campaign, naming the copy, before any run of it is made.
+func TestCampaignStopsOnACopyWhoseCopyJSONNamesNoReadyTime(t *testing.T) {
+	tc := newTestCampaign(t, map[string][]string{tableCopyPrepared: {"unready"}})
+	err := tc.run(tc.start...)
+	if err == nil || !strings.Contains(err.Error(), "copy prepared") || !strings.Contains(err.Error(), "ready_at") {
+		t.Errorf("the campaign whose prepared copy's copy.json names no ready time ended with %v, want it stopped naming the copy and its ready_at; it printed:\n%s", err, &tc.out)
+	}
+	for _, j := range tc.stateNow().Jobs {
+		if j.Role == campaignRoleShape && j.Dump == 1 && len(j.Args) > 0 {
+			t.Errorf("the run %s was made on a copy that names no ready time", j.Name)
+		}
 	}
 }
 
@@ -1925,7 +2025,7 @@ func TestCampaignClassesALateRunByItsPlaceOrItsOwnStart(t *testing.T) {
 			c.kube = &fakeCampaignCluster{t: t, jobs: map[string]*fakeCampaignJob{}}
 			c.st.Config.Clone = campaignDuration(10 * time.Minute)
 			prepared := &campaignCopy{Key: tableCopyPrepared, Role: campaignRolePrepare, Shapes: []string{"prod-32"}, Job: "c1a2c-d1-c1", Instance: "example-scratch-p",
-				Ready: &ready, BuildStart: &testCampaignSnapshot}
+				Ready: &ready}
 			move := &campaignCopy{Key: "derive-1", Role: campaignRoleDerive, Shapes: []string{"n4-48"}, Job: "c1a2c-d1-c2"}
 			if tc.move != nil {
 				at := ready.Add(*tc.move)

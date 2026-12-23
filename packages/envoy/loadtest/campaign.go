@@ -395,15 +395,14 @@ type campaignCopy struct {
 	Shapes   []string `json:"shapes"`
 	Job      string   `json:"job"`
 	Instance string   `json:"instance,omitempty"`
-	// Ready is when the copy was frozen and counted, or its move finished: its runs clone from then.
-	// BuildStart is when its build began, its restore's start (a move's is its prepared copy's).
-	// FrozenAt is when the copy server read its clock after the freeze, the time the check holds the
-	// copy's rows and queries to; a derive's is its prepared copy's, as every clone's. Multiple is the
-	// copy's multiple, copy.json's.
-	Ready      *time.Time `json:"ready,omitempty"`
-	BuildStart *time.Time `json:"build_start,omitempty"`
-	FrozenAt   *time.Time `json:"frozen_at,omitempty"`
-	Multiple   int        `json:"multiple,omitempty"`
+	// Ready is when the copy was ready, its runs cloning from then: a prepared copy's, the A′ copy's
+	// and a restore's is its copy.json's ready_at, the end of its build, from which its runs' 24
+	// hours run; a move's is when it finished. FrozenAt is when the copy server read its clock after
+	// the freeze, the time the check holds the copy's rows and queries to; a derive's is its prepared
+	// copy's, as every clone's. Multiple is the copy's multiple, copy.json's.
+	Ready    *time.Time `json:"ready,omitempty"`
+	FrozenAt *time.Time `json:"frozen_at,omitempty"`
+	Multiple int        `json:"multiple,omitempty"`
 	// Dead says why the sweeper deleted the copy's instance before it was ready, or before a run of
 	// it could clone it: its runs on the dump go to the next dump.
 	Dead string `json:"dead,omitempty"`
@@ -1403,7 +1402,7 @@ func (c *campaign) copyJob(ctx context.Context, d *campaignDump, cp *campaignCop
 // copyEnded takes up an ended copy Job once its files are read: a copy the sweeper deleted before it
 // was ready, or a move that failed, is gone (copyDied); otherwise a failed prepared copy stops the
 // campaign, another failed copy stops the shapes it serves, and a ready one gives its instance, its
-// build's start and each step's highest memory use.
+// ready time (its copy.json's, or a move's end) and each step's highest memory use.
 func (c *campaign) copyEnded(ctx context.Context, j *campaignJob) error {
 	d := c.st.Dumps[j.Dump-1]
 	cp := d.Copies[slices.IndexFunc(d.Copies, func(cp *campaignCopy) bool { return cp.Job == j.Name })]
@@ -1433,16 +1432,11 @@ func (c *campaign) copyEnded(ctx context.Context, j *campaignJob) error {
 		if err != nil {
 			return fmt.Errorf("the copy %s: %w", cp.Key, err)
 		}
-		type copyStep struct {
-			Step      string     `json:"step"`
-			StartedAt *time.Time `json:"started_at"`
-		}
 		rec, _, err := readStepFile[struct {
 			FrozenAt    *time.Time `json:"frozen_at"`
 			FinishedAt  *time.Time `json:"finished_at"`
 			GuardBefore string     `json:"guard_before"`
 			GuardAfter  string     `json:"guard_after"`
-			Steps       []copyStep `json:"steps"`
 			Mark        *struct {
 				SHA256   string `json:"sha256"`
 				Instance string `json:"instance"`
@@ -1451,27 +1445,25 @@ func (c *campaign) copyEnded(ctx context.Context, j *campaignJob) error {
 		if err != nil {
 			return err
 		}
-		if cp.Ready = cmp.Or(rec.FrozenAt, rec.FinishedAt); cp.Ready == nil {
-			return fmt.Errorf("the copy %s's %s holds neither frozen_at nor finished_at, when it was ready", cp.Key, campaignLastFile[j.Role])
-		}
 		if cp.Role == campaignRoleDerive {
+			if cp.Ready = cmp.Or(rec.FrozenAt, rec.FinishedAt); cp.Ready == nil {
+				return fmt.Errorf("the copy %s's %s holds neither frozen_at nor finished_at, when it was ready", cp.Key, campaignLastFile[j.Role])
+			}
 			prepared, _ := c.copyOf(d, "")
-			cp.FrozenAt, cp.Multiple, cp.BuildStart = prepared.FrozenAt, prepared.Multiple, prepared.BuildStart
+			cp.FrozenAt, cp.Multiple = prepared.FrozenAt, prepared.Multiple
 		} else {
 			cp.FrozenAt = rec.FrozenAt
-			if i := slices.IndexFunc(rec.Steps, func(s copyStep) bool { return s.Step == "restore" }); i >= 0 {
-				cp.BuildStart = rec.Steps[i].StartedAt
+			copied, _, err := readStepFile[struct {
+				Multiple int        `json:"multiple"`
+				ReadyAt  *time.Time `json:"ready_at"`
+			}](filepath.Join(j.Dir, copyRecordFile), "copy", "a copy's copy.json", false)
+			if err != nil {
+				return fmt.Errorf("the copy %s's copy.json, which its runs reuse: %w", cp.Key, err)
 			}
-			if cp.BuildStart == nil {
-				return fmt.Errorf("the copy %s's %s times no restore step, the start of its build, from which its runs' 24 hours are posted", cp.Key, campaignLastFile[j.Role])
+			if cp.Ready = copied.ReadyAt; cp.Ready == nil {
+				return fmt.Errorf("the copy %s's copy.json names no ready_at, the end of its build, from which its runs' 24 hours run", cp.Key)
 			}
 			if c.st.Config.RecallCommand != "" || c.st.Config.RecallTestPackage != "" {
-				copied, _, err := readStepFile[struct {
-					Multiple int `json:"multiple"`
-				}](filepath.Join(j.Dir, "copy.json"), "copy", "a copy's copy.json", false)
-				if err != nil {
-					return fmt.Errorf("the copy %s's multiple, which its recall check is given: %w", cp.Key, err)
-				}
 				cp.Multiple = copied.Multiple
 			}
 		}
@@ -2118,8 +2110,7 @@ var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", 
 	"--neighbour-profile", "--drop-neighbours", "--wave", "--run-kind", "--base-build", "--dispatch-image", "--dispatch-commit",
 	"--headroom", "--headroom-duration", "--prewarm", "--prewarm-duration", "--prewarm-at", "--prewarm-past-60", "--prewarm-past-60-size",
 	"--prewarm-scope-bytes", "--warmup", "--duration", "--fault-delay", "--dump-bucket", "--dump-prefix", "--before-multiply-sql", "--shapes",
-	"--hub-claim-bytes", "--pause-after-measured", "--pause-max", "--mark-sql", "--guard-sql", "--neighbour-prefix",
-	"--copy-build-start", "--copy-ready-at", "--start-by"}
+	"--hub-claim-bytes", "--pause-after-measured", "--pause-max", "--mark-sql", "--guard-sql", "--neighbour-prefix", "--start-by"}
 
 func (c *campaign) toolArgs() []string {
 	return append(c.scratchToolArgs(), "--prod-address", c.st.Config.ProdAddress)
@@ -5623,7 +5614,7 @@ func (c *campaign) shapeArgs(d *campaignDump, r campaignPlannedRun, wave int, st
 		return nil, nil, nil, err
 	}
 	serving, prepared := c.copyOf(d, shape.Name)
-	if serving.Instance == "" || prepared.Instance == "" || prepared.Ready == nil || prepared.BuildStart == nil {
+	if serving.Instance == "" || prepared.Instance == "" || prepared.Ready == nil {
 		return nil, nil, nil, fmt.Errorf("dump %d's copy %s is not ready for %s's run", d.Index, serving.Key, shape.Name)
 	}
 	args := []string{campaignRoleShape, "--namespace", cfg.Namespace, "--prepared", serving.Instance, "--instance-part", r.Job,
@@ -5639,10 +5630,10 @@ func (c *campaign) shapeArgs(d *campaignDump, r campaignPlannedRun, wave int, st
 	} else {
 		args = append(args, "--drop-neighbours")
 	}
-	// The run's 24 hours run from the ready time of the copy it is timed from: a move's its prepared
-	// copy's.
+	// The run's 24 hours run from the ready time of the copy.json it reuses, which shape takes the
+	// copy's times from: a move's runs reuse its prepared copy's.
 	_, startBy := runWindow(*prepared.Ready)
-	args = append(args, "--copy-build-start", stampUTC(*prepared.BuildStart), "--copy-ready-at", stampUTC(*prepared.Ready), "--start-by", stampUTC(startBy))
+	args = append(args, "--start-by", stampUTC(startBy))
 	args = append(args, "--wave", strconv.Itoa(wave), "--run-kind", string(r.Kind))
 	if pause {
 		args = append(args, "--pause-after-measured", "--pause-max", clusterSeconds(campaignDuration(c.checkLife(shape, r))), "--keep-instance")
@@ -6237,8 +6228,11 @@ carry. In order:
      decides whether the headroom steps fit; the campaign drops them too where a run's clone of a
      copy would come past that copy's --delete-after. A copy whose restore would start more than 24
      hours after the dump's snapshot is void and makes nothing, and its runs go to the next dump. A
-     run's 24 hours run from its copy's ready time (n4-48's from the prepared copy's, its move taking
-     no place), passed as --copy-build-start, --copy-ready-at and --start-by. Every run whose place
+     run's 24 hours run from its copy's ready time, its copy.json's ready_at (n4-48's from the
+     prepared copy's, its move taking no place): each run reuses the copy.json of the copy it clones
+     (--reuse-copy, the A' copy's for an A' run, the prepared copy's for every other run, n4-48's
+     among them), whose times shape.json copies, and is given --start-by, that ready time plus 24
+     hours. Every run whose place
      frees in time for its clone and patch within its 24 hours (clone_fits) is queued and made once
      a place and its store's room free and its copy is ready, its args then (its instance's
      --delete-after counts from its create), whatever its planned prewarm; one that cannot be
