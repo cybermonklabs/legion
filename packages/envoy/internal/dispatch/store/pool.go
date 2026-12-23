@@ -1851,9 +1851,8 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 	if err != nil {
 		return nil, err
 	}
-	beforeCommit := beforeCommitOf(ctx)
-	if poolguard.Tracked(ctx) || beforeCommit != nil {
-		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit}
+	if poolguard.Tracked(ctx) || beforeCommitOf(ctx) != nil {
+		tx = newTrackedTx(ctx, tx, nil, poolguard.Hold(ctx))
 	}
 	if atCut {
 		tx = &cutTx{Tx: tx, cut: cut}
@@ -1941,6 +1940,13 @@ type trackedTx struct {
 	release      func()
 	beforeCommit BeforeCommit
 	ended        sync.Once
+}
+
+// newTrackedTx is the one constructor of a trackedTx: it reads every commit step ctx carries, in
+// each slot (beforeCommitOf), so a begin, a held begin and each attempt of a held run take the same
+// steps, and a slot added later reaches all of them.
+func newTrackedTx(ctx context.Context, tx pgx.Tx, conn *pgxpool.Conn, release func()) *trackedTx {
+	return &trackedTx{Tx: tx, conn: conn, release: release, beforeCommit: beforeCommitOf(ctx)}
 }
 
 func (t *trackedTx) Commit(ctx context.Context) error {

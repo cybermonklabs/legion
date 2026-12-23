@@ -744,3 +744,56 @@ func TestBeforeCommitOfOrdersRequestWriteStepsFirst(t *testing.T) {
 		t.Fatal("WithoutBeforeCommit left a composed step")
 	}
 }
+
+// A held transaction, BeginHolding's and each attempt of RunHolding's, takes the request-write
+// commit step (WithBeforeRequestWriteCommit) inside itself before its COMMIT, as one begin opens
+// does, so a write that waits for its owner before it begins keeps every check a request installs
+// there. The step sees the transaction's own write, and its refusal rolls that write back.
+func TestAHeldTransactionTakesTheRequestWriteCommitStep(t *testing.T) {
+	t.Parallel()
+	s, owner := heldStore(t)
+	const issue, write = "HLD-1", `update issues set title = $1 where key = $2`
+	refused := errors.New("the request-write step refused the commit")
+	for _, form := range []struct {
+		name  string
+		write func(ctx context.Context) error
+	}{
+		{"BeginHolding", func(ctx context.Context) error {
+			tx, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldOwners(owner))
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback(ctx)
+			if _, err := tx.Exec(ctx, write, "BeginHolding", issue); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
+		}},
+		{"RunHolding", func(ctx context.Context) error {
+			return s.Pool.RunHolding(ctx, pgx.TxOptions{}, []HoldStep{HoldOwners(owner)}, func(tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, write, "RunHolding", issue)
+				return err
+			})
+		}},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			var seen string
+			ctx := WithBeforeRequestWriteCommit(poolguard.WithTransactionTracking(context.Background()), func(ctx context.Context, tx pgx.Tx) error {
+				if err := tx.QueryRow(ctx, `select title from issues where key = $1`, issue).Scan(&seen); err != nil {
+					return err
+				}
+				return refused
+			})
+			if err := form.write(ctx); !errors.Is(err, refused) {
+				t.Fatalf("the held write answered %v, want the request-write step's refusal", err)
+			}
+			if seen != form.name {
+				t.Errorf("the step read the title %q, want %q, the transaction's own uncommitted write", seen, form.name)
+			}
+			var title string
+			if err := s.Pool.QueryRow(context.Background(), `select title from issues where key = $1`, issue).Scan(&title); err != nil || title != "One" {
+				t.Errorf("the issue's title after the refused commit is %q (%v), want One, unwritten", title, err)
+			}
+		})
+	}
+}
