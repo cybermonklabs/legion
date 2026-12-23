@@ -50,6 +50,19 @@ These transactions notify without an earlier notify of their own, exceptions to 
 - A command-bar run's end (`goingrun`'s `endRun`, through `Stop`, `Finish` and `Recover`):
   `dispatch_going_runs` with the run's id; and each append of a run's frames (`appendFrames`,
   through `Step`, `Append` and `endRun`): `dispatch_going_run_events` (`goingrun.EventsChannel`).
+- A delivery intent's insert: `dispatch_delivery_intents`, from the statement trigger
+  `delivery_intents_notify` (migration `20261222210717_delivery_intents`), once for each statement
+  that inserts intents. A comment's create or edit with a mention, a targeted message and a
+  broadcast insert theirs beside an event whose insert notifies `dispatch_events` already; a
+  Retry of a mention or of a message (`api.commitRetryIntent`, `api.insertDeliveryIntentTx`) and
+  the outbox's adoption of an attempt an earlier build left
+  (`outbox.(*Outbox).adoptAttempt`) append no event, so each of those adds the notify lock: once
+  for each Retry a person asks for, and once for each attempt an earlier build left.
+- A relay's settle (`api.settleRelayIntent`): `dispatch_delivery_settled`
+  (`model.DeliverySettledChannel`) with the intent's id, once for each intent it settles. A settle
+  that appends the attempt's receipt notifies `dispatch_events` already; one that settles the
+  intent alone - a post gone, an attempt another sender settled, a mention a later attempt
+  delivered - adds the notify lock, once for each such intent.
 
 A deploy's write (`delivery.RecordDeploy`, `RecordProductionDeploys`) appends `deploy.written` in a
 transaction that notifies its fan-out already (`notifyDeployFanOut`), so it is no exception.
