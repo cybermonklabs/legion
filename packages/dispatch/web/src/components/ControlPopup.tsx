@@ -86,6 +86,18 @@ export function ControlPopup({
         ref={attachPopup}
       >
         {children(() => onOpenChange(false), popup)}
+        {/* The native anchor is not a Base UI trigger. Keep native Tab order inside the popup,
+            then return focus to that anchor without closing the popup. */}
+        {/* biome-ignore lint/a11y/noNoninteractiveTabindex: this is a Tab boundary, not a stop the reader can stay on. */}
+        <span
+          className="sr-only top-0 left-0"
+          onFocus={() => {
+            const button = anchor.current;
+            if (button?.isConnected) button.focus({ preventScroll: true });
+            else onOpenChange(false);
+          }}
+          tabIndex={0}
+        />
       </PopoverPopup>
     </Popover>
   );
