@@ -116,7 +116,8 @@ private theorem preservesRunnerOwed {s t : RuleRunner.State} {p e}
   case drain =>
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;>
       try (first | exact sameOwed rfl | exact preservesTimedOwed (by assumption) | exact keepsFreshInsert _ _ _ (by assumption))
-    case cancelWorkerReservation successor allowed =>
+    case cancelWorkerReservation =>
+      expose_names
       cases successor with
       | none => exact sameOwed rfl
       | some id =>

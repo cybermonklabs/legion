@@ -276,7 +276,8 @@ private theorem originalWorkerFrame {s t : RuleRunner.State} {p e}
       (first | exact frameWithoutReceipt rfl rfl (noPhaseChange rfl) rfl
              | exact timedWorkerFrame (by assumption)
              | exact frameWithoutReceipt rfl rfl (writeConsumed (by intro h; cases h)) rfl)
-    case cancelWorkerReservation successor allowed =>
+    case cancelWorkerReservation =>
+      expose_names
       cases successor <;> exact frameWithoutReceipt rfl rfl (noPhaseChange rfl) rfl
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> first

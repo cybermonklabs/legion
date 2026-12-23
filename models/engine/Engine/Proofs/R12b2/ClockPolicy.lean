@@ -51,7 +51,7 @@ theorem noScopedHandlerOutsideDrain {rules : Rules} (s : RuleRunner.State)
     exact native i .a2 target draining
   | preTicketCancellation i attempt source =>
     obtain ⟨_, _, allowed⟩ := selected
-    obtain ⟨old, target, draining⟩ := allowed.1
+    obtain ⟨_, old, target, draining⟩ := allowed.1
     exact native i old target draining
   | rejectDecision id d => exact noReject id d selected.1
   | conclusion i ep =>
