@@ -1443,6 +1443,7 @@ It retries that end after a restart without making retirement wait for Cipher.
 When the daemon confirms the pane has stopped, it records the exact enrollment to revoke before removing the local launch key.
 Stop and suspension do not wait for Cipher.
 The daemon retries the recorded revocation across restarts and removes the record after Cipher acknowledges it.
+A claim failure that removes the active pane locator stores that exact locator with the failure so the next daemon can finish the stop before revoking the enrollment.
 Git continues to use its own credential helper.
 Before turning enrollment off, stop the enrolled panes and confirm their enrollments have been revoked in Cipher.
 Then remove `LEGION_TMUX_GITHUB_BROKER_URL` from the daemon's environment and restart it.

@@ -760,6 +760,19 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 // runtime can stop, and it is let go; without runtime.tmux.take_over, such a locator is refused
 // (paneOf).
 func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) error {
+	return r.stopPane(ctx, loc, true)
+}
+
+// stopFailedTmuxLaunch does not send a shutdown frame through the claim's
+// connection: it can belong to a newer pane.
+func (r *Runtime) stopFailedTmuxLaunch(ctx context.Context, loc runtime.Locator) error {
+	if loc.Runtime != runtime.RuntimeTmux || loc.GitHubEnrollmentID == "" {
+		return errors.New("the failed tmux stop has no enrollment locator")
+	}
+	return r.stopPane(ctx, loc, false)
+}
+
+func (r *Runtime) stopPane(ctx context.Context, loc runtime.Locator, graceful bool) error {
 	if r.foreign(loc) {
 		r.log.Info("tmux runtime: nothing to stop for a process another runtime recorded", "claim", loc.Claim, "process", loc.Label())
 		r.forgetDisplaced(loc)
@@ -776,7 +789,7 @@ func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) error {
 	if !v.verified() {
 		return r.settleUnverified(loc, pane, inc, v)
 	}
-	if conn, ok := r.conns.Conn(loc.Claim); ok {
+	if conn, ok := r.conns.Conn(loc.Claim); graceful && ok {
 		if err := conn.Shutdown(ctx); err != nil {
 			r.log.Warn("tmux runtime: shutdown frame not sent; killing the pane", "claim", loc.Claim, "pane", pane, "err", err)
 		} else {

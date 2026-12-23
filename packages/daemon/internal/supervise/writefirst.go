@@ -125,6 +125,7 @@ func (m *Machine) recorded(ctx context.Context, err error) {
 	m.awaitingRecord = afterRecord{}
 	switch {
 	case err == nil:
+		m.claim.TmuxStopOnWrite = nil
 		m.act(ctx, after)
 	case errors.Is(err, errWritesWait):
 		m.holdAfterRecord(after)

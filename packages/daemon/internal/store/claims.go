@@ -1700,6 +1700,24 @@ func (s *Store) ClearGitHubRoleEnd(ctx context.Context, token claim.Token, end s
 	return err
 }
 
+// PendingTmuxStops returns exact locators kept by failed claims that no longer
+// hold their pane in the active locator.
+func (s *Store) PendingTmuxStops(ctx context.Context, project string) ([]runtime.Locator, error) {
+	rows, err := s.pool.Query(ctx, `select locator from pending_tmux_stops
+		where project = $1 order by enrollment_id`, project)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[runtime.Locator])
+}
+
+// ClearPendingTmuxStop acknowledges only the exact locator that was stopped.
+func (s *Store) ClearPendingTmuxStop(ctx context.Context, loc runtime.Locator) error {
+	_, err := s.pool.Exec(ctx, `delete from pending_tmux_stops
+		where enrollment_id = $1 and locator = $2::jsonb`, loc.GitHubEnrollmentID, loc)
+	return err
+}
+
 // MarkDeliveryRan records that the result of the prompt whose turn the claim's delivery's
 // confirmation took said that turn ran with no provider error (supervise.Delivery.Ran,
 // carried_ran), and writes nothing else of the row: it is the machine's write of a prompt's clean

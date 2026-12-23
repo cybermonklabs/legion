@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -299,6 +300,33 @@ func TestCurrentPodShimReceivesNoWorkUntilEnrolled(t *testing.T) {
 	h.ready()
 	_ = h.handle(RequestDeliver{Claim: testToken, Task: "must wait for enrollment"})
 	h.wantPrompts(0)
+}
+
+func TestFailedTmuxClaimWritesExactStopWithClearedLocator(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.launch()
+	c := h.store.load(h.token)
+	c.Locator.Runtime = runtime.RuntimeTmux
+	c.Locator.GitHubEnrollmentID = "01234567-89ab-4cde-8123-0123456789ab"
+	want := *c.Locator
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	h.m.mu.Lock()
+	err := h.m.fail(h.ctx, FailureCause("fixture"), "failed with a running tmux pane")
+	h.m.unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := h.store.load(h.token)
+	if got.Locator != nil || got.State != StateFailed {
+		t.Fatalf("failure did not clear the locator: %+v", got.Locator)
+	}
+	if !reflect.DeepEqual(got.TmuxStopOnWrite, &want) {
+		t.Fatal("the failure write did not carry its exact tmux stop locator")
+	}
 }
 
 type tmuxRoleEnroller struct{ githubStepEnroller }

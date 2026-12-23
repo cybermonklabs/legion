@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -395,12 +396,23 @@ func (s *supervision) parkedWakes() (map[claim.Token]bool, int) {
 	return parked, refreshes
 }
 
+func (s *supervision) replayPendingTmuxStops(ctx context.Context) {
+	rt, ok := s.runtime.(*tmux.Runtime)
+	if !ok || s.supervisor.store == nil {
+		return
+	}
+	if err := rt.ReplayFailedTmuxStops(ctx, s.plan.project, s.supervisor.store); err != nil && ctx.Err() == nil {
+		s.log.Warn("retrying recorded tmux stops", "error", err)
+	}
+}
+
 // reconcileBootOrphans retries only the boot reconciliation, boundedly. A listing error does not
 // prove an unrecorded launch's pane is gone, so callers must not launch the claim again until this
 // returns true. Each attempt reads the claims as they are now: a later retry must know the claims
 // suspended or retired since boot as they are, not as the boot read them. It reads the live claims
 // alone (store.LiveClaims): the runtime is told of every claim that is not retired (knownClaims).
 func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
+	s.replayPendingTmuxStops(ctx)
 	for attempt := 1; attempt <= bootOrphanReconcileAttempts; attempt++ {
 		claims, err := s.supervisor.LiveClaims(ctx)
 		if err == nil {
@@ -480,6 +492,7 @@ func (s *supervision) sweepOnce(ctx context.Context) {
 		return
 	}
 	s.plan.release.sweep(func() {
+		s.replayPendingTmuxStops(ctx)
 		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(claims), orphanGrace); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile orphans", "error", err)
 		}

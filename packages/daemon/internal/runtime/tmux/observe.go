@@ -52,6 +52,34 @@ func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, erro
 	return out, nil
 }
 
+type failedTmuxStopStore interface {
+	PendingTmuxStops(context.Context, string) ([]runtime.Locator, error)
+	ClearPendingTmuxStop(context.Context, runtime.Locator) error
+}
+
+// ReplayFailedTmuxStops finishes write-first stops whose claim no longer holds
+// the active locator. Stop verifies the old pane before journaling revocation.
+func (r *Runtime) ReplayFailedTmuxStops(ctx context.Context, project string, store failedTmuxStopStore) error {
+	stops, err := store.PendingTmuxStops(ctx, project)
+	if err != nil {
+		return fmt.Errorf("read failed tmux stops: %w", err)
+	}
+	var failures []error
+	for _, loc := range stops {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		err := r.stopFailedTmuxLaunch(ctx, loc)
+		if err == nil {
+			err = store.ClearPendingTmuxStop(ctx, loc)
+		}
+		if err != nil {
+			failures = append(failures, fmt.Errorf("stop %s at %s: %w", loc.Claim, loc.Incarnation, err))
+		}
+	}
+	return errors.Join(failures...)
+}
+
 // Revoking a stopped pane must not hold up stops, launches or observations during a broker outage.
 func (r *Runtime) revokeStoppedGitHubLaunches(ctx context.Context) {
 	period := r.clock.NewTimer(r.probeInterval)

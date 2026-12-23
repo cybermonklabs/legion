@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -57,7 +58,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -76,7 +81,9 @@ const (
 	standinOMPRunfile    = "LEGION_TEST_STANDIN_OMP"
 )
 
-func TestMain(m *testing.M) { os.Exit(runRemovingTheStandins(m)) }
+func TestMain(m *testing.M) {
+	os.Exit(testpg.Main("legion_tmux_test", func() int { return runRemovingTheStandins(m) }))
+}
 
 // runRemovingTheStandins runs the package's tests and removes the stand-in binaries' directory
 // and the fake server runtimes' stub tmux (stubTmuxBin) afterwards. standins makes that directory
@@ -666,6 +673,17 @@ func (r *rig) newRuntime(adjust ...func(*Options)) *Runtime {
 
 func TestTmuxRevokesStoppedLaunchAfterRuntimeRestart(t *testing.T) {
 	t.Parallel()
+	testTmuxRevokesStoppedLaunchAfterRuntimeRestart(t, nil)
+}
+
+func TestTmuxRevokesStoppedLaunchAfterWriteFirstCrash(t *testing.T) {
+	t.Parallel()
+	testdb.RequireUnderBazel(t)
+	testTmuxRevokesStoppedLaunchAfterRuntimeRestart(t, testpg.CloneStore(t, "legion_tmux_test"))
+}
+
+func testTmuxRevokesStoppedLaunchAfterRuntimeRestart(t *testing.T, st *store.Store) {
+	t.Helper()
 	const oldID = "01234567-89ab-4cde-8123-0123456789ab"
 	const newID = "12345678-9abc-4def-8123-0123456789ab"
 	const terminalRefusal = `{"code":"ENROLLMENT_NOT_LIVE","error":"this enrollment is not live"}`
@@ -811,12 +829,53 @@ func TestTmuxRevokesStoppedLaunchAfterRuntimeRestart(t *testing.T) {
 	old := launch(r.rt, 1, oldID)
 	oldCopy := copyKey(oldID)
 	renew(oldID, oldCopy, http.StatusOK)
-	if err := r.rt.Suspend(ctx, old); err != nil {
-		t.Fatalf("suspend during Cipher outage: %v", err)
-	}
-	awaitGone(t, r.rt, old, "suspend")
-	if _, err := os.Stat(paneuser.GitHubLaunchKeyPath(r.stateDir, oldID)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("suspend did not remove the old launch key: %v", err)
+	journalEntry := filepath.Join(r.rt.gitHubRevocationDir(), oldID)
+	if st == nil {
+		if err := r.rt.Suspend(ctx, old); err != nil {
+			t.Fatalf("suspend during Cipher outage: %v", err)
+		}
+		awaitGone(t, r.rt, old, "suspend")
+		if _, err := os.Stat(paneuser.GitHubLaunchKeyPath(r.stateDir, oldID)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("suspend did not remove the old launch key: %v", err)
+		}
+	} else {
+		c := supervise.Claim{
+			Token: old.Claim, Project: r.project, Tree: "ACME-1", Issue: "ACME-1", Role: claim.RoleTester,
+			TreeEpoch: 1, Generation: 1, State: supervise.StateIdle, Locator: &old,
+		}
+		if err := st.PutClaim(ctx, c); err != nil {
+			t.Fatalf("write the running claim: %v", err)
+		}
+		c.State, c.Failure, c.Locator = supervise.StateFailed, "prompt failures ran out", nil
+		c.FailureCause, c.FailedAt = supervise.CauseProviderError, r.clock.Now()
+		wrong := old
+		wrong.Incarnation = ""
+		c.TmuxStopOnWrite = &wrong
+		if err := st.PutClaim(ctx, c); err == nil {
+			t.Fatal("committed a failed claim with an invalid stop locator")
+		}
+		if got, found, err := st.ReadClaim(ctx, c.Token); err != nil || !found || !reflect.DeepEqual(got.Locator, &old) {
+			t.Fatalf("refused stop also cleared the active locator: %+v, %t, %v", got.Locator, found, err)
+		}
+		c.TmuxStopOnWrite = &old
+		if err := st.PutClaim(ctx, c); err != nil {
+			t.Fatalf("commit the claim failure before killing tmux: %v", err)
+		}
+		got, found, err := st.ReadClaim(ctx, c.Token)
+		if err != nil || !found || got.State != supervise.StateFailed || got.Locator != nil {
+			t.Fatalf("read failed claim with cleared locator: found=%t state=%q locator=%+v err=%v", found, got.State, got.Locator, err)
+		}
+
+		// Keep the server up so the pane listing proves the kill without probing the old locator,
+		// which would write the journal entry that this crash prevents.
+		r.mustTmux("new-session", "-d", "-s", "crash-guard")
+		r.mustTmux("kill-pane", "-t", old.Tmux.Pane)
+		if panes := r.mustTmux("list-panes", "-a", "-F", "#{pane_id}"); slices.Contains(strings.Fields(panes), old.Tmux.Pane) {
+			t.Fatalf("old pane %s survived the kill", old.Tmux.Pane)
+		}
+		if _, err := os.Stat(journalEntry); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the crash should leave no revocation journal entry for %s: %v", oldID, err)
+		}
 	}
 	observe := func(rt *Runtime) func() {
 		t.Helper()
@@ -833,26 +892,48 @@ func TestTmuxRevokesStoppedLaunchAfterRuntimeRestart(t *testing.T) {
 			}
 		}
 	}
-	stopObserving := observe(r.rt)
-	var refusal *cipher.APIError
-	if err := testwait.Receive(t, "the stopped launch's first revoke", first); !errors.As(err, &refusal) || refusal.Status != http.StatusServiceUnavailable {
-		t.Fatalf("first revoke = %v, want HTTP 503", err)
+	if st == nil {
+		stopObserving := observe(r.rt)
+		defer stopObserving()
+		var refusal *cipher.APIError
+		if err := testwait.Receive(t, "the stopped launch's first revoke", first); !errors.As(err, &refusal) || refusal.Status != http.StatusServiceUnavailable {
+			t.Fatalf("first revoke = %v, want HTTP 503", err)
+		}
+		stopObserving()
 	}
-	stopObserving()
 	renew(oldID, oldCopy, http.StatusOK)
 
 	second := make(chan error, 1)
 	restarted := r.newRuntime(adjust(second))
-	launch(restarted, 2, newID)
+	replacement := launch(restarted, 2, newID)
 	newCopy := copyKey(newID)
+	renew(newID, newCopy, http.StatusOK)
+	if st != nil {
+		pending, err := st.PendingTmuxStops(ctx, r.project)
+		if err != nil || len(pending) != 1 || !reflect.DeepEqual(pending[0], old) {
+			t.Fatalf("pending stops = %+v, %v; want only the old launch %+v", pending, err, old)
+		}
+		if err := restarted.ReplayFailedTmuxStops(ctx, r.project, st); err != nil {
+			t.Fatalf("replay the old pane's stop: %v", err)
+		}
+		if entry, err := os.Stat(journalEntry); err != nil || !entry.IsDir() {
+			t.Fatalf("replayed stop did not journal enrollment %s: %v", oldID, err)
+		}
+		if left, err := st.PendingTmuxStops(ctx, r.project); err != nil || len(left) != 0 {
+			t.Fatalf("pending stops after acknowledgement: %+v, %v", left, err)
+		}
+	}
 	recovered.Store(true)
 	stopRestarted := observe(restarted)
 	defer stopRestarted()
 	if err := testwait.Receive(t, "the restarted runtime to revoke the stopped launch", second); err != nil {
 		t.Fatal(err)
 	}
-	renew(oldID, oldCopy, http.StatusUnauthorized)
 	renew(newID, newCopy, http.StatusOK)
+	if probe(t, restarted, replacement).Kind != runtime.Alive {
+		t.Fatal("replaying the old stop killed its replacement")
+	}
+	renew(oldID, oldCopy, http.StatusUnauthorized)
 }
 
 func testCipherBinary(t *testing.T) string {

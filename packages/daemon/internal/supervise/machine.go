@@ -526,6 +526,9 @@ type Claim struct {
 	Pending      *Delivery
 	// GitHubRoleEnds records exact broker ends owed by durable delivery retirements.
 	GitHubRoleEnds []GitHubRoleEnd
+	// TmuxStopOnWrite is a write-only stop command carried with a failed claim
+	// that no longer owns its running pane.
+	TmuxStopOnWrite *runtime.Locator `json:"-"`
 	// LastTurnStart and LastTurnEnd are when the agent last began a turn and when it last ended
 	// one, each zero until that event happens. This is the one list of who dates a turn's start,
 	// which the other places point to. A turn's start is when the daemon first learned of it: its
@@ -7265,6 +7268,9 @@ func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) erro
 	after := m.letGo(ctx, endFailed(why))
 	if loc != nil {
 		after.stops = []processStop{{loc: loc}}
+		if loc.Runtime == runtime.RuntimeTmux && loc.GitHubEnrollmentID != "" {
+			m.claim.TmuxStopOnWrite = loc
+		}
 	}
 	m.claim.State, m.claim.Failure = StateFailed, why
 	m.claim.FailureCause, m.claim.FailedAt = cause, m.deps.Clock.Now()
