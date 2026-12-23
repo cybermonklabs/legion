@@ -57,6 +57,7 @@ import {
 } from "./cluster";
 import type { DrivenClock } from "./driven-clock";
 import { REGISTRATION_STREAM } from "./frame-builders";
+import { serveRetries } from "./unavailable-retries";
 
 /** The room a cluster file's teardown keeps for its stand-ins' drains and its connections'
  *  closes, before the cluster's stop. */
@@ -467,6 +468,7 @@ export function sessionOptions(start: SessionStart): NativeSessionOptions {
   }
   const minter = start.minter ?? (isMinter(start.host) ? start.host : false);
   if (minter !== false) minter.mint(user.sid);
+  if (cluster.catchup !== undefined) serveRetries(cluster.catchup, user, start.clock);
   const { inboxPrefix: _inboxPrefix, ...connection } = cluster.sessionOptions(user.sid, user.ctx);
   return {
     session: user.sid,

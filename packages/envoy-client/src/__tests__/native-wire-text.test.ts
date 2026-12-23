@@ -11,9 +11,11 @@ import {
   roleSessionSubject,
   sessionServiceSubject,
 } from "@legion/contracts/envoy-native";
+import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import type { Msg, NatsConnection, Subscription } from "@nats-io/nats-core";
+import { catchupRigMissing, catchupService } from "../../test/native/catchup-service";
 import {
   nativeCluster,
   nativeClusterEnabled,
@@ -43,12 +45,15 @@ import type { AgentStreamControl, NativeSession } from "../native/session";
 // agent-stream control. A request's refused answer is dropped and counted, and the request stays
 // pending until its wait ends; a lenient reading would take the answer with the mark dropped or
 // the byte made U+FFFD. The service import passes one answer to each request, so each request
-// gets one. On the three-server cluster, with responders of the row's own in the store account.
-// Run it alone:
-// `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-wire-text.test.ts`.
+// gets one. On the three-server cluster: the answers come from responders of the row's own in the
+// store account, since neither the catch-up service nor the role service sends such bytes, and the
+// session that takes the agent-stream controls runs on the catch-up service
+// (test/native/catchup-service.ts), in a cluster of its own. Run it alone:
+// `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server LEGION_CATCHUP_RIG_BIN=<catchuprig> bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-wire-text.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-wire-text-host");
+const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
 
 const REQUESTS = sessionUser("sess-wire-requests");
 const CONTROL = sessionUser("sess-wire-control");
@@ -103,30 +108,23 @@ const REFUSED = {
 } as const;
 
 describe.skipIf(!nativeClusterEnabled)("the library's strict reading of wire text", () => {
-  const cluster = nativeCluster(clusterDirectory, { sessions: [REQUESTS, CONTROL] });
+  const cluster = nativeCluster(clusterDirectory, { sessions: [REQUESTS] });
   const inboxes: ContextInbox[] = [];
   const subscriptions: Subscription[] = [];
-  let harness: NatsConnection;
   let catchup: NatsConnection;
   let roles: NatsConnection;
-  let session: NativeSession | undefined;
 
   const open = clusterHooks(cluster, {
     async ready(store) {
-      harness = await store("harness");
       catchup = await store("catchup");
       roles = await store("roles");
     },
-    async close() {
-      await session?.close();
-    },
+    async close() {},
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     for (const subscription of subscriptions.splice(0)) subscription.unsubscribe();
     for (const inbox of inboxes.splice(0)) inbox.close();
-    await session?.close();
-    session = undefined;
   });
 
   /** REQUESTS' context inbox on a connection of its own, its waits on `clock`. It dials the server
@@ -319,34 +317,53 @@ describe.skipIf(!nativeClusterEnabled)("the library's strict reading of wire tex
       drops: none,
     });
   });
-
-  test("an agent-stream control with an invalid byte, or opening with a byte-order mark, is dropped and counted as a malformed one is, and the watch after them reaches the host", async () => {
-    const clock = drivenClock(START_MS);
-    const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
-    const controls: AgentStreamControl[] = [];
-    session = await startSession({
-      cluster,
-      user: CONTROL,
-      clock,
-      host,
-      controls,
-      servers: [serverOf(harness)],
-    });
-    const watch = JSON.stringify({ v: AGENT_STREAM_PROTOCOL, type: "watch" });
-    const subject = agentStreamControlSubject(CONTROL.sid);
-    harness.publish(
-      subject,
-      withInvalidByte(`{"v":${AGENT_STREAM_PROTOCOL},"type":"watch","note":"~"}`)
-    );
-    harness.publish(subject, withMark(watch));
-    harness.publish(subject, MALFORMED);
-    harness.publish(subject, watch);
-    await until("the watch after the refused controls", () => controls.length > 0);
-    expect(controls).toEqual([{ type: "watch" }]);
-    expect(session.counters().control).toEqual({
-      not_json: 3,
-      replyless_not_watch: 0,
-      request_not_decoded: 0,
-    });
-  });
 });
+
+(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
+  "the library's strict reading of an agent-stream control, on the catch-up service",
+  () => {
+    const service = catchupService(clusterDirectory);
+    const cluster = nativeCluster(clusterDirectory, { sessions: [CONTROL], catchup: service });
+    let harness: NatsConnection;
+    let session: NativeSession | undefined;
+
+    clusterHooks(cluster, {
+      async ready(store) {
+        harness = await store("harness");
+      },
+      async close() {
+        await session?.close();
+      },
+    });
+
+    test("an agent-stream control with an invalid byte, or opening with a byte-order mark, is dropped and counted as a malformed one is, and the watch after them reaches the host", async () => {
+      const clock = drivenClock(START_MS);
+      const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
+      const controls: AgentStreamControl[] = [];
+      session = await startSession({
+        cluster,
+        user: CONTROL,
+        clock,
+        host,
+        controls,
+        servers: [serverOf(harness)],
+      });
+      const watch = JSON.stringify({ v: AGENT_STREAM_PROTOCOL, type: "watch" });
+      const subject = agentStreamControlSubject(CONTROL.sid);
+      harness.publish(
+        subject,
+        withInvalidByte(`{"v":${AGENT_STREAM_PROTOCOL},"type":"watch","note":"~"}`)
+      );
+      harness.publish(subject, withMark(watch));
+      harness.publish(subject, MALFORMED);
+      harness.publish(subject, watch);
+      await until("the watch after the refused controls", () => controls.length > 0);
+      expect(controls).toEqual([{ type: "watch" }]);
+      expect(session.counters().control).toEqual({
+        not_json: 3,
+        replyless_not_watch: 0,
+        request_not_decoded: 0,
+      });
+    });
+  }
+);

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { agentSubject, legacyAgentSubject } from "@legion/contracts";
 import {
+  CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
+  decodeEnvoyContextRefusal,
   ENVOY_MAILBOXES_STREAM,
   formatNatsTimeStamp,
   sessionLiveSubject,
@@ -8,17 +10,22 @@ import {
   type TokenAnswer,
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
+import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { jetstream, jetstreamManager } from "@nats-io/jetstream";
 import type { NatsConnection } from "@nats-io/nats-core";
+import { catchupRigMissing, catchupService } from "../../test/native/catchup-service";
 import { type CatchupStandIn, catchupStandIn, changeOf } from "../../test/native/catchup-stand-in";
+import { failHistoryRead } from "../../test/native/catchup-states";
 import {
   mailboxesState,
   msgHeaders,
+  type NativeCluster,
   type NativeSessionUser,
   nativeCluster,
   nativeClusterEnabled,
+  type StoreUser,
   storeFanoutMarker,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
@@ -44,22 +51,29 @@ import {
   TOKEN,
   watchPosition,
 } from "../../test/native/session-harness";
+import { rowDrivesRetries } from "../../test/native/unavailable-retries";
+import { pauseQueue } from "../../test/native/work-queue";
 import { createConsumerDelivery } from "../consumer-delivery";
 import { nativePeriods } from "../native/clock";
 import { randomId128 } from "../native/ids";
 import { changeNativeScope, returnToLegacy } from "../native/scope";
 import { type AgentStreamControl, headerEntries, type NativeSession } from "../native/session";
 
-// A change of scope's merged view on the three-server cluster, with a catch-up stand-in that
-// applies the merged view's floors and filter and stores each registration's marker as fan-out
-// applies it: the three native moves of a change of scope and the return to the legacy path, the
-// watermark and answer-side retention gap cases a change of scope reads, and the writes that
-// handle nothing (outcome `accounted`): the watermark, a merged read's tail past the copies its
-// view excludes, and a marker that carries nothing for the host. Run it alone:
-// `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-merged-view-scope.test.ts`.
+// A change of scope's merged view on the three-server cluster. Two native moves of a change of
+// scope run on the catch-up service (test/native/catchup-service.ts), in a cluster of their own,
+// where the rig stores each registration's marker as fan-out applies it. The rest run with a
+// catch-up stand-in that applies the merged view's floors and filter and stores each
+// registration's marker as fan-out applies it: the move whose registration answer is held after
+// its commit, which the service does not give; the return to the legacy path; the watermark and
+// answer-side retention gap cases a change of scope reads; and the writes that handle nothing
+// (outcome `accounted`): the watermark, a merged read's tail past the copies its view excludes,
+// and a marker that carries nothing for the host. Run it alone:
+// `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server LEGION_CATCHUP_RIG_BIN=<catchuprig> bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-merged-view-scope.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-merged-view-host");
+const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
+const onService = nativeClusterEnabled ? catchupGate.describe : describe.skip;
 
 const ALPHA = "ALPHA";
 const BRAVO = "BRAVO";
@@ -116,6 +130,7 @@ const X12 = scoped(LATER_LOSS, BRAVO);
 const N12 = scoped(LATER_LOSS, ALPHA, BRAVO);
 
 const HOUR_MS = 60 * 60 * 1000;
+const periods = nativePeriods();
 
 /** Direct mail to session `sid` under `project`, of source sequence `source`. */
 function direct(sid: string, project: string, label: string, source: bigint): CopyOptions {
@@ -128,87 +143,62 @@ function direct(sid: string, project: string, label: string, source: bigint): Co
   };
 }
 
-describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => {
-  const cluster = nativeCluster(clusterDirectory, {
-    sessions: [
-      W1,
-      O1,
-      N1,
-      O2,
-      N2,
-      O3,
-      N3,
-      L1,
-      L2,
-      X5,
-      O5,
-      N5,
-      O6,
-      N6,
-      O7,
-      N7,
-      O8,
-      N8,
-      X9,
-      N9,
-      X10,
-      N10,
-      X11,
-      N11,
-      X12,
-      N12,
-    ].map((each) => each.user),
-  });
-  const periods = nativePeriods();
+/** One context's clock, host and agent-stream controls. */
+interface Run {
+  readonly clock: DrivenClock;
+  readonly host: HostStandIn;
+  readonly controls: AgentStreamControl[];
+}
+
+/** A run on a clock of its own, with `host`, or a host of its own on `directory` (a new one
+ *  unless given), whose durable record every host made on that directory shares. */
+function run(options: { readonly host?: HostStandIn; readonly directory?: string } = {}): Run {
+  const clock = drivenClock(START_MS);
+  const directory = options.directory ?? hostDirectory();
+  return {
+    clock,
+    host: options.host ?? hostStandIn({ directory, now: () => clock.now() }),
+    controls: [],
+  };
+}
+
+/**
+ * Registers `cluster`'s start and stop in the describe that calls it, gives `options.ready` the
+ * harness connection it opens, closes each row's sessions after the row and then runs
+ * `options.afterRow`, and returns the helpers the rows of both catch-up modes share.
+ * `options.reads` gives the bodies of the catch-up reads a context sent, in order.
+ */
+function scopeRows(
+  cluster: NativeCluster,
+  options: {
+    readonly ready: (
+      harness: NatsConnection,
+      store: (user: StoreUser) => Promise<NatsConnection>
+    ) => Promise<void>;
+    readonly afterRow?: () => Promise<void>;
+    readonly reads: (user: NativeSessionUser) => readonly unknown[];
+  }
+) {
   const sessions: NativeSession[] = [];
   let harness: NatsConnection;
-  let catchupConnection: NatsConnection;
-  let catchup: CatchupStandIn;
-  /** The catch-up stand-in's own clock, which neither a session nor a host reads. */
-  let catchupNow = CATCHUP_START_MS;
 
   const open = clusterHooks(cluster, {
     async ready(store) {
       harness = await store("harness");
-      catchupConnection = await store("catchup");
+      await options.ready(harness, store);
     },
     async close() {
       await Promise.all(sessions.splice(0).map((session) => session.close()));
     },
   });
 
-  // A row's session can end before it reaches a knob the row set, a hold of its first read say; a
-  // stand-in of the row's own ends that knob with the row instead of holding the next row's request.
-  beforeEach(async () => {
-    catchup = await catchupStandIn({ connection: catchupConnection, now: () => catchupNow });
-  });
-
   afterEach(async () => {
     try {
       await Promise.all(sessions.splice(0).map((session) => session.close()));
     } finally {
-      await catchup?.close();
+      await options.afterRow?.();
     }
   });
-
-  /** One context's clock, host and agent-stream controls. */
-  interface Run {
-    readonly clock: DrivenClock;
-    readonly host: HostStandIn;
-    readonly controls: AgentStreamControl[];
-  }
-
-  /** A run on a clock of its own, with `host`, or a host of its own on `directory` (a new one
-   *  unless given), whose durable record every host made on that directory shares. */
-  function run(options: { readonly host?: HostStandIn; readonly directory?: string } = {}): Run {
-    const clock = drivenClock(START_MS);
-    const directory = options.directory ?? hostDirectory();
-    return {
-      clock,
-      host: options.host ?? hostStandIn({ directory, now: () => clock.now() }),
-      controls: [],
-    };
-  }
 
   /** Starts `context`'s session as an ordinary context. */
   async function begin(context: Scoped, on: Run): Promise<NativeSession> {
@@ -246,20 +236,46 @@ describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => 
   /** The catch-up reads `context` sent: true for a merged-view read, false for its own
    *  mailbox's. */
   function readForms(context: Scoped): boolean[] {
-    return catchup
-      .requestsOf("catchup", context.user)
-      .map((record) => record.request !== undefined && "read_seq" in record.request);
+    return options
+      .reads(context.user)
+      .map((body) => typeof body === "object" && body !== null && "read_seq" in body);
   }
 
-  /** Stores `options`' copy on each of `contexts`' mailboxes, as fan-out copies one source to
-   *  each context it reaches, and returns the copies in that order. */
-  async function storeTwins(options: CopyOptions, ...contexts: Scoped[]) {
+  /** Stores `copy` on each of `contexts`' mailboxes, as fan-out copies one source to each context
+   *  it reaches, and returns the copies in that order. */
+  async function storeTwins(copy: CopyOptions, ...contexts: Scoped[]) {
     const copies = [];
     for (const context of contexts) {
-      copies.push(await storeCopy(cluster, harness, context.user, options));
+      copies.push(await storeCopy(cluster, harness, context.user, copy));
     }
     return copies;
   }
+
+  return { open, begin, move, readForms, storeTwins };
+}
+
+/** Whether `answer`, a change's answer, refuses it unavailable. */
+function unavailable(answer: string | undefined): boolean {
+  try {
+    return answer !== undefined && decodeEnvoyContextRefusal(answer).refused === "unavailable";
+  } catch {
+    return false;
+  }
+}
+
+onService("a change of scope's merged view, on the catch-up service", () => {
+  const service = catchupService(clusterDirectory);
+  const cluster = nativeCluster(clusterDirectory, {
+    sessions: [W1, O1, N1, O3, N3].map((each) => each.user),
+    catchup: service,
+  });
+  let harness: NatsConnection;
+  const { open, begin, move, readForms, storeTwins } = scopeRows(cluster, {
+    ready: async (opened) => {
+      harness = opened;
+    },
+    reads: (user) => service.requestsOf("catchup", user).map((request) => request.body),
+  });
 
   test("W{A,B} leaves B10 unread and O{A} handles A20; N{A,B,C} reads B10 and A20 through its merged view in stream order before its own C30, handles no live copy before its registration marker, and reads no other mailbox after it", async () => {
     const o = run();
@@ -267,49 +283,180 @@ describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => 
     const [b10] = await storeTwins(direct(WIDEN, BRAVO, "B10", 10n), W1);
     const old = await begin(O1, o);
     // O's marker comes before A20, so O takes A20 after its activation point and reads no twin.
-    await until("O's registration stored", () => catchup.registered(O1.user.sid, O1.user.ctx)[0]);
+    await until("O's registration marker stored", () => service.markersOf(O1.user)[0]);
     const [a20, a20w] = await storeTwins(direct(WIDEN, ALPHA, "A20", 20n), O1, W1);
     await positionWhen(harness, O1.user, "O's A20 durable", (p) => p.mailbox_seq === a20?.seq);
     const from = shared.events().length;
-    // N's tail answer waits, so its marker's and C30's live frames reach it before it reads.
+    // N's first read waits on the service's work queue, so its marker's and C30's live frames
+    // reach it before it reads.
     const n = run({ host: shared });
     const seen = await observe(cluster, open, N1.user);
-    catchup.hold("tail");
-    const change = await move(old, N1, n);
-    const [c30] = await storeTwins(direct(WIDEN, CHARLIE, "C30", 30n), N1);
-    // N's registration marker is C30's predecessor on N's mailbox.
-    await until("N's marker and C30 on its live subject", () =>
-      observedEach(seen, [c30?.previous ?? 0, c30?.seq ?? 0])
+    const queue = await pauseQueue(harness, (await service.layout()).plan);
+    try {
+      const change = await move(old, N1, n);
+      await until("N's registration marker stored", () => service.markersOf(N1.user)[0]);
+      const [c30] = await storeTwins(direct(WIDEN, CHARLIE, "C30", 30n), N1);
+      // N's registration marker is C30's predecessor on N's mailbox.
+      await until("N's marker and C30 on its live subject", () =>
+        observedEach(seen, [c30?.previous ?? 0, c30?.seq ?? 0])
+      );
+      await fence(harness, WIDEN, n.controls);
+      expect(called(shared, WIDEN, from)).toEqual([]);
+      await queue.resume();
+      await until("C30 handled", () => called(shared, WIDEN, from).includes(c30?.digest ?? ""));
+      expect(called(shared, WIDEN, from)).toEqual([b10?.digest, a20w?.digest, c30?.digest]);
+      expect(answered(shared, WIDEN, a20?.digest ?? "")).toEqual(["applied", "already-applied"]);
+      expect(answered(shared, WIDEN, b10?.digest ?? "")).toEqual(["applied"]);
+      expect(change.context.counters().frames.before_activation).toBe(2);
+      expect(service.requestsOf("catchup", N1.user)[0]?.body).toMatchObject({ read_seq: 0 });
+      // After its marker N takes its own subject's live copies and reads no other mailbox.
+      const [, b50] = await storeTwins(direct(WIDEN, BRAVO, "B50", 50n), W1, N1);
+      await until("B50 handled", () => called(shared, WIDEN, from).includes(b50?.digest ?? ""));
+      expect(
+        readForms(N1)
+          .slice(1)
+          .every((merged) => !merged)
+      ).toBe(true);
+      expect(change.context.counters().frames.before_activation).toBe(2);
+      const position = await positionWhen(
+        harness,
+        N1.user,
+        "N's B50",
+        (p) => p.mailbox_seq === b50?.seq
+      );
+      // N's own source, never O's.
+      expect(position).toMatchObject({ source_stream_id: SOURCE_STREAM, source_seq: 50 });
+      const retirement = await settled("O's retirement", change.retirement);
+      expect(retirement.retired).toBe(true);
+      expect(await old.ended).toEqual({ reason: "ended" });
+    } finally {
+      await queue.resume();
+    }
+  });
+
+  test("O{A} with backlog before N's cut: N's merged view takes the backlog, and N handles live copies while O's retirement is refused and sent again on O's clock", async () => {
+    const directory = hostDirectory();
+    const o = run({ directory });
+    const old = await begin(O3, o);
+    // The rig stores O's marker once the service commits O's registration, which can come after
+    // O's first read: O takes its backlog live only past that marker.
+    await positionWhen(harness, O3.user, "O activated", (p) => p.read_seq > 0);
+    // O's host holds each call open, so O handles none of its backlog, and O's hand-over, which
+    // waits for the calls its host holds, comes only once the row answers them.
+    o.host.holdCalls(true);
+    const [a40] = await storeTwins(direct(BACKLOG, ALPHA, "A40", 40n), O3);
+    const [a41] = await storeTwins(direct(BACKLOG, ALPHA, "A41", 41n), O3);
+    await until("O's host holds A40", () => o.host.heldCalls().includes(a40?.digest ?? ""));
+    // N's host shares O's durable record, and its authority answers.
+    const n = run({ directory });
+    const nHost = n.host;
+    // The row times the retries of the `unavailable` answers it makes the service give.
+    rowDrivesRetries(o.clock);
+    rowDrivesRetries(n.clock);
+    const changing = move(old, N3, n);
+    await until("N's registration marker stored", () => service.markersOf(N3.user)[0]);
+    // While ENVOY_NOTIFICATIONS' history is unreadable the service answers O's retirement, which
+    // the hand-over sends, unavailable, and N's first tail check too.
+    const restore = await failHistoryRead(harness);
+    let retires: readonly { readonly answer: string | undefined }[];
+    try {
+      o.host.answerHeld(a40?.digest ?? "", "wait");
+      await until(
+        "O's retirement and N's tail check answered",
+        () =>
+          service.requestsOf("retire", O3.user)[0]?.answer !== undefined &&
+          service.requestsOf("tail", N3.user)[0]?.answer !== undefined
+      );
+      retires = service.requestsOf("retire", O3.user);
+    } finally {
+      await restore();
+    }
+    expect(unavailable(retires[0]?.answer)).toBe(true);
+    const change = await settled("the change of scope", changing);
+    await until("N's tail check retry armed", () =>
+      n.clock.pending().some((timer) => timer.ms === CATCHUP_UNAVAILABLE_RETRY_AFTER_MS)
     );
-    await fence(harness, WIDEN, n.controls);
-    expect(called(shared, WIDEN, from)).toEqual([]);
-    catchup.release("tail");
-    await until("C30 handled", () => called(shared, WIDEN, from).includes(c30?.digest ?? ""));
-    expect(called(shared, WIDEN, from)).toEqual([b10?.digest, a20w?.digest, c30?.digest]);
-    expect(answered(shared, WIDEN, a20?.digest ?? "")).toEqual(["applied", "already-applied"]);
-    expect(answered(shared, WIDEN, b10?.digest ?? "")).toEqual(["applied"]);
-    expect(change.context.counters().frames.before_activation).toBe(2);
-    expect(catchup.requestsOf("catchup", N1.user)[0]?.request).toMatchObject({ read_seq: 0 });
-    // After its marker N takes its own subject's live copies and reads no other mailbox.
-    const [, b50] = await storeTwins(direct(WIDEN, BRAVO, "B50", 50n), W1, N1);
-    await until("B50 handled", () => called(shared, WIDEN, from).includes(b50?.digest ?? ""));
-    expect(
-      readForms(N1)
-        .slice(1)
-        .every((merged) => !merged)
-    ).toBe(true);
-    expect(change.context.counters().frames.before_activation).toBe(2);
-    const position = await positionWhen(
-      harness,
-      N1.user,
-      "N's B50",
-      (p) => p.mailbox_seq === b50?.seq
+    n.clock.advance(CATCHUP_UNAVAILABLE_RETRY_AFTER_MS);
+    await until("the backlog handled by N", () =>
+      [a40, a41].every((copy) => answered(nHost, BACKLOG, copy?.digest ?? "").includes("applied"))
     );
-    // N's own source, never O's.
-    expect(position).toMatchObject({ source_stream_id: SOURCE_STREAM, source_seq: 50 });
+    const [a50] = await storeTwins(direct(BACKLOG, ALPHA, "A50", 50n), N3);
+    await until("live A50 handled", () =>
+      answered(nHost, BACKLOG, a50?.digest ?? "").includes("applied")
+    );
+    // The retirement is still refused and waits on O's clock: it blocked nothing.
+    expect(service.requestsOf("retire", O3.user)).toHaveLength(1);
+    expect(readForms(N3)[0]).toBe(true);
+    const restoreAgain = await failHistoryRead(harness);
+    try {
+      o.clock.advance(CATCHUP_UNAVAILABLE_RETRY_AFTER_MS);
+      await until(
+        "the retirement sent again and answered",
+        () => service.requestsOf("retire", O3.user)[1]?.answer
+      );
+    } finally {
+      await restoreAgain();
+    }
+    expect(unavailable(service.requestsOf("retire", O3.user)[1]?.answer)).toBe(true);
+    o.clock.advance(CATCHUP_UNAVAILABLE_RETRY_AFTER_MS);
     const retirement = await settled("O's retirement", change.retirement);
+    expect(retirement.attempts.map((attempt) => attempt.type)).toEqual([
+      "answer",
+      "answer",
+      "answer",
+    ]);
     expect(retirement.retired).toBe(true);
+    expect(new Set(retirement.attempts.map((attempt) => attempt.requestId)).size).toBe(1);
     expect(await old.ended).toEqual({ reason: "ended" });
+  });
+});
+
+describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => {
+  const cluster = nativeCluster(clusterDirectory, {
+    sessions: [
+      O2,
+      N2,
+      L1,
+      L2,
+      X5,
+      O5,
+      N5,
+      O6,
+      N6,
+      O7,
+      N7,
+      O8,
+      N8,
+      X9,
+      N9,
+      X10,
+      N10,
+      X11,
+      N11,
+      X12,
+      N12,
+    ].map((each) => each.user),
+  });
+  let harness: NatsConnection;
+  let catchupConnection: NatsConnection;
+  let catchup: CatchupStandIn;
+  /** The catch-up stand-in's own clock, which neither a session nor a host reads. */
+  let catchupNow = CATCHUP_START_MS;
+  const { begin, move, readForms, storeTwins } = scopeRows(cluster, {
+    ready: async (opened, store) => {
+      harness = opened;
+      catchupConnection = await store("catchup");
+    },
+    afterRow: async () => {
+      await catchup?.close();
+    },
+    reads: (user) => catchup.requestsOf("catchup", user).map((record) => record.request),
+  });
+
+  // A row's session can end before it reaches a knob the row set, a hold of its first read say; a
+  // stand-in of the row's own ends that knob with the row instead of holding the next row's request.
+  beforeEach(async () => {
+    catchup = await catchupStandIn({ connection: catchupConnection, now: () => catchupNow });
   });
 
   test("O{A} to N{A,B} with B25 between N's cut and O's last handled copy A30: N's merged view hands its host B25 and then A30, which its digest record answers already-applied", async () => {
@@ -344,56 +491,6 @@ describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => 
     } finally {
       watch.stop();
     }
-  });
-
-  test("O{A} with backlog before N's cut: N's merged view takes the backlog, and N handles live copies while O's retirement is refused and sent again on O's clock", async () => {
-    const directory = hostDirectory();
-    const o = run({ directory });
-    const old = await begin(O3, o);
-    await until("O's first read", () => catchup.requestsOf("catchup", O3.user).length > 0);
-    // O's host is away, so O handles none of its backlog.
-    o.host.authorityUnavailable(true);
-    const [a40] = await storeTwins(direct(BACKLOG, ALPHA, "A40", 40n), O3);
-    const [a41] = await storeTwins(direct(BACKLOG, ALPHA, "A41", 41n), O3);
-    // Up to 16 handle calls are out at once, so A41 may be asked before A40's `wait` comes back.
-    await until(
-      "O's host asked for A40",
-      () =>
-        answered(o.host, BACKLOG, a40?.digest ?? "").length > 0 &&
-        [a40, a41].every(
-          (copy) => !answered(o.host, BACKLOG, copy?.digest ?? "").includes("applied")
-        )
-    );
-    catchup.refuse("retire", { refused: "unavailable", retry_after_ms: 1_000 }, 2);
-    // N's host shares O's durable record, and its authority answers.
-    const n = run({ directory });
-    const nHost = n.host;
-    const change = await move(old, N3, n);
-    await until("the backlog handled by N", () =>
-      [a40, a41].every((copy) => answered(nHost, BACKLOG, copy?.digest ?? "").includes("applied"))
-    );
-    const [a50] = await storeTwins(direct(BACKLOG, ALPHA, "A50", 50n), N3);
-    await until("live A50 handled", () =>
-      answered(nHost, BACKLOG, a50?.digest ?? "").includes("applied")
-    );
-    // The retirement is still refused and waits on O's clock: it blocked nothing.
-    expect(catchup.requestsOf("retire", O3.user)).toHaveLength(1);
-    expect(readForms(N3)[0]).toBe(true);
-    o.clock.advance(1_000);
-    await until(
-      "the retirement sent again",
-      () => catchup.requestsOf("retire", O3.user).length === 2
-    );
-    o.clock.advance(1_000);
-    const retirement = await settled("O's retirement", change.retirement);
-    expect(retirement.attempts.map((attempt) => attempt.type)).toEqual([
-      "answer",
-      "answer",
-      "answer",
-    ]);
-    expect(retirement.retired).toBe(true);
-    expect(new Set(retirement.attempts.map((attempt) => attempt.requestId)).size).toBe(1);
-    expect(await old.ended).toEqual({ reason: "ended" });
   });
 
   // The library has no legacy transport: on the move to the legacy path it gives the legacy relay

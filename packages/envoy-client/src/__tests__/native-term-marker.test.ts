@@ -9,11 +9,12 @@ import {
   sessionLiveSubject,
   sessionMailboxSubject,
 } from "@legion/contracts/envoy-native";
+import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { jetstreamManager } from "@nats-io/jetstream";
 import type { NatsConnection } from "@nats-io/nats-core";
-import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
+import { catchupRigMissing, catchupService } from "../../test/native/catchup-service";
 import {
   mailboxesState,
   msgHeaders,
@@ -47,19 +48,20 @@ import { randomId128 } from "../native/ids";
 import type { AgentStreamControl, NativeSession } from "../native/session";
 
 // Cases (2) and (3) of the withheld-and-term check on the three-server cluster with the real
-// ENVOY_MAILBOXES republish, the catch-up stand-in and a host stand-in that records each call: a
-// term marker that fan-out stores, built by the contracts' marker builder with kind term and an
-// Envoy-Mailbox-Predecessor naming the subject's last copy, and a copy after it naming the marker,
-// are taken live by their predecessors: the host gets the copy once and nothing for the marker,
-// mailbox_seq passes the marker, and no catch-up read is sent; a term marker under another
-// mailbox_stream_id is dropped as a copy of another identity is, and moves no position; a live
-// copy whose Envoy-Mailbox-Predecessor does not parse is dropped and counted before any catch-up
-// read, reaches no host and moves no position, and a copy with no such header is taken. Run it
-// alone:
-// `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 src/__tests__/native-term-marker.test.ts`.
+// ENVOY_MAILBOXES republish, the catch-up service (test/native/catchup-service.ts) and a host
+// stand-in that records each call: a term marker that fan-out stores, built by the contracts'
+// marker builder with kind term and an Envoy-Mailbox-Predecessor naming the subject's last copy,
+// and a copy after it naming the marker, are taken live by their predecessors: the host gets the
+// copy once and nothing for the marker, mailbox_seq passes the marker, and no catch-up read is
+// sent; a term marker under another mailbox_stream_id is dropped as a copy of another identity
+// is, and moves no position; a live copy whose Envoy-Mailbox-Predecessor does not parse is
+// dropped and counted before any catch-up read, reaches no host and moves no position, and a copy
+// with no such header is taken. Run it alone:
+// `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server LEGION_CATCHUP_RIG_BIN=<catchuprig> bun test --timeout 45000 src/__tests__/native-term-marker.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-term-marker-host");
+const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** No heartbeat or presence put falls due, so no tail check reads catch-up during a row. */
@@ -69,27 +71,27 @@ const TERM = sessionUser("sess-term-live");
 const OTHER = sessionUser("sess-term-other-identity");
 const UNPARSED = sessionUser("sess-term-unparsed");
 
-describe.skipIf(!nativeClusterEnabled)(
+(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
   "a session mailbox's term marker and predecessor header",
   () => {
-    const cluster = nativeCluster(clusterDirectory, { sessions: [TERM, OTHER, UNPARSED] });
+    const service = catchupService(clusterDirectory);
+    const cluster = nativeCluster(clusterDirectory, {
+      sessions: [TERM, OTHER, UNPARSED],
+      catchup: service,
+    });
     const sessions: NativeSession[] = [];
     let harness: NatsConnection;
-    let catchup: CatchupStandIn;
 
     clusterHooks(cluster, {
       async ready(store) {
         harness = await store("harness");
-        catchup = await catchupStandIn({ connection: await store("catchup") });
       },
       async close() {
         await Promise.all(sessions.splice(0).map((session) => session.close()));
-        await catchup?.close().catch(() => {});
       },
     });
 
     afterEach(async () => {
-      catchup.release();
       await Promise.all(sessions.splice(0).map((session) => session.close()));
     });
 
@@ -116,7 +118,7 @@ describe.skipIf(!nativeClusterEnabled)(
       });
       sessions.push(session);
       await positionWhen(harness, user, "the context activated", (p) => p.read_seq > 0);
-      return { host, session, controls, reads: catchup.requestsOf("catchup", user).length };
+      return { host, session, controls, reads: service.requestsOf("catchup", user).length };
     }
 
     /** The headers fan-out writes on a term marker of `user`'s mailbox under `identity`
@@ -167,6 +169,9 @@ describe.skipIf(!nativeClusterEnabled)(
         "the first copy handled",
         (p) => p.mailbox_seq === first.seq
       );
+      // The service challenges a new context's first registration, and the host's report of that
+      // challenge is a call too: the host's calls are counted from the term marker's run on.
+      const from = run.host.events().length;
       const watch = await watchPosition(harness, TERM);
       try {
         const term = await storeTerm(TERM);
@@ -184,9 +189,12 @@ describe.skipIf(!nativeClusterEnabled)(
         });
         expect(shown(run.host, TERM.sid)).toEqual([first.digest, after.digest]);
         expect(
-          run.host.events().filter((event) => event.step === "called" && event.item !== "context")
-        ).toHaveLength(2);
-        expect(catchup.requestsOf("catchup", TERM)).toHaveLength(run.reads);
+          run.host
+            .events()
+            .slice(from)
+            .filter((event) => event.step === "called" && event.item !== "context")
+        ).toHaveLength(1);
+        expect(service.requestsOf("catchup", TERM)).toHaveLength(run.reads);
         expect(run.session.counters().frames).toMatchObject({
           invalid_header: 0,
           other_identity: 0,
@@ -256,7 +264,7 @@ describe.skipIf(!nativeClusterEnabled)(
         () => run.session.counters().frames.invalid_header === dropped + 1
       );
       await fence(harness, UNPARSED.sid, run.controls);
-      expect(catchup.requestsOf("catchup", UNPARSED)).toHaveLength(run.reads);
+      expect(service.requestsOf("catchup", UNPARSED)).toHaveLength(run.reads);
       expect((await readPosition(harness, UNPARSED))?.position).toEqual(before);
       expect(shown(run.host, UNPARSED.sid)).toEqual([first.digest]);
       const next = await storeCopy(cluster, harness, UNPARSED, { label: "with no header" });

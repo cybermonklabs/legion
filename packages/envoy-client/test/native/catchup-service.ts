@@ -173,7 +173,7 @@ export interface QueuedStore {
   readonly requestId: string | undefined;
 }
 
-/** How the service's rig plays fan-out's part. */
+/** How the rig runs the service and plays fan-out's part. */
 export interface CatchupServiceOptions {
   /**
    * Whether the rig stores the marker of each registration the service commits in the context's
@@ -183,6 +183,12 @@ export interface CatchupServiceOptions {
    * its registration's marker. Yes unless given; `leaveUnmarked` turns it off for one context.
    */
   readonly markRegistrations?: boolean;
+  /**
+   * The sender rate the service's reservations count by, in its own settings
+   * (ENVOY_SENDER_MESSAGES_PER_MINUTE, and ENVOY_SENDER_MESSAGE_BURST, which is the rate unless
+   * given): none unless given, and with none the service answers every reservation uncounted.
+   */
+  readonly senderRate?: { readonly perMinute: number; readonly burst?: number };
 }
 
 export interface CatchupService {
@@ -266,6 +272,16 @@ function requestBody(message: Msg): Pick<ServedRequest, "body" | "requestId"> {
       ? body.request_id
       : undefined;
   return { body, requestId };
+}
+
+/** The program's settings of `rate`: none for no rate. The plan names no sender-rate setting, so
+ *  these are the names `bus.ParseSenderLimit` reads (packages/envoy/internal/bus/settings.go). */
+function senderRateSettings(rate: CatchupServiceOptions["senderRate"]): Record<string, string> {
+  if (rate === undefined) return {};
+  return {
+    ENVOY_SENDER_MESSAGES_PER_MINUTE: String(rate.perMinute),
+    ...(rate.burst === undefined ? {} : { ENVOY_SENDER_MESSAGE_BURST: String(rate.burst) }),
+  };
 }
 
 /**
@@ -505,6 +521,7 @@ export function catchupService(
           [settings.context_cap]: String(plan.context_cap),
           [settings.dispatch_health_url]: new URL("/healthz", dispatch.url).href,
           [settings.drain_limit]: `${DRAIN_LIMIT_MS}ms`,
+          ...senderRateSettings(options.senderRate),
         },
         stdin: "ignore",
         stdout: "pipe",

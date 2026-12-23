@@ -3,14 +3,19 @@ import { SUBJECT_MAX_BYTES } from "@legion/contracts";
 import {
   CATCHUP_LIMITS,
   CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
+  decodeCatchup,
   decodeCatchupTopicText,
+  decodeEnvoyContextCommitAnswer,
+  decodeEnvoyContextRefusal,
   envoyContextStagedKey,
   envoyContextTopicKey,
   envoyTopicDigest,
 } from "@legion/contracts/envoy-native";
+import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import type { NatsConnection } from "@nats-io/nats-core";
+import { catchupRigMissing, catchupService } from "../../test/native/catchup-service";
 import {
   type CatchupRequestRecord,
   type CatchupStandIn,
@@ -18,12 +23,14 @@ import {
   changeOf,
   type ServedVerb,
 } from "../../test/native/catchup-stand-in";
+import { failHistoryRead } from "../../test/native/catchup-states";
 import {
   type NativeSessionUser,
   nativeCluster,
   nativeClusterEnabled,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
+import { headRecords } from "../../test/native/context-heads";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { hostStandIn } from "../../test/native/host-stand-in";
 import {
@@ -35,6 +42,7 @@ import {
   sessionUser,
   startSession,
 } from "../../test/native/session-harness";
+import { rowDrivesRetries } from "../../test/native/unavailable-retries";
 import { nativePeriods } from "../native/clock";
 import type { NativeSession } from "../native/session";
 
@@ -45,12 +53,17 @@ import type { NativeSession } from "../native/session";
 // wait timed out, answered unavailable with its commit stored; and a follow in parts whose commit
 // is refused text_missing. The library sends nothing again before an interval ends, then a change
 // or a part request under the same change id, which takes effect once, and a tail check as a new
-// attempt. A registration refused text_missing or authority_missing is
-// native-merged-view-changes.test.ts's. Run it alone:
-// `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-store-answers.test.ts`.
+// attempt. On the catch-up service (test/native/catchup-service.ts), in a cluster of its own, a
+// follow over a registration that resolves unavailable is answered unavailable with the service's
+// own retry, and the library sends it again after that retry under the same change id. A
+// registration refused text_missing or authority_missing is native-merged-view-changes.test.ts's.
+// Run it alone:
+// `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server LEGION_CATCHUP_RIG_BIN=<catchuprig> bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-store-answers.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-store-answers-host");
+const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
+const onService = nativeClusterEnabled ? catchupGate.describe : describe.skip;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** No heartbeat and no presence put falls inside a row's moves of the clock. */
@@ -81,6 +94,7 @@ const HELD_TAIL = sessionUser("sess-answers-held-tail");
 const BUDGET = sessionUser("sess-answers-budget");
 const LANDING = sessionUser("sess-answers-landing");
 const TEXT = sessionUser("sess-answers-text-missing");
+const UNRESOLVED = sessionUser("sess-answers-unresolved");
 
 /** The keys the items of the part requests of `records` store, in order, as
  *  `envoy_context_records` names them. */
@@ -105,6 +119,31 @@ function textsOf(records: readonly CatchupRequestRecord[]): string[] {
       .filter((item) => item.kind === "topic_text")
       .map((item) => decodeCatchupTopicText(item.bytes))
   );
+}
+
+/**
+ * Holds that a context sent `sent` requests of a kind, which `count` counts now, the last refused
+ * with a wait of `ms`, and sends none again before that wait ends: the wait is armed, and once the
+ * clock stands 1 ms short of its end the wait is still armed and no request more was sent. Then
+ * the clock moves the last 1 ms.
+ */
+async function nothingSentBefore(
+  clock: DrivenClock,
+  harness: NatsConnection,
+  count: () => number,
+  sent: number,
+  ms: number
+): Promise<void> {
+  await requestsAnswered(clock, periods);
+  expect(count()).toBe(sent);
+  expect(clock.pending()).toContainEqual({ dueAt: clock.now() + ms, ms });
+  clock.advance(ms - 1);
+  // A request the move set off goes out in the turns before the round trip's answer.
+  await settled("a round trip of the harness's connection", harness.flush());
+  await requestsAnswered(clock, periods);
+  expect(count()).toBe(sent);
+  expect(clock.pending()).toContainEqual({ dueAt: clock.now() + 1, ms });
+  clock.advance(1);
 }
 
 describe.skipIf(!nativeClusterEnabled)("the store's unavailable and missing answers", () => {
@@ -170,29 +209,15 @@ describe.skipIf(!nativeClusterEnabled)("the store's unavailable and missing answ
     return started;
   }
 
-  /**
-   * Holds that `user`'s context sent `sent` requests of `verb`, the last refused with a wait of
-   * `ms`, and sends none again before that wait ends: the wait is armed, and once the clock stands
-   * 1 ms short of its end the wait is still armed and no request of `verb` more was sent. Then the
-   * clock moves the last 1 ms.
-   */
-  async function sendsNothingBefore(
+  /** `nothingSentBefore` of `user`'s requests of `verb`, as the stand-in counts them. */
+  function sendsNothingBefore(
     clock: DrivenClock,
     user: NativeSessionUser,
     verb: ServedVerb,
     sent: number,
     ms: number
   ): Promise<void> {
-    await requestsAnswered(clock, periods);
-    expect(catchup.requestsOf(verb, user)).toHaveLength(sent);
-    expect(clock.pending()).toContainEqual({ dueAt: clock.now() + ms, ms });
-    clock.advance(ms - 1);
-    // A request the move set off goes out in the turns before the round trip's answer.
-    await settled("a round trip of the harness's connection", harness.flush());
-    await requestsAnswered(clock, periods);
-    expect(catchup.requestsOf(verb, user)).toHaveLength(sent);
-    expect(clock.pending()).toContainEqual({ dueAt: clock.now() + 1, ms });
-    clock.advance(1);
+    return nothingSentBefore(clock, harness, () => catchup.requestsOf(verb, user).length, sent, ms);
   }
 
   test("a follow answered unavailable with the 10 s of a hold on its context is sent again only once those 10 s have passed, under the same change id and a new request id, and takes effect once", async () => {
@@ -373,5 +398,74 @@ describe.skipIf(!nativeClusterEnabled)("the store's unavailable and missing answ
     expect(catchup.keysStored(sid, ctx).filter((stored) => stored === key)).toHaveLength(2);
     expect(catchup.applied(sid, ctx)).toEqual([{ verb: "follow", topics: TOPICS, answer: commit }]);
     expect(catchup.follows(sid, ctx)).toEqual([SEED, ...TOPICS]);
+  });
+});
+
+onService("a follow over an unavailable registration, on the catch-up service", () => {
+  const service = catchupService(clusterDirectory);
+  const cluster = nativeCluster(clusterDirectory, { sessions: [UNRESOLVED], catchup: service });
+  const sessions: NativeSession[] = [];
+  let harness: NatsConnection;
+
+  clusterHooks(cluster, {
+    async ready(store) {
+      harness = await store("harness");
+    },
+    async close() {
+      await Promise.all(sessions.splice(0).map((session) => session.close()));
+    },
+  });
+
+  test("a follow over a registration that resolves unavailable is answered unavailable with the service's retry, sent again only once that retry has passed, under the same change id and a new request id, and takes effect once", async () => {
+    const clock = drivenClock(START_MS);
+    const host = hostStandIn({
+      directory: hostDirectory(),
+      now: () => clock.now(),
+      follows: [SEED],
+    });
+    const session = await startSession({ cluster, user: UNRESOLVED, clock, host, periods });
+    sessions.push(session);
+    // The row times the retry of the `unavailable` it makes the service answer.
+    rowDrivesRetries(clock);
+    await until("the context's first read", () => service.requestsOf("catchup", UNRESOLVED)[0]);
+    await requestsAnswered(clock, periods);
+    const restore = await failHistoryRead(harness);
+    const following = session.follow([TOPIC_A]);
+    const [refused] = await until("the follow answered", () => {
+      const asked = service.requestsOf("follow", UNRESOLVED);
+      return asked[0]?.answer === undefined ? undefined : asked;
+    });
+    await restore();
+    await nothingSentBefore(
+      clock,
+      harness,
+      () => service.requestsOf("follow", UNRESOLVED).length,
+      1,
+      CATCHUP_UNAVAILABLE_RETRY_AFTER_MS
+    );
+    const commit = await settled("the follow", following);
+
+    const sent = service.requestsOf("follow", UNRESOLVED);
+    expect(sent).toHaveLength(2);
+    expect(
+      sent.map(
+        (request) => decodeCatchup("CatchupFollowRequest", JSON.stringify(request.body)).change
+      )
+    ).toEqual([commit.change, commit.change]);
+    expect(sent[1]?.requestId).not.toBe(sent[0]?.requestId);
+    expect(decodeEnvoyContextRefusal(refused?.answer ?? "")).toEqual({
+      change: commit.change,
+      refused: "unavailable",
+      retry_after_ms: CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
+    });
+    const answer = await until("the retry's answer observed", () => sent[1]?.answer);
+    expect(decodeEnvoyContextCommitAnswer(answer)).toEqual(commit);
+    // A record that repeats the head in force names its change's revision; only the commit's own
+    // record names none.
+    const commits = (await headRecords(harness, UNRESOLVED))
+      .flatMap(({ head }) => (head === undefined ? [] : [head]))
+      .filter((head) => head.change.id === commit.change && head.change.identity.revision === null);
+    expect(commits).toHaveLength(1);
+    expect(new Set(commits[0]?.follows)).toEqual(new Set([SEED, TOPIC_A].map(envoyTopicDigest)));
   });
 });

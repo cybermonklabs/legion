@@ -1275,7 +1275,7 @@ const SWAPPED_EXPORTS = new Set(
 const NAMED_CASES: Readonly<Record<string, { readonly file: string; readonly row: string }>> = {
   CatchupContextCreation: {
     file: "native-report-before-replacement.test.ts",
-    row: "(7, codecs creation record) a registration in parts over a missing head writes the creation record and asks contextIsNew over its manifest's challenge; a later registration in parts a retirement lands under is reported, then sent again with acknowledges",
+    row: "(7, codecs creation record) a registration in parts over a missing head writes the creation record and asks contextIsNew over its manifest's challenge; a later registration in parts a retirement lands under between its first part and its manifest is reported, then sent again with acknowledges",
   },
   "frames.json#mailbox_predecessors": {
     file: "native-term-marker.test.ts",

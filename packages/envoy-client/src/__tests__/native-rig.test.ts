@@ -31,10 +31,12 @@ import {
   sessionReplyPrefix,
   sessionServiceSubject,
 } from "@legion/contracts/envoy-native";
+import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { jetstream, jetstreamManager } from "@nats-io/jetstream";
 import { type Msg, type NatsConnection, PermissionViolationError } from "@nats-io/nats-core";
+import { catchupRigMissing, catchupService } from "../../test/native/catchup-service";
 import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
 import {
   nativeCluster,
@@ -52,12 +54,14 @@ import { headerEntries } from "../native/session";
 
 // The rig the native library's tests run on, proved on itself: the three-server cluster in its two
 // accounts, the catch-up and role stand-ins on it, and the host stand-in's durable record. The
-// cluster runs under Docker with LEGION_E2E=1 (CI's envoy-client job), or from the nats-server
-// LEGION_NATS_SERVER_BIN names (an issue pod):
-// `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-rig.test.ts`.
+// session's grant runs with the catch-up service (test/native/catchup-service.ts) in a cluster of
+// its own. The cluster runs under Docker with LEGION_E2E=1 (CI's envoy-client job), or from the
+// nats-server LEGION_NATS_SERVER_BIN names (an issue pod):
+// `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server LEGION_CATCHUP_RIG_BIN=<catchuprig> bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-rig.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-host");
+const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
 
 const SID = "sess-native-rig";
 const CTX = contextId(SID, "session", false, ["INFRA"]);
@@ -79,13 +83,17 @@ function frameOf(message: Msg): NativeFrame {
   return decoded.value;
 }
 
+/** A tail request of the context, sent as the session's user. */
+function tail(connection: NatsConnection, requestId: string): Promise<Msg> {
+  return connection.request(
+    sessionServiceSubject("tail", SID, CTX),
+    encodeCatchup("CatchupTailRequest", { request_id: requestId }),
+    { timeout: timeLeft() }
+  );
+}
+
 describe.skipIf(!nativeClusterEnabled)("the native cluster and its stand-ins", () => {
-  const cluster = nativeCluster(clusterDirectory, {
-    sessions: [
-      { sid: SID, ctx: CTX },
-      { sid: SID, ctx: OTHER_CTX },
-    ],
-  });
+  const cluster = nativeCluster(clusterDirectory, { sessions: [{ sid: SID, ctx: CTX }] });
   let harness: NatsConnection;
   let catchup: CatchupStandIn | undefined;
   let roles: RoleStandIn | undefined;
@@ -110,8 +118,8 @@ describe.skipIf(!nativeClusterEnabled)("the native cluster and its stand-ins", (
   });
 
   /** A connection as the session context's user, closed by the teardown. */
-  async function session(ctx = CTX): Promise<NatsConnection> {
-    const connection = await cluster.connectSession(SID, ctx, { timeout: timeLeft() });
+  async function session(): Promise<NatsConnection> {
+    const connection = await cluster.connectSession(SID, CTX, { timeout: timeLeft() });
     open.push(connection);
     return connection;
   }
@@ -152,15 +160,6 @@ describe.skipIf(!nativeClusterEnabled)("the native cluster and its stand-ins", (
     });
     const ack = await publishFanout(harness, MAILBOX, envelope, headers);
     return { seq: ack.seq, previous: last?.seq ?? 0, envelope };
-  }
-
-  /** A tail request of the context, sent as the session's user. */
-  function tail(connection: NatsConnection, requestId: string): Promise<Msg> {
-    return connection.request(
-      sessionServiceSubject("tail", SID, CTX),
-      encodeCatchup("CatchupTailRequest", { request_id: requestId }),
-      { timeout: timeLeft() }
-    );
   }
 
   test("a session's tail request crosses its import to the stand-in, and the answer comes back on the context inbox", async () => {
@@ -288,43 +287,6 @@ describe.skipIf(!nativeClusterEnabled)("the native cluster and its stand-ins", (
     });
   });
 
-  test("the server refuses a session's subscription to another context's live subject and its publish of another context's catch-up request", async () => {
-    const connection = await session();
-    const refusals: PermissionViolationError[] = [];
-    void (async () => {
-      for await (const status of connection.status()) {
-        if (status.type === "error" && status.error instanceof PermissionViolationError) {
-          refusals.push(status.error);
-        }
-      }
-    })();
-
-    const otherLive = sessionLiveSubject(SID, OTHER_CTX);
-    const ended = await settled(
-      "the refused subscription's end",
-      connection.subscribe(otherLive).closed
-    );
-    expect(ended).toBeInstanceOf(PermissionViolationError);
-    expect(ended).toMatchObject({ operation: "subscription", subject: otherLive });
-
-    const otherTail = sessionServiceSubject("tail", SID, OTHER_CTX);
-    connection.publish(
-      otherTail,
-      encodeCatchup("CatchupTailRequest", { request_id: randomId128() }),
-      {
-        reply: `${sessionReplyPrefix(SID, CTX)}.refused`,
-      }
-    );
-    const refused = await until("the server's refusal of the publish", () =>
-      refusals.find((refusal) => refusal.operation === "publish")
-    );
-    expect(refused.subject).toBe(otherTail);
-    // A request of its own context sent after it is answered, so the refused one, sent first on
-    // the same connection, would have reached the stand-in before it had the server let it pass.
-    await settled("the stand-in's tail answer after the refusal", tail(connection, randomId128()));
-    expect(catchup?.requests.filter((record) => record.ctx === OTHER_CTX)).toEqual([]);
-  });
-
   test("a session's position put crosses its import into envoy_session_positions and is acknowledged", async () => {
     const connection = await session();
     const position: EnvoyNativePosition = {
@@ -371,6 +333,66 @@ describe.skipIf(!nativeClusterEnabled)("the native cluster and its stand-ins", (
     });
   });
 });
+
+(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
+  "the native cluster's session grant, with the catch-up service",
+  () => {
+    const service = catchupService(clusterDirectory);
+    const cluster = nativeCluster(clusterDirectory, {
+      sessions: [
+        { sid: SID, ctx: CTX },
+        { sid: SID, ctx: OTHER_CTX },
+      ],
+      catchup: service,
+    });
+    const open = clusterHooks(cluster, { async ready() {}, async close() {} });
+
+    test("the server refuses a session's subscription to another context's live subject and its publish of another context's catch-up request", async () => {
+      const connection = await cluster.connectSession(SID, CTX, { timeout: timeLeft() });
+      open.push(connection);
+      const refusals: PermissionViolationError[] = [];
+      void (async () => {
+        for await (const status of connection.status()) {
+          if (status.type === "error" && status.error instanceof PermissionViolationError) {
+            refusals.push(status.error);
+          }
+        }
+      })();
+
+      const otherLive = sessionLiveSubject(SID, OTHER_CTX);
+      const ended = await settled(
+        "the refused subscription's end",
+        connection.subscribe(otherLive).closed
+      );
+      expect(ended).toBeInstanceOf(PermissionViolationError);
+      expect(ended).toMatchObject({ operation: "subscription", subject: otherLive });
+
+      const otherTail = sessionServiceSubject("tail", SID, OTHER_CTX);
+      connection.publish(
+        otherTail,
+        encodeCatchup("CatchupTailRequest", { request_id: randomId128() }),
+        {
+          reply: `${sessionReplyPrefix(SID, CTX)}.refused`,
+        }
+      );
+      const refused = await until("the server's refusal of the publish", () =>
+        refusals.find((refusal) => refusal.operation === "publish")
+      );
+      expect(refused.subject).toBe(otherTail);
+      // A request of its own context sent after it is answered, and the store account saw it cross
+      // the import, so the refused one, sent first on the same connection, would have crossed
+      // before it had the server let it pass.
+      const requestId = randomId128();
+      await settled("the service's tail answer after the refusal", tail(connection, requestId));
+      await until("the tail request seen crossing the import", () =>
+        service
+          .requestsOf("tail", { sid: SID, ctx: CTX })
+          .some((request) => request.requestId === requestId)
+      );
+      expect(service.requestsOf("tail", { sid: SID, ctx: OTHER_CTX })).toEqual([]);
+    });
+  }
+);
 
 describe("the host stand-in", () => {
   /** A copy whose publication digest a role gap below shares. */
