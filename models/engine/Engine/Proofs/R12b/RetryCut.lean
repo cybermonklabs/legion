@@ -162,4 +162,46 @@ theorem configuredLostReplyFork (s : RuleRunner.State)
 #print axioms rawReplyStepComposes
 #print axioms configuredLostReplyFork
 
+/-- An omitted retry cannot be hidden by a copied or unsolicited reply:
+on a fitted script with no retained-replay arrival, neither retry nor
+receive can occur on the selected lost cursor at any later sample. -/
+theorem fittedLossWithoutReplayRefutesRequests
+    (r : Runner { request := .dropsTimedOutRetry }) (input : InputTrace)
+    (fits : FitsInputs r input) (n : Nat) (c : RequestTransport.Cursor) (duty : DispatchDuty)
+    (cursor : (r.state n).request = some c) (timedOut : c.timedOut = true)
+    (offWire : c.wire = none) (unseen : c.receipt = none)
+    (pending : (fleet (r.state n)).workRequests c.id = some duty)
+    (mutated : r.originalUntil ≤ n)
+    (script : ∀ k ≥ n, ∀ id reply, input.at k ≠ some (.workReplyReplay id reply)) :
+    (∀ k ≥ n, r.event k ≠ .request (.retry c.id) ∧ r.event k ≠ .request (.receive c.id)) ∧
+      ¬ Requests r (project r input) := by
+  have selected (k : Nat) (later : n ≤ k) : (r.policy k).request = .dropsTimedOutRetry := by
+    have active : ¬ k < r.originalUntil := Nat.not_lt_of_ge (Nat.le_trans mutated later)
+    simp [Runner.policy, active]
+  have noReplay (k : Nat) (later : n ≤ k) (id : Nat) (reply : WorkReply) :
+      r.event k ≠ .request (.replay id reply) :=
+    fun fired => script k later id reply ((fittedWorkReplyReplay r input fits k id reply).mpr fired)
+  have stable := noRetryCursorPersists cursor timedOut offWire selected noReplay
+  have selectedEdge (k : Nat) (later : n ≤ k) (act : RequestTransport.Event)
+      (taken : r.event k = .request act) : ∃ reply, act = .replay c.id reply := by
+    obtain ⟨before, after, found, _, step⟩ := r.requestMoveAt k taken
+    have same : c = before := Option.some.inj ((stable k later).symm.trans found)
+    subst before
+    rw [selected k later] at step
+    obtain ⟨reply, label, _⟩ := noRetryPermitsOnlyRetainedReplay timedOut offWire step
+    exact ⟨reply, label⟩
+  have noLater (k : Nat) (later : n ≤ k) :
+      r.event k ≠ .request (.retry c.id) ∧ r.event k ≠ .request (.receive c.id) := by
+    constructor
+    · intro taken
+      obtain ⟨_, label⟩ := selectedEdge k later _ taken
+      cases label
+    · intro taken
+      obtain ⟨_, label⟩ := selectedEdge k later _ taken
+      cases label
+  exact ⟨noLater, noWireReceiptRefutesRequests cursor rfl pending timedOut unseen
+    (fun k later => (noLater k later).2)⟩
+
+#print axioms fittedLossWithoutReplayRefutesRequests
+
 end Engine.V7.Proofs.R12b
