@@ -7,6 +7,8 @@ load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":scripts/skill-scenarios/daemon-pane.bzl", "daemon_pane_programs")
 load(":scripts/skill-scenarios/served-parsers.bzl", "repository_parsers", "served_parsers")
 
+# gazelle:exclude scripts/skill-scenarios
+
 _PACKAGE = glob(
     ["**"],
     exclude = [
