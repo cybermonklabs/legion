@@ -58,7 +58,6 @@ const (
 
 var reviewTable = sqltext.TablePattern("artifact_reviews")
 
-// The writes of the table, their words apart by \s+ so this source folds to no write of its own.
 var (
 	reviewInsertStatement = regexp.MustCompile(`(?i)\b(?:insert\s+into|merge\s+into|copy)\s+` + reviewTable)
 	reviewUpdateStatement = regexp.MustCompile(`(?i)\bupdate\s+(?:only\s+)?` + reviewTable)
@@ -80,9 +79,6 @@ func run(pass *analysis.Pass) (any, error) {
 		if isWriter {
 			writer = file.Syntax
 		}
-		// names is whether a statement of the file holds the table's name: every write the
-		// patterns match does, and so does each element of a pgx.Identifier, a statement of its
-		// own. The needle stops before the s, which the patterns' (?i) also matches as ſ.
 		names := false
 		for _, statement := range file.Statements() {
 			if !strings.Contains(statement.Text, "artifact_review") {
@@ -126,13 +122,9 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// recordThroughQueueReview is what a write outside Writer does instead.
 const recordThroughQueueReview = "Record a review through docs.QueueReview instead. It writes the sequence of the review's artifact.* event in the review's own transaction, " +
 	"and docs.ReviewOrder ranks a review without one below every review with one"
 
-// reviewTableIdentifiers is every pgx.Identifier literal in file that names artifact_reviews,
-// which pgx's CopyFrom writes rows into: a composite literal of a type named Identifier of a
-// package, one of whose elements is the string literal artifact_reviews.
 func reviewTableIdentifiers(file *ast.File) []*ast.CompositeLit {
 	var literals []*ast.CompositeLit
 	ast.Inspect(file, func(node ast.Node) bool {
