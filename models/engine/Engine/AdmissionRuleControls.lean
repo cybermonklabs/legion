@@ -58,6 +58,7 @@ private def stage (s : State) (key : EscalationKey) (id : SessionId) : State :=
 
 inductive Variant where
   | original | missesProtectedVerdict | ignoresGrantRevision | startsWithoutReservation | usesStaleBlockerVerdict
+  | dropsStoppedSlotRelease
   deriving DecidableEq, Repr
 
 inductive MoveWith (variant : Variant) : State → Part → Event → State → Prop where
