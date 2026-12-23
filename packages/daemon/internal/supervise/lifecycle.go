@@ -547,11 +547,11 @@ type waitingRelaunch struct {
 //     again under WakeLaunch, as below.
 //   - relaunchAtProbe reads it off the intent of the try's launch, the one its retry restores
 //     (launchFromTop).
-//   - startWaitsForStore, startWaitsForPodRound, credentialHeld, credentialWait,
-//     waitOutLaunchFailures and startWaitsForRelease pass WakeLaunch whatever launch they retry,
-//     and their retries restore no intent. The first five waits can outlast a plugin credit's
-//     turn and would stop the lane if they held the credit. startWaitsForRelease passes WakeLaunch
-//     as they do, though a credit held through the release would cost the lane nothing (below).
+//   - startWaitsForStore, startWaitsForPodRound, credentialRetry, waitOutLaunchFailures and
+//     startWaitsForRelease pass WakeLaunch whatever launch they retry, and their retries restore
+//     no intent. The first four waits can outlast a plugin credit's turn and would stop the lane
+//     if they held the credit. startWaitsForRelease passes WakeLaunch as they do, though a credit
+//     held through the release would cost the lane nothing (below).
 //   - rebuild and reviveAfterWindow pass WakeLaunch: the rebuild has given back the plugin intent
 //     with everything else the refused decision held (giveBackHeld), and a request's revive
 //     restores none.

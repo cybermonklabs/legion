@@ -193,18 +193,14 @@ func (e approvalPending) Error() string        { return e.err.Error() }
 func (e approvalPending) Unwrap() error        { return e.err }
 func (e approvalPending) Is(target error) bool { return target == ErrApprovalPending }
 
-// commandFailed is a token_command run that ended in a failure whose stderr no rule of this package
-// reads as an answer: not the broker's request waiting on a person (approvalPending), not a request
-// denied (exitDenied) nor a usage error (exitUsage), not a code the broker calls final
-// (brokerRefused), and, once mintFromCommand has read it, not the broker's refusal of an owner or a
-// profile either. Its exit status and its stderr are the command's own, and nothing in them tells a
-// refusal from a broker out of reach, so a launch reads it as trouble a later run may not meet
-// (LaunchFailure): the claim waits rather than spending its launch budget. retryAfter is
-// the wait GitHub's rate limit asked the broker for, where the broker's refusal names one
-// (brokerRateLimitWait).
+// commandFailed is a failed token command other than a pending approval, a denial, a usage error
+// or one of the broker's final refusals. Only exitRefused can name an owner refusal or carry a
+// Retry-After from the broker. Other failures can be the broker being out of reach; a launch
+// waits rather than spending its budget (LaunchFailure).
 type commandFailed struct {
-	err        error
-	retryAfter time.Duration
+	err          error
+	retryAfter   time.Duration
+	ownerRefusal string
 }
 
 func (e *commandFailed) Error() string { return e.err.Error() }
@@ -403,14 +399,20 @@ func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, re
 		if end.ExitedWith(exitDenied) || end.ExitedWith(exitUsage) {
 			return nil, failed
 		}
-		if end.ExitedWith(exitRefused) && slices.ContainsFunc(brokerFinalRefusals, func(code string) bool { return strings.Contains(stderr.String(), code) }) {
+		if !end.ExitedWith(exitRefused) {
+			return nil, &commandFailed{err: failed}
+		}
+		if slices.ContainsFunc(brokerFinalRefusals, func(code string) bool { return strings.Contains(message, code) }) {
 			return nil, &brokerRefused{err: failed}
 		}
-		retryAfter := time.Duration(0)
-		if end.ExitedWith(exitRefused) {
-			retryAfter = brokerRateLimitWait(stderr.String())
+		outcome := &commandFailed{err: failed, retryAfter: brokerRateLimitWait(message)}
+		for _, marker := range [...]string{brokerNoInstallation, brokerNarrowingRefused, brokerTargetRefused} {
+			if strings.Contains(message, marker) {
+				outcome.ownerRefusal = marker
+				break
+			}
 		}
-		return nil, &commandFailed{err: failed, retryAfter: retryAfter}
+		return nil, outcome
 	}
 	read := m.now()
 	installations, err := parseRelease(stdout.buf.Bytes(), field, read)
@@ -598,16 +600,17 @@ func (m *Manager) mintFromCommand(ctx context.Context, app config.GitHubApp, req
 	notInstalled := fmt.Errorf("%w: the %s App's %s released no installation on %s", ErrNotInstalled, role, m.tokenCommandField(role), owner)
 	installations, err := m.runTokenCommand(ctx, app, request)
 	if err != nil {
-		var transient *TransientError
-		switch {
-		case errors.As(err, &transient):
+		var failed *commandFailed
+		if !errors.As(err, &failed) {
 			return Lease{}, err
-		case strings.Contains(err.Error(), brokerNoInstallation):
+		}
+		switch failed.ownerRefusal {
+		case brokerNoInstallation:
 			return Lease{}, fmt.Errorf("%w: %w", notInstalled, err)
-		case strings.Contains(err.Error(), brokerNarrowingRefused):
+		case brokerNarrowingRefused:
 			return Lease{}, fmt.Errorf("%w: the %s App's %s released no token for %s: %w",
 				ErrNarrowingRefused, role, m.tokenCommandField(role), owner, err)
-		case strings.Contains(err.Error(), brokerTargetRefused):
+		case brokerTargetRefused:
 			m.mu.Lock()
 			known, recorded := m.installations[m.entryRole(role)]
 			_, listed := known[strings.ToLower(owner)]

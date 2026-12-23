@@ -11,9 +11,9 @@ body: |-
   claim fails on the first attempt at or after that hour that still gets a credential refusal
   or wait. `Retry-After` can delay that attempt. A credential failure takes precedence over
   a wait for the previous tree's Sandbox.
-  The daemon checks the cached installation list only if the broker refused the target.
-  It charges `agent-secrets` usage errors (exit 2) and denials (exit 77) instead of waiting
-  for the same command to succeed.
+  Only a target refusal from `agent-secrets` (exit 1) consults the cached installation list.
+  Usage errors (exit 2) and denials (exit 77) count against the launch budget, even when their
+  diagnostics quote broker refusal text.
 time: 2026-12-22T09:13:37Z
 custom:
   Issue: mint-holds

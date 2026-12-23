@@ -2839,17 +2839,15 @@ type Machine struct {
 	// (launchTries). Memory only, as podRoundWaiting is.
 	awaitsPod *podRoundWait
 	// credentialWaits is how many tries in a row of the launch whose retry relaunchLater has armed
-	// waited on their GitHub token (credentialWait), which sets the backoff of the next such wait.
+	// waited on their GitHub token (credentialRetry), which sets the backoff of the next such wait.
 	// letGo clears it, so a launch reads it before its let-go (launchNow), and every other way out
 	// of the wait starts the count over. Memory only, as relaunch is.
 	credentialWaits int
-	// credentialSince is when the launch whose retry relaunchLater has armed first met a hold or a
-	// wait on its GitHub token (credentialHeld, credentialWait), from which the hour that bounds
-	// such holds and waits runs (credentialWaitEnds). letGo clears it, but every launch keeps it
-	// through its own let-go (launchNow), so the launch's other waits, such as a spec's
-	// (ErrLaunchWaits), neither spend that hour nor start it again; a try that starts a process and
-	// a charged failure clear it (launchTries). Memory only, as credentialWaits is: after a daemon
-	// restart the hour starts again at the relaunch's first hold or wait.
+	// credentialSince is when a launch first met a hold or wait on its GitHub token
+	// (credentialRetry). Other waits before that moment do not count. Other waits after it do not
+	// reset the clock, so launchNow preserves it through letGo. A successful start or a charged
+	// failure clears it. This is memory only: after a daemon restart the next hold or wait starts
+	// a new hour.
 	credentialSince time.Time
 	// registeredPods is the set of pods an agent of the claim registered a session in: what
 	// Claim.RegisteredPods reports (current). NewMachine reads it off the claim it is built over
@@ -5395,7 +5393,7 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 	// update round reads of a claim that records no process (Claim.AwaitsPod): a sweep that reads
 	// the claim while the try runs finds the pod, and the try's outcome settles it below. It may
 	// also be the retry of a wait on its GitHub token, whose next such wait backs off further
-	// (credentialWait) and whose hour runs on from its first hold or wait (credentialSince).
+	// (credentialRetry) and whose hour runs on from its first hold or wait (credentialSince).
 	waiting, awaits, credentialWaits, credentialSince := m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince
 	m.awaitRecord(m.letGo(ctx, cause))
 	m.awaitsPod, m.credentialSince = awaits, credentialSince
@@ -5425,7 +5423,7 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 // that reaches its start stops it there (stopsFirst, stopFirst); whether a try of it waited
 // for its issue's first recorded pull request, which each retry asks the record before it takes a
 // wake of the pacing (review, reviewPullRequestWaits); and how many of its tries in a row waited on
-// their GitHub token (credentialWaits, credentialWait).
+// their GitHub token (credentialWaits, credentialRetry).
 type launchTry struct {
 	intent                                                 *pluginIntent
 	charged, exempt, requested, waiting, stopFirst, review bool
@@ -5675,11 +5673,11 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		// (ErrLaunchWaits), and the wait GitHub asked for is the one to keep.
 		var trouble *runtime.CredentialWaits
 		if errors.As(err, &trouble) {
-			return m.credentialWait(ctx, starting, l, err, trouble.RetryAfter)
+			return m.credentialRetry(ctx, starting, l, err, trouble)
 		}
 		if errors.As(err, new(*runtime.CredentialRefused)) {
 			m.recordStartFailure(starting, err)
-			return m.credentialHeld(ctx, starting, l, err)
+			return m.credentialRetry(ctx, starting, l, err, nil)
 		}
 		if errors.Is(err, runtime.ErrPreviousTreeInUse) {
 			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits for the previous tree's Sandbox", err,
@@ -6130,70 +6128,40 @@ type podRoundWait struct {
 }
 
 // credentialHoldRetry is how long a launch held for GitHub's refusal of its GitHub token waits
-// before it is tried again (credentialHeld): the refusal is about the App's installation on the
+// before it is tried again (credentialRetry): the refusal is about the App's installation on the
 // owner, which a person changes, so the launch asks again each minute, as a start waiting on a
 // session store or a pod's round does.
 const credentialHoldRetry = time.Minute
 
-// credentialHeldLine is the line a launch held for GitHub's refusal of its GitHub token logs at
-// each try (credentialHeld).
 const credentialHeldLine = "supervise: GitHub refused this launch's GitHub token; holding the launch, charging nothing, and trying it again after retryAfter"
 
-// credentialHeld holds a launch whose GitHub token GitHub refused (runtime.CredentialRefused): the
-// App's installation on the owner is missing or suspended, or grants nothing the token asks for.
-// No role was given a token and nothing started, and every later try meets the same answer until a
-// person changes the installation, so charging it would fail a claim for a fault only a person
-// fixes. The claim stays launching with the refusal as its last start failure (launchTries), which
-// the state read serves as `lastStartFailure`, and the launch is tried again every
-// credentialHoldRetry until GitHub mints the token, or until its bound (credentialWaitEnds). The
-// decision answers no error, as a try parked at its pod's gate answers none: its caller, an
-// operator's spawn among them, reads the claim launching and keeps the task it brought. The process
-// the launch let go is stopped, as every refused start's is, so the retry lets none go (noEnd). The
-// retry is an ordinary launch's, WakeLaunch, as a session store's wait is (startWaitsForStore): a
-// hold can last until a person acts, and a refresh credit held that long would stop the
-// stale-plugin lane.
-func (m *Machine) credentialHeld(ctx, starting context.Context, l launchTry, refusal error) error {
-	stopped := m.stopPrevious(starting)
-	if m.credentialSince.IsZero() {
-		m.credentialSince = m.deps.Clock.Now()
-	}
-	if m.credentialWaitEnds() {
-		return m.credentialWaitFails(ctx, refusal, stopped)
-	}
-	m.logFarSideError(ctx, slog.LevelWarn, credentialHeldLine, errors.Join(refusal, stopped), "generation", m.claim.Generation, "retryAfter", credentialHoldRetry)
-	m.relaunchLater(credentialHoldRetry, WakeLaunch, func(ctx context.Context) error {
-		return m.launchAfter(ctx, l.charged, l.exempt, false, nil, noEnd)
-	})
-	return errors.Join(stopped, m.persist(starting))
-}
-
-// credentialWaitLine is the line a launch whose GitHub token waits logs at each try
-// (credentialWait).
 const credentialWaitLine = "supervise: this launch's GitHub token could not be minted yet; trying it again after retryAfter, charging nothing"
 
-// credentialWait is a launch whose GitHub token could not be minted for a reason a later try may
-// not meet (runtime.CredentialWaits): no answer, an outage, a rate limit, a grant that waits on a
-// person, or a token_command failure that does not say which. Nothing started and nothing about
-// the claim refused it, so nothing is charged. The launch is tried again after the launch backoff
-// of the waits in a row (credentialWaits), or after the wait GitHub's rate limit asked for where
-// that is longer, with the failure kept on the claim, until the token is minted or the wait meets
-// its bound (credentialWaitEnds). It answers no error, stops the process the launch let go, and
-// retries as an ordinary launch, for credentialHeld's reasons.
-func (m *Machine) credentialWait(ctx, starting context.Context, l launchTry, trouble error, retryAfter time.Duration) error {
+// credentialRetry holds a refusal (trouble is nil), or waits on a temporary mint error.
+// It stops any previous process and parks the launch without returning the credential error, so
+// an operator's spawn can keep its task. The retry takes an ordinary launch turn: keeping a
+// plugin refresh credit during a credential wait could block the refresh lane.
+func (m *Machine) credentialRetry(ctx, starting context.Context, l launchTry, answer error, trouble *runtime.CredentialWaits) error {
 	stopped := m.stopPrevious(starting)
 	if m.credentialSince.IsZero() {
 		m.credentialSince = m.deps.Clock.Now()
 	}
 	if m.credentialWaitEnds() {
-		return m.credentialWaitFails(ctx, trouble, stopped)
+		return m.credentialWaitFails(ctx, answer, stopped)
 	}
-	waits := l.credentialWaits + 1
-	delay := max(backoff.Wait(m.deps.Timeouts.LaunchBackoff, waits), retryAfter)
-	m.logFarSideError(ctx, slog.LevelWarn, credentialWaitLine, errors.Join(trouble, stopped), "generation", m.claim.Generation, "retryAfter", delay, "waits", waits)
+	delay := credentialHoldRetry
+	report := errors.Join(answer, stopped)
+	if trouble == nil {
+		m.logFarSideError(ctx, slog.LevelWarn, credentialHeldLine, report, "generation", m.claim.Generation, "retryAfter", delay)
+	} else {
+		waits := l.credentialWaits + 1
+		delay = max(backoff.Wait(m.deps.Timeouts.LaunchBackoff, waits), trouble.RetryAfter)
+		m.logFarSideError(ctx, slog.LevelWarn, credentialWaitLine, report, "generation", m.claim.Generation, "retryAfter", delay, "waits", waits)
+		m.credentialWaits = waits
+	}
 	m.relaunchLater(delay, WakeLaunch, func(ctx context.Context) error {
 		return m.launchAfter(ctx, l.charged, l.exempt, false, nil, noEnd)
 	})
-	m.credentialWaits = waits
 	return errors.Join(stopped, m.persist(starting))
 }
 
