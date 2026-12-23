@@ -84,8 +84,10 @@ private theorem firstChoiceAndIntake (merge : OpaqueMerge.State) :
       (.delivery (.work 4) 3) t.native.duties t.fleet t.native.finalization :=
     .delivery _ _ _ _ _ key ⟨choiceOwed, rfl, rfl, rfl⟩ ⟨row, rfl, rfl, Or.inl rfl⟩
       (architectReadyFromSent merge).2.2 ⟨rfl, trivial⟩
+  have reader : q.nativeDutyReader key (.work 4) 3 :=
+    Or.inl ⟨⟨row, rfl, rfl, rfl, rfl, rfl⟩, Or.inl rfl⟩
   exact ⟨.openChoice _ key 4 0 {} rfl candidate ready.1 ⟨rfl, rfl⟩ rfl,
-    .dutyInput _ (.deliver delivered) (by intro _ h; cases h)⟩
+    .dutyInput _ (.deliver delivered) (by intro _ h; cases h) (q.intakeOfReader _ _ _ reader)⟩
 
 private theorem workDecision (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (choiceTaken merge) .agent
