@@ -12,4 +12,5 @@ import Engine.ControlProofs
 import Engine.Contracts
 import Engine.NativeTimingControls
 import Engine.NativeDrainControls
+import Engine.AdmissionReleaseControl
 import Engine.Proofs.R12b
