@@ -185,6 +185,11 @@ private theorem trainCascade {s t : NativeFinalization.State} {f next p e}
     split
     · expose_names; exact unrelatedUpdate found rfl rfl
     · exact unchangedIssues rfl
+  case observeOpen =>
+    unfold NativeFinalization.observeOpenFleet
+    split
+    · expose_names; exact unrelatedUpdate found rfl rfl
+    · exact unchangedIssues rfl
   all_goals expose_names; exact unrelatedUpdate found rfl rfl
 
 private theorem nativeCascade {s t : RuleRunner.State} {p e}
@@ -231,6 +236,7 @@ private theorem nativeCascade {s t : RuleRunner.State} {p e}
     rcases applied with ⟨_, rfl⟩ | ⟨_, rfl⟩
     · exact timedCascade (Audit.originalStep publish)
     · exact unchangedIssues rfl
+  case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery, Original] at fault
 
 theorem parentStop (r : Runner Original) : ParentStop r := by
   intro n
