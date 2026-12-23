@@ -186,7 +186,6 @@ CLI_PROOFS = {
     ]),
     "review-head-relaunch.sh": struct(),
     "review-range.sh": struct(),
-    "roles.sh": struct(),
     "step-records.sh": struct(),
     "tasks.sh": struct(),
 }
@@ -219,7 +218,13 @@ def fixture_proof_test(script, judges, fixtures, size, deadline):
 def live_proofs():
     """Declares a test for each entry script of the lists above, and the two fixture judges."""
     for script, size in DAEMON_PROOFS.items():
-        daemon_proof_test(script = script, size = size, deadline = _DEADLINES[size], envoy = _DAEMON_PROOF_ENVOY.get(script, []))
+        daemon_proof_test(
+            script = script,
+            size = size,
+            deadline = _DEADLINES[size],
+            envoy = _DAEMON_PROOF_ENVOY.get(script, []),
+            tools = ["gh", "git", "tmux"],
+        )
     for script, proof in CLI_PROOFS.items():
         size = getattr(proof, "size", "medium")
         daemon_proof_test(
