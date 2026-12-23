@@ -16,7 +16,8 @@ private theorem fairRun (reads : Bool) : Temporal (run reads) := by
   intro k later
   obtain ⟨n, rfl⟩ := Nat.exists_eq_add_of_le later
   rw [Nat.add_comm 17 n]
-  simp only [Runner.policy, run, Nat.not_lt_zero, ite_eq_right, stateAtTail, senderAtTail]
+  change QuietAt (if n + 17 < 0 then Original else gitRules reads) (stateAt (n + 17)) (senderAt (n + 17))
+  rw [ite_eq_right (Nat.not_lt_zero _), stateAtTail, senderAtTail]
   exact stoppedTailQuiet reads n
 
 private theorem oneGitFault : SingleFault (gitRules true) := by

@@ -368,8 +368,11 @@ private theorem rawDispatchQuiet {n : Nat} {e t}
     cases absent
   case drain =>
     cases ‹NativeDrain.Event› <;> try simp at selected
-    case boot issue =>
-      cases ‹NativeDrain.Step _ _ .dispatch (.boot issue) _ _›
+    case boot =>
+      have boot : ∃ issue next f, NativeDrain.Step (idle n).native.drain (idle n).fleet
+          .dispatch (.boot issue) next f := ⟨_, _, _, by assumption⟩
+      obtain ⟨issue, _, _, step⟩ := boot
+      cases step
       have crashed : (settled.native.drain.ledger settled.fleet issue).process = .crashed := by assumption
       rw [settledDrainRunning issue] at crashed
       cases crashed
