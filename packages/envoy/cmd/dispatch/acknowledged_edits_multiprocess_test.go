@@ -49,9 +49,9 @@ import (
 )
 
 const (
-	// acknowledgedEach is how many edits of each writer, the browser's and the agent's, the server
-	// acknowledges before a run stops the room's process.
-	acknowledgedEach = 50
+	// acknowledgedEach gives both writers six windows of traffic before the stop. The separate
+	// held burst still guarantees the stop meets edits that have not been acknowledged.
+	acknowledgedEach = 6 * browserWindow
 	// browserWindow is how many of the browser's edits wait for their answer at once while it
 	// sends, as a person types ahead of the server's answers.
 	browserWindow = 4
@@ -61,11 +61,6 @@ const (
 	// killHold is how long the process a kill stops holds the burst's appends: far past the
 	// kill, so the process dies holding them.
 	killHold = 30 * time.Second
-	// releaseHold is how long the process a release stops holds the burst's appends: 3 s past the
-	// drain budget document shutdown waits for a room's durable appends (docs.ShutdownDrainBudget,
-	// 9 s), after which it closes the room's editors, and under the document service's whole
-	// budget (documentShutdownTimeout, 14 s), within which the held appends store the burst.
-	releaseHold = docs.ShutdownDrainBudget + 3*time.Second
 	// droppedHold is how long a row of the dropped-edit test holds the room's appends of the
 	// document, for the room to fail, or the issue's close to pass the margin, meanwhile.
 	droppedHold = 6 * time.Second
@@ -102,25 +97,31 @@ func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsKilled(t *testing.T) {
 	})
 }
 
-// The process that holds a document's room is stopped with SIGTERM, as a release stops it, and a
-// process of the same build takes its place: the scenario (runAcknowledgedEdits) with a release
-// for its stop. Document shutdown waits for the room's durable appends for at most its drain budget
-// (docs.ShutdownDrainBudget) and then closes the room's editors. A holds the burst's appends past
-// that budget, so the browser's socket closes with the burst unanswered, and ends inside the
-// document service's own budget (documentShutdownTimeout), so the held appends store the burst
-// before the process exits. The browser sends the burst again to the process that takes A's
-// place, each edit of it reads 1, and each is stored once.
+// A real release closes the browser's socket after its document drain expires. Keep the
+// burst's appends blocked until that close, then let them finish before the process exits.
+// The browser sends the unanswered burst again, and every edit is still stored once.
 func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased(t *testing.T) {
 	t.Parallel()
-	if releaseHold <= docs.ShutdownDrainBudget || releaseHold >= documentShutdownTimeout {
-		t.Fatalf("the release holds the burst's appends for %v, which has to fall past the drain budget, %v, and inside the document service's budget, %v",
-			releaseHold, docs.ShutdownDrainBudget, documentShutdownTimeout)
+	run := newAcknowledgedEditsRun(t, 2)
+	run.sendWhileTheAgentWrites(t)
+	awaitNoSettlementOwed(t, run.pair, run.artifactID)
+	gate := holdDocUpdates(t, run.pair)
+	burst := run.sendUnansweredBurst(t)
+	roomAppendsWaitingOnTheLock(t, run.pair)
+
+	run.pair.a.Terminate(t)
+	run.browser.awaitEnd(t)
+	if err := gate.Rollback(testwait.Context(t)); err != nil {
+		t.Fatalf("release the appends after document shutdown closed the browser: %v", err)
 	}
-	runAcknowledgedEdits(t, roomStop{hold: releaseHold, stop: func(t *testing.T, run *acknowledgedEditsRun) *dispatchProcess {
-		run.pair.a.Terminate(t)
-		run.pair.a.WaitExit(t, "SIGTERM")
-		return startReplacement(t, run.pair)
-	}})
+	run.pair.a.WaitExit(t, "SIGTERM")
+	stored := countMarkers(storedText(t, run.pair, run.artifactID))
+	for _, edit := range burst {
+		if stored[edit.marker] != 1 {
+			t.Errorf("the release stored the held edit %s %d times before the browser reconnected, want once", edit.marker, stored[edit.marker])
+		}
+	}
+	run.requireEveryAcknowledgedEditStoredOnce(t, startReplacement(t, run.pair))
 }
 
 // acknowledgedEditsRun is one run of the acknowledged-edits scenario: the pair, A and B; the
@@ -152,7 +153,7 @@ type roomStop struct {
 // place, and the run counts the acknowledged edits in the stored text before and after the
 // browser reconnects (requireEveryAcknowledgedEditStoredOnce).
 //
-// Each kill and release row runs it with a stop of its own, and so can a later caller, such as a
+// The kill row lets stop manage its process, and so can a later caller, such as a
 // move of the room's owner: the stop is handed the run, so it reaches the pair, the document, the
 // browser and the ledger, and it may open a statusPeer of its own on another process and count it
 // with the run's (markerLedger.countBrowser), whose edits every count then reads beside the
@@ -164,13 +165,20 @@ func runAcknowledgedEdits(t *testing.T, stop roomStop) *acknowledgedEditsRun {
 	run := newAcknowledgedEditsRun(t, 3)
 	run.sendWhileTheAgentWrites(t)
 	run.pair.a.holdPersistence(t, run.artifactID, stop.hold)
-	for range burstEdits {
-		run.browser.send(t, run.ledger.marker(browserWriter))
+	run.sendUnansweredBurst(t)
+	run.requireEveryAcknowledgedEditStoredOnce(t, stop.stop(t, run))
+	return run
+}
+
+func (run *acknowledgedEditsRun) sendUnansweredBurst(t *testing.T) [burstEdits]*keptEdit {
+	t.Helper()
+	var edits [burstEdits]*keptEdit
+	for index := range edits {
+		edits[index] = run.browser.send(t, run.ledger.marker(browserWriter))
 	}
 	run.browser.barrier(t)
 	t.Logf("the browser's edits before the stop: %+v", run.browser.tally(t))
-	run.requireEveryAcknowledgedEditStoredOnce(t, stop.stop(t, run))
-	return run
+	return edits
 }
 
 // newAcknowledgedEditsRun reserves slots process slots, starts the pair, creates a document on A
