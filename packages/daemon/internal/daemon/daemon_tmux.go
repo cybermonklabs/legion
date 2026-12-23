@@ -325,7 +325,16 @@ func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.
 		_ func() bool) (runtime.Runtime, error) {
 		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, reads, log)
 		opts.StreamAddress, opts.Conns, opts.LaunchGate = streamAddress, listener, launchGate
+		opts.RuntimeTokenFile, opts.PromptComposer, opts.ListedModels = cfg.DispatchRuntimeTokenFile, p.prompts, cfg.ListedModels()
 		if tokens != nil {
+			opts.OverlayGit, opts.OverlayOrigin = reads.tools["git"], cfg.GitOrigin
+			opts.OverlayReadToken = func(ctx context.Context, repo ghrepo.Repository) (string, error) {
+				if !served(repo) {
+					return "", fmt.Errorf("the project does not serve overlay repository %s", repo)
+				}
+				lease, err := tokens.ReadToken(ctx, appauth.Review, repo.Owner())
+				return lease.Token, err
+			}
 			// The two records the credentials write, shared by both as the Kubernetes runtime's
 			// three share them (appauth.Installed and appauth.LeftOut, kubernetes.go's
 			// sandboxRuntime). Both are the daemon's own (plan.installed, plan.left), since

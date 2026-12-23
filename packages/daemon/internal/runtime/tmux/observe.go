@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -279,4 +281,75 @@ func unixSeconds(field string) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return time.Unix(seconds, 0), true
+}
+
+func engineLaunchMarker(launch runtime.EngineLaunch) (string, error) {
+	attempt, err := uuid.Parse(launch.AttemptID)
+	if err != nil {
+		return "", fmt.Errorf("invalid tmux launch attempt ID: %w", err)
+	}
+	session, err := uuid.Parse(launch.SessionID)
+	if err != nil {
+		return "", fmt.Errorf("invalid tmux launch session ID: %w", err)
+	}
+	return fmt.Sprintf(": legion-engine-%x-%s-%s-%d && ", string(launch.Claim), attempt, session, launch.Generation), nil
+}
+
+// FindEngineLaunch reads the command tmux recorded when it created the pane. Unlike a stamp
+// written after new-window returns, the command survives loss of the launch reply.
+func (r *Runtime) FindEngineLaunch(ctx context.Context, launch runtime.EngineLaunch) (runtime.Locator, bool, error) {
+	marker, err := engineLaunchMarker(launch)
+	if err != nil {
+		return runtime.Locator{}, false, err
+	}
+	r.launchMu.Lock()
+	defer r.launchMu.Unlock()
+	panes, err := r.run(ctx, utf8Argv(r.socket, "list-panes", "-a", "-F",
+		"#{pane_id}\t#{window_id}\t#{pane_pid}\t#{pane_dead}\t#{pane_start_command}"))
+	if err != nil {
+		return runtime.Locator{}, false, err
+	}
+	if panes.exitCode != 0 {
+		if targetAbsent(panes) {
+			return runtime.Locator{}, false, nil
+		}
+		return runtime.Locator{}, false, fmt.Errorf("read the panes for engine attempt %s%s", launch.AttemptID, exited(panes))
+	}
+	var found runtime.Locator
+	for _, line := range strings.Split(panes.stdout, "\n") {
+		fields := strings.SplitN(line, "\t", 5)
+		if len(fields) != 5 || fields[3] == "1" || !strings.Contains(fields[4], marker) {
+			continue
+		}
+		pid, err := strconv.Atoi(fields[2])
+		if err != nil || pid <= 0 || !paneID.MatchString(fields[0]) || !windowID.MatchString(fields[1]) {
+			return runtime.Locator{}, false, fmt.Errorf("tmux did not identify the live pane for engine attempt %s", launch.AttemptID)
+		}
+		ticks, alive, err := r.startTicks(pid)
+		if err != nil {
+			return runtime.Locator{}, false, err
+		}
+		if !alive {
+			continue
+		}
+		inc := incarnation{pid: pid, ticks: ticks}
+		verdict, err := r.verifyPane(ctx, fields[0], inc)
+		if err != nil {
+			return runtime.Locator{}, false, err
+		}
+		switch verdict.reason {
+		case reasonPaneGone, reasonPidMismatch, reasonStatUnreadable, reasonStartMismatch:
+			continue
+		case reasonVerified:
+		default:
+			return runtime.Locator{}, false, fmt.Errorf("tmux pane %s for engine attempt %s is not yet verifiable: %s",
+				fields[0], launch.AttemptID, describeVerdict(fields[0], inc, verdict))
+		}
+		if found.Tmux != nil {
+			return runtime.Locator{}, false, fmt.Errorf("multiple live panes claim engine attempt %s", launch.AttemptID)
+		}
+		found = runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: launch.Claim, Incarnation: inc.String(),
+			Tmux: &runtime.TmuxLocator{Pane: fields[0], Window: fields[1]}}
+	}
+	return found, found.Tmux != nil, nil
 }

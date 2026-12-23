@@ -1,0 +1,102 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/handle"
+)
+
+func newRuntimeCommand(stdout io.Writer) *cobra.Command {
+	var configPath, key string
+	resolve := &cobra.Command{
+		Use:   "resolve",
+		Short: "Show the work and prompt named by a runtime handle",
+		Args:  noArguments,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, err := config.LoadForValidation(configPath, nil)
+			if err != nil {
+				return err
+			}
+			resolver := handle.New(cfg.DispatchURL, cfg.DispatchRuntimeTokenFile)
+			work, err := resolver.Inspect(cmd.Context(), key)
+			if err != nil {
+				return err
+			}
+			dir, err := os.MkdirTemp("", "legion-runtime-resolve-")
+			if err != nil {
+				return err
+			}
+			defer os.RemoveAll(dir)
+			review := prompts.ReviewApprove
+			if cfg.Projects[cfg.Project].CommentReviews {
+				review = prompts.ReviewComment
+			}
+			composer, err := prompts.NewForReview(dir, review)
+			if err != nil {
+				return err
+			}
+			mode := "a2"
+			if work.StepID != nil {
+				mode = "a1"
+			}
+			spec := runtime.SpawnSpec{Issue: work.IssueKey, Role: legionclaim.Role(work.Role), Session: runtime.SessionStart{
+				Issue: work.IssueKey, Role: work.Role, Mode: mode, RuntimeHandle: key,
+			}}
+			preparation := handle.SessionWork{Prompts: composer, Models: cfg.ListedModels()}
+			if work.Checkout != nil {
+				spec.Repository, err = ghrepo.Parse("runtime checkout repository", work.Checkout.Repo)
+				if err != nil {
+					return err
+				}
+				if work.Checkout.Base != nil {
+					git, err := exec.LookPath("git")
+					if err != nil {
+						return err
+					}
+					gh, err := exec.LookPath("gh")
+					if err != nil {
+						return err
+					}
+					preparation.ReadRole = handle.NewRoleReader(git, cfg.GitOrigin, nil,
+						func(ctx context.Context, _ ghrepo.Repository) (string, error) {
+							token, err := exec.CommandContext(ctx, gh, "auth", "token", "--hostname", "github.com").Output()
+							if err != nil {
+								return "", fmt.Errorf("read the caller's GitHub credential: %w", err)
+							}
+							return strings.TrimSpace(string(token)), nil
+						})
+				}
+			}
+			if err := preparation.Compose(cmd.Context(), &spec, work); err != nil {
+				return err
+			}
+			prompt, err := runtime.ComposePrompt(spec.Prompt)
+			if err != nil {
+				return err
+			}
+			out, err := json.MarshalIndent(work.Checkout, "", "  ")
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(stdout, "Role: %s\nModel: %s\nCheckout: %s\n\n%s\n", work.Role, spec.OhMyPiModel(), out, prompt)
+			return err
+		},
+	}
+	resolve.Flags().StringVar(&configPath, "config", "legion.yaml", "Legion configuration")
+	resolve.Flags().StringVar(&key, "handle", "", "Dispatch runtime handle")
+	_ = resolve.MarkFlagRequired("handle")
+	return group(&cobra.Command{Use: "runtime", Short: "Inspect workspace runtime work"}, resolve)
+}

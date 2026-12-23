@@ -19,6 +19,7 @@ const (
 	headlessController
 	// configuredStep keeps the phase worker's Legion protocol after a configured job prompt.
 	configuredStep
+	a2Role
 )
 
 type rolePromptKey struct {
@@ -34,8 +35,8 @@ var roleSections = [...]string{"Principles", "Workflow", "Working with Legion"}
 const workingWithLegion = 2
 
 func (c *Composer) assemblePrompts(source map[string][]byte) error {
-	c.assembled = make(map[rolePromptKey]string, 2*len(compositions)+len(subOwnerRoles)+2)
-	c.legion = make(map[rolePromptKey]string, len(compositions)+3)
+	c.assembled = make(map[rolePromptKey]string, 3*len(compositions)+len(subOwnerRoles)+4)
+	c.legion = make(map[rolePromptKey]string, 2*len(compositions)+4)
 	write := func(role claim.Role, variant roleVariant, body []byte) error {
 		file := filepath.Join(c.dir, "composed", string(role)+"-"+strconv.Itoa(int(variant))+".md")
 		if err := syncPrompt(file, body); err != nil {
@@ -67,6 +68,9 @@ func (c *Composer) assemblePrompts(source map[string][]byte) error {
 		if err := putLaunched(role, workerRole, append(parts(false), issueParts...)); err != nil {
 			return err
 		}
+		if err := putLaunched(role, a2Role, a2Parts(role)); err != nil {
+			return err
+		}
 		switch role {
 		case claim.RoleArchitect:
 			if err := putLaunched(role, rootArchitect, append(parts(true), issueParts...)); err != nil {
@@ -83,6 +87,9 @@ func (c *Composer) assemblePrompts(source map[string][]byte) error {
 			// protocol. The merger takes no configured prompt (`role_prompt_files`).
 			c.assembled[rolePromptKey{role, configuredStep}] = c.Part(string(role) + ".md")
 		}
+	}
+	if err := putLaunched(claim.RoleRetro, a2Role, a2Parts(claim.RoleRetro)); err != nil {
+		return err
 	}
 	for _, role := range subOwnerRoles {
 		if err := put(role, subOwnerRole, subOwnerParts(role)); err != nil {
@@ -121,7 +128,7 @@ func roleTextOf(parts []string, source map[string][]byte, subOwner bool) roleTex
 	}
 	for _, part := range parts {
 		partTitle, body, _ := bytes.Cut(source[part], []byte("\n"))
-		shared := part == commonPart || part == podPart
+		shared := part == commonPart || part == podPart || part == podA2Part || part == workerA2Part
 		var label []byte
 		if subOwner || !bytes.Equal(partTitle, text.title) {
 			label = bytes.TrimLeft(partTitle, "# ")

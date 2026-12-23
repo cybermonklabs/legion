@@ -286,6 +286,24 @@ func TestABrokerPaneRegistersItsOwnKeyAndSessionBeforeItOpens(t *testing.T) {
 	}
 }
 
+func TestABrokerPaneStartsUnderTheReservedSession(t *testing.T) {
+	t.Parallel()
+	broker, endpoint := newPaneBrokerLog(t)
+	f, _ := brokerPaneRuntime(t, broker, endpoint, nil)
+	spec := f.spec(t, claim.RoleTester)
+	const reserved = "0149118c-5d06-43bb-8027-50f529d29856"
+	spec.Session.SessionID = reserved
+	if _, err := f.Spawn(t.Context(), spec); err != nil {
+		t.Fatal(err)
+	}
+	if calls := broker.received("register"); len(calls) != 1 || calls[0].body["session"] != reserved {
+		t.Fatal("broker did not register the reserved session exactly once")
+	}
+	if command := f.paneCommand(t); !strings.Contains(command, " --session-id "+reserved+" ") {
+		t.Fatal("the pane did not start under the registered session")
+	}
+}
+
 // A pane whose registration the broker refuses — here a registrar it does not list yet — is a
 // failed launch: no pane opens with the shared bearer in its place, or with no identity at all.
 func TestABrokerPaneWhoseRegistrationIsRefusedDoesNotOpen(t *testing.T) {

@@ -1773,6 +1773,66 @@ func TestRealTmuxReconcilesAWindowWhoseReportWasLost(t *testing.T) {
 	}
 }
 
+func TestRealTmuxRecoversTheExactEngineLaunchWithALostReply(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	spec := r.spec("LEGION-1", "LEGION-9", claim.RoleReviewer)
+	spec.Session.AttemptID = "00000000-0000-4000-8000-000000000012"
+	spec.Session.SessionID = "00000000-0000-4000-8000-000000000013"
+	base := r.rt.run
+	dropped := false
+	r.rt.run = func(ctx context.Context, argv []string) (result, error) {
+		res, err := base(ctx, argv)
+		if err == nil && !dropped && verb(argv) == "new-window" {
+			dropped = true
+			return res, errors.New("the new-window report was lost")
+		}
+		return res, err
+	}
+	if _, err := r.rt.Spawn(ctx, spec); err == nil || !strings.Contains(err.Error(), "new-window report was lost") {
+		t.Fatalf("Spawn returned %v, want the lost report", err)
+	}
+	r.rt.run = base
+	testwait.Eventually(t, "the unrecorded worker-shim to mark its window", func() bool {
+		return strings.Contains(r.mustTmux("list-panes", "-a", "-F", "#{@legion_owner} #{pane_current_command}"), r.rt.Socket())
+	})
+	want := runtime.EngineLaunch{Claim: spec.Claim, Generation: spec.Generation,
+		AttemptID: spec.Session.AttemptID, SessionID: spec.Session.SessionID}
+	for _, mismatch := range []struct {
+		field  string
+		change func(*runtime.EngineLaunch)
+	}{
+		{"claim", func(l *runtime.EngineLaunch) { l.Claim += "-foreign" }},
+		{"generation", func(l *runtime.EngineLaunch) { l.Generation++ }},
+		{"attempt", func(l *runtime.EngineLaunch) { l.AttemptID = "00000000-0000-4000-8000-000000000014" }},
+		{"session", func(l *runtime.EngineLaunch) { l.SessionID = "00000000-0000-4000-8000-000000000015" }},
+	} {
+		other := want
+		mismatch.change(&other)
+		if loc, found, err := r.rt.FindEngineLaunch(ctx, other); err != nil || found {
+			t.Fatalf("different %s found a process: %+v, %t, %v", mismatch.field, loc, found, err)
+		}
+	}
+	var found runtime.Locator
+	testwait.Eventually(t, "the exact engine launch to be recoverable", func() bool {
+		var ok bool
+		var err error
+		found, ok, err = r.rt.FindEngineLaunch(ctx, want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	})
+	if err := r.rt.ReconcileOrphans(ctx, []runtime.Known{{Claim: spec.Claim, Locator: &found}}, 0); err != nil {
+		t.Fatal(err)
+	}
+	listing := r.mustTmux("list-panes", "-a", "-F", "#{pane_id} #{pane_start_command}")
+	if found.Claim != spec.Claim || !strings.Contains(listing, found.Tmux.Pane+" ") || strings.Count(listing, "worker-shim") != 1 {
+		t.Fatalf("the original worker was not retained by its locator: %+v\n%s", found, listing)
+	}
+}
+
 // What a crash between opening a pane and recording it leaves — a worker-shim pane in a live
 // window, a window marked as the daemon's — is reaped once idle past the grace; a window without
 // the marker is a human's and stays. A restarted daemon told of a live pane watches it.

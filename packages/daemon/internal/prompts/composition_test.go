@@ -76,7 +76,7 @@ func syntheticParts(t *testing.T) map[string][]byte {
 	source := make(map[string][]byte)
 	if err := eachPart(func(name string, _ []byte) error {
 		title, heading := "# ", "## "
-		if name == "pod.md" || name == "core/common.md" {
+		if name == "pod.md" || name == "pod-a2.md" || name == "core/common.md" || name == "worker-a2.md" {
 			title, heading = "## ", "### "
 		}
 		var part strings.Builder
@@ -190,6 +190,86 @@ func TestEachRolesTextIsItsOwnPartsThenThePodAndCommonParts(t *testing.T) {
 			parts, err := composer.Compose(row.role, row.isRoot)
 			checkJoins(t, source, parts.RolePromptPaths, err, row.parts[0], row.parts)
 		})
+	}
+}
+
+func TestArchitectA2Composed(t *testing.T) {
+	t.Parallel()
+	checkIssueModes(t, []composeRow{
+		{"root", claim.RoleArchitect, true, []string{"architect-a2.md", "pod-a2.md", "core/common.md"}},
+		{"child", claim.RoleArchitect, false, []string{"architect-a2.md", "pod-a2.md", "core/common.md"}},
+	})
+}
+
+func TestWorkerA2Composed(t *testing.T) {
+	t.Parallel()
+	checkIssueModes(t, []composeRow{
+		{"implementer", claim.RoleImplementer, false, []string{"core/implementer.md", "implementer-a2.md", "worker-a2.md", "pod-a2.md", "core/common.md"}},
+		{"merger", claim.RoleMerger, false, []string{"merger-a2.md", "worker-a2.md", "pod-a2.md", "core/common.md"}},
+		{"retro", "retro", false, []string{"retro-a2.md", "worker-a2.md", "pod-a2.md", "core/common.md"}},
+		{"planner", claim.RolePlanner, false, []string{"planner-a2.md", "worker-a2.md", "pod-a2.md", "core/common.md"}},
+		{"tester", claim.RoleTester, false, []string{"core/tester.md", "worker-a2.md", "pod-a2.md", "core/common.md"}},
+		{"reviewer", claim.RoleReviewer, false, []string{"core/reviewer.md", "worker-a2.md", "pod-a2.md", "core/common.md"}},
+	})
+}
+
+func checkIssueModes(t *testing.T, rows []composeRow) {
+	t.Helper()
+	base, source := syntheticComposer(t)
+	// Keep this check executable on a checkout that predates ForMode.
+	modes, ok := any(base).(interface{ ForMode(string) *Composer })
+	if !ok {
+		t.Fatal("Composer cannot select an issue mode")
+	}
+	a2 := modes.ForMode("a2")
+	a1 := any(a2).(interface{ ForMode(string) *Composer }).ForMode("a1")
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			parts, err := a2.Compose(row.role, row.isRoot)
+			checkJoins(t, source, parts.RolePromptPaths, err, row.parts[0], row.parts)
+			checkReplacementPrompt(t, a2, row)
+
+			for _, legacy := range composeRows {
+				if legacy.role == row.role && legacy.isRoot == row.isRoot {
+					for _, composer := range []*Composer{a1, base} {
+						parts, err := composer.Compose(row.role, row.isRoot)
+						checkJoins(t, source, parts.RolePromptPaths, err, legacy.parts[0], legacy.parts)
+						checkReplacementPrompt(t, composer, legacy)
+					}
+					return
+				}
+			}
+			if _, err := base.Compose(row.role, row.isRoot); err == nil {
+				t.Errorf("the default composer launched A2-only role %s", row.role)
+			}
+		})
+	}
+}
+
+func checkReplacementPrompt(t *testing.T, composer *Composer, row composeRow) {
+	t.Helper()
+	parts, err := composer.WorkingWithLegion(row.role, row.isRoot)
+	if err != nil || len(parts.RolePromptPaths) != 1 {
+		t.Fatalf("WorkingWithLegion = %v, %v; want one prompt file", parts, err)
+	}
+	body, err := os.ReadFile(parts.RolePromptPaths[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(body)
+	section := partSections[2]
+	var got []string
+	for _, line := range strings.Split(text, "\n") {
+		if line != "" && !strings.HasPrefix(line, "#") {
+			got = append(got, line)
+		}
+	}
+	var want []string
+	for _, part := range row.parts {
+		want = append(want, part+" in "+section)
+	}
+	if !strings.HasPrefix(text, "# "+row.parts[0]+"\n\n## "+section+"\n") || !slices.Equal(got, want) {
+		t.Errorf("replacement keeps %q; want only %q under %q", text, want, section)
 	}
 }
 

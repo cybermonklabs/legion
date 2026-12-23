@@ -1041,6 +1041,13 @@ default keys and options. `source-file` in that client is not local to the clien
 file's commands on the daemon's server, so the file's options, key bindings and plugins then
 apply to that server and to the daemon's sessions and windows.
 
+## Inspecting A2 runtime work on the rig
+
+Set `dispatch.runtime_token_file` to a file holding the runtime's Dispatch access token and its proof key.
+The file is JSON with `access_token` and `dpop_key`; the proof key uses PKCS #8 PEM.
+Keep it readable by the runtime only, outside any directory shared with panes.
+Run `legion runtime resolve --config legion.yaml --handle HANDLE` as the runtime's operating-system user to inspect the role, model, checkout and prompt without printing the credential.
+
 ## What a pane's Dispatch credential is
 
 No pane holds the daemon's own Dispatch credential: the daemon's own Dispatch calls present the

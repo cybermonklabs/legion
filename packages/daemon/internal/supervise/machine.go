@@ -1597,6 +1597,9 @@ type Deps struct {
 	Log      *slog.Logger
 	Limits   Limits
 	Timeouts Timeouts
+
+	RecordEngineEnd func(context.Context, Claim, string, string) error
+
 	// ControllerSessionMaxAge is `controller_session_max_age_hours`: the age, read from its id (a
 	// UUIDv7), past which the project controller's recorded session is forgotten by a relaunch the
 	// daemon makes, so that relaunch spawns a fresh agent (replaceAgedSession,
@@ -5576,6 +5579,12 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			err = m.reviewRefusal(starting, err)
 		}
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+		if errors.Is(err, runtime.ErrStaleHandle) {
+			return errors.Join(err, m.failWithEngineCause(ctx, CauseLaunchRefused, err.Error(), "stale_handle"))
+		}
+		if errors.Is(err, runtime.ErrRoleUnavailable) && m.deps.RecordEngineEnd != nil {
+			return errors.Join(err, m.failWithEngineCause(ctx, CauseLaunchRefused, err.Error(), "role_unavailable"))
+		}
 		if errors.Is(err, runtime.ErrPreviousTreeInUse) {
 			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits for the previous tree's Sandbox", err,
 				"generation", m.claim.Generation, "retryAfter", m.deps.Timeouts.Probe)
@@ -7251,6 +7260,10 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 // ended all hold it as a far side's error text is kept (storetext.FarSideError). The line that
 // met that error logs it whole (launchTries' "launch failed", logFarSideError).
 func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) error {
+	return m.failWithEngineCause(ctx, cause, why, "")
+}
+
+func (m *Machine) failWithEngineCause(ctx context.Context, cause FailureCause, why, engineCause string) error {
 	why = storetext.FarSideError(why)
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, endFailed(why))
@@ -7267,6 +7280,11 @@ func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) erro
 		"deaths", m.claim.Budgets.Deaths, "promptFailures", m.claim.Budgets.PromptFailures,
 		"promptRetires", m.claim.Budgets.PromptRetires)
 	m.awaitRecord(after)
+	if engineCause != "" && m.deps.RecordEngineEnd != nil {
+		if err := m.deps.RecordEngineEnd(ctx, m.current(), "failed", engineCause); err != nil {
+			return errors.Join(err, m.durableWrite(ctx, StateFailed, m.persist))
+		}
+	}
 	return m.durableWrite(ctx, StateFailed, m.persist)
 }
 

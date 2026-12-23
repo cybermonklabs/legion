@@ -15,6 +15,7 @@ go_library(
         "runtime.go",
         "secretfiles.go",
         "secretname.go",
+        "sessionstart.go",
         "spawnspec.go",
         "spendattrs.go",
         "systemprompt.go",

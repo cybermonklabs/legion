@@ -34,8 +34,10 @@ const partsDir = "roles"
 const (
 	// commonPart is every role's.
 	commonPart = "core/common.md"
-	// podPart is every role's that works in an issue: every role but the controller.
-	podPart = "pod.md"
+	// podPart stays separate because it describes the legacy phase protocol.
+	podPart      = "pod.md"
+	podA2Part    = "pod-a2.md"
+	workerA2Part = "worker-a2.md"
 	// architectPart is both architects', and the sub-owner's after its task's role.
 	architectPart = "architect.md"
 	// subOwnerPart is the sub-owner's own, last.
@@ -58,6 +60,8 @@ type Composer struct {
 	dir       string
 	assembled map[rolePromptKey]string
 	legion    map[rolePromptKey]string
+	a2        bool
+	otherMode *Composer
 }
 
 // eachPart calls visit with every role prompt part, by its path under roles/, in lexical order.
@@ -197,6 +201,7 @@ func newComposer(dir string, source map[string][]byte, review Review) (*Composer
 	if err := c.assemblePrompts(resolved); err != nil {
 		return nil, err
 	}
+	c.otherMode = &Composer{dir: c.dir, assembled: c.assembled, legion: c.legion, a2: true, otherMode: c}
 	return c, nil
 }
 
@@ -286,40 +291,66 @@ func ownPart(role claim.Role) func(bool) []string {
 	return func(bool) []string { return []string{own} }
 }
 
-// ComposedRoles are the roles Compose takes, in lexical order.
+func a2Parts(role claim.Role) []string {
+	if role == claim.RoleArchitect {
+		return []string{"architect-a2.md", podA2Part, commonPart}
+	}
+	parts := make([]string, 0, 5)
+	if slices.Contains(coreRoles, role) {
+		parts = append(parts, "core/"+string(role)+".md")
+	}
+	switch role {
+	case claim.RoleImplementer, claim.RoleMerger, claim.RolePlanner, claim.RoleRetro:
+		parts = append(parts, string(role)+"-a2.md")
+	}
+	return append(parts, workerA2Part, podA2Part, commonPart)
+}
+
+// ComposedRoles lists the legacy issue roles in lexical order.
 func ComposedRoles() []claim.Role {
 	return slices.Sorted(maps.Keys(compositions))
 }
 
-// Compose returns the assembled prompt for the role. An owner's composition is the compositions
-// row of claim.RoleArchitect, the role claim.OwnsPlan names. The runtime appends addressing, an
-// owner's plan guidance and the deployment instructions.
+// ForMode selects the issue workflow without changing the caller's composer.
+// Launches that do not set a mode keep the legacy prompts.
+func (c *Composer) ForMode(mode string) *Composer {
+	if c == nil || c.a2 == (mode == "a2") {
+		return c
+	}
+	return c.otherMode
+}
+
+// Compose returns the assembled prompt for the role in the selected issue mode.
+// The runtime appends addressing, plan guidance for owners and deployment instructions.
 func (c *Composer) Compose(role claim.Role, isRoot bool) (Parts, error) {
 	if c == nil {
 		return Parts{}, fmt.Errorf("compose role prompt: nil composer")
 	}
-	if _, ok := compositions[role]; !ok {
+	path := c.assembled[rolePromptKey{role, c.composedVariant(role, isRoot)}]
+	if path == "" {
 		return Parts{}, fmt.Errorf("compose role prompt: unsupported role %q", role)
 	}
-	return c.prompt(role, composedVariant(role, isRoot)), nil
+	return Parts{RolePromptPaths: []string{path}}, nil
 }
 
 // WorkingWithLegion is Compose's text cut to its `Working with Legion` section, under its title:
 // what a launch keeps of Legion's role text where its repository's role file says `mode: replace`
-// (RepositoryRole), the part that tells the role its task, its handoff and its `legion` operations.
+// (RepositoryRole). The section keeps the selected workflow's operating instructions.
 func (c *Composer) WorkingWithLegion(role claim.Role, isRoot bool) (Parts, error) {
 	if c == nil {
 		return Parts{}, fmt.Errorf("compose role prompt: nil composer")
 	}
-	if _, ok := compositions[role]; !ok {
+	path := c.legion[rolePromptKey{role, c.composedVariant(role, isRoot)}]
+	if path == "" {
 		return Parts{}, fmt.Errorf("compose role prompt: unsupported role %q", role)
 	}
-	return Parts{RolePromptPaths: []string{c.legion[rolePromptKey{role, composedVariant(role, isRoot)}]}}, nil
+	return Parts{RolePromptPaths: []string{path}}, nil
 }
 
-// composedVariant is the composition Compose takes for role: the root architect's for an architect
-// on its tree's root, and the role's own otherwise.
-func composedVariant(role claim.Role, isRoot bool) roleVariant {
+func (c *Composer) composedVariant(role claim.Role, isRoot bool) roleVariant {
+	if c.a2 {
+		return a2Role
+	}
 	if role == claim.RoleArchitect && isRoot {
 		return rootArchitect
 	}

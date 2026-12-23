@@ -108,6 +108,7 @@ go_test(
         "freshrun_test.go",
         "gate_test.go",
         "givenentry_test.go",
+        "handle_refused_test.go",
         "handoff_admission_test.go",
         "handshake_test.go",
         "harness_test.go",
