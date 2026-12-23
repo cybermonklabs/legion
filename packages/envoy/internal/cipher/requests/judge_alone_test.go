@@ -314,8 +314,9 @@ func TestJudgeSecondsBoundOnlyARequestTheJudgeHolds(t *testing.T) {
 				m.Judge = nil
 			}
 			req, err := m.Create(t.Context(), enr, signJudgeable(t, m, key, "post the release notes", 600, c.names...), "")
-			if err != nil || req.State != "pending" || req.JudgeDeciding || req.LifetimeSeconds == nil || *req.LifetimeSeconds != 600 {
-				t.Fatalf("a person's request for 600 seconds beside a judge key whose judge grants 300 = %+v, %v; want it written pending for its person, for 600 seconds", req, err)
+			if err != nil || req.State != "pending" || req.JudgeDeciding || req.LifetimeSeconds == nil || *req.LifetimeSeconds != 600 ||
+				req.RecordID == nil || req.Approver == nil || *req.Approver != fixtureOperator {
+				t.Fatalf("Create = %+v, %v; want a 600-second pending request for %s with a record", req, err, fixtureOperator)
 			}
 			if handed != 0 {
 				t.Errorf("the request was handed to the judge %d times; want none", handed)
