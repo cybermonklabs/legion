@@ -638,6 +638,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	previousEnv, currentEnv := maps.Clone(app), maps.Clone(app)
 	previousEnv["DISPATCH_GITHUB_API_BASE"] = fake.serve(t, builds.previousName())
 	currentEnv["DISPATCH_GITHUB_API_BASE"] = fake.serve(t, builds.currentName())
+	currentEnv["DISPATCH_TEST_DELIVERY_STANDBY_REPORTS"] = "1"
 	holdTTL := intakeHoldTTL
 	_, currentCommit := twoBuildCurrentSource(t)
 	if builds.build.commit == currentCommit {

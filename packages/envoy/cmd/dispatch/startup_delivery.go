@@ -50,8 +50,10 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
 				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
 		}
-		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
-		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels, takeDeadline, delivery.WithShortTestHolds(boot.DeliveryShortHolds))
+		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels,
+			delivery.WithTakeDeadline(boot.IntakeTakeDeadline),
+			delivery.WithShortTestHolds(boot.DeliveryShortHolds),
+			delivery.WithTestStandbyReports(boot.DeliveryStandbyReports))
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			cancel()

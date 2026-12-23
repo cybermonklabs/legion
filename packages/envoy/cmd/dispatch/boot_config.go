@@ -81,6 +81,7 @@ type bootConfig struct {
 	CIReconcilePassDeadline    clock.Deadline
 	IntakeTakeDeadline         clock.Deadline
 	DeliveryShortHolds         bool
+	DeliveryStandbyReports     bool
 	RedeliveryInterval         time.Duration
 	DeliveryReconcileInterval  time.Duration
 	ParentPullRequestReadEvery time.Duration

@@ -18,6 +18,7 @@ type intakeTuning struct {
 	stopBudget              time.Duration
 	takeDeadline            clock.Deadline
 	shortHolds              bool
+	reportEveryStandby      bool
 	clock                   intakeClock
 	callClock               intakeClock
 	headWriteMaxDeliveries  uint64
@@ -81,6 +82,11 @@ const ShortTestIntakeRenewal = intakeHoldRenew / 2
 // The loss margin, statement budgets and ownership checks are unchanged.
 func WithShortTestHolds(enabled bool) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.shortHolds = enabled }
+}
+
+// WithTestStandbyReports reports every actual standby decision without changing timers or ownership.
+func WithTestStandbyReports(enabled bool) IntakeOption {
+	return func(tuning *intakeTuning) { tuning.reportEveryStandby = enabled }
 }
 
 func (t *intakeTuning) holdSchedule() (ttl, renew, poll time.Duration) {
