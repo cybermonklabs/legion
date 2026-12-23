@@ -1239,7 +1239,6 @@ func TestRepositoryCacheSweepDoesNotWriteAfterWaitingThroughPause(t *testing.T) 
 				}
 				done := make(chan error, 1)
 				go func() { done <- sweeper.SweepRepositoryCaches(ctx) }()
-				// The only cache's turn is held in this bubble, so Wait can see the blocked sweep.
 				synctest.Wait()
 				select {
 				case err := <-done:

@@ -788,7 +788,6 @@ func (r *Runtime) sweepCacheWork(ctx context.Context, w cacheSweepWork, cached [
 		return err
 	}
 	defer release()
-	// The project can pause while this sweep waits for the cache's turn.
 	if r.cacheSweepPaused() {
 		return nil
 	}

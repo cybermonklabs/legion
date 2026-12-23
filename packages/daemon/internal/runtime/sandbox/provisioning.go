@@ -81,7 +81,6 @@ func beforeLaunchers(pod *corev1.Pod) bool {
 	})
 }
 
-
 const startingGrace = time.Minute
 
 const keptVolumeAttachWait = 7 * time.Minute
