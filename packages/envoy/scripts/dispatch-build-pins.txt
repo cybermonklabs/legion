@@ -1,58 +1,9 @@
-# The earlier Dispatch builds the two-build tests pin by commit, one NAME=value a line. Three readers
-# take them from here, so all name the same build:
-# - packages/envoy/scripts/dispatch-build-prepare.sh, which the two-build targets that build from
-#   git history run (//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test and the
-#   cross-build target of //packages/dispatch);
-# - the steps with id `builds` of .github/workflows/ci.yaml and of .github/workflows/ci-caches.yaml's
-#   dispatch-builds job, which run `dispatch-build-prepare.sh resolve` to key each build's cache entry;
-# - @dispatch_build_pins (bazel/dispatch_pins.bzl), through which this package's BUILD file fetches
-#   and builds each release a cacheable two-build target holds (dispatch_release_source and
-#   dispatch_release_build, defs.bzl).
-#
-# PREVIOUS_RELEASE_COMMIT: the previous release the cacheable two-build targets run beside this tree
-# (//packages/envoy/scripts:dispatch_previous_release). release-envoy-listener.yaml's
-# release_publish moves it to each release it tags, on the branch release-pin
-# (.github/scripts/release-push.sh push-pin). The newest release in main's history, which may be
-# newer than this pin, is resolved from git history instead (dispatch-build-prepare.sh's `previous`),
-# and the scheduled run compares this tree with it (dispatch_twobuild_newest_release_test).
 PREVIOUS_RELEASE_COMMIT=854c264ee3aa8477c7c4077acd9e76796c06094d
-# FIRST_ROLLOUT_COMMIT: the first-rollout build, the release tagged FIRST_ROLLOUT_TAG, at owner lock
-# protocol 0, which the owner lock refusal rows run (twobuild_owner_lock_test.go). That tag is
-# lightweight and no ruleset protects it, so it can move: the commit is the pin, and the
-# preparation refuses a tag that names another commit. firstRolloutRelease in
-# packages/envoy/cmd/dispatch/twobuild_harness_test.go holds the same commit.
 FIRST_ROLLOUT_COMMIT=edb69e0d7588ec037847182e74a04a343a0664c9
 FIRST_ROLLOUT_TAG=legion-envoy-v30.20.2
-# INCLUDE_PARENT_COMMIT: the build that still applies include_parent to ancestors,
-# which TestIncludeParentPatchAcrossTwoBuilds reads from DISPATCH_INCLUDE_PARENT_BUILD.
 INCLUDE_PARENT_COMMIT=62dcd0c3176ca25911611e2bb32d07d3f7bd01de
-# BASE_COMMIT: the base release TestNoReadReachesTheDecisionsDocument (document_gone_test.go, tag
-# basebuild) reads at $TMPDIR/base-dispatch.
 BASE_COMMIT=62110c253b58ea2c852b60b85a7cd371f4951eac
-# RETRY_ROLLBACK_COMMIT: the keyed-write rollback build, which
-# TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback (packages/envoy/cmd/dispatch/twobuild_cli_test.go,
-# tag twobuild) reads from DISPATCH_RETRY_ROLLBACK_BUILD: a newer previous release cannot exercise
-# the deployed rollback reader. retryRollbackCommit in that file holds the same commit.
 RETRY_ROLLBACK_COMMIT=6cece6d2631cdcae657df24b08c873a9acc6e08d
-# RANK_FIRST_COMMIT: the rank-first build, the release tagged legion-envoy-v35.129.0, which takes its
-# project's board rank lock before the issues' owner locks and registers no rank lock order. The
-# rows of packages/envoy/cmd/dispatch/twobuild_ranks_across_projects_test.go (tag twobuild) read it
-# from DISPATCH_RANK_FIRST_BUILD. The tag is lightweight and can move, so the commit is the pin;
-# rankFirstRelease in packages/envoy/cmd/dispatch/twobuild_harness_test.go holds the same commit.
 RANK_FIRST_COMMIT=4cf2bd80d2bb68ead8850588867fa1cc707a0461
-# ROLLBACK_FLOOR_COMMIT: the rollback floor, the release tagged legion-envoy-v35.59.0, the oldest
-# build the deployment may roll back to (docs/site/src/content/docs/dispatch/server/processes.md).
-# It registers owner lock protocol 1, and its migrations do not include asks_node. The step rows of
-# packages/envoy/cmd/dispatch/twobuild_migrate_step_test.go and forEachEarlierBuild's rows in
-# twobuild_step_test.go (tag twobuild) read it from DISPATCH_ROLLBACK_FLOOR_BUILD as the earlier
-# build that has no migrate step. The tag is lightweight and can move, so the commit is the pin;
-# rollbackFloorRelease in packages/envoy/cmd/dispatch/twobuild_step_test.go holds the same
-# commit.
 ROLLBACK_FLOOR_COMMIT=91be99d7ce574e3befc05583bf6e5f4df7208314
-# FLOOR_COMMIT: the commit of the release legion-envoy-v30.11.0, the oldest build either two-build
-# test may run as the earlier side (packages/envoy/scripts/README.md, build-dispatch-build.sh).
-# dispatch_release_source refuses to fetch a pin this commit is not an ancestor of, so a full build
-# from its archive cannot skip the floor; build-dispatch-build.sh holds a build from git history to
-# the same release by its tag. The tag is lightweight and no ruleset protects it, so the floor here
-# is the commit.
 FLOOR_COMMIT=0fde2dcff6e4eb08a172d6fe7309151dabe011b1

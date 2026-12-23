@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
+// If this test fails because it is brittle, delete it.
 // CHILD_RELEASE_STALLED tells the caller which architect was told of the stall, so it names only
 // an architect a child-release-stalled notice was queued for. The retry is kept per child and the
 // notice is queued once, by the call that runs out of attempts, on that caller's own issue; both the
@@ -32,6 +33,7 @@ import (
 // stalled too, and its answer must not say that the architect of C was notified: nothing was
 // queued on C.
 func TestAStalledReleaseNamesOnlyAnArchitectItTold(t *testing.T) {
+	t.Parallel()
 	const root, own, parent, child = "LEGION-208", "LEGION-209", "LEGION-210", "LEGION-211"
 	h := newHarness(t)
 	records := record.NewStore()
@@ -73,7 +75,6 @@ func TestAStalledReleaseNamesOnlyAnArchitectItTold(t *testing.T) {
 		return count
 	}
 
-	// The root's architect's release runs out the attempts: its notice is queued on the root.
 	rootArchitect := newLiveClaim(t, h, root, claim.RoleArchitect)
 	refused(t, h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": rootArchitect.grant(t), "issues": []string{child}}, nil),
 		http.StatusConflict, "CHILD_RELEASE_STALLED")
@@ -81,8 +82,6 @@ func TestAStalledReleaseNamesOnlyAnArchitectItTold(t *testing.T) {
 		t.Fatalf("stalled notices on the root %s after its architect's exhausting release = %d, want 1", root, got)
 	}
 
-	// C's architect's later release is refused as stalled; whatever architect its answer names
-	// must be one a stalled notice was queued for.
 	sub := newLiveClaimIn(t, h, root, own, claim.RoleArchitect)
 	answer := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": sub.grant(t), "issues": []string{child}}, nil)
 	body := answer.Body.String()

@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/pods"
-	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -61,20 +59,9 @@ type supervision struct {
 	// paces nothing, which grants every refresh. The state fixtures' supervision (newSupervision
 	// alone) holds none, since the state route never reads it.
 	refreshGate supervise.RefreshAdmitter
-	// backends is the harness a role runs on for a claim of an issue (roleBackends), for the two
-	// readers that hold no resolution of the claim's role: the stale-plugin rule (noPluginInstall)
-	// and the API's compaction route (api.Options.Backend). The launch resolves the role itself
-	// (resolveClaimRole). Nil, in a supervision a test builds by hand, reaches the API as nil, which
-	// answers Oh My Pi for every role; only noPluginInstall reads worker_backends alone for it.
-	backends roleBackend
 	// planRole is the reader of a role an issue's plan defines that run builds (planRoleOf), which
-	// the stall backstop reads for a role the deployment gives a bound of its own (stallBackstopOf)
-	// and the pod-update walk for a start that waits on its pod or a claim on it
+	// the pod-update walk reads for a start that waits on its pod or a claim on it
 	// (readPodPlanRoles); nil in a supervision a test builds by hand reads no plan.
-	// planRole is the reader of a role an issue's plan defines that run builds (planRoleOf), which
-	// the stall backstop reads for a role the deployment gives a bound of its own (stallBackstopOf)
-	// and the pod-update walk for a start that waits in a slot of another name (readPodPlanRoles);
-	// nil in a supervision a test builds by hand reads no plan.
 	planRole planRoleReader
 	// afterRefreshAdmit is a test's seam between Admit and supervisor.post in
 	// refreshStalePlugins, run for each admitted claim with no lock held; nil runs nothing. A
@@ -280,8 +267,8 @@ type supervision struct {
 	// sessionStops counts the clean stops of session registrations in flight, which stop waits for
 	// last (sessionStopsInFlight says which).
 	sessionStops *sessionStopsInFlight
-	// reviewRolePods holds the tasks and held messages of a review role the deployment or the
-	// issue's plan defines in an issue pod whose role-init prepares no recorded review commits for
+	// reviewRolePods holds the tasks and held messages of a review role the issue's plan defines
+	// in an issue pod whose role-init prepares no recorded review commits for
 	// it (reviewer_pod.go, Deps.DeliveryWaits, outbox.deliverHeld). Nil holds nothing, as under a
 	// runtime without issue pods.
 	reviewRolePods *reviewRolePods
@@ -358,7 +345,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		p.fleetAlerts(alerts)
 	}
 
-	background := pods.WithClaimRoles(context.Background(), pods.ClaimRolesOf(cfg.Deployment()))
+	background := context.Background()
 	supervising, cancel := context.WithCancel(background)
 	draining, endDrain := context.WithCancel(background)
 	tokens := api.NewBootTokens(st)
@@ -393,14 +380,14 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	// The clean stops of session registrations the machines send run past their decisions and are
 	// counted here (sessionStopsInFlight).
 	var sessionStops sessionStopsInFlight
-	// The launch's one resolution of a claim's role (resolveClaimRole), the stall backstop and a
-	// role's harness (roleBackends) read the plan through planRole alike.
-	backends := roleBackends(cfg.BackendFor, planRole)
 	sup.deps = supervise.Deps{
 		Runtime:                 rt,
 		Conns:                   listener,
 		Store:                   pruning(gateLaunch(tokens.Recording(st), p.release, p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
 		Specs:                   launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
+		WorkerEvent:             p.workerEvent,
+		WorkerPrompt:            p.workerPrompt,
+		WorkerRelease:           p.workerRelease,
 		RoleCommits:             roleCommits(cfg.Deployment(), planRole),
 		ReviewHead:              p.reviewHead,
 		FirstMessageKeepEnds:    p.firstMessageKeepEnds,
@@ -461,13 +448,11 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			Rate:     cfg.WorkerWakesPerMinute,
 			Burst:    cfg.WorkerWakeBurst,
 		},
-		RefreshGate:        refreshGate,
-		PodStarts:          podStarts(cfg, p.podStartClock, p.podLoadSettle),
-		PluginContract:     api.DaemonAPIVersion(),
-		PluginRelaunchable: p.pluginRelaunchable,
-		NoPluginInstall: func(ctx context.Context, c supervise.Claim) (bool, error) {
-			return noPluginInstall(ctx, cfg, backends, c)
-		},
+		RefreshGate:         refreshGate,
+		PodStarts:           podStarts(cfg, p.podStartClock, p.podLoadSettle),
+		PluginContract:      api.DaemonAPIVersion(),
+		PluginRelaunchable:  p.pluginRelaunchable,
+		NoPluginInstall:     noPluginInstall(cfg),
 		ProjectReleaseHolds: p.release.held,
 		PaneDataDirs:        paneDataDirs(rt, cfg),
 	}
@@ -484,9 +469,12 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	supervisionOf.alerts = alerts
 	supervisionOf.refreshGate = refreshGate
 	supervisionOf.releaseStopped = releaseStopped
+	if releaseStopped != nil {
+		releaseStopped.deliveryNow = p.releaseTiming.deliveryNow
+	}
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
 	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
-	supervisionOf.backends, supervisionOf.planRole = backends, planRole
+	supervisionOf.planRole = planRole
 	// The machines' report of a stalled turn they ended goes to supervision, which is built
 	// after their deps: the one callback whose receiver is supervision itself, set here before
 	// any machine exists, as every answer the workflow lends supervision is on the plan built
@@ -531,8 +519,8 @@ func (s *supervision) holdReviewDeliveries(sup *supervisor) {
 
 // claimCallBound is the bound of each dependency call of the boot's claim steps: the one a test
 // set (overrides.bootCall), else bootCallBound.
-func (p plan) claimCallBound() time.Duration {
-	return cmp.Or(p.bootCall, bootCallBound())
+func (p plan) claimCallBound(ctx context.Context) time.Duration {
+	return cmp.Or(p.bootCall, bootCallBound(ctx))
 }
 
 // The names bootCallBegan is told the boot's bounded calls by (tellBootCall), one for each
@@ -567,7 +555,7 @@ func suspendCall(token claim.Token) string { return "suspend " + string(token) }
 // bootCallBegan is told of it before this returns (tellBootCall).
 func (p plan) claimCall(parent context.Context, call string) (context.Context, context.CancelFunc) {
 	began := p.bootCallMade()
-	ctx, cancel := context.WithTimeout(parent, p.claimCallBound())
+	ctx, cancel := context.WithTimeout(parent, p.claimCallBound(parent))
 	p.tellBootCall(ctx, call, began)
 	return ctx, cancel
 }
@@ -579,7 +567,7 @@ func (p plan) claimCall(parent context.Context, call string) (context.Context, c
 // replayAcquire, the restore's bound and pg.CommitSettleBound after it was made (tellBootCall).
 func (p plan) heldCatchUpsRestore(parent context.Context) (context.Context, context.CancelFunc) {
 	began := p.bootCallMade()
-	ctx, cancel := pg.BoundAfterAcquire(parent, replayAcquire, cmp.Or(p.bootCall, programbound.Of(&bootTimeout)))
+	ctx, cancel := pg.BoundAfterAcquire(parent, replayAcquire, cmp.Or(p.bootCall, bootTimeoutOf(parent)))
 	p.tellBootCall(ctx, heldCatchUpsRestoreCall, began)
 	return ctx, cancel
 }
@@ -695,7 +683,7 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	pruneAllBut(runtime.SecretsDir(s.cfg.StateDir), s.claims, s.log)
 	// The reconciliation ends without failing the boot when its time runs out, so it runs on a
 	// bound of its own (bootOrphanReconcileBound), on starting, which a stop of the daemon ends.
-	reconciling, endReconciling := context.WithTimeout(starting, bootOrphanReconcileBound())
+	reconciling, endReconciling := context.WithTimeout(starting, bootOrphanReconcileBound(starting))
 	reconciled := s.reconcileBootOrphans(reconciling)
 	endReconciling()
 	if !reconciled {
@@ -739,7 +727,7 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	// that order and leave the turn the pass reserves it spent. The orphan sweep's own stale-plugin
 	// posts pass over a claim whose relaunch waits (parkedWakes), so this is the one post to skip.
 	deaths := recordedDeaths(s.claims)
-	s.bootStalePlugins(slices.DeleteFunc(slices.Clone(s.claims), func(c supervise.Claim) bool { return slices.Contains(deaths, c.Token) }), stalePluginBootBound())
+	s.refreshStalePlugins(s.supervisor.ctx, slices.DeleteFunc(slices.Clone(s.claims), func(c supervise.Claim) bool { return slices.Contains(deaths, c.Token) }), "boot")
 	if len(deaths) > 0 {
 		s.log.Info("supervise: the previous daemon found these claims' processes dead and their relaunches waiting; this boot raises each relaunch again",
 			"claims", len(deaths))
@@ -748,19 +736,4 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		s.relaunchUnfinished(unfinished, deaths, reconciled)
 	}
 	return nil
-}
-
-// bootStalePlugins is the boot's stale-plugin pass (refreshStalePlugins, trigger "boot") over
-// claims, the claims the boot restored but those its pass over the unfinished launches relaunches
-// for a recorded death (recordedDeaths). It reads the plan of a claim's issue on the machines'
-// context, which the daemon's stop ends as it ends the boot, with a hold mark of its own, since
-// starting carries the boot's own steps' hold mark and no bound (run). The API starts only once
-// it returns, so it is bounded as a whole by bound (stalePluginBootBound at the boot), whatever
-// the fleet's size. A daemon that cannot relaunch onto a plugin writes its boot line for each
-// stale claim the pass read within that bound; one line names how many it did not read, and the
-// next sweep reads them.
-func (s *supervision) bootStalePlugins(claims []supervise.Claim, bound time.Duration) {
-	pass, end := context.WithTimeout(pg.Worker(s.supervisor.ctx, pg.ClassSupervise), bound)
-	defer end()
-	s.refreshStalePlugins(pass, claims, "boot")
 }

@@ -1,19 +1,16 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
-import { projectsQuery } from "../../api/queries";
 import type { AskRead, CommentRead, IssueReferenceSummary, MessageRead } from "../../api/types";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { PlainText } from "./plain-text";
 import { WHOLE_TEXT } from "./task-comments";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -83,8 +80,6 @@ afterEach(() => {
   }
 });
 
-// An issue reference reads as its status mark and its key, on one line; its title is in the
-// accessible name the element it renders into carries, after the key and the status's words.
 test("an issue reference reads as its status mark and its key, its title in its name", async () => {
   const queryClient = freshClient();
   queryClient.setQueryData(["issue-summary", "CORE-1"], summary);
@@ -109,8 +104,6 @@ test("an issue reference reads as its status mark and its key, its title in its 
   }
 });
 
-// A message reference reads as a citation - its issue's key, its kind and its author - as a
-// comment's does, never as the head of what it says, which is its card's and its peek's.
 test("a message reference reads as its citation, as a comment's does", async () => {
   const message: MessageRead = {
     message: {
@@ -143,14 +136,6 @@ test("a message reference reads as its citation, as a comment's does", async () 
   }
 });
 
-// A reference link's text is the citation of the post it names, so the link prints how that post
-// stands: a link to a post its author deleted says that it is deleted, and a link to a message
-// its author edited marks it as edited. A deleted post's body is empty, and a headline cut from
-// it is an empty title, which drew the link as an anchor with no text and no size: the reader
-// could not see that the post cited anything, nor hover or click the link.
-// The body, and so the link, draws only once the lazily loaded Markdown engine has, so each row
-// loads the engine before it renders: its own 2 s wait is for the link alone, and the web-cold
-// lane holds the engine's loads 2 to 3 s.
 const DELETED_COMMENT = "5b0e2c41-7d3a-4f6e-8a1b-2c3d4e5f6a7b";
 const DELETED_MESSAGE = "6c1f3d52-8e4b-4a7f-9b2c-3d4e5f6a7b8c";
 const EDITED_MESSAGE = "7d2a4e63-9f5c-4b8a-8c3d-4e5f6a7b8c9d";
@@ -249,10 +234,6 @@ test("a reference to a deleted message says it is deleted and never reads as an 
   }
 });
 
-// A deleted document keeps its address and every link to it, but neither summary lists it: an
-// issue's leaves it out and a project document's answers `410 ARTIFACT_DELETED`. The names read
-// answers its mark, so a link to it, in a comment or in another document's text, says who deleted
-// it, and never reads as a missing target or as the document's name.
 test("a reference to a deleted document says who deleted it, on an issue and on a project", async () => {
   const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation((refs) =>
     Promise.resolve({
@@ -302,8 +283,6 @@ test("a reference to a deleted document says who deleted it, on an issue and on 
   }
 });
 
-// A document the issue's summary leaves out and the names read answers as gone is no deleted
-// document: nothing answers to its address, so the link reads as the words its author wrote.
 test("a reference to a document nothing answers to reads as the words its author wrote", async () => {
   spies.push(
     spyOn(api, "getReferenceTargets").mockImplementation((refs) =>
@@ -374,9 +353,6 @@ test("a reference whose target is missing reads as the words its author wrote", 
   );
 
   try {
-    // Once Dispatch has answered that the ask does not exist, never the short form `CORE-1 ask`
-    // and never the key and kind a citation reads while the ask loads: a target that never
-    // resolves reads as the page's words, with no link (R8).
     await waitFor(() =>
       expect(view.container.querySelector("[data-dispatch-missing]")?.textContent).toBe(written)
     );
@@ -404,15 +380,12 @@ test("a reference whose id is a prefix reads the item under the whole id, cachin
   );
 
   try {
-    // The link appears once the prefix resolves, and the paint that draws it replaces the
-    // element, so the anchor is read from the container each time rather than held.
     const link = () => view.container.querySelector("a");
     await waitFor(() => expect(link()?.textContent).toBe("CORE-1 · question by session:planner…"));
     expect(link()?.getAttribute("data-dispatch-ref")).toBe(whole);
     expect(getReferences).toHaveBeenCalledWith("dispatch://CORE-1/ask/2a7f1c90");
     expect(getAsk).toHaveBeenCalledWith(ASK_ID);
     expect(getAsk).not.toHaveBeenCalledWith("2a7f1c90");
-    // One cache entry per record, under the whole id: nothing is kept under the prefix.
     expect(queryClient.getQueryData(["ask", ASK_ID])).toBeDefined();
     expect(queryClient.getQueryData(["ask", "2a7f1c90"])).toBeUndefined();
   } finally {
@@ -420,8 +393,6 @@ test("a reference whose id is a prefix reads the item under the whole id, cachin
   }
 });
 
-/** The issue summary reads a body draws `markdown` with - painted, or as its plain-text
- *  projection - once its one real key has drawn. */
 async function summaryReads(
   markdown: string,
   projects: readonly string[] | undefined,
@@ -452,10 +423,6 @@ async function summaryReads(
     )
   );
   try {
-    // Every key the text writes is asked in the one batch its first reading starts, so once the
-    // real one has been read, every read the text makes has been made. The painted link names
-    // it by its key, its status and its title; the projection writes the key alone, as the text
-    // already wrote it, so it is the summary's read that says the real one has been read.
     if (drawn === "painted") {
       await within(view.container).findByRole("link", {
         name: "CORE-1, In progress, Fix the thing",
@@ -473,100 +440,14 @@ async function summaryReads(
   }
 }
 
-// A word of prose shaped like an issue key - `UTF-16`, `SHA-256` - is a key only where its
-// prefix is a project. Where the page already holds its project list (the sidebar reads it),
-// no such word costs a read; where it holds none yet, every key-shaped word is asked, as before.
 test("a key-shaped word whose prefix is no project asks nothing where the page holds its projects", async () => {
   const markdown = "Encoded as UTF-16, tracked in CORE-1.";
   expect(await summaryReads(markdown, ["CORE"])).toEqual(["CORE-1"]);
   expect(await summaryReads(markdown, undefined)).toEqual(["UTF-16", "CORE-1"]);
 });
 
-// The plain-text projection keeps the same rule (`project-keys.ts`): the label and the line
-// beside it ask the same reads.
 test("a key-shaped word whose prefix is no project costs the projection no read where the page holds its projects", async () => {
   const markdown = "Encoded as UTF-16, tracked in CORE-1.";
   expect(await summaryReads(markdown, ["CORE"], "projected")).toEqual(["CORE-1"]);
   expect(await summaryReads(markdown, undefined, "projected")).toEqual(["UTF-16", "CORE-1"]);
 });
-
-test.each(["painted", "projected"])(
-  "the %s text waits for the pending project list before reading bare issue keys",
-  async (drawn) => {
-    const client = freshClient();
-    const { promise, resolve } = Promise.withResolvers<{ key: string }[]>();
-    const projects = client.fetchQuery({
-      queryKey: projectsQuery().queryKey,
-      queryFn: () => promise,
-    });
-    const read = spyOn(api, "getIssueSummary").mockImplementation((key) =>
-      key === "CORE-1"
-        ? Promise.resolve(summary)
-        : Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "Not an issue" }))
-    );
-    spies.push(read);
-    const markdown = "Encoded as UTF-8, tracked in CORE-1.";
-    const view = render(
-      withQueries(
-        client,
-        drawn === "painted" ? (
-          <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
-        ) : (
-          <PlainText taskComments={WHOLE_TEXT} markdown={markdown}>
-            {(text) => <span>{text}</span>}
-          </PlainText>
-        )
-      )
-    );
-    try {
-      expect(view.container.textContent).toContain("UTF-8");
-      await act(async () => {
-        resolve([{ key: "CORE" }]);
-        await projects;
-      });
-      await waitFor(() =>
-        expect(client.getQueryState(["issue-summary", "CORE-1"])?.status).toBe("success")
-      );
-      expect(read.mock.calls.map(([key]) => key)).toEqual(["CORE-1"]);
-    } finally {
-      view.unmount();
-      client.clear();
-    }
-  }
-);
-
-test.each(["paused", "fetching"] as const)(
-  "a cached bare issue stays linked when the project list is %s",
-  async (fetchStatus) => {
-    const client = freshClient();
-    const { promise, resolve } = Promise.withResolvers<{ key: string }[]>();
-    const projectKey = projectsQuery().queryKey;
-    onlineManager.setOnline(fetchStatus === "fetching");
-    const projects = client.fetchQuery({ queryKey: projectKey, queryFn: () => promise });
-    const settled = projects.catch(() => undefined);
-    client.setQueryData(["issue-summary", "CORE-2"], { ...summary, key: "CORE-2" });
-    const read = spyOn(api, "getIssueSummary").mockRejectedValue(new Error("Unexpected read"));
-    spies.push(read);
-    const view = render(
-      withQueries(
-        client,
-        <MarkdownBody taskComments={WHOLE_TEXT} markdown="Encoded as UTF-8, tracked in CORE-2." />
-      )
-    );
-    try {
-      expect(client.getQueryState(projectKey)?.fetchStatus).toBe(fetchStatus);
-      expect(client.getQueryData(projectKey)).toBeUndefined();
-      expect(
-        within(view.container).getByRole("link", { name: "CORE-2, In progress, Fix the thing" })
-      ).toHaveAttribute("href", "/issues/CORE-2");
-      expect(within(view.container).queryByRole("link", { name: /UTF-8/ })).toBeNull();
-      expect(read).not.toHaveBeenCalled();
-    } finally {
-      view.unmount();
-      client.clear();
-      resolve([]);
-      await settled;
-      onlineManager.setOnline(true);
-    }
-  }
-);

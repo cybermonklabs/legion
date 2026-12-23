@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// outboxHeld is every row the outbox holds, by id and kind, in the order it wrote them: what an
-// event that changes nothing leaves as it found it.
 func outboxHeld(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select id::text || ':' || kind from outbox order by id")
@@ -36,8 +34,6 @@ func outboxHeld(t *testing.T, pool *pgxpool.Pool) []string {
 	return held
 }
 
-// gateShown is what a failure says of gate: whether it is open, its versions, the approval it
-// holds and where Dispatch recorded it, and the basis it waits on.
 func gateShown(gate record.DesignGate) string {
 	approved, pending := "none", "none"
 	if gate.ApprovedVersion != nil {
@@ -71,8 +67,6 @@ func TestOnlyAPersonsApprovalOrItsCarryOpensAGate(t *testing.T) {
 		by    dispatch.Actor
 		kind  *string
 		carry bool
-		// noKey is an approval stored before Dispatch kept review kinds or carries: no `kind` key
-		// and no `carries_version` key.
 		noKey bool
 		opens bool
 	}{
@@ -102,7 +96,6 @@ func TestOnlyAPersonsApprovalOrItsCarryOpensAGate(t *testing.T) {
 			approval := intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc, Kind: intake.DispatchArtifactApproved, Version: 2, Mark: askSeq(9),
 				Actor: tc.by, ReviewKind: tc.kind, CarryKnown: !tc.noKey}
 			if tc.carry {
-				// Dispatch's carry onto version 2 of the approval of version 1.
 				approval.CarriesVersion = new(1)
 			}
 

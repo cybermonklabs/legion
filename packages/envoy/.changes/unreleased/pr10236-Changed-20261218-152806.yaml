@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Dispatch's words for a Legion issue's roles follow Legion, where a role beyond its own comes only
+  from the issue's plan or its repository's role files: a role holder whose role is none of an
+  issue's is refused with `INVALID_ROLE_HOLDER` as `<role> is no role of an issue. A role is a name
+  of <grammar> other than controller: one of <Legion's six>, or a role the issue's plan defines.`,
+  where it named a role the deployment defines; the role-holder routes and the Legion board's
+  description name a role of the issue's plan in the same way. Which roles Dispatch takes does not
+  change.
+time: 2026-12-18T15:28:06Z
+custom:
+  Issue: pr10236

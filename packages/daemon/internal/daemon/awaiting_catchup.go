@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -168,7 +167,7 @@ func (w *workflowRuntime) catchUpAwaiting(ctx context.Context) error {
 		return nil
 	}
 	var roots []catchUpRoot
-	listing, cancel := context.WithTimeout(ctx, programbound.Of(&bootTimeout))
+	listing, cancel := context.WithTimeout(ctx, bootTimeoutOf(ctx))
 	err := store.TransactWith(listing, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		issues, err := w.records.Issues(ctx, tx)
 		if err != nil {
@@ -300,7 +299,7 @@ func (w *workflowRuntime) catchUpWithRetries(ctx context.Context, root catchUpRo
 func (w *workflowRuntime) readWithRetries(ctx context.Context, key, what string, read func(context.Context) error) (bool, error) {
 	bound := w.catchUpRootTimeout
 	if bound == 0 {
-		bound = programbound.Of(&bootTimeout)
+		bound = bootTimeoutOf(ctx)
 	}
 	delay := w.catchUpRetryDelay
 	if delay == 0 {

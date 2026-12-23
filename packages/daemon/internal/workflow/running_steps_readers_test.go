@@ -20,14 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// twoRunningTasks writes key's plan at generation of three tasks, each with the steps `implementer
-// reviewer tester` of agents of its own: a running at the implementer's step 1, b running at the
-// reviewer's step 2, and c stopped at the tester's step 3; and z, `implementer`, needing the three
-// and never started, the plan's one task that no task needs, as intake requires
-// (record.HoldPlanSinks). The rows are written through the record directly, so each task stands
-// where the case puts it without driving its moves, and then the copy of where they put key
-// (standAsRows). It answers the issue as the store reads it, whose running steps are the
-// implementer's and the reviewer's: a stopped task's step is no running step.
 func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) record.Issue {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -100,7 +92,6 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 	const key = "LEGION-209"
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester}
 	reached := []claim.Role{claim.RoleImplementer, claim.RoleReviewer}
-	// stepPhase is the phase each reached role's step runs as.
 	stepPhase := map[claim.Role]phase.Phase{claim.RoleImplementer: phase.Implementing, claim.RoleReviewer: phase.Reviewing}
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -140,8 +131,6 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		}
 	})
 
-	// An issue of one task at a step of a role the deployment defines: the boot's resume by rule
-	// starts its suspended worker again, at step.
 	t.Run("the boot's resume of a step of the deployment", func(t *testing.T) {
 		const atStep = "LEGION-210"
 		seedIssue(t, pool, record.Issue{Key: atStep, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -229,7 +218,6 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("wake on the settlement: %v", err)
 		}
-		// Each running step's worker is its role's own claim here: no row names another.
 		var wantWoken []claim.Token
 		for _, role := range reached {
 			wantWoken = append(wantWoken, wakeToken(t, role))
@@ -429,8 +417,6 @@ func TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStep
 		{name: "held for its stopped task", at: phase.Held, heldFrom: phase.Testing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// A held task's row carries its hold, as pods.RunningColumn reads it; the owner's
-			// acceptance likewise carries its owner key rather than a phase worker's agent.
 			for i := range tc.rows {
 				tc.rows[i].Held = tc.at == phase.Held
 			}

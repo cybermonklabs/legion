@@ -131,7 +131,6 @@ function threadPage(id: string, approvalGate = APPROVAL_GATE): MyRepliesResponse
 
 const EMPTY_THREADS: MyRepliesResponse = { ...threadPage("c1"), rows: [], total: 0 };
 
-/** Check the three actual cache shapes: open asks, Inbox threads and paged Dismissed threads. */
 function refreshed(
   event: DispatchEvent,
   {
@@ -190,14 +189,12 @@ test("artifact.version of a gate document refreshes both reads of rows that hold
 test("a version of a document no cached gate names refreshes no Inbox read", () => {
   const editedPlan = version(ISSUE_KEY, "plan.md");
   expect(refreshed(editedPlan)).toMatchObject(UNCHANGED);
-  // An empty gate names no document, so no version can move the approval its row shows.
   expect(refreshed(editedPlan, { askGate: [], dismissedGate: [] })).toMatchObject(UNCHANGED);
 });
 
 test("a plan version only refreshes gate reads that cannot rule out its artifact", () => {
   expect(
     refreshed(version(ISSUE_KEY, "plan.md"), {
-      // A row the server sent with no gate shows no approval state for a version to move.
       askGate: null,
       dismissedGate: [{ approval: null, artifact_id: null, step: "criteria" }],
     })
@@ -211,10 +208,11 @@ test("renewing an approval to add Verification refreshes Inbox threads of that i
     dismissed: false,
     inbox: false,
   });
-  expect(refreshed(ask("ask.edited", ISSUE_KEY, { kind: "question" }))).toMatchObject(UNCHANGED);
-  expect(
-    refreshed(event("ask.edited", { id: askRow.id, kind: "question" }, { issue_key: ISSUE_KEY }))
-  ).toMatchObject({ ...UNCHANGED, asks: true });
+  expect(refreshed(ask("ask.edited", ISSUE_KEY, { kind: "question" }))).toMatchObject({
+    asks: true,
+    dismissed: false,
+    inbox: false,
+  });
 });
 
 test("ask.opened of an approval request refreshes both reads of rows of its issue whoever holds a reply, and the Dismissed read of no other issue", () => {
@@ -223,7 +221,6 @@ test("ask.opened of an approval request refreshes both reads of rows of its issu
       MOVED
     );
   }
-  // The unfiltered ask read can gain a new ask even when that issue has no row yet.
   expect(refreshed(ask("ask.opened", "CORE-2"))).toMatchObject({
     asks: true,
     dismissed: false,
@@ -260,7 +257,6 @@ test("project.updated refreshes both reads of rows that hold a row of its projec
     ...MOVED,
     issues: [true],
   });
-  // The existing default-repository rule refreshes every issue read, even in other projects.
   expect(refreshed(projectUpdated("OTHER"), { issues: [core] })).toEqual({
     ...UNCHANGED,
     issues: [true],

@@ -26,62 +26,21 @@ const EnvNATSSeed = bus.NkeySeedEnvVar
 // later. A component checks the config once, before it registers anything, and Env adds the URLs
 // when they are known.
 type ListenerConfig struct {
-	MachineID   string // ENVOY_MACHINE_ID
-	Port        int    // PORT, 1-65535: a component resolves its default, DefaultListenerPort
-	ListenHost  string // "" leaves ENVOY_LISTEN_HOST unset, so the listener binds 127.0.0.1
-	SOCKS5Proxy string // "" leaves ENVOY_NATS_SOCKS5_PROXY unset
-	// AllowedHosts are the names a client may reach the listener's /v1 interface by,
-	// ENVOY_ALLOWED_HOSTS. An empty list leaves the variable unset, and a listener that requires
-	// no bearer then answers 421 to every request whose Host is not loopback
-	// (cmd/listener/apiauth.go, servesHost); an entry is rendered as written, since the listener
-	// normalizes what it reads.
-	AllowedHosts []string
-	// NATSReplicas is the copies JetStream keeps of every stream and bucket the listener creates,
-	// ENVOY_NATS_REPLICAS, at most bus.MaxReplicas. 0 leaves the variable unset, and the listener
-	// then keeps one copy (internal/config/config.go).
-	NATSReplicas int
-	// StreamMaxBytes is the byte limit of the notification stream the listener owns
-	// (bus.ConnectOwningStream), ENVOY_STREAM_MAX_BYTES. 0 leaves the variable unset, and the
-	// listener keeps its own default.
-	StreamMaxBytes int
-	// NotificationsRetention is the retention the listener holds the notification stream it owns
-	// to, ENVOY_NOTIFICATIONS_RETENTION: "limits", which leaves a deployed stream's retention as it
-	// is, or "interest", which switches the stream to interest retention once the listener's
-	// retention durable exists. "" leaves the variable unset, and the listener then runs limits.
-	// CheckNotificationsRetention holds the rule.
-	NotificationsRetention string
-	// SenderMessagesPerMinute and SenderMessageBurst are the listener's limit on the messages
-	// each agent session sends through it, bus.SenderMessagesPerMinuteEnvVar and
-	// bus.SenderMessageBurstEnvVar: how many a minute, at most bus.MaxSenderMessagesPerMinute, and
-	// how many at once. 0 leaves a variable unset: with no rate the listener limits nothing, and
-	// with a rate and no burst it takes the rate as the burst.
+	MachineID               string
+	Port                    int
+	ListenHost              string
+	SOCKS5Proxy             string
+	AllowedHosts            []string
+	NATSReplicas            int
+	StreamMaxBytes          int
+	NotificationsRetention  string
 	SenderMessagesPerMinute int
 	SenderMessageBurst      int
-	// AgentSecretsURL, AgentSecretsAudience and PublicURL are the listener's broker check,
-	// which the listener reads as one all-or-nothing set (cmd/listener/brokerauth.go,
-	// resolveListenerBrokerConfig): the secrets broker a caller's broker access token is
-	// introspected at, ENVOY_AGENT_SECRETS_URL; the audience this listener's own Google
-	// identity token is minted for, ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE, which is the
-	// identity each introspection presents; and this listener's own origin,
-	// ENVOY_PUBLIC_URL, which a DPoP proof's target URI is checked against. Set all three or
-	// none: CheckBroker holds that rule. All three empty leaves every variable unset, and the
-	// listener then takes no broker token at all.
-	//
-	// The audience is a VM's identity. A listener in a pod presents a projected
-	// ServiceAccount token instead, through a variable of its own, and the listener refuses
-	// that file beside the audience, so a component renders one identity and never both.
-	AgentSecretsURL      string
-	AgentSecretsAudience string
-	PublicURL            string
-	// HostListener renders ENVOY_LISTENER_ROLE=host (bus.ListenerRoleEnvVar): the listener of a
-	// host, connecting as the NATS user that host's sessions share (HostPermissions), which runs
-	// fixed consumer names for good and reads no cutover marker its user may not read. host:Listener
-	// sets it only under its hostUser input; every other listener leaves it false and renders no role.
-	HostListener bool
-	// ConsumerNames is how the listener names the JetStream consumers it creates,
-	// EnvConsumerNames: "fixed" or "fresh". "" leaves the variable unset, and the listener then
-	// runs fixed. CheckConsumerNames holds the rule.
-	ConsumerNames string
+	AgentSecretsURL         string
+	AgentSecretsAudience    string
+	PublicURL               string
+	HostListener            bool
+	ConsumerNames           string
 }
 
 // TailnetHostName is the address a client reaches the listener of the tailnet machine hostname by,
@@ -91,20 +50,11 @@ func TailnetHostName(hostname, tailnetDNSName string) string {
 	return hostname + "." + tailnetDNSName
 }
 
-// hostEntry is an allowed host's shape: a name or an IPv4 address, or an IPv6 address with or
-// without its brackets, and never a port, a scheme or a path. dnsName is a host name
-// allowedHostName has normalized: dot-separated labels of letters, digits and inner hyphens.
-// Both mirror packages/envoy/internal/config, whose parseAllowedHosts refuses at boot what Check
-// refuses here, and which core may not import, since the plugin's release is cut from what
-// `go list -deps ./cmd/...` names; core/allowed_hosts_agreement_test.go holds the two to one rule.
 var (
 	hostEntry = regexp.MustCompile(`^(\[[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*\]|[0-9A-Fa-f:.]+|[A-Za-z0-9.-]+)$`)
 	dnsName   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
 )
 
-// allowedHostName is an entry as the listener compares it, config.HostName's normalization: the
-// port stripped, the brackets taken off an IPv6 address, ASCII letters lower-cased, and one
-// trailing dot dropped. Only ASCII is folded, as DNS folds it.
 func allowedHostName(entry string) string {
 	if name, _, err := net.SplitHostPort(entry); err == nil {
 		entry = name
@@ -153,12 +103,6 @@ func CheckAllowedHosts(input string, hosts []string) error {
 	return nil
 }
 
-// brokerVars are the three variables of the listener's broker check, in the order Env renders
-// them, each with the schema input a refusal names it by. The names are copied from
-// packages/envoy/cmd/listener/brokerauth.go by hand, as the allowed-host rule above copies its
-// own: core may not import that package, since it is a main package and since a non-test import
-// would put it in `go list -deps ./cmd/...`, the path list a plugin release is cut from
-// (packages/envoy/infra/README.md, "Changing the module").
 var brokerVars = [3]struct{ input, variable string }{
 	{"agentSecretsUrl", "ENVOY_AGENT_SECRETS_URL"},
 	{"agentSecretsAudience", "ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE"},
