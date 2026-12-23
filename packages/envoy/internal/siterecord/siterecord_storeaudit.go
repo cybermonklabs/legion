@@ -19,6 +19,13 @@ import (
 // Dispatch's settings table rejects undeclared settings, so each event reads the file variable.
 const sitesVariable = "ENVOY_STOREAUDIT_SITES"
 
+// record is one line of the file, read by the audit (internal/storeaudit's siteRecord). A candidate
+// line is one stream request as the hook saw it: its id, when (Unix nanoseconds, on the machine's
+// wall clock), its callee where a wrapper scoped the call (a nats.go method by its package, the
+// interface that declares it and its name), its exact subject with the verb and the store the
+// subject names (KV_<bucket> for a bucket; none for the stream names or the stream list), the
+// socket's local and remote endpoints, and the frames of its callers, outward from the callee's
+// own. A terminal line holds only the id and confirmed or dropped, once for each candidate.
 type record struct {
 	ID         uint64  `json:"id"`
 	Event      string  `json:"event"`
@@ -34,12 +41,16 @@ type record struct {
 	Frames     []frame `json:"frames,omitempty"`
 }
 
+// frame is one caller: its function's full name, its file as the build names it and the line of
+// the call. The frames a goroutine adopted (Adopt) follow its own, with the runtime's goroutine
+// entry between them left out.
 type frame struct {
 	Function string `json:"function"`
 	File     string `json:"file"`
 	Line     int    `json:"line"`
 }
 
+// callee is the interface of nats.go that declares a wrapped method.
 type callee struct{ pkg, declaring string }
 
 var (
@@ -79,6 +90,8 @@ func framesOf(pcs []uintptr) []frame {
 
 var writes sync.Mutex
 
+// write appends r to path as one line. A failed write is reported on standard error and changes
+// no request: the audit then finds the request without a confirmed record and names its store.
 func write(path string, r record) {
 	line, err := json.Marshal(r)
 	if err == nil {
@@ -97,6 +110,7 @@ func write(path string, r record) {
 	}
 }
 
+// Token carries a goroutine's callers, and those it adopted, to a goroutine it starts.
 type Token struct{ callers []uintptr }
 
 var adoptions = struct {
@@ -104,6 +118,8 @@ var adoptions = struct {
 	by map[uint64][]uintptr
 }{by: map[uint64][]uintptr{}}
 
+// Spawn takes the callers of its caller, and those its goroutine adopted, for the goroutine its
+// caller starts.
 func Spawn() Token {
 	if os.Getenv(sitesVariable) == "" {
 		return Token{}
@@ -111,6 +127,7 @@ func Spawn() Token {
 	return Token{callers: append(callers(1), adopted()...)}
 }
 
+// Adopt makes token's callers follow this goroutine's own in its records, until release.
 func (token Token) Adopt() func() {
 	if len(token.callers) == 0 {
 		return func() {}
@@ -138,6 +155,7 @@ func adopted() []uintptr {
 	return adoptions.by[id]
 }
 
+// goroutine is this goroutine's id, which the first line of its stack names: "goroutine 7 [".
 func goroutine() uint64 {
 	var buf [64]byte
 	n := runtime.Stack(buf[:], false)
@@ -155,6 +173,8 @@ func legacyContext(opts []nats.JSOpt) context.Context {
 	return nil
 }
 
+// JetStream wraps js so each stream request of its methods is scoped to the call that sent it, and
+// each bucket handle it opens too.
 func JetStream(js nats.JetStreamContext, conn *nats.Conn) nats.JetStreamContext {
 	if js == nil {
 		return nil
@@ -333,6 +353,8 @@ func recordedLegacyBucket(kv nats.KeyValue) nats.KeyValue {
 
 type recordedKeyValue struct{ nats.KeyValue }
 
+// Unwrap is the handle inside, which internal/bus reads to reach nats.go's own handle
+// (kv_refusals.go).
 func (kv recordedKeyValue) Unwrap() nats.KeyValue { return kv.KeyValue }
 
 func (kv recordedKeyValue) Status() (status nats.KeyValueStatus, err error) {
@@ -347,6 +369,8 @@ func (kv recordedKeyValue) PurgeDeletes(opts ...nats.PurgeOpt) (err error) {
 	return kv.KeyValue.PurgeDeletes(opts...)
 }
 
+// JetStreamNew wraps js so each stream request of its methods is scoped to the call that sent it,
+// and each stream and bucket handle it opens too.
 func JetStreamNew(js jetstream.JetStream) jetstream.JetStream {
 	if js == nil {
 		return nil

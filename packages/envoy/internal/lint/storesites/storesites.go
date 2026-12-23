@@ -136,9 +136,10 @@ func (*census) AFact() {}
 
 // Package is what one package's judged files hold.
 type Package struct {
-	Path   string
-	Sites  []Site
-	Hidden []Hidden
+	Path         string
+	Sites        []Site
+	Hidden       []Hidden
+	Unclassified []Unclassified
 	// Unseen is each function a file the run leaves out declares, where a build with no tag
 	// selects the file.
 	Unseen []string
@@ -151,11 +152,10 @@ type Site struct {
 	Store    string
 	// Folded is false for a site whose store folds to no constant; its Ordinal then counts among
 	// its function's calls of Call that fold to none.
-	Folded       bool
-	Ordinal      int
-	Verbs        []register.Verb
-	Unclassified string
-	At           report.Site
+	Folded  bool
+	Ordinal int
+	Verbs   []register.Verb
+	At      report.Site
 }
 
 // Hidden is an interface method whose calls the rule cannot follow: its implementation, Through,
@@ -168,6 +168,15 @@ type Hidden struct {
 	At      report.Site
 }
 
+// Unclassified is a call with a stream-API subject whose verb the rule cannot read, as Subject
+// shows it, so no entry of the register can hold it.
+type Unclassified struct {
+	Function string
+	Call     string
+	Subject  string
+	At       report.Site
+}
+
 func summarise(pass *analysis.Pass, list register.List) *census {
 	result := &census{}
 	if !report.InModule(pass.Pkg.Path()) {
@@ -178,7 +187,7 @@ func summarise(pass *analysis.Pass, list register.List) *census {
 	own := Package{Path: pass.Pkg.Path(), Unseen: unseen(pass)}
 	if pass.Pkg.Path() != recorder {
 		f := newFinder(pass, list, files)
-		own.Sites = f.sites(files)
+		own.Sites, own.Unclassified = f.sites(files)
 		own.Hidden = f.hidden(files)
 		f.exportFacts()
 	}
@@ -220,8 +229,9 @@ func carried(pass *analysis.Pass, files []*ast.File) map[string]Package {
 	return closure
 }
 
-// sites is each site of files, keyed as the register keys it.
-func (f *finder) sites(files []*ast.File) []Site {
+// sites is each site of files, keyed as the register keys it, and each call whose verb the rule
+// cannot classify.
+func (f *finder) sites(files []*ast.File) ([]Site, []Unclassified) {
 	var all []found
 	for _, fn := range slices.SortedFunc(maps.Keys(f.decls), func(a, b *types.Func) int { return cmp.Compare(a.Pos(), b.Pos()) }) {
 		all = append(all, f.summarize(fn).sites...)
@@ -241,18 +251,18 @@ func (f *finder) sites(files []*ast.File) []Site {
 	ordinals := map[class]int{}
 	slices.SortStableFunc(all, func(a, b found) int { return cmp.Compare(a.pos, b.pos) })
 	var sites []Site
+	var unclassified []Unclassified
 	for _, found := range all {
+		at, _ := report.SiteOf(f.pass, found.pos)
 		if found.unclassified != "" {
-			at, _ := report.SiteOf(f.pass, found.pos)
-			sites = append(sites, Site{Function: found.function, Call: found.call, Unclassified: found.unclassified, At: at})
+			unclassified = append(unclassified, Unclassified{Function: found.function, Call: found.call, Subject: found.unclassified, At: at})
 			continue
 		}
 		key := class{found.function, found.call, found.store, found.folded}
-		at, _ := report.SiteOf(f.pass, found.pos)
 		sites = append(sites, Site{Function: found.function, Call: found.call, Store: found.store, Folded: found.folded, Ordinal: ordinals[key], Verbs: found.verbs, At: at})
 		ordinals[key]++
 	}
-	return sites
+	return sites, unclassified
 }
 
 // exportFacts exports the fact of each exported function whose result the rule folds or that is
@@ -411,12 +421,11 @@ func judge(pass *analysis.Pass, list register.List, closure *census) {
 		match := func(site Site, entry register.Site) bool {
 			return entry.Function == site.Function && entry.Call == site.Call && entry.Ordinal == site.Ordinal && (!site.Folded || entry.Store == site.Store)
 		}
+		for _, call := range pkg.Unclassified {
+			reportSite(pass, call.At, "%s %s calls %s with a stream-API subject whose verb the rule cannot classify: %s: use a supported literal verb or pass the verb as a helper parameter",
+				pkg.Path, call.Function, call.Call, call.Subject)
+		}
 		for _, site := range pkg.Sites {
-			if site.Unclassified != "" {
-				reportSite(pass, site.At, "%s %s calls %s with a stream-API subject whose verb the rule cannot classify: %s: use a supported literal verb or pass the verb as a helper parameter",
-					pkg.Path, site.Function, site.Call, site.Unclassified)
-				continue
-			}
 			if !site.Folded {
 				continue
 			}
@@ -430,7 +439,7 @@ func judge(pass *analysis.Pass, list register.List, closure *census) {
 			checkVerbs(pass, pkg.Path, site, entries[index])
 		}
 		for _, site := range pkg.Sites {
-			if site.Folded || site.Unclassified != "" {
+			if site.Folded {
 				continue
 			}
 			taken := false

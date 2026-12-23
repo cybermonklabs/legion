@@ -327,7 +327,8 @@ func (s *scope) valueRequests(id *ast.Ident, selector *ast.SelectorExpr) (string
 	return callee, s.storeRequests(unknownValue, verbs)
 }
 
-// classified is a store a request names, and the verb it sends where its subject named it.
+// classified is a store a request names, and the verb it sends where its subject named it; or, with
+// unclassified set, the subject of a stream-API request whose verb the rule cannot read.
 type classified struct {
 	name         string
 	folded       bool
@@ -343,7 +344,8 @@ func (r request) verbsOf(store classified) []register.Verb {
 }
 
 // classify is each store req names that folds to a constant or to no constant; a store or a
-// subject a parameter gives is an entry instead.
+// subject a parameter gives is an entry instead, and a stream-API subject whose verb neither folds
+// to one the register knows nor comes from a parameter is unclassified.
 func (s *scope) classify(req request, entries *[]Entry) []classified {
 	if !req.subject {
 		return storeOf(req.t, req.verbs, "", entries)

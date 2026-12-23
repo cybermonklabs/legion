@@ -178,7 +178,7 @@ func quiet(*nats.Conn, *nats.Subscription, error) {}
 // TestARefusedRequestReturnsAndItsFenceConfirmsExactlyOneSite: the server refuses a traced
 // STREAM.NAMES under the grant and answers nothing, so the call returns at its deadline. The fence
 // after the return confirms its one candidate, with the call's frames and socket. It fails where
-// only a reply confirms a candidate, and where a return confirms without a fence.
+// only a reply confirms a candidate.
 func TestARefusedRequestReturnsAndItsFenceConfirmsExactlyOneSite(t *testing.T) {
 	path := recorderFile(t)
 	uri := startRefusing(t)
@@ -201,8 +201,9 @@ func TestARefusedRequestReturnsAndItsFenceConfirmsExactlyOneSite(t *testing.T) {
 }
 
 // TestARefusalConfirmsTheParkedRequestBeforeItReturns: a refusal's fence confirms the refused
-// request still parked in its wait, from the goroutine dump, and a second refusal confirms nothing
-// more. It fails where the parked check does not match the dump this build prints.
+// request still parked in its wait, from the goroutine dump; once confirmed, it is no later fence's
+// candidate, and its return adds no terminal line. It fails where the parked check does not match
+// the dump this build prints.
 func TestARefusalConfirmsTheParkedRequestBeforeItReturns(t *testing.T) {
 	path := recorderFile(t)
 	uri := startRefusing(t)
@@ -230,10 +231,12 @@ func TestARefusalConfirmsTheParkedRequestBeforeItReturns(t *testing.T) {
 		t.Fatalf("the request returned %v before the refusal's fence confirmed it", err)
 	default:
 	}
-	Denied(conn)
+	c := connectionFor(conn)
+	if batch := eligibleCandidates(c, c.source().Socket, parkedRequests(allStacks())); len(batch) != 0 {
+		t.Fatalf("after its confirmation a later refusal's fence would take %d candidates, want none", len(batch))
+	}
 	cancel()
 	testwait.Receive(t, "the canceled request to return", returned)
-	time.Sleep(100 * time.Millisecond)
 	candidates, ends := resolved(t, path)
 	if len(candidates) != 1 || len(ends) != 1 || ends[candidates[0].ID] != "confirmed" {
 		t.Fatalf("candidates %+v ended %v, want one confirmed once", candidates, ends)
