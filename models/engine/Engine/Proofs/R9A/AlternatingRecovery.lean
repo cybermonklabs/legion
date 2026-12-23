@@ -2410,7 +2410,7 @@ theorem delayedBackoffFailsRawReleaseGap (merge : OpaqueMerge.State) (input : In
 #print axioms delayedBackoffFailsRawReleaseGap
 
 private inductive DelayedExtraLabel : RuleRunner.Event → Prop where
-  | start : DelayedExtraLabel (.gap (.fleet (.start root 3)))
+  | start (id : SessionId) : DelayedExtraLabel (.gap (.fleet (.start root id)))
   | send : DelayedExtraLabel (.gap (.fleet (.send 3)))
   | timeout : DelayedExtraLabel (.gap (.fleet (.timeout 3)))
 
@@ -2439,7 +2439,7 @@ private theorem delayedBoundary (merge : OpaqueMerge.State) (n : Nat) :
     · exact fixtureBoundary .arrive
     · exact fixtureBoundary .receive
     · exact fixtureBoundary (.reconnect 3)
-    · exact delayedExtraBoundary .start
+    · exact delayedExtraBoundary (.start 3)
     · exact delayedExtraBoundary .send
     · exact fixtureBoundary .begin
     · exact fixtureBoundary .tick
@@ -2480,12 +2480,13 @@ private theorem delayedArrivedGrantAtFive (merge : OpaqueMerge.State) {n : Nat} 
 def delayedBackoffInputs (merge : OpaqueMerge.State) : InputTrace :=
   FairContinuation.sampleScript (fun n => entryFor ((delayedBackoffAlternation merge).event n)) (fun _ => true) {}
 
-theorem delayedBackoffCausal (merge : OpaqueMerge.State) :
-    CausalInputs (delayedBackoffAlternation merge) (delayedBackoffInputs merge) := by
-  let r := delayedBackoffAlternation merge
-  let input := delayedBackoffInputs merge
-  have atEntry (n : Nat) : input.at n = entryFor (r.event n) := by simp [input, delayedBackoffInputs, r]
-  have fact (n : Nat) := delayedBoundary merge n
+private theorem sampleFixtureCausal (r : Runner Original)
+    (fact : ∀ n, BoundaryFacts (r.owner n) (r.event n) (r.senderEvent n))
+    (arrived : ∀ n req, r.senderEvent n = some (.arrive req) → n = 5 ∧ req = grantRef)
+    (reply : DurableReply (r.state 5) grantRef ≠ none) :
+    CausalInputs r (FairContinuation.sampleScript (fun n => entryFor (r.event n)) (fun _ => true) {}) := by
+  let input := FairContinuation.sampleScript (fun n => entryFor (r.event n)) (fun _ => true) {}
+  have atEntry (n : Nat) : input.at n = entryFor (r.event n) := by simp [input]
   refine ⟨⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
     FairContinuation.sampleScriptDelivers (by intro _ _ _ _; rfl),
     FairContinuation.sampleScriptListed, FairContinuation.sampleScriptOrdered, ?_⟩, ?_, ?_, ?_⟩
@@ -2539,8 +2540,13 @@ theorem delayedBackoffCausal (merge : OpaqueMerge.State) :
     exact ((fact n).noStopFeed stop).2 raw |>.elim
   · intro n req accepted
     rw [atEntry] at accepted
-    obtain ⟨rfl, rfl⟩ := delayedArrivedGrantAtFive merge ((fact n).arrivedOnly req accepted)
-    exact ⟨5, Nat.le_refl _, by intro impossible; cases impossible⟩
+    obtain ⟨rfl, rfl⟩ := arrived n req ((fact n).arrivedOnly req accepted)
+    exact ⟨5, Nat.le_refl _, reply⟩
+
+theorem delayedBackoffCausal (merge : OpaqueMerge.State) :
+    CausalInputs (delayedBackoffAlternation merge) (delayedBackoffInputs merge) :=
+  sampleFixtureCausal _ (delayedBoundary merge) (fun _ _ => delayedArrivedGrantAtFive merge)
+    (by intro impossible; cases impossible)
 
 theorem delayedBackoffBoot (merge : OpaqueMerge.State) : Boots (delayedBackoffAlternation merge) := by
   refine ⟨⟨1, 1, 1, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
@@ -3112,7 +3118,7 @@ private theorem retryIntentCapture (merge : OpaqueMerge.State) :
       · subst i
         have exactEffect := Option.some.inj queued
         subst effect
-        exact ⟨rfl, rfl, row, rfl, ⟨by decide, rfl, rfl, rfl, rfl⟩⟩
+        exact ⟨rfl, rfl, row, rfl, ⟨(show OpaqueModeDrain.Process.running ≠ .crashed by decide), rfl, rfl, rfl, rfl⟩⟩
       · simp [root, Ne.symm atIssue] at queued
     · simp [Ne.symm atId] at queued
   · rintro i ⟨kind, id⟩ received
@@ -3121,19 +3127,24 @@ private theorem retryIntentCapture (merge : OpaqueMerge.State) :
 private def retryIntentCut (merge : OpaqueMerge.State) : RuleRunner.State :=
   trackedFleet (retryDueCut merge) (grantCursor merge) (.start root 4) (retryIntentFleet merge)
 
+private theorem dueRetryInView (merge : OpaqueMerge.State) :
+    ((grantCursor merge).withFleet (retryDueCut merge).fleet).actGuard (.start root 4) := by
+  refine ⟨⟨.in_progress, rfl⟩, ?_⟩
+  rintro ⟨_, _, status, epoch, _, _, _, known, past⟩
+  have same : 0 = epoch :=
+    congrArg Prod.snd (Option.some.inj (show some (.in_progress, 0) = some (status, epoch) from known))
+  subst epoch
+  exact (Nat.not_lt_zero _) past
+
+private theorem dueRetryNativeAllowed (merge : OpaqueMerge.State) :
+    Original.permitsNativeFleet (retryDueCut merge) (.start root 4) (retryIntentFleet merge) :=
+  ⟨trivial, trivial, RuleRunner.Rules.permitsEpochZero Original _ _ rfl,
+    Or.inl (delayedBackoffAlternationCore merge).2.2.1.2.2, fun _ _ _ known => by cases known⟩
+
 private theorem dueRetryIntentEdge (merge : OpaqueMerge.State) :
-    RuleRunner.Step Original (retryDueCut merge) .daemon (.gap (.fleet (.start root 4))) (retryIntentCut merge) := by
-  have viewed : ((grantCursor merge).withFleet (retryDueCut merge).fleet).actGuard (.start root 4) := by
-    refine ⟨⟨.in_progress, rfl⟩, ?_⟩
-    rintro ⟨_, _, status, epoch, _, _, _, known, past⟩
-    have same : 0 = epoch :=
-      congrArg Prod.snd (Option.some.inj (show some (.in_progress, 0) = some (status, epoch) from known))
-    subst epoch
-    exact (Nat.not_lt_zero _) past
-  have native : Original.permitsNativeFleet (retryDueCut merge) (.start root 4) (retryIntentFleet merge) :=
-    ⟨trivial, trivial, RuleRunner.Rules.permitsEpochZero Original _ _ rfl,
-      Or.inl (delayedBackoffAlternationCore merge).2.2.1.2.2, fun _ _ _ known => by cases known⟩
-  exact trackedDaemon rfl rfl rfl rfl (dueRetryCore merge) viewed native (retryIntentCapture merge)
+    RuleRunner.Step Original (retryDueCut merge) .daemon (.gap (.fleet (.start root 4))) (retryIntentCut merge) :=
+  trackedDaemon rfl rfl rfl rfl (dueRetryCore merge) (dueRetryInView merge)
+    (dueRetryNativeAllowed merge) (retryIntentCapture merge)
 
 /-- Author the retry at its first due, jointly live cut. -/
 theorem reopenedRoomCanAuthorDelayedRetry (merge : OpaqueMerge.State) :
@@ -3143,10 +3154,212 @@ theorem reopenedRoomCanAuthorDelayedRetry (merge : OpaqueMerge.State) :
       PendingStart issued 4 ⟨root, .architect, 3⟩ ∧ issued.native.releaseDebt.issued 4 := by
   refine ⟨retryDueCut merge, retryIntentCut merge, tickEdge rfl rfl rfl rfl rfl, rfl, dueRetryIntentEdge merge,
     ⟨rfl, rfl, rfl, rfl⟩, Or.inr ⟨rfl, 1, rfl, rfl, rfl, ?_, ?_⟩⟩
-  · exact (delayedBackoffAlternationCore merge).2.2.1.2.1
-  · exact (delayedBackoffAlternationCore merge).2.2.1.2.2
+  · exact (delayedBackoffAlternationCore merge).2.2.1.1
+  · exact (delayedBackoffAlternationCore merge).2.2.1.2
 
 #print axioms reopenedRoomCanAuthorDelayedRetry
+
+
+private def retryIntentOffline (merge : OpaqueMerge.State) : OfflineWindow where
+  state := disconnected (retryIntentCut merge) (grantCursor merge)
+  cursor := { grantCursor merge with connected := false }
+  tracks := rfl
+  down := rfl
+  unattached := rfl
+  configured := rfl
+  quiet := rfl
+  live := by change OpaqueModeDrain.Process.running ≠ .crashed; decide
+  active := rfl
+  epoch := rfl
+  others := fun _ _ => rfl
+
+private theorem authoredRetryOffline (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (retryIntentCut merge) .daemon (.gap .disconnect) (retryIntentOffline merge).state :=
+  disconnectEdge rfl rfl rfl
+
+private theorem offlineRetryPhaseBlocksSend (w : OfflineWindow) (phase : Nat)
+    (known : (phaseState w phase).fleet.starts 4 = some ⟨root, .architect, 3⟩)
+    (cfg : (phaseState w phase).native.limits = some ({} : Limits))
+    (after : RuleRunner.State) :
+    ¬ RuleRunner.Step Original (phaseState w phase) .daemon (.gap (.fleet (.send 4))) after := by
+  intro send
+  obtain ⟨c, tracked⟩ := phaseGap w phase
+  obtain ⟨online, live⟩ := trackedSendUsesJointWindow tracked cfg known send
+  refine phaseNoOverlap w phase ⟨?_, live⟩
+  intro observed bound
+  cases Option.some.inj (tracked.symm.trans bound)
+  exact online
+
+/-- The already authored exact ticket has no legal send in any phase. -/
+theorem authoredDelayedRetryCannotSendInCycle (merge : OpaqueMerge.State) :
+    let w := retryIntentOffline merge
+    RuleRunner.Step Original (retryIntentCut merge) .daemon (.gap .disconnect) w.state ∧
+      ∀ phase, PendingStart (phaseState w phase) 4 ⟨root, .architect, 3⟩ ∧
+        ∀ after, ¬ RuleRunner.Step Original (phaseState w phase) .daemon (.gap (.fleet (.send 4))) after := by
+  let w := retryIntentOffline merge
+  refine ⟨authoredRetryOffline merge, ?_⟩
+  intro phase
+  have pending : PendingStart (phaseState w phase) 4 ⟨root, .architect, 3⟩ := by
+    rcases phase with _ | _ | _ | _ | _ <;> exact ⟨rfl, rfl, rfl, rfl⟩
+  exact ⟨pending, offlineRetryPhaseBlocksSend w phase pending.1 (by
+    rcases phase with _ | _ | _ | _ | _ <;> rfl)⟩
+
+#print axioms authoredDelayedRetryCannotSendInCycle
+
+private def retryWindows (merge : OpaqueMerge.State) : Nat → OfflineWindow
+  | 0 => retryIntentOffline merge
+  | n+1 => nextOffline (retryWindows merge n)
+
+def retryTail (merge : OpaqueMerge.State) : Runner Original where
+  state n := phaseState (retryWindows merge (n / 5)) (n % 5)
+  owner n := phaseOwner (n % 5)
+  event n := phaseEvent (retryWindows merge (n / 5)) (n % 5)
+  sender _ := grantRead
+  senderEvent _ := none
+  valid n := by
+    simp only [Nat.not_lt_zero, ite_false]
+    change ComposedStep Original (phaseState (retryWindows merge (n / 5)) (n % 5)) grantRead
+      (phaseOwner (n % 5)) (phaseEvent (retryWindows merge (n / 5)) (n % 5)) none
+      (phaseState (retryWindows merge ((n+1) / 5)) ((n+1) % 5)) grantRead
+    have step := phaseValid (retryWindows merge (n / 5)) (n % 5) (Nat.mod_lt _ (by decide))
+    dsimp only at step
+    by_cases boundary : n % 5 + 1 = 5
+    · have div : (n+1) / 5 = n / 5 + 1 := by omega
+      have rem : (n+1) % 5 = 0 := by omega
+      rw [div, rem]
+      exact ⟨by simpa [boundary, phaseState, retryWindows] using step.1, rfl, step.2.2⟩
+    · have div : (n+1) / 5 = n / 5 := by omega
+      have rem : (n+1) % 5 = n % 5 + 1 := by omega
+      rw [div, rem]
+      exact ⟨by simpa [boundary] using step.1, rfl, step.2.2⟩
+
+private def retryPrefixState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  if n ≤ 15 then backoffPrefixState merge n else
+  if n = 16 then retryDueCut merge else
+  if n = 17 then retryIntentCut merge else (retryIntentOffline merge).state
+
+private def retryPrefixEvent (n : Nat) : RuleRunner.Event :=
+  if n < 15 then backoffPrefixEvent n else
+  if n = 15 then .gap (.fleet .tick) else
+  if n = 16 then .gap (.fleet (.start root 4)) else .gap .disconnect
+
+def retryPrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix Original 18 where
+  state := retryPrefixState merge
+  sender := prefixSender
+  owner n := (backoffPrefix merge).owner n
+  event := retryPrefixEvent
+  senderEvent := prefixSenderEvent
+  valid n within := by
+    by_cases early : n < 15
+    · have before : n ≤ 15 := by omega
+      have after : n+1 ≤ 15 := by omega
+      simpa only [retryPrefixState, retryPrefixEvent, before, after, early, ite_true] using
+        (backoffPrefix merge).valid n (by omega)
+    · have last : n = 15 ∨ n = 16 ∨ n = 17 := by omega
+      rcases last with rfl | rfl | rfl
+      · exact ⟨tickEdge rfl rfl rfl rfl rfl, rfl, quietAllows rfl⟩
+      · exact ⟨dueRetryIntentEdge merge, rfl, quietAllows rfl⟩
+      · exact ⟨authoredRetryOffline merge, rfl, quietAllows rfl⟩
+
+def authoredRetryRun (merge : OpaqueMerge.State) : Runner Original :=
+  (retryPrefix merge).join (retryTail merge) rfl rfl rfl
+
+private theorem retryTailFleetFrame (merge : OpaqueMerge.State) (n : Nat) :
+    fleet ((retryTail merge).state n) = fleet (retryIntentCut merge) := by
+  have window (k : Nat) : fleet (retryWindows merge k).state = fleet (retryIntentCut merge) := by
+    induction k with
+    | zero => rfl
+    | succ k ih => exact ih
+  exact (phaseKeepsFleet (retryWindows merge (n/5)) (n%5)).trans (window _)
+
+theorem authoredRetryArchAvailability (merge : OpaqueMerge.State) (b : Boundary) :
+    JointLaunchAvailability (authoredRetryRun merge) b (.architect root) := by
+  intro n recurrence
+  obtain ⟨m, after, offered⟩ := recurrence (max n 18) (Nat.le_max_left _ _)
+  have after18 := Nat.le_trans (Nat.le_max_right n 18) after
+  obtain ⟨k, rfl⟩ : ∃ k, m = 18+k := ⟨m-18, by omega⟩
+  have joined : (authoredRetryRun merge).state (18+k) = (retryTail merge).state k :=
+    (retryPrefix merge).joinStateAtTail (retryTail merge) rfl rfl rfl k
+  have impossible : ¬ LiveOrReplacing (world ((retryTail merge).state k)) root := by
+    have idle := offered.1.1.2.1
+    rw [joined] at idle
+    exact idle
+  exfalso
+  apply impossible
+  change LiveOrReplacing (fleet ((retryTail merge).state k)).engine.world root
+  rw [retryTailFleetFrame]
+  exact ⟨4, ⟨root, .architect, .pending⟩, rfl, rfl, rfl, Or.inr rfl⟩
+
+#print axioms authoredRetryRun
+#print axioms authoredRetryArchAvailability
+
+private theorem retryBoundary (merge : OpaqueMerge.State) (n : Nat) :
+    let r := authoredRetryRun merge
+    BoundaryFacts (r.owner n) (r.event n) (r.senderEvent n) := by
+  let p := retryPrefix merge
+  let t := retryTail merge
+  change BoundaryFacts ((p.join t rfl rfl rfl).owner n) ((p.join t rfl rfl rfl).event n)
+    ((p.join t rfl rfl rfl).senderEvent n)
+  by_cases early : n < 18
+  · have captured := (p.joinBefore t rfl rfl rfl).2 n early
+    rw [captured.1, captured.2.1, captured.2.2]
+    by_cases same : n < 15
+    · have original := ((backoffPrefix merge).joinBefore (backoffTail merge) rfl rfl rfl).2 n (by omega)
+      have old := delayedBoundary merge n
+      change BoundaryFacts (((backoffPrefix merge).join (backoffTail merge) rfl rfl rfl).owner n)
+        (((backoffPrefix merge).join (backoffTail merge) rfl rfl rfl).event n)
+        (((backoffPrefix merge).join (backoffTail merge) rfl rfl rfl).senderEvent n) at old
+      rw [original.1, original.2.1, original.2.2] at old
+      simpa only [p, retryPrefix, retryPrefixEvent, same, ite_true] using old
+    · have last : n = 15 ∨ n = 16 ∨ n = 17 := by omega
+      rcases last with rfl | rfl | rfl
+      · exact fixtureBoundary .tick
+      · exact delayedExtraBoundary (.start 4)
+      · exact fixtureBoundary .disconnect
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt early)
+    rw [p.joinOwnerAtTail t rfl rfl rfl k, p.joinEventAtTail t rfl rfl rfl k,
+      p.joinSenderEventAtTail t rfl rfl rfl k]
+    change BoundaryFacts (phaseOwner (k%5)) (phaseEvent (retryWindows merge (k/5)) (k%5)) none
+    have small : k%5 < 5 := Nat.mod_lt k (by decide)
+    generalize k%5 = phase at small ⊢
+    rcases phase with _ | _ | _ | _ | rest
+    · exact fixtureBoundary .crash
+    · exact fixtureBoundary (.reconnect _)
+    · exact fixtureBoundary .tick
+    · exact fixtureBoundary .disconnect
+    · cases rest with
+      | zero => exact fixtureBoundary .boot
+      | succ _ => omega
+
+def authoredRetryInputs (merge : OpaqueMerge.State) : InputTrace :=
+  FairContinuation.sampleScript (fun n => entryFor ((authoredRetryRun merge).event n)) (fun _ => true) {}
+
+theorem authoredRetryCausal (merge : OpaqueMerge.State) :
+    CausalInputs (authoredRetryRun merge) (authoredRetryInputs merge) := by
+  apply sampleFixtureCausal _ (retryBoundary merge) _ (by intro impossible; cases impossible)
+  intro n req taken
+  let p := retryPrefix merge
+  let t := retryTail merge
+  change (p.join t rfl rfl rfl).senderEvent n = _ at taken
+  by_cases early : n < 18
+  · rw [((p.joinBefore t rfl rfl rfl).2 n early).2.2] at taken
+    change prefixSenderEvent n = some (.arrive req) at taken
+    rcases n with _ | _ | _ | _ | _ | _ | _ | n
+    all_goals first | exact ⟨rfl, (RuleRunner.SenderAction.arrive.inj (Option.some.inj taken)).symm⟩ | cases taken
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt early)
+    rw [p.joinSenderEventAtTail t rfl rfl rfl k] at taken
+    cases taken
+
+theorem authoredRetryBoot (merge : OpaqueMerge.State) : Boots (authoredRetryRun merge) := by
+  refine ⟨⟨1, 1, 1, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
+  · intro cursor tracked
+    exact (Option.some.inj tracked).symm
+  · intro cursor impossible
+    cases impossible
+
+#print axioms authoredRetryCausal
+#print axioms authoredRetryBoot
+
 
 
 
