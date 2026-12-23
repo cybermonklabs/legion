@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -218,6 +219,14 @@ func TestHeldFallbackCopyUsesCurrentWriterReach(t *testing.T) {
 			publisher := &recordingPublisher{}
 			deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
 			commentID := seedHeldFallbackCopy(ctx, t, deps)
+			if _, err := database.Pool.Exec(ctx, `
+				update events set payload = payload || '{"ask_sessions":["s1","hidden-other","public"]}'::jsonb
+				where type = 'comment.created' and payload->>'id' = $1`, commentID); err != nil {
+				t.Fatal(err)
+			}
+			deps.PublicAskSessions = func(context.Context, []string) ([]string, error) {
+				return []string{"public"}, nil
+			}
 			deps.WriterJudge = func(context.Context, model.Actor, *string, *string) func(model.Route) (bool, error) {
 				return func(route model.Route) (bool, error) {
 					return allowed && route == (model.Route{Kind: "session", ID: "s1"}), nil
@@ -228,6 +237,21 @@ func TestHeldFallbackCopyUsesCurrentWriterReach(t *testing.T) {
 			row := readHeldCopy(t, database, commentID, destination)
 			if sent := slices.Contains(topicsOf(publisher.all()), destination); sent != allowed || !row.settled || row.published != allowed {
 				t.Errorf("fallback sent=%t, settled=%t, published=%t; writer allowed=%t", sent, row.settled, row.published, allowed)
+			}
+			if allowed {
+				for _, item := range publisher.all() {
+					if item.Topic != destination {
+						continue
+					}
+					var reply struct {
+						Payload struct {
+							AskSessions []string `json:"ask_sessions"`
+						} `json:"payload"`
+					}
+					if err := json.Unmarshal([]byte(item.Payload), &reply); err != nil || !slices.Equal(reply.Payload.AskSessions, []string{"s1", "public"}) {
+						t.Errorf("fallback reply payload = %s (%v); want public and the recipient's own ID", item.Payload, err)
+					}
+				}
 			}
 		})
 	}

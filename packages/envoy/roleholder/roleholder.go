@@ -18,7 +18,11 @@
 // module root) keeps Dispatch out of internal/bus. The listener reads KeptRoleWindow only.
 package roleholder
 
-import "time"
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/internal/session"
+)
 
 // Unclaimed is the refusal of a publish to a role no claim names.
 const Unclaimed = "unclaimed"
@@ -37,7 +41,7 @@ func IsNoHolderReason(reason string) bool {
 // HoldsControllerRole reports whether the session state and claim still qualify for
 // the controller delivery exception. An unresponsive holder keeps its claim.
 func HoldsControllerRole(state string, handedBack bool) bool {
-	return !handedBack && (state == "live" || state == "unresponsive")
+	return !handedBack && (session.State(state) == session.Live || session.State(state) == session.Unresponsive)
 }
 
 // KeptRoleWindow bounds forwarding a kept role copy by default and retries of a refused

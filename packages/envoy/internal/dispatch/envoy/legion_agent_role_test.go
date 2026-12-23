@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -85,5 +86,41 @@ func TestLegionAgentRoleCachesAConfirmedRoleOnlyBriefly(t *testing.T) {
 	}
 	if _, err := c.LegionAgentRole(t.Context(), "ses-example"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("failed read was cached instead of reading the now available registry: %v", err)
+	}
+}
+
+func TestSessionRolesForReachCachesAConfirmedRecordOnlyBriefly(t *testing.T) {
+	t.Parallel()
+	var reads atomic.Int32
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/registry/ses-example" || r.URL.Query().Get("include") != "unresponsive,stopped" {
+			t.Errorf("unexpected lookup %s", r.URL)
+		}
+		switch reads.Add(1) {
+		case 1:
+			fmt.Fprint(w, `{"session_id":"ses-example","state":"live","roles":["TEST.reviewer"]}`)
+		case 2:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			fmt.Fprint(w, `{"session_id":"ses-example","state":"live","roles":["PRIV.reviewer"]}`)
+		}
+	}))
+	defer listener.Close()
+	clock := clocktest.New(time.Now())
+	client := New(listener.URL, WithClock(clock))
+	for range 2 {
+		if got, err := client.SessionRolesForReach(t.Context(), "ses-example"); err != nil || !slices.Equal(got, []string{"TEST.reviewer"}) {
+			t.Fatalf("initial roles = %v (%v)", got, err)
+		}
+	}
+	if reads.Load() != 1 {
+		t.Fatalf("same-window lookups used %d reads; want one", reads.Load())
+	}
+	clock.Advance(6 * time.Second)
+	if _, err := client.SessionRolesForReach(t.Context(), "ses-example"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("an expired record hid listener failure: %v", err)
+	}
+	if got, err := client.SessionRolesForReach(t.Context(), "ses-example"); err != nil || !slices.Equal(got, []string{"PRIV.reviewer"}) {
+		t.Fatalf("failed read was cached; renewed roles = %v (%v)", got, err)
 	}
 }

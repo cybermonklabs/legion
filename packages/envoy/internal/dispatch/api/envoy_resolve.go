@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -278,7 +277,7 @@ func (s *server) deliveryAddressesController(ctx context.Context, route model.Ro
 		}
 		session = route.ID
 	}
-	controllers, err := legion.ReadControllerRoles(ctx, s.deps.Store.Pool)
+	controllers, err := s.readFollowerControllerRoles(ctx)
 	if err != nil {
 		return false, err
 	}

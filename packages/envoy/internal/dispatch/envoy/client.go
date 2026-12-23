@@ -370,9 +370,9 @@ type Client struct {
 	callDeadline clock.Deadline
 	// logger takes the line a call made again on the shared token writes (do); slog.Default()
 	// unless WithLogger names another.
-	logger        *slog.Logger
-	registryMu    sync.Mutex
-	registryRoles map[string]confirmedRegistryRole
+	logger     *slog.Logger
+	reachMu    sync.Mutex
+	reachCache map[string]reachSessionRecord
 }
 
 // CallWindow is the window every listener call gets. A send that misses it is
@@ -1050,22 +1050,56 @@ func (c *Client) SessionIncludingStopped(ctx context.Context, sessionID string) 
 	return c.readSession(ctx, sessionID, includeUnresponsiveAndStopped)
 }
 
-type confirmedRegistryRole struct {
-	token string
-	until time.Time
+type reachSessionRecord struct {
+	roles        []string
+	sessionUntil time.Time
+	role         string
+	roleUntil    time.Time
 }
 
-const registryRoleTTL = 5 * time.Second
-const maxCachedRegistryRoles = 2048
+const reachSessionTTL = 5 * time.Second
+const maxCachedReachSessions = 2048
+
+// SessionRolesForReach shares confirmed session reads between delivery and follower acknowledgements.
+// A stopped record has no live claims. Absence or failure must be read again.
+func (c *Client) SessionRolesForReach(ctx context.Context, id string) ([]string, error) {
+	now := c.clock.Now()
+	c.reachMu.Lock()
+	cached := c.reachCache[id]
+	c.reachMu.Unlock()
+	if now.Before(cached.sessionUntil) {
+		return cached.roles, nil
+	}
+	session, err := c.SessionIncludingStopped(ctx, id)
+	if err == nil {
+		c.rememberReach(id, func(entry *reachSessionRecord) {
+			if until := now.Add(reachSessionTTL); until.After(entry.sessionUntil) {
+				entry.roles, entry.sessionUntil = session.Roles, until
+			}
+		})
+	}
+	return session.Roles, err
+}
+
+func (c *Client) rememberReach(id string, update func(*reachSessionRecord)) {
+	c.reachMu.Lock()
+	defer c.reachMu.Unlock()
+	entry, exists := c.reachCache[id]
+	if c.reachCache == nil || (!exists && len(c.reachCache) >= maxCachedReachSessions) {
+		c.reachCache = make(map[string]reachSessionRecord)
+	}
+	update(&entry)
+	c.reachCache[id] = entry
+}
 
 // LegionAgentRole uses the persistent registry because a stopped session no longer lists its roles.
 func (c *Client) LegionAgentRole(ctx context.Context, sessionID string) (string, error) {
 	now := c.clock.Now()
-	c.registryMu.Lock()
-	cached, found := c.registryRoles[sessionID]
-	c.registryMu.Unlock()
-	if found && now.Before(cached.until) {
-		return cached.token, nil
+	c.reachMu.Lock()
+	cached := c.reachCache[sessionID]
+	c.reachMu.Unlock()
+	if now.Before(cached.roleUntil) {
+		return cached.role, nil
 	}
 	route := "/v1/legion/agents/sessions/" + url.PathEscape(sessionID)
 	response, err := c.get(ctx, route, "")
@@ -1097,12 +1131,11 @@ func (c *Client) LegionAgentRole(ctx context.Context, sessionID string) (string,
 		return "", fmt.Errorf("%w: GET %s returned a registry entry without a role token", ErrUnavailable, route)
 	}
 	// Cache confirmed roles only: an absent entry can become a private role before the next read.
-	c.registryMu.Lock()
-	if c.registryRoles == nil || len(c.registryRoles) >= maxCachedRegistryRoles {
-		c.registryRoles = make(map[string]confirmedRegistryRole)
-	}
-	c.registryRoles[sessionID] = confirmedRegistryRole{token: answer.RoleToken, until: now.Add(registryRoleTTL)}
-	c.registryMu.Unlock()
+	c.rememberReach(sessionID, func(entry *reachSessionRecord) {
+		if until := now.Add(reachSessionTTL); until.After(entry.roleUntil) {
+			entry.role, entry.roleUntil = answer.RoleToken, until
+		}
+	})
 	return answer.RoleToken, nil
 }
 

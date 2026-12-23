@@ -1734,7 +1734,8 @@ func decideFallbackCopy(
 		if err != nil {
 			return 0, fallbackSend{}, err
 		}
-		payload, err := projection.payload(item.Payload, "")
+		recipient, _ := strings.CutPrefix(held.destination, contracts.AgentTopicPrefix)
+		payload, err := projection.payload(item.Payload, recipient)
 		if err != nil {
 			return 0, fallbackSend{}, err
 		}

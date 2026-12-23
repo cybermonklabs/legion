@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
@@ -25,7 +26,8 @@ func (s *server) followerSessionReachAtWrite(ctx context.Context, viewer model.V
 		return err == nil, err
 	}
 	// A write must not miss a live claim made after the roster was read.
-	reached, err := s.followerLiveRolesReached(ctx, judgeRole, sessionID)
+	entry, reachErr := s.deps.Envoy.Session(ctx, sessionID)
+	reached, err := checkFollowerLiveRoles(judgeRole, entry.Roles, reachErr)
 	if errors.Is(err, envoy.ErrUnavailable) || errors.Is(err, envoy.ErrRefilling) {
 		return false, nil
 	}
@@ -51,7 +53,7 @@ func (s *server) writerJudge(ctx context.Context, actor model.Actor, issueKey, a
 }
 
 // A delivery cannot trust a cached roster alone: a session may have taken a protected role in
-// the meantime. Check its live record as well as the roster and persistent Legion registry.
+// the meantime. Also consult its own short-lived record and the persistent Legion registry.
 func (s *server) writerRouteJudge(
 	ctx context.Context, actor model.Actor, roleJudge func() (func(string) (bool, error), error),
 ) func(model.Route) (bool, error) {
@@ -86,19 +88,19 @@ func (s *server) writerRouteJudge(
 		if err != nil || !reached {
 			return reached, err
 		}
-		return s.followerLiveRolesReached(ctx, judgeRole, route.ID)
+		roles, err := s.deps.Envoy.SessionRolesForReach(ctx, route.ID)
+		return checkFollowerLiveRoles(judgeRole, roles, err)
 	}
 }
 
-func (s *server) followerLiveRolesReached(ctx context.Context, judgeRole func(string) (bool, error), sessionID string) (bool, error) {
-	entry, err := s.deps.Envoy.Session(ctx, sessionID)
+func checkFollowerLiveRoles(judgeRole func(string) (bool, error), roles []string, err error) (bool, error) {
 	if errors.Is(err, envoy.ErrNotFound) {
 		return true, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return followerRolesReached(judgeRole, entry.Roles)
+	return followerRolesReached(judgeRole, roles)
 }
 
 func (s *server) hiddenSessionsOf(ctx context.Context, sessions []string, view func(context.Context) (model.Viewer, error)) (map[string]bool, error) {
@@ -185,6 +187,28 @@ func (s *server) followerRoleJudgeForWriter(ctx context.Context, actor model.Act
 	return s.followerRoleJudge(ctx, viewer, issueKey, artifactID)
 }
 
+type controllerRoleCache struct {
+	mu    sync.Mutex
+	roles map[string][]string
+	until time.Time
+}
+
+func (s *server) readFollowerControllerRoles(ctx context.Context) (map[string][]string, error) {
+	cache := &s.controllerRoles
+	now := s.clock().Now()
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if now.Before(cache.until) {
+		return cache.roles, nil
+	}
+	roles, err := legion.ReadControllerRoles(ctx, s.deps.Store.Pool)
+	if err != nil {
+		return nil, err
+	}
+	cache.roles, cache.until = roles, now.Add(routeRosterTTL)
+	return roles, nil
+}
+
 func (s *server) followerRoleJudge(ctx context.Context, viewer model.Viewer, issueKey, artifactID *string) (func(string) (bool, error), error) {
 	if viewer.All || (viewer.Open && !viewer.AnyPrivate) {
 		return nil, nil
@@ -213,7 +237,7 @@ func (s *server) followerRoleJudge(ctx context.Context, viewer model.Viewer, iss
 		}
 	})
 	controllers := sync.OnceValues(func() (map[string][]string, error) {
-		return legion.ReadControllerRoles(ctx, s.deps.Store.Pool)
+		return s.readFollowerControllerRoles(ctx)
 	})
 	checkProject := func(project string) (bool, error) {
 		if !slices.Contains(hidden, project) {

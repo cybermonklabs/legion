@@ -1117,9 +1117,8 @@ func (s *server) canReadFollowSince(r *http.Request, sessionID string) bool {
 			return false
 		}
 	}
-	// A cached roster can miss recent role claims. The direct session read also distinguishes
-	// a known stopped session from one the listener has never seen.
-	session, err := s.deps.Envoy.SessionIncludingStopped(ctx, sessionID)
+	// The session record also distinguishes a known stopped session from an unknown ID.
+	roles, err := s.deps.Envoy.SessionRolesForReach(ctx, sessionID)
 	if err != nil && !errors.Is(err, envoy.ErrNotFound) {
 		return false
 	}
@@ -1131,7 +1130,7 @@ func (s *server) canReadFollowSince(r *http.Request, sessionID string) bool {
 	if judge == nil {
 		return true
 	}
-	allowed, err := followerRolesReached(judge, session.Roles)
+	allowed, err := followerRolesReached(judge, roles)
 	if err != nil || !allowed {
 		return false
 	}

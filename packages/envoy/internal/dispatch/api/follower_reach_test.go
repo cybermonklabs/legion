@@ -11,7 +11,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -37,6 +40,7 @@ type followerReachFixture struct {
 	handler                     http.Handler
 	database                    *store.Store
 	server                      *server
+	clockOffset                 *atomic.Int64
 	registryUnavailable         *atomic.Bool
 	sessionReadUnavailable      *atomic.Bool
 	publicFollowerClaimsPrivate *atomic.Bool
@@ -116,7 +120,9 @@ func newFollowerReachFixtureWithRoles(t *testing.T, rosterUnavailable bool, priv
 		proxy.ServeHTTP(w, r)
 	}))
 	testcleanup.Add(t, front.Close)
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: front.URL})
+	offset := new(atomic.Int64)
+	testClock := clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(offset.Load())) })
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: front.URL, clock: testClock})
 	issue := createInteractionIssue(t, handler, "TEST", "A public issue", "before")
 	createInteractionIssue(t, handler, privateTestProject, "A private issue", "before")
 	seedExec(t, database, "project member kinds", `insert into people (email, member_kind)
@@ -149,6 +155,7 @@ func newFollowerReachFixtureWithRoles(t *testing.T, rosterUnavailable bool, priv
 	}
 	return followerReachFixture{
 		handler: handler, database: database, server: served, registryUnavailable: registryUnavailable,
+		clockOffset:            offset,
 		sessionReadUnavailable: sessionReadUnavailable, publicFollowerClaimsPrivate: publicFollowerClaimsPrivate,
 		askID: askID, askV2ID: askV2ID, root: decodeBody[model.Comment](t, created).ID,
 	}
@@ -527,6 +534,10 @@ func TestAskReplyRecipientsUseTheWritersActualProjectAccess(t *testing.T) {
 	} {
 		// The roster still lists the public role; only the session read sees its new claim.
 		f.publicFollowerClaimsPrivate.Store(row.newClaim)
+		if row.newClaim {
+			// The roster still has the prior claim; expire the individual session record.
+			f.clockOffset.Add(int64(6 * time.Second))
+		}
 		r := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/issues/TEST-1/comments",
 			map[string]string{"ask_id": f.askID, "body": "Release it."}, row.writer)
 		if r.Code != http.StatusCreated {

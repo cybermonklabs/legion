@@ -9,7 +9,10 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -64,7 +67,8 @@ func TestFollowerMentionReachUsesTheRecordedWriter(t *testing.T) {
 		}
 	}))
 	testcleanup.Add(t, front.Close)
-	handler, _, deps, _ := newRegisteredTestServer(t, testServerOptions{store: f.database, envoyURL: front.URL})
+	testClock := clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(f.clockOffset.Load())) })
+	handler, _, deps, _ := newRegisteredTestServer(t, testServerOptions{store: f.database, envoyURL: front.URL, clock: testClock})
 	path := "/api/v1/issues/TEST-1/comments"
 	body := map[string]any{
 		"body": "Please investigate.",
@@ -249,6 +253,7 @@ func TestFollowerMentionReachUsesTheRecordedWriter(t *testing.T) {
 		}
 		seedExec(t, f.database, "controller project name", `insert into legion_observations (project, issue_key, field, value)
 			values ($1, $2, $3, '{"project":"privdaemon"}')`, privateTestProject, legion.AdmissionKey, legion.FieldSettings)
+		f.clockOffset.Add(int64(6 * time.Second))
 		before := len(listener.sentTo(privateFollower))
 		comment := decodeMentionedComment(t, dispatchRequest(t, handler, http.MethodPost, path, map[string]any{
 			"body": "Please investigate.", "mentions": []map[string]string{
