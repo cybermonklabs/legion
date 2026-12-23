@@ -116,7 +116,7 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 
 func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	b := newTwoBuilds(t)
-	if b.build.commit == defectsCheckoutCommit(t) {
+	if _, current := twoBuildCurrentSource(t); b.build.commit == current {
 		t.Skip("this lane uses the head as both builds; the case needs the release before's queue protocol")
 	}
 	db := b.database
