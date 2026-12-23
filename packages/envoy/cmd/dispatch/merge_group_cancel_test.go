@@ -357,7 +357,7 @@ func TestMergeGroupCancelOffWithoutThePrimaryAppKey(t *testing.T) {
 
 	output := process.Output.String()
 	off := groupCancelLines(output, "dispatch: merge group cancel off: the delivery intake that records its events needs the GitHub App private key")
-	if want := map[string]string{"entries": `["` + groupCancelRepo + "/" + groupCancelWorkflow + `"]`}; len(off) != 1 || !groupCancelHolds(off[0], want) {
+	if want := map[string]string{"entries": "[" + groupCancelRepo + "/" + groupCancelWorkflow + "]"}; len(off) != 1 || !groupCancelHolds(off[0], want) {
 		t.Errorf("the cancel's off lines are %v, want one holding %v", off, want)
 	}
 	if started := groupCancelLines(output, "dispatch: merge group cancel on"); len(started) != 0 {

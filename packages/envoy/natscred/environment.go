@@ -30,7 +30,7 @@ const (
 // NATS_NKEY_SEED, NATS_SERVICE_TOKEN_FILE, NATS_SERVICE_GOOGLE_AUDIENCE) name it. A caller that
 // read them itself, as envoy-dispatch's settings do, builds one and hands it to its connections,
 // which then read none of them; FromEnvironment reads the environment into one
-// (environmentCredential). Either goes through the one rule of Option. The zero value names no
+// (EnvironmentCredential). Either goes through the one rule of Option. The zero value names no
 // credential. fmt and slog print it as the variables it was read from alone (String), never the
 // seed or a file's path.
 type Credential struct {
@@ -50,7 +50,7 @@ type Credential struct {
 	ServiceGoogleAudience    string
 	ServiceGoogleAudienceSet bool
 
-	// seedFile is the file the environment's NATS_NKEY_SEED_FILE names (environmentCredential),
+	// seedFile is the file the environment's NATS_NKEY_SEED_FILE names (EnvironmentCredential),
 	// which Option reads the seed from only once it has refused a second identity, and names in a
 	// refusal of what the file holds. Empty, Seed is the seed itself, as a caller hands it; so an
 	// empty NATS_NKEY_SEED_FILE is a seed variable set but empty.
@@ -60,13 +60,13 @@ type Credential struct {
 // FromEnvironment is the NATS credential the environment names, and its keeper when it is a
 // service credential: Option of the Credential lookup's credential variables name.
 func FromEnvironment(lookup func(string) (string, bool)) (nats.Option, Keeper, error) {
-	return environmentCredential(lookup).Option()
+	return EnvironmentCredential(lookup).Option()
 }
 
-// environmentCredential is the Credential that lookup's four credential variables name: the seed's
+// EnvironmentCredential is the Credential that lookup's four credential variables name: the seed's
 // variable is NATS_NKEY_SEED_FILE when it is set, the file winning over NATS_NKEY_SEED as it
 // always has. It opens no file.
-func environmentCredential(lookup func(string) (string, bool)) Credential {
+func EnvironmentCredential(lookup func(string) (string, bool)) Credential {
 	var c Credential
 	c.ServiceTokenFile, c.ServiceTokenFileSet = lookup(ServiceTokenFileEnvVar)
 	c.ServiceGoogleAudience, c.ServiceGoogleAudienceSet = lookup(ServiceGoogleAudienceEnvVar)
@@ -115,6 +115,14 @@ func (c Credential) Option() (nats.Option, Keeper, error) {
 		return option, nil, err
 	}
 	return nil, nil, nil
+}
+
+// StaticUser reports whether c connects to NATS as an nkey user, a seed with no service token: a
+// user whose grant is the hub's own configuration, not the auth service's answer
+// (internal/cipher/natscallout). Such a grant holds no call the auth service alone grants, the
+// private-projects bucket's among them, so a caller that would make one asks nothing.
+func (c Credential) StaticUser() bool {
+	return c.SeedSet && !c.ServiceTokenFileSet && !c.ServiceGoogleAudienceSet
 }
 
 // variables are the credential variables set where c was read: the service token's, the
@@ -221,13 +229,13 @@ func nkeyOption(seed, source string) (nats.Option, error) {
 }
 
 // CredentialName names the NATS user the environment names its credential as
-// (environmentCredential), for the line an operator reads to find the user a server refused: "nkey
+// (EnvironmentCredential), for the line an operator reads to find the user a server refused: "nkey
 // user" and the public key of a seed (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED), the variable that
 // names a service's token, "no credential" when none is set, and the reason a credential is
 // unusable. It never carries a seed or a token: nats.Nkey keeps the public key in the options it
 // sets, which is all this reads of the seed's option.
 func CredentialName(environment func(string) (string, bool)) string {
-	c := environmentCredential(environment)
+	c := EnvironmentCredential(environment)
 	option, _, err := c.Option()
 	switch {
 	case err != nil:

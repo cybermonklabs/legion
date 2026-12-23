@@ -25,11 +25,10 @@ unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 # empty), the server serves on a port the kernel chooses, held from that moment
 # until the server serves on it: scripts/e2e/lib/held-port.py opens a listening
 # socket on 127.0.0.1:0 and the server inherits it (DISPATCH_LISTEN_FD). The
-# server's own line reports it,
-#   ... msg="dispatch: listening" addr=127.0.0.1:<port>
-# on stderr, the line a caller waits for and reads the port from (a build that
-# DISPATCH_E2E_SERVER_BIN names can write it as one JSON object instead,
-# "message":"dispatch: listening" with "addr"). Set, the
+# server's own line reports it, the line whose message is "dispatch: listening"
+# and whose addr is 127.0.0.1:<port>, on stderr: the line a caller waits for and
+# reads the port from, in slog's text form, or as one JSON object from a build
+# that DISPATCH_E2E_SERVER_BIN names. Set, the
 # server binds exactly that port, and an occupied one fails with "address
 # already in use". DISPATCH_E2E_LISTEN_FROM instead names the unix socket of a
 # `held-port.py keep` process, for a caller that needs the port before the

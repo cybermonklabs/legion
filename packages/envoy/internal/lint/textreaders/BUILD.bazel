@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "textreaders",
+    srcs = [
+        "census.go",
+        "textreaders.go",
+    ],
+    embedsrcs = ["messages.txt"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/textreaders",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/astread",
+        "//packages/envoy/internal/lint/internal/report",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "textreaders_test",
+    srcs = ["textreaders_test.go"],
+    # The census test, which stats each file or directory of the module that messages.txt names as a
+    # writer: it runs on this test's binary with the module's paths alone (go_analysis_test).
+    census = ["TestEveryWriterOfAMessageIsInTheModule"],  # keep
+    data = glob(["testdata/**"]),
+    embed = [":textreaders"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/linttest",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

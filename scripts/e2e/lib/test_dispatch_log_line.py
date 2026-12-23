@@ -41,6 +41,12 @@ NEAR_MISSES = [
     'time=2026-12-18T17:51:17Z msg="dispatch: request"',
     "time=2026-12-18T17:51:17Z level=INFO",
     "  ✓  1 [chromium] › e2e/doc-links.e2e.ts › a row",
+    # Another program's lines that hold slog's keys, but do not open with time=, level= and msg= as
+    # Go's dispatchlog.TextLine requires.
+    '["trace level=ERROR msg=other"]',
+    'go: downloading example.com/m v1.0.0 level=ERROR msg="dispatch: request"',
+    'level=INFO time=2026-12-18T17:51:17Z msg="dispatch: request"',
+    'time=2026-12-18T17:51:17Z msg="dispatch: request" level=INFO',
     "",
 ]
 
@@ -56,6 +62,19 @@ def reads(lines):
         if str(fields["route"]).endswith(("/results", "/checks")):
             found.append({key: str(fields[key]) for key in ("route", "status", "bytes", "db_calls", "severity")})
     return found
+
+
+def as_stored(line):
+    """The entry Logging stores of a captured line: a JSON line as its jsonPayload, a Cloud line's
+    severity moved onto the entry, and a text line as its textPayload. A line of slog's forms is
+    stored at ERROR, as Logging stores a text line, so a read that takes the entry's severity in
+    place of the line's own level misreads each captured line below ERROR."""
+    if not line.startswith("{"):
+        return {"severity": "ERROR", "textPayload": line}
+    payload = json.loads(line)
+    if "severity" in payload:
+        return {"severity": payload.pop("severity"), "jsonPayload": payload}
+    return {"severity": "ERROR", "jsonPayload": payload}
 
 
 class LineFieldsTest(unittest.TestCase):
@@ -115,6 +134,14 @@ class EntryFieldsTest(unittest.TestCase):
         self.assertEqual((text_request["message"], text_request["route"], text_request["status"]),
                          ("dispatch: request", "/api/v1/asks/{id}", "404"))
 
+    def test_each_captured_line_stored_in_its_form_reads_as_line_fields_reads_the_line(self):
+        for line in TEXT + SLOG_JSON + HEAD:
+            self.assertEqual(entry_fields(as_stored(line)), line_fields(line), line)
+        (cloud_sign_in,) = [line for line in HEAD if "dev sign-in" in line]
+        slog_sign_in = entry_fields(as_stored(SLOG_JSON[2]))
+        self.assertEqual(slog_sign_in["severity"], "WARNING")
+        self.assertEqual(slog_sign_in, entry_fields(as_stored(cloud_sign_in)))
+
     def test_an_entry_without_a_line_it_can_read_reads_as_none(self):
         stored = json.loads((FIXTURES / "dispatch-cloud-lines.json").read_text())[0]
         payload = {key: value for key, value in stored["jsonPayload"].items() if key != "message"}
@@ -125,6 +152,8 @@ class EntryFieldsTest(unittest.TestCase):
             {"severity": "INFO", "textPayload": json.dumps(stored["jsonPayload"])},
             {"severity": "INFO"},
             "dispatch: request",
+            {"severity": "ERROR", "jsonPayload": {"level": "ERROR", "event_id": 4207}},
+            {"severity": "INFO", "jsonPayload": {"msg": "dispatch: listening"}},
         ]:
             self.assertIsNone(entry_fields(entry), entry)
 

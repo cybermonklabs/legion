@@ -3,10 +3,16 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   cloudLogFields,
+  wholeNumber as copyWholeNumber,
   jsonLogFields,
   logFields,
 } from "../../../packages/dispatch/scripts/dispatch-log-line";
-import { type DispatchLogLine, dispatchJsonLogLine, dispatchLogLine } from "./dispatch-log-line";
+import {
+  type DispatchLogLine,
+  dispatchJsonLogLine,
+  dispatchLogLine,
+  wholeNumber,
+} from "./dispatch-log-line";
 
 // lib/dispatch-log-line.ts over the stderr of two local starts of Dispatch, each serving a read of
 // the results route and of the v2 checks route on the agent token: testdata/dispatch-log/text.stderr
@@ -16,7 +22,9 @@ import { type DispatchLogLine, dispatchJsonLogLine, dispatchLogLine } from "./di
 // cause no_responder). Each file holds the start's lines from its listening line to its last one.
 // slog-json.stderr holds text.stderr's two access lines and head.stderr's dev sign-in warning, each
 // line's record (its time, level, message and attributes) written through
-// slog.NewJSONHandler(os.Stdout, nil).Handle by a throwaway program run with go run.
+// slog.NewJSONHandler(os.Stdout, nil).Handle by a throwaway program run with go run; `stopText` is
+// head.stderr's stop line's record written the same way through slog.NewTextHandler, the form this
+// tree's server writes it in.
 
 const captured = (name: "text" | "head" | "slog-json") =>
   readFileSync(join(import.meta.dir, "testdata", "dispatch-log", `${name}.stderr`), "utf8")
@@ -25,6 +33,8 @@ const captured = (name: "text" | "head" | "slog-json") =>
 const text = captured("text");
 const cloud = captured("head");
 const slogJson = captured("slog-json");
+const stopText =
+  'time=2026-12-18T23:53:28.608Z level=INFO msg="dispatch: agent stop" session_id=01a28b93-2ef8-73a9-9082-581adb5aea0c caller_kind=person person=alice acting_session="" session_plugin="" session_plugin_version="" turn_id=3203f0f4-5cb0-49d3-9789-cf8a86d0f190 outcome=no_answer withdrawn_recorded=0 withdrawn_skipped=0 elapsed_ms=1 cause=no_responder session_plugin_error="registry read failed"';
 
 /** What a reader of an access line reads of each results or checks read in `lines`. */
 function reads(lines: readonly string[], read: typeof dispatchLogLine) {
@@ -150,35 +160,40 @@ describe("dispatchJsonLogLine, for a reader of this tree's own server", () => {
   // dispatch-live-stop.ts's routeStopLines keeps each line of the rig's Dispatch logs whose
   // message this reader reads as `dispatch: agent stop`, and logLines holds each kept line's
   // fields to the press it answers: its severity, its person and session, its turn, its outcome
-  // and cause, and its counts and elapsed time as whole numbers.
-  test("reads the stop line as dispatch-live-stop's routeStopLines and logLines read it", () => {
-    const stops = cloud.filter(
+  // and cause, and its counts and elapsed time as whole numbers (wholeNumber), which a text line
+  // holds as digits and a JSON line as numbers.
+  test("reads the stop line of each form as dispatch-live-stop's routeStopLines and logLines read it", () => {
+    const stops = [...cloud, stopText].filter(
       (line) => dispatchJsonLogLine(line)?.message === "dispatch: agent stop"
     );
-    expect(stops).toHaveLength(1);
-    const stop = dispatchJsonLogLine(stops[0] ?? "");
-    expect(stop?.severity).toBe("INFO");
-    expect(stop?.fields).toMatchObject({
-      acting_session: "",
-      caller_kind: "person",
-      cause: "no_responder",
-      outcome: "no_answer",
-      person: "alice",
-      session_id: "01a28b93-2ef8-73a9-9082-581adb5aea0c",
-      turn_id: "3203f0f4-5cb0-49d3-9789-cf8a86d0f190",
-      withdrawn_recorded: 0,
-      withdrawn_skipped: 0,
-    });
-    for (const count of ["withdrawn_recorded", "withdrawn_skipped", "elapsed_ms"]) {
-      expect(Number.isInteger(stop?.fields[count]), count).toBe(true);
+    expect(stops).toHaveLength(2);
+    for (const line of stops) {
+      const stop = dispatchJsonLogLine(line);
+      expect(stop?.severity, line).toBe("INFO");
+      expect(stop?.fields, line).toMatchObject({
+        acting_session: "",
+        caller_kind: "person",
+        cause: "no_responder",
+        outcome: "no_answer",
+        person: "alice",
+        session_id: "01a28b93-2ef8-73a9-9082-581adb5aea0c",
+        turn_id: "3203f0f4-5cb0-49d3-9789-cf8a86d0f190",
+      });
+      const counts = ["withdrawn_recorded", "withdrawn_skipped", "elapsed_ms"];
+      expect(
+        counts.map((count) => wholeNumber(stop?.fields[count])),
+        line
+      ).toEqual([0, 0, 1]);
+      expect(stop?.fields.record_error, line).toBeUndefined();
     }
-    expect(stop?.fields.record_error).toBeUndefined();
+    expect(dispatchJsonLogLine(stopText)?.fields.withdrawn_recorded).toBe("0");
   });
 });
 
 // packages/dispatch/scripts/dispatch-log-line.ts holds a copy of this reader for that package's
 // programs, with one difference of shape: its fields hold the severity and the message among them.
-// Both copies must take and refuse the same lines. Its cloudLogFields takes the Cloud form alone.
+// Both copies must take and refuse the same lines and read a whole number alike (wholeNumber). Its
+// cloudLogFields takes the Cloud form alone.
 describe("packages/dispatch's copy of the reader", () => {
   const quoted = 'time=2026-12-18T17:51:17Z level=WARN msg="a \\"quoted\\" word" path=/x';
   const nearMisses = [
@@ -198,6 +213,12 @@ describe("packages/dispatch's copy of the reader", () => {
     'time=2026-12-18T17:51:17Z msg="dispatch: request"',
     "time=2026-12-18T17:51:17Z level=INFO",
     "  ✓  1 [chromium] › e2e/doc-links.e2e.ts › a row",
+    // Another program's lines that hold slog's keys, but do not open with time=, level= and msg=
+    // as Go's dispatchlog.TextLine requires.
+    '["trace level=ERROR msg=other"]',
+    'go: downloading example.com/m v1.0.0 level=ERROR msg="dispatch: request"',
+    'level=INFO time=2026-12-18T17:51:17Z msg="dispatch: request"',
+    'time=2026-12-18T17:51:17Z msg="dispatch: request" level=INFO',
     "",
   ];
   const asFields = (line: DispatchLogLine | undefined) =>
@@ -223,6 +244,34 @@ describe("packages/dispatch's copy of the reader", () => {
     for (const line of cloud) expect(cloudLogFields(line), line).toEqual(jsonLogFields(line));
     for (const line of [...text, ...slogJson, quoted, ...nearMisses]) {
       expect(cloudLogFields(line), line).toBeUndefined();
+    }
+  });
+
+  test("wholeNumber reads a JSON line's number and a text line's digits as the copy's does", () => {
+    const max = Number.MAX_SAFE_INTEGER;
+    const read: [unknown, number | undefined][] = [
+      [0, 0],
+      ["0", 0],
+      [47, 47],
+      ["47", 47],
+      ["007", 7],
+      [max, max],
+      [String(max), max],
+      [max + 1, undefined],
+      [String(max + 2), undefined],
+      [-1, undefined],
+      ["-1", undefined],
+      [1.5, undefined],
+      ["1.5", undefined],
+      ["", undefined],
+      [" 47", undefined],
+      [true, undefined],
+      [null, undefined],
+      [undefined, undefined],
+    ];
+    for (const [value, number] of read) {
+      expect(wholeNumber(value), String(value)).toBe(number);
+      expect(copyWholeNumber(value), String(value)).toBe(number);
     }
   });
 });

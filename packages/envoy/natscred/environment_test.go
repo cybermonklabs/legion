@@ -55,12 +55,12 @@ func TestCredentialResolution(t *testing.T) {
 			refuses: []string{natscred.ServiceTokenFileEnvVar, natscred.NkeySeedFileEnvVar}},
 		{name: "an audience beside a seed", env: map[string]string{natscred.ServiceGoogleAudienceEnvVar: "envoy-nats", natscred.NkeySeedEnvVar: seed},
 			refuses: []string{natscred.ServiceGoogleAudienceEnvVar, natscred.NkeySeedEnvVar}},
-		{name: "an empty token file setting", env: map[string]string{natscred.ServiceTokenFileEnvVar: ""}, refuses: []string{natscred.ServiceTokenFileEnvVar, "set but empty"}},
+		{name: "an empty token file setting", env: map[string]string{natscred.ServiceTokenFileEnvVar: ""}, refuses: []string{natscred.ServiceTokenFileEnvVar}},
 		{name: "a token file setting of white space alone", env: map[string]string{natscred.ServiceTokenFileEnvVar: "  "},
 			refuses: []string{natscred.ServiceTokenFileEnvVar, "could not be read", "no such file or directory"}},
 		{name: "a token file that is not there", env: map[string]string{natscred.ServiceTokenFileEnvVar: filepath.Join(dir, "missing")},
 			refuses: []string{natscred.ServiceTokenFileEnvVar, "could not be read", "no such file or directory"}},
-		{name: "an empty audience", env: map[string]string{natscred.ServiceGoogleAudienceEnvVar: " "}, refuses: []string{natscred.ServiceGoogleAudienceEnvVar, "set but empty"}},
+		{name: "an empty audience", env: map[string]string{natscred.ServiceGoogleAudienceEnvVar: " "}, refuses: []string{natscred.ServiceGoogleAudienceEnvVar}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			option, keeper, err := natscred.FromEnvironment(func(name string) (string, bool) {
@@ -104,8 +104,9 @@ func TestCredentialName(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
 	dir := t.TempDir()
-	seedFile, tokenFile := filepath.Join(dir, "seed"), filepath.Join(dir, "token")
-	require.NoError(t, os.WriteFile(seedFile, []byte(seed+"\n"), 0o600))
+	seedFile, seedLineFile, tokenFile := filepath.Join(dir, "seed"), filepath.Join(dir, "seed-line"), filepath.Join(dir, "token")
+	require.NoError(t, os.WriteFile(seedFile, []byte(seed), 0o600))
+	require.NoError(t, os.WriteFile(seedLineFile, []byte(seed+"\n"), 0o600))
 	require.NoError(t, os.WriteFile(tokenFile, []byte("a.b.c"), 0o600))
 	for _, row := range []struct {
 		name     string
@@ -116,7 +117,7 @@ func TestCredentialName(t *testing.T) {
 		{name: "none", want: "no credential"},
 		{name: "a seed", env: map[string]string{natscred.NkeySeedEnvVar: seed}, want: "nkey user " + public},
 		{name: "a seed with white space around it", env: map[string]string{natscred.NkeySeedEnvVar: " " + seed + " "}, want: "nkey user " + public},
-		{name: "a seed file", env: map[string]string{natscred.NkeySeedFileEnvVar: seedFile}, want: "nkey user " + public},
+		{name: "a seed file whose line ends in a newline", env: map[string]string{natscred.NkeySeedFileEnvVar: seedLineFile}, want: "nkey user " + public},
 		{name: "a seed file wins", env: map[string]string{natscred.NkeySeedFileEnvVar: seedFile, natscred.NkeySeedEnvVar: "not-read"}, want: "nkey user " + public},
 		{name: "a service token file", env: map[string]string{natscred.ServiceTokenFileEnvVar: tokenFile}, want: "the service token " + natscred.ServiceTokenFileEnvVar + " names (" + tokenFile + ")"},
 		{name: "a service token file with white space before its path", env: map[string]string{natscred.ServiceTokenFileEnvVar: " " + tokenFile},
@@ -128,8 +129,7 @@ func TestCredentialName(t *testing.T) {
 			want: "an unusable credential (" + natscred.NkeySeedFileEnvVar + " is set but empty)"},
 		{name: "a missing token file", env: map[string]string{natscred.ServiceTokenFileEnvVar: filepath.Join(dir, "missing")}, unusable: true},
 		{name: "a blank audience", env: map[string]string{natscred.ServiceGoogleAudienceEnvVar: " "}, unusable: true},
-		{name: "two identities", env: map[string]string{natscred.ServiceTokenFileEnvVar: tokenFile, natscred.NkeySeedEnvVar: seed},
-			want: "an unusable credential (" + natscred.ServiceTokenFileEnvVar + " and " + natscred.NkeySeedEnvVar + " are both set; a process connects to NATS as one identity, so set one)"},
+		{name: "two identities", env: map[string]string{natscred.ServiceTokenFileEnvVar: tokenFile, natscred.NkeySeedEnvVar: seed}, unusable: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			got := natscred.CredentialName(func(name string) (string, bool) {

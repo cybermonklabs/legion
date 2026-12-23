@@ -1407,21 +1407,21 @@ test("On main's web, a head event is drawn once under its id, heading first", ()
 
 test("Dispatch's log refuses errors, agent warnings and 4xx or 5xx answers", () => {
   const request = (route: string, status: number) =>
-    `level=INFO msg="dispatch: request" method=POST route=${route} status=${status}`;
+    `time=2026-12-18T17:51:17.000Z level=INFO msg="dispatch: request" method=POST route=${route} status=${status}`;
   const quiet = [
     request("/api/v1/agents/{session_id}/answers", 200),
     request("/stream", 101),
-    'level=WARN msg="dispatch: health probe failed" error="context canceled"',
-    'level=WARN msg="dispatch: using test/local header identity" header=X-Dispatch-User',
-    'level=INFO msg="dispatch: block index" documents=0 bytes=4040',
+    'time=2026-12-18T17:51:17.000Z level=WARN msg="dispatch: health probe failed" error="context canceled"',
+    'time=2026-12-18T17:51:17.000Z level=WARN msg="dispatch: using test/local header identity" header=X-Dispatch-User',
+    'time=2026-12-18T17:51:17.000Z level=INFO msg="dispatch: block index" documents=0 bytes=4040',
   ];
   expect(dispatchLogRefusals(quiet.join("\n"))).toEqual([]);
   for (const refusal of [
     request("/api/v1/agents/{session_id}/frames", 409),
     request("/api/v1/agents/{session_id}/register", 400),
     request("/api/v1/agents/{session_id}/stream", 503),
-    'level=ERROR msg="dispatch: agent stream relay failed" error="closed"',
-    'level=WARN msg="dispatch: refused a message frame" reason="no order"',
+    'time=2026-12-18T17:51:17.000Z level=ERROR msg="dispatch: agent stream relay failed" error="closed"',
+    'time=2026-12-18T17:51:17.000Z level=WARN msg="dispatch: refused a message frame" reason="no order"',
   ]) {
     expect(dispatchLogRefusals([...quiet, refusal].join("\n"))).toEqual([refusal]);
   }
@@ -1430,7 +1430,7 @@ test("Dispatch's log refuses errors, agent warnings and 4xx or 5xx answers", () 
 test("The older Codex host's step refuses each 4xx or 5xx answer in its part of Dispatch's log, and excuses a reference run's probe answers only as the driver excuses them", () => {
   const session = "019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c";
   const request = (route: string, path: string, status: number) =>
-    `level=INFO msg="dispatch: request" method=GET route=${route} path=${path} status=${status}`;
+    `time=2026-12-18T17:51:17.000Z level=INFO msg="dispatch: request" method=GET route=${route} path=${path} status=${status}`;
   const history = "/api/v1/agents/{session_id}/stream/history";
   const probeAnswer = request(history, `/api/v1/agents/${session}/stream/history`, 409);
   const frames = request(
@@ -1585,7 +1585,7 @@ test("The older Codex host's step reads Dispatch's log only once the page record
   const session = "33966982-53a2-4130-952b-c87843be7ac8";
   const probe = `http://127.0.0.1:41867/api/v1/agents/${session}/stream/history?before=probe`;
   const line = (status: number) =>
-    `level=INFO msg="dispatch: request" method=GET route=/api/v1/agents/{session_id}/stream/history path=/api/v1/agents/${session}/stream/history caller_kind=user status=${status} elapsed_ms=2002`;
+    `time=2026-12-18T17:51:17.000Z level=INFO msg="dispatch: request" method=GET route=/api/v1/agents/{session_id}/stream/history path=/api/v1/agents/${session}/stream/history caller_kind=user status=${status} elapsed_ms=2002`;
   // A probe a reload abandoned, which Dispatch logged 200, and the reloaded page's probe, answered
   // 409.
   const log = [line(200), line(409)].join("\n");

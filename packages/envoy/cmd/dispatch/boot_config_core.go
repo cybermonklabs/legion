@@ -417,11 +417,10 @@ func resolveListen(env settingValues, problems *settingProblems) (string, *liste
 		problems.invalid("DISPATCH_PORT", err)
 		return "", nil
 	}
-	port, portSet, err := integerSetting(env, "DISPATCH_PORT")
-	if err != nil {
-		problems.invalid("DISPATCH_PORT", err)
-		return "", nil
-	}
+	// A port integerSetting refuses reads as unset, so the host is still compared and a host the
+	// socket does not have is named beside the port.
+	port, portSet, portErr := integerSetting(env, "DISPATCH_PORT")
+	problems.invalid("DISPATCH_PORT", portErr)
 	host := strings.TrimSpace(env.get("DISPATCH_LISTEN_HOST"))
 	if err := socket.CheckAgainstNumber(
 		listenfd.Setting{Name: "DISPATCH_LISTEN_HOST", Value: host, Set: host != ""},
@@ -440,6 +439,9 @@ func resolveListen(env settingValues, problems *settingProblems) (string, *liste
 			}
 			problems.add(name, "conflict", err)
 		}
+		return "", nil
+	}
+	if portErr != nil {
 		return "", nil
 	}
 	return socket.Addr().String(), &socket

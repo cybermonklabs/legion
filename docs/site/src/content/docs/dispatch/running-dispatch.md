@@ -462,7 +462,7 @@ To reconnect to a run's events, send `Last-Event-ID` on `GET /api/v2/going-runs/
 
 The maintenance sweep removes a conversation seven days after its newest run starts.
 It stops a run whose worker lease and remaining working time have expired.
-The server logs each terminal transition committed by the run store with `aid=bar-run`.
+The server logs each terminal transition committed by the run store with `aid` set to `bar-run`.
 A build with no command-bar worker leaves new runs queued; the short-answer model does not take them.
 
 ## The command bar's card
@@ -1211,13 +1211,13 @@ Cancellation and errors close it without sending an unlock.
 The dial and cleanup each have a five-second bound.
 A running VACUUM has no statement deadline.
 
-Each qualifying heap gets `msg="dispatch: HNSW freeze"`, `table`, `age_before`, `outcome=done|lock_not_taken|error`, `duration` and `verbose` with the raw heap VERBOSE summary.
+Each qualifying heap gets a `dispatch: HNSW freeze` line with `table`, `age_before`, `outcome` (`done`, `lock_not_taken` or `error`), `duration` and `verbose` with the raw heap VERBOSE summary.
 A completed line also has `age_after`, the actual catalog `relfrozenxid`, `cutoff`, `cutoff_age` and `index_scans`.
 `reported_new_relfrozenxid` is present only when PostgreSQL reports a new value.
 A successful unchanged freeze under an old snapshot can omit that report.
 The actual catalog value is still read and logged.
 The notice handler matches the exact heap, never its separate TOAST summary.
-When the server's shutdown cuts a pass short, each remaining qualifying heap still gets its line, with `outcome=error` and the shutdown's `context canceled`, and the inventory below still follows them.
+When the server's shutdown cuts a pass short, each remaining qualifying heap still gets its line, with `outcome` set to `error` and the shutdown's `context canceled`, and the inventory below still follows them.
 
 The first successfully read pass also logs one INFO `dispatch: HNSW freeze inventory` after its table attempts.
 It includes `threshold` and `tables`.
@@ -1381,13 +1381,13 @@ stays written (tokens, ask wordings, review hashes in batches of 500), so a
 server that takes over after another dies starts from what is left.
 
 - The token repair revokes each refresh token still stored in plain text at the sign-in issuer,
-  then clears it, and logs `dispatch: retired the refresh tokens stored in plain text` with
-  `retired=<n> failed=<n>` after each attempt. A token it cannot revoke stays for the next
+  then clears it, and logs `dispatch: retired the refresh tokens stored in plain text` with the
+  counts `retired` and `failed` after each attempt. A token it cannot revoke stays for the next
   attempt. With no sign-in issuer set, it reports the tokens it could not revoke and stops. A
   server that dies between the revoke and the clear leaves the next server to revoke the token
   again, which OAuth token revocation (RFC 7009) accepts.
   After the last earlier process stops, start a fresh server and check that the leased repair
-  logs `failed=0` and that
+  logs `failed` as `0` and that
   `select count(*) from people where refresh_token is not null and refresh_token not like 'v1:%'`
   returns `0`.
   A nonzero count with no failure line can be a token the earlier process wrote after the last

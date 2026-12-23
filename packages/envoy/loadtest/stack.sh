@@ -803,8 +803,8 @@ launch_dispatch() {
     "ENVOY_TOKEN=$(jq -r .listener_token "$STACK")"
     "ENVOY_ACCOUNT_TOKEN_FILE=$ISSUER_TOKEN_FILE")
   if [ "$migrate_step" != true ]; then
-    # Keep the old metrics setting for historical builds. Migrate runs config check, which
-    # refuses DISPATCH_METRICS_ADDR because this tree has no setting of that name.
+    # A build without the migrate step keeps the address #2402's server change serves /metrics
+    # on. Migrate runs config check, which refuses DISPATCH_METRICS_ADDR: no settings row reads it.
     dispatch_env+=("DISPATCH_METRICS_ADDR=127.0.0.1:$(port metrics)")
   fi
   # LOADTEST_DISPATCH_ENV names a file of NAME=value lines appended to that environment, which is

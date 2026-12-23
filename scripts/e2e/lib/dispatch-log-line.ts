@@ -24,10 +24,12 @@ export function dispatchJsonLogLine(line: string): DispatchLogLine | undefined {
 
 /** A line in any form a Dispatch writes, its level named as Cloud Logging names it (slog's WARN is
  *  WARNING): a JSON object with a string `severity` and `message`, one with a string `level` and
- *  `msg`, or slog's text line with a `level` and a `msg`. Undefined for any other line, a JSON
- *  value that is no object and a line still being written among them. */
+ *  `msg`, or slog's text line, which opens with `time=`, `level=` and `msg=`. Undefined for any
+ *  other line, another program's line that holds a `key=value`, a JSON value that is no object and
+ *  a line still being written among them. */
 export function dispatchLogLine(line: string): DispatchLogLine | undefined {
   if (line.startsWith("{")) return jsonLogLine(line);
+  if (!SLOG_TEXT_OPENING.test(line)) return undefined;
   const fields: Record<string, string> = {};
   for (const [, key, value] of line.matchAll(/(?:^| )([A-Za-z_][\w.]*)=("(?:[^"\\]|\\.)*"|\S*)/g)) {
     if (key === undefined || value === undefined) continue;
@@ -35,6 +37,8 @@ export function dispatchLogLine(line: string): DispatchLogLine | undefined {
   }
   return slogLine(fields);
 }
+
+const SLOG_TEXT_OPENING = /^time=\S+ level=\S+ msg=(?:"(?:[^"\\]|\\.)*"|\S*)(?: |$)/;
 
 function jsonLogLine(line: string): DispatchLogLine | undefined {
   let parsed: unknown;
@@ -57,6 +61,16 @@ function slogLine(line: Readonly<Record<string, unknown>>): DispatchLogLine | un
   const { level, msg, ...fields } = line;
   if (typeof level !== "string" || typeof msg !== "string") return undefined;
   return { fields, message: msg, severity: level === "WARN" ? "WARNING" : level };
+}
+
+/** The whole number a line's field holds, a JSON line's number or a text line's decimal digits, at
+ *  most Number.MAX_SAFE_INTEGER; undefined for any other value, a negative or fractional number
+ *  among them. */
+export function wholeNumber(value: unknown): number | undefined {
+  const number = typeof value === "string" && /^\d+$/u.test(value) ? Number(value) : value;
+  return typeof number === "number" && Number.isSafeInteger(number) && number >= 0
+    ? number
+    : undefined;
 }
 
 /** A value slog quoted as Go quotes it, unquoted; one with an escape JSON lacks keeps its text. */

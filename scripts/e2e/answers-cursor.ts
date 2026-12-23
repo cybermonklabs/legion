@@ -406,8 +406,8 @@ async function retractSecondAnswer(ask: string): Promise<string> {
 }
 
 /** The access-log line of each answers read, by its User-Agent, waiting, bounded, until the log
- *  holds a line for every read in `agents`. A line is read in either form (dispatchLogLine), since
- *  DISPATCH_BIN can name a build of main from before the server wrote JSON. */
+ *  holds a line for every read in `agents`. A line is read in any form a build writes
+ *  (dispatchLogLine), since DISPATCH_BIN can name a build other than this tree's. */
 async function accessLines(agents: readonly string[]): Promise<Map<string, Map<string, string>>> {
   const started = Date.now();
   for (;;) {

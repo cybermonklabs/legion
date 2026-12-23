@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 // ErrRefused means the NATS hub's grant refused a request of the operation to the connection's
@@ -26,25 +27,17 @@ type PrivateProjectsSync struct {
 	Put, Deleted []string
 }
 
-// ConnectPrivateProjects opens a dedicated connection in the background using the credentials in
-// environment, such as NATS_SERVICE_TOKEN_FILE. It does not wait for the server. Pass
-// os.LookupEnv to use the process environment.
-func ConnectPrivateProjects(name string, urls []string, environment func(string) (string, bool)) (*PrivateProjects, error) {
+// ConnectPrivateProjects opens a dedicated connection in the background that presents credential,
+// the NATS credential its caller read once (natscred.Credential), and reads none of the credential
+// variables itself; environment gives the rest of what a connection reads, such as its remote
+// reach. It does not wait for the server. Pass os.LookupEnv to use the process environment.
+func ConnectPrivateProjects(name string, urls []string, environment func(string) (string, bool), credential natscred.Credential) (*PrivateProjects, error) {
 	writer, err := bus.ConnectPrivateProjects(urls, bus.WithName(name), bus.WithEnvironment(environment),
-		bus.WithConnectInBackground(), bus.WithSilentCutDetection())
+		bus.WithCredential(credential), bus.WithConnectInBackground(), bus.WithSilentCutDetection())
 	if err != nil {
 		return nil, err
 	}
 	return &PrivateProjects{writer: writer}, nil
-}
-
-// ConnectsAsStaticUser reports whether a process whose environment lookup reads connects to NATS
-// as a static nkey user (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED, with no service token): a user
-// whose grant is the hub's own configuration, which holds none of the private-projects bucket's
-// calls, since only the auth service grants them. The server would refuse each call of a writer
-// on such a connection, so its caller starts none.
-func ConnectsAsStaticUser(environment func(string) (string, bool)) bool {
-	return bus.ConnectsAsStaticUser(environment)
 }
 
 func (p *PrivateProjects) Connected() bool { return p.writer.Connected() }

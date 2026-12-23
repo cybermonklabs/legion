@@ -693,7 +693,7 @@ For a historical `--log-file` read, use a regular file and leave it unchanged un
 finishes. The reader scans it twice in file order: first for delivery joins and to check whether
 ask lists are needed, then to collect the evidence needed to rank requests. It refuses the report
 if the file changes across those reads.
-It reads a Dispatch line in either form: slog's text line, as the server writes it (`time=… level=INFO msg="dispatch: request" key=value`), or a JSON object whose `message` holds the line's message.
+It reads a Dispatch line in either form: slog's text line, as the server writes it (`time=… level=INFO msg="dispatch: request" key=value`), or a JSON object whose `message` holds the line's message (`{"message":"dispatch: request",…}`).
 Each form can stand alone on its line or be a Cloud Logging entry's `textPayload` or `jsonPayload`, and the reader takes the same fields from both.
 Records of either form, one to a line, stream during each scan.
 A Cloud Logging JSON array loads in full for each scan for compatibility.

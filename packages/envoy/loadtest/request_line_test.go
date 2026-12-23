@@ -50,9 +50,7 @@ func TestReadServerLineReadsTheCapturedLinesOfEitherForm(t *testing.T) {
 			}
 		}
 		wantLevel := "INFO"
-		if i == 1 {
-			wantLevel = "WARN"
-		} else if i == 4 {
+		if i == 1 || i == 4 {
 			wantLevel = "WARNING"
 		}
 		if read.Level != wantLevel {

@@ -345,7 +345,7 @@ func (h *groupCancelHarness) requireStarted(t *testing.T, name string) {
 	t.Helper()
 	output := h.processes[name].Output.String()
 	started := groupCancelLines(output, "dispatch: merge group cancel on")
-	want := map[string]string{"entries": `["` + groupCancelRepo + "/" + groupCancelWorkflow + `"]`, "app_id": strconv.Itoa(groupCancelAppID), "commit": groupCancelCommit}
+	want := map[string]string{"entries": "[" + groupCancelRepo + "/" + groupCancelWorkflow + "]", "app_id": strconv.Itoa(groupCancelAppID), "commit": groupCancelCommit}
 	if len(started) != 1 || !groupCancelHolds(started[0], want) {
 		t.Errorf("%s logged the cancel's start as %v, want one line holding %v", name, started, want)
 	}
@@ -478,11 +478,11 @@ func groupCancelCalls(t *testing.T, database *store.Store) map[int64]string {
 func (h *groupCancelHarness) checkLogs(t *testing.T, stoppedName, survivorName string, stoppedAt time.Time) {
 	t.Helper()
 	wantOutcomes := map[groupCancelEvent]map[string]string{
-		eventB:  {"outcome": "cancelled", "action": "checks_requested", "reason": "absent", "answers": `["7001=202","7002=202"]`, "asking_run_id": "7003"},
+		eventB:  {"outcome": "cancelled", "action": "checks_requested", "reason": "absent", "answers": "[7001=202 7002=202]", "asking_run_id": "7003"},
 		eventD:  {"outcome": "kept", "action": "destroyed", "reason": "merged", "first_snapshot": "none", "second_snapshot": "none"},
-		eventC:  {"outcome": "cancelled", "action": "destroyed", "reason": "dequeued", "answers": `["9001=202"]`},
-		eventF:  {"outcome": "cancelled", "action": "destroyed", "reason": "absent", "answers": `["13001=202"]`},
-		eventB2: {"outcome": "cancelled", "action": "checks_requested", "reason": "absent", "answers": `["7001=202 recorded","7002=202 recorded","7003=202"]`, "asking_run_id": "7004"},
+		eventC:  {"outcome": "cancelled", "action": "destroyed", "reason": "dequeued", "answers": "[9001=202]"},
+		eventF:  {"outcome": "cancelled", "action": "destroyed", "reason": "absent", "answers": "[13001=202]"},
+		eventB2: {"outcome": "cancelled", "action": "checks_requested", "reason": "absent", "answers": "[7001=202 recorded 7002=202 recorded 7003=202]", "asking_run_id": "7004"},
 	}
 	h.awaitOutcomeLogs(t, wantOutcomes)
 	outputs := map[string]string{}
@@ -640,8 +640,9 @@ func groupCancelHolds(line, want map[string]string) bool {
 }
 
 // groupCancelLines is every line of output whose message is msg, each as its attributes, oldest
-// first: an attribute as logtest.Line.Field reads it, and each member of a group (a JSON object)
-// under the group's name, a dot and its key, as slog's text handler names it.
+// first: an attribute as logtest.Line.Field reads it, a slice as slog's text handler writes it,
+// and each member of a group (a JSON object) under the group's name, a dot and its key, as slog's
+// text handler names it.
 func groupCancelLines(output, msg string) []map[string]string {
 	var lines []map[string]string
 	for _, line := range logtest.ServerLines(output) {
@@ -650,13 +651,22 @@ func groupCancelLines(output, msg string) []map[string]string {
 		}
 		fields := map[string]string{}
 		for name, value := range line.Attrs {
-			if group, isGroup := value.(map[string]any); isGroup {
-				for key := range group {
-					fields[name+"."+key], _ = logtest.Line{Attrs: group}.Field(key)
+			switch value := value.(type) {
+			case map[string]any:
+				for key := range value {
+					fields[name+"."+key], _ = logtest.Line{Attrs: value}.Field(key)
 				}
-				continue
+			case []any:
+				// slog's text handler writes a slice as fmt's %v does ([a b]), and the Cloud form
+				// as a JSON array: each reads as the text form.
+				items := make([]string, len(value))
+				for i, item := range value {
+					items[i], _ = logtest.Line{Attrs: map[string]any{"item": item}}.Field("item")
+				}
+				fields[name] = "[" + strings.Join(items, " ") + "]"
+			default:
+				fields[name], _ = line.Field(name)
 			}
-			fields[name], _ = line.Field(name)
 		}
 		lines = append(lines, fields)
 	}

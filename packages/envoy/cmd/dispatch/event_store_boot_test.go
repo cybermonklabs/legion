@@ -95,8 +95,11 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	first := boot(settings)
 	first.awaitLog(t, logLine(eventStoreAppliedLine))
 	versions := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT version FROM events.legion_schema_versions FINAL ORDER BY version"))
-	applied := "[" + strings.Join(versions, ",") + "]"
-	if len(versions) == 0 || !first.logged(logLine(eventStoreAppliedLine, "applied", applied)) {
+	// slog's text handler writes the versions as fmt's %v does ([1 2]), and the Cloud form as a
+	// JSON array ([1,2]).
+	applied, appliedJSON := "["+strings.Join(versions, " ")+"]", "["+strings.Join(versions, ",")+"]"
+	if len(versions) == 0 || !first.logged(logLine(eventStoreAppliedLine, "applied", applied)) &&
+		!first.logged(logLine(eventStoreAppliedLine, "applied", appliedJSON)) {
 		t.Fatalf("step 1: the store records versions %v, and the first boot logged no line %s applied=%s:\n%s", versions, eventStoreAppliedLine, applied, first.Output)
 	}
 	if early := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.legion_schema_versions FINAL WHERE applied_at < toDateTime64('"+began+"', 3, 'UTC')"); early != "0" {

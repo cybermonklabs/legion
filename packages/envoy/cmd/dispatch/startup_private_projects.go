@@ -14,19 +14,19 @@ import (
 // where NATS is off. A configuration the connection refuses is the one the publisher's connect
 // already took (connectMessageBus), so its refusal here ends the boot as that one's would.
 //
-// A Dispatch that connects as a static NATS user (envoybus.ConnectsAsStaticUser) asks nothing, as a
-// listener that connects as one does: only the auth service grants the bucket
+// A Dispatch whose credential is a static NATS user's (natscred.Credential.StaticUser) asks
+// nothing, as a listener that connects as one does: only the auth service grants the bucket
 // (natsgrant.PrivateProjectsWrite), and a hub rendered with private projects admits no static
 // user, so the server would refuse every call and log each refusal.
 func (state *startupState) startPrivateProjects() (closeBucket func()) {
 	if state.natsClient == nil {
 		return func() {}
 	}
-	if envoybus.ConnectsAsStaticUser(state.env.lookup) {
+	if state.boot.NATSCredential.StaticUser() {
 		slog.Info("dispatch: the private-projects bucket is not written: Dispatch connects as a static NATS user, whose grant holds none of the bucket's calls")
 		return func() {}
 	}
-	bucket, err := envoybus.ConnectPrivateProjects("dispatch-private-projects", state.envoyConfig.Envoy.NatsURLs, state.env.lookup)
+	bucket, err := envoybus.ConnectPrivateProjects("dispatch-private-projects", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential)
 	if err != nil {
 		slog.Error("dispatch: connect the private-projects bucket's writer", "error", err)
 		state.exitBoot()

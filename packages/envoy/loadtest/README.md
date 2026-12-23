@@ -3965,12 +3965,12 @@ a letter or digit), naming the variable. With none of the three set (a person ru
 `cluster.sh` by hand), `up` says so in one note, `state.json` records `session` null, and no pod
 carries the label.
 
-#2402's server change serves `/metrics` at `DISPATCH_METRICS_ADDR` (`:6062`, the Service
-`dispatch-metrics`). The copy passes that address as `-metrics` to its `loadgen` commands. On a
-build with that change, each step's `samples.json` and tables carry the per-pool and admission
-series (admitted units in flight, queues, and the request pool's in-use and waiting connections).
-This tree's Dispatch does not serve that endpoint. The harness records each scrape as a failed
-read, so those metric columns stay empty.
+The copy passes `http://dispatch-metrics.<namespace>.svc:6062` as `-metrics` to its `loadgen`
+commands. Nothing listens there: Dispatch serves `/metrics` on its HTTP port, and the manifest sets
+no `DISPATCH_METRICS_ADDR`, the address #2402's server change served it on, because no settings
+row reads it and `envoy-dispatch config check` refuses it. The harness records each scrape as a
+failed read, so the per-pool and admission columns (admitted units in flight, queues, and the
+request pool's in-use and waiting connections) stay empty.
 
 ### Prerequisites
 

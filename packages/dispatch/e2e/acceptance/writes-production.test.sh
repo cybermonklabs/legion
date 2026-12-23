@@ -104,7 +104,7 @@ awk -v route="${comments#POST }" 'BEGIN {
   for (i = 1; i <= 100000; i++) {
     printf "%s{\"timestamp\":\"2026-12-12T11:00:00.%09dZ\",\"insertId\":\"bulk%011d\",", (i > 1 ? "," : ""), i, i
     if (i % 2)
-      printf "\"textPayload\":\"level=INFO msg=\\\"dispatch: request\\\" method=POST route=%s path=/p caller_kind=session user_agent=e status=201 elapsed_ms=%d bytes=1 db_ms=0 db_calls=%d db_wait_ms=0\"}", route, i, i
+      printf "\"textPayload\":\"time=2026-12-12T11:00:00.000Z level=INFO msg=\\\"dispatch: request\\\" method=POST route=%s path=/p caller_kind=session user_agent=e status=201 elapsed_ms=%d bytes=1 db_ms=0 db_calls=%d db_wait_ms=0\"}", route, i, i
     else
       printf "\"jsonPayload\":{\"message\":\"dispatch: request\",\"method\":\"POST\",\"route\":\"%s\",\"path\":\"/p\",\"caller_kind\":\"session\",\"user_agent\":\"e\",\"status\":201,\"elapsed_ms\":%d,\"bytes\":1,\"db_ms\":0,\"db_calls\":%d,\"db_wait_ms\":0}}", route, i, i
   }
@@ -116,7 +116,7 @@ case_ "a week's count of lines" 1 \
 
 # A field a client writes after the line's own timings: the browser's build, as any caller's
 # Dispatch-Web-Build header gives it, here holding timings of its own inside its quoted value.
-jq -n --arg text 'level=INFO msg="dispatch: request" method=POST route=/api/v1/asks/{id}/answer path=/api/v1/asks/a1/answer caller_kind=user caller=a-person user_agent=Mozilla/5.0 status=200 elapsed_ms=3000 bytes=500 db_ms=2700 db_calls=60 db_wait_ms=2 roster_wait_ms=0 web_build="x status=200 elapsed_ms=1 bytes=1 db_ms=1 db_calls=1 db_wait_ms=1"' \
+jq -n --arg text 'time=2026-12-12T12:00:00.000Z level=INFO msg="dispatch: request" method=POST route=/api/v1/asks/{id}/answer path=/api/v1/asks/a1/answer caller_kind=user caller=a-person user_agent=Mozilla/5.0 status=200 elapsed_ms=3000 bytes=500 db_ms=2700 db_calls=60 db_wait_ms=2 roster_wait_ms=0 web_build="x status=200 elapsed_ms=1 bytes=1 db_ms=1 db_calls=1 db_wait_ms=1"' \
   '[{timestamp: "2026-12-12T12:00:00.000000000Z", insertId: "webbuild0000001", textPayload: $text}]' \
   >"$scratch/web-build.json"
 case_ "timings inside a quoted field a client wrote are not the line's" 1 \
@@ -215,7 +215,7 @@ production() {
       jq -c --arg message "$announcement" --arg time "$time" --arg commit "$commit" \
         '.[] | select(.jsonPayload.message == $message) | .timestamp = $time | .jsonPayload.commit = $commit' "$cloud"
     else
-      jq -n -c --arg time "$time" --arg text "level=INFO msg=\"$announcement\" commit=$commit replicas=3" \
+      jq -n -c --arg time "$time" --arg text "time=$time level=INFO msg=\"$announcement\" commit=$commit replicas=3" \
         '{timestamp: $time, insertId: ("announced " + $time), textPayload: $text}'
     fi
   done | jq -s . >"$dir/announcements"

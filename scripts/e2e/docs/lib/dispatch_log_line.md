@@ -14,7 +14,7 @@ Each gives a line's fields with its `message` and `severity` among them, as `pac
 A line of slog's forms has its `msg` as `message` and its `level` as `severity`, with slog's `WARN` named `WARNING`; a text line's values are strings.
 The server's default logger writes slog's text, and its writers with handlers of their own write slog's JSON.
 `json_line_fields` is the reader of this checkout's own server, and reads every form as `line_fields` does.
-`entry_fields` reads an entry's `jsonPayload` with the entry's own `severity`, which Logging moves out of the line, or its `textPayload` as a text line, with that line's own level: Logging stores a text line at its stream's severity, `ERROR`.
+`entry_fields` reads an entry's `jsonPayload` of slog's JSON form (a string `level` and `msg`) as `line_fields` reads that line, with its own level; a `jsonPayload` of the Cloud form with the entry's own `severity`, which Logging moves out of the line; or its `textPayload` as a text line, with that line's own level: Logging stores a text line at its stream's severity, `ERROR`.
 
 Both programs can read a build other than the head, so both take every form.
 A program outside `scripts/e2e` puts this directory on `sys.path` relative to its own file and sets `sys.dont_write_bytecode`, so no `__pycache__` is written beside the module.

@@ -1,0 +1,52 @@
+# The cases both halves of the rule judge alike, so the two cannot part: "read" or "none", a tab,
+# and a value, which the analyzer (textreaders_test.go) judges as a Go string's value and
+# scripts/text-readers.test.ts as a line of a script. What one half alone can judge, from the code
+# around a value (a shell's bare assignment at a line's start, a stamp that is a verb or a
+# placeholder), is a row of that half's own test.
+#
+# The server's messages after msg=, in each spelling a read writes them.
+read	msg="dispatch: request"
+read	msg=\"dispatch: request\"
+read	msg=dispatch:
+read	msg=\\?"dispatch: listening
+read	grep -E '\bmsg="dispatch: listening"' "$log"
+read	level=INFO msg="envoy nats connected"
+read	textPayload:"msg=\"webhook redelivered\""
+read	[t, l=%^level=ERROR$%, m=%^msg=.dispatch:$%, w2=second]
+# A level alone, a message the server does not write, and a member named msg.
+none	level=WARN
+none	level=ERROR msg="outbox row failed"
+none	jsonPayload.msg="checks settlement published"
+# The access line by its attributes: a path under one of Dispatch's own roots, and method= or
+# status= on a line that names its message; the daemon's and the listener's paths, a flag, a
+# metric's labels and a JSON member are none.
+read	grep ' route=/api/v1/issues ' "$log"
+read	grep -F 'path=/ws/doc/' "$log"
+read	grep 'route=/auth/start' "$log"
+read	grep -F 'path=/auth/github/callback' "$log"
+read	dispatch: request status=500
+read	msg="dispatch: request" method=POST
+none	method=GET status=500 path=/v1/legion/agents
+none	path=/healthz status=200
+none	gh api --method=GET repos/acme/widgets/pulls
+none	_count{method="GET",route="/api/v1/issues",code="2xx"} 1
+none	jsonPayload.route="/api/v1/issues"
+# A shell's declaration of a request path, quoted or after its keyword, names no line.
+none	path="/api/v1/issues"
+none	readonly route="/api/v1/issues"
+none	readonly route=/api/v1/issues
+none	local path=/ws/doc/x
+# A captured line is a string that starts with a whole stamp (at a line's start, after the quote
+# that opens a string or after a string's escaped newline) and holds no pattern; a pattern that
+# starts with a stamp, and a stamp within a line, are reads.
+none	time=2026-12-20T19:41:43.223Z level=INFO msg="dispatch: request" status=200
+none	time=2026-12-20T19:41:43Z level=INFO msg="dispatch: listening" addr=127.0.0.1:8080
+none	{"textPayload":"time=2026-12-20T19:41:43Z level=INFO msg=\"dispatch: listening\""}
+none	printf 'started\ntime=2026-12-20T19:41:43Z level=INFO msg="dispatch: listening"\n'
+read	grep -c -E 'time=2[^ ]* level=INFO msg="dispatch: listening"' "$1"
+read	time=2\S* level=INFO msg="dispatch: listening"
+read	time=2026-12-20T19:41:43.223Z level=INFO msg="dispatch: listening".*
+read	level=INFO time=2026-12-20T19:41:43Z msg="dispatch: request"
+read	'time=2026-12-20T19:41:43Z level=INFO' && grep 'msg="dispatch: request"' "$log"
+# A line that names the Cloud form beside the text form reads both forms.
+none	textPayload:"msg=\"dispatch: listening\"" OR jsonPayload.message="dispatch: listening"

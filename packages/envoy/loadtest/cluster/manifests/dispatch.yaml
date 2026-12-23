@@ -12,9 +12,10 @@
 # production. DISPATCH_SIGNING_KEY comes from the run's Secret, as production's comes from its
 # own: the key is the same in every pod of the run, so HOME keeps nothing a pod recreated between
 # steps needs, and HOME is an emptyDir. The profiler binds 127.0.0.1:6060 inside the pod; the
-# pprof sidecar forwards :6061 to it for loadgen's -pprof. DISPATCH_METRICS_ADDR asks Dispatch
-# to serve /metrics on :6062 for loadgen's -metrics. A build that does not read the variable
-# serves nothing there.
+# pprof sidecar forwards :6061 to it for loadgen's -pprof. Dispatch serves /metrics on its HTTP
+# port, :8766, and has no setting for another address, so nothing listens on :6062, where the
+# Service dispatch-metrics sends loadgen's -metrics: the sampler records each scrape as a failed
+# read.
 apiVersion: v1
 kind: Service
 metadata:
@@ -131,8 +132,6 @@ spec:
               value: http://dispatch.__NAMESPACE__.svc:8766
             - name: DISPATCH_PPROF_PORT
               value: "6060"
-            - name: DISPATCH_METRICS_ADDR
-              value: 0.0.0.0:6062
             - name: NATS_URLS
               value: nats://nats.__NAMESPACE__.svc:4222
             - name: ENVOY_ALLOW_REMOTE_NATS

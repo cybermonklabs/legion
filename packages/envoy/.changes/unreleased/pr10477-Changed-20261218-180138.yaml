@@ -36,25 +36,22 @@ body: |-
 
   The repository's readers of Dispatch's log lines read a line in each form it takes: slog's text,
   which the server writes; slog's JSON, which the `github_rate_reading`, `github_rate_conflict`
-  and `github_native_cost_receipt` lines and the CI reconcile's lines take; and the JSON that
-  Cloud Logging reads as `jsonPayload`, with `time`, `severity` and `message`, as a line of stderr
-  or as a Cloud Logging entry. Go tools and tests share the public `dispatchlog` reader, and
-  TypeScript harnesses, shell drivers and Python scripts each share one reader instead of matching
-  encoded attributes separately. The excerpt-write check finds block-index deferral lines, and
-  `card-questions.sh ask` the card's frozen seed, steps line and run record, in each form. The
-  receipt reader `ReadNativeCost`, with its manifest and membership types, moves from `githubrate`
-  to a public package of its own, `githubreceipts`, so the Go `legion`, which writes receipts
-  through `githubrate`, links no log reader.
+  and `github_native_cost_receipt` lines take, and so do the lines that the CI reconcile's
+  `cistore` writer and watch log; and the JSON that Cloud Logging reads as `jsonPayload`, with
+  `time`, `severity` and `message`, as a line of stderr or as a Cloud Logging entry. Go tools and
+  tests share the public `dispatchlog` reader, and TypeScript harnesses, shell drivers and Python
+  scripts each share one reader instead of matching encoded attributes separately. The
+  excerpt-write check finds block-index deferral lines, and `card-questions.sh ask` the card's
+  frozen seed, steps line and run record, in each form. The receipt reader `ReadNativeCost`, with
+  its manifest and membership types, moves from `githubrate` to a public package of its own,
+  `githubreceipts`, so the Go `legion`, which writes receipts through `githubrate`, links no log
+  reader.
 
   `aws:Dispatch` counts each of its two log alarms' lines in both forms: beside the text filters
   `<N>-stream-subject-dropped-filter` and `<N>-nested-pool-acquire-filter` it registers
   `<N>-stream-subject-dropped-json-filter` and `<N>-nested-pool-acquire-json-filter`, CloudWatch
   JSON filters on the line's `severity` and `message`, each counting into its text filter's metric
   (`StreamSubjectsDropped`, `NestedPoolAcquire`). An apply of this release creates the two filters.
-
-  The message's id on `dispatch: broadcast delivery` and `dispatch: resume an owed delivery` is
-  logged as `message_id`, and the SDK's text on `dispatch: aws sdk` as `sdk_message`, where each
-  was `message`.
 
   To go back, revert the merge of this change.
 time: 2026-12-18T18:01:38Z

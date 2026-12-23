@@ -4,6 +4,7 @@
  *  reloads, on two processes over one Postgres */
 import { DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-limits";
 import { Y } from "@legion/proof-editor/sync-wire";
+import { wholeNumber } from "../scripts/dispatch-log-line";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createIssue, createProject } from "./api";
 import {
@@ -375,8 +376,10 @@ async function refusalLogLine(
     .toBe(count);
   const line = lines.at(-1) ?? "";
   const fields = processLogFields(line);
-  expect(fields?.connection, "the line names the connection").toEqual(expect.any(Number));
-  expect(fields?.client, "the line names the refused Yjs client").toBe(client);
+  expect(wholeNumber(fields?.connection), "the line names the connection").toEqual(
+    expect.any(Number)
+  );
+  expect(wholeNumber(fields?.client), "the line names the refused Yjs client").toBe(client);
   expect(line, "the line names the cause").toContain(cause);
   expect(fields?.error, "the line carries the error").toEqual(expect.stringMatching(/\S/u));
   return line;
@@ -1099,14 +1102,14 @@ test("a second tab restores the first tab's stored refused row, sends it once, s
     const lines = refusalLogLines("a", document.id);
     expect(lines[0], "the second tab's refusal is the first line").toBe(line);
     const fields = lines.map((logged) => processLogFields(logged));
-    const connections = fields.map((logged) => logged?.connection);
+    const connections = fields.map((logged) => wholeNumber(logged?.connection));
     expect(connections, "each refusal names a connection").toEqual([
       expect.any(Number),
       expect.any(Number),
     ]);
     expect(new Set(connections).size, "each refusal names its own tab's connection").toBe(2);
     for (const logged of fields)
-      expect(logged?.client, "each refusal names the refused Yjs client").toBe(client);
+      expect(wholeNumber(logged?.client), "each refusal names the refused Yjs client").toBe(client);
     await attachFrames(testInfo, "first-tab", first.transport);
     await attachFrames(testInfo, "second-tab", second.transport);
   } finally {

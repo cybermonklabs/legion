@@ -1,0 +1,237 @@
+package textreaders
+
+// TextReaders is the census of the raw reads the rule admits: each file, by its path within
+// packages/envoy, and the text of the reads it admits there, with their class, their evidence and
+// their count. A value is admitted where it holds the text, up to the entry's count of reads of the
+// file. An entry that admits fewer reads than its count, or whose file is gone, fails no check: the
+// analyzer's flag stale reports it (the package comment says how to run it), so whoever converts a
+// read takes its entry out, or whoever merges main next does.
+var TextReaders = map[string]map[string]Entry{
+	"cmd/dispatch/boot_repairs_multiprocess_test.go": {
+		`msg="dispatch: parent status repair finished"`: mainAddedInMigrateStep,
+	},
+	"cmd/dispatch/connection_budget_test.go": {
+		`msg="dispatch: register this server process"`: {OwnLogger, "rows of outOfConnections, which reads Postgres's refusal by its SQLSTATE in any form of the line; the text rows are its fixtures", 2},
+	},
+	"cmd/dispatch/decisions_step_test.go": {
+		`msg="dispatch: decisions step counted what it owes"`: {OwnLogger, "the decision step logs through slog's text handler on the test's own buffer (slog.NewTextHandler)", 1},
+	},
+	"cmd/dispatch/embedder_test.go": {
+		`msg="dispatch: meaning search embeds through Azure AI Foundry"`: ownDefaultLogger,
+		`msg="dispatch: meaning search unavailable"`:                     ownDefaultLogger,
+	},
+	"cmd/dispatch/envoy_config_warning_test.go": {
+		`msg="dispatch: a checkout's .opencode/envoy.json is not read"`: ownDefaultLogger,
+	},
+	"cmd/dispatch/extension_log_test.go": {
+		`msg="dispatch: dispatch-test/unavailable"`: {OwnLogger, "logExtensionVersions logs through slog's text handler on the test's own buffer (slog.NewTextHandler)", 1},
+	},
+	"cmd/dispatch/migrate_test.go": {
+		`msg="dispatch: parent status repair finished"`: mainAddedInMigrateStep,
+	},
+	"cmd/dispatch/readyz_test.go": {
+		`msg="dispatch: open database; retrying"`: mainAddedInMigrateStep,
+	},
+	"cmd/dispatch/search_indexes_boot_test.go": {
+		`msg="dispatch: built the search indexes in the migrate step"`:                             mainAddedInMigrateStep,
+		`msg="dispatch: search_items is too large to build the search indexes in the migrate step`: mainAddedInMigrateStep,
+	},
+	"cmd/dispatch/shutdown_test.go": {
+		`msg="dispatch duty: leased pass cut short by shutdown"`:         exitReportFixture,
+		`msg="dispatch: register this server process"`:                   exitReportFixture,
+		`msg="dispatch: settle documents with requests still in flight"`: ownDefaultLogger,
+		`msg="dispatch: starting"`:                                       exitReportFixture,
+		`msg="dispatch: step %d"`:                                        exitReportFixture,
+	},
+	"cmd/dispatch/step_boot_test.go": {
+		`msg="dispatch: building a meaning vector index"`:                                 mainAddedInMigrateStep,
+		`msg="dispatch: made the delivery rank cutover: one board order across projects"`: mainAddedInMigrateStep,
+		`msg="dispatch: parent status repair finished"`:                                   mainAddedInMigrateStep.admitting(2),
+		`msg="dispatch: readiness gate opened"`:                                           mainAddedInMigrateStep,
+		`msg="dispatch: starting the event store migrations"`:                             mainAddedInMigrateStep,
+		`msg="dispatch: starting the build announcer"`:                                    mainAddedInMigrateStep,
+		`msg="dispatch: starting the meaning vector index build"`:                         mainAddedInMigrateStep,
+	},
+	"cmd/dispatch/text_tree_partition_boot_test.go": {
+		`msg="dispatch: starting the display tree fill"`: mainAddedInMigrateStep,
+	},
+	"cmd/dispatch/twobuild_migrate_step_test.go": {
+		`msg="dispatch: ask backfill committed a batch"`:                                      mainAddedInMigrateStep,
+		`msg="dispatch: ask backfill read a batch"`:                                           mainAddedInMigrateStep,
+		`msg="dispatch: decisions step finished tick"`:                                        mainAddedInMigrateStep,
+		`msg="dispatch: decisions step stated rows written before this release on the store"`: mainAddedInMigrateStep,
+	},
+	"internal/dispatch/accesslog/accesslog_test.go": {
+		`path=/api/v1/issues`: {OwnLogger, "the access log's own test, which writes the request line through a slog text handler on its own buffer", 2},
+	},
+	"internal/dispatch/accesslog/accesslogtest/accesslogtest.go": {
+		`msg="dispatch: request"`: {OwnLogger, "Lines, a helper of the access log's tests, which reads a log each caller writes through slog's text handler on its own buffer (the tests of accesslog, api, githubapi and store), never a server process's output", 1},
+	},
+	"internal/dispatch/api/access_log_test.go": {
+		`path=/api/v1/agents/`:               apiTestLogger,
+		`path=/api/v1/issues`:                apiTestLogger,
+		`route=/api/v1/agents/{session_id}/`: apiTestLogger.admitting(2),
+		`route=/api/v1/issues`:               apiTestLogger.admitting(2),
+	},
+	"internal/dispatch/api/broker_token_test.go": {
+		`msg="dispatch: the DPoP proof store could not record a proof"`:                    ownDefaultLogger,
+		`msg="dispatch: the secrets broker could not be reached to check an access token"`: ownDefaultLogger,
+	},
+	"internal/dispatch/api/comment_mention_held_test.go": {
+		`msg="dispatch outbox: publish event"`:                                                apiTestLogger,
+		`msg="dispatch: a comment mention's send waits behind an earlier event of its owner"`: apiTestLogger,
+	},
+	"internal/dispatch/api/comment_mention_rule_read_test.go": {
+		`msg="dispatch: a comment mention's send waits behind an earlier event of its owner"`: apiTestLogger,
+	},
+	"internal/dispatch/api/comment_mention_warn_test.go": {
+		`msg="dispatch: a comment mention's send waits behind an earlier event of its owner"`: apiTestLogger.admitting(4),
+	},
+	"internal/dispatch/api/credential_requests_test.go": {
+		`msg="dispatch: request"`: apiTestLogger,
+	},
+	"internal/dispatch/api/document_socket_test.go": {
+		`path=/ws/doc/`: apiTestLogger,
+	},
+	"internal/dispatch/api/duplicates_test.go": {
+		`msg="dispatch: the near-copy check did not answer within its bound"`: apiTestLogger,
+	},
+	"internal/dispatch/api/handler_errors_test.go": {
+		`msg="dispatch: API handler failed"`:           ownDefaultLogger,
+		`msg="dispatch: request closed by its client"`: ownDefaultLogger,
+		`route=/api/v1/projects`:                       ownDefaultLogger,
+	},
+	"internal/dispatch/api/meaning_vectors_owner_repair_test.go": {
+		`msg="dispatch: meaning vector owner repair failed"`: apiTestLogger.admitting(2),
+		`msg="dispatch: meaning vector owners repaired"`:     apiTestLogger,
+	},
+	"internal/dispatch/api/private_project_document_socket_test.go": {
+		`path=/ws/doc/`: apiTestLogger,
+	},
+	"internal/dispatch/api/reference_reads_test.go": {
+		`path=/api/v1/comments/busy`:    apiTestLogger,
+		`route=/api/v1/comments/{id}`:   apiTestLogger,
+		`route=/api/v2/reference-reads`: apiTestLogger,
+	},
+	"internal/dispatch/api/rewrite_define_test.go": {
+		`msg="dispatch: model aid run"`: {OwnLogger, "the test reads the run record from its own recorder of the default logger (logtest.Recorder)", 1},
+	},
+	"internal/dispatch/api/search_busy_test.go": {
+		`msg="dispatch: related-item check searches by keywords only"`:                          apiTestLogger,
+		`msg="dispatch: the related-item check offers no answered question of another project"`: apiTestLogger,
+	},
+	"internal/dispatch/api/write_advice_nested_reads_test.go": {
+		`msg="dispatch: write advice omitted"`: apiTestLogger.admitting(2),
+	},
+	"internal/dispatch/api/write_advice_test.go": {
+		`msg="dispatch: write advice omitted"`: apiTestLogger,
+	},
+	"internal/dispatch/docs/default_logger_test.go": {
+		`msg="dispatch: a document room failed"`:                                                 ownDefaultLogger,
+		`msg="dispatch: review recorded with no content hash: the version names no stored text"`: ownDefaultLogger,
+	},
+	"internal/dispatch/docs/reference_excerpt_version_test.go": {
+		`msg="dispatch duty: leased pass ran"`:                 docsTestLogger,
+		`msg="dispatch: marked stale reference excerpts owed"`: docsTestLogger,
+		`msg="dispatch: reconciled reference excerpts"`:        docsTestLogger,
+	},
+	"internal/dispatch/docs/resume_lease_test.go": {
+		`msg="dispatch: resumed owed document settlements"`: docsTestLogger,
+	},
+	"internal/dispatch/docs/room_load_diagnostic_test.go": {
+		`msg="dispatch: a document room failed"`:        docsTestLogger.admitting(2),
+		`msg="dispatch: a document room's load failed"`: docsTestLogger.admitting(2),
+	},
+	"internal/dispatch/docs/room_recovery_test.go": {
+		`msg="dispatch: a document room failed"`:                                     docsTestLogger.admitting(2),
+		`msg="dispatch: refuse a transaction's operation on a failed document room"`: docsTestLogger.admitting(2),
+	},
+	"internal/dispatch/docs/shutdown_test.go": {
+		`msg="dispatch: settle document"`: docsTestLogger,
+		`msg="dispatch: skip shutdown document settlement that has to write into its room"`: docsTestLogger,
+	},
+	"internal/dispatch/docs/unobserved_commit_test.go": {
+		`msg="dispatch: a document room failed"`: docsTestLogger.admitting(2),
+	},
+	"internal/dispatch/duty/exclusive_test.go": {
+		`msg="dispatch duty: free the lease"`:      dutyTestLogger,
+		`msg="dispatch duty: leased pass ran"`:     dutyTestLogger,
+		`msg="dispatch duty: leased pass skipped"`: dutyTestLogger,
+	},
+	"internal/dispatch/duty/hold_test.go": {
+		`msg="hold lost: its row has lapsed, names another holder or is gone"`: dutyTestLogger,
+	},
+	"internal/dispatch/duty/run_leased_fired_test.go": {
+		`msg="dispatch duty: leased pass (ran|skipped)"`: dutyTestLogger,
+	},
+	"internal/dispatch/githubapi/proxy_no_answer_test.go": {
+		`msg="dispatch: GitHub proxy read failed"`:          githubapiTestLogger,
+		`msg="dispatch: GitHub proxy served a kept answer"`: githubapiTestLogger,
+	},
+	"internal/dispatch/githubapi/proxy_test.go": {
+		`msg="dispatch: GitHub proxy could not mint an installation token"`: githubapiTestLogger,
+		`msg="dispatch: GitHub proxy read failed"`:                          githubapiTestLogger.admitting(2),
+		`msg="dispatch: request closed by its client"`:                      githubapiTestLogger,
+	},
+	"internal/dispatch/githubapi/proxy_upstream_test.go": {
+		`msg="dispatch: GitHub proxy `: githubapiTestLogger,
+	},
+	"internal/dispatch/hnswfreeze/freeze_test.go": {
+		`msg="dispatch: HNSW freeze inventory"`: {OwnLogger, "the freeze logs through slog's text handler on the test's own buffer (slog.NewTextHandler)", 2},
+		`msg="dispatch: HNSW freeze"`:           {OwnLogger, "the freeze logs through slog's text handler on the test's own buffer (slog.NewTextHandler)", 1},
+	},
+	"internal/dispatch/outbox/core_denied_test.go": {
+		`msg="dispatch outbox: publish event"`: outboxTestLogger,
+	},
+	"internal/dispatch/outbox/mention_copy_order_test.go": {
+		`msg="dispatch outbox: a fallback copy of a mention waits behind an earlier event of its owner"`: outboxTestLogger,
+	},
+	"internal/dispatch/outbox/publisher_mentions_test.go": {
+		`msg="dispatch outbox: fallback copy reached dead-letter threshold"`: outboxTestLogger.admitting(2),
+	},
+	"internal/dispatch/outbox/role_test.go": {
+		`msg="dispatch outbox: event waits for its role's holder"`: outboxTestLogger,
+	},
+	"internal/dispatch/redeliver/sweep_lease_test.go": {
+		`msg="webhook redelivery sweep"`: {OwnLogger, "the sweep logs through slog's text handler on the test's own writer (slog.NewTextHandler)", 1},
+	},
+	"internal/dispatch/routes/access_log_test.go": {
+		`msg="dispatch: request"`: ownDefaultLogger,
+		`path=/auth/whoami`:       ownDefaultLogger,
+	},
+	"internal/integration/webhook_redelivery_sweep_test.go": {
+		`msg="webhook delivery recovered"`: {OwnLogger, "the sweep logs through slog's text handler on the test's own buffer (slog.NewTextHandler)", 1},
+	},
+	"internal/session/known_chunks_test.go": {
+		`msg="known session store skipped chunk collection`: {OwnLogger, "the known-session store logs through slog's text handler on the test's own buffer (slog.NewTextHandler)", 1},
+	},
+	"internal/store/kv_test.go": {
+		`msg="registry left an interest record it cannot decode unchanged"`: storeTestLogger,
+		`msg="registry read an interest record it cannot decode"`:           storeTestLogger,
+		`msg="registry replaced an interest record it cannot decode"`:       storeTestLogger,
+		`msg="restored role claims"`:                                        storeTestLogger,
+	},
+	"internal/store/role_claim_repair_test.go": {
+		`msg="role claim repair`: storeTestLogger.admitting(4),
+	},
+	"internal/store/stopped_interest_test.go": {
+		`msg="reaper deleted an interest it could not stop"`: storeTestLogger,
+	},
+	"loadtest/request_line_test.go": {
+		`msg="dispatch: request"`: {OwnLogger, "a row of readServerLine's refusals, which changes one field of a captured text line of testdata/request-lines-forms.txt; the parser's text fixture", 2},
+	},
+}
+
+// The class and evidence that several entries share, each with a count of one read.
+var (
+	mainAddedInMigrateStep = Entry{ChangesWithTheFormat, "main added it after a159b46f: git grep of the text at a159b46f prints nothing in the file, " +
+		"and git log -S of it over a159b46f..5b70d2ad1add names de27144a9d, the migrate step before rollout, which git merge-base --is-ancestor finds on origin/main", 1}
+	ownDefaultLogger    = Entry{OwnLogger, "the test installs slog's text handler on its own buffer as the default logger (logtest.SetDefault) and reads that buffer", 1}
+	exitReportFixture   = Entry{OwnLogger, "a line the test writes into a stand-in process's output, which the harness's exit report quotes in whatever form it holds: a text fixture of that report", 1}
+	apiTestLogger       = Entry{OwnLogger, "the test reads the logger its package's helpers build on the test's own buffer, a slog text handler, and starts no server process", 1}
+	docsTestLogger      = Entry{OwnLogger, "the test reads the logger its package's helpers build on the test's own buffer (a slog text handler, or logtest.Recorder), and starts no server process", 1}
+	dutyTestLogger      = Entry{OwnLogger, "the duty logs through slog's text handler on the test's own buffer (slog.NewTextHandler)", 1}
+	githubapiTestLogger = Entry{OwnLogger, "the proxy logs through slog's text handler on the test's own buffer (captureProxyLog, slog.NewTextHandler, logtest.SetDefault)", 1}
+	outboxTestLogger    = Entry{OwnLogger, "the publisher logs through slog's text handler on the test's own buffer (slog.NewTextHandler, logtest.SetDefault)", 1}
+	storeTestLogger     = Entry{OwnLogger, "the registry logs through a slog text handler on the test's own buffer, which the test builds", 1}
+)

@@ -28,10 +28,11 @@ export function jsonLogFields(line: string): Readonly<Record<string, unknown>> |
 }
 
 /** The fields of `line` in any form: a Cloud JSON line's members (`cloudLogFields`), or the fields
- *  of a line of slog's forms, a slog JSON object's members or a text line's `key=value` fields,
- *  each value a string, with its `msg` as `message` and its `level` as `severity`, named as Cloud
- *  Logging names it (slog's WARN is WARNING). Undefined for a line of no form, a line of slog's
- *  forms without a string level or message among them. */
+ *  of a line of slog's forms, a slog JSON object's members or the `key=value` fields of a text line
+ *  that opens with `time=`, `level=` and `msg=`, each value a string, with its `msg` as `message`
+ *  and its `level` as `severity`, named as Cloud Logging names it (slog's WARN is WARNING).
+ *  Undefined for a line of no form, another program's line that holds a `key=value` and a line of
+ *  slog's forms without a string level or message among them. */
 export function logFields(line: string): Readonly<Record<string, unknown>> | undefined {
   if (line.startsWith("{")) {
     const fields = jsonObject(line);
@@ -40,6 +41,7 @@ export function logFields(line: string): Readonly<Record<string, unknown>> | und
       ? fields
       : slogFields(fields);
   }
+  if (!SLOG_TEXT_OPENING.test(line)) return undefined;
   const fields: Record<string, string> = {};
   for (const [, key, value] of line.matchAll(/(?:^| )([A-Za-z_][\w.]*)=("(?:[^"\\]|\\.)*"|\S*)/g)) {
     if (key === undefined || value === undefined) continue;
@@ -47,6 +49,8 @@ export function logFields(line: string): Readonly<Record<string, unknown>> | und
   }
   return slogFields(fields);
 }
+
+const SLOG_TEXT_OPENING = /^time=\S+ level=\S+ msg=(?:"(?:[^"\\]|\\.)*"|\S*)(?: |$)/;
 
 function jsonObject(line: string): Readonly<Record<string, unknown>> | undefined {
   if (!line.startsWith("{")) return undefined;

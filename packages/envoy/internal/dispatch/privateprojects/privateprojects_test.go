@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -65,12 +66,8 @@ func newRig(t *testing.T, grant natsgrant.Permissions) *rig {
 	require.NoError(t, err)
 	_, err = js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
 	require.NoError(t, err, "the notification stream a bus client reads at connect")
-	bucket, err := envoybus.ConnectPrivateProjects(t.Name(), []string{server.URL()}, func(name string) (string, bool) {
-		if name == bus.NkeySeedEnvVar {
-			return seed, true
-		}
-		return "", false
-	})
+	bucket, err := envoybus.ConnectPrivateProjects(t.Name(), []string{server.URL()}, func(string) (string, bool) { return "", false },
+		natscred.Credential{Seed: seed, SeedVariable: natscred.NkeySeedEnvVar, SeedSet: true})
 	require.NoError(t, err)
 	t.Cleanup(bucket.Close)
 	testwait.Eventually(t, "the writer's connection to come up", bucket.Connected)

@@ -17,6 +17,7 @@ import json
 import re
 
 TEXT_FIELD = re.compile(r'(?:^| )([A-Za-z_][A-Za-z0-9_.]*)=("(?:[^"\\]|\\.)*"|\S*)')
+TEXT_OPENING = re.compile(r'time=\S+ level=\S+ msg=(?:"(?:[^"\\]|\\.)*"|\S*)(?: |$)')
 
 
 def json_line_fields(line):
@@ -28,9 +29,10 @@ def json_line_fields(line):
 
 def line_fields(line):
     """The fields of one line of a server's stderr, without its newline, in any form: a JSON object
-    with a string severity and message as it is, or a line of slog's forms, a JSON object or a text
-    line with a string level and msg. None for a line of no form, a JSON value that is no object
-    and a line still being written among them."""
+    with a string severity and message as it is, or a line of slog's forms, a JSON object with a
+    string level and msg or a text line that opens with time=, level= and msg=. None for a line of
+    no form, another program's line that holds a key=value, a JSON value that is no object and a
+    line still being written among them."""
     if line.startswith("{"):
         try:
             fields = json.loads(line)
@@ -41,6 +43,8 @@ def line_fields(line):
         if isinstance(fields.get("severity"), str) and isinstance(fields.get("message"), str):
             return fields
         return slog_fields(fields)
+    if not TEXT_OPENING.match(line):
+        return None
     fields = {key: go_quoted(value) if value.startswith('"') else value for key, value in TEXT_FIELD.findall(line)}
     return slog_fields(fields)
 
@@ -57,14 +61,17 @@ def slog_fields(fields):
 
 
 def entry_fields(entry):
-    """The fields of the line a Cloud Logging entry stores: its jsonPayload with the entry's own
-    severity, which Logging moves out of the line, or its textPayload read as line_fields reads a
-    text line. None for an entry that holds neither, a jsonPayload without a string message, and an
-    entry without a string severity."""
+    """The fields of the line a Cloud Logging entry stores: a jsonPayload of slog's JSON form (a
+    string level and msg) read as line_fields reads that line, by its own level; a jsonPayload of
+    the Cloud form (a string message) with the entry's own severity, which Logging moves out of the
+    line; or its textPayload read as line_fields reads a text line. None for an entry that holds
+    neither, a jsonPayload of neither form, and a Cloud payload's entry without a string severity."""
     if not isinstance(entry, dict):
         return None
     payload = entry.get("jsonPayload")
     if isinstance(payload, dict):
+        if isinstance(payload.get("level"), str) and isinstance(payload.get("msg"), str):
+            return slog_fields(dict(payload))
         if not isinstance(payload.get("message"), str) or not isinstance(entry.get("severity"), str):
             return None
         return {**payload, "severity": entry["severity"]}

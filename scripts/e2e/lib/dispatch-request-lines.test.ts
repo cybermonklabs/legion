@@ -10,9 +10,10 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 // captured from two local starts of one Dispatch tree: built as it is (slog's text, as this tree's
 // server writes) and with logging.NewCloudHandler (the Cloud form); `slog` is the text start's two
 // lines, each line's record (its time, level, message and attributes) written through
-// slog.NewJSONHandler(os.Stdout, nil).Handle by a throwaway program run with go run. The last row
-// reads one line of each form through json_line_fields. A host without jq skips the rows by name
-// outside CI and fails them under GITHUB_ACTIONS.
+// slog.NewJSONHandler(os.Stdout, nil).Handle by a throwaway program run with go run. The last rows
+// read one line of each form through json_line_fields, JSON objects of neither JSON form through
+// line_fields, and the entry Logging stores of each form through fields. A host without jq skips
+// the rows by name outside CI and fails them under GITHUB_ACTIONS.
 const host = hostGate({ programs: ["jq"] });
 
 const lines = join(
@@ -46,6 +47,17 @@ const captured = {
     '{"time":"2026-12-18T17:51:17.16066457Z","severity":"WARNING","message":"dispatch: request authenticated with a previous shared agent token","entry":2,"address":"127.0.0.1","user_agent":"curl/8.14.1","path":"/api/v1/whoami"}',
   ],
 };
+
+/** The fields every reader gives `captured`'s second line of each form, slog's WARN as WARNING. */
+const warning = {
+  address: "127.0.0.1",
+  entry: "2",
+  message: "dispatch: request authenticated with a previous shared agent token",
+  path: "/api/v1/whoami",
+  severity: "WARNING",
+  user_agent: "curl/8.14.1",
+};
+const warningFields = "{message, severity, entry: (.entry | tostring), address, user_agent, path}";
 
 /** What the jq `program` gives each line of `stderr`, after the definitions, as JSON. */
 function jq(stderr: string, program: string): unknown {
@@ -83,15 +95,59 @@ host.test("request_lines reads no line of another message in any form", () => {
 host.test("json_line_fields reads one line alike in each form, slog's WARN as WARNING", () => {
   const read = jq(
     [captured.text[1], captured.slog[1], captured.json[1], ""].join("\n"),
-    'split("\\n") | map(select(. != "") | json_line_fields | {message, severity, entry: (.entry | tostring), address, user_agent, path})'
+    `split("\\n") | map(select(. != "") | json_line_fields | ${warningFields})`
   );
-  const line = {
-    address: "127.0.0.1",
-    entry: "2",
-    message: "dispatch: request authenticated with a previous shared agent token",
-    path: "/api/v1/whoami",
-    severity: "WARNING",
-    user_agent: "curl/8.14.1",
-  };
-  expect(read).toEqual([line, line, line]);
+  expect(read).toEqual([warning, warning, warning]);
+});
+
+host.test(
+  "line_fields reads no JSON object of neither form: one with no level or no msg among them",
+  () => {
+    const nearMisses = [
+      '{"level":"ERROR","event_id":4207}',
+      '{"msg":"dispatch: listening"}',
+      '{"time":"2026-12-18T17:51:17Z","message":"dispatch: request"}',
+      '{"time":"2026-12-18T17:51:17Z","severity":"INFO"}',
+      '{"severity":5,"message":"dispatch: request"}',
+      '{"severity":"INFO","message":null}',
+      '{"level":5,"msg":"dispatch: request"}',
+      '{"level":"INFO","msg":null}',
+      '{"time":"2026-12-18T17:51:17Z","level":"INFO","message":"dispatch: request"}',
+      '{"time":"2026-12-18T17:51:17Z","severity":"INFO","msg":"dispatch: request"}',
+    ];
+    expect(jq(nearMisses.join("\n"), 'split("\\n") | map(line_fields)')).toEqual([]);
+  }
+);
+
+// Go's dispatchlog.TextLine takes a text line only where it opens with time=, level= and msg=, so
+// another program's line that holds a key=value is no line of the server's.
+const textNearMisses = [
+  '["trace level=ERROR msg=other"]',
+  'go: downloading example.com/m v1.0.0 level=ERROR msg="dispatch: request"',
+  'level=INFO time=2026-12-18T17:51:17Z msg="dispatch: request"',
+  'time=2026-12-18T17:51:17Z msg="dispatch: request" level=INFO',
+];
+
+host.test("line_fields and fields read no text line that does not open as slog's does", () => {
+  expect(jq(textNearMisses.join("\n"), 'split("\\n") | map(line_fields)')).toEqual([]);
+  const entries = textNearMisses.map((textPayload) => ({ severity: "ERROR", textPayload }));
+  expect(jq(JSON.stringify(entries), "fromjson | map(fields)")).toEqual([]);
+});
+
+// Logging stores a JSON line as its entry's jsonPayload, a Cloud line with its severity moved onto
+// the entry, and a text line as its textPayload. The text and slog entries here are at ERROR, as
+// Logging stores a text line, so a read of the entry's severity in place of the line's own level
+// tells; the Cloud payload has no level, so it reads its entry's.
+host.test("fields reads the entry of each stored form by its message and its line's level", () => {
+  const { severity, ...cloudPayload } = JSON.parse(captured.json[1]);
+  const entries = [
+    { severity: "ERROR", textPayload: captured.text[1] },
+    { severity: "ERROR", jsonPayload: JSON.parse(captured.slog[1]) },
+    { jsonPayload: cloudPayload, severity },
+  ];
+  expect(jq(JSON.stringify(entries), `fromjson | map(fields | ${warningFields})`)).toEqual([
+    warning,
+    warning,
+    warning,
+  ]);
 });

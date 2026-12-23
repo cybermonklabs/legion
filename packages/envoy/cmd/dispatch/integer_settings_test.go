@@ -192,14 +192,10 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 				if !strings.Contains(line.Message, "DISPATCH_REVIEWER_APP_ID") {
 					continue
 				}
-				level := line.Level
-				if level == "WARNING" {
-					level = "WARN"
-				}
 				value, _ := line.Field("value")
-				warnings = append(warnings, level+" value="+value)
+				warnings = append(warnings, line.Level+" value="+value)
 			}
-			if !slices.Equal(warnings, []string{"WARN value=+5"}) {
+			if !slices.Equal(warnings, []string{"WARNING value=+5"}) {
 				t.Errorf("DISPATCH_REVIEWER_APP_ID=+5: lines naming the setting %q; want one warning line with value +5, in %q", warnings, logged.String()[start:])
 			}
 			// The kept value matches no App where the pass reads it: a pass built from +5 drops

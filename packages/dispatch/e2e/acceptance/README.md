@@ -513,7 +513,7 @@ Before it reads the log, `/healthz`'s `fleet_commit`, the commit every live serv
 must carry `MERGE_SHA` by GitHub's compare (`identical` or `ahead`), and the three hours from
 `FLEET_SINCE` must have passed.
 `FLEET_SINCE` is the start of a look's three hours, as it is for the look above.
-The server writes `msg="dispatch: every live server process serves one build; announced it"` once,
+The server writes the line `dispatch: every live server process serves one build; announced it` once,
 when every live server process serves one build
 (`packages/envoy/internal/dispatch/startup/started.go`), and the look reads the newest such line of
 the deployment's container logs over the 7 days before now, in either form (`"message":"…"` in a JSON line).

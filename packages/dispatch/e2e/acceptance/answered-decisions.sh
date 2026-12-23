@@ -1387,7 +1387,9 @@ server="$baseline_boot_url"
 readonly step_log="$baseline_log"
 # HEAD_BINARY is this checkout's build, so the step's report lines are read through lib.sh's
 # json_line_fields, the reader of this tree's own lines, which takes each form they are written in,
-# by their message and fields.
+# by their message and fields. A text line's values are strings, so a count is read through
+# tonumber, a count that is missing or no number read as null, which matches no wanted count, and a
+# flag through tostring.
 readonly counted_message="dispatch: decisions step counted what it owes"
 waited=0
 while true; do
@@ -1434,7 +1436,7 @@ restores="$(jq -c --arg m "$restored_message" --arg ask "$person_ask" 'select(.m
 issue_lines="$(jq -c --arg m "dispatch: decisions step restored and converted an issue" --arg issue "$issue_p" \
   'select(.message == $m and .issue == $issue)' "$work/report")"
 [[ -n "$issue_lines" ]] || fail step "a tick reports what it did of $issue_p" "no report line names $issue_p"
-! jq -es 'any(.[]; .restored > 0 or .declined > 0)' <<<"$issue_lines" >/dev/null || {
+jq -es 'all(.[]; [.restored, .declined] | map(tonumber? // null) == [0, 0])' <<<"$issue_lines" >/dev/null || {
   restorer_of step "$spec_p" "$person_version" "$person_block" q-person
   fail step "no tick restores or declines an ask of $issue_p" "$issue_lines; of $person_ask: $restorer"
 }
@@ -1445,8 +1447,8 @@ pass step "no tick's report restores $person_ask, and its node holds the one rem
 
 # The section that cites it is deleted by R9's rule for an answered ask a person removed: its
 # heading address answers the ask through one moved_to tuple, and the decisions.md retires.
-jq -es 'any(.[]; .restored == 0 and .declined == 0 and .decisions == 0 and .readings == 0
-  and .dropped == 0 and .removed == 1 and .left == 0 and .retired == true)' <<<"$issue_lines" >/dev/null ||
+jq -es 'any(.[]; ([.restored, .declined, .decisions, .readings, .dropped, .removed, .left]
+  | map(tonumber? // null)) == [0, 0, 0, 0, 0, 1, 0] and (.retired | tostring) == "true")' <<<"$issue_lines" >/dev/null ||
   fail section "a tick deletes the one section of $issue_p by the rule for an ask a person removed, and retires its decisions.md" "$issue_lines"
 pass section "a tick reports the one section of $issue_p deleted by the rule for an ask a person removed (removed=1), and its decisions.md retired"
 query section "read the moved_to tuples of $issue_p/decisions-md#$heading_id" \
