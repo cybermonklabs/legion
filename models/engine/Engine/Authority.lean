@@ -59,6 +59,14 @@ structure Attempt where
   phase : AttemptPhase
   deriving DecidableEq, Repr
 
+structure WorkerTurn where
+  key : EscalationKey
+  request : V3.RequestKey
+  work : V3.WorkRequest
+  attempt : SessionId
+  modeEpoch : Nat
+  deriving DecidableEq, Repr
+
 structure DeadlockWatch where
   nextEpisode : Nat := 0
   announced : Bool := false
@@ -104,9 +112,18 @@ structure Daemon where
   deadlock : DeadlockWatch := {}
   exhausted : List EscalationKey := []
   runtimeOutbox : Table SessionId EscalationKey := fun _ => none
+  workerTickets : Table SessionId WorkerTurn := fun _ => none
+  workerOutbox : List WorkerTurn := []
   nudged : Table Nat Nat := fun _ => none
   personWaits : Table IssueId Nat := fun _ => none
   architectAuthority : Table EscalationKey SessionId := fun _ => none
+
+/-- Emit one work-bearing first turn, using the exact action stamped when
+the worker intent was made. An architect ready has no worker dispatch. -/
+def Daemon.emitWorkerTurn (d : Daemon) (id : SessionId) (role : Role) : List WorkerTurn :=
+  match role, d.workerTickets id with
+  | .worker, some turn => turn :: d.workerOutbox
+  | _, _ => d.workerOutbox
 
 structure Agents where
   reports : Table Nat AuthoredReport := fun _ => none
@@ -123,6 +140,10 @@ structure World where
   daemon : Daemon := {}
   agents : Agents := {}
   controller : Controller := {}
+
+def World.workerDispatchAt (before after : World) (issue : IssueId) (request : V3.RequestKey) : Prop :=
+  ∃ turn, turn.key = ⟨issue, request.runEpoch⟩ ∧ turn.request = request ∧
+    after.daemon.workerOutbox = turn :: before.daemon.workerOutbox
 
 def Issue.withStop (row : Issue) (key : EscalationKey) (actor : StopActor) : Issue :=
   { row with row := row.row.edit .backlog true, stopped := some ⟨key, actor, key.epoch + 1⟩ }
@@ -222,6 +243,7 @@ def World.openPersonWait (s : World) (key : EscalationKey) : Prop :=
 inductive Fact where
   | issue | parent | committedRank | reportRecord | obligation | workRecord
   | slot | attempt | acceptedWait | clock | deadlockNotice | replacementNotice | runtimeOutbox
+  | workerTicket | workerDispatch
   | authoredReport | workDecision | waitDeclaration | rankProposal
   | decisionRecord | nudge
   | personAsk | personAnswer | personWait | personAskIntent | personWaitIntent
@@ -233,7 +255,7 @@ def Fact.owner : Fact → Part
   | .issue | .parent | .committedRank | .reportRecord | .obligation | .workRecord | .decisionRecord
   | .personAsk | .personAnswer | .lateReportApproval | .creationOrder => .dispatch
   | .slot | .attempt | .acceptedWait | .clock | .deadlockNotice | .replacementNotice | .runtimeOutbox | .nudge
-  | .personWait | .architectAuthority => .daemon
+  | .personWait | .architectAuthority | .workerTicket | .workerDispatch => .daemon
   | .authoredReport | .workDecision | .waitDeclaration | .personAskIntent | .personWaitIntent => .agent
   | .rankProposal => .controller
 
@@ -251,6 +273,8 @@ def Fact.Value : Fact → Type
   | .deadlockNotice => DeadlockWatch
   | .replacementNotice => List EscalationKey
   | .runtimeOutbox => Table SessionId EscalationKey
+  | .workerTicket => Table SessionId WorkerTurn
+  | .workerDispatch => List WorkerTurn
   | .workDecision => Table Nat AuthoredDecision
   | .decisionRecord => Table Nat V3.WorkRequest
   | .nudge => Table Nat Nat
@@ -278,6 +302,8 @@ def World.read (s : World) : (f : Fact) → f.Value
   | .deadlockNotice => s.daemon.deadlock
   | .replacementNotice => s.daemon.exhausted
   | .runtimeOutbox => s.daemon.runtimeOutbox
+  | .workerTicket => s.daemon.workerTickets
+  | .workerDispatch => s.daemon.workerOutbox
   | .workDecision => s.agents.decisions
   | .decisionRecord => s.dispatch.decided
   | .nudge => s.daemon.nudged
@@ -426,6 +452,16 @@ inductive Move : World → Part → Event → World → Prop where
       (fresh : s.daemon.attempts id = none) :
       Move s .daemon (.intent i id) { s with daemon := { s.daemon with
         attempts := put s.daemon.attempts id (some ⟨x.key i, role, .pending⟩) } }
+  | intentWorker (s : World) (key : EscalationKey) (id : SessionId) (x : Issue)
+      (request : V3.RequestKey) (work : V3.WorkRequest)
+      (found : s.dispatch.issues key.issue = some x) (current : key = x.key key.issue)
+      (active : x.active) (slot : key.issue ∈ s.daemon.slots)
+      (committed : s.dispatch.work key.issue request = some work)
+      (runEpoch : request.runEpoch = key.epoch) (attemptId : work.worker = id)
+      (fresh : s.daemon.attempts id = none) :
+      Move s .daemon (.intent key.issue id) { s with daemon := { s.daemon with
+        attempts := put s.daemon.attempts id (some ⟨key, .worker, .pending⟩)
+        workerTickets := put s.daemon.workerTickets id (some ⟨key, request, work, id, x.modeEpoch⟩) } }
   | sendStart (s : World) (id : SessionId) (a : Attempt) (x : Issue)
       (intent : s.daemon.attempts id = some a) (pending : a.phase = .pending)
       (found : s.dispatch.issues a.key.issue = some x) (epoch : a.key = x.key a.key.issue) :
@@ -438,7 +474,8 @@ inductive Move : World → Part → Event → World → Prop where
       Move s .daemon (.receiveRunning id) { s with daemon := { s.daemon with
         attempts := put s.daemon.attempts id (some { a with phase := .running })
         architectAuthority := if a.role = .architect then put s.daemon.architectAuthority a.key (some id)
-          else s.daemon.architectAuthority } }
+          else s.daemon.architectAuthority
+        workerOutbox := s.daemon.emitWorkerTurn id a.role } }
   | endAttempt (s : World) (id : SessionId) (a : Attempt)
       (current : s.daemon.attempts id = some a) (notEnded : a.phase ≠ .ended) :
       Move s .daemon (.attemptEnded id) { s with daemon := { s.daemon with
@@ -488,6 +525,19 @@ inductive Move : World → Part → Event → World → Prop where
       Move s .daemon (.wakePersonWait i) { s with daemon := { s.daemon with
         personWaits := put s.daemon.personWaits i none } }
   | reboot (s : World) : Move s .daemon .reboot s
+
+theorem Move.readyDispatchesWorkerTurn {s t : World} {id : SessionId} {turn : WorkerTurn}
+    (step : Move s .daemon (.receiveRunning id) t)
+    (pendingAttempt : s.daemon.attempts id = some ⟨turn.key, .worker, .pending⟩)
+    (stamped : s.daemon.workerTickets id = some turn) :
+    t.daemon.workerOutbox = turn :: s.daemon.workerOutbox := by
+  cases step
+  expose_names
+  have same := Option.some.inj (intent.symm.trans pendingAttempt)
+  subst a
+  simp [Daemon.emitWorkerTurn, stamped]
+
+#print axioms Move.readyDispatchesWorkerTurn
 
 theorem everyWriteUsesFactOwner {before after : World} {p : Part} {event : Event}
     (step : Move before p event after) (fact : Fact) (other : p ≠ fact.owner) :

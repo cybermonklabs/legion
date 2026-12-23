@@ -183,7 +183,9 @@ private def authoredFleet (merge : OpaqueMerge.State) : TimedFleet.State :=
   let w := f.fleet.engine.world
   { f with
     fleet := { f.fleet with engine := { f.fleet.engine with world := { w with daemon := {
-      w.daemon with attempts := put w.daemon.attempts 8 (some ⟨key, .worker, .pending⟩) } } } }
+      w.daemon with
+      attempts := put w.daemon.attempts 8 (some ⟨key, .worker, .pending⟩)
+      workerTickets := put w.daemon.workerTickets 8 (some ⟨key, newRequest, newWork, 8, 2⟩) } } } }
     starts := put f.starts 8 (some freshTicket) }
 
 private def freshAuthored (merge : OpaqueMerge.State) : State :=
