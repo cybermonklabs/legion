@@ -437,27 +437,7 @@ theorem retirementCounterexampleTemporal (merge : OpaqueMerge.State) :
     ((retirementCleanup merge).temporalJoin _ rfl rfl rfl (retirementCleanupCarriesRelease merge)
       (retirementIdleTemporal merge))
 
-theorem retirementCounterexampleRefutesReleaseGap (merge : OpaqueMerge.State) (input : InputTrace) :
-    ¬ ReleaseGap (retirementCounterexampleRun merge) (project (retirementCounterexampleRun merge) input) :=
-  retirementPrefixRefutesReleaseGap merge input _ rfl rfl rfl
-
-theorem fairRetirementRefutesStagedReleaseGap (merge : OpaqueMerge.State) :
-    ∃ (r : Runner Original) (input : InputTrace), Boots r ∧ CausalInputs r input ∧ Temporal r ∧
-      ¬ ReleaseGap r (project r input) :=
-  ⟨retirementCounterexampleRun merge, retirementCounterexampleInputs merge,
-    retirementCounterexampleBoot merge, retirementCounterexampleCausal merge,
-    retirementCounterexampleTemporal merge, retirementCounterexampleRefutesReleaseGap merge _⟩
-
-theorem notCertifiedStagedReleaseGap : ¬ CertifiedOriginal Temporal (fun r b => ReleaseGap r b) := by
-  intro certified
-  let merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
-  obtain ⟨r, input, boot, causal, temporal, missing⟩ := fairRetirementRefutesStagedReleaseGap merge
-  exact missing (certified r input boot causal temporal)
-
-#print axioms fairRetirementRefutesStagedReleaseGap
-#print axioms notCertifiedStagedReleaseGap
 #print axioms retirementIdleTemporal
 #print axioms retirementCounterexampleTemporal
-#print axioms retirementCounterexampleRefutesReleaseGap
 
 end Engine.V7.Contracts.Proofs.R9A

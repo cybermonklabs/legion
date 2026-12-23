@@ -2509,48 +2509,63 @@ private theorem retirementPrefixOldKeyNeverCurrent (r : Runner Original) (record
   change 1 ≤ after.row.basis.epoch at grows
   omega
 
-/-- No tail can repair the already-pending release-gap clause after this
-prefix: the witnessed obsolete result comes after another pause. -/
-theorem retirementPrefixRefutesReleaseGap (merge : OpaqueMerge.State) (input : InputTrace)
+/-- The same fair control for the former clause now meets the corrected
+pending-ticket arm: the stop is in the gap, and retirement is later. -/
+theorem retirementPrefixMeetsPendingArm (merge : OpaqueMerge.State) (input : InputTrace)
     (tail : Runner Original) (uniform : tail.originalUntil = 0)
     (state : tail.state 0 = (retirementPrefix merge).state 16)
     (sender : tail.sender 0 = (retirementPrefix merge).sender 16) :
     let r := (retirementPrefix merge).join tail uniform state sender
-    ¬ ReleaseGap r (project r input) := by
+    let b := project r input
+    let inGap := fun m => 11 < m ∧ ∀ k, 11 < k → k ≤ m → (fleet (r.state k)).release = .ready 1
+    Seen r 11 (.finishRelease 1) ∧ (fleet (r.state 12)).release = .ready 1 ∧
+    PendingStart (r.state 12) 3 pendingTicket ∧ ¬ StartNoLongerOwed r b 12 3 root ∧
+    JointLaunchAvailability r b (.send 3 pendingTicket) ∧
+    ((∃ m, inGap m ∧ StartSent r m 3 root) ∨
+      ∃ k, inGap k ∧ PendingStart (r.state k) 3 pendingTicket ∧
+        ((¬ StartNoLongerOwed r b k 3 root ∧
+          (¬ (timed (r.state (k+1))).current root ∨
+            ∃ row, (world (r.state (k+1))).dispatch.issues 0 = some row ∧ row.modeEpoch ≠ b.attemptMode 3)) ∨
+          r.event k = .drain (.cancelStart 0 3)) ∧
+        ∃ m ≥ k, PendingStart (r.state m) 3 pendingTicket ∧
+          (timed (r.state (m+1))).results 3 = some (.obsolete (timed (r.state m)).now)) := by
   let r := (retirementPrefix merge).join tail uniform state sender
-  have firstEnded : Seen r 11 (.finishRelease 1) := rfl
-  have opened : (fleet (r.state 12)).release = .ready 1 := rfl
-  have pending : PendingStart (r.state 12) 3 pendingTicket := ⟨rfl, rfl, rfl, rfl⟩
   have written : StartWritten r 8 3 pendingTicket := ⟨rfl, rfl, rfl⟩
   obtain ⟨row, seen, _, mode, _⟩ := nativeStartStampWasWritten r input
     (show (r.state 0).native.limits = some ({} : Limits) by rfl) 8 3 pendingTicket written
   have rowIs : gapStopRow = row := Option.some.inj seen
   subst row
-  have owes : ¬ StartNoLongerOwed r (project r input) 12 3 root := by
-    rintro (notCurrent | ⟨row, known, stale⟩ | ⟨issue, cancelled⟩)
-    · exact notCurrent ⟨gapStopRow, rfl, rfl, Or.inl rfl⟩
-    · have same : gapStopRow = row := Option.some.inj known
+  have owes (cut : Nat) (found : (world (r.state cut)).dispatch.issues 0 = some gapStopRow)
+      (active : (timed (r.state cut)).current root)
+      (noCancel : ¬ (project r input).cancelledStart cut 3) :
+      ¬ StartNoLongerOwed r (project r input) cut 3 root := by
+    rintro (notCurrent | ⟨row, known, stale⟩ | cancelled)
+    · exact notCurrent active
+    · have same : gapStopRow = row := Option.some.inj (found.symm.trans known)
       subst row
       exact stale mode.symm
-    · cases cancelled
+    · exact noCancel cancelled
+  have owedAt12 := owes 12 rfl ⟨gapStopRow, rfl, rfl, Or.inl rfl⟩ (by rintro ⟨_, impossible⟩; cases impossible)
+  have owedAt13 := owes 13 rfl ⟨gapStopRow, rfl, rfl, Or.inl rfl⟩ (by rintro ⟨_, impossible⟩; cases impossible)
   have stopped : (world (r.state 14)).dispatch.issues 0 = some (gapStopRow.withStop root (.person 0)) := rfl
+  have noLonger := retirementPrefixOldKeyNeverCurrent r stopped 14 (Nat.le_refl _)
   have joint : JointLaunchAvailability r (project r input) (.send 3 pendingTicket) := by
     intro n recurrence
     obtain ⟨m, after, runnable⟩ := recurrence (max n 14) (Nat.le_max_left _ _)
     exact (runnable.2.2 (Or.inl (retirementPrefixOldKeyNeverCurrent r stopped m (by omega)))).elim
-  change ¬ ReleaseGap r (project r input)
-  intro claimed
-  obtain ⟨m, ⟨since, stays⟩, exits⟩ := (claimed.2 11 1 firstEnded opened).2.2 3 pendingTicket pending owes joint
-  have laterPause : (fleet (r.state 15)).release = .active 2 := rfl
-  have cutoff : m < 15 := by
-    apply Nat.lt_of_not_ge
-    intro past
-    cases laterPause.symm.trans (stays 15 (by decide) past)
-  have exactCut : m = 12 ∨ m = 13 ∨ m = 14 := by omega
-  rcases exactCut with rfl | rfl | rfl <;>
-    rcases exits with sent | ⟨_, obsolete⟩ <;> first | cases sent.1 | cases obsolete
+  have across : (r.state 16) = (retirementPrefix merge).state 16 :=
+    ((retirementPrefix merge).joinBefore tail uniform state sender).1 16 (Nat.le_refl _)|>.1
+  have obsolete : (timed (r.state 16)).results 3 = some (.obsolete (timed (r.state 15)).now) := by
+    rw [across]
+    rfl
+  refine ⟨rfl, rfl, ⟨rfl, rfl, rfl, rfl⟩, owedAt12, joint,
+    Or.inr ⟨13, ⟨by decide, ?_⟩, ⟨rfl, rfl, rfl, rfl⟩,
+      Or.inl ⟨owedAt13, Or.inl noLonger⟩, 15, by decide, ⟨rfl, rfl, rfl, rfl⟩, obsolete⟩⟩
+  intro k after before
+  have exactCut : k = 12 ∨ k = 13 := by omega
+  rcases exactCut with rfl | rfl <;> rfl
 
-#print axioms retirementPrefixRefutesReleaseGap
+#print axioms retirementPrefixMeetsPendingArm
 
 private noncomputable def retirementEndRecorded (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := gapRetired merge
