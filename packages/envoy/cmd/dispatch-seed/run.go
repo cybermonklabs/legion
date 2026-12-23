@@ -123,6 +123,25 @@ func (r *seedRun) startDraw() error {
 	return nil
 }
 
+// seedNameLocks is the most exclusive name locks one seed transaction takes (store's
+// dispatch_lock_item_names, plan ledger H96): an issue's insert takes one (issueNameLocks) and a
+// document's two, its address and its id (documentNameLocks), each held until the transaction
+// commits, in Postgres's shared lock table. That table holds max_locks_per_transaction (64 by
+// default) times max_connections (100 by default), 6,400 entries in all; 500 leaves it room for
+// every other connection's locks while a batch runs. TestASeedBatchTakesAtMostTheNameLockCap reads
+// the two counts from pg_locks.
+const (
+	seedNameLocks     = 500
+	issueNameLocks    = 1
+	documentNameLocks = 2
+)
+
+// nameLockBatch is rows, cut to the most rows of locksPerRow exclusive name locks each that one
+// transaction can write under seedNameLocks.
+func nameLockBatch(rows, locksPerRow int) int {
+	return min(rows, seedNameLocks/locksPerRow)
+}
+
 // do writes the whole data set and reports it. It creates projects and their meaning-vector
 // partitions first, before the rows they own and their embeddings. It then writes architecture
 // and issues, then the priorities the issues of every project advance, then the documents they

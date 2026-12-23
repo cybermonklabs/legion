@@ -149,10 +149,11 @@ func (r *seedRun) drawIssueTitle() string {
 // triggers' work, as they are on every other write. Each batch writes its issues' nodes first, in
 // the transaction that copies their rows and in each issue's project, as the server's issue create
 // does (api's createIssue); the seed records no event of an issue, so what the node write states
-// carries the sentinel.
+// carries the sentinel. Each issue's insert holds its name lock until the batch commits, so a batch
+// holds at most seedNameLocks issues.
 func (r *seedRun) writeIssues(ctx context.Context) error {
 	issues := r.plan.issues
-	return r.inBatches(ctx, "issues", len(issues), batchRows, func(ctx context.Context, tx pgx.Tx, from, to int) error {
+	return r.inBatches(ctx, "issues", len(issues), nameLockBatch(batchRows, issueNameLocks), func(ctx context.Context, tx pgx.Tx, from, to int) error {
 		rows := make([][]any, 0, to-from)
 		nodes := make([]graphstore.Node, 0, to-from)
 		for index := from; index < to; index++ {

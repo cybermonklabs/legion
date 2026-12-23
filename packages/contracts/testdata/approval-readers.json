@@ -390,16 +390,18 @@
     },
     {
       "id": "G23",
-      "reads": "nothing of a review: the row-security class list (store.RowSecurityClasses, INFRA-6168) names artifact_reviews as a map key, with its class, its reason and the columns its policies pass to their rule wrapper; no statement outside a test is built from the name, and the table's rows are read by the readers this inventory already names",
+      "reads": "nothing of a review: INFRA-6168's row security names artifact_reviews in two places. The row-security class list (store.RowSecurityClasses) names it as a map key, with its class, its reason and the columns its policies pass to their rule wrapper. The key fill (store.keyFills) names it as a table it keys: its fill and its census read and write the row's artifact_id, project_key, owner and parties alone. The table's review columns are read by the readers this inventory already names",
       "anchors": [
-        ["envoy/internal/dispatch/store/row_security_classes.go", "\"artifact_reviews\":"]
+        ["envoy/internal/dispatch/store/row_security_classes.go", "\"artifact_reviews\":"],
+        ["envoy/internal/dispatch/store/key_fill.go", "keyedFromDocument(\"artifact_reviews\""]
       ],
       "mode": "types only",
       "held": [
         [
           "envoy/internal/dispatch/store/row_security_test.go",
           "TestEveryTableIsClassedForRowSecurity"
-        ]
+        ],
+        ["envoy/internal/dispatch/store/key_fill_test.go", "TestTheKeyFillFillsEveryStoredRow"]
       ],
       "later": []
     },

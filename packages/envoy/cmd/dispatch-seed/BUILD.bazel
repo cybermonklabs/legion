@@ -75,6 +75,7 @@ go_test(
         "keyword_fill_test.go",
         "meaning_copies_test.go",
         "meaning_partitions_test.go",
+        "name_lock_cap_test.go",
         "refusal_test.go",
         "report_test.go",
         "schema_version_test.go",

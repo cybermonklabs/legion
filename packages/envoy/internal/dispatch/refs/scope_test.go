@@ -29,11 +29,13 @@ func insertScopeRow(t *testing.T, tx pgx.Tx, what, sql string, args ...any) stri
 	return id
 }
 
+// insertScopeDocument writes a document of issueKey under the issue's own project, which
+// artifacts_issue_project_fkey holds every issue's document to.
 func insertScopeDocument(t *testing.T, tx pgx.Tx, issueKey, slug string, primary bool) string {
 	t.Helper()
 	return insertScopeRow(t, tx, "document "+slug, `
 		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ($1, 'ACME', $2, $2, 'doc', $3, '{"kind":"user","id":"alice"}')
+		select key, project_key, $2, $2, 'doc', $3, '{"kind":"user","id":"alice"}' from issues where key = $1
 		returning id::text
 	`, issueKey, slug, primary)
 }

@@ -38,16 +38,17 @@ func applyStoreMigration(t *testing.T, database *store.Store, name string) {
 	}
 }
 
-// undoDocumentSearch drops 20261101182447's table and 20261101182454's function and trigger,
-// which leaves the schema the one before 20261101182447 and lets a test write documents as a
-// build without this change writes them, with no table to fill. 20261101182501's progress row
-// stands: a database that has never run a pass holds it as the migration wrote it, which is the
-// state the fill starts from.
+// undoDocumentSearch drops 20261101182447's table and 20261101182454's function and trigger, and
+// 20261219002215's trigger artifacts_rekey_reused_rows, which names the table, which leaves the
+// schema the one before 20261101182447 and lets a test write documents as a build without this
+// change writes them, with no table to fill. 20261101182501's progress row stands: a database that
+// has never run a pass holds it as the migration wrote it, which is the state the fill starts from.
 func undoDocumentSearch(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, statement := range []string{
 		"drop trigger artifact_versions_document_search on artifact_versions",
 		"drop function artifact_versions_document_search()",
+		"drop trigger artifacts_rekey_reused_rows on artifacts",
 		"drop table document_search",
 	} {
 		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {

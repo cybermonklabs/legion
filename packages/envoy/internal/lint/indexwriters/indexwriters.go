@@ -428,6 +428,8 @@ var IndexPasses = map[string]string{
 	"refs/block_nodes.go#queueBlockParents": "the version's render",
 	"refs/block_nodes.go#queueBlockRefs":    "the version's render, each decision's stored decided_by, the document's published positions for target moves, and each found named row's authoritative tuple publication",
 	"refs/block_nodes.go#queueCopied":       "the authoritative tuple publication each found named row copied",
+	// The render supplies the pairs; the delete removes stored pairs the render no longer holds.
+	"store/block_refs_drop.go#": "the version's render, as its block_refs pairs, and the document's block_refs rows the render no longer holds",
 	// The move of each surviving block_refs row whose pair the version's render hangs on another
 	// node now - a block retyped between an ask and a decision keeps its id and its tie, which
 	// hangs on the ask's node or on the block's own - to that node, beside its tuple's move

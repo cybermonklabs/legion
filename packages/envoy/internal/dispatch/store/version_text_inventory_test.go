@@ -7,6 +7,7 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -119,6 +120,7 @@ var versionTextListedReaders = map[string]string{
 		`created by the cut with every column (select * from public.artifact_versions where created_at <= <cut>): ` +
 		`a past-time read of version text reads that shadow through the accessor's own statements, and the shadow ` +
 		`interprets no column of its own`,
+	`internal/dispatch/store/key_fill.go keyFills keyedFromDocument("artifact_versions", []string{"id::uuid"}, keyFillWideBatch)`: `the document key fill and census use only IDs and policy metadata; the generated statements are pinned below`,
 }
 
 // Every non-test Go file of the module reads and writes a version's text only through the
@@ -150,6 +152,27 @@ func TestEveryGoReaderOfVersionTextGoesThroughTheAccessor(t *testing.T) {
 		if listed[key] != 1 {
 			t.Errorf("listed reader %s (%s) matches %d sites the scan reports, want exactly one: remove a stale entry, and list a reader by its one site", key, versionTextListedReaders[key], listed[key])
 		}
+	}
+
+	// The source scan does not follow keyedFromDocument into its builders. Pin both
+	// statements that the fill and census execute, not only the registry expression.
+	const fillPin = "109e510834f7b03f759a90a52df409f0b6e35b3b5824192338d47e70d21512e9"
+	const censusPin = "62759590194cc9e77124a52e5dda2f717af0185ffe883d7ab6e3ea808544fcfe"
+	versionFills := 0
+	for _, fill := range keyFills {
+		if fill.Table != "artifact_versions" {
+			continue
+		}
+		versionFills++
+		if sum := fmt.Sprintf("%x", sha256.Sum256([]byte(fill.Fill))); sum != fillPin {
+			t.Errorf("artifact_versions key fill is not its metadata-only pin: sha256 %s, pinned %s; SQL:\n%s", sum, fillPin, fill.Fill)
+		}
+		if sum := fmt.Sprintf("%x", sha256.Sum256([]byte(fill.Census))); sum != censusPin {
+			t.Errorf("artifact_versions key census is not its metadata-only pin: sha256 %s, pinned %s; SQL:\n%s", sum, censusPin, fill.Census)
+		}
+	}
+	if versionFills != 1 {
+		t.Errorf("artifact_versions has %d key fills, want exactly one", versionFills)
 	}
 }
 
@@ -2056,8 +2079,8 @@ var versionTextAccessorFunctions = map[string]string{
 	"artifact_versions_issues_search": "e0a724bd713da695e88fbc5ef1820b8b",
 }
 
-// versionTextPinnedReaders are the SQL functions that read version text and stay as they are, each
-// by the md5 of its prosrc, with the reason it stays.
+// versionTextPinnedReaders are the SQL functions that read version text or run on its rows
+// without reading it, each by the md5 of its prosrc, with the reason it stays.
 var versionTextPinnedReaders = map[string]struct{ md5, reason string }{
 	"issue_embedding_spec": {
 		md5:    "5621ca9febdbb132063030088a349ff0",
@@ -2070,6 +2093,10 @@ var versionTextPinnedReaders = map[string]struct{ md5, reason string }{
 	"artifact_versions_document_search": {
 		md5:    "5da9d6cb2ff1e9afe31a3d6438ed32d6",
 		reason: "it reads new.search of a whole row, under its trigger's when (new.markdown is not null)",
+	},
+	"dispatch_keys_from_artifact": {
+		md5:    "e9bfa4dd1b9654658614139aa6ea8011",
+		reason: "artifact_versions_keys reads artifact_id and sets only project_key, owner, and parties",
 	},
 }
 
@@ -2085,6 +2112,7 @@ var versionTextPinnedTriggers = map[string]string{
 	"artifact_versions_document_search":            `CREATE TRIGGER artifact_versions_document_search AFTER INSERT OR UPDATE OF markdown, search ON public.artifact_versions FOR EACH ROW WHEN ((new.markdown IS NOT NULL)) EXECUTE FUNCTION artifact_versions_document_search()`,
 	"artifact_versions_issue_embeddings_enqueue":   `CREATE TRIGGER artifact_versions_issue_embeddings_enqueue AFTER INSERT ON public.artifact_versions FOR EACH ROW EXECUTE FUNCTION embeddings_enqueue_issue_spec()`,
 	"artifact_versions_issues_search":              `CREATE TRIGGER artifact_versions_issues_search AFTER INSERT ON public.artifact_versions FOR EACH ROW WHEN ((new.markdown IS NOT NULL)) EXECUTE FUNCTION artifact_versions_issues_search()`,
+	"artifact_versions_keys":                       `CREATE TRIGGER artifact_versions_keys BEFORE INSERT OR UPDATE OF artifact_id ON public.artifact_versions FOR EACH ROW EXECUTE FUNCTION dispatch_keys_from_artifact()`,
 	"artifact_versions_question_revisions_changed": `CREATE TRIGGER artifact_versions_question_revisions_changed AFTER UPDATE OF artifact_id, number, markdown ON public.artifact_versions FOR EACH ROW WHEN (((old.artifact_id IS DISTINCT FROM new.artifact_id) OR (old.number IS DISTINCT FROM new.number) OR (old.markdown IS DISTINCT FROM new.markdown))) EXECUTE FUNCTION artifact_versions_question_revisions()`,
 	"artifact_versions_question_revisions_written": `CREATE TRIGGER artifact_versions_question_revisions_written AFTER INSERT OR DELETE ON public.artifact_versions FOR EACH ROW EXECUTE FUNCTION artifact_versions_question_revisions()`,
 	"artifact_versions_refs_forms_owed":            `CREATE TRIGGER artifact_versions_refs_forms_owed AFTER INSERT ON public.artifact_versions FOR EACH ROW WHEN ((new.markdown IS NOT NULL)) EXECUTE FUNCTION refs_forms_owe_version()`,

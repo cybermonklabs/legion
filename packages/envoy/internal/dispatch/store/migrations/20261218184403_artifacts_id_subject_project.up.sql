@@ -1,0 +1,19 @@
+-- pgmigrate:non-transactional
+-- 20261218184403_artifacts_id_subject_project.up.sql — the unique index on artifacts (id,
+-- subject_project) that the document tables' foreign keys name.
+--
+-- Flip slice 4 adds to each of the 23 document tables that main gives a foreign key to artifacts
+-- the foreign key (artifact_id, project_key) references artifacts (id, subject_project), after its
+-- guard reads artifacts' fill done. Postgres takes a unique, non-partial index on exactly the
+-- referenced columns as a foreign key's target, and artifacts has none on (id, subject_project):
+-- its primary key is (id) alone. id is unique on its own, so (id, subject_project) is too and the
+-- build refuses no row. A null subject_project, a document of no project, is distinct from every
+-- other, so such a document holds no second key.
+--
+-- It is built `concurrently`, outside the runner's transaction, because artifacts is on the list
+-- of tables that long reads hold, and every upload and rename writes it: a plain build holds SHARE
+-- on it for one read of the table, which blocks those writes until it ends, where a concurrent
+-- build takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on. A failed build
+-- leaves an INVALID index of this name on artifacts, which the runner drops with DROP INDEX
+-- CONCURRENTLY and builds again on its next attempt or boot; its .down.sql drops it by hand.
+create unique index concurrently if not exists artifacts_id_subject_project on artifacts (id, subject_project);

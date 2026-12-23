@@ -712,10 +712,11 @@ func TestSeedWithoutMigratingBuildsNoSearchIndex(t *testing.T) {
 // (staleExcerptCountsBeforeFreshness), and runs to its end owing nothing. As
 // TestSeedOnTheSchemaBeforeTheSearchTable does, the test drops what that migration made from a
 // database migrated to the head, since a test process has no checkout of that release to migrate
-// from: the one table, which no trigger, view or function names. It leaves reference_excerpt_owed
-// (20261205112557), which that schema does not carry either: the seed takes that release's
-// statement wherever reference_excerpt_freshness is missing, whatever else the schema carries,
-// since both later statements name that table (writeDocument).
+// from: the one table, and the trigger artifacts_rekey_reused_rows (20261219002215), which names it
+// and which that release did not hold either. It leaves reference_excerpt_owed (20261205112557),
+// which that schema does not carry either: the seed takes that release's statement wherever
+// reference_excerpt_freshness is missing, whatever else the schema carries, since both later
+// statements name that table (writeDocument).
 //
 // Negative control: with writeDocument queuing refs.QueueRecordExcerpts whatever the schema holds,
 // the seed fails on the reference_excerpt_freshness the database does not hold.
@@ -723,8 +724,10 @@ func TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `drop table reference_excerpt_freshness`); err != nil {
-		t.Fatalf("drop what 20261204150510 made: %v", err)
+	if _, err := database.Pool.Exec(ctx, `
+		drop table reference_excerpt_freshness;
+		drop trigger artifacts_rekey_reused_rows on artifacts`); err != nil {
+		t.Fatalf("drop what 20261204150510 made, and the later trigger that names it: %v", err)
 	}
 	seedAtOnce(t, oldSchemaScale, database)
 	var issues, recorded int
@@ -756,7 +759,8 @@ func TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable(t *testing.T) {
 // holding a mention at that document's latest version. As
 // TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable does, the test drops what that migration made
 // from a database migrated to the head, since a test process has no checkout of that release to
-// migrate from: the two tables, which no trigger, view or function names.
+// migrate from: the two tables, and the trigger artifacts_rekey_reused_rows (20261219002215), which
+// names reference_excerpt_owed and which those releases did not hold either.
 //
 // Negative control: with writeDocument queuing refs.QueueRecordExcerpts wherever the schema carries
 // reference_excerpt_freshness, the seed fails on the reference_excerpt_owed the database does not
@@ -767,8 +771,9 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, `
 		drop table reference_excerpt_owed;
-		drop table server_process_excerpts_owed_by_document`); err != nil {
-		t.Fatalf("drop what 20261205112557 made: %v", err)
+		drop table server_process_excerpts_owed_by_document;
+		drop trigger artifacts_rekey_reused_rows on artifacts`); err != nil {
+		t.Fatalf("drop what 20261205112557 made, and the later trigger that names it: %v", err)
 	}
 	seedAtOnce(t, oldSchemaScale, database)
 	var issues, recorded, behind int

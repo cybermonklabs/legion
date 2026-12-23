@@ -1,0 +1,12 @@
+-- pgmigrate:non-transactional
+-- 20261218184404_artifacts_subject_project.up.sql — the index led by artifacts' key.
+--
+-- Flip slice 4's policy on artifacts reads subject_project against the viewer's projects, and the
+-- routes that list documents across issues and projects then filter by it, so the table gets an
+-- index led by the column its policy filters on. No read of this release uses it.
+--
+-- It is built `concurrently`, outside the runner's transaction, for the reason
+-- 20261218184403_artifacts_id_subject_project gives. A failed build leaves an INVALID index of
+-- this name on artifacts, which the runner drops with DROP INDEX CONCURRENTLY and builds again on
+-- its next attempt or boot.
+create index concurrently if not exists artifacts_subject_project on artifacts (subject_project);

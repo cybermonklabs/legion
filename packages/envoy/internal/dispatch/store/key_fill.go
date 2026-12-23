@@ -39,9 +39,13 @@ type keyFill struct {
 	Lock string
 }
 
-// keyFillBatch is the batch every fill of slice 2k's tables starts at: its tables are narrow, and
-// each row of a batch is keyed from its parent's primary key.
+// keyFillBatch is the batch a fill of a narrow table starts at.
 const keyFillBatch = 2000
+
+// keyFillWideBatch is the batch artifact_versions' fill starts at. A version's row carries its
+// markdown and its search vector, so a batch of them rewrites more of the heap than a batch of a
+// narrow table's rows; an update rewrites the row's main tuple and leaves its TOAST values.
+const keyFillWideBatch = 500
 
 // keyFillFloor is the smallest batch a fill halves to after a batch that ran out of time.
 const keyFillFloor = 100
@@ -141,6 +145,66 @@ var keyFills = []keyFill{
 		Batch: keyFillBatch,
 		Fill:  agentSessionsFill,
 	},
+	{
+		Table: "artifacts",
+		Batch: keyFillBatch,
+		Fill: keysetFill("artifacts", []string{"id::uuid"}, []string{"project_key", "session_id", "parties"},
+			`subject_project = d.project_key, owner = d.owner, parties = d.parties`,
+			`cross join lateral public.dispatch_document_owner(b.project_key, b.session_id, b.parties) d`,
+			`t.subject_project is null and t.owner is null`),
+		// A document whose key is not the one its own columns give, or an issue's document filed
+		// under a project other than its issue's, which artifacts_issue_project_fkey, added not
+		// valid, checks only on a later write.
+		Census: `select count(*) from public.artifacts t
+			cross join lateral public.dispatch_document_owner(t.project_key, t.session_id, t.parties) d
+			where (t.subject_project, t.owner, t.parties) is distinct from (d.project_key, d.owner, d.parties)
+				or (t.issue_key is not null
+					and t.project_key is distinct from (select i.project_key from public.issues i where i.key = t.issue_key))`,
+	},
+	keyedFromDocument("artifact_deletions", []string{"artifact_id::uuid"}, keyFillBatch),
+	keyedFromDocument("artifact_retirements", []string{"artifact_id::uuid"}, keyFillBatch),
+	keyedFromDocument("artifact_reviews", []string{"id::uuid"}, keyFillBatch),
+	keyedFromDocument("artifact_version_counts", []string{"artifact_id::uuid"}, keyFillBatch),
+	keyedFromDocument("artifact_versions", []string{"id::uuid"}, keyFillWideBatch),
+	{
+		Table: "block_refs",
+		Batch: keyFillBatch,
+		Fill: keysetFill("block_refs", []string{"artifact_id::uuid", "block_id", "to_kind", "to_id", "kind"}, nil,
+			documentKeySet+`, target_project_key = public.dispatch_project_of_item(b.to_kind, b.to_id)`,
+			documentKeyJoin,
+			`t.project_key is null and t.owner is null`),
+		Census: documentKeyCensus("block_refs") + `
+				or t.target_project_key is distinct from public.dispatch_project_of_item(t.to_kind, t.to_id)`,
+	},
+	keyedFromDocument("decision_keeps", []string{"artifact_id::uuid", "block_id"}, keyFillBatch),
+	// doc_ask_block_authors has no primary key; its unique index doc_ask_block_authors_block on
+	// (artifact_id, block_id_key(block_id)) makes (artifact_id, block_id) unique, since one block_id
+	// has one block_id_key.
+	keyedFromDocument("doc_ask_block_authors", []string{"artifact_id::uuid", "block_id"}, keyFillBatch),
+	keyedFromDocument("doc_checkpoints", []string{"artifact_id::uuid"}, keyFillBatch),
+	keyedFromDocument("doc_closed_edit_sources", []string{"artifact_id::uuid"}, keyFillBatch),
+	keyedFromDocument("doc_conditional_edit_queue", []string{"artifact_id::uuid", "process_id::uuid"}, keyFillBatch),
+	keyedFromDocument("doc_guarded_ranges", []string{"artifact_id::uuid", "version::bigint", "client::bigint", "clock::bigint"}, keyFillBatch),
+	keyedFromDocument("doc_pending_authors", []string{"artifact_id::uuid", "actor_kind", "actor_id", "written_through::bigint"}, keyFillBatch),
+	keyedFromDocument("doc_refused_clients", []string{"artifact_id::uuid", "client::bigint"}, keyFillBatch),
+	keyedFromDocument("doc_retired_clients", []string{"artifact_id::uuid", "client::bigint"}, keyFillBatch),
+	keyedFromDocument("doc_snapshots", []string{"artifact_id::uuid", "name"}, keyFillBatch),
+	keyedFromDocument("doc_updates", []string{"artifact_id::uuid", "version::bigint"}, keyFillBatch),
+	keyedFromDocument("document_block_texts", []string{"artifact_id::uuid", "block_id", "version::integer"}, keyFillBatch),
+	keyedFromDocument("document_block_versions", []string{"artifact_id::uuid"}, keyFillBatch),
+	keyedFromDocument("document_blocks", []string{"artifact_id::uuid", "block_id"}, keyFillBatch),
+	keyedFromDocument("document_edit_notices", []string{"artifact_id::uuid"}, keyFillBatch),
+	keyedFromDocument("document_indexed_versions", []string{"artifact_id::uuid", "version::integer"}, keyFillBatch),
+	keyedFromDocument("document_search", []string{"artifact_id::uuid"}, keyFillBatch),
+	// The two revision tables have no primary key. A bump (question_document_bump,
+	// question_version_bump) writes at most one row of a key in a transaction, under that
+	// transaction's xid, so the key and xid make a row unique, and each table's index on them
+	// serves the walk.
+	keyedFromDocument("question_document_revisions", []string{"artifact_id::uuid", "xid::xid8"}, keyFillBatch),
+	keyedFromDocument("question_version_revisions", []string{"artifact_id::uuid", "number::integer", "xid::xid8"}, keyFillBatch),
+	keyedFromDocument("reference_excerpt_freshness", []string{"artifact_id::uuid"}, keyFillBatch),
+	keyedFromDocument("reference_excerpt_owed", []string{"artifact_id::uuid"}, keyFillBatch),
+	keyedFromDocument("user_document_reads", []string{"login", "artifact_id::uuid"}, keyFillBatch),
 }
 
 // agentSessionsFill places each session the proven project records place in exactly one
@@ -178,6 +242,36 @@ const agentSessionsFill = `
 		coalesce((select array_agg('session ' || b.id || ' is placed in ' || array_to_string(b.projects, ', ') order by b.id)
 			from batch b where cardinality(b.projects) > 1), '{}'::text[])`
 
+// keyPasses are the one-time passes FillKeys runs after every fill of keyFills, each over a table
+// a fill already keys, in this order. A pass is a keyFill named for the pass, not a table: key_fills
+// records its cursor and done_at under that name, so it runs once, and it has no census of its
+// own, since its table's fill's census counts the rows it mends.
+//
+// write_suggestions_reread writes each write suggestion's project_key and target_project_key again
+// where they differ from what dispatch_project_of_suggestion_source and dispatch_project_of_item
+// answer now (plan ledger H94): a row that a document's removal or rename, or a session's
+// placement, left stale between 2k's release and 4k's, whose re-reads no trigger before 4k's
+// made. Each batch is dispatch_reread_write_suggestions (20261219002220), which takes the batch's
+// targets' and sources' locks as a live write takes them and then writes by compare-and-set. Its
+// batch, keyPassBatch, bounds the advisory locks one batch holds.
+var keyPasses = []keyFill{
+	{
+		Table: "write_suggestions_reread",
+		Batch: keyPassBatch,
+		Fill: `select r.written,
+			case when r.last_id is null then null else jsonb_build_array(r.last_id)::text end,
+			'{}'::text[]
+		from public.dispatch_reread_write_suggestions(($1::jsonb ->> 0)::uuid, $2) r`,
+	},
+}
+
+// keyPassBatch is the rows one batch of write_suggestions_reread reads. Each row's target and
+// source take a shared name lock each and a session lock each for a conversation file, all held
+// until the batch commits, so 200 rows hold at most about 800 advisory locks of Postgres's shared
+// lock table (max_locks_per_transaction, 64 by default, times max_connections), where a batch of
+// keyFillBatch could hold 8,000.
+const keyPassBatch = 200
+
 // keyedFromIssue is the fill and the census of a table whose project_key is the project of the
 // issue its issueColumn names, and, where targetColumn is not empty, whose target_project_key is
 // that of the issue targetColumn names: the parent read dispatch_keys_from_issue makes. keyset is
@@ -210,6 +304,39 @@ func keyedFromIssue(table string, keyset []string, issueColumn, targetColumn str
 		Batch:  keyFillBatch,
 		Fill:   keysetFill(table, keyset, carried, set, join, unfilled),
 		Census: census,
+	}
+}
+
+const documentKeySet = `project_key = d.project_key, owner = d.owner, parties = d.parties`
+
+// documentKeyJoin reads each document of a batch's rows once, using its original project and
+// session for placement and its stored parties as the only source party evidence. A gone
+// document has neither ownership column, so dispatch_document_owner answers deployment.
+const documentKeyJoin = `join (select ids.id, k.project_key, k.owner, k.parties
+			from (select distinct artifact_id as id from batch) ids
+			left join public.artifacts a on a.id = ids.id
+			cross join lateral public.dispatch_document_owner(a.project_key, a.session_id, a.parties) k) d on d.id = b.artifact_id`
+
+// documentKeyCensus compares each row of table with its document's stored key, which the
+// artifacts census compares with the key the document's own columns give, so the two together read
+// every row against its true key. A row whose document is gone, which only the five tables main
+// gives no foreign key to artifacts can hold, counts only where it holds no key: its fill and its
+// key trigger key it owner deployment.
+func documentKeyCensus(table string) string {
+	return `select count(*) from public.` + table + ` t
+			left join public.artifacts a on a.id = t.artifact_id
+			where (t.project_key is null and t.owner is null)
+				or (a.id is not null and (t.project_key, t.owner, t.parties) is distinct from (a.subject_project, a.owner, a.parties))`
+}
+
+// keyedFromDocument is the fill and the census of a table a document owns. keyset is the table's
+// primary key as keyFills writes it, or the columns that make a row unique where it has none.
+func keyedFromDocument(table string, keyset []string, batch int) keyFill {
+	return keyFill{
+		Table:  table,
+		Batch:  batch,
+		Fill:   keysetFill(table, keyset, []string{"artifact_id"}, documentKeySet, documentKeyJoin, `t.project_key is null and t.owner is null`),
+		Census: documentKeyCensus(table),
 	}
 }
 
@@ -302,25 +429,35 @@ func KeyFillTables() []string {
 	return tables
 }
 
+// keyFillNames is the name key_fills records each fill of keyFills and each pass of keyPasses
+// under, in the order FillKeys runs them.
+func keyFillNames() []string {
+	names := KeyFillTables()
+	for _, pass := range keyPasses {
+		names = append(names, pass.Table)
+	}
+	return names
+}
+
 // FillKeys keys the rows each registered table stored before its key migration, table by table in
-// the order of keyFills, and returns once every fill reads done in key_fills, or with the first
-// error. The boot runs it in the background under the lease key-fill (api.RunKeyFill), which tries
-// again every five minutes until KeyFillsDone; a fill already done costs one read of its row and
-// logs nothing.
+// the order of keyFills, then runs each one-time pass of keyPasses, and returns once every fill and
+// pass reads done in key_fills, or with the first error. The boot runs it in the background under
+// the lease key-fill (api.RunKeyFill), which tries again every five minutes until KeyFillsDone; a
+// fill already done costs one read of its row and logs nothing.
 //
-// It first records a row in key_fills for each registered table that has none, so a table a later
-// release registers starts from the beginning. Each batch is its own transaction (keyFill.batch); a
-// batch that runs out of time is tried again at half its size after keyFillPause, down to
-// keyFillFloor rows, and one that runs out of time at that size ends the pass with its error. Each
-// fill this pass runs logs `dispatch: key fill <table>: <rows> rows, cursor <cursor>` every
-// keyFillProgressEvery and `dispatch: key fill <table> done: <rows> rows in <duration>` when it
-// finishes, the rows being what every process's batches keyed.
+// It first records a row in key_fills for each registered table and pass that has none, so one a
+// later release registers starts from the beginning. Each batch is its own transaction
+// (keyFill.batch); a batch that runs out of time is tried again at half its size after
+// keyFillPause, down to keyFillFloor rows, and one that runs out of time at that size ends the
+// pass with its error. Each fill this pass runs logs `dispatch: key fill <table>: <rows> rows,
+// cursor <cursor>` every keyFillProgressEvery and `dispatch: key fill <table> done: <rows> rows in
+// <duration>` when it finishes, the rows being what every process's batches keyed.
 func FillKeys(ctx context.Context, db *Store, log *slog.Logger) error {
 	if _, err := db.Pool.Exec(ctx, `insert into key_fills (table_name) select unnest($1::text[]) on conflict (table_name) do nothing`,
-		KeyFillTables()); err != nil {
+		keyFillNames()); err != nil {
 		return fmt.Errorf("record the key fills: %w", progressRowGone(ErrKeyFillsGone, err))
 	}
-	for _, fill := range keyFills {
+	for _, fill := range slices.Concat(keyFills, keyPasses) {
 		if err := fill.run(ctx, db, log); err != nil {
 			return err
 		}
@@ -445,20 +582,20 @@ func keyFillTimedOut(err error) bool {
 	return errors.As(err, &pgErr) && (pgErr.Code == "57014" || pgErr.Code == "55P03")
 }
 
-// KeyFillsDone answers whether every registered fill reads done in key_fills. It reads the rows of
-// the registered tables and takes no lock.
+// KeyFillsDone answers whether every registered fill and pass reads done in key_fills. It reads
+// their rows and takes no lock.
 func (s *Store) KeyFillsDone(ctx context.Context) (bool, error) {
 	var done bool
 	if err := s.Pool.QueryRow(ctx, `select count(*) = cardinality($1::text[]) from key_fills where table_name = any($1) and done_at is not null`,
-		KeyFillTables()).Scan(&done); err != nil {
+		keyFillNames()).Scan(&done); err != nil {
 		return false, fmt.Errorf("read whether the key fills are done: %w", progressRowGone(ErrKeyFillsGone, err))
 	}
 	return done, nil
 }
 
-// KeyCensusRow is one registered table as KeyCensus reads it: Rows, the rows whose key and owner
-// are both null or whose key is not its parent's, where Checked says the table has such a check;
-// and DoneAt, when its fill finished, nil while it has not.
+// KeyCensusRow is one registered table or pass as KeyCensus reads it: Rows, the rows whose key and
+// owner are both null or whose key is not its parent's, where Checked says the table has such a
+// check (a pass has none); and DoneAt, when its fill or pass finished, nil while it has not.
 type KeyCensusRow struct {
 	Table   string
 	Checked bool
@@ -466,7 +603,8 @@ type KeyCensusRow struct {
 	DoneAt  *time.Time
 }
 
-// KeyCensus reads, for each table of keyFills, the rows its census counts and its fill's done_at.
+// KeyCensus reads, for each table of keyFills, the rows its census counts and its fill's done_at,
+// and for each pass of keyPasses its done_at.
 // It reads as whichever role q's connection signs in as; `envoy-dispatch key-census` runs it as the
 // server's login, which owns every table, so no policy filters what it counts.
 func KeyCensus(ctx context.Context, q Queryer) ([]KeyCensusRow, error) {
@@ -483,8 +621,8 @@ func KeyCensus(ctx context.Context, q Queryer) ([]KeyCensusRow, error) {
 	}); err != nil {
 		return nil, fmt.Errorf("read the key fills: %w", err)
 	}
-	census := make([]KeyCensusRow, 0, len(keyFills))
-	for _, fill := range keyFills {
+	census := make([]KeyCensusRow, 0, len(keyFills)+len(keyPasses))
+	for _, fill := range slices.Concat(keyFills, keyPasses) {
 		row := KeyCensusRow{Table: fill.Table, Checked: fill.Census != ""}
 		if doneAt, ok := finished[fill.Table]; ok {
 			row.DoneAt = &doneAt

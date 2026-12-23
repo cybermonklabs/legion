@@ -19,7 +19,9 @@ import "slices"
 //     document by seq, which each owner's read finds at its first match in its index
 //     (documentRetiredOnOwner).
 //   - Every other column: the row's. No write changes slug, kind, is_primary, created_by,
-//     project_key, ref_key or session_id.
+//     project_key, ref_key or session_id, and the key columns subject_project, owner and parties
+//     follow project_key and session_id (the key trigger artifacts_keys, and the key fill for a
+//     row stored before it), so the row's key is its key at every cut.
 //
 // The versions of a document are artifact_versions' rows made at or before the cut
 // (createdByTheCut). A version's summary and renamed_by_delete are the present ones: a comment's
@@ -48,7 +50,10 @@ func artifactsShadow(cut string) string {
 			when retirement.artifact_id is null then a.role
 			when retirement.retired_at <= ` + cut + ` then null
 			else (select nullif(e.payload->>'role', '') from ` + documentRetiredOnOwner("", "seq") + `
-				order by e.seq limit 1) end as role
+				order by e.seq limit 1) end as role,
+		a.subject_project as subject_project,
+		a.owner as owner,
+		a.parties as parties
 	from public.artifacts a
 	left join public.artifact_retirements retirement on retirement.artifact_id = a.id
 	where a.created_at <= ` + cut
@@ -105,7 +110,10 @@ func artifactDeletionsShadow(cut string) string {
 		case when mark.type = 'artifact.removed' then mark.created_at end as deleted_at,
 		case when mark.type = 'artifact.removed' then mark.actor end as deleted_by,
 		(select count(*) from public.events e where e.type = 'artifact.removed'
-			and e.payload->'artifact'->>'id' = d.artifact_id::text and e.created_at <= ` + cut + `) as delete_count
+			and e.payload->'artifact'->>'id' = d.artifact_id::text and e.created_at <= ` + cut + `) as delete_count,
+		d.project_key as project_key,
+		d.owner as owner,
+		d.parties as parties
 	from public.artifact_deletions d
 	cross join lateral (
 		select e.type, e.created_at, e.actor from public.events e
@@ -159,7 +167,8 @@ func artifactRetirementsShadow(cut string) string {
 		case when r.last_retired_at <= ` + cut + ` then r.last_retired_at else coalesce(latest.created_at, r.retired_at) end as last_retired_at,
 		case when r.last_retired_at <= ` + cut + ` then r.updates_through end as updates_through,
 		case when r.last_retired_at <= ` + cut + ` then r.versions_through
-			else (latest.payload->>'versions_through')::bigint end as versions_through
+			else (latest.payload->>'versions_through')::bigint end as versions_through,
+		r.project_key, r.owner, r.parties
 	from public.artifact_retirements r
 	join public.artifacts a on a.id = r.artifact_id
 	left join lateral (

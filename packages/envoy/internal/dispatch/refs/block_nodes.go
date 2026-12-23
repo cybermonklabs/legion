@@ -881,13 +881,11 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 	if b.scope != nil {
 		scopeKinds, scopeBlocks = b.scope.kinds, b.scope.blocks
 	}
-	batch.Queue(fmt.Sprintf("delete the block mentions version %d of %s dropped", b.version, b.artifactID), `
-		delete from block_refs r
-		where r.artifact_id = $1 and not exists (
-			select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
-			where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)
-		  and ($6::text[] is null or (r.kind = any($6::text[]) and r.block_id = any($7::text[])))
-	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, scopeKinds, scopeBlocks)
+	// The delete takes the locks of every target the version names before it removes a row
+	// (store.DeleteDroppedBlockRefs), so a write of a target cannot wait on a dropped row while the
+	// insert below waits on that write.
+	batch.Queue(fmt.Sprintf("delete the block mentions version %d of %s dropped", b.version, b.artifactID),
+		store.DeleteDroppedBlockRefs, b.artifactID, blockIDs, kinds, toKinds, toIDs, scopeKinds, scopeBlocks)
 	if len(pairs) == 0 {
 		return
 	}

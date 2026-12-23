@@ -130,6 +130,10 @@ PostgreSQL will not retype a column while a policy depends on it.
 Drop the dependent policies before changing the type or collation and recreate them in the same migration.
 A migration that changes or drops a policy column must sort after the row-security migrations so it works on fresh databases and on databases that already ran them.
 
+**Record each public view's `security_invoker` setting.**
+Update `TestEveryPublicViewHasItsSecurityInvokerSetting` when adding a public view or changing its setting.
+An owner-rights view can read past its tables' row security, so a policy that needs to hold the view's caller must also set the view to invoker rights.
+
 **A key migration that adds a foreign key to `issues` takes the parent lock first.**
 Start the one-table migration with `SET LOCAL lock_timeout = '500ms'`, then lock `issues` in `SHARE ROW EXCLUSIVE` mode before locking the child table.
 An issue create can lock the parent before the child; a handoff can lock the child before updating the parent. Either migration lock order can therefore meet a request going the other way.
@@ -138,9 +142,16 @@ With PostgreSQL's default 1 s deadlock timeout, the migration gives up first wit
 If every attempt times out, startup fails without applying the migration.
 `TestEveryOneTableMigrationIsItsShape` and `TestAKeyMigrationGivesUpBeforeAHandoffWriteThatWritesIssuesDeadlocks` cover this case.
 
-**Record each public view's `security_invoker` setting.**
-Update `TestEveryPublicViewHasItsSecurityInvokerSetting` when adding a public view or changing its setting.
-An owner-rights view can read past its tables' row security, so a policy that needs to hold the view's caller must also set the view to invoker rights.
+**Fill document keys without changing document addresses or queuing work.**
+`artifacts.subject_project`, `owner`, and `parties` are filled before the 28 document-owned tables.
+The address and project document lists still use `artifacts.project_key`; a conversation file keeps its `agent/<session>/<slug>` address.
+New children of an unfilled document derive placement from the parent's original ownership columns and copy the parent's stored party evidence.
+Issue moves, session placement, and document ID reuse rekey the existing children in the same transaction.
+A later session-to-person tie does not change the file or its children. A conversation file's own `session:<id>` party is a fallback only while unplaced. Once placed, its project controls access, and its key and copied keys retain any other stored parties (or `NULL` if there are none).
+The owner-lock read phase takes the conversation file's session lock shared before the write phase takes the file row; a nonblocking pass skips a file whose session is already locked for placement.
+Key-only updates do not enqueue search, notify the edit sweep, or owe task progress.
+After the fills, the one-time write-suggestion pass compares and refreshes stale source and target keys without overwriting a concurrent rekey.
+Use `envoy-dispatch key-census` to check stored keys before applying document policies.
 
 **Close owner-run functions to `PUBLIC`.**
 For each `SECURITY DEFINER` function, revoke `EXECUTE` from `PUBLIC`, grant it to `dispatch_app`, and pin `search_path = pg_catalog, public, pg_temp`.

@@ -1,0 +1,18 @@
+-- pgmigrate:non-transactional
+-- 20261219002216_write_suggestions_suggested.up.sql — the index that finds the write suggestions
+-- naming one item.
+--
+-- An issue's insert (dispatch_reread_issue_citations, 20261218184401) and a document's insert,
+-- rename or removal (dispatch_reread_document_citations, 20261219002210) re-read the
+-- target_project_key of every write suggestion that names that issue or document, by
+-- suggested_kind and suggested_id. write_suggestions holds no index led by those columns (its
+-- indexes lead by source_issue_key, suggested_issue_key, source_artifact_id and created_at, most of
+-- them partial), so without this one each issue and each document written would walk the table.
+--
+-- It is built `concurrently`, outside the runner's transaction, because every suggestion pass
+-- writes write_suggestions: a plain build holds SHARE on it for one read of the table, which blocks
+-- those writes until it ends, where a concurrent build takes SHARE UPDATE EXCLUSIVE, which no
+-- ordinary read or write waits on. A failed build leaves an INVALID index of this name, which the
+-- runner drops with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot; its
+-- .down.sql drops it by hand.
+create index concurrently if not exists write_suggestions_suggested on write_suggestions (suggested_kind, suggested_id);

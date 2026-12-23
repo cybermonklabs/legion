@@ -574,7 +574,7 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var list artifactList
-	list.where("project_key = " + list.argument(key))
+	list.where("artifacts.project_key = " + list.argument(key))
 	list.where("not is_primary")
 	switch {
 	case query.Issue.None:
