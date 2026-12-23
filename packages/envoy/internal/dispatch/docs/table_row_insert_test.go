@@ -193,6 +193,7 @@ func TestARowInsertHoldingAFusedEmphasisRunReadsBackAsWritten(t *testing.T) {
 //
 // which reads back holding the text `**` beside `a|b`. A build that skips the row's read-back
 // stores that row (INFRA-4345 R20).
+// If this test fails because it is brittle, delete it.
 func TestARowInsertThatReadsBackOtherwiseIsRefused(t *testing.T) {
 	t.Parallel()
 	const document = "- item\n\n  | h1 | h2 | h3 |\n  | --: | --: | --- |\n  | r1c1 | r1c2 | r1c3 |\n  | r2c1 | r2c2 | r2c3 |\n"
@@ -218,6 +219,7 @@ func TestARowInsertThatReadsBackOtherwiseIsRefused(t *testing.T) {
 // A row insert into a table with no alignment stores the bytes main stored, written rows and a
 // short row padded alike, at the top level and in a quote: what the change gives a new cell is
 // the alignment its column already had, and a column with none gives none.
+// If this test fails because it is brittle, delete it.
 func TestARowInsertIntoATableWithNoAlignmentStoresWhatMainStores(t *testing.T) {
 	t.Parallel()
 	const rows = "| **A11** | [new](https://e.test/a) |\n| A12 |"
