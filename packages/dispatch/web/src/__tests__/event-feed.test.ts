@@ -12,7 +12,6 @@ import {
   useEventFeed,
 } from "../api/event-feed";
 import { askThreadsIssue, eventRefreshTargets } from "../api/event-refresh";
-import { issueMapQuery } from "../api/issue-map";
 import { type EventsHandlers, liveSocketFor } from "../api/live-socket";
 import {
   advancesIssuesQuery,
@@ -114,7 +113,6 @@ const READS = {
     key: ["references", "to", "dispatch://CORE/artifact/plan-md"],
   },
   grandparent: { key: issueQuery("CORE-00").queryKey },
-  grandparentMap: { key: issueMapQuery("CORE-00").queryKey },
   handoffs: { key: ["handoffs", "CORE-1"] },
   inbox: { key: inboxQuery().queryKey },
   inboxThreads: { key: inboxThreadsQuery().queryKey },
@@ -124,7 +122,6 @@ const READS = {
   },
   labelledProjectList: { key: projectIssuesQuery("CORE", ["ui"]).queryKey },
   log: { key: ["events", "CORE-1"] },
-  map: { key: issueMapQuery("CORE-1").queryKey },
   message: { key: messageQuery("CORE-1", "message-1").queryKey },
   messageBlock: {
     data: { edges: [], node: { id: "message/message-0#b1", kind: "block" } },
@@ -162,7 +159,6 @@ const READS = {
   },
   otherSteps: { key: issueStepsQuery("CORE-9").queryKey },
   parent: { key: issueQuery("CORE-0").queryKey },
-  parentMap: { key: issueMapQuery("CORE-0").queryKey },
   parentPanel: {
     data: {
       edges: [{ direction: "in", kind: "child_of", node: { id: "CORE-1", kind: "issue" } }],
@@ -267,7 +263,6 @@ const READS = {
     key: askThreadQuery("ask-6").queryKey,
   },
   unrelatedDetail: { key: issueQuery("CORE-9").queryKey },
-  unrelatedMap: { key: issueMapQuery("CORE-9").queryKey },
   unrelatedPanel: {
     data: { edges: [], node: { id: "CORE-9", kind: "issue" } },
     key: ["references", "to", "dispatch://CORE-9"],
@@ -782,7 +777,7 @@ const rules: Record<string, Rule> = {
     refreshes: ["parent", "parentPanel"],
     spares: ["issuePanel", "detail"],
   },
-  "a claim refreshes the issue, its collaborators, its steps, its project list and the maps drawing it":
+  "a claim refreshes the issue, its collaborators, its steps, its project list and its ancestor rows":
     {
       event: event("issue.claimed", {
         ancestors: ["CORE-0", "CORE-00"],
@@ -794,14 +789,13 @@ const rules: Record<string, Rule> = {
       refreshes: [
         "collaborators",
         "detail",
-        "grandparentMap",
+        "grandparent",
         "log",
-        "map",
-        "parentMap",
+        "parent",
         "projectList",
         "steps",
       ],
-      spares: ["summary", "pinned", "inbox", "projects", "replies", "userState", "unrelatedMap"],
+      spares: ["summary", "pinned", "inbox", "projects", "replies", "userState", "unrelatedDetail"],
     },
   "a release refreshes the issue's steps, since a role's run ended": {
     event: event("issue.released", { claim: null, key: "CORE-1" }),

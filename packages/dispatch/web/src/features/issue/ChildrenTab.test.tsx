@@ -1,8 +1,8 @@
-import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-import { settle } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -10,20 +10,6 @@ import { ChildrenTab } from "./ChildrenTab";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
-});
-
-let getIssueMap: Mock<typeof api.getIssueMap>;
-
-beforeEach(() => {
-  getIssueMap = spyOn(api, "getIssueMap").mockResolvedValue({
-    arrows: [],
-    lanes: [],
-    outside: [],
-  });
-});
-
-afterEach(() => {
-  getIssueMap.mockRestore();
 });
 
 const issue: IssueDetails = {
@@ -101,16 +87,10 @@ function renderChildren() {
   return render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <ChildrenTab issue={issue} visible />
+        <ChildrenTab issue={issue} />
       </QueryClientProvider>
     </MemoryRouter>
   );
-}
-
-async function loadMapChunk(): Promise<void> {
-  await act(async () => {
-    await import("../issue-map/IssueMap");
-  });
 }
 
 test("ChildrenTab shows each child's subtree progress, activity, and PR link", async () => {
@@ -134,70 +114,60 @@ test("ChildrenTab shows each child's subtree progress, activity, and PR link", a
     const branch = screen.getByRole("link", { name: "CORE-2 · Branch" }) as HTMLAnchorElement;
     expect(branch.getAttribute("href")).toBe("/issues/CORE-2");
   } finally {
-    await loadMapChunk();
     view.unmount();
     githubRest.mockRestore();
   }
 });
 
-test("the map of the tree stands above the list of children, and is read for the issue", async () => {
-  getIssueMap.mockResolvedValue({
-    arrows: [],
-    lanes: [
-      {
-        cards: [
-          {
-            active_at: "2026-09-15T12:00:00Z",
-            column: 0,
-            key: "CORE-2",
-            priority: null,
-            priority_from: null,
-            resolved_priority: null,
-            status: "in_progress",
-            subtree_done: 1,
-            subtree_total: 2,
-            title: "Branch",
-          },
-        ],
-        head: null,
-      },
-    ],
-    outside: [],
-  });
-  const githubRest = spyOn(api, "githubRest").mockRejectedValue(
-    new ApiError(404, { code: "GITHUB_APP_NOT_INSTALLED", error: "no installation" })
-  );
-  const view = renderChildren();
-  try {
-    await screen.findByTestId("issue-map");
-    expect(
-      [...view.container.querySelectorAll('[data-testid="issue-map"], ul')].map(
-        (drawn) => drawn.tagName
-      )
-    ).toEqual(["SECTION", "UL"]);
-    expect(getIssueMap.mock.calls).toEqual([["CORE-1"]]);
-  } finally {
-    view.unmount();
-    githubRest.mockRestore();
-  }
-});
-
-test("an issue with no children draws no map, and reads none", async () => {
+test("an issue with no children draws its empty state", () => {
   const view = render(
     <MemoryRouter>
       <QueryClientProvider
         client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
-        <ChildrenTab issue={{ ...issue, children: [] }} visible />
+        <ChildrenTab issue={{ ...issue, children: [] }} />
       </QueryClientProvider>
     </MemoryRouter>
   );
   try {
     screen.getByText("No child issues");
-    await settle();
-    expect(screen.queryByTestId("issue-map")).toBeNull();
-    expect(getIssueMap).not.toHaveBeenCalled();
   } finally {
     view.unmount();
+  }
+});
+
+test("a failed expansion says so, and Retry draws only that child's children", async () => {
+  const grandchild = {
+    active_at: "2026-09-16T08:00:00Z",
+    blockers: [],
+    external_links: [],
+    key: "CORE-4",
+    status: "todo",
+    subtree_done: 0,
+    subtree_total: 1,
+    title: "A grandchild",
+  };
+  const getIssue = spyOn(api, "getIssue")
+    .mockRejectedValueOnce(new ApiError(503, { code: "UNAVAILABLE", error: "try again" }))
+    .mockResolvedValueOnce({ ...issue, children: [grandchild], key: "CORE-2" });
+  const githubRest = spyOn(api, "githubRest").mockRejectedValue(
+    new ApiError(404, { code: "GITHUB_APP_NOT_INSTALLED", error: "no installation" })
+  );
+  const view = renderChildren();
+  try {
+    const user = userEvent.setup();
+    const show = screen.getByRole("button", { name: "Show the children of CORE-2" });
+    expect(getIssue).not.toHaveBeenCalled();
+    await user.click(show);
+    const error = await screen.findByRole("alert");
+    expect(error.textContent).toContain("Could not read the children of CORE-2.");
+    expect(screen.queryByRole("link", { name: "CORE-4 · A grandchild" })).toBeNull();
+    await user.click(within(error).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("link", { name: "CORE-4 · A grandchild" })).toBeTruthy();
+    expect(getIssue.mock.calls.map(([key]) => key)).toEqual(["CORE-2", "CORE-2"]);
+  } finally {
+    view.unmount();
+    getIssue.mockRestore();
+    githubRest.mockRestore();
   }
 });

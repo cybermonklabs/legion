@@ -1401,10 +1401,6 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}", { key });
   }
 
-  getIssueMap(key: string) {
-    return this.read("/api/v1/issues/{key}/map", { key });
-  }
-
   getIssueSummary(key: string) {
     return this.read("/api/v1/issues/{key}/summary", { key });
   }

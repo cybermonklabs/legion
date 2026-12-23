@@ -2579,20 +2579,6 @@ chromium	insert-menu-items.e2e.ts	insert menu: Code block by the pointer and the
 chromium	insert-menu-items.e2e.ts	insert menu: Divider by the pointer and the keyboard after the plus, a slash and the key is stored as typing "---" stores, reaches a second reader and undoes in one step	13.725	passed	1
 chromium	insert-menu-items.e2e.ts	insert menu: Link by the pointer and the keyboard after the plus, a slash and the key opens the address box, writes the link and undoes it in one step	12.697	passed	1
 chromium	insert-menu-items.e2e.ts	insert menu: Escape closes the menu and the address box, and a slash typed as text stays text	5.025	passed	1
-chromium	issue-map.e2e.ts	R's Children tab draws the map of its tree above its list of children: the lanes, the columns, the lifted arrows, the outside issue and each card's state and links	4.135	passed	1
-chromium	issue-map.e2e.ts	a 51-character person login wraps inside its map card @phone	2.589	passed	1
-chromium	issue-map.e2e.ts	the arrow check rejects the empty arrowhead	2.699	passed	1
-chromium	issue-map.e2e.ts	the arrow check rejects the reversed arrowhead	2.753	passed	1
-chromium	issue-map.e2e.ts	pointing at B2 marks its arrows, from B1 and to C1, and the cards B1 and C1	2.618	passed	1
-chromium	issue-map.e2e.ts	focusing B2 from the keyboard marks its arrows, from B1 and to C1, and the cards B1 and C1	3.074	passed	1
-chromium	issue-map.e2e.ts	opening R's Children tab reads its map once and lists no project, and a page that draws no list of children reads no map and fetches no map chunk	7.247	passed	1
-chromium	issue-map.e2e.ts	R2's Children tab draws the loop P, Q and S in one column of L's lane, with every arrow of the loop and each card naming the other two	2.888	passed	1
-chromium	issue-map.e2e.ts	a status write and a new wait reach R's open map live, with no reload, and a minute with no write reads no map	7.563	passed	1
-chromium	issue-map.e2e.ts	a first child arriving while Children is hidden loads no map read or chunk until Children opens	5.28	passed	1
-chromium	issue-map.e2e.ts	reparenting a drawn subtree updates the old open map's cards, arrows and counts live without a reload	2.742	passed	1
-chromium	issue-map.e2e.ts	one open map switches its arrows and stacked or column geometry across 1023 and 1024 px	2.57	passed	1
-iphone	issue-map.e2e.ts	a 51-character person login wraps inside its map card @phone	2.246	passed	1
-iphone	issue-map.e2e.ts	on a phone R's Children tab draws no arrow, and lists the lanes one under another and each lane's cards in column order, each card naming its links in words @phone @phone-only	2.835	passed	1
 chromium	list-item-heading.e2e.ts	live getMarkdown keeps item headings and editor filler	3.369	passed	1
 chromium	list-item-heading.e2e.ts	priority save keeps heading inside its item	3.009	passed	1
 chromium	poll-cut-fresh.e2e.ts	an agent that registers while the page names it shows its name within 25 s	2.062	passed	1

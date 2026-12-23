@@ -265,6 +265,7 @@ interface Visit {
   readonly shows: (page: Page) => readonly Locator[];
   readonly loads?: readonly LazyPiece[];
   readonly outline?: true;
+  readonly usesIssueMap?: boolean;
 }
 
 function heading(page: Page, name: string): Locator {
@@ -438,7 +439,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/conversation`,
     },
     {
-      loads: ["issue-map"],
+      loads: maps ? ["issue-map"] : [],
       route: "/issues/:key/*",
       shows: (page) => [
         page.locator("#issue-children-panel > ul > li").getByText(shown.child),
@@ -453,6 +454,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
           : []),
       ],
       url: `${issue}/children`,
+      usesIssueMap: maps,
     },
     {
       route: "/issues/:key/*",
@@ -659,9 +661,16 @@ function walkOf(seed: Seeded, dist: Dist): readonly Visit[] {
     "every route of e2e/two-builds-routes.ts has a visit"
   ).toEqual([]);
   expect(
-    Object.keys(lazyPieces).filter((piece) =>
-      planned.every((visit) => !visit.loads?.includes(piece as LazyPiece))
-    ),
+    Object.keys(lazyPieces).filter((piece) => {
+      // Only the previous web build can still have this lazy chunk during a rolling release.
+      if (
+        piece === "issue-map" &&
+        ![...dist.files.keys()].some((file) => issueMapChunk.test(file))
+      ) {
+        return false;
+      }
+      return planned.every((visit) => !visit.loads?.includes(piece as LazyPiece));
+    }),
     "every lazy piece of e2e/two-builds-routes.ts has a visit that loads it"
   ).toEqual([]);
   expect(
@@ -728,6 +737,7 @@ async function walk(
   let documents = 0;
   let awaitingCommit = false;
   let problems: string[] = [];
+  let mapRequests: string[] = [];
   page.on("framenavigated", (frame) => {
     if (frame !== page.mainFrame() || !awaitingCommit) return;
     awaitingCommit = false;
@@ -735,6 +745,10 @@ async function walk(
     for (const [request, document] of pending) if (document < documents) pending.delete(request);
   });
   page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (issueMapChunk.test(pathname) || /^\/api\/v[12]\/issues\/[^/]+\/map$/.test(pathname)) {
+      mapRequests.push(pathname);
+    }
     if (isAsset(new URL(request.url()))) pending.set(request, documents);
   });
   page.on("requestfinished", (request) => pending.delete(request));
@@ -767,6 +781,7 @@ async function walk(
   try {
     for (const visit of planned) {
       problems = [];
+      mapRequests = [];
       const shows = visit.shows(page);
       try {
         if (visit.outline) await withIssuePage(page.context(), "alice");
@@ -791,6 +806,12 @@ async function walk(
             await expectInboxRum(page, rumReplies, pageProcess);
           }
           await expect.poll(() => pending.size).toBe(0);
+          if (visit.usesIssueMap === false) {
+            expect(
+              mapRequests,
+              "the newer Children page does not request the map or its chunk"
+            ).toEqual([]);
+          }
         }
       } catch (error) {
         for (const locator of shows) {
