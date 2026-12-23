@@ -335,7 +335,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   Dispatch's time: its source's own, or for a plan or acceptance write up to 2 seconds after it,
   since the journal's trigger stamps the row a moment after the write. On a day the CI gate wrote
   labels, a changed verdict that `merge-window:held` does not match needs that label's write by
-  App 5341240 after the decision. The labels route is read every day, and its writes are judged
+  App 5341240 after the decision. An `unread` decision decided strictly before its
+  `peer_read_until` needs no write: the window keeps the posted verdict and label while the only
+  blocker is another pull request's unread head facts or pending mergeability. With no
+  `peer_read_until`, at or after it, or for any other verdict, the write is still needed, and every
+  such row stays in the decision-time population. The labels route is read every day, and its writes are judged
   whenever it answers. A 404 from it is read by cybermonklabs/legion#11123, which adds the label
   writer: where #11123 had not merged when the day ended, no label write is judged; where it
   merged before, or closed unmerged, the day is UNKNOWN. Any other failure of the route is UNKNOWN.
