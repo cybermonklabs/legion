@@ -56,7 +56,7 @@ private theorem gapOriginFrame {s t : GapControls.State} {p e}
 private theorem nativeOriginFrame {s next : NativeDrain.State} {f t : TimedFleet.State} {p e i}
     (move : NativeDrain.Step s f p e next t) (owner : e.cutoverIssue = some i) (id : Nat) :
     OriginFrame f.fleet t.fleet id False := by
-  cases move <;> first | exact Or.inl rfl | contradiction
+  cases move <;> first | exact Or.inl rfl | contradiction | skip
   case cancelWorkerReservation =>
     unfold NativeDrain.writeWorkerRedecision
     split <;> exact Or.inl rfl
