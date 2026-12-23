@@ -1,7 +1,7 @@
 # lib/live-rig.sh
 
 The run a live proof on the daemon's rig ([`RIG.md`](../../../../packages/daemon/internal/daemon/RIG.md)) makes around its driver: the run [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh) makes, but with the Envoy listener release production pins, built from its own commit, the NATS grants production renders, and the panes' model the proof asks for.
-[`live-rig-smoke.sh`](../live-rig-smoke.md#live-rig-smokesh) and [`message-refused-rig.sh`](../message-refused-rig.md#message-refused-rigsh) make it.
+[`live-rig-smoke.sh`](../live-rig-smoke.md#live-rig-smokesh) and [`message-refused-rig.sh`](../message-refused-rig.md#message-refused-rigsh) use the daemon tier. [`engine-contract.sh`](../engine-contract.md) uses the Dispatch-only tier.
 It sources `lib/live-daemon-proof.sh`, for `begin`, `note`, `pass`, `refuse`, `fail`, `build_daemon_driver`, the two parts of its `prerequisites` that `live_daemon_proof` makes too (`require_test_pg_dsn` and `require_nats_server`), and `go_tests_passed`, which that file sources, and [`lib/process-tree.sh`](./process-tree.md#libprocess-treesh), for `marked_processes`, `stop_marked_processes` and `proc_describe`.
 
 ```sh
@@ -25,14 +25,16 @@ Each of its five checks prints `== <check>`, what it observed and `ok <check> (<
 
 | check | what it holds |
 | :--- | :--- |
-| `prerequisites` | `go`, `git`, `bun`, `awk` and `python3` on PATH; `LEGION_TEST_PG_DSN` set and on a loopback host (`require_test_pg_dsn`, exit 2 otherwise), with `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` unset first; the checkout's `node_modules`, which the driver packs the panes' two plugins through; an executable `LEGION_OMP_PATH` (exit 2 otherwise); `EXPECT` `pass` or `fail` (exit 2 otherwise); the model (`live_rig_model`), which it exports as `LEGION_E2E_RIG_MODEL` and writes to `model.txt`, with a gateway run's key file readable; and the nats-server `LEGION_E2E_NATS_BIN` names, or `nats_version`, the version `packages/envoy` pins, built into a directory of the run's own (`require_nats_server`); it notes `go version`, `$LEGION_OMP_PATH --version` and `nats-server --version` |
+| `prerequisites` | `go`, `git`, `bun`, `awk` and `python3` on PATH; loopback `LEGION_TEST_PG_DSN`; `EXPECT` `pass` or `fail`; and the nats-server named by `LEGION_E2E_NATS_BIN` or built at its pin. Only proofs with daemon panes need `node_modules`, `LEGION_OMP_PATH` and model inputs. |
 | `pinned-listener` | the five pins of `packages/daemon/internal/testenvoy/pinned.go` (`live_rig_pin`), each revision a full commit; each pinned commit fetched into a git repository of the run's own (`live_rig_fetch`) and checked out detached in a directory of its own; in the listener's tree, `bun install --frozen-lockfile --ignore-scripts --filter './' --filter './packages/contracts'` at its root and `bun run gen:go` in its `packages/contracts`, the image's order, which must leave its tracked files as they were, then `CGO_ENABLED=0 go build` of `./cmd/listener` in `packages/envoy`, stamped with its commit (`testenvoy.PinnedBuild`), each go command of a pinned tree with `GOWORK` unset; `listener.txt`; the binary's build information held to `vcs.revision=<PinnedRevision>` and `vcs.modified=false`, as `testenvoy.CheckPinned` holds the driver's listener, since Go reads `vcs.modified` from the tree's whole status, its untracked files among them; and `lib/live-rig-grants.go` copied into the grants tree's `packages/envoy/infra` and run there for the machine `legion-rig`, into `grants.json` with its `revision` added |
-| `driver` | the daemon package's `-tags e2e` test binary (`build_daemon_driver`), or `LIVE_RIG_PREBUILT/driver` when supplied; `LEGION_E2E_RACE=1` requires either driver's build information to record the race detector in `driver-buildinfo.txt` |
-| `proof` | the driver, with `-test.run PATTERN`, `-test.timeout` `LIVE_RIG_TEST_TIMEOUT` (`90m` when it is unset), and an environment that holds none of the caller's own Envoy, Dispatch, NATS or Oh My Pi session variables, since the run may be inside an agent's session; it fails when the pattern matched no test or the test skipped, and with `EXPECT` `pass` when the driver exited non-zero or printed no `--- PASS` line for the test (`go_tests_passed`) |
+| `driver` | the daemon package's `-tags e2e` test binary, and for a Dispatch case, `engine-tap`. With `LIVE_RIG_PREBUILT`, takes both named binaries from that directory. `LEGION_E2E_RACE=1` requires a race-enabled driver. |
+| `proof` | runs the test binary with `PATTERN` and `LIVE_RIG_TEST_TIMEOUT` (default `90m`) in a clean session environment. `EXPECT=pass` requires a passing test. For a Dispatch case this also requires the selected subtest to pass, unless the entry script permits `SKIP`. |
 | `teardown` | after the driver exits, whatever its status: no process of the run is left (`live_rig_leftovers`); it waits up to 10 s for one the driver's cleanup has just signalled, and one still there then fails the check, each named, and is ended (`stop_marked_processes`), that sweep run with SIGHUP ignored (`live_rig_cleanup`'s comment in [`lib/live-rig.sh`](../../lib/live-rig.sh) says why) |
 
 Once its transcript runs, the run exports `LEGION_E2E_RUN`, its work directory, so every program it execs after carries the run's mark ([`lib/process-tree.sh`](./process-tree.md#libprocess-treesh)'s `run_marks`): the driver and, through it, the listener, the nats-server and every pane.
-The EXIT trap (`live_rig_cleanup`) ends every process of the run still alive (`stop_marked_processes`), removes the work directory, and prints the last line through [`lib/run-verdict.sh`](./run-verdict.md#librun-verdictsh): `LABEL e2e: PASS in <n>s (evidence: <dir>)` only for a run that reached `run_end`, and `LABEL e2e: FAIL at <check> after <n>s (evidence: <dir>)` for every other.
+The EXIT trap (`live_rig_cleanup`) ends surviving marked processes, removes the work directory and prints the final verdict through [`lib/run-verdict.sh`](./run-verdict.md#librun-verdictsh).
+A run that reaches `run_end` can print `PASS` or `SKIP`; both exit 0, so callers distinguish them by the verdict line.
+Every other run prints `FAIL` and exits nonzero.
 If that final sweep fails, it diagnoses the failure while the remaining cleanup still runs.
 An otherwise passing run then prints `FAIL at process-sweep` and exits 1.
 An existing non-zero status is preserved.
@@ -66,6 +68,9 @@ That sweep runs with SIGHUP ignored, for the reason `live_rig_cleanup`'s comment
 
 `live_rig_render_grants`, `yes` as this file sets it, is `no` for a caller that sets it after sourcing this file and before `live_rig_proof`, as `live-rig-smoke.sh --leave-out grants` does: `pinned-listener` then writes no `grants.json` and still names its path to the driver, which refuses it.
 Either way, `pinned-listener` first removes any `grants.json` an earlier run left in the evidence directory, and fails with `rm`'s reason where it cannot, so the driver reads this run's own or none.
+
+A Dispatch-only entry script sets `live_rig_dispatch_case` to the exact subtest.
+It may set `live_rig_allow_case_skip=yes` when that case can explicitly skip on an absent feature.
 
 [`lib/live-rig.test.ts`](../../lib/live-rig.test.ts) runs `live_rig_cleanup` in its own shell session with [`lib/process-tree.sh`](./process-tree.md#libprocess-treesh) and [`lib/run-verdict.sh`](./run-verdict.md#librun-verdictsh) sourced.
 The trap must end both marked processes, including one in its own process group, and print the `FAIL at proof` verdict after that group receives SIGHUP.

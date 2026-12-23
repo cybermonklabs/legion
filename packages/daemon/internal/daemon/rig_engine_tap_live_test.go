@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+const engineTapBinEnv = "LEGION_E2E_ENGINE_TAP"
+
 var engineContractCases = map[string]func(*testing.T){}
 
 func registerEngineContractCase(name string, run func(*testing.T)) {
@@ -87,7 +89,9 @@ func (r *engineContractRig) startDispatch(settings ...string) *scratchDispatch {
 		root: r.root, natsURL: r.nats.dispatchURL, log: log,
 		env: append([]string{"ENVOY_URL=" + r.listener.BaseURL()}, settings...),
 	})
-	r.dispatchBaseEnv = slices.Clone(r.dispatch.env[:len(r.dispatch.env)-len(settings)])
+	r.dispatchBaseEnv = slices.DeleteFunc(slices.Clone(r.dispatch.env), func(entry string) bool {
+		return slices.Contains(settings, entry)
+	})
 	return r.dispatch
 }
 
@@ -101,12 +105,13 @@ func (r *engineContractRig) restartDispatch(settings ...string) {
 }
 
 type engineTapRow struct {
-	Subject     string          `json:"subject"`
-	EventID     string          `json:"event_id"`
-	EventSeq    int64           `json:"event_seq"`
-	Type        string          `json:"type"`
-	PayloadKeys []string        `json:"payload_keys"`
-	Payload     json.RawMessage `json:"payload"`
+	Subject      string          `json:"subject"`
+	EventID      string          `json:"event_id"`
+	EventSeq     int64           `json:"event_seq"`
+	Type         string          `json:"type"`
+	PayloadKeys  []string        `json:"payload_keys"`
+	EnvelopeKeys []string        `json:"envelope_keys,omitempty"`
+	Payload      json.RawMessage `json:"payload"`
 }
 
 type engineTapProcess struct {
@@ -122,15 +127,18 @@ type engineTapProcess struct {
 }
 
 func (r *engineContractRig) startTap(check bool) *engineTapProcess {
+	r.t.Helper()
+	return r.startTapAt(check, "tap.jsonl")
+}
+
+func (r *engineContractRig) startTapAt(check bool, name string) *engineTapProcess {
 	t := r.t
 	t.Helper()
-	binary := filepath.Join(t.TempDir(), "engine-tap")
-	build := exec.CommandContext(testwait.Context(t), "go", "build", "-o", binary, filepath.Join(r.root, "scripts/e2e/lib/engine-tap.go"))
-	build.Dir = filepath.Join(r.root, "packages/envoy")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build engine-tap: %v\n%s", err, output)
+	binary := os.Getenv(engineTapBinEnv)
+	if binary == "" {
+		t.Fatalf("%s is unset; run scripts/e2e/engine-contract.sh to prepare the tap", engineTapBinEnv)
 	}
-	path := filepath.Join(r.evidence, "tap.jsonl")
+	path := filepath.Join(r.evidence, name)
 	args := []string{"-url", r.nats.url, "-seed-file", r.nats.engineMonitorSeedFile, "-output", path}
 	if check {
 		args = append(args, "-check", "-schema", filepath.Join(r.root, "packages/contracts/schemas/engine-events.schema.json"))

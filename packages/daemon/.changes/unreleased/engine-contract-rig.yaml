@@ -1,5 +1,0 @@
-kind: Added
-body: The Dispatch engine contract rig records publications by subject and checks that engine events do not include fields reserved for the issue audience.
-time: 2026-12-23T03:54:33Z
-custom:
-    Issue: INFRA-3570

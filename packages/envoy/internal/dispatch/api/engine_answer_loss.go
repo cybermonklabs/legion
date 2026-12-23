@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"sync"
 )
@@ -23,19 +24,56 @@ func NewEngineAnswerLoss(kinds []string) *EngineAnswerLoss {
 	return &EngineAnswerLoss{armed: armed}
 }
 
-// Call maybeLoseEngineAnswer on the HTTP handler's goroutine before writing the reply, after any
-// required post-commit work. Pass committedNow only for a newly committed answer so a replay
-// cannot consume an armed loss. The client can retry to read the durable answer.
-func (s *server) maybeLoseEngineAnswer(kind string, committedNow bool) {
-	loss := s.deps.EngineAnswerLoss
-	if !committedNow || !s.deps.TestHooksEnabled || loss == nil {
+type engineAnswerLossKey struct{}
+
+type engineAnswerWriter struct {
+	http.ResponseWriter
+	discard bool
+}
+
+func (w *engineAnswerWriter) WriteHeader(status int) {
+	if !w.discard {
+		w.ResponseWriter.WriteHeader(status)
+	}
+}
+
+func (w *engineAnswerWriter) Write(body []byte) (int, error) {
+	if w.discard {
+		return len(body), nil
+	}
+	return w.ResponseWriter.Write(body)
+}
+
+func (w *engineAnswerWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// Let keyed writes settle normally. Aborting inside their handler would keep
+// the commit mark without the response that a retry needs.
+func withEngineAnswerLoss(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		answer := &engineAnswerWriter{ResponseWriter: w}
+		handler(answer, r.WithContext(context.WithValue(r.Context(), engineAnswerLossKey{}, answer)))
+		if answer.discard {
+			panic(http.ErrAbortHandler)
+		}
+	}
+}
+
+// Call maybeLoseEngineAnswer on the HTTP handler's goroutine after committing
+// a new answer and before writing its headers or body. A replay does not arm a loss.
+func (s *server) maybeLoseEngineAnswer(r *http.Request, kind string, committedNow bool) {
+	if !committedNow {
 		return
 	}
+	answer, _ := r.Context().Value(engineAnswerLossKey{}).(*engineAnswerWriter)
+	if answer == nil {
+		return
+	}
+	loss := s.deps.EngineAnswerLoss
 	loss.mu.Lock()
 	_, armed := loss.armed[kind]
 	delete(loss.armed, kind)
 	loss.mu.Unlock()
 	if armed {
-		panic(http.ErrAbortHandler)
+		answer.discard = true
 	}
 }

@@ -213,17 +213,22 @@ func TestHeldPublishTypesLeaveRowsUntouchedUntilRestart(t *testing.T) {
 		t.Fatalf("set the earlier retry state: %v", err)
 	}
 	sameIssue := write("T-1", "message.created")
+	if _, err := database.Pool.Exec(ctx, `
+		update events set next_attempt_at = now() - interval '1 minute' where id = $1
+	`, sameIssue); err != nil {
+		t.Fatalf("set the later row due for retry: %v", err)
+	}
 	otherIssue := write("T-2", "message.created")
 	heldState := func() []string {
 		t.Helper()
 		var state []string
 		if err := database.Pool.QueryRow(ctx, `
 			select array_agg(to_jsonb(e)::text order by id) from events e where id = any($1)
-		`, []int64{fresh, retried}).Scan(&state); err != nil {
+		`, []int64{fresh, retried, sameIssue}).Scan(&state); err != nil {
 			t.Fatalf("read the held events: %v", err)
 		}
-		if len(state) != 2 {
-			t.Fatalf("found %d held rows, want 2", len(state))
+		if len(state) != 3 {
+			t.Fatalf("found %d held owner rows, want 3", len(state))
 		}
 		return state
 	}
@@ -252,16 +257,13 @@ func TestHeldPublishTypesLeaveRowsUntouchedUntilRestart(t *testing.T) {
 	if err != nil || stopped {
 		t.Fatalf("read the held batch: stopped=%v err=%v", stopped, err)
 	}
-	if ids := pendingIDs(pending); !slices.Equal(ids, []int64{sameIssue, otherIssue}) {
-		t.Fatalf("batch read %v, want only %d and %d", ids, sameIssue, otherIssue)
-	}
-	if !slices.Equal(pending[0].candidates, []int64{sameIssue}) {
-		t.Errorf("first issue's due candidates were %v, want only %d", pending[0].candidates, sameIssue)
+	if ids := pendingIDs(pending); !slices.Equal(ids, []int64{otherIssue}) {
+		t.Errorf("batch read %v, want only the unheld owner event %d", ids, otherIssue)
 	}
 	if end := outbox.scan(ctx, unfenced{}); end != (scanEnd{}) {
 		t.Fatalf("held scan ended with %+v", end)
 	}
-	assertPublished(publisher, sameIssue, otherIssue)
+	assertPublished(publisher, otherIssue)
 	if after := heldState(); !slices.Equal(before, after) {
 		t.Errorf("held rows changed:\nbefore: %v\nafter: %v", before, after)
 	}
@@ -273,7 +275,7 @@ func TestHeldPublishTypesLeaveRowsUntouchedUntilRestart(t *testing.T) {
 	if end := holding(t, Deps{Store: database, Publisher: restarted}).scan(ctx, unfenced{}); end != (scanEnd{}) {
 		t.Fatalf("restart scan ended with %+v", end)
 	}
-	assertPublished(restarted, fresh, retried)
+	assertPublished(restarted, fresh, retried, sameIssue)
 }
 
 func pendingIDs(pending []pendingEvent) []int64 {
