@@ -57,7 +57,6 @@ func judgeStates(ts TestedStates, leavesCI bool, movedTo string) (waiting []stri
 		state, held := checkStateOf(ts.States, check)
 		switch {
 		case !held:
-			waiting = append(waiting, check)
 		case leavesCI && state.CICase != "":
 		case state.State == stateYes:
 		case state.CICase != "" && !state.Ended && (state.Reason == reasonNoResult || state.Reason == reasonReadFailed):
