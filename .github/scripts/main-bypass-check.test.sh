@@ -1278,7 +1278,9 @@ answer() { if [ -n "$filter" ]; then jq -c "$filter" "$1"; else cat "$1"; fi; }
 refuse() { echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1; }
 repo=repos/cybermonklabs/legion
 case "${words[*]}" in
-  "run list "*) echo '[]' ;;
+  "run list "*)
+    if [[ -p "$dir/block-read" ]]; then cat "$dir/block-read"; fi
+    if [[ -e "$dir/bad-queue-json" ]]; then echo bad-json; else echo '[]'; fi ;;
   "workflow run "*) printf '%s\n' "${words[*]}" >> "$dir/dispatched" ;;
   "api graphql "*)
     if [[ -f "$dir/prior-pulls.json" ]]; then
@@ -1342,6 +1344,7 @@ cat > "$step_dir/bin/git" <<'GIT'
 #!/usr/bin/env bash
 set -euo pipefail
 dir=$STAND_IN_DIR
+[[ ! -e "$dir/use-real-git" ]] || exec "$REAL_GIT" "$@"
 # A fetch records how deep each commit it names was fetched, and a first-parent log gives no more
 # of the case's history than that depth holds, as a shallow checkout does.
 deep() {
@@ -1388,9 +1391,12 @@ case "$*" in
   "merge-base --is-ancestor "*)
     [[ ${args#merge-base --is-ancestor } == "$(cat "$dir/prior-head") "* ]] ||
       [[ ${args##* } == "$(cat "$dir/prior-head")" ]] ;;
-  "log --first-parent --merges --format=%P%x09%s $(cat "$dir/train-head") ^"*)
+  "log --first-parent --merges --format=%P%x09%T%x09%s $(cat "$dir/train-head") ^"*)
     if [[ -f "$dir/train-merge-parents" ]]; then
-      awk -v base="${args##* ^}" '$1 != base { print $0 "\tMerge #" NR " into the group" }' "$dir/train-merge-parents"
+      awk -v base="${args##* ^}" -v first="$(cat "$dir/first-bridge-member")" \
+        -v queue="$(cat "$dir/queue-bridge-member")" \
+        '$1 != base { print $0 "\tfixture-tree\tMerge #" ($2 == first ? 11150 : $2 == queue ? 11149 : 11151) " into the group" }' \
+        "$dir/train-merge-parents"
     fi ;;
   "log --first-parent --format=%P%x09%s $(cat "$dir/train-head") ^"*)
     if [[ -f "$dir/bot-staged-members" ]]; then cat "$dir/bot-staged-members"; fi ;;
@@ -1400,6 +1406,8 @@ case "$*" in
     else
       tr ' ' '\n' < "$dir/train-parents"
     fi ;;
+  "cat-file -e "*"^{commit}") : ;;
+  "log --first-parent --merges --format=%P%x09%T%x09%s "*" ^"*) : ;;
   "log --merges --format=%P $(cat "$dir/train-head") ^"*)
     if [[ -f "$dir/train-merge-parents" ]]; then
       if [[ $(cat "$dir/depth-$(cat "$dir/train-head")") -ge 200 ]]; then
@@ -1444,7 +1452,7 @@ step_run() {
     GITHUB_REPOSITORY=cybermonklabs/legion GITHUB_REF_NAME=main RUNNER_TEMP="$step_dir/runner" \
     GITHUB_STEP_SUMMARY="$step_dir/summary" JOB_TIMEOUT_MINUTES=10 HEAD_SHA=$step_sha \
     HEAD_MESSAGE=$step_message BASE_SHA=$step_before REAL_GIT=$real_git TRAIN_HISTORY_LIMIT="$train_limit" \
-    timeout 120 bash --noprofile --norc -eo pipefail "$step_dir/run.sh") \
+    timeout "${FIXTURE_TIMEOUT_SECONDS:-120}" bash --noprofile --norc -eo pipefail "$step_dir/run.sh") \
     > "$step_dir/out" 2> "$step_dir/err"
   status=$?
   set -e
@@ -1466,13 +1474,31 @@ check "the step passes" "$(is "$status" 0)"
 check "and starts ci.yaml on main, measured from the commit before the push" \
   "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$bot_before")"
 
-echo "case: a failed read of the head's pull requests ends the step and starts no run"
+echo "case: failure reading the push's pull requests dispatches main CI"
 touch "$step_dir/refuse-pulls"
 step_run
 rm "$step_dir/refuse-pulls"
-check "the step fails" "$(if [ "$status" -ne 0 ]; then echo true; else echo false; fi)"
-check "starts no run" "$(is "$dispatched" "")"
+check "the fallback succeeds" "$(is "$status" 0)"
+check "starts main CI after the API error" "$(is "$dispatched" \
+  "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$step_before")"
 check "and gh's words are in its log" "$(contains "$err" '^gh: Bad Gateway (HTTP 502)$')"
+
+echo "case: malformed evidence still dispatches CI and explains the failure"
+touch "$step_dir/bad-queue-json"
+step_run
+rm "$step_dir/bad-queue-json"
+check "invalid queue evidence starts main CI" "$(is "$dispatched" \
+  "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$step_before")"
+check "invalid evidence is logged" "$(contains "$err" 'evidence read failed')"
+
+echo "case: an evidence read that reaches its deadline still dispatches CI"
+mkfifo "$step_dir/block-read"
+BYPASS_PROOF_SECONDS=0.5 FIXTURE_TIMEOUT_SECONDS=4 step_run
+rm "$step_dir/block-read"
+check "the deadline fallback succeeds" "$(is "$status" 0)"
+check "the timed-out read starts main CI" "$(is "$dispatched" \
+  "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$step_before")"
+check "the timeout is logged" "$(contains "$err" 'train evidence read timed out')"
 
 # The push of #9490's squash commit, its message carrying the trailers that name group 77's run:
 # #9490 as GET /commits/{sha}/pulls serves it, run
@@ -1540,12 +1566,13 @@ check "starts ci.yaml on main, measured from the commit before the push" \
 check "and its summary says the run is not served" \
   "$(contains "$(cat "$step_dir/summary")" "; its message names run 49311924628, which GitHub does not serve: not tested\$")"
 
-echo "case: a failed read of the run a member's squash names ends the step and starts no run"
+echo "case: a failed read of a named run starts main CI"
 touch "$step_dir/refuse-run"
 step_run "$step_dir/member-pulls.json"
 rm "$step_dir/refuse-run"
-check "the step fails" "$(if [ "$status" -ne 0 ]; then echo true; else echo false; fi)"
-check "starts no run" "$(is "$dispatched" "")"
+check "the fallback succeeds" "$(is "$status" 0)"
+check "starts the fallback run" "$(is "$dispatched" \
+  "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$step_before")"
 check "and says which read failed" \
   "$(contains "$err" "^::error::the read of run 49311924628, which this push's head names in its Train-Run trailer, failed\$")"
 
@@ -1632,22 +1659,24 @@ check "  with the repository's ci-route.sh: the step passes" "$(is "$status" 0)"
 check "  starts no run" "$(is "$dispatched" "")"
 latest_jobs
 
-echo "case: a failed read of the latest jobs of a re-run a member's squash names ends the step and starts no run"
+echo "case: a failed read of the latest jobs of a re-run starts main CI"
 touch "$step_dir/refuse-jobs"
 step_run "$step_dir/member-pulls.json"
 rm "$step_dir/refuse-jobs"
 mv "$step_dir/train-run.kept" "$step_dir/train-run.json"
 printf '%s\n' sjawhar > "$step_dir/train-attempts"
-check "the step fails" "$(if [ "$status" -ne 0 ]; then echo true; else echo false; fi)"
-check "starts no run" "$(is "$dispatched" "")"
+check "the fallback succeeds" "$(is "$status" 0)"
+check "starts the fallback run" "$(is "$dispatched" \
+  "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$step_before")"
 check "and gh's words are in its log" "$(contains "$err" '^gh: Bad Gateway (HTTP 502)$')"
 
-echo "case: a failed read of an attempt of the run a member's squash names ends the step and starts no run"
+echo "case: a failed read of an attempt starts main CI"
 touch "$step_dir/refuse-attempts"
 step_run "$step_dir/member-pulls.json"
 rm "$step_dir/refuse-attempts"
-check "the step fails" "$(if [ "$status" -ne 0 ]; then echo true; else echo false; fi)"
-check "starts no run" "$(is "$dispatched" "")"
+check "the fallback succeeds" "$(is "$status" 0)"
+check "starts the fallback run" "$(is "$dispatched" \
+  "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$step_before")"
 check "and gh's words are in its log" "$(contains "$err" '^gh: Bad Gateway (HTTP 502)$')"
 
 echo "case: the workflow's step reads a dispatch that names a job as untested, and starts ci.yaml"
@@ -1883,10 +1912,17 @@ printf '%s\n' "$bridge_base $bridge_group" "$(w a1a1 149) $(w b0b0 150)" \
   "$(w a1a1 150) $(w b0b0 151)" > "$step_dir/train-merge-parents"
 jq --arg head "$bridge_head" --arg tree "$(w 7ee5 151)" '.head_sha = $head | .head_commit.tree_id = $tree' \
   "$step_dir/train-run.json" > "$step_dir/train-run.next"
+printf '%s\n' "$(w b0b0 150)" > "$step_dir/first-bridge-member"
+printf '%s\n' "$(w b0b0 149)" > "$step_dir/queue-bridge-member"
 mv "$step_dir/train-run.next" "$step_dir/train-run.json"
 step_before=$bridge_base
 printf '%s %s\n' "$step_sha" "$(w 7ee5 150)" "$bridge_base" "$(w 7eeb 0)" > "$step_dir/history"
 printf '50600000001\t#11150 %s\n' "$(w b0b0 150)" > "$step_dir/landing-trailers"
+jq -n --arg sha "$step_sha" --arg member "$(w b0b0 150)" '
+  {data:{repository:{
+    p11150:{mergedAt:"fixture",mergeCommit:{oid:$sha},headRefOid:$member},
+    p11151:{mergedAt:null}
+  }}}' > "$step_dir/prior-pulls.json"
 step_run "$step_dir/window-pulls.json"
 check "the bridged member's push passes" "$(is "$status" 0)"
 check "a recorded member inside the tested bridge starts no CI" "$(is "$dispatched" "")"
@@ -1908,7 +1944,11 @@ jq --arg merge "$step_sha" --arg head "$(w b0b0 151)" \
   '.[0] |= (.number = 11151 | .merge_commit_sha = $merge | .head.sha = $head)' \
   "$step_dir/window-pulls.json" > "$step_dir/final-pulls.json"
 jq -n --arg sha "$(w 5e5e 150)" --arg member "$(w b0b0 150)" \
-  '{data:{repository:{p11150:{mergedAt:"fixture",mergeCommit:{oid:$sha},headRefOid:$member}}}}' > "$step_dir/prior-pulls.json"
+  --arg final "$step_sha" --arg final_member "$(w b0b0 151)" '
+  {data:{repository:{
+    p11150:{mergedAt:"fixture",mergeCommit:{oid:$sha},headRefOid:$member},
+    p11151:{mergedAt:"fixture",mergeCommit:{oid:$final},headRefOid:$final_member}
+  }}}' > "$step_dir/prior-pulls.json"
 step_run "$step_dir/final-pulls.json"
 check "the final bridged push passes" "$(is "$status" 0)"
 check "the final recorded member starts no CI" "$(is "$dispatched" "")"
@@ -1958,6 +1998,36 @@ printf '50600000001\t#11150 %s\n' "$(w b0b0 150)" >> "$step_dir/landing-trailers
 step_run "$step_dir/final-pulls.json"
 check "the interrupted train dispatches" "$(is "$dispatched" \
   "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$unrelated_head")"
+
+echo "case: A lands with trailers, B lands without them, another push intervenes, then C completes the group"
+cp "$step_dir/landing-trailers" "$step_dir/full-landing-trailers"
+cp "$step_dir/history" "$step_dir/two-member-history"
+cp "$step_dir/prior-pulls.json" "$step_dir/two-member-pulls"
+cp "$step_dir/train-merge-parents" "$step_dir/two-member-parents"
+printf '%s %s\n' "$(w a1a1 148)" "$(w b0b0 149)" >> "$step_dir/train-merge-parents"
+printf '%s %s\n' "$step_sha" "$(w 7ee5 151)" "$unrelated_head" "$untested_tree" \
+  "$(w 5e5e 150)" "$(w 7ee5 150)" "$(w 5e5e 149)" "$(w 7ee5 149)" \
+  "$bridge_base" "$(w 7eeb 0)" > "$step_dir/history"
+jq --arg sha "$(w 5e5e 149)" --arg member "$(w b0b0 149)" '
+  .data.repository.p11149 = {mergedAt:"fixture",mergeCommit:{oid:$sha},headRefOid:$member}
+' "$step_dir/two-member-pulls" > "$step_dir/prior-pulls.json"
+printf '50600000001\t#11151 %s\n\t\n\t\n50600000001\t#11149 %s\n' \
+  "$(w b0b0 151)" "$(w b0b0 149)" > "$step_dir/landing-trailers"
+step_run "$step_dir/final-pulls.json"
+check "the last member dispatches even when an earlier merge has no trailer" "$(is "$dispatched" \
+  "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$unrelated_head")"
+jq --arg moved "$(w b0b0 152)" '.data.repository.p11150.headRefOid = $moved' \
+  "$step_dir/prior-pulls.json" > "$step_dir/moved-prior-pulls.json"
+cp "$step_dir/prior-pulls.json" "$step_dir/exact-prior-pulls.json"
+mv "$step_dir/moved-prior-pulls.json" "$step_dir/prior-pulls.json"
+step_run "$step_dir/final-pulls.json"
+check "the last member dispatches if an earlier member merged at a moved head" "$(is "$dispatched" \
+  "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$unrelated_head")"
+mv "$step_dir/exact-prior-pulls.json" "$step_dir/prior-pulls.json"
+mv "$step_dir/full-landing-trailers" "$step_dir/landing-trailers"
+mv "$step_dir/two-member-history" "$step_dir/history"
+mv "$step_dir/two-member-pulls" "$step_dir/prior-pulls.json"
+mv "$step_dir/two-member-parents" "$step_dir/train-merge-parents"
 
 echo "case: an earlier group's landing absent from the staged ancestry starts CI"
 printf '50600000001\t#11151 %s\n50600000000\t#11100 %s\n50600000001\t#11150 %s\n' \
@@ -2082,5 +2152,101 @@ printf '50600000001\t#11151 %s\n\t\n50600000001\t#11150 %s\n' "$(w b0b0 151)" "$
 step_run "$step_dir/final-pulls.json"
 check "the interrupted bot landing dispatches" "$(is "$dispatched" \
   "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$unrelated_head")"
+
+# Run the actual workflow with real Git objects and a local remote. The preceding
+# decision fixtures do not stand in for Git's first-parent bridge traversal.
+echo "case: nested bridges in a real staging graph preserve the staged member list"
+touch "$step_dir/use-real-git"
+real_repo="$step_dir/checkout"
+git init -q "$real_repo"
+git -C "$real_repo" config user.name Fixture
+git -C "$real_repo" config user.email fixture@example.invalid
+git -C "$real_repo" config uploadpack.allowFilter true
+git -C "$real_repo" remote add origin "file://$real_repo"
+fake_tree() {
+  local blob
+  blob=$(printf '%s\n' "$1" | git -C "$real_repo" hash-object -w --stdin)
+  printf '100644 blob %s\tfixture\n' "$blob" | git -C "$real_repo" mktree
+}
+real_commit() { git -C "$real_repo" commit-tree "$@"; }
+real_tree_base=$(fake_tree base)
+real_tree_a=$(fake_tree a)
+real_tree_b=$(fake_tree b)
+real_tree_other=$(fake_tree other)
+real_base=$(real_commit "$real_tree_base" -m base)
+real_a=$(real_commit "$real_tree_a" -p "$real_base" -m 'member A')
+real_b=$(real_commit "$real_tree_b" -p "$real_base" -m 'member B')
+real_stage_a=$(real_commit "$real_tree_a" -p "$real_base" -p "$real_a" -m 'Merge #301 into the group')
+real_inner=$(real_commit "$real_tree_a" -p "$real_base" -p "$real_stage_a" -m 'Bridge: inner stage')
+real_stage_b=$(real_commit "$real_tree_b" -p "$real_inner" -p "$real_b" -m 'Merge #302 into the group')
+real_head=$(real_commit "$real_tree_b" -p "$real_base" -p "$real_stage_b" -m 'Bridge: outer stage')
+real_direct=$(real_commit "$real_tree_other" -p "$real_base" -m 'unrelated direct push')
+real_msg_a=$(printf 'Member A\n\nTrain-Run: 50600000001\nTrain-Member: #301 %s' "$real_a")
+real_msg_b=$(printf 'Member B\n\nTrain-Run: 50600000001\nTrain-Member: #302 %s' "$real_b")
+printf '%s\n' "$real_head" > "$step_dir/train-head"
+jq --arg head "$real_head" --arg tree "$real_tree_b" \
+  '.head_sha = $head | .head_commit.tree_id = $tree | .conclusion = "success"' \
+  "$step_dir/train-run.json" > "$step_dir/train-run.next"
+mv "$step_dir/train-run.next" "$step_dir/train-run.json"
+
+real_merge_records() {
+  jq -n --arg a "$1" --arg b "$2" --arg member_a "$real_a" --arg member_b "$real_b" '
+    {data:{repository:{
+      p301:{mergedAt:"fixture", mergeCommit:{oid:$a}, headRefOid:$member_a},
+      p302:{mergedAt:"fixture", mergeCommit:{oid:$b}, headRefOid:$member_b}
+    }}}' > "$step_dir/prior-pulls.json"
+}
+real_step() {
+  step_sha=$1 step_before=$2 step_message=$3
+  jq -n --arg sha "$step_sha" --arg head "$4" --argjson pr "$5" '
+    [{number:$pr, merged_at:"fixture", merge_commit_sha:$sha, head:{sha:$head}}]
+  ' > "$step_dir/real-pulls.json"
+  step_run "$step_dir/real-pulls.json"
+}
+real_interrupted_a=$(real_commit "$real_tree_other" -p "$real_direct" -m "$real_msg_a")
+real_interrupted_b=$(real_commit "$real_tree_other" -p "$real_interrupted_a" -m "$real_msg_b")
+real_merge_records "$real_interrupted_a" "$real_interrupted_b"
+real_step "$real_interrupted_a" "$real_direct" "$real_msg_a" "$real_a" 301
+check "the actual nested bridge defers an interrupted intermediate" "$(is "$dispatched" "")"
+check "the actual bridge identified an outstanding member" \
+  "$(contains "$(cat "$step_dir/summary")" 'still has members to land')"
+real_step "$real_interrupted_b" "$real_interrupted_a" "$real_msg_b" "$real_b" 302
+check "the actual nested bridge dispatches for its interrupted final member" "$(is "$dispatched" \
+  "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$real_interrupted_a")"
+
+real_contiguous_a=$(real_commit "$real_tree_a" -p "$real_base" -m "$real_msg_a")
+real_contiguous_b=$(real_commit "$real_tree_other" -p "$real_contiguous_a" -m "$real_msg_b")
+real_merge_records "$real_contiguous_a" "$real_contiguous_b"
+real_step "$real_contiguous_b" "$real_contiguous_a" "$real_msg_b" "$real_b" 302
+check "the actual nested bridge rejects a continuous final tree mismatch" "$(is "$dispatched" \
+  "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$real_contiguous_a")"
+real_equal_b=$(real_commit "$real_tree_b" -p "$real_contiguous_a" -m "$real_msg_b")
+real_merge_records "$real_contiguous_a" "$real_equal_b"
+real_step "$real_equal_b" "$real_contiguous_a" "$real_msg_b" "$real_b" 302
+check "the actual nested bridge reuses CI on the equal final tree" "$(is "$dispatched" "")"
+
+echo "case: a new group outside the stopped group's tested ancestry dispatches"
+jq '.id = 50600000000' "$step_dir/train-run.json" > "$step_dir/prior-run.json"
+printf '%s\n' "$real_head" > "$step_dir/prior-head"
+real_prefix=$(real_commit "$real_tree_other" -p "$real_direct" \
+  -m "$(printf 'Member A\n\nTrain-Run: 50600000000\nTrain-Member: #301 %s' "$real_a")")
+real_c=$(real_commit "$real_tree_a" -p "$real_base" -m 'member C')
+real_d=$(real_commit "$real_tree_b" -p "$real_base" -m 'member D')
+real_stage_c=$(real_commit "$real_tree_a" -p "$real_base" -p "$real_c" -m 'Merge #303 into the group')
+real_other_head=$(real_commit "$real_tree_b" -p "$real_stage_c" -p "$real_d" -m 'Merge #304 into the group')
+real_msg_c=$(printf 'Member C\n\nTrain-Run: 50600000001\nTrain-Member: #303 %s' "$real_c")
+real_successor=$(real_commit "$real_tree_other" -p "$real_prefix" -m "$real_msg_c")
+printf '%s\n' "$real_other_head" > "$step_dir/train-head"
+jq --arg head "$real_other_head" '.head_sha = $head' "$step_dir/train-run.json" > "$step_dir/train-run.next"
+mv "$step_dir/train-run.next" "$step_dir/train-run.json"
+jq -n --arg a "$real_prefix" --arg c "$real_successor" --arg a_head "$real_a" --arg c_head "$real_c" '
+  {data:{repository:{
+    p301:{mergedAt:"fixture", mergeCommit:{oid:$a}, headRefOid:$a_head}, p302:{mergedAt:null},
+    p303:{mergedAt:"fixture", mergeCommit:{oid:$c}, headRefOid:$c_head}, p304:{mergedAt:null}
+  }}}' > "$step_dir/prior-pulls.json"
+real_step "$real_successor" "$real_prefix" "$real_msg_c" "$real_c" 303
+check "the successor over the stopped prefix starts main CI" "$(is "$dispatched" \
+  "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$real_prefix")"
+check "the successor identifies the stopped run" "$(contains "$(cat "$step_dir/summary")" 'the preceding run stopped before')"
 
 summary "the main bypass check's decision"

@@ -64,8 +64,11 @@ An abbreviated head cannot establish a member match.
 The hand train writes these trailers, and the merge bot writes the same pair at cutover.
 A trailer-free bot squash or stack follows the direct-merge path unless the queue or group tree already proves it tested.
 An interrupted group's verified members wait for the group's last landing when its staged member list is known.
+GitHub's merge records determine which staged pull requests have landed on main.
+The final-member check does not require those earlier commits to have train trailers.
 The last landing dispatches if the landing sequence was interrupted or its tree differs from the tested tree.
 If a group stops early, the next train dispatches unless it tested from that main tip.
+If the evidence cannot be read or the proof reaches its eight-minute deadline, the bypass logs why and dispatches main CI.
 The release check tests tree equality separately: it does not infer that every member's squash has the group's tested tree.
 The daily schedule tests main's tip, including tests no recent change reached, and runs the daily cache comparison.
 A schedule uses `ci-schedule-<run id>` as its concurrency group so it cannot replace a pending bypass dispatch at the same commit.

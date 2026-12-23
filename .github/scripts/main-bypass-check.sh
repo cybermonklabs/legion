@@ -663,8 +663,8 @@ def train_miss($claim; $run; $sha; $before; $main; $pulls):
     elif $run.memberEvidence.contiguous != true and $run.memberEvidence.incomplete == true then "defer"
     elif $run.memberEvidence.contiguous != true then
       "names \($named) and member #\($member.number) \($member.sha), but main after \($history[$k].sha) is not a continuous landing of that run"
-    elif $run.memberEvidence.incomplete == false and $run.headTree != $main[0].tree then
-      "completes \($named), but its main tree differs from the tested tree"
+    elif $run.memberEvidence.incomplete != true and $run.headTree != null and $run.headTree != $main[0].tree then
+      "names \($named), but its main tree differs from the tested tree and no member is proved outstanding"
     else null
     end;
 
