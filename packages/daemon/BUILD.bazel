@@ -77,7 +77,7 @@ go_vet(
     name = "go_vet_darwin",
     tag_sources = vet_tag_sources(PACKAGES),
     variants = {"darwin_arm64": [
-        "e2e,legion_prepush_fixture",
+        "e2e,legion_move_fixture,legion_prepush_fixture",
     ]},
 )
 
