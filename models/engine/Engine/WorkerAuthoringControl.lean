@@ -121,8 +121,15 @@ private theorem roundTrip (merge : OpaqueMerge.State) :
       (by intro h; cases h) rfl rfl rfl (by decide),
     switchEdge { issue with modeEpoch := 2, stepless := false } .a1 .a2 rfl rfl rfl
       (by intro h; cases h) rfl rfl (noPendingGrant _ rfl) (oldEffectCovered _ rfl rfl)⟩
-  exact .drain _ rfl (.complete _ _ 0 oldAddr oldStamp 0 ⟨by intro h; cases h, .a2, .a1, rfl⟩
-    ⟨rfl, rfl, rfl, by intro h; cases h⟩ rfl (show 0 < 1 by decide))
+  let s := down merge
+  have draining : NativeDrain.InDrain s.native.drain s.fleet 0 := by
+    refine ⟨?_, Mode.a2, Mode.a1, rfl⟩
+    exact (show OpaqueModeDrain.Process.running ≠ .crashed by decide)
+  have opened : NativeDrain.Open s.native.drain 0 oldAddr oldStamp := by
+    refine ⟨rfl, rfl, rfl, ?_⟩
+    intro impossible
+    cases impossible
+  exact .drain s rfl (.complete _ _ 0 oldAddr oldStamp 0 draining opened rfl (show 0 < 1 by decide))
     (by intro i h; cases h) (Or.inr (Or.inl rfl))
 
 private theorem noOldAuthorization (merge : OpaqueMerge.State) :
