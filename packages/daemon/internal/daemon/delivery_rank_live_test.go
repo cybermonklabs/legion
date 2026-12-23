@@ -443,8 +443,10 @@ func (r *rankProject) seedTree(issue scratchIssue, at phase.Phase) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	if _, err := st.Migrate(t.Context()); err != nil {
-		t.Fatalf("migrate the daemon store before seeding: %v", err)
+	if r.ownMigrations {
+		if _, err := st.Migrate(t.Context()); err != nil {
+			t.Fatalf("migrate the daemon store before seeding: %v", err)
+		}
 	}
 	p, err := claim.ProjectToken(r.cfg.Project)
 	if err != nil {
