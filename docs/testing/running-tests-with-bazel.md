@@ -72,7 +72,7 @@ So run the query where the repository loads, as in CI's browser image, and count
 
 ## Optional servers for a target
 
-`go_test`, `harness_test`, `deadline_test` (and so `with_tools_test`, which passes it on) and `bun_test` accept `services = ["postgres"]`, `["postgres_bun"]`, `["postgres_pg_stat"]`, `["seaweedfs"]`, `["nats"]`, `["nats_jetstream"]` or `["nats_jetstream_pool"]`, including combinations.
+`go_test`, `harness_test`, `deadline_test` (and so `with_tools_test`, which passes it on) and `bun_test` accept `services = ["postgres"]`, `["postgres_broker_template"]`, `["postgres_bun"]`, `["postgres_pg_stat"]`, `["seaweedfs"]`, `["nats"]`, `["nats_jetstream"]` or `["nats_jetstream_pool"]`, including combinations.
 `bazel/go/services.bzl` maps each name to its server and the environment variables its tests read.
 The macros wrap an opted-in target in a `rules_itest` `service_test`.
 They wait for its health checks before the test starts and stop its servers when the target ends.
@@ -88,6 +88,10 @@ That deadline is the part's own, else its base's: a shared part of a base whose 
 For a Bun target, the service wrapper runs `<name>_inner`, the manual sh_test of `bazel/bun/runner.sh` (of `bazel/tools/with-tools.sh` around it when the target names tools); the wrapper carries the runner's args and env, as a `harness_test`'s does, and both are built by `bazel/sh/defs.bzl`'s `service_runner_test`.
 `bun_test` also takes `tools` (`bazel/tools/defs.bzl`): `with_tools_test` runs the runner under `bazel/tools/with-tools.sh`, so the declared tools are first on `PATH` and in their variables before the runner copies anything.
 Bun 1.4.4's SQL client refuses a SCRAM verifier of fewer than 4,096 iterations, and the postgres service's server stores one; a Bun target names `postgres_bun` instead (`//bazel/postgres:server_bun`, the same server with its verifier at 4,096 iterations, and the same three variables), and `bun_test` refuses `postgres` and `postgres_pg_stat`.
+A Go target whose tests copy the broker's storetest template (`packages/envoy/internal/cipher/store/storetest`) names `postgres_broker_template` to find the template rather than build it: its server, `//bazel/postgres:server_broker_template`, starts on a copy of `//bazel/postgres:broker_template_cluster` (`postgres_server`'s `cluster`, which `bazel/postgres/pg_cluster_server.sh` starts), and gives the test `BROKER_TEST_DATABASE_URL` alone.
+That cluster is a build step's (`postgres_cluster`, `bazel/postgres/cluster.bzl`): `bazel/postgres/pg_cluster.sh` starts `pg_server.sh`'s server on a new cluster, on a Unix socket alone, `packages/envoy/internal/cipher/store/storetest/prebuilt` builds the template there by `storetest.URL` in a plain build, and the script writes the server's command-line settings into the cluster's `postgresql.auto.conf`, so a server on a copy runs as `pg_server.sh`'s does.
+The writer embeds the broker's migrations, so a change to them builds the cluster again.
+In a race test binary the build compiles libpg_query's WebAssembly module under the race detector, about 10 s on two idle CPUs and over 20 s on two loaded ones, while each test that needs the template waits for it in a parallel slot.
 A file a Bun target names in a `BUN_RUNNER_RUNFILE_ONLY_` variable, as `$(rlocationpath <label>)`, stays out of the runner's copy and is read through `TEST_SRCDIR`; `bun_test` writes `<name>_runfile_kinds`, each such file's kind as Bazel's `File.is_source` gives it, and `bazel/bun/runner.sh` refuses one that is a source file, which the copy would then hide.
 
 The wrapper drops the target's `requires-network` and `local` and runs in the sandbox with `block-network`, so under linux-sandbox its tests reach only the servers it started, on a loopback of their own.
