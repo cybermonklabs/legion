@@ -150,7 +150,7 @@ func TestLiveSocketsFollowTheEventsView(t *testing.T) {
 
 func TestLiveSocketURL(t *testing.T) {
 	for in, want := range map[string]string{
-		"http://127.0.0.1:18777":     "ws://127.0.0.1:18777/ws/live?web_build=dev",
+		"http://127.0.0.1:18777":   "ws://127.0.0.1:18777/ws/live?web_build=dev",
 		"https://dispatch.example": "wss://dispatch.example/ws/live?web_build=dev",
 	} {
 		if got, err := liveSocketURL(in); err != nil || got != want {

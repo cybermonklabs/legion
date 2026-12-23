@@ -21,9 +21,9 @@ func TestRouteMixRendersEachPlaceholder(t *testing.T) {
 	}
 	issue := seedIssue{Key: "LGA-7", ArtifactID: "artifact-1"}
 	want := map[string]bool{
-		"/api/v1/issues/LGA-7":                      true,
-		"/api/v1/issues?project=LGB":                true,
-		"/api/v1/artifacts/artifact-1/text":         false,
+		"/api/v1/issues/LGA-7":                         true,
+		"/api/v1/issues?project=LGB":                   true,
+		"/api/v1/artifacts/artifact-1/text":            false,
 		"/api/v1/references?to=dispatch%3A%2F%2FLGA-7": false,
 	}
 	for _, route := range mix.Routes {
@@ -123,13 +123,13 @@ func routeLoopSeed() *loopSeed {
 func TestLoopRouteMixRendersEachPlaceholder(t *testing.T) {
 	seed := routeLoopSeed()
 	for template, want := range map[string]string{
-		"/api/v1/issues/{key}/comments":                           "/api/v1/issues/LOOP-1/comments",
-		"/api/v1/search?q={search_term}&project={project}":        "/api/v1/search?q=alpha+beta&project=LOOP",
-		"/api/v1/search?q={status_term}&project={project}":        "/api/v1/search?q=resolved&project=LOOP",
-		"/api/v1/artifacts/{review_page_artifact_id}/text":        "/api/v1/artifacts/review-page/text",
+		"/api/v1/issues/{key}/comments":                             "/api/v1/issues/LOOP-1/comments",
+		"/api/v1/search?q={search_term}&project={project}":          "/api/v1/search?q=alpha+beta&project=LOOP",
+		"/api/v1/search?q={status_term}&project={project}":          "/api/v1/search?q=resolved&project=LOOP",
+		"/api/v1/artifacts/{review_page_artifact_id}/text":          "/api/v1/artifacts/review-page/text",
 		"/api/v1/issues/{key}/comments?artifact={part_artifact_id}": "/api/v1/issues/LOOP-1/comments?artifact=part-1",
-		"/api/v1/artifacts/{review_index_artifact_id}/text":       "/api/v1/artifacts/review-index/text",
-		"/api/v1/issues/{key}/artifacts/{part_slug}/text":         "/api/v1/issues/LOOP-1/artifacts/intro.md/text",
+		"/api/v1/artifacts/{review_index_artifact_id}/text":         "/api/v1/artifacts/review-index/text",
+		"/api/v1/issues/{key}/artifacts/{part_slug}/text":           "/api/v1/issues/LOOP-1/artifacts/intro.md/text",
 	} {
 		t.Run(template, func(t *testing.T) {
 			mix, err := parseRouteMix("loop", "1 loop agent GET "+template)
