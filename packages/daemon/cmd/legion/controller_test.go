@@ -451,7 +451,8 @@ if [ "$1" = models ]; then
   pwd -P >%[1]s/probe-cwd
   readlink /proc/self/fd/0 >%[1]s/probe-stdin
   if [ -f %[1]s/loaded-from ]; then
-    printf 'LEGION_PLUGIN_LOADED=yes\nLEGION_PLUGIN_LOADED_FROM=%%s\nLEGION_PLUGIN_ENVOY_INTERFACE=1\n' "$(cat %[1]s/loaded-from)" >&2
+    legion_interface=$(cat %[1]s/legion-interface 2>/dev/null || echo 1)
+    printf 'LEGION_PLUGIN_LOADED=yes\nLEGION_PLUGIN_LOADED_FROM=%%s\nLEGION_PLUGIN_ENVOY_INTERFACE=%%s\n' "$(cat %[1]s/loaded-from)" "$legion_interface" >&2
   else
     echo LEGION_PLUGIN_LOADED=no >&2
   fi
@@ -1126,7 +1127,7 @@ func TestControllerPromptPrintsTheAssembledText(t *testing.T) {
 				}
 				var out, errb bytes.Buffer
 				if code := run(context.Background(), args, &out, &errb); code != 0 || errb.Len() != 0 {
-					t.Fatalf("legion controller prompt = %d, stderr %q", code, errb)
+					t.Fatalf("legion controller prompt = %d, stderr %q", code, errb.String())
 				}
 				if got := out.String(); got != want+"\n" {
 					t.Errorf("controller prompt = %q, want %q", got, want+"\n")
@@ -1769,6 +1770,33 @@ func TestControllerStartRefusesLocallyBeforeTheRequest(t *testing.T) {
 		c.refused(fmt.Sprintf("pi-legion at %s (package 9.9.9) speaks daemon API contract %d; this daemon requires %d.",
 			manifest, api.DaemonAPIVersion()-1, api.DaemonAPIVersion()))
 		c.wantNoMintRequest()
+		c.wantNothingLaunchedOrWritten(c.defaultDir)
+	})
+	t.Run("the paired v11 plugins cannot replace the incumbent", func(t *testing.T) {
+		// The silent-start preview 527363da used this same manifest number
+		// as the old launcher that supplied LEGION_CONTROLLER_START_MESSAGE.
+		const beforeSilentStart = 397
+		const incumbent = "incumbent-controller"
+		d := newControllerDaemon(t)
+		ctx := context.Background()
+		generation := d.controller.mint([]byte("incumbent capability"))
+		if registered, err := d.controller.RegisterController(ctx, "demo", generation, incumbent, []byte("incumbent registration"), time.Now(), beforeSilentStart); err != nil || !registered {
+			t.Fatalf("seed incumbent = %t, %v", registered, err)
+		}
+		c := newControllerStart(t, d, controllerOptions{})
+		c.installPlugin(beforeSilentStart)
+		c.tells("legion-interface", "11")
+		c.loadsEnvoyAt("11")
+
+		code, _, stderr := c.run()
+		record, found, err := d.controller.Controller(ctx, "demo")
+		if err != nil || !found || record.Generation != generation || record.Session != incumbent {
+			t.Errorf("the old pair replaced the incumbent: found %t, generation %d, session %q, error %v", found, record.Generation, record.Session, err)
+		}
+		c.wantNoMintRequest()
+		if code != 1 || !strings.Contains(stderr, fmt.Sprintf("speaks daemon API contract %d; this daemon requires %d", beforeSilentStart, api.DaemonAPIVersion())) {
+			t.Fatalf("the old pair's refusal = %d, %q", code, stderr)
+		}
 		c.wantNothingLaunchedOrWritten(c.defaultDir)
 	})
 	// Each refusal of the load probe says what Oh My Pi did, launched as the controller launches

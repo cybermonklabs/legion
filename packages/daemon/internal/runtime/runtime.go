@@ -766,8 +766,8 @@ type PaneUserHelloChecker interface {
 
 // LaunchConfirmer is a runtime that keeps, on a cluster object of its own, the record of what each
 // generation of the project controller was started with, the role profile among it, and marks
-// that record confirmed once the daemon has accepted the generation's ready (internal/daemon's
-// controllerKeeper.ready). The Sandbox runtime implements it over the controller's address record
+// that record confirmed once the daemon accepts the generation's ready (`claimReadyHook` in
+// internal/daemon). The Sandbox runtime implements it over the controller's address record
 // (`legion.dev/addresses-controller`), which a deployment reads for the profile its running
 // controller came up on (docs/site/src/content/docs/legion/running-legion.md). A runtime that
 // keeps no such record (tmux) implements nothing here, and the daemon confirms the generation's

@@ -2171,11 +2171,11 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   claim's held task is dropped at its send: the issue left the task's phase, the task is an ask
   an older daemon queued for an update round, or a root architect's held task names nothing any
   more. A root
-  architect's catch-up opens with the same sentence, and the daemon-launched controller reads it
-  in front of its start message. Every turn cut off is told that its subagents and background
-  jobs are gone. A process whose newest activity report is older than the start of its last
-  turn is told the background work that report named, and that the daemon has no report of what
-  that turn started. A process in no turn that has no report of its last turn (it left no report,
+  architect's catch-up opens with the same sentence. A daemon-launched controller gets no startup
+  task. Its next addressed task can carry the note about the interrupted turn. Every turn cut off
+  is told that its subagents and background jobs are gone. A process whose newest activity report
+  is older than the start of its last turn is told the background work that report named,
+  and that the daemon has no report of what that turn started. A process in no turn that has no report of its last turn (it left no report,
   or only one older than that turn) is told that the daemon has no report of the background work
   of its last turn, and so that every subagent and background job it started is gone. Nothing to
   do; the agent checks what that work did before it repeats it.
