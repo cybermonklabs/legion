@@ -2,14 +2,8 @@
  * A subagent's own page, built on the `TaskTranscript` and `NestedMessage` of assistant-ui's
  * `task-card.aui.tsx` at commit 0d24bdb7bbcc51bba387a05439c3c0d0af413cf3:
  * https://github.com/assistant-ui/assistant-ui/blob/0d24bdb7bbcc51bba387a05439c3c0d0af413cf3/packages/ui/src/components/react/assistant-ui/elements/task-card.aui.tsx
- * It draws a subagent's own rows read-only through `ReadonlyThreadProvider`, each under its
- * role, with the parts the thread draws a turn with (`SessionTurnParts`), in the view's main
- * column rather than in a card, as Paseo opens a child and Happy Desktop opens its chat. The rows
- * come a page at a time from the history request for the subagent's transcript cursor, oldest
- * first, and the page before through its `earlier` cursor, in place of the element's nested
- * messages, which no frame carries. A row is a plain element rather than `MessagePrimitive.Root`,
- * whose `data-message-id` the thread's scrolling would take for one of its own turns
- * (`use-live-follow.ts`). Its classes are Dispatch's theme tokens.
+ * A row is a plain element rather than `MessagePrimitive.Root`, whose `data-message-id` the
+ * thread's scrolling would take for one of its own turns (`use-live-follow.ts`).
  *
  * Under assistant-ui's MIT License (its `LICENSE` file):
  *
@@ -83,13 +77,11 @@ const ROLE_LABELS = {
   user: "instruction",
 } as const;
 
-/** The status a row takes where its frame gives none: a row of a transcript is written. */
 const WRITTEN = { reason: "unknown", type: "complete" } as const;
 
 function NestedMessage(): ReactNode {
   const role = useAuiState((state) => state.message.role);
   const key = useAuiState((state) => turnKey(state.message.metadata.custom, state.message.id));
-  // A row whose parts all carry on a run of calls draws under the run, with no role of its own.
   const continued = useContinuedTurn(key);
   return (
     <div
@@ -109,21 +101,11 @@ const renderNested = () => <NestedMessage />;
 
 type TranscriptPages = InfiniteData<AgentStreamHistoryPageRead, string>;
 
-/** The key of a frame of a transcript's page where it is a row or a call's result
- *  (`transcriptKey`), else undefined. */
 function rowKey(frame: unknown): string | undefined {
   const read = readRenderableFrame(frame);
   return read?.kind === "message" || read?.kind === "tool-result" ? transcriptKey(read) : undefined;
 }
 
-/**
- * `held` with its newest page read again (`newest`): the rows of the newest page held from the
- * first that `newest` holds too give way to `newest`, and the rows before them and every older
- * page stay, so a change of a running subagent reads one page, not every page loaded. A `newest`
- * that holds the whole transcript, or that meets no row of the newest page held, as when more
- * rows came between two reads than a page holds, takes the place of every page held, and the
- * rows before it are the next "Load earlier rows" away.
- */
 function withNewest(held: TranscriptPages, newest: AgentStreamHistoryPageRead): TranscriptPages {
   const [first, ...older] = held.pages;
   const fresh = new Set(newest.frames.map(rowKey));
@@ -143,14 +125,6 @@ function subagentPagesKey(sessionId: string, cursor: string) {
   return ["agent-stream-transcript", sessionId, cursor] as const;
 }
 
-/**
- * A subagent's own rows from `cursor`, the cursor its entry carries, with a control for the page
- * before the oldest drawn. While the subagent runs, its newest page is read again each time its
- * entry in the `subagents` frame changes (`revision`, `withNewest`). Each of its calls draws the
- * subagents the session's list (`subagents`) names for it, since a subagent's own subagents are
- * listed there under its call that started them. `label` names the box the rows scroll in, a Tab
- * stop of its own while they run past it (`useNamedScrollers`).
- */
 function SubagentTranscript({
   cursor,
   label,
@@ -178,12 +152,10 @@ function SubagentTranscript({
     read.current = revision;
     const reading = new AbortController();
     const key = subagentPagesKey(sessionId, cursor);
-    // A read that fails leaves the rows as they are drawn: the child's next change reads again.
     void readAgentHistoryPage(sessionId, cursor, reading.signal).then(
       async (newest) => {
         if (queryClient.getQueryData(key) === undefined) {
-          // No first page is held, and a first read still out was asked before this change: this
-          // read takes its place.
+          // A first read still out was asked before this change: this read takes its place.
           await queryClient.cancelQueries({ exact: true, queryKey: key });
           queryClient.setQueryData<TranscriptPages>(key, { pageParams: [cursor], pages: [newest] });
         } else {
@@ -249,19 +221,6 @@ function SubagentTranscript({
   );
 }
 
-/**
- * A subagent's own page, which stands over the session's transcript in the view's main column
- * while it is open, as mockup a4 draws it: a row naming where the reader is, the page under it
- * (the session's transcript, or the page of the subagent that started this one) as the way back
- * to it, which leaves that page where the reader had it, then the subagent's title, kind of agent
- * and state as one mark and one word, whose live time, tool count and activity show in its pinned
- * row alone; its own to-do list where its runtime keeps one apart from the session's (Oh My Pi,
- * Codex); and its rows, read-only, where a subagent's row opens that subagent's page over this
- * one (`onOpen`). Escape goes back too, while this page is the one in front. A page under the
- * one in front is `hidden`. Its state is its entry's in the `subagents` frame (`live`) while the
- * frame holds it, else the one its row was opened with. Where its runtime records no transcript
- * of it, the page says so.
- */
 export function SubagentPage({
   child,
   front,
@@ -284,8 +243,7 @@ export function SubagentPage({
   subagents: readonly AgentStreamSubagent[] | undefined;
 }): ReactNode {
   const back = useRef<HTMLButtonElement>(null);
-  // The control that opened the page holds the focus as it first draws; closing the page, by
-  // its way back or Escape, gives the focus back to it.
+  // Read as the page first draws, so closing it gives the focus back to the control that opened it.
   const [opener] = useState(() => document.activeElement);
   useEffect(() => {
     back.current?.focus();
@@ -373,7 +331,6 @@ export function SubagentPage({
   );
 }
 
-/** A closed lock: what the read-only bar stands for. */
 function LockIcon(): ReactNode {
   return (
     <svg
@@ -392,9 +349,6 @@ function LockIcon(): ReactNode {
   );
 }
 
-/** What stands in the message box's place while a subagent's own page is open: no box, since
- *  words typed there would go to a session the reader is not looking at, and a muted line that
- *  says the page is read-only. */
 export function SubagentReadOnlyBar({ title }: { title: string }): ReactNode {
   return (
     <p

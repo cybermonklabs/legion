@@ -2257,6 +2257,10 @@ const SEED = Number(process.env.LIFECYCLE_SEED ?? 20261220);
 const RUNS = Number(process.env.LIFECYCLE_RUNS ?? 600);
 const LENGTH = 20;
 
+/** Sequences one row runs: at most about 15 s here, so a row ends well inside the package's 50 s
+ *  row deadline on a slower runner too. */
+const SEQUENCES_PER_ROW = 75;
+
 /** The storages a sequence runs under: a take-up reads the earlier process's records through the
  *  session's storage, so a sequence with a restart, or with another process that takes a session
  *  up (`foreign`), runs under file storage and SQL storage alike. */
@@ -2267,8 +2271,11 @@ function storagesOf(events: readonly Event[]): Storage[] {
 }
 
 describe("Oh My Pi's subagent lifecycle, under generated interleavings", () => {
-  test(`${RUNS} sequences from seed ${SEED} keep every invariant after every event`, () =>
-    everySequence());
+  for (let first = SEED; first < SEED + RUNS; first += SEQUENCES_PER_ROW) {
+    const last = Math.min(first + SEQUENCES_PER_ROW, SEED + RUNS) - 1;
+    test(`the sequences from seeds ${first} to ${last} keep every invariant after every event`, () =>
+      everySequence(first, last));
+  }
 });
 
 /** A fixed row's event: `step` with no idle gap and no hook lag, unless `timing` gives them. */
@@ -3411,9 +3418,9 @@ describe("Oh My Pi's subagent lifecycle, at the shortest sequences of another pr
   });
 });
 
-/** Runs `RUNS` sequences from `SEED`, then shrinks, for each signature, the sequence that broke it
- *  soonest, and reports it with its seed, and whether SQL storage broke it too. */
-async function everySequence(): Promise<void> {
+/** Runs the sequences from seeds `first` to `last`, then shrinks, for each signature, the sequence
+ *  that broke it soonest, and reports it with its seed, and whether SQL storage broke it too. */
+async function everySequence(first: number, last: number): Promise<void> {
   const failing = new Map<
     string,
     {
@@ -3424,8 +3431,7 @@ async function everySequence(): Promise<void> {
       readonly under: Set<Storage>;
     }
   >();
-  for (let index = 0; index < RUNS; index += 1) {
-    const seed = SEED + index;
+  for (let seed = first; seed <= last; seed += 1) {
     const events = generate(seed, LENGTH);
     const storages = storagesOf(events);
     for (const storage of storages) {

@@ -717,6 +717,7 @@ func assertRetroOwed(t *testing.T, pool *pgxpool.Pool, key string, run uint64, m
 	return start
 }
 
+// If this test fails because it is brittle, delete it.
 // The start of the retro after a close carries the agent of the run's last implementation step
 // (retro.go, retroAgentID): the identity a workflow start names its step's worker by. A run with an
 // implementation step of its own, a root run to implementing then a person's done, names it; a

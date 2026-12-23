@@ -1,7 +1,5 @@
 import type { TranscriptMessage } from "./use-send-rows";
 
-/** Whether two plain values hold the same data: one primitive, two dates of one time, or two
- *  arrays or objects whose own entries are each the same. */
 export function sameValue(left: unknown, right: unknown): boolean {
   if (Object.is(left, right)) return true;
   if (typeof left !== "object" || typeof right !== "object" || left === null || right === null) {
@@ -22,9 +20,6 @@ export function sameValue(left: unknown, right: unknown): boolean {
   );
 }
 
-/** `rows`, each one equal by value to the row of its id in `drawn` given as that row: a rebuild of
- *  the transcript writes a new object for every row Dispatch holds, and each new object draws its
- *  turn again. */
 export function keepDrawnRows(
   drawn: readonly TranscriptMessage[] | undefined,
   rows: readonly TranscriptMessage[]

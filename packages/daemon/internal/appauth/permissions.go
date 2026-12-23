@@ -76,7 +76,7 @@ import (
 // 2026-11-08 stood, because this file named the permission in neither set and GitHub mints a
 // token carrying what the request names. A deployment in token mode asks its command for no
 // permissions at all (tokencommand.go): its profiles file decides them, and the profiles
-// docs/deployment.md gives name this set (deployment_doc_test.go holds them to it).
+// docs/deployment.md gives name this set.
 var writePermissions = map[AppRole]map[string]string{
 	Implement: {"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "read", "statuses": "read", "workflows": "write"},
 	Review:    {"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "read", "workflows": "write"},
@@ -91,7 +91,7 @@ var writePermissions = map[AppRole]map[string]string{
 // installation granted less gets a lease that holds less. This package alone declares the set.
 // A daemon on token_command gets the release of the role's read profile in its place
 // (tokencommand.go), which the deployment's profiles file decides; the read profile
-// docs/deployment.md gives names this set (deployment_doc_test.go holds it to it).
+// docs/deployment.md gives names this set.
 //
 // The set is the most a read lease holds, and the only thing that holds it: the lease reaches
 // the repositories it names, as every token this package mints does, so what keeps a reading

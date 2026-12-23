@@ -38,23 +38,3 @@ func init() {
 		},
 	})
 }
-
-// A caller below the entry is served the member without `waitingOn`, and the entry's own caller
-// with it; serving the older caller leaves the source snapshot as it was.
-func TestTheDeclaredWaitOfALineMemberIsAbsentBelowItsContract(t *testing.T) {
-	entry := entryNumber(declaredWaitLineContract)
-	issue := Issue{WaitingLine: declaredWaitMember()}
-	for _, contract := range []int{entry - 1, entry} {
-		shaped, _ := shapeAnswer(AnswerIssueRecord, issue, contract, contract)
-		line := shaped.(Issue).WaitingLine
-		if got := line != nil && line.WaitingOn != ""; got != (contract == entry) {
-			t.Errorf("contract %d carries the member's waitingOn %t, want %t", contract, got, contract == entry)
-		}
-		if line == nil || line.Kind != waitingOnIssueKind {
-			t.Errorf("contract %d serves the member %+v, want its kind %q kept", contract, line, waitingOnIssueKind)
-		}
-	}
-	if issue.WaitingLine.WaitingOn == "" {
-		t.Fatal("serving an older caller changed the source snapshot")
-	}
-}

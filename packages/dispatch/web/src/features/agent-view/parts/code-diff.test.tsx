@@ -13,7 +13,6 @@ import { CodeDiff } from "./code-diff";
 
 const STYLESHEET = readFileSync(new URL("../../../styles.css", import.meta.url), "utf8");
 
-/** A highlighter worker whose ready handshake and answers the row gives itself. */
 class FakeWorker {
   static created: FakeWorker[] = [];
   sent: HighlightRequest[] = [];
@@ -65,8 +64,6 @@ const FILE: AgentStreamDiffFile = {
   path: "src/total.ts",
 };
 
-/** A token of `from` to `to` in the colours `#111111` and `#eeeeee`, its `style` written with a
- *  space after each colon, as a style sheet may write it. */
 function coloured(from: number, to: number): HighlightToken {
   return {
     dark: "#eeeeee",
@@ -77,8 +74,6 @@ function coloured(from: number, to: number): HighlightToken {
   };
 }
 
-/** Every request the diff sent the highlighter, each answered with `tokens` of it: the page's
- *  worker is sent its next request once it has answered the one before. */
 function highlighted(tokens: (request: HighlightRequest) => HighlightToken[]): HighlightRequest[] {
   const [worker] = FakeWorker.created;
   if (worker === undefined) throw new Error("the diff asked no highlighter");
@@ -93,7 +88,6 @@ function highlighted(tokens: (request: HighlightRequest) => HighlightToken[]): H
 
 test("an edit's diff draws each line in the colours the app's highlighter gives its file's language", () => {
   render(<CodeDiff file={FILE} />);
-  // `const` at the start of each side's two lines.
   const sent = highlighted(() => [0, 13].map((from) => coloured(from, from + 5)));
   expect(sent.map((request) => [request.language, request.text])).toEqual([
     ["typescript", "const a = 1;\nconst total = sum(a);"],
@@ -115,7 +109,6 @@ test("an edit's diff draws each line in the colours the app's highlighter gives 
   const stylesheet = document.createElement("style");
   stylesheet.textContent = STYLESHEET;
   try {
-    // The app's stylesheet draws a highlighted token in its colour for the reader's scheme.
     for (const [reader, colour] of [
       ["light", "#111111"],
       ["dark", "#eeeeee"],
@@ -180,7 +173,6 @@ test("a comment a removed line opens colours no added line after it", () => {
       }}
     />
   );
-  // A highlighter colours a block comment left open to the end of the text it reads.
   highlighted((request) => {
     const open = request.text.indexOf("/*");
     return open === -1 ? [] : [coloured(open, request.text.length)];
@@ -221,7 +213,6 @@ test("a comment a hunk opens and leaves open colours no line of the next hunk", 
       }}
     />
   );
-  // A highlighter colours a block comment left open to the end of the text it reads.
   highlighted((request) => {
     const open = request.text.indexOf("/*");
     return open === -1 ? [] : [coloured(open, request.text.length)];

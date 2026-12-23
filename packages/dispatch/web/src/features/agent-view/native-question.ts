@@ -1,5 +1,8 @@
 import { AGENT_STREAM_LIMITS } from "@legion/contracts/agent-stream";
-import type { AgentStreamQuestion, AgentStreamToolCallView } from "@legion/contracts/agent-stream-tools";
+import type {
+  AgentStreamQuestion,
+  AgentStreamToolCallView,
+} from "@legion/contracts/agent-stream-tools";
 
 const NON_ANSWER_INPUTS: Record<string, true> = {
   button: true,
@@ -78,10 +81,6 @@ const TAG_KIND: Readonly<Record<string, "block" | "inline">> = {
   var: "inline",
 };
 
-/**
- * Read the native form's words, not its values or controls.
- * The terminal parser does not use style, hidden or aria-hidden attributes to decide what to draw.
- */
 export function readNativeQuestion(argsText: string): string | undefined {
   if (argsText.length > AGENT_STREAM_LIMITS.toolChars) return undefined;
   let args: unknown;
@@ -94,7 +93,6 @@ export function readNativeQuestion(argsText: string): string | undefined {
   const { html } = args;
   if (typeof html !== "string") return undefined;
 
-  // Template contents are inert. Never attach the template or copy its nodes into the page.
   const template = document.createElement("template");
   template.innerHTML = html;
   const form = template.content.querySelector("form");
@@ -110,7 +108,6 @@ export function readNativeQuestion(argsText: string): string | undefined {
   function hasDetachedLabel(id: string): boolean {
     if (id === "") return false;
     if (labelTargets === undefined) {
-      // A control's DOM labels list need not find labels in inert template contents.
       labelTargets = new Set();
       for (const label of template.content.querySelectorAll("label[for]")) {
         if (label instanceof HTMLLabelElement && Node.prototype.contains.call(root, label)) {
@@ -174,17 +171,11 @@ export function readNativeQuestion(argsText: string): string | undefined {
   return hasField && blocks.length > 0 ? blocks.join("\n") : undefined;
 }
 
-/** A form's questions in its order, and how many more its publisher left out. */
 export interface QuestionForm {
   readonly questions: readonly AgentStreamQuestion[];
   readonly omitted?: number;
 }
 
-/**
- * The form a call puts to the person: its `question` view, or, for an older Oh My Pi plugin's
- * `ask` call (`byName`, `AgentToolArtifact.question`), which sends no kind, the words its terminal
- * draws of the form in its arguments (`readNativeQuestion`), whose choices are among those words.
- */
 export function callQuestions(call: {
   readonly argsText: string;
   readonly byName: boolean;

@@ -199,12 +199,6 @@ test("the live view's header holds the back link, the name, the live state and a
   }
 });
 
-// One row under the message box holds its parts, and at a laptop width it is one line:
-// every part of it shares that line, and the directory - the one part that stretches - is what
-// gives way when there is not room for all of it. The box has that width with the activity pane
-// closed: open, the pane takes 320 px of the view beside the box as well as the transcript (the
-// row after this one reads the row there). The width is set here for every project, so this row
-// reads the same claim wherever it runs and carries no phone tag.
 // SLOW(>=2s): a live view opened on the session's replay, then every part of the row measured
 // on screen.
 test("the row under the message box holds the facts and the controls on one line at 1440, shortening the directory first", async ({
@@ -259,10 +253,6 @@ test("the row under the message box holds the facts and the controls on one line
   }
 });
 
-// Beside the open activity pane the box is narrower than a laptop's, and the row may need two
-// lines: the directory still gives way first, every other part keeps its whole words, and a part
-// wraps only with the whole group it belongs to (the machine with its directory, the model with
-// its thinking), never one of a group's parts alone.
 // SLOW(>=2s): a live view opened on the session's replay, then every part of the row measured
 // on screen beside the pane.
 test("beside the activity pane at 1440, the row under the message box shortens the directory first and wraps only whole groups", async ({
@@ -382,23 +372,12 @@ test("at a phone width the facts wrap beside a ring that keeps the right edge @p
   }
 });
 
-/*
- * Where a reader stays as the thread changes width: the activity pane closed and opened, and a
- * window resize that takes the view across the width the pane needs (768 px). The block at the
- * reading line, a third of the way down the thread's scroller - a paragraph, a list item, a code
- * block or a held reasoning part, else the turn - keeps its top within one of its own lines of
- * where it stood, and a reader at the live end stays there. Every top is read against the
- * thread's own top, in painted frames, once it has stood still for three of them.
- */
-
 const INSIDE_ID = "01a0e812-0a06-7000-8000-000000000006";
 const BETWEEN_ID = "01a0e812-0a06-7000-8000-000000000007";
 const LIVE_END_ID = "01a0e812-0a06-7000-8000-000000000008";
 const SWITCH_ID = "01a0e812-0a06-7000-8000-000000000009";
 const HELD_ID = "01a0e812-0a06-7000-8000-00000000000a";
 
-/** The paragraphs of a turn's reasoning, each long enough that the column the closed pane leaves
- *  draws it on fewer lines, and each starting with words of its own that name it. */
 function reasoningOfTurn(turn: number): string[] {
   return Array.from(
     { length: 8 },
@@ -419,14 +398,11 @@ function questionOfTurn(turn: number): string {
   return `Question ${turn}: why did run ${turn} take longer than the run before it, and which of the two timeouts should change first?`;
 }
 
-/** The ids of one exchange's two turns: the person's question and the session's answer to it. */
 interface Exchange {
   readonly answer: string;
   readonly question: string;
 }
 
-/** Publishes the session's replay of `count` exchanges, each a person's question and then the
- *  session's turn of reasoning and answer, as the wire carries them. */
 async function seedExchanges(sessionID: string, title: string, count: number): Promise<Exchange[]> {
   const at = Date.parse("2026-12-22T09:00:00Z");
   const exchanges = Array.from({ length: count }, (_, turn) => ({
@@ -467,8 +443,6 @@ async function seedExchanges(sessionID: string, title: string, count: number): P
   return exchanges;
 }
 
-/** Opens the live view at 1440 by 900 with the activity pane open beside the thread, once the
- *  newest turn is drawn in the fonts it is read in, with every reasoning part open. */
 async function openBesidePane(page: Page, sessionID: string, newest: string): Promise<void> {
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto(livePath(sessionID));
@@ -496,28 +470,19 @@ async function openPane(page: Page): Promise<void> {
   await expect(view.getByTestId("agent-activity-pane")).toBeVisible();
 }
 
-/** A block of turn `turn`: the one whose text starts with `text`, or the turn itself where `text`
- *  is null. Its words name it again in a thread the view has drawn anew. */
 interface BlockName {
   readonly text: string | null;
   readonly turn: string;
 }
 
 interface BlockReading extends BlockName {
-  /** Whether the block is a held reasoning part's. */
   readonly held: boolean;
   readonly height: number;
-  /** The block's own computed line height: how far it may move. */
   readonly lineHeight: number;
-  /** The block's top below the thread's top. */
   readonly top: number;
-  /** The thread's width inside its scroller. */
   readonly width: number;
 }
 
-/** Reads the block at the thread's reading line, or the block `name` names wherever it stands, in
- *  painted frames until it has stood still for three of them. Each frame reads the thread the
- *  front view draws in it, so a scroller the view mounts again is read as well. */
 function readBlock(page: Page, name: BlockName | null): Promise<BlockReading> {
   return page.evaluate(
     ([front, named]) => {
@@ -588,10 +553,6 @@ function readBlock(page: Page, name: BlockName | null): Promise<BlockReading> {
   );
 }
 
-/** Scrolls the thread, as jumps of the reader's own, so that the block `name` names stands a few
- *  pixels above the reading line, and reads the block at the reading line then. The band may hold
- *  the turn's reasoning far from where the view opened: unless the row reads a held part, a first
- *  jump brings the turn on screen and waits for its parts to format. */
 async function readAt(page: Page, name: BlockName, held = false): Promise<BlockReading> {
   const thread = frontLiveView(page).getByTestId("agent-thread");
   if (!held) {
@@ -608,7 +569,6 @@ async function readAt(page: Page, name: BlockName, held = false): Promise<BlockR
   return reading;
 }
 
-/** Holds a block the reader was reading to the top it stood at, within one of its own lines. */
 function expectKept(before: BlockReading, after: BlockReading, when: string): void {
   expect
     .soft(
@@ -618,8 +578,6 @@ function expectKept(before: BlockReading, after: BlockReading, when: string): vo
     .toBeLessThanOrEqual(before.lineHeight);
 }
 
-/** How far short of the live end the thread stands, read in painted frames until it has stood
- *  still for three of them: its transcript's height less the scroller's, less its scroll. */
 function shortOfLiveEnd(page: Page): Promise<number> {
   return page.evaluate((front) => {
     const { promise, resolve } = Promise.withResolvers<number>();
@@ -643,9 +601,6 @@ function shortOfLiveEnd(page: Page): Promise<number> {
   }, FRONT_LIVE_VIEW);
 }
 
-// A reader inside a long turn: the paragraph of its reasoning at the reading line has paragraphs
-// of the same turn above it, which the column the closed pane leaves (807 px where it was 471)
-// draws on fewer lines, and the turn's top is above the thread's top.
 // @webkit: the engine's layout of a width change and the frames its resize observations and
 // scroll events arrive in, which decide whether the view's hold runs before the reader's line
 // has moved.
@@ -675,9 +630,6 @@ test("closing and opening the activity pane keeps the reasoning paragraph at the
   }
 });
 
-// A reader between two turns: the person's row at the reading line comes after a long turn of
-// the session's whose top is above the thread's top, and which the wider column draws hundreds of
-// pixels shorter.
 // @webkit: the engine's layout of a width change and the frames its resize observations and
 // scroll events arrive in, which decide whether the view's hold runs before the reader's line
 // has moved.
@@ -703,8 +655,6 @@ test("closing and opening the activity pane keeps the person's row at the readin
   }
 });
 
-// A reader at the live end stays there however the thread's width changes: the hold that keeps a
-// reader's line is for a reader away from the live end.
 // @webkit: the engine's layout of a width change and the frames its resize observations and
 // scroll events arrive in, which decide whether the view's hold runs before the reader's line
 // has moved.
@@ -735,10 +685,6 @@ test("closing and opening the activity pane keeps a reader at the live end there
   }
 });
 
-// The window narrows until the view is below the 768 px the pane needs, and widens again. The
-// thread changes width twice each way: with the window, and again a frame later, as the view
-// takes the pane away or draws it back. The block is named by its words, so a scroller the
-// switch mounts again is read as well.
 // @webkit: the engine's layout of a width change and the frames its resize observations and
 // scroll events arrive in, which decide whether the view's hold runs before the reader's line
 // has moved.
@@ -774,15 +720,6 @@ test("a window resize that takes the live view across 768 px keeps the reasoning
   }
 });
 
-// The band holds a reasoning part far from the reader as a block of fixed height
-// (`data-markdown-held`). A turn far from the live end opens in its held form, so the row first
-// brings the turn on screen, where it is drawn in full and stays full, and goes back to the live
-// end, where the band holds its part again at its drawn height. A jump puts the part at the
-// reading line, and the band's reports are held from before the jump, as in the frames before it
-// reports, so the part is still held as the pane closes and opens: the long turn above it draws
-// shorter in the wider column, its own held block takes the height of the wider column's
-// estimate, and it stays held, at its place, and back at its first height once the pane is open
-// again.
 // @webkit: the engine's layout of a width change and the frames its resize observations and
 // scroll events arrive in, which decide whether the view's hold runs before the reader's line
 // has moved.

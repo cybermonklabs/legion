@@ -18,15 +18,12 @@ function child(id: string, fields: Partial<AgentStreamSubagent> = {}): AgentStre
   return { id, state: "running", title: `Task ${id}`, toolCallId: "t1", ...fields };
 }
 
-/** The time each pinned row draws, in the list's order. */
 function times(): string[] {
   return screen
     .getAllByTestId("agent-pinned-subagent")
     .map((row) => row.querySelector(".tabular-nums")?.textContent ?? "");
 }
 
-// A running child's time is live: the list's one clock moves it each second, whatever frames
-// come, and stops once none of the children it shows runs.
 test("a running subagent's pinned time moves each second on the list's one clock, which stops once none of its subagents runs", async () => {
   jest.useFakeTimers();
   try {
@@ -36,7 +33,6 @@ test("a running subagent's pinned time moves each second on the list's one clock
       <PinnedSubagents foldFinished={false} frame={{ subagents: running }} onOpen={() => {}} />
     );
     expect(times()).toEqual(["5s", "5s"]);
-    // One clock for the list, not one for each running row.
     expect(jest.getTimerCount()).toBe(1);
     await tick(2_000);
     expect(times()).toEqual(["7s", "7s"]);
@@ -56,8 +52,6 @@ test("a running subagent's pinned time moves each second on the list's one clock
   }
 });
 
-// "N running" counts the subagents that run: those the frame lists as running, not those still
-// pending or ended, and those it left out with no recorded end, which it says to count as running.
 test("the pane's header and the subagents pill count as running those listed running and those left out that the frame counts so, never a pending one", () => {
   const frame: AgentStreamSubagentsFrame = {
     kind: "subagents",
@@ -71,8 +65,6 @@ test("the pane's header and the subagents pill count as running those listed run
   expect(subagentsWords(subagentCounts(frame))).toBe("6 subagents · 2 running");
 });
 
-// A subagent's state is one mark and one word, the same pair wherever the view shows it, and each
-// state has a mark of its own.
 test("each subagent state draws a mark of its own beside its word", () => {
   const states = ["pending", "running", "completed", "failed", "incomplete"] as const;
   render(
@@ -97,9 +89,6 @@ test("each subagent state draws a mark of its own beside its word", () => {
   expect(new Set(drawn.map(({ mark }) => mark)).size).toBe(states.length);
 });
 
-// The pane's container query and `useDrawnAtLeast`'s width are written apart, Tailwind reading a
-// class only as written whole, and must name one width, or for a range of views the pane and the
-// pills would both be gone or both stand.
 test("the pane's container query takes it away below the width the view reads for it", () => {
   render(
     <ActivityPane

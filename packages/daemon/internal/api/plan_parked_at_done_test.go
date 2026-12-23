@@ -26,6 +26,7 @@ import (
 // pull request merged: its todo starts a next change, whose first step takes no earlier
 // generation's plan, so the plan keeps its refusal and nothing waits at generation 0.
 func TestAPlanGivenBeforeARecordParkedAtDoneRunsAgainIsItsFirstStep(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-802"
 	const doc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d83"
 	// parkedAtDone records key in adoptionTree parked at done at generation 2 with status, which

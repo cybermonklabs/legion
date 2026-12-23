@@ -24,18 +24,9 @@ import { AgentRuntimeThread } from "./AgentRuntimeThread";
 import type { SendAgainControl, StopPresentation } from "./AgentThread";
 import { type AgentConversation, applyFrames, EMPTY_CONVERSATION } from "./conversation";
 
-/**
- * The live view as the page hands it a conversation and Dispatch's stored reads: each frame
- * builds the next conversation from the last, as the stream does, so a message no frame touches
- * keeps its object. A turn far from the reader draws its held form, which reads its message's
- * parts and marks: a held turn drawn again calls `heldWords` again, which the rows count.
- */
-
 const SESSION = "01a0e090-4848-7473-acc5-fc96e6a646d3";
 const VIEWER = "sami";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -53,8 +44,6 @@ const SEND_AGAIN: SendAgainControl = { pending: new Set(), press: () => {} };
 const STOP: StopPresentation = { control: undefined, outcome: undefined, unavailable: undefined };
 const MODES = ["steer"] as const;
 
-/** The view of `conversation` and `stored`, for `viewer`, or for a viewer not known yet (`null`),
- *  as before the page has read who is signed in. */
 function View({
   conversation,
   stored,
@@ -117,7 +106,6 @@ function message(id: string, body: string, overrides: Partial<Message> = {}): Me
   };
 }
 
-/** Where the streamed turns begin, after every stored message of the rows. */
 const STREAM_AT = Date.parse("2026-09-27T21:20:00Z");
 
 function turnFrame(
@@ -134,20 +122,16 @@ function said(seq: number, id: string, at: number, text: string, streaming = fal
   return turnFrame(seq, id, at, [{ text, type: "text" }], streaming);
 }
 
-/** More turns than the newest screenful (`FIRST_CARDS`), after `from`, so every turn before
- *  them is far from the reader and held. */
 function laterTurns(from: number): AgentStreamFrame[] {
   return Array.from({ length: 22 }, (_, index) =>
     said(from + index, `later-${index}`, STREAM_AT + 10_000 + index * 1_000, `Later ${index}.`)
   );
 }
 
-/** The newest turn, which the session is still writing. */
 function newest(seq: number, text: string): AgentStreamFrame {
   return said(seq, "newest", STREAM_AT + 100_000, text, true);
 }
 
-/** A call that starts the subagent `child`, with its result. */
 function startedCall(
   seq: number,
   turn: string,
@@ -198,12 +182,10 @@ function turnById(id: string): Element {
   return element;
 }
 
-/** The words `heldWords` was handed since the spy was last cleared. */
 function heldDraws(words: { mock: { calls: unknown[][] } }): unknown[] {
   return words.mock.calls.map(([text]) => text);
 }
 
-/** What a person's `!` line reports once it has run (`shellCommandReport`). */
 const SHELL_REPORT =
   "!cat missing.txt\n\n```\ncat: missing.txt: No such file or directory\n```\n\nThe command ended with exit status 1.";
 
@@ -255,13 +237,11 @@ test("a frame the session writes to its newest turn draws no held person, card o
   try {
     const before = applyFrames(EMPTY_CONVERSATION, [card, ...laterTurns(2), newest(30, "Writing")]);
     const view = render(<View conversation={before} stored={stored} />);
-    // The card says its stored message, so its row goes by that message's key.
     for (const id of ["dispatch:bob-m", "dispatch:reply-m", "dispatch:own-m", "dispatch:carol-m"]) {
       await waitFor(() => expect(viewport.observed()).toContain(turnById(id)));
       expect(turnById(id)).toHaveAttribute("data-turn-held", "");
     }
     expect(document.querySelector(`[data-message-id="${card.message.id}"]`)).toBeNull();
-    // Each is drawn as the stored message, its card included.
     expect(heldDraws(words)).toEqual(
       expect.arrayContaining([
         "Bob's stored words.",
@@ -372,7 +352,6 @@ test("a person's `!command` row a frame elsewhere leaves alone is not drawn agai
 test("a turn that swaps to its full form under the reader's line shows its answer's held words, not the raw Markdown its body holds while its parse is owed, until that body has formatted", async () => {
   const viewport = installIntersectionObserver();
   const worker = installFakeParseWorker();
-  // Long enough for the parse worker, so the body formats only once the row answers its parse.
   const answer = "**Heron.** A tall bird waits in the shallows.\n\n".repeat(60);
   const shown = () =>
     [...turnById("far").querySelectorAll("[data-markdown-pending], .dispatch-markdown")].filter(
@@ -437,15 +416,11 @@ test("a held turn whose calls make a folded run is estimated at its run's line, 
     );
     await waitFor(() => expect(viewport.observed()).toContain(turnById("calls")));
     expect(turnById("calls")).toHaveAttribute("data-turn-held", "");
-    // The words' one line, 20 px, and the run's line.
     expect((turnById("calls") as HTMLElement).style.containIntrinsicBlockSize).toBe("auto 64px");
   } finally {
     viewport.restore();
   }
 });
-
-// The rows below would catch a message kept past a change it must show: each change reaches a
-// turn drawn in full, and shows there.
 
 test("a subagents frame that changes a call's own child draws that child's new state", () => {
   const before = applyFrames(EMPTY_CONVERSATION, [
@@ -464,7 +439,6 @@ test("a subagents frame that changes a call's own child draws that child's new s
   expect(row()).toHaveAttribute("data-state", "completed");
 });
 
-/** A turn with one call of an older publisher's, which sends no status of its own. */
 const CALLED = turnFrame(1, "a1", STREAM_AT, [
   { text: "Reading the notes.", type: "text" },
   { argsText: "{}", toolCallId: "read-1", toolName: "read", type: "tool-call" },
@@ -507,8 +481,6 @@ test("a turn that ends draws its call that has no result as incomplete", () => {
 
 const BOB = { id: "bob", kind: "user" } as const;
 
-/** Each change of a stored message's Dispatch marks, the read before and after it, the viewer
- *  each read is drawn for, and what its row shows once it is drawn again. */
 const MARK_CHANGES: readonly [
   label: string,
   change: {

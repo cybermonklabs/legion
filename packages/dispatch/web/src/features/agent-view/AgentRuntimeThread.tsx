@@ -132,8 +132,6 @@ function borrowStreamIds(
   }
 }
 
-/** The stored message a tagged turn names: the one a read holds, else the viewer's own Send that
- *  Dispatch has made but no read holds yet. */
 function turnSource(turn: DispatchTurn, rows: ReconciledRows): Message | undefined {
   const slot = rows.byMessage.get(turn.dispatchMessageId);
   return (
@@ -142,12 +140,6 @@ function turnSource(turn: DispatchTurn, rows: ReconciledRows): Message | undefin
   );
 }
 
-/**
- * The cards whose stored message no read holds, while the view has no stored read yet: with
- * `hold`, they are left out of `stream`, so each is drawn once, in the form that read gives it;
- * once the wait for the read has passed its bound or failed, they are drawn under their sender
- * and named in `kept`, so each keeps that form when its stored message comes later.
- */
 function waitingCards(
   stream: readonly StreamMessage[],
   turns: ReadonlyMap<string, DispatchTurn>,
@@ -175,28 +167,13 @@ interface TranscriptInputs {
   readonly previous: readonly TranscriptMessage[] | undefined;
   readonly shellReports: StoredShellReports;
   readonly rows: ReconciledRows;
-  /** The cards drawn under their sender while the view waited for its first stored read
-   *  (`waitingCards`), by raw frame id, which keep that form. */
   readonly keptCards: ReadonlySet<string>;
-  /** The session's last replay said it streams the card of a Dispatch message
-   *  (`AgentStreamReplay.dispatchCards`). */
   readonly dispatchCards: boolean;
-  /** Dispatch's time as the page started the last stored read it made at a Send's accept window's
-   *  end that answered, or undefined before any did. */
   readonly windowRead: number | undefined;
   readonly sessionId: string;
   readonly viewer: string | undefined;
 }
 
-/** Match stored user messages with the streamed turns that reproduce their text or report
- *  their shell output. A tag alone is not enough: any bus client can publish one.
- *
- *  `holders` names the row each frame is drawn in, by the frame's raw id: the frame's own row,
- *  or the row that shows it in its stead - the Send row that holds it back or took its message,
- *  or the stored command whose report it repeats. History names turns by raw id, so a gap's line
- *  and a fetched turn's mark find their row here, whichever row that is. `staleAt` is the earliest
- *  Dispatch time at which a Send still waiting for its take will find that no frame can take it
- *  (`directTurnEnd`), so the page reads the stored message again then. */
 function mergeTranscript({
   dispatchCards,
   keptCards,
@@ -236,8 +213,6 @@ function mergeTranscript({
     return slot === undefined ? dispatchId(source.id) : sendRowId(slot.rowKey);
   }
 
-  /** A row of `source`: in the viewer's own Send row where the message is one of theirs, else as
-   *  the stored message (`storedContent`), under its author where that is not the viewer. */
   function addUser(message: TranscriptMessage, marks: DispatchMarks, source: Message): void {
     const withdrawn = withdrawnFromSession(source.deliveries, sessionId);
     const sourceMarks = withdrawn ? { ...marks, withdrawnBody: source.body } : marks;
@@ -250,8 +225,8 @@ function mergeTranscript({
       });
       return;
     }
-    // A session that does not say it streams the card of a Dispatch message, as an older plugin
-    // does not, may take the message as a card that no frame shows.
+    // An older plugin, which does not say it streams the card, may take the message as a card no
+    // frame shows.
     const end =
       dispatchCards || message.stream !== undefined
         ? false
@@ -379,7 +354,6 @@ function mergeTranscript({
     }
     if (!observedTakes.has(source.id)) observedTakes.set(source.id, frame.stream);
     if (slot === undefined && keptCards.has(frame.id)) {
-      // It says its message, so it stands for the stored copy, in the form it was first drawn.
       timeline.push(message);
       taken.add(source.id);
       continue;
@@ -537,9 +511,6 @@ export function AgentRuntimeThread({
   viewer,
   windowRead,
 }: {
-  /** How the page shows the session's to-do list and subagents: whether it draws the pills, at
-   *  which width, the subagents whose own pages stand over the transcript, and the session's
-   *  name the first of them goes back to (`AgentThread`). */
   activity: {
     readonly onOpenSubagents: (pages: readonly CallChild[]) => void;
     readonly openedSubagents: readonly CallChild[];
@@ -547,14 +518,10 @@ export function AgentRuntimeThread({
     readonly sessionName: string;
     readonly wide: boolean;
   };
-  /** The name the live region's announcements begin with, where the page shows more than one
-   *  live view (`AgentThread`). */
   announceAs?: string | undefined;
   /** The slash commands the composer completes, or undefined to offer none. */
   commands: readonly AgentStreamCommand[] | undefined;
   conversation: AgentConversation;
-  /** The session's last replay said it streams the card of a Dispatch message
-   *  (`AgentStreamReplay.dispatchCards`). */
   dispatchCards: boolean;
   empty: string;
   firstScreenReady: boolean;
@@ -571,9 +538,6 @@ export function AgentRuntimeThread({
   onPickMode: (mode: MessageDeliveryMode) => void;
   /** Hands `body` to the session as a write of its own, as the page's delivery mode stands. */
   onSend: (body: string, again?: string, press?: Event) => void;
-  /** Reads the stored messages again once a Send's accept window has ended. Resolves true once the
-   *  read answered and `windowRead` holds the time it started, false when it failed. One function
-   *  for the life of the page. */
   onWindowEnd: () => Promise<boolean>;
   /** Bumped once per message this viewer sent that the session accepted, so their own send takes
    *  them back to the live end (`AgentThread`'s `useLiveFollow`). */
@@ -598,8 +562,6 @@ export function AgentRuntimeThread({
   /** The signed-in human's login: their own messages read as theirs, every other one names its
    *  author. */
   viewer: string | undefined;
-  /** Dispatch's time as the page started the last read `onWindowEnd` made that answered, or
-   *  undefined before any did. */
   windowRead: number | undefined;
 }): ReactNode {
   const { messages: streamedMessages, plan, results, subagents, turn } = conversation;
@@ -621,8 +583,7 @@ export function AgentRuntimeThread({
   );
   const takes = useMemo(() => sendTakes(sessionId, viewer), [sessionId, viewer]);
   const [cardBoundPassed, setCardBoundPassed] = useState(false);
-  // The cards drawn before their stored read came. Only a commit adds to them, so a render React
-  // throws away keeps none.
+  // Only a commit adds to them, so a render React throws away keeps none.
   const [keptCards, setKeptCards] = useState<ReadonlySet<string>>(NO_KEPT_CARDS);
   const cards = useMemo(
     () =>
@@ -662,12 +623,6 @@ export function AgentRuntimeThread({
       windowRead,
     ]
   );
-  // A Send's accept window can end while the page receives nothing. The page then reads the
-  // stored message again, and the Send moves only on that read, so an accept the session made
-  // after the read before keeps it waiting for its take. A reading of Dispatch's clock can bring
-  // the end nearer, so each one arms the timer again; none renders the view. A read that answered
-  // gives the view a later `windowRead` and so a new `staleAt`; after one that failed the Send
-  // waits, and the next reading, which says Dispatch answers again, has the page read again.
   const { staleAt } = merged;
   useEffect(() => {
     if (staleAt === undefined) return;
@@ -709,9 +664,6 @@ export function AgentRuntimeThread({
     if (kept === undefined || kept.every((id) => keptCards.has(id))) return;
     setKeptCards(new Set([...keptCards, ...kept]));
   }, [kept, keptCards]);
-  // A card waits for the first stored read no longer than the request deadline, the bound the app
-  // puts on every wait for a read (`readWithinBound`): a read out that long may be paused offline
-  // or failing, and until it lands every row it brings is missing as well.
   const heldCard = cards?.heldCard === true;
   useEffect(() => {
     if (!heldCard) return;

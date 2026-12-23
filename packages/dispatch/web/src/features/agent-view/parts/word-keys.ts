@@ -1,5 +1,3 @@
-/** Each of `items`, which carry no id, with a key of its own: its words (`words`) and how many
- *  earlier items say the same, so an item keeps its key when another comes before it. */
 export function keyedByWords<T>(
   items: readonly T[],
   words: (item: T) => string

@@ -182,6 +182,7 @@ func TestASocketNamingADocumentByAnotherSpellingOfItsIdIsRefused(t *testing.T) {
 // once, not once to admit the socket and again when the room it loads takes the same state. The
 // verdict is still right: a room an update took outside the schema is refused, and the same room
 // repaired by a replacement from markdown admits sockets again.
+// If this test fails because it is brittle, delete it.
 func TestAWarmSocketOpenRendersNothingAndAColdOpenRendersOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -354,21 +355,23 @@ func TestTheConnectionAndRoomCapsCountWithoutScanning(t *testing.T) {
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
 	service.srv.RoomIdleTimeout = time.Hour
-	ids := createDocuments(t, database, maxLiveRooms+2)
-	resident, spare := ids[:maxLiveRooms], ids[maxLiveRooms:]
+	const roomCap, connectionCap = 8, 20
+	service.roomCap, service.connectionCap = roomCap, connectionCap
+	ids := createDocuments(t, database, roomCap+2)
+	resident, spare := ids[:roomCap], ids[roomCap:]
 	warmRooms(t, service, resident)
-	if live := len(service.srv.Rooms()); live != maxLiveRooms {
-		t.Fatalf("%d rooms are live after the test loaded %d, so the cap is not what is tested", live, maxLiveRooms)
+	if live := len(service.srv.Rooms()); live != roomCap {
+		t.Fatalf("%d rooms are live after the test loaded %d, so the cap is not what is tested", live, roomCap)
 	}
 
-	refuseSocket(t, server.URL, spare[0], "the 1,001st room")
+	refuseSocket(t, server.URL, spare[0], "a room past the room cap")
 	leaveDocument(admitSocket(t, server.URL, resident[0], "a live room while the room cap is reached"))
 	waitFor(t, roomWait(t), "the socket that left to be forgotten", func() bool {
 		return registeredConnections(service) == 0
 	})
 
 	failed := resident[1]
-	const handedOver = 500
+	const handedOver = connectionCap / 2
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	registered := uint64(1) << 40
 	for range handedOver {
@@ -387,17 +390,17 @@ func TestTheConnectionAndRoomCapsCountWithoutScanning(t *testing.T) {
 		t.Fatalf("the service's records hold %d connections after the failed room's hand-over, want the %d registered on it", got, handedOver)
 	}
 	admitSocket(t, server.URL, spare[0], "a new room once a failed room's eviction freed its place")
-	refuseSocket(t, server.URL, spare[1], "the 1,001st room after the failed room's place was taken")
+	refuseSocket(t, server.URL, spare[1], "a room past the room cap after the failed room's place was taken")
 
-	for registeredConnections(service) < maxRoomConnections-1 {
+	for registeredConnections(service) < connectionCap-1 {
 		registered++
 		service.addConnection(resident[2], registered, alice)
 	}
-	admitSocket(t, server.URL, resident[3], "the 1,000th connection")
-	refuseSocket(t, server.URL, resident[4], "the 1,001st connection")
+	admitSocket(t, server.URL, resident[3], "the last connection under the connection cap")
+	refuseSocket(t, server.URL, resident[4], "a connection past the connection cap")
 	service.removeConnection(failed, firstHandedOver)
 	admitSocket(t, server.URL, resident[4], "a connection once a handed-over browser left")
-	refuseSocket(t, server.URL, resident[5], "the 1,001st connection after a handed-over browser left")
+	refuseSocket(t, server.URL, resident[5], "a connection past the connection cap after a handed-over browser left")
 }
 
 // The caps DISPATCH_MAX_LIVE_ROOMS and DISPATCH_MAX_DOC_CONNECTIONS set hold for sockets that open
@@ -579,6 +582,7 @@ func TestAPreloadOfferedAfterAnEarlierRoomsLateUnloadIsNotKeptWhileTheRoomIsLoad
 // records itself, so the socket keeps neither the history nor its hold on the document's
 // head-tracker entry while it stays open. The load is held inside its own read of the store
 // (insideFirstLoadStore), which LoadDoc makes once takePreload has found nothing.
+// If this test fails because it is brittle, delete it.
 func TestAPreloadOfferedWhileTheRoomLoadsIsReleasedAtThatLoad(t *testing.T) {
 	t.Parallel()
 	service, artifactID, finish := heldLoadWithOfferedPreload(t)

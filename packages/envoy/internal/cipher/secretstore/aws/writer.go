@@ -1,9 +1,3 @@
-// The writer the agent-secrets CLI writes AWS Secrets Manager with: the Secrets Manager calls its
-// secret forms make, under the AWS sign-in the command's environment gives it (signin.go),
-// whatever principal that is, a person's or a machine's: Secrets Manager's own IAM decides what
-// it may read and write. The one check is the one that refuses a read or a write under a sign-in
-// in another account than the broker's.
-
 package aws
 
 import (

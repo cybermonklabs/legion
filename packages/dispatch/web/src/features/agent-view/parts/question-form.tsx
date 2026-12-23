@@ -23,7 +23,6 @@ function QuestionWords({ question }: { question: AgentStreamQuestion }): ReactNo
   );
 }
 
-/** A form's questions, in its order, and how many more its publisher left out. */
 export function FormWords({ form }: { form: QuestionForm }): ReactNode {
   return (
     <>
@@ -35,8 +34,6 @@ export function FormWords({ form }: { form: QuestionForm }): ReactNode {
   );
 }
 
-/** A question that waits for the person in the session's own terminal, and how to answer it
- *  from here. `titled` where the call's header does not already say it is a question. */
 export function QuestionNotice({
   form,
   titled,

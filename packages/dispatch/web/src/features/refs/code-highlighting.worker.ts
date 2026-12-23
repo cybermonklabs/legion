@@ -21,8 +21,6 @@ export interface HighlightToken extends CodeToken {
 export type HighlightAnswer = { tokens: HighlightToken[] } | { error: string };
 export type HighlightReply = WorkerReply<HighlightAnswer>;
 
-// Explicit imports keep unrelated grammars out of the build. Dependencies embedded in a
-// grammar (for example C in C++) load with that grammar, not with the first route.
 const grammars = {
   lean4: () => import("shiki/langs/lean4.mjs"),
   c: () => import("shiki/langs/c.mjs"),

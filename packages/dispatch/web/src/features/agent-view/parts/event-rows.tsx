@@ -46,20 +46,15 @@ function eventPreviewEnd(body: string): number {
   return end > 0 && (body.codePointAt(end - 1) ?? 0) > 0xffff ? end - 1 : end;
 }
 
-/** A delivered message's body cut to its preview. */
 function previewWords(body: string): string {
   const end = eventPreviewEnd(body);
   return end < body.length ? `${body.slice(0, end)}…` : body;
 }
 
-/** The words an event row shows of its event before a press opens it, apart from its sender's
- *  (`EVENT_ROWS`). */
 export function eventWords(data: AgentEventData): string {
   return EVENT_ROWS[data.kind].words(data.body);
 }
 
-/** An event's words as the stream wrote them: the literal host draws their characters, never
- *  Markdown read from them. */
 function EventWords({ markdown, cut }: { markdown: string; cut: boolean }): ReactNode {
   const turnHoldsTheLine = useContext(TurnHoldsTheLine);
   return (
@@ -73,17 +68,12 @@ function EventWords({ markdown, cut }: { markdown: string; cut: boolean }): Reac
   );
 }
 
-/** The sender line of a message delivered to the agent: a delivered event's card's, and that of
- *  a message Dispatch holds (`StoredMessagePart`). */
 export const SENDER_LINE = `mb-1 text-xs font-semibold whitespace-pre-wrap [overflow-wrap:anywhere] ${textSecondaryOnCanvas}`;
 
-/** A delivered message's body, in a monospace block where the event says it is code. */
 function eventBodyClass(code: boolean): string {
   return `${HELD_TEXT} ${code ? "font-mono text-xs" : ""}`;
 }
 
-/** A message delivered to the agent (`AgentEventData`): its sender, and its body, which folds to
- *  a preview past `EVENT_PREVIEW_LINES` lines or `EVENT_PREVIEW_CHARS` characters, in a card. */
 function FoldedEvent({ data }: { data: AgentEventData }): ReactNode {
   const { body, code, source } = data;
   const [expanded, setExpanded] = useState(false);
@@ -116,8 +106,6 @@ function FoldedEvent({ data }: { data: AgentEventData }): ReactNode {
   );
 }
 
-/** A delivered message in its turn's held form: its sender, and its body's `words` as the folded
- *  card shows them, with their formatting owed, in a card `width` px wide. */
 function heldDelivered(
   { body, code, source }: AgentEventData,
   words: string,
@@ -142,12 +130,9 @@ function heldDelivered(
   };
 }
 
-/** A notice's line and the class its sender is named in. */
 const NOTICE_LINE = "flex min-w-0 items-center gap-2";
 const NOTICE_SOURCE = `shrink-0 font-medium ${HELD_TEXT}`;
 
-/** A runtime notice (`AgentEventData`): one muted line that names what sent it, with the first
- *  line of its words cut to the line, and its exact words one press away. */
 function NoticeLine({ data }: { data: AgentEventData }): ReactNode {
   const { body, source } = data;
   const [expanded, setExpanded] = useState(false);
@@ -188,8 +173,6 @@ function NoticeLine({ data }: { data: AgentEventData }): ReactNode {
   );
 }
 
-/** A notice in its turn's held form: its sender and the first line of its words, `words`, cut to
- *  the line. */
 function heldNotice({ source }: AgentEventData, words: string): Held {
   return {
     height: XS_LINE_PX,
@@ -204,12 +187,9 @@ function heldNotice({ source }: AgentEventData, words: string): Held {
   };
 }
 
-/** A compaction's divider and the class its sender is named in. */
 const DIVIDER = `flex items-center gap-2 text-xs ${textMutedOnCanvas}`;
 const DIVIDER_SOURCE = `max-w-full shrink-0 font-medium ${HELD_TEXT}`;
 
-/** A compaction: a divider that names what sent it and opens to the summary the runtime kept;
- *  one that kept none, as Codex's encrypted one, is the divider alone. */
 function CompactionEvent({ data: { body, source } }: { data: AgentEventData }): ReactNode {
   const [expanded, setExpanded] = useState(false);
   const sourceId = useId();
@@ -246,7 +226,6 @@ function CompactionEvent({ data: { body, source } }: { data: AgentEventData }): 
   );
 }
 
-/** A compaction in its turn's held form: the divider that names what sent it. */
 function heldCompaction({ source }: AgentEventData): Held {
   return {
     height: XS_LINE_PX,
@@ -260,10 +239,6 @@ function heldCompaction({ source }: AgentEventData): Held {
   };
 }
 
-/** Each kind of event row: the words it shows of its event before a press opens it, apart from
- *  its sender's - a delivered message's body cut to its preview, a notice's first line, and none
- *  of a compaction, whose divider names only its sender - its full row, and its held row, the
- *  words given, in a column `width` px wide. */
 const EVENT_ROWS: Readonly<
   Record<
     AgentEventKind,
@@ -283,26 +258,20 @@ const EVENT_ROWS: Readonly<
   },
 };
 
-/** An event's row in its turn's held form, in a column `width` px wide (`EVENT_ROWS`). */
 export function heldEvent(data: AgentEventData, width: number | null): Held {
   return EVENT_ROWS[data.kind].held(data, eventWords(data), width);
 }
 
-/** A runtime event's or an Envoy card's words (`AgentEventData`), drawn by its kind. */
 const EventPart: DataMessagePartComponent<AgentEventData> = ({ data }) => {
   const kind: AgentEventKind = data.kind;
   const { Row } = EVENT_ROWS[kind];
   return <Row data={data} />;
 };
 
-/** A module constant: `MessagePrimitive.Parts` draws a part again whenever the `data` it is
- *  given is a new object. */
 const EVENT_PARTS = {
   data: { by_name: { [AGENT_EVENT_PART]: EventPart, [AGENT_IMAGES_PART]: ImagesPart } },
 };
 
-/** An event row. A notice that a run of subagent calls holds (`thread-runs.ts`) draws in the
- *  run's box, with no gap of its own above it. */
 export function EventMessage({ kind, turn }: { kind: AgentEventKind; turn: string }): ReactNode {
   return (
     <EventFrame continued={useContinuedTurn(turn)} kind={kind} turn={turn}>

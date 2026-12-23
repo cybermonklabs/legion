@@ -46,30 +46,8 @@ import {
   XS_LINE_PX,
 } from "./turn-frames";
 
-/**
- * The held form of a turn that has not yet come near the reader (`HeldTurn`, `full-turns.tsx`):
- * one element, the frame its full form draws (`turn-frames.tsx`), its root carrying the marks the
- * follow hook and the near watch read and `data-turn-held`. Every word the full form shows is
- * plain text, line breaks kept, each part in its `TurnPart` as its own module holds it beside its
- * full component: the author line, an answer's and a reasoning part's words without their
- * Markdown marks (`heldWords`), each reference the page's cache names drawn by that name where
- * the full form names it, once its turn has settled, and drawn again as a read it was named from
- * answers anew (`useCachedReferenceNames`), the reasoning muted beside a bar, each call one muted
- * line, an event's sender and the words its row shows; no per-message state, no Markdown and no
- * control.
- * Its text blocks say their formatting is owed (`data-markdown-pending`), and its reasoning blocks
- * that they are held (`data-markdown-held`), as a held reasoning part's block does
- * (`ReasoningBody`). Why its words are drawn as plain text is the reading list's
- * `agent-turn-held` (`DISPATCH_READING_SURFACES`). A page of earlier turns lands in one commit of
- * held forms, each reading its message's parts and the marks it is drawn by once, each sized at
- * the height its words are estimated to take (`heldBox`) until it is laid out ahead of the reader
- * (`useLaidOutAhead`).
- */
-
 type Content = ThreadMessage["content"];
 
-/** Each part `held` draws of `content` in its `TurnPart`, and the height they are estimated to
- *  take together. */
 function heldParts(
   content: Content,
   held: (part: Content[number]) => Held | null
@@ -88,9 +66,6 @@ function heldParts(
   return { height, nodes };
 }
 
-/** A part of a turn the session wrote, held, in a column `width` px wide, its references drawn by
- *  the `names` known, none while the session writes it, its calls by the thread's `runs`: a
- *  picture draws nothing, having no words. */
 function heldSessionPart(
   part: Content[number],
   width: number | null,
@@ -110,8 +85,6 @@ function heldSessionPart(
   }
 }
 
-/** A part of a person's message, or of a reply through Dispatch, held, in a column `width` px
- *  wide, its references drawn by the `names` known: a picture draws nothing, having no words. */
 function heldPersonPart(
   part: Content[number],
   width: number | null,
@@ -134,7 +107,6 @@ function heldPersonPart(
   }
 }
 
-/** A person's or a reply's parts, held, or the deleted line in their place (`deletedInPlace`). */
 function useHeldPersonParts(width: number | null): { height: number; nodes: ReactNode[] } {
   const content = useAuiState((state) => state.message.content);
   const { deleted } = useCorrection();
@@ -145,14 +117,10 @@ function useHeldPersonParts(width: number | null): { height: number; nodes: Reac
     : { height: XS_LINE_PX, nodes: [<DeletedBody deleted={inPlace} key={0} />] };
 }
 
-/** A held turn's box: as tall as its words are estimated to take while the browser skips their
- *  layout far from the screen, so a page of earlier turns lands with none of theirs laid out,
- *  and as tall as its words once they are laid out, so no estimate cuts one off (`HELD_BOX`). */
 function heldBox(height: number): CSSProperties {
   return { containIntrinsicBlockSize: `auto ${height}px` };
 }
 
-/** The held root a frame draws: `root`, its box at its estimate `height`. */
 type HeldBox = (height: number) => HeldRoot;
 
 function HeldPersonTurn({ box, turn }: { box: HeldBox; turn: string }): ReactNode {
@@ -235,10 +203,6 @@ function HeldEventTurn({
   );
 }
 
-/** A turn of `kind` that has not come near the reader, in its held form, until it comes near.
- *  It reads its message's parts and the marks it is drawn by, which keep their objects while the
- *  message is unchanged, so a frame written to another turn draws it again no more than its list
- *  does. */
 export const HeldTurn = memo(function HeldTurn({
   kind,
   turn,

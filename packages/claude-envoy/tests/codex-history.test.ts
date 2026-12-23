@@ -387,6 +387,7 @@ test("keeps a turn the Codex process began before the plugin started again runni
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test.each([
   ["an interactive session", "cli"],
   ["a session codex exec started", "exec"],

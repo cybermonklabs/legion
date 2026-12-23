@@ -1,24 +1,3 @@
-/** What the rows of the live view's parts page share (`e2e/agent-view-parts.e2e.ts`, and the parts
- *  rows of `e2e/visual.e2e.ts`): the sessions, the seed of their replays and of the image's bytes,
- *  the page's view of the parts session alone or in a 390 px pane of a split view, and the
- *  viewport that holds its whole thread for a picture.
- *
- *  Nothing here reaches `./psql`, which the visual layer's container does not hold: `./agents` and
- *  `./api` reach the fake Envoy and the server's test hooks over HTTP alone.
- *
- *  What the page draws is read through these hooks, which the view gives each part:
- *  - `[data-tool-call-id="<toolCallId>"]`: the element that draws one call, of any kind, and
- *    inside it the call's header, `[data-testid="agent-tool-header"]`, or its row: a to-do
- *    update's `[data-testid="agent-plan-row"]`, and each subagent's
- *    `[data-testid="agent-subagent-row"][data-subagent-id="<id>"]`;
- *  - `[data-testid="agent-tool-group-toggle"]`: the line a run of calls folds under;
- *  - `[data-testid="agent-activity-pane"]`, and the pills `[data-testid="agent-todo-pill"]` and
- *    `[data-testid="agent-subagents-pill"]`, whose list opens below 768 px as the sheet
- *    `[data-testid="agent-activity-sheet"]`, the package's Dialog in the page's body: where the
- *    view pins the to-do list and the subagents;
- *  - `[data-testid="agent-subagent-page"]` and `[data-testid="agent-subagent-read-only"]`: a
- *    subagent's own page and the bar in the message box's place while it is open. */
-
 import {
   AGENT_STREAM_PROTOCOL,
   type AgentStreamFrame,
@@ -39,11 +18,11 @@ import { type FakeSession, setLiveSessions } from "./agents";
 import { baseUrl, publishAgentStreamFrame, publishAgentStreamHistory, userHeaders } from "./api";
 import { settledValue } from "./settled";
 
-/** The tallest viewport a picture of the whole thread takes, under Chromium's capture limit. */
+/** Under Chromium's capture limit. */
 const TALLEST_VIEWPORT = 16_000;
 
-/** The parts session, and the session the split view shows beside it. No `last_seen`: the fake
- *  Envoy stamps each read with its own time, so neither ages while a row runs. */
+/** No `last_seen`: the fake Envoy stamps each read with its own time, so neither ages while a row
+ *  runs. */
 export const PARTS_SESSIONS: readonly FakeSession[] = [
   {
     capabilities: ["aside", "btw", "steer"],
@@ -63,12 +42,10 @@ export const PARTS_SESSIONS: readonly FakeSession[] = [
   },
 ];
 
-/** A replay as the session answers the relay's replay request. */
 export function replayOf(sessionId: string, frames: readonly AgentStreamFrame[]) {
   return { frames, session_id: sessionId, v: AGENT_STREAM_PROTOCOL };
 }
 
-/** The session beside the parts session: one exchange, so its pane is no empty view. */
 const BESIDE_FRAMES: readonly AgentStreamFrame[] = [
   {
     kind: "message",
@@ -96,13 +73,6 @@ const BESIDE_FRAMES: readonly AgentStreamFrame[] = [
   },
 ];
 
-/**
- * Lists both sessions (beside `others`, which a caller keeps listed) and sets what each answers
- * its replay with: the parts session the first state of `conversation`, with its `turn`, `plan`
- * and `subagents` frames in the replay's tail, as a publisher keeps them; the image's one piece,
- * answered on a history request for its cursor; and ChronicPerch's own rows, on one for its
- * transcript's.
- */
 export async function seedParts(
   conversation: PartsConversation,
   subagents: "one" | "several",
@@ -132,8 +102,8 @@ export async function seedParts(
     session_id: PARTS_SESSION_ID,
     v: AGENT_STREAM_PROTOCOL,
   };
-  // The history hook stores the bytes it is posted unread, which `publishAgentStreamHistory`
-  // cannot post: it writes a page of turns alone, and the image's answer carries `image`.
+  // `publishAgentStreamHistory` writes a page of turns alone, and the image's answer carries
+  // `image`; the hook stores the bytes it is posted unread.
   const hook = new URL(`/api/v1/agents/${PARTS_SESSION_ID}/stream/_test/publish`, baseUrl);
   hook.search = new URLSearchParams({ as: "history", before: PARTS_IMAGE.cursor }).toString();
   const response = await fetch(hook, {
@@ -148,20 +118,14 @@ export async function seedParts(
   }
 }
 
-/** The parts session's live view, whichever pane holds it. */
 export function partsView(page: Page): Locator {
   return page.locator(`[data-testid="agent-live-view"][data-session-id="${PARTS_SESSION_ID}"]`);
 }
 
-/** The element that draws the call `toolCallId` in the parts session's thread. */
 export function callOf(page: Page, toolCallId: string): Locator {
   return partsView(page).getByTestId("agent-thread").locator(`[data-tool-call-id="${toolCallId}"]`);
 }
 
-/** Waits until the thread draws a row of each message the first state's replay holds, and every
- *  picture in it has drawn its bytes: the scope every row's reading of the parts stands on. A
- *  picture holds a loaded `img` only once its bytes are drawn, so one that drew its failed state
- *  fails the wait. */
 export async function expectPartsDrawn(page: Page, conversation: PartsConversation): Promise<void> {
   const rows = partsView(page).getByTestId("agent-thread").locator("[data-message-id]");
   await expect
@@ -185,17 +149,12 @@ export async function expectPartsDrawn(page: Page, conversation: PartsConversati
     .toBe(true);
 }
 
-/** The width the parts session's view is drawn at now. */
 export function viewWidth(page: Page): Promise<number> {
   return partsView(page).evaluate((view) => view.getBoundingClientRect().width);
 }
 
-/**
- * Opens the split view with the parts session in the right pane and drags the line between the
- * panes as far right as it goes, which leaves the right pane at `MIN_PANE_WIDTH`
- * (`paneWidths` in `web/src/features/agent-view/workspace-width.ts`). The viewport is widened
- * first: at the projects' 1280 px the panes' area holds less than two panes.
- */
+/** At the projects' 1280 px the panes' area holds less than two panes, so the viewport widens
+ *  first. */
 export async function openPartsPane(page: Page): Promise<void> {
   const viewport = page.viewportSize();
   if (viewport === null) throw new Error("the page has no viewport to widen");
@@ -203,7 +162,6 @@ export async function openPartsPane(page: Page): Promise<void> {
   await page.goto(`/agents/${BESIDE_SESSION_ID}/live?beside=${PARTS_SESSION_ID}`);
   const divider = page.getByTestId("agent-pane-divider");
   await expect(divider).toBeVisible();
-  // The wait above drew the element, and a drawn element has a box, so the box is there.
   const box = await divider.boundingBox();
   if (box === null) throw new Error("the line between the panes has no box");
   const y = box.y + box.height / 2;
@@ -218,11 +176,8 @@ export async function openPartsPane(page: Page): Promise<void> {
     .toBe(MIN_PANE_WIDTH);
 }
 
-/**
- * Grows the viewport, at its width, until the parts session's thread holds its whole height and
- * no longer scrolls, so one picture holds every part. The thread fills the viewport and scrolls
- * inside it (`routeFillsViewport`), so a full-page picture would hold only what is in view.
- */
+/** The thread scrolls inside the viewport (`routeFillsViewport`), so a full-page picture would
+ *  hold only what is in view. */
 export async function fitWholeThread(page: Page): Promise<void> {
   const viewport = page.viewportSize();
   if (viewport === null) throw new Error("the page has no viewport to grow");

@@ -6,10 +6,6 @@ import ohMyPi from "./__fixtures__/live-frames-oh-my-pi-at-41c4cb20.json";
 import { applyFrames, EMPTY_CONVERSATION, toThreadMessages } from "./conversation";
 import { readRenderableFrame } from "./renderable-frame";
 
-// What a page got from real sessions on publishers that send no tool kind, no to-do list and no
-// subagents (scripts/e2e/lib/record-live-agent.ts on envoy-session-delivery.sh --serve
-// --real-sessions, each session asked for a to-do list and two subagents): a viewer that reads the
-// newer frames keeps reading every frame of a publisher that sends none of them.
 interface Recording {
   readonly runtime: string;
   readonly replays: readonly { readonly frames: readonly unknown[] }[];
@@ -22,7 +18,6 @@ const recordings: readonly { readonly calls: readonly string[]; readonly fixture
   { calls: ["spawn_agent", "wait_agent"], fixture: codex },
 ];
 
-// The stream hook reads these two itself (useAgentStream.ts) and draws neither.
 const HOOK_FRAMES: readonly unknown[] = ["conversation", "replay-needed"];
 
 for (const { calls, fixture } of recordings) {

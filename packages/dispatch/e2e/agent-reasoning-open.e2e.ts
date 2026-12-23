@@ -358,11 +358,6 @@ function answerReasoning(firstLine: string): string {
   return `${firstLine}\n\n- it adds a column\n- old readers still work`;
 }
 
-/**
- * Opens a live view on `count` answers with reasoning, at the page's viewport: the turns far above
- * the newest screenful in their held form, those on it in full. Answers the view and each
- * answer's turn id with its reasoning, oldest first.
- */
 async function openAnswers(
   page: Page,
   id: string,
@@ -388,7 +383,6 @@ async function openAnswers(
   return { answers, view };
 }
 
-/** How many turns stand in their held form on the thread's screen. */
 function heldOnScreen(thread: Locator): Promise<number> {
   return thread.evaluate((scroller) => {
     const box = scroller.getBoundingClientRect();
@@ -399,8 +393,6 @@ function heldOnScreen(thread: Locator): Promise<number> {
   });
 }
 
-/** Whether the band has settled around the thread's screen: no reasoning part on it is held,
- *  and every part of a turn more than five screens from it is, past the band's four. */
 function bandSettled(thread: Locator): Promise<boolean> {
   return thread.evaluate((scroller) => {
     const box = scroller.getBoundingClientRect();
@@ -415,13 +407,6 @@ function bandSettled(thread: Locator): Promise<boolean> {
   });
 }
 
-/**
- * Scrolls the thread from where it stands to the transcript's top, three quarters of its screen
- * at a time, each step once no turn on its screen is held, and back down to the newest turn: every
- * turn comes near the reader and is drawn in full, and the parts of those the reader leaves far
- * behind are held again in their held blocks, which it waits for, so a part it reads after is
- * not one the band is still to hold.
- */
 async function readThrough(view: Locator): Promise<void> {
   const thread = view.getByTestId("agent-thread");
   for (let top = Number.POSITIVE_INFINITY; top > 0; ) {
@@ -474,9 +459,6 @@ test("a held part and a formatted part each hold their words in the element thei
   const wordsOfTurn = (turn: string) => answers.find((answer) => answer.turn === turn)?.words;
   const held = await wordsOf(view, turns.held);
   const formatted = await wordsOf(view, turns.formatted);
-  // A held block is the element its toggle names, and holds the part's words without their
-  // Markdown marks, a list item's bullet among them, as a far turn's held form draws them; a
-  // formatted body draws the same words, formatted, inside it.
   await expect(held).toHaveAttribute("data-markdown-held", "true");
   expect(await held.evaluate((element) => element.textContent)).toBe(
     wordsOfTurn(turns.held)?.replace(/^- /gm, "")
@@ -704,8 +686,6 @@ test("a held block is the estimate's height at the column's width, and a part he
     "01a0e0c1-0000-7000-8000-0000000a0e06",
     (index) => `Step ${index} reads the migration, which adds one column that old readers skip.`
   );
-  // Every turn drawn in full at a third column width, so the oldest part's body drew at neither
-  // the phone's width nor the desktop pane's.
   await page.setViewportSize({ height: 844, width: 600 });
   await readThrough(view);
   await page.setViewportSize(PHONE);

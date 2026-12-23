@@ -1,7 +1,4 @@
-/** A turn of the agent live view far from the reader, in its held form: a page of earlier turns
- *  that lands whole, a held call and a held turn's words at a phone's width and past their
- *  estimate, and the reader's line kept as a fling or a jump brings held turns near.
- *  @stack real each row replays a session's turns into an open live view over the relay, and one
+/** @stack real each row replays a session's turns into an open live view over the relay, and one
  *  loads pages of earlier turns through the history route */
 import { AGENT_STREAM_TRANSCRIPT_SEQ } from "@legion/contracts";
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
@@ -94,8 +91,8 @@ test("a page of 200 earlier turns lands in one frame, the ninth smallest of ten 
       `load ${load + 1}: px the top turn moved, against one line`
     ).toBeLessThanOrEqual(reading.line);
   }
-  // The bound is c-reasoning-kept (6)'s, read in one browser; WebKit's times are attached for
-  // the record. Soft, so a slow load still leaves the place, the replay and the find checked.
+  // Soft and Chromium's alone: WebKit's times are only attached, and a slow load still leaves the
+  // place, the replay and the find checked.
   if (browserName === "chromium") {
     expect
       .soft(
@@ -108,7 +105,6 @@ test("a page of 200 earlier turns lands in one frame, the ninth smallest of ten 
     await expect(view.locator(`[data-message-id="${turn}"]`)).toHaveCount(1);
   }
 
-  // The browser's find from the top of the document, as a reader's find in the page starts.
   const found = await page.evaluate((word) => {
     getSelection()?.removeAllRanges();
     const hit = (window as Window & { find?: (text: string) => boolean }).find?.(word);
@@ -177,8 +173,6 @@ test("200 earlier turns dense with references land in one frame, named from what
     "replay"
   );
   const view = frontLiveView(page);
-  // The turns near the reader, drawn in full, read the issues and the project document the page
-  // names; their answers are what the held page is named from.
   const named = async () => {
     await expect(view.locator('[data-message-id] a[aria-label^="CORE-"]').first()).toBeVisible();
     await expect(
@@ -249,8 +243,6 @@ test("200 earlier turns dense with references land in one frame, named from what
   }
 });
 
-/** `count` short answers after `at`, enough that what comes before them is held far from the
- *  reader at the live end. */
 function laterAnswers(count: number, from: number, at: number): MessageFrame[] {
   return Array.from({ length: count }, (_, index) =>
     messageFrame(from + index, "assistant", `a-later-${index}`, at + (index + 1) * 60_000, [
@@ -259,8 +251,6 @@ function laterAnswers(count: number, from: number, at: number): MessageFrame[] {
   );
 }
 
-/** Opens a live view on `frames` at the page's viewport, and answers it once its newest turn is
- *  drawn. */
 async function openFrames(page: Page, id: string, frames: MessageFrame[]): Promise<Locator> {
   await setLiveSessions([sessionOf("Oh My Pi", id)]);
   await publishAgentStreamFrame(id, { frames, session_id: id, v: 1 }, "replay");
@@ -272,9 +262,8 @@ async function openFrames(page: Page, id: string, frames: MessageFrame[]): Promi
   return view;
 }
 
-/** Puts the document's selection around `turn`'s words, as a find's match does, and waits two
- *  frames: a turn holding the selection is laid out as on screen (`content-visibility: auto`) and
- *  stays in its held form while it does. */
+/** Waits two frames: a turn holding the selection is laid out as on screen
+ *  (`content-visibility: auto`). */
 async function selectIn(turn: Locator): Promise<void> {
   await turn.evaluate((element) => {
     const range = document.createRange();
@@ -337,7 +326,6 @@ test("a held turn whose words take more lines than its estimate shows every line
   page,
 }) => {
   const at = Date.parse("2026-12-23T09:00:00Z");
-  // Wide glyphs, which the estimate counts at Latin text's width.
   const wide = "宽字形的长文本".repeat(80);
   const view = await openFrames(page, "01a0e0c1-0000-7000-8000-0000000a0e11", [
     messageFrame(1, "user", "u-wide", at, [{ text: wide, type: "text" }]),
@@ -358,18 +346,12 @@ test("a held turn whose words take more lines than its estimate shows every line
   );
 });
 
-/** Words wider than the letters a held estimate counts a line by, so a turn that holds them is
- *  taller than its held estimate. */
 const WIDE_WORDS = Array.from({ length: 24 }, () => "WMWMWM MWMWMW").join(" ");
 
-/** The word that starts the later answer of turn `index`, which the fling row reads. */
 function laterWord(index: number): string {
   return `Later-${index}:`;
 }
 
-/** `count` turns that change height as they swap from their held form to their full one, the
- *  `first`th of a thread that starts at `at`: reasoning in wide words, an answer in Markdown, a
- *  call, and a later answer. */
 function swappingTurns(count: number, at: number, first = 0): MessageFrame[] {
   return Array.from({ length: count }, (_, offset) => {
     const index = first + offset;
@@ -399,7 +381,6 @@ function swappingTurns(count: number, at: number, first = 0): MessageFrame[] {
   });
 }
 
-/** `count` one-line answers that start a thread at `at`. */
 function shortAnswers(count: number, at: number): MessageFrame[] {
   return Array.from({ length: count }, (_, index) =>
     messageFrame(index + 1, "assistant", `a-short-${index}`, at + index * 60_000, [
@@ -408,14 +389,6 @@ function shortAnswers(count: number, at: number): MessageFrame[] {
   );
 }
 
-/** What the page records of the turns' swap after a fling that brings the later answer of the
- *  newest held turn to the reading line, a third down the thread: whether that turn's parts take
- *  more than its held estimate; how many held boxes the page had laid out ahead (`laidAhead`,
- *  where a row counts them) and how many turns were held, in the frame the scroll began in; for
- *  each frame from that one, the box's scroll offset, how far the answer's first word stands from
- *  where the fling's delta puts it, and whether the reading line runs through the answer; and how
- *  many turns on screen are still held at the end. WebKit animates a wheel's scroll over several
- *  frames, so the frames before it stops are the reader's own scroll. */
 interface SwapRead {
   done: boolean;
   heldAtEnd: number;
@@ -427,17 +400,12 @@ interface SwapRead {
 
 declare global {
   interface Window {
-    /** How many held boxes the page has laid out ahead, each counted once, and which
-     *  (`countLaidAhead`). */
     laidAhead?: number;
     laidBoxes?: WeakSet<Node>;
-    /** The swap after a fling, as the page records it. */
     swapRead?: SwapRead;
   }
 }
 
-/** Counts each held box the page lays out ahead of the reader once, from its first frame
- *  (`window.laidAhead`, `window.laidBoxes`). */
 async function countLaidAhead(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const laid = new WeakSet<Node>();
@@ -453,10 +421,8 @@ async function countLaidAhead(page: Page): Promise<void> {
   });
 }
 
-/** Waits until the page has laid out ahead every held turn of the thread `thread`
- *  (`countLaidAhead`): until then the thread grows as each is laid out, and a view at the live end
- *  follows that growth, which a row that reads a fling from the live end would count as its
- *  fling's. */
+/** Until every held box is laid out the thread grows, and a view at the live end follows it,
+ *  which a fling read from the live end would count as its own. */
 async function expectLaidOutAhead(thread: Locator): Promise<void> {
   await expect
     .poll(
@@ -471,12 +437,6 @@ async function expectLaidOutAhead(thread: Locator): Promise<void> {
     .toBe(true);
 }
 
-/** Flings the thread `thread` once by the delta that brings the later answer of the newest held
- *  turn to the reading line, and answers that delta, what the page records of the fling
- *  (`SwapRead`), whether the reading line runs through that answer in the frame the reader's
- *  scroll reached its end in, and how far the answer's words moved: away from where the delta
- *  puts them, past the nearest they stood to it in an earlier frame, since WebKit's scroll brings
- *  them nearer frame by frame, and at the end. */
 async function flingToLaterAnswer(
   page: Page,
   thread: Locator
@@ -516,10 +476,7 @@ async function flingToLaterAnswer(
     if (tracked === undefined || Number.isNaN(before)) {
       throw new Error("no held turn holds a later answer");
     }
-    // The word's top 4 px above the reading line, so the line runs through its first line.
     const delta = Math.round(before + 4 - reading);
-    // The turn's parts at their own heights, against the estimate its box stands at while the
-    // browser skips them.
     const estimate = Number.parseFloat(
       tracked.style.containIntrinsicBlockSize.split(" ").at(-1) ?? ""
     );
@@ -546,8 +503,8 @@ async function flingToLaterAnswer(
         read.heldAtWheel = turns().filter((each) => each.hasAttribute("data-turn-held")).length;
       }
       if (began !== undefined) {
-        // By the answer's box, not a hit test, which lands on a held turn's own box while the
-        // browser skips its contents as it comes on screen.
+        // Not a hit test, which lands on a held turn's own box while the browser skips its
+        // contents as it comes on screen.
         const answer = turn?.querySelector('[data-turn-part="3"]')?.getBoundingClientRect();
         read.frames.push({
           line: answer !== undefined && answer.top <= reading && reading < answer.bottom,
@@ -584,9 +541,8 @@ async function flingToLaterAnswer(
     away = Math.max(away, Math.abs(move) - nearest);
     nearest = Math.min(nearest, Math.abs(move));
   }
-  // The frame the reader's scroll reached its end in: the last that moved it before two frames
-  // that move it nothing, as the page itself ends that scroll (`readers-scroll.ts`). WebKit
-  // animates the scroll, and can draw one frame that moves it nothing before it moves on.
+  // WebKit animates a scroll and can draw one frame that moves it nothing before it moves on, so
+  // the scroll ends before two still frames, as the page ends it (`readers-scroll.ts`).
   const still = (index: number) =>
     read.frames[index]?.scrollTop === read.frames[index - 1]?.scrollTop;
   const ended = read.frames.findIndex((_, index) => still(index + 1) && still(index + 2));
@@ -643,8 +599,8 @@ test("a fling right after a long thread lands, before the held turns it passes a
   await publishAgentStreamFrame(id, { frames, session_id: id, v: 1 }, "replay");
   await page.goto(`/agents/${id}/live`);
   const view = frontLiveView(page);
-  // Read in the page at each frame, so the fling comes in the first frames after the thread
-  // lands rather than after a visibility wait's polling.
+  // In the page at each frame, so the fling comes in the first frames after the thread lands,
+  // not after a visibility wait's polling.
   await page.waitForFunction(
     (newest) => document.querySelector(`[data-message-id="${newest}"]`) !== null,
     frames.at(-1)?.message.id,
@@ -670,15 +626,10 @@ test("a fling right after a long thread lands, before the held turns it passes a
   ).toBeLessThanOrEqual(20);
 });
 
-/** The word that starts section `index` of the long answer below, which the deep fling row
- *  reads. */
 function sectionWord(index: number): string {
   return `Bird-${index}:`;
 }
 
-/** A turn that reasons briefly and then answers in a heading and 24 sections, each a bold title
- *  and a paragraph that starts with its own word: long enough for the parse worker, so its full
- *  form waits frames for its body's formatting. */
 function longAnswerTurn(at: number): MessageFrame {
   const sections = Array.from(
     { length: 24 },
@@ -691,10 +642,6 @@ function longAnswerTurn(at: number): MessageFrame {
   ]);
 }
 
-/** What the page records of a fling that lands the reading line deep in the long answer: for each
- *  frame from the one the scroll began in, the box's scroll offset, whether the turn was held,
- *  whether its answer waited for its formatting, whether the reading line ran through the answer,
- *  and where the tracked word stood from the thread's top. */
 interface DeepRead {
   done: boolean;
   readonly frames: {
@@ -708,7 +655,6 @@ interface DeepRead {
 
 declare global {
   interface Window {
-    /** The deep fling, as the page records it. */
     deepRead?: DeepRead;
   }
 }
@@ -729,7 +675,6 @@ test("a fling that lands the reading line deep in a held turn's long answer keep
   const delta = await thread.evaluate(
     (scroller, { depth, words }) => {
       const turnOf = () => scroller.querySelector<HTMLElement>('[data-message-id="a-long"]');
-      // A word as the page shows it: a body hidden while it waits for its formatting holds it too.
       const wordTop = (turn: Element | null, word: string): number => {
         if (turn === null) return Number.NaN;
         const walk = document.createTreeWalker(
@@ -770,8 +715,8 @@ test("a fling that lands the reading line deep in a held turn's long answer keep
         if (began === undefined && scrolled !== first) began = performance.now();
         if (began !== undefined) {
           const turn = turnOf();
-          // By the answer's box, not a hit test, which lands on a held turn's own box while the
-          // browser skips its contents as it comes on screen.
+          // Not a hit test, which lands on a held turn's own box while the browser skips its
+          // contents as it comes on screen.
           const answer = turn?.querySelector('[data-turn-part="1"]')?.getBoundingClientRect();
           read.frames.push({
             held: turn?.hasAttribute("data-turn-held") ?? false,
@@ -801,10 +746,8 @@ test("a fling that lands the reading line deep in a held turn's long answer keep
     .toBe(true);
   const read = await page.evaluate(() => window.deepRead);
   if (read === undefined) throw new Error("the page records no deep fling");
-  // From the frame the reader's scroll reached its end in: the last that moved it before two
-  // frames that move it nothing, as the page itself ends that scroll (`readers-scroll.ts`), and
-  // where the turn is still held, since a turn swaps only once that scroll has ended. WebKit
-  // animates the scroll, and can draw one frame that moves it nothing before it moves on.
+  // WebKit animates a scroll and can draw one frame that moves it nothing before it moves on, so
+  // the scroll ends before two still frames, as the page ends it (`readers-scroll.ts`).
   const still = (index: number) =>
     read.frames[index]?.scrollTop === read.frames[index - 1]?.scrollTop;
   const ended = read.frames.findIndex((_, index) => still(index + 1) && still(index + 2));
@@ -827,8 +770,6 @@ test("a fling that lands the reading line deep in a held turn's long answer keep
   ).toBeLessThanOrEqual(20);
 });
 
-/** What the page records of a jump to a held turn: the turn, how far its top moved at each frame
- *  from where the jump put it, and how many turns on screen are still held at the end. */
 interface JumpRead {
   done: boolean;
   heldAtEnd: number;
@@ -838,7 +779,6 @@ interface JumpRead {
 
 declare global {
   interface Window {
-    /** The jump to a held turn, as the page records it. */
     jumpRead?: JumpRead;
   }
 }
@@ -847,9 +787,6 @@ for (const { block, by, session } of [
   { block: "start", by: "a link", session: "01a0e0c1-0000-7000-8000-0000000a0e13" },
   { block: "center", by: "a find", session: "01a0e0c1-0000-7000-8000-0000000a0e14" },
 ] as const) {
-  // The jump lands on a layout of held boxes at their estimates, which are first laid out at their
-  // own heights and then swap to their full forms; the thread has no browser scroll anchoring, so
-  // only the follow hook's holds keep the turn where the jump put it.
   // SLOW(>=2s): 120 turns, a jump and its frames read for 2 s.
   test(`a jump that puts a turn among held turns that never came near at the ${block} of the screen, as ${by} does, keeps the turn within one line of where the jump put it as the turns around it are first laid out and swap to their full forms @webkit`, async ({
     page,

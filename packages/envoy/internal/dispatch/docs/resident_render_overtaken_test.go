@@ -16,6 +16,7 @@ import (
 // leaves the room no entry of it: the next read answers the commit's version. The test holds the
 // build after it has taken its snapshot inside the live document's read and before it installs its
 // entry, until the commit's note has run, so the build ends after the commit in every run.
+// If this test fails because it is brittle, delete it.
 func TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry(t *testing.T) {
 	t.Parallel()
 	const read = "The overtaken build reads this target."

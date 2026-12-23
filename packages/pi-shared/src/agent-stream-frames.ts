@@ -33,11 +33,6 @@ import { settledCallStatus } from "./call-status";
 import { contentText } from "./card-content";
 import { storedFacts, storedTag, stringField } from "./read-once";
 
-/**
- * A message and its content parts as an Oh My Pi `message_*` handler receives them. Every field
- * a frame reads is `unknown`: the host's own types are not importable here, and a build that
- * renames one must be caught by the checks below rather than by a cast that assumes it.
- */
 export interface HostMessage {
   readonly role?: unknown;
   readonly content?: unknown;
@@ -48,26 +43,15 @@ export interface HostMessage {
   readonly model?: unknown;
   readonly provider?: unknown;
   readonly tag?: unknown;
-  /** Stable message identity supplied by a host whose live and persisted timestamps can differ. */
   readonly streamId?: unknown;
   readonly customType?: unknown;
   readonly display?: unknown;
   readonly details?: unknown;
   readonly id?: unknown;
   readonly origin?: unknown;
-  /** On a runtime adapter's user message, the Dispatch message an Envoy card delivered, whole
-   *  (`AgentStreamDeliveredMessage`): its frame is that message's (`AgentStreamMessage.sender`),
-   *  and its content is not read. */
   readonly delivered?: unknown;
-  /** On a runtime event, its kind as the adapter read it from the runtime's record
-   *  (`AgentStreamMessage.eventKind`). */
   readonly eventKind?: unknown;
-  /** On a runtime event about subagents, the ids of the children it is about as the adapter read
-   *  them from the runtime's record (`AgentStreamMessage.subagentIds`). */
   readonly subagentIds?: unknown;
-  /** On an assistant message, how its reply ended and what Oh My Pi says of that: its `stopReason`,
-   *  `errorMessage`, `errorDisplayMessage`, `errorId` and `retryRecovery` (`AssistantMessage`,
-   *  `packages/ai/src/types.ts:1529`, `:1570-1598` at the pinned tag), read by `failedReplyEvent`. */
   readonly stopReason?: unknown;
   readonly errorMessage?: unknown;
   readonly errorDisplayMessage?: unknown;
@@ -84,78 +68,42 @@ interface HostPart {
   readonly arguments?: unknown;
 }
 
-/**
- * One message, with the identity and role a frame needs, once the host's shape checks out. `host`
- * is the object `record` was handed for a live message, kept rather than its content: reading
- * `content` is what costs, and a streaming message's is replaced by the host on every delta, so
- * the reference is always the latest without this copying one. For a message read back from the
- * transcript it is `restore`'s copy (`detached`), which on purpose does not follow the host's
- * object: the host rewrites that object in place, and a prune would reach the ring through it.
- */
 export interface ReadableMessage {
   readonly role: string;
   readonly timestamp: number;
   readonly toolCallId: string | undefined;
   readonly toolName: string | undefined;
   readonly isError: boolean;
-  /** `provider/model` combined (e.g. `anthropic/claude-opus-5`), when the host message named
-   *  both as strings; undefined for a user message, a tool result, and an assistant message
-   *  whose host object names neither (an adapter with no access to its own model identity). */
   readonly model: string | undefined;
-  /** The tag the host kept on a typed input's user message (its Dispatch message id). */
   readonly tag: string | undefined;
-  /** The Dispatch message a runtime adapter's user message delivered (`HostMessage.delivered`). */
   readonly delivered: AgentStreamDeliveredMessage | undefined;
   readonly host: HostMessage;
 }
 
-/** One message or tool result the session may still replay. `at` is its place in the conversation
- *  (`ConversationOrder`), on the wire and in history pages. */
 export interface RingEntry extends OrderedHistoryEntry {
   readonly committed: boolean;
   readonly seq: number;
-  /** False once the host has settled this message; a settled entry is never replaced, but for
-   *  the words of an event that went out with none (`bringsWords`). */
   readonly streaming: boolean;
   readonly message: ReadableMessage;
-  /** The Dispatch message a user message delivered, when the caller says it is one: a person's
-   *  direct message the session took as its own user turn. */
   readonly dispatchMessageId: string | undefined;
-  /** False for a message the host never writes to its transcript (`record`'s `written`). */
   readonly written: boolean;
-  /** The ids of messages this entry takes the place of (`supersede`), which its frames name. */
   readonly supersedes?: readonly string[];
 }
 
-/** The custom type of the card the Envoy plugin shows the session each Envoy message in. */
 const ENVOY_CARD = "envoy-message";
 
-/**
- * What an `envoy-message` card's `details` carry when the card delivers a Dispatch message to the
- * session (pi-envoy's `handCard` writes it), or answers one (the agent's copy of a person's
- * `!command` report, a notice of the session's own, `LOCAL_ENVOY_NOTICE`): that message's id. A
- * delivering card is streamed as that message's tagged frame (`AgentStreamCard`'s `message`), so
- * the live view can check its body against the stored message and place the message where the
- * session took it, live and from history. The report's copy is not streamed: the report's own
- * tagged frame already places the message.
- */
 export interface DispatchMessageCardDetails {
   readonly dispatchMessageId: string;
 }
 
 export type ConversationCleared = Extract<AgentStreamFrame, { kind: "conversation-cleared" }>;
 
-/** `provider/id` combined (e.g. `anthropic/claude-opus-5`), or undefined when either is missing or
- *  empty — an empty string still satisfies `typeof x === "string"`, and combining one anyway would
- *  publish a malformed `/claude-opus-5` or `anthropic/`. Never capped: a settings frame names the
- *  model a person's pick sends back, so it must be the exact id. */
 export function modelReference(provider: unknown, id: unknown): string | undefined {
   if (typeof id !== "string" || id === "") return undefined;
   if (typeof provider !== "string" || provider === "") return undefined;
   return `${provider}/${id}`;
 }
 
-/** The model an assistant message names, `provider/model` combined and capped. */
 function readModel(message: HostMessage): string | undefined {
   const model = modelReference(message.provider, message.model);
   return model === undefined
@@ -163,8 +111,6 @@ function readModel(message: HostMessage): string | undefined {
     : capAgentStreamText(model, AGENT_STREAM_LIMITS.modelChars);
 }
 
-/** A runtime adapter's delivered message (`HostMessage.delivered`), where it has that shape: a
- *  sender that names someone, a text body and text notes. */
 function readDelivered(value: unknown): AgentStreamDeliveredMessage | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const { body, notes, sender } = value as Record<string, unknown>;
@@ -177,9 +123,6 @@ function readDelivered(value: unknown): AgentStreamDeliveredMessage | undefined 
     : undefined;
 }
 
-/** The message the host handed over, or null for one this build cannot read. A message with no
- *  finite timestamp takes `untimed`, the place the conversation order reading it gives a row with
- *  none (`ConversationOrder`'s `next`); without `untimed` it is not read. */
 export function readMessage(raw: unknown, untimed?: number): ReadableMessage | null {
   if (typeof raw !== "object" || raw === null) return null;
   const message = raw as HostMessage;
@@ -201,15 +144,11 @@ export function readMessage(raw: unknown, untimed?: number): ReadableMessage | n
   };
 }
 
-/** A message's tag: a user or custom message's through `storedTag`, since an older entry's tag
- *  sits behind an accessor that reads its record again, and on walks of the whole branch. */
 function readTag(message: HostMessage): string | undefined {
   if (message.role === "user" || message.role === "custom") return storedTag(message);
   return typeof message.tag === "string" ? message.tag : undefined;
 }
 
-/** Whether `host` is an Envoy card this stream carries: every `envoy-message` the session
- *  displays but the copy of a report the stream already holds (`DispatchMessageCardDetails`). */
 function streamedCard(host: HostMessage): boolean {
   if (host.customType !== ENVOY_CARD || host.display !== true) return false;
   const { details } = storedFacts(host);
@@ -218,21 +157,10 @@ function streamedCard(host: HostMessage): boolean {
   );
 }
 
-/** The ring slot a message occupies, or null for a message this build does not carry. A tagged
- *  user message's slot names its tag too: two Sends can be stamped in the same millisecond. So
- *  does a card's (`StoredFacts.cardKey`): the wake's id for it, else the event it shows, else the
- *  Dispatch message it reports, else a digest of what it says. A card that names none of those
- *  (one of the plugin's own notices) has nothing else that holds across its records: the pinned
- *  Oh My Pi hands `message_end` a copy of the message `message_start` was handed
- *  (`cloneMessageNotification`, `extensibility/extensions/lifecycle-mirror.ts`), and a process
- *  that takes up the session reads it from the transcript (`restore`). Two such notices stamped
- *  in the same millisecond say different things. */
 export function keyFor(message: ReadableMessage): string | null {
   if (message.role === "toolResult") {
     return message.toolCallId === undefined ? null : `t:${message.toolCallId}`;
   }
-  // A non-empty id is the slot verbatim; an empty one names nothing, so the message takes the
-  // timestamp (and tag) slot below, as one with no id does.
   const id = stringField(message.host, "streamId");
   if ((message.role === "user" || message.role === "assistant") && id !== undefined) {
     return `m:${id}`;
@@ -255,29 +183,18 @@ export function keyFor(message: ReadableMessage): string | null {
     : `m:u${message.timestamp}:${message.tag}`;
 }
 
-/** A message and the ring slot it occupies (`keyFor`). */
 export interface Slot {
   readonly key: string;
   readonly message: ReadableMessage;
-  /** Where a message with no time of its own stands, which its slot names: the publisher reads
-   *  such a row there (`#slot`). */
   readonly place?: number;
 }
 
-/**
- * The message `raw` and its ring slot (`keyFor`), or null for one this build does not carry. A
- * message with no time of its own is read at `place`, which must be the place the row stands at:
- * its slot names that time, since nothing else of it holds across its records, so a slot read at
- * any other place would name another row. Every reader of a slot reads it here.
- */
 export function readSlot(raw: unknown, place: number | undefined): Slot | null {
   const message = readMessage(raw, place);
   const key = message === null ? null : keyFor(message);
   return message === null || key === null ? null : { key, message };
 }
 
-/** The identity used by the ring, for an adapter matching an already projected row to its file;
- *  null for a message with no time, whose identity is the place the publisher gives it. */
 export function agentStreamKey(raw: unknown): string | null {
   return readSlot(raw, undefined)?.key ?? null;
 }
@@ -425,15 +342,10 @@ export function failedReplyEvent(
     : { content: words, id, origin: "Oh My Pi", role: "event", timestamp: message.timestamp };
 }
 
-/** A clipped substring must not retain an arbitrarily large backing string. UTF-16 preserves
- *  even a lone surrogate, which the wire serializes as a JSON escape. */
 function retainedText(text: string, max: number): string {
   return text.length <= max ? text : Buffer.from(text.slice(0, max), "utf16le").toString("utf16le");
 }
 
-/** Own only the fields the frame reads. A code unit costs at least one JSON byte, so the
- *  retained prefix is sufficient even for the largest legal frame. The frame fit still
- *  measures the actual serialized bytes and adds its marker when space runs out. */
 export function detachedEvent(host: HostMessage): HostMessage {
   const { content } = host;
   let room = AGENT_STREAM_LIMITS.historyBytes;
@@ -468,20 +380,6 @@ export function detachedEvent(host: HostMessage): HostMessage {
   };
 }
 
-/**
- * A copy of a message the host still holds, made as the pinned Oh My Pi copies one for
- * `message_end` (`cloneMessageNotification`, `extensibility/extensions/lifecycle-mirror.ts`):
- * each enumerable field read once and structured-cloned, else copied through JSON, else kept as
- * its text, so nothing of the host's object is shared. The host rewrites its own objects in place
- * (a prune blanks a tool result's content, `blankToolResult` in
- * `packages/agent/src/compaction/pruning.ts`), and a ring entry must keep what its message said
- * when the ring took it. A message's tag and a card's details are copied from what `storedFacts`
- * read of them, a card's details kept to the fields that name it, and a reply's stop from what
- * `replyStop` holds of it, since an older message's accessor would read its stored record back
- * again. Of the custom messages, only an Envoy card, the one the ring gives a slot (`keyFor`),
- * reaches here; the details of any other message, which `storedFacts` does not read, are cloned
- * through the host's accessor.
- */
 export function detached(raw: unknown): unknown {
   if (typeof raw !== "object" || raw === null) return raw;
   const { details, tag } = storedFacts(raw);
@@ -500,33 +398,25 @@ export function detached(raw: unknown): unknown {
     try {
       copy[field] = structuredClone(value);
       continue;
-    } catch {
-      // A value structuredClone refuses, such as a function in an extension's metadata.
-    }
+    } catch {}
     try {
       const json = JSON.stringify(value);
       if (json !== undefined) {
         copy[field] = JSON.parse(json);
         continue;
       }
-    } catch {
-      // A cyclic value, which JSON refuses too.
-    }
+    } catch {}
     copy[field] = String(value);
   }
   return copy;
 }
 
-/** Caps every string a tool call's arguments carry as they are serialised, so the cost of
- *  rendering a call that streams a large file in is bounded by the cap rather than by the file. */
 function boundedStrings(_key: string, value: unknown): unknown {
   return typeof value === "string"
     ? capAgentStreamText(value, AGENT_STREAM_LIMITS.toolChars)
     : value;
 }
 
-/** A tool call's arguments as the viewer shows them. They stream in, so the value is often a
- *  partial object and must survive being unserialisable. */
 function renderArguments(value: unknown): string {
   if (value === undefined || value === null) return "";
   try {
@@ -563,9 +453,6 @@ function conversationParts(
         ...describe?.({ arguments: part.arguments, id: part.id, name: toolName, part: raw }),
       });
     } else if (typeof part.type === "string") {
-      // An image, or any part kind this build does not know: named, never dropped silently,
-      // and never carrying its bytes. The spelling is the shared one, which the Agents page's
-      // guard on what a streamed row may say reads too (`PICTURE_PLACEHOLDER`, INFRA-1026).
       parts.push({ text: blockPlaceholder(part.type), type: "text" });
     }
   }
@@ -590,8 +477,6 @@ export interface CallSettling {
   readonly answered: (toolCallId: string) => boolean;
 }
 
-/** `text` as a fenced block, its fence longer than any run of backticks inside it, so the viewer
- *  shows it verbatim, as the terminal's card does, and no fence inside it ends the block. */
 function fenced(text: string): string {
   let longest = 2;
   for (const run of text.matchAll(/`+/g)) longest = Math.max(longest, run[0].length);
@@ -599,21 +484,12 @@ function fenced(text: string): string {
   return `${fence}\n${text}\n${fence}`;
 }
 
-/** What the live view shows of an Envoy card's text (`readInboundCard`), alike on every host. */
 export interface AgentStreamCard {
-  /** Who the card says sent it, which its heading names (`agentStreamCardOrigin`); undefined for a
-   *  card that names nobody. */
   readonly from: string | undefined;
-  /** Its sender's words, then the card's notes; undefined for a card shown whole: a Dispatch
-   *  event's, and one that holds no words of a sender. */
   readonly words: string | undefined;
-  /** The Dispatch message the card brings, by the author its `dispatch` block recorded at
-   *  delivery; undefined for a card that holds no Dispatch message's words. */
   readonly message: AgentStreamDeliveredMessage | undefined;
 }
 
-/** What the live view shows of `text`, an Envoy card's text, or undefined for text that is no card
- *  `renderInbound` wrote. */
 export function agentStreamCard(text: string): AgentStreamCard | undefined {
   const card = readInboundCard(text);
   if (card === undefined) return undefined;
@@ -637,8 +513,6 @@ export function agentStreamCard(text: string): AgentStreamCard | undefined {
   };
 }
 
-/** A card message's first text block, which is its card, and its other blocks in their order,
- *  each as a part: a text block as its text, a picture as its placeholder. */
 function splitCardBlocks(content: unknown): {
   readonly first: string | undefined;
   readonly rest: string[];
@@ -660,7 +534,6 @@ function splitCardBlocks(content: unknown): {
   return { first, rest };
 }
 
-/** A message's content as an event's texts: each text part, and a placeholder for any other. */
 function* contentTexts(content: unknown): Iterable<string> {
   if (typeof content === "string") {
     if (content !== "") yield content;
@@ -677,7 +550,6 @@ function* contentTexts(content: unknown): Iterable<string> {
   }
 }
 
-/** Unlike ordinary messages, an event may carry neither reasoning nor tool calls. */
 function* eventTexts(host: HostMessage): Iterable<string> {
   yield `${host.origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`;
   yield* contentTexts(host.content);
@@ -694,21 +566,20 @@ export function bringsWords(previous: RingEntry | undefined, message: ReadableMe
 }
 
 const TEXT_PART_BYTES = jsonBytes({ text: "", type: "text" });
-const TRUNCATION_BYTES = jsonBytes(AGENT_STREAM_TRUNCATION_SUFFIX) - 2; // Exclude the quotes.
+const TRUNCATION_BYTES = jsonBytes(AGENT_STREAM_TRUNCATION_SUFFIX) - 2;
 
 type EventTextPart = Extract<AgentStreamPart, { type: "text" }>;
 
 function jsonCharacterBytes(code: number): number {
   if (code > 0xffff) return 4;
-  if (code >= 0xd800 && code <= 0xdfff) return 6; // A lone surrogate is escaped.
+  if (code >= 0xd800 && code <= 0xdfff) return 6;
   if (code >= 0x800) return 3;
   if (code >= 0x80) return 2;
-  if (code === 0x22 || code === 0x5c) return 2; // Quote or backslash.
+  if (code === 0x22 || code === 0x5c) return 2;
   if (code >= 0x20) return 1;
   return code === 8 || code === 9 || code === 10 || code === 12 || code === 13 ? 2 : 6;
 }
 
-/** The JSON string contents that fit, in UTF-8 bytes, without cutting a surrogate pair. */
 function jsonTextPrefix(text: string, room: number): { end: number; bytes: number } {
   let end = 0;
   let bytes = 0;
@@ -722,8 +593,6 @@ function jsonTextPrefix(text: string, room: number): { end: number; bytes: numbe
   return { end, bytes };
 }
 
-/** Spend only bytes actually used, so an exact fit needs no truncation marker. On overflow,
- *  retreat into the preceding part if the marker cannot fit in the part being added. */
 function fillEventParts(parts: EventTextPart[], texts: Iterable<string>, room: number): boolean {
   for (const text of texts) {
     const overhead = TEXT_PART_BYTES + (parts.length === 0 ? 0 : 1);
@@ -737,7 +606,6 @@ function fillEventParts(parts: EventTextPart[], texts: Iterable<string>, room: n
     let available = room - overhead - TRUNCATION_BYTES;
     while (available < 0) {
       const previous = parts.pop();
-      // If even the marker cannot fit, the ID is too large to publish unchanged.
       if (previous === undefined) return false;
       room += jsonBytes(previous) + (parts.length === 0 ? 0 : 1);
       clipped = previous.text;
@@ -765,15 +633,6 @@ export type FrameOf = (
   settling: CallSettling
 ) => Extract<AgentStreamFrame, { kind: "message" | "tool-result" }> | undefined;
 
-/** The frame each ring entry becomes, which is where a frame reads a message's content. Two other
- *  places read it: `keyFor`, for the text of a card that names no id, and `restore`, which copies
- *  each message its bound kept (`detached`). Every frame carries the entry's place, which the
- *  conversation order can have moved past the message's own stamp (`ConversationOrder`), and a
- *  message frame the messages it takes the place of (`supersedes`).
- *  `describe` is the runtime adapter's table of kinds (`AgentStreamPublisherDeps.describeTools`)
- *  as the publisher checks it (`frameDescriber`). A call with no result whose message stands at or
- *  before the newest turn boundary (`settling`) reads `incomplete` where the table gave it no end
- *  of its own, and the table is told its turn ended (`AgentStreamToolDescriber.call`). */
 export function frameMaker(describe: FrameDescriber | undefined): FrameOf {
   return (entry, cleared, replayFrameBytes, hasHistory, settling) => {
     const conversationSeq = entry.seq === AGENT_STREAM_TRANSCRIPT_SEQ ? undefined : cleared?.seq;
@@ -796,8 +655,6 @@ export function frameMaker(describe: FrameDescriber | undefined): FrameOf {
         v: AGENT_STREAM_PROTOCOL,
       };
     }
-    // A card message's first text block is its card, since the extension sends a card's text, then
-    // its pictures.
     const blocks = message.role === "custom" ? splitCardBlocks(message.host.content) : undefined;
     const card = blocks?.first === undefined ? undefined : agentStreamCard(blocks.first);
     const cardMessageId =
@@ -841,8 +698,6 @@ export function frameMaker(describe: FrameDescriber | undefined): FrameOf {
         ...superseding,
         v: AGENT_STREAM_PROTOCOL,
       } as const satisfies AgentStreamFrame;
-      // Live events can use a replay's entire row budget. Replay also reserves its current header,
-      // so a large newest row is clipped to the physical space left rather than lost altogether.
       const budget =
         replayFrameBytes ??
         AGENT_STREAM_LIMITS.historyBytes -
@@ -903,9 +758,6 @@ export function frameMaker(describe: FrameDescriber | undefined): FrameOf {
         ...(dispatchMessageId === undefined || message.host.delivered !== undefined
           ? {}
           : { dispatchMessageId }),
-        // Only an assistant turn ever carries one: the host's own UserMessage has no model or
-        // provider field to read, but a forged frame on the bus could still claim one, and the
-        // contract promises "absent on a user message".
         ...(message.role === "assistant" && message.model !== undefined && !unwritten
           ? { model: message.model }
           : {}),

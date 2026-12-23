@@ -36,9 +36,6 @@ export function codeLanguage(info: unknown): CodeLanguage | undefined {
   return Object.hasOwn(languages, name) ? languages[name as keyof typeof languages] : undefined;
 }
 
-/** The extensions whose language the highlighter names otherwise, by the language it reads them
- *  as; every other extension is read as itself (`codeLanguage`), and one it does not know draws
- *  the lines plain, as a code block of an unknown language draws. */
 const EXTENSION_LANGUAGES: Readonly<Record<string, string>> = {
   cc: "cpp",
   cjs: "javascript",
@@ -53,8 +50,6 @@ const EXTENSION_LANGUAGES: Readonly<Record<string, string>> = {
   v: "coq",
 };
 
-/** The language a code block of the file at `path` is written in, for the highlighter, or "" for
- *  a file whose language it does not highlight. */
 export function fileLanguage(path: string): string {
   const name = path.slice(path.lastIndexOf("/") + 1);
   const dot = name.lastIndexOf(".");

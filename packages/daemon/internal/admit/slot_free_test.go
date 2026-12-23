@@ -63,6 +63,7 @@ func TestAReleasedSlotNoWaitingRootTakesWakesTheController(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 // A fact that releases no slot wakes nobody, even while a slot has stood free all along: the
 // controller learned of the free slot at the release that emptied it, and a wake on every fact
 // would be a wake on every Dispatch event of the project.

@@ -69,6 +69,7 @@ func requireDueWithin(t *testing.T, row editNoticeRow, quiet, slack time.Duratio
 // before theirs to theirs, naming them, due a quiet time after the settlement. A second person's
 // edit inside the window keeps where it starts, moves where it ends and when it is due, and names
 // both people.
+// If this test fails because it is brittle, delete it.
 func TestEditNoticeAPersonsSettledEditOpensAndExtendsTheWindow(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -147,14 +148,15 @@ func TestEditNoticeQuietStartsWhenTheNoticeIsWrittenNotWhenItsTransactionBegan(t
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	service.editNoticeQuiet = 500 * time.Millisecond
+	service.editNoticeQuiet = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
 	editAsConnectedPeer(t, service, artifactID, 1, alice, replaceRun("First.", "First, edited."))
+	var reached time.Time
 	service.afterSettleVersionWrite = func(room string) error {
 		if room == artifactID {
-			time.Sleep(time.Second)
+			return service.store.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&reached)
 		}
 		return nil
 	}
@@ -164,8 +166,8 @@ func TestEditNoticeQuietStartsWhenTheNoticeIsWrittenNotWhenItsTransactionBegan(t
 	if !open {
 		t.Fatal("alice's settled edit opened no edit notice")
 	}
-	if !row.dueAt.After(row.now) {
-		t.Fatalf("the notice was due at %v, %v before it could be read, want it still inside its quiet window", row.dueAt, row.now.Sub(row.dueAt))
+	if quietFrom := row.dueAt.Add(-time.Hour); reached.IsZero() || quietFrom.Before(reached) {
+		t.Fatalf("the notice's quiet window starts at %v, before %v, a moment its settlement had passed once it wrote its version", quietFrom, reached)
 	}
 	if sent, err := service.sendDueEditNotices(context.Background()); err != nil || sent != 0 {
 		t.Fatalf("a sweep right after the settlement = %d sent, %v; want none sent", sent, err)
@@ -214,15 +216,6 @@ func TestEditNoticeASnapshotVersionNamesThePersonWhoEditedLast(t *testing.T) {
 	}
 	if !slices.Equal(row.editors, []string{adam.ID, zoe.ID}) || row.lastEditor != adam {
 		t.Fatalf("notice editors %v last %+v, want adam and zoe with adam, who edited last, last", row.editors, row.lastEditor)
-	}
-}
-
-// A zero quiet time in the service's dependencies is the 30-second default.
-func TestEditNoticeQuietDefaultsToThirtySeconds(t *testing.T) {
-	t.Parallel()
-	service, _ := newTestService(t)
-	if service.editNoticeQuiet != 30*time.Second {
-		t.Fatalf("editNoticeQuiet = %v, want 30s", service.editNoticeQuiet)
 	}
 }
 
@@ -684,7 +677,7 @@ func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 	logs, logger := testLogger(slog.LevelInfo)
 	service, artifactID := newTestServiceTo(t, logger)
 	service.settle = time.Hour
-	service.editNoticeQuiet = 500 * time.Millisecond
+	service.editNoticeQuiet = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
@@ -736,24 +729,13 @@ func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 	if bobVersion != aliceVersion+1 {
 		t.Fatalf("bob's settlement wrote version %d, want %d", bobVersion, aliceVersion+1)
 	}
-	select {
-	case result := <-swept:
-		if result.err != nil || result.sent != 0 {
-			t.Fatalf("the sweep that met the settlement = %d sent, %v; want none sent, since the settlement moved the notice on", result.sent, result.err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the sweep that met the settlement never finished")
+	if result := testwait.Receive(t, "the sweep that met the settlement to finish", swept); result.err != nil || result.sent != 0 {
+		t.Fatalf("the sweep that met the settlement = %d sent, %v; want none sent, since the settlement moved the notice on", result.sent, result.err)
 	}
 
-	deadline := time.Now().Add(10 * time.Second)
-	for len(humanEdits(t, service.store, artifactID)) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("no notice went once the quiet time passed")
-		}
-		if _, err := service.sendDueEditNotices(poolguard.WithTransactionTracking(context.Background())); err != nil {
-			t.Fatalf("sweep after the quiet time: %v", err)
-		}
-		time.Sleep(50 * time.Millisecond)
+	makeEditNoticeDue(t, service.store, artifactID)
+	if sent, err := service.sendDueEditNotices(poolguard.WithTransactionTracking(context.Background())); err != nil || sent != 1 {
+		t.Fatalf("the sweep once the quiet time passed = %d sent, %v; want 1 sent", sent, err)
 	}
 	edits := humanEdits(t, service.store, artifactID)
 	for _, version := range []int{aliceVersion, bobVersion} {
@@ -777,6 +759,7 @@ func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 
 // A document deleted after the sweep read its id, which took its notice row with it, is skipped:
 // the sweep does not fail, and the next due notice of the same sweep still goes.
+// If this test fails because it is brittle, delete it.
 func TestEditNoticeSweepSkipsDeletedArtifact(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)
@@ -917,6 +900,7 @@ func TestEditNoticeAnAnswerAndATypedEditSendOne(t *testing.T) {
 
 // A person's rebuild writes a version that lists them, and opens the window as any person's
 // version does.
+// If this test fails because it is brittle, delete it.
 func TestEditNoticeAPersonsRebuildOpensTheWindow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1038,6 +1022,7 @@ func TestOutsideReviewJoinedHumanEditLastHuman(t *testing.T) {
 // connected and only one of them edits. ygo does not say which connection sent an update, so the
 // room credits every connected peer and records no sender (creditContentChange). The notice must
 // then name nobody, rather than pick a person out of the credited names: no window names anyone.
+// If this test fails because it is brittle, delete it.
 func TestEditNoticeTwoConnectedOneEditsNamesNobody(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)

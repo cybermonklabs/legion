@@ -45,7 +45,6 @@ function sent(deliveries: MessageDelivery[], overrides: Partial<Message> = {}): 
 
 const NO_REPLIES = new Map<string, Message>();
 
-// Dispatch refuses the accept of an attempt opened more than a minute before (`ACCEPT_STALE`).
 test("an attempt no session accepted can be taken as a direct turn until Dispatch's accept window ends", () => {
   expect(directTurnEnd(sent([attempt()]), NO_REPLIES, SESSION)).toBe(
     Date.parse(OPENED) + DELIVERY_ACCEPT_WINDOW_MS

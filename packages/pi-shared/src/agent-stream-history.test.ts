@@ -38,8 +38,6 @@ const assistant = (timestamp: number, text: string): AssistantMessage => ({
   timestamp,
 });
 
-/** A row of the transcript whose role read adds it to `read()`, the set a test counts reads into:
- *  each row once however many of its fields a page read. */
 const countedRow = (timestamp: number, read: () => Set<object>): AssistantMetadata => ({
   get role(): "assistant" {
     read().add(this);
@@ -59,7 +57,6 @@ function publisher(): AgentStreamPublisher {
   return new AgentStreamPublisher({ now: () => 1_000, publish: () => undefined });
 }
 
-/** A publisher that keeps every frame it puts on the wire. */
 function recordingPublisher(): { published: AgentStreamFrame[]; stream: AgentStreamPublisher } {
   const published: AgentStreamFrame[] = [];
   const stream = new AgentStreamPublisher({
@@ -135,7 +132,6 @@ test.each(["restore", "record"])(
     expect(encoder.encode(JSON.stringify(replay.frames)).length).toBeLessThanOrEqual(historyBytes);
     const page = await older(stream, replay.earlier);
     expect(page.earlier).toBeString();
-    // Filling one more frame would cross the cap; the same array still fits in UTF-16 units.
     const last = page.frames.at(-1);
     const full = JSON.stringify([...page.frames, last]);
     expect(full.length).toBeLessThan(historyBytes);
@@ -159,7 +155,6 @@ test("the first watch of a replacement publisher can recover a turn it never rec
   const previous = publisher();
   previous.attachHistory(SESSION, { read: () => undefined });
   previous.record(SUBJECT, missed, false);
-  // The old publisher stopped without having sent its notice. Only the native transcript remains.
   expect(previous.replay(SESSION)).toEqual({ frames: [], session_id: SESSION, v: 1 });
 
   const published: unknown[] = [];
@@ -209,9 +204,6 @@ test("frame arrays accept exactly the byte cap, including brackets and any repla
 });
 
 test("rows stamped in one millisecond cross the ring and page count cuts without missing or repeating an identity", async () => {
-  // Assistant messages with a host's own ids, all stamped in one millisecond: each stands a
-  // millisecond after the one before, live and read from the transcript. Each id starts with its
-  // role, as Oh My Pi's (`u:omp:`) and Claude Code's (`u:`, `a:`, `a:native:`) do; Codex's name none.
   const transcript = Array.from({ length: historyMessages * 2 + 9 }, (_, index) => ({
     content: [{ text: `output ${index}`, type: "text" }],
     role: "assistant",
@@ -377,7 +369,6 @@ test("foreign, altered, missing-anchor, and reset cursors receive no answer", as
   other.noteViewer();
   expect(await other.history(SESSION, before)).toBeUndefined();
 
-  // Changing only the signature's unused padding bits decodes to the same bytes, but must fail.
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
   const last = before.slice(-1);
   const alias = alphabet.charAt(alphabet.indexOf(last) + 1);
@@ -424,12 +415,8 @@ test("indexed history reads bodies only until the page reaches its byte budget",
   expect(page.frames.every((frame) => frame.seq === AGENT_STREAM_TRANSCRIPT_SEQ)).toBe(true);
 });
 
-// A page of a long session's history reads the rows it sends, not the whole transcript: the first
-// page places the source's messages once, a later page reads none of them again, and rows the
-// source's array gains are read once, as they come.
 test("after the first page, a page reads no transcript row again, and rows the source's array gains are read once", async () => {
   const stream = publisher();
-  // The messages a page read.
   let read = new Set<object>();
   const row = (timestamp: number) => countedRow(timestamp, () => read);
   const messages = Array.from({ length: 5_000 }, (_, index) => row(index + 1));
@@ -454,7 +441,6 @@ test("after the first page, a page reads no transcript row again, and rows the s
   expect(ids(third.frames).filter((id) => ids(second.frames).includes(id))).toEqual([]);
 });
 
-/** Each message of a page with its place and its words. */
 const wordsOf = (page: AgentStreamHistoryPage) =>
   messagesOf(page.frames).map(({ at, id, parts }) => ({
     at,
@@ -462,8 +448,6 @@ const wordsOf = (page: AgentStreamHistoryPage) =>
     words: parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join(""),
   }));
 
-/** A publisher whose source hands `messages`, the same array at each read as Codex's index does,
- *  behind one live row, and the cursor of the page before that row. */
 function pagedFromOneArray(messages: AssistantMessage[]) {
   const stream = publisher();
   stream.attachHistory(SESSION, { read: () => materializedHistory(messages) }, () => true);
@@ -472,7 +456,6 @@ function pagedFromOneArray(messages: AssistantMessage[]) {
   return { before: stream.replay(SESSION).earlier, stream };
 }
 
-// Codex's index draws a row again by replacing its record in place, with the row's newer words.
 test("a page draws a transcript row from the record the source's array holds now, though the source replaced it in place after an earlier page", async () => {
   const messages = [assistant(1, "first words"), assistant(2, "next")];
   const { before, stream } = pagedFromOneArray(messages);
@@ -503,14 +486,11 @@ test("a page draws a slot the transcript holds twice from its last record, at th
   ]);
 });
 
-// Claude Code's reader hands a new array at each read, so two reads that overlap walk two arrays.
 test("a page whose walk of the transcript a later page's read overtook places its own array to its end, reading each row once", async () => {
   const count = 20_000;
   const reads: number[] = [];
   const read = () => {
     const at = reads.push(0) - 1;
-    // Read once each time the row is read, and slow enough that a walk of the array takes more
-    // than one slice of the event loop.
     return materializedHistory(
       olderEvents(count, 5, () => {
         reads[at] = (reads[at] ?? 0) + 1;
@@ -525,7 +505,6 @@ test("a page whose walk of the transcript a later page's read overtook places it
 
   const [first, second] = await Promise.all([older(stream, before), older(stream, before)]);
   expect(first).toEqual(second);
-  // Each page placed each row of its own array once, and read again each row it drew.
   expect(reads).toEqual([
     count + messagesOf(first.frames).length,
     count + messagesOf(second.frames).length,
@@ -584,7 +563,6 @@ test("a page whose bodies are being read cannot reply after the conversation is 
   expect(await page).toBeUndefined();
 });
 
-/** Every frame the pages before `earlier` read, oldest first, following each page's cursor. */
 async function pagedBefore(
   stream: AgentStreamPublisher,
   earlier: string | null | undefined
@@ -605,13 +583,10 @@ test("a follow-up recorded after later turns takes the position after the newest
   stream.record(SUBJECT, user(60, "the request"), false);
   stream.record(SUBJECT, assistant(100, "working on it"), false);
   stream.record(SUBJECT, assistant(150, "done"), false);
-  // Oh My Pi stamps a follow-up when it is queued and writes it only when the run would end, and
-  // the host hands it over twice, at its start and at its end.
   const followUp = user(65, "a follow-up queued during the run");
   stream.record(SUBJECT, followUp, true);
   stream.record(SUBJECT, followUp, false);
   stream.record(SUBJECT, user(66, "a second follow-up queued during the run"), false);
-  // A message stamped after every turn already published keeps its own stamp.
   stream.record(SUBJECT, user(160, "a later message"), false);
 
   expect(
@@ -667,7 +642,6 @@ test("a restore seeds the newest turn, which outlives the ring, and a page from 
   expect(all.find(({ id }) => id === "u65")?.at).toBe(151);
 });
 
-/** Every message and tool result a viewer reads, replay and pages, oldest first, by place. */
 async function everyRecord(stream: AgentStreamPublisher): Promise<{ at: number; id: string }[]> {
   const replay = stream.replay(SESSION);
   return [...(await pagedBefore(stream, replay.earlier)), ...replay.frames].flatMap((frame) => {
@@ -679,8 +653,6 @@ async function everyRecord(stream: AgentStreamPublisher): Promise<{ at: number; 
   });
 }
 
-/** A compacted transcript: three turns behind the cut, then the follow-up the compaction kept
- *  from, which the run wrote after a150 and stamped when it was queued. */
 function compacted(): { cut: number; transcript: unknown[] } {
   const transcript: unknown[] = [
     user(60, "the request"),
@@ -692,8 +664,6 @@ function compacted(): { cut: number; transcript: unknown[] } {
   return { cut, transcript };
 }
 
-/** A publisher that restores the part of `transcript` after `cut`, as Oh My Pi restores its live
- *  context, and is handed the whole transcript to order it by once a viewer arrives. */
 function restoredAfterCut(
   transcript: unknown[],
   cut: number,
@@ -734,7 +704,6 @@ test.each([
     ];
     expect(await everyRecord(stream)).toEqual(expected);
     expect(messagesOf(published).map(({ at, id }) => ({ at, id }))).toEqual(expected.slice(4));
-    // A process that takes the session up again restores from the same cut, to the same places.
     const restarted = restoredAfterCut(transcript, cut).stream;
     restarted.noteViewer();
     expect(await everyRecord(restarted)).toEqual(expected);
@@ -743,8 +712,6 @@ test.each([
 
 test("a tool result behind the cut stays readable, where the transcript wrote it before the turn a restore moved", async () => {
   const { cut, transcript } = compacted();
-  // A tool result written before the cut, stamped after the follow-up after it: the follow-up
-  // stands a millisecond after it.
   transcript.splice(cut, 0, {
     content: [{ text: "output", type: "text" }],
     role: "toolResult",
@@ -801,8 +768,6 @@ test("a viewer is armed only once the whole transcript can be read, and is never
   const followUp = user(65, "a second follow-up queued during the run");
   transcript.push(followUp);
   stream.record(SUBJECT, followUp, false);
-  // The report of a person's `!command`, which the host never writes, stands within the
-  // millisecond before its own stamp and is no row a later message is placed after.
   stream.record(
     SUBJECT,
     { content: "ls\n\nThe command printed nothing.", role: "user", tag: "send", timestamp: 300 },
@@ -830,8 +795,6 @@ test("a viewer is armed only once the whole transcript can be read, and is never
     { at: 299.5, id: "u300:send" },
   ]);
 
-  // A branch move while the viewer watches, whose transcript cannot be read now, stops the stream
-  // until a later watch can order it.
   readable = false;
   stream.resetConversation();
   stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) }, () => true);
@@ -850,8 +813,6 @@ test("a viewer is armed only once the whole transcript can be read, and is never
   ]);
 });
 
-/** `compacted`'s transcript behind `count` older events (`olderEvents`), each read taking about
- *  5 µs of the event loop and counted. */
 function longCompacted(count: number): { cut: number; reads: () => number; transcript: unknown[] } {
   let reads = 0;
   const older = olderEvents(count, 5, () => {
@@ -873,14 +834,11 @@ test("the first watch after a partial restore of a long transcript reads it in s
 
   await until("the read of the whole transcript arms the ring", () => stream.watched);
   expect(reads()).toBe(20_000);
-  // The viewer's watch armed nothing when it came, so the arm tells it to replay.
   expect(published.map(({ kind }): string => kind)).toEqual(["replay-needed"]);
 });
 
 test("records and a second watch during a sliced read of the whole transcript put nothing on the wire, and the replay and the first frame after it carry the order that read gives", async () => {
   const { cut, reads, transcript } = longCompacted(20_000);
-  // A copy, as pi-envoy hands the branch read when the walk starts: a record made during the walk
-  // is no message of the transcript it reads.
   const { published, stream } = restoredAfterCut(transcript, cut, () => [...transcript]);
   const write = (message: unknown) => {
     transcript.push(message);
@@ -894,12 +852,10 @@ test("records and a second watch during a sliced read of the whole transcript pu
   expect(published).toEqual([]);
 
   await until("the read of the whole transcript arms the ring", () => stream.watched);
-  // The second watch joined the read under way rather than starting another.
   expect(reads()).toBe(20_000);
   expect(messagesOf(published)).toEqual([]);
   write(user(70, "a third follow-up queued during the run"));
 
-  // A process that takes the final transcript up, its read with nothing beside it.
   const reference = restoredAfterCut(transcript, cut).stream;
   reference.noteViewer();
   await until("the reference's read arms its ring", () => reference.watched);
@@ -913,8 +869,6 @@ test("a restore while a viewer watches, whose read of the whole transcript takes
   const { cut, transcript } = longCompacted(20_000);
   const { published, stream } = recordingPublisher();
   stream.noteViewer();
-  // A branch move as pi-envoy makes one: the conversation is replaced, then the new branch's tail
-  // restored, with the whole branch to order it by.
   stream.resetConversation();
   stream.replaceConversation(SUBJECT, undefined, undefined, false);
   stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) }, () => true);
@@ -935,7 +889,6 @@ test("a restore while a viewer watches, whose read of the whole transcript takes
   expect(placesOf(stream.replay(SESSION).frames)).toEqual(order);
 });
 
-// pi-envoy's branch move publishes the replacement only for a ring its restore did not arm.
 test("a restore that arms the ring and publishes the replacement itself says so, and one of a ring watched through it leaves the replacement to its caller", () => {
   let now = 1_000;
   const published: AgentStreamFrame[] = [];
@@ -944,8 +897,6 @@ test("a restore that arms the ring and publishes the replacement itself says so,
     publish: (_subject, payload) => published.push(JSON.parse(payload)),
   });
   const replacements = () => published.filter(({ kind }) => kind === "conversation-cleared");
-  /** A branch move as pi-envoy makes one, answering what its restore returns. With `lapse`, the
-   *  watch ends while the restore reads the whole transcript. */
   const move = (lapse = false) => {
     const { cut, transcript } = compacted();
     stream.resetConversation();
@@ -962,8 +913,6 @@ test("a restore that arms the ring and publishes the replacement itself says so,
   expect(stream.restore(long.transcript.slice(long.cut), undefined, () => long.transcript)).toBe(
     false
   );
-  // A watch whose read of the whole transcript takes more than a slice waits for it; the move
-  // drops that read, and its restore arms the ring for the waiting viewer.
   stream.noteViewer();
   expect(stream.watched).toBe(false);
   expect(move()).toBe(true);
@@ -981,8 +930,6 @@ test("a restore that arms the ring and publishes the replacement itself says so,
 test("a report recorded after a partial restore's walk stands above the reports the walk placed, at an `at` no other row holds", async () => {
   const { cut, transcript } = compacted();
   const { published, stream } = restoredAfterCut(transcript, cut);
-  // The report of a person's `!command`, which the host never writes, tagged with its Dispatch
-  // message.
   const report = (tag: string) =>
     stream.record(
       SUBJECT,
@@ -1011,8 +958,6 @@ test("a report recorded after a partial restore's walk stands above the reports 
   expect(messagesOf(published).map(({ at, id }) => ({ at, id }))).toEqual(rows.slice(-1));
 });
 
-/** More rows than a replay and a page hold, each stamped in one millisecond: events, which every
- *  host keys by their own id. */
 function sameMillisecondRun() {
   return Array.from({ length: historyMessages * 2 + 7 }, (_, index) => ({
     content: `row ${index}`,
@@ -1023,9 +968,6 @@ function sameMillisecondRun() {
   }));
 }
 
-/** Every message the replay and the pages before it hold, oldest first, after checking that each
- *  page edge falls inside the run: the replay and the next page are full, and the last page holds
- *  the run's first seven rows. */
 async function readAcrossTwoEdges(stream: AgentStreamPublisher) {
   const replay = stream.replay(SESSION);
   expect(messagesOf(replay.frames)).toHaveLength(historyMessages);
@@ -1058,7 +1000,6 @@ test.each(["restored from the journal", "committed live"])(
     const ids = run.map(({ id }) => `e:${id}`);
     expect(shown.map(({ id }) => id)).toEqual(ids);
     expect(shown.map(({ at }) => at)).toEqual(run.map((_row, index) => 50 + index));
-    // A viewer that sorts by `at` and the tie alone draws the run in the order the journal holds.
     expect(shown.toSorted(compareAgentStreamHistoryPosition).map(({ id }) => id)).toEqual(ids);
   }
 );
@@ -1066,7 +1007,6 @@ test.each(["restored from the journal", "committed live"])(
 test("a page edge inside a run of rows its host placed itself brings each row once, at the place the host gave it", async () => {
   const run = sameMillisecondRun();
   const stream = publisher();
-  // The host's transcript reader stamps each row with the place the host gave it live.
   const transcript = run.map((row, index) => ({ ...row, timestamp: 50 + index }));
   stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) });
   for (const [index, row] of run.entries()) {

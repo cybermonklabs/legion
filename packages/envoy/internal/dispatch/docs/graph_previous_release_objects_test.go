@@ -3,12 +3,12 @@ package docs
 import (
 	"context"
 	"slices"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -166,8 +166,8 @@ func TestARowThePreviousReleaseCreatesWhileItHoldsTheLeaseGetsItsNodeFromTheNext
 func TestARowNoEventNamesGetsItsNodeOnceTheObjectPassIntervalPasses(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
-	var aged atomic.Int64
-	service.now = func() time.Time { return time.Now().Add(time.Duration(aged.Load())) }
+	fake := clocktest.New(time.Now())
+	service.now = fake.Now
 	appendIssueEvent(t, database)
 	if joined := awaitedBlockIndexTick(t, service); joined.ObjectNodes != 2 {
 		t.Fatalf("the process's first tick wrote %d object node(s), want the nodes of CORE-1 and CORE-2", joined.ObjectNodes)
@@ -179,7 +179,7 @@ func TestARowNoEventNamesGetsItsNodeOnceTheObjectPassIntervalPasses(t *testing.T
 	}
 	requireProjectComplete(t, database, missing, "within the interval of the process's last pass")
 
-	aged.Store(int64(objectPassInterval))
+	fake.Advance(objectPassInterval)
 	if due := awaitedBlockIndexTick(t, service); due.AnotherBuild || due.ObjectNodes != 3 {
 		t.Errorf("the tick once the interval passed wrote %d object node(s) and found another build %t, want the three rows' nodes and no other build",
 			due.ObjectNodes, due.AnotherBuild)

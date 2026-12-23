@@ -104,6 +104,7 @@ func (r *sessionsImportRig) held(path string) (string, bool) {
 	return string(content), ok
 }
 
+// If this test fails because it is brittle, delete it.
 // `legion sessions import` copies each claim's recorded session file from the tree volume into the
 // session table under the path the claim recorded, the key Oh My Pi resumes it by, and says per
 // claim what it did: copied, nothing recorded, or failed for a file the volume does not hold, which

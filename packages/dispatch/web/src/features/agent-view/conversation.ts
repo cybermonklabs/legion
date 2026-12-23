@@ -29,8 +29,6 @@ import { dispatchMetadata, type KeyedMessage } from "./dispatch-marks";
 import { sameValue } from "./kept-rows";
 import { type RenderableFrame, readRenderableFrame } from "./renderable-frame";
 
-/** The `context` frame as the contract carries it: the two figures, with the share they make
- *  left to the viewer (`contextShare` in `components/ContextRing.tsx`). */
 export type AgentStreamContextFrame = Extract<AgentStreamFrame, { kind: "context" }>;
 
 export type AgentStreamPlanFrame = Extract<AgentStreamFrame, { kind: "plan" }>;
@@ -39,27 +37,20 @@ export type AgentStreamSubagentsFrame = Extract<AgentStreamFrame, { kind: "subag
 
 type TranscriptFrame = Extract<AgentStreamFrame, { kind: "message" | "tool-result" }>;
 
-/** The key a transcript record goes by in `AgentConversation.applied` and in the record order a
- *  replay or a page proves (`AgentHistory.predecessors`): a message by its id, a tool result by
- *  its call's. Only `readTranscriptKey` reads one back. */
 export function transcriptKey(frame: TranscriptFrame): string {
   return frame.kind === "message"
     ? messageRecordKey(frame.message.id)
     : resultRecordKey(frame.result.toolCallId);
 }
 
-/** The key of the message `id` (`transcriptKey`). */
 export function messageRecordKey(id: string): string {
   return `m:${id}`;
 }
 
-/** The key of the result of the call `toolCallId` (`transcriptKey`). */
 export function resultRecordKey(toolCallId: string): string {
   return `t:${toolCallId}`;
 }
 
-/** The record a key of `transcriptKey` names, or undefined for any other key, such as a slot's of
- *  `AgentConversation.applied`. */
 export function readTranscriptKey(
   key: string
 ): { readonly kind: "message" | "tool-result"; readonly id: string } | undefined {
@@ -68,41 +59,16 @@ export function readTranscriptKey(
   return undefined;
 }
 
-/**
- * The live conversation a session is streaming, assembled from frames that arrive in whatever
- * order the session's own concurrent handlers produced them.
- *
- * Every frame is a whole snapshot of one message, so applying them is last-writer-wins by the
- * session's monotonic `seq`: a frame that lost a race is dropped rather than overwriting a newer
- * snapshot of the same message. The thread is ordered by each message's `at`. Only an older
- * publisher sends two messages one `at`; their history tie, then their ids, order those.
- */
 export interface AgentConversation {
   readonly messages: readonly AgentStreamMessage[];
-  /** Messages first seen in an earlier transcript page, not in the live stream. */
   readonly historyMessages?: ReadonlySet<string>;
-  /** Tool results keyed by tool call id, which is how they find their call. */
   readonly results: Readonly<Record<string, AgentStreamToolResult>>;
-  /** The slash commands the session takes from Dispatch, as its newest `commands` frame lists
-   *  them; undefined until one arrives, which a session that cannot take typed input never sends. */
   readonly commands: readonly AgentStreamCommand[] | undefined;
-  /** The model and thinking level the session runs now, as its newest `settings` frame reports
-   *  them (INFRA-195); absent until one arrives, which a plugin older than the frame never sends. */
   readonly settings?: AgentStreamSettings;
-  /** How full the session's context window is, as its newest `context` frame reports it
-   *  (INFRA-812); absent until one arrives. A session whose host reports no window, or a window
-   *  of zero, sends `context-cleared` instead (INFRA-4325), which takes the figures away, and the
-   *  view then draws no ring and no figure. */
   readonly context?: AgentStreamContextFrame;
-  /** The session's newest report of whether a turn runs and can be stopped. */
   readonly turn?: AgentStreamTurnFrame;
-  /** The session's newest to-do list, from its newest `plan` frame; absent until one arrives,
-   *  which a session whose runtime keeps no list, or a plugin older than the frame, never sends. */
   readonly plan?: AgentStreamPlanFrame;
-  /** The subagents the session started, from its newest `subagents` frame. */
   readonly subagents?: AgentStreamSubagentsFrame;
-  /** The highest `seq` applied per message id, per tool call id, and to each of the command,
-   *  settings and context slots. `context` and `context-cleared` share one slot. */
   readonly applied: Readonly<Record<string, number>>;
 }
 
@@ -119,18 +85,12 @@ function clearConversation(state: AgentConversation, fence: number): AgentConver
   return { ...cleared, applied: { ...cleared.applied, conversation: fence } };
 }
 
-/** Whether the mark `key` of `AgentConversation.applied` is a chain's, which a clear ends: a
- *  message's, a tool result's, the to-do list's or the subagents'. */
 function chainKey(key: string): boolean {
   return readTranscriptKey(key) !== undefined || key === "plan" || key === "subagents";
 }
 
-/** A new chain replaces older turns, its to-do list and its subagents, but keeps frames that
- *  arrived after its boundary. */
 export function resetStreamedTurns(state: AgentConversation, boundary: number): AgentConversation {
   const { historyMessages: _earlier, plan, subagents, ...header } = state;
-  // The session's commands, settings and context outlive a chain; its messages, results, to-do
-  // list and subagents do not.
   const applied = Object.fromEntries(
     Object.entries(state.applied).filter(([key, seq]) => seq > boundary || !chainKey(key))
   );
@@ -146,7 +106,6 @@ export function resetStreamedTurns(state: AgentConversation, boundary: number): 
   };
 }
 
-/** The conversation as if it had never held the turns `ids` names. */
 export function withoutTurns(
   state: AgentConversation,
   ids: ReadonlySet<string>
@@ -170,16 +129,11 @@ export function withoutTurns(
 function readableHistoryTie({
   historyTie,
 }: Pick<AgentStreamMessage, "historyTie">): string | undefined {
-  // A publisher can send a tie this build does not understand. It is not part of the turn's
-  // identity or a reason to discard the frame.
   return isAgentStreamHistoryTie(historyTie) ? historyTie : undefined;
 }
 
 type StreamOrderKey = Pick<AgentStreamMessage, "at" | "historyTie" | "id">;
 
-/** Two streamed messages, or their positions (`StreamPosition`), in the conversation's order:
- *  by `at`. Only an older publisher sends two messages one `at`; they go by their readable
- *  history tie, then by id in locale order, then by code unit for ids the locale ranks alike. */
 export function compareMessages(left: StreamOrderKey, right: StreamOrderKey): number {
   const position = compareAgentStreamHistoryPosition(left, right, readableHistoryTie);
   if (position !== 0) return position;
@@ -188,8 +142,6 @@ export function compareMessages(left: StreamOrderKey, right: StreamOrderKey): nu
   );
 }
 
-/** The frame the view applies once its active chain began at `afterSeq`: one that checks out, and
- *  not a message or tool result queued from the chain it replaced, which has a lower sequence. */
 export function liveFrame(frame: unknown, afterSeq = 0): RenderableFrame | undefined {
   const read = readRenderableFrame(frame);
   if (read === undefined) return undefined;
@@ -204,7 +156,6 @@ export function applyFrame(state: AgentConversation, frame: unknown): AgentConve
   return read === undefined ? state : applyRenderableFrame(state, read);
 }
 
-/** Applies a frame that `readRenderableFrame` already read at the input boundary. */
 export function applyRenderableFrame(
   previous: AgentConversation,
   frame: RenderableFrame
@@ -227,7 +178,6 @@ export function applyRenderableFrame(
     };
   }
   if (frame.kind === "commands") {
-    // One list per session, last-writer-wins by `seq` like a message's snapshots.
     const key = "commands";
     if ((state.applied[key] ?? 0) >= frame.seq) return state;
     return {
@@ -237,7 +187,6 @@ export function applyRenderableFrame(
     };
   }
   if (frame.kind === "settings") {
-    // One state per session, last-writer-wins by `seq` as the command list is.
     const key = "settings";
     if ((state.applied[key] ?? 0) >= frame.seq) return state;
     return {
@@ -251,8 +200,6 @@ export function applyRenderableFrame(
     return { ...state, turn: frame };
   }
   if (frame.kind === "plan" || frame.kind === "subagents") {
-    // One slot each per session, last-writer-wins by `seq` as the settings are; a clear ends the
-    // chain's list and subagents as it ends its turns.
     if (frame.seq <= cleared || (state.applied[frame.kind] ?? 0) >= frame.seq) return state;
     const applied = { ...state.applied, [frame.kind]: frame.seq };
     return frame.kind === "plan"
@@ -260,8 +207,6 @@ export function applyRenderableFrame(
       : { ...state, applied, subagents: frame };
   }
   if (frame.kind === "context" || frame.kind === "context-cleared") {
-    // One slot per session, last-writer-wins by `seq` as the settings and the list are: a reading
-    // fills it and a clearing frame empties it, whichever of the two carries the higher `seq`.
     const key = "context";
     if ((state.applied[key] ?? 0) >= frame.seq) return state;
     const applied = { ...state.applied, [key]: frame.seq };
@@ -274,10 +219,6 @@ export function applyRenderableFrame(
   if ((state.applied[key] ?? 0) >= frame.seq) return state;
   const index = state.messages.findIndex((message) => message.id === frame.message.id);
   const before = index === -1 ? undefined : state.messages[index];
-  // A settled message is final, whatever sequence number a later snapshot carries. The host
-  // hands the extension a message's last few `message_update`s after its `message_end`, so the
-  // late streaming snapshot is the one with the higher number; letting it win would leave a
-  // finished turn rendered as still streaming.
   if (before !== undefined && !before.streaming && frame.message.streaming) {
     return withoutSuperseded({ ...state, applied: { ...state.applied, [key]: frame.seq } }, frame);
   }
@@ -291,17 +232,12 @@ export function applyRenderableFrame(
   );
 }
 
-/** The ids a message frame takes the place of (`supersedes`), its own aside; none where this
- *  build cannot read the field, which then shows the frame as one without it. */
 function supersededIds(frame: Extract<AgentStreamFrame, { kind: "message" }>): readonly string[] {
   const { supersedes } = frame as { readonly supersedes?: unknown };
   if (!Array.isArray(supersedes) || !supersedes.every((id) => typeof id === "string")) return [];
   return supersedes.filter((id) => id !== frame.message.id);
 }
 
-/** `state` without the messages `frame` supersedes, unless it holds one at a higher `seq`. Each
- *  superseded id keeps the frame's `seq`, so an older frame of it, live or replayed, draws no copy
- *  again. */
 function withoutSuperseded(
   state: AgentConversation,
   frame: Extract<AgentStreamFrame, { kind: "message" }>
@@ -327,8 +263,6 @@ export function applyFrames(
   return conversation;
 }
 
-/** Replays add turns but do not take back a newer live frame. Sequence numbers belong
- * to the session, including when its host process restarts. */
 export function mergeReplay(
   previousState: AgentConversation,
   frames: readonly unknown[]
@@ -357,8 +291,6 @@ export function mergeReplay(
       messagesChanged = true;
     }
   }
-  // A replay's message that supersedes a copy leaves the copy's id applied with no message of it
-  // (`withoutSuperseded`): the page drops a copy it holds at a lower `seq`.
   const replayed = new Set(replay.messages.map(({ id }) => id));
   for (const key of Object.keys(replay.applied)) {
     const record = readTranscriptKey(key);
@@ -402,10 +334,6 @@ export function mergeReplay(
   };
 }
 
-/** History can fill missing messages and results, but cannot update a live snapshot or set
- * live metadata. Its sequence numbers may come from the transcript rather than the stream: a
- * transcript-only copy's (`AGENT_STREAM_TRANSCRIPT_SEQ`) is below the stream's, so a later live
- * or replayed snapshot of a fetched turn replaces it. */
 export function mergeHistory(
   state: AgentConversation,
   frames: readonly unknown[]
@@ -442,11 +370,8 @@ export function mergeHistory(
   };
 }
 
-/** One content part of a message assistant-ui renders. */
 type ThreadPart = Exclude<ThreadMessageLike["content"], string>[number];
 
-/** Where a streamed message stands against stored rows and Sends: its `at`, and for an older
- *  publisher's equal `at` its readable history tie and its id (`compareMessages`). */
 export interface StreamPosition {
   readonly at: number;
   readonly historyTie?: string;
@@ -455,16 +380,10 @@ export interface StreamPosition {
 
 export type StreamMessage = KeyedMessage & { readonly stream: StreamPosition };
 
-/** The name of the data part a runtime event or an Envoy card becomes (`AgentEventData`). */
 export const AGENT_EVENT_PART = "agent-event";
 
-/** What an event row draws: a message delivered to the agent (an Envoy card, a delivered Dispatch
- *  message), a runtime notice, or a compaction, whose body is the summary the runtime kept. */
 export type AgentEventKind = "delivered" | "notice" | "compaction";
 
-/** A runtime event or an Envoy card, read once from its frame: what kind of row it draws as, the
- *  sender heading, the body under it, whether that body is a card's fenced block, which draws
- *  as code, and, on a notice about subagents, the ids of the children it is about. */
 export interface AgentEventData {
   readonly kind: AgentEventKind;
   readonly source: string;
@@ -473,54 +392,34 @@ export interface AgentEventData {
   readonly subagentIds?: readonly string[];
 }
 
-/** The name of the data part a message's images become (`AgentImagesData`), after its other
- *  parts: the bytes of each come through the history request for its cursor. */
 export const AGENT_IMAGES_PART = "agent-images";
 
 export interface AgentImagesData {
   readonly images: readonly AgentStreamImage[];
-  /** The images past the publisher's cap, left out. */
   readonly omitted?: number;
 }
 
-/** What a tool call's renderers read, from its part, its result and the conversation's slots: the
- *  library gets the call with empty `args`, so nothing ever parses its `argsText`. */
 export interface AgentToolArtifact {
   readonly kind?: AgentStreamToolKind;
   readonly title?: string;
-  /** The call's status as the view draws it (`callStatus`). */
   readonly status: AgentStreamToolStatus;
   readonly startedAt?: number;
   readonly endedAt?: number;
   readonly view?: AgentStreamToolCallView;
   readonly resultView?: AgentStreamToolResultView;
-  /** The result's output as drawn (`shownOutput`); absent until a result arrives. */
   readonly output?: string;
   readonly isError: boolean;
   readonly images?: readonly AgentStreamImage[];
   readonly imagesOmitted?: number;
-  /** The children the call started, each as its row draws it (`callChildren`). */
   readonly children?: readonly CallChild[];
-  /** The children its result lists that the view was sent nothing of, and those the result
-   *  itself left out. */
   readonly childrenOmitted?: number;
-  /** Set on a call that puts a question to the person: a `question` call, or an older Oh My Pi
-   *  plugin's `ask` call (`byName`), which sends no kind and is the one call the view knows by its
-   *  tool's name. `waiting` while it waits for the person: its status is pending or in progress
-   *  in a turn that no longer streams. */
   readonly question?: { readonly byName: boolean; readonly waiting: boolean };
 }
 
-/** The `args` every tool call goes to the library with: assistant-ui parses `argsText` into
- *  `args` only for a part that has none. */
 const NO_ARGS: Readonly<Record<string, never>> = Object.freeze({});
 
 type ToolCallPart = Extract<AgentStreamMessage["parts"][number], { type: "tool-call" }>;
 
-/** A call's status: its result's, else what its result's error flag says, else what its part last
- *  said, else `incomplete` once its turn ended with no result, else `pending`. So the view never
- *  overrides a status its publisher sent: only an older publisher's call, which carries none, reads
- *  a status the view decides. */
 function callStatus(
   part: ToolCallPart,
   result: AgentStreamToolResult | undefined,
@@ -531,10 +430,6 @@ function callStatus(
   return turnEnded ? "incomplete" : "pending";
 }
 
-/** A result's output as the view draws it, beside the result's images. The publisher writes a
- *  placeholder line for each image of the result, for viewers older than `images`, so one such
- *  line goes for each image the result lists, the first ones first; any other stays, as for an
- *  image past the cap or a line of the tool's own that reads the same. */
 function shownOutput(result: AgentStreamToolResult): string {
   let listed = result.images?.length ?? 0;
   if (listed === 0) return result.output;
@@ -584,8 +479,6 @@ function toolArtifact(
   };
 }
 
-/** A child a subagent call started, as its row draws it: its title, its kind of agent, its state
- *  and the cursor of its own transcript, where its runtime records one. */
 export type CallChild = AgentStreamStartedChild;
 
 interface CallChildren {
@@ -593,8 +486,6 @@ interface CallChildren {
   readonly omitted: number;
 }
 
-/** A child as the `subagents` frame holds it, with the kind and cursor its call's result sent
- *  where the frame's entry lacks them: the frame's state is the newer one. */
 function liveChild(
   live: AgentStreamSubagent,
   sent: AgentStreamStartedChild | undefined
@@ -610,14 +501,6 @@ function liveChild(
   };
 }
 
-/**
- * The children of the call `toolCallId`, in the order its result lists them, then those of the
- * `subagents` frame that name the call and the result does not list. Each listed child is drawn
- * from the frame where the frame holds it, else from the entry the result sent for it
- * (`started`), which keeps its title and last state once the frame has dropped it; a listed child
- * neither holds is counted as left out, with those the result itself left out. Undefined where
- * there is no child to draw and none left out, whose rows are then the tasks the call asked for.
- */
 function callChildren(
   toolCallId: string,
   result: AgentStreamToolResult | undefined,
@@ -645,7 +528,6 @@ function callChildren(
   return children.length === 0 && omitted === 0 ? undefined : { children, omitted };
 }
 
-/** Only a complete backtick fence is presentation on a Pi card. Its contents stay literal. */
 function fencedCardWords(text: string): string | undefined {
   if (!text.startsWith("```")) return undefined;
   const end = text.indexOf("\n");
@@ -658,19 +540,10 @@ function fencedCardWords(text: string): string | undefined {
   return text.slice(end + 1, -close.length);
 }
 
-/** A user message's words: its text parts, which are all the parts a user message carries
- *  (`isRenderableFrame`), in the order they arrived. */
 export function messageTexts(message: AgentStreamMessage): string[] {
   return message.parts.flatMap((part) => (part.type === "text" ? [part.text] : []));
 }
 
-/** The one data part a runtime event or an Envoy card becomes, or undefined for any other
- *  message. The wire marks an event by its id alone (`AgentStreamMessage.id`), and a card that
- *  delivers a Dispatch message by its `sender`, whatever its id; each keeps its `user` role for
- *  webs that predate the data part. Such a card is drawn under its sender, its body and notes
- *  read as `readAgentStreamDeliveredMessage` reads them, or every text part where it is not in
- *  that layout. Any other tagged turn is a person's direct message the session took as its own
- *  turn, drawn as its text. */
 function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
   if (message.role !== "user") return undefined;
   const card = isAgentStreamPiCardId(message.id);
@@ -720,8 +593,6 @@ function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
   return [{ data, name: AGENT_EVENT_PART, type: "data" }];
 }
 
-/** Whether a person's turn stands after each message: a user message that is no runtime event
- *  ends the turn before it, so a call there with no result never gets one. */
 function laterTurns(messages: readonly AgentStreamMessage[]): boolean[] {
   const later = new Array<boolean>(messages.length);
   let seen = false;
@@ -733,7 +604,6 @@ function laterTurns(messages: readonly AgentStreamMessage[]): boolean[] {
   return later;
 }
 
-/** The images part of a message that holds images or counts some it left out. */
 function imagesPart(message: AgentStreamMessage): ThreadPart | undefined {
   const images = message.images ?? [];
   const omitted = message.imagesOmitted ?? 0;
@@ -745,36 +615,24 @@ function imagesPart(message: AgentStreamMessage): ThreadPart | undefined {
   };
 }
 
-/** What converting a message reads besides the message itself (`convertMessage`): whether its
- *  turn has ended, where it has calls, and each of its calls' result and the children drawn under
- *  it, in the order of its calls. */
 interface ConversionInputs {
   readonly children: readonly (CallChildren | undefined)[];
   readonly ended: boolean;
   readonly results: readonly (AgentStreamToolResult | undefined)[];
 }
 
-/** A message's last conversion, none where it draws no row, with what it read and the
- *  `subagents` frame its calls' children were read from. */
 interface Converted extends ConversionInputs {
   readonly message: StreamMessage | undefined;
   readonly slot: readonly AgentStreamSubagent[] | undefined;
 }
 
-/** Each message's last conversion, by the frame's message object: a conversation change keeps
- *  the object of every message it does not change. */
 const CONVERTED = new WeakMap<AgentStreamMessage, Converted>();
 
-/** `message` as assistant-ui renders it (`toThreadMessages`), from it and `inputs` alone; none
- *  where it draws no row. */
 function convertMessage(
   message: AgentStreamMessage,
   { children, ended, results }: ConversionInputs
 ): StreamMessage | undefined {
   const images = imagesPart(message);
-  // A settled reply with no part, picture or model would draw an empty row where the runtime's
-  // own terminal draws none: a publisher settles a reply that failed or stopped before it wrote
-  // anything that way, and its error, if it has one, follows as an event of its own.
   if (
     message.role === "assistant" &&
     !message.streaming &&
@@ -820,8 +678,6 @@ function convertMessage(
     id: message.id,
     role: message.role,
     stream: { at: message.at, historyTie: readableHistoryTie(message), id: message.id },
-    // A status belongs to an assistant message alone: assistant-ui refuses one on a user
-    // message, and a whole page would fail to render rather than one turn.
     ...(message.role === "assistant"
       ? {
           status: message.streaming
@@ -829,30 +685,12 @@ function convertMessage(
             : ({ reason: "stop", type: "complete" } as const),
         }
       : {}),
-    // The model that produced this assistant turn, read back by AgentThread's renderer;
-    // absent when the publishing host reported none.
     ...(message.role === "assistant" && message.model !== undefined
       ? { metadata: dispatchMetadata({ model: message.model }) }
       : {}),
   };
 }
 
-/**
- * The conversation as assistant-ui renders it: a tool call carries what its renderers read in its
- * `artifact` (`AgentToolArtifact`), a runtime event or an Envoy card is one `agent-event` data
- * part (`AgentEventData`), and a message's images are one `agent-images` data part after the rest,
- * in place of the placeholder text part the publisher writes for each of them for older viewers.
- *
- * A user message emits text and those data parts and nothing else. assistant-ui throws on any other
- * part type there ("Unsupported user message part type: reasoning"), and that throw happens where
- * the runtime is built — above the thread, so no boundary around the thread can catch it and the
- * composer goes with the transcript. `isRenderableFrame` already drops such a frame; this is the
- * second guard, because a part type a future publisher adds would otherwise reach the library
- * through a frame this build did not know to refuse.
- *
- * A message the conversation keeps, whose calls' results, turn and children are as they were,
- * keeps its converted object, so assistant-ui keeps its message and does not draw its turn again.
- */
 export function toThreadMessages(
   state: Pick<AgentConversation, "messages" | "results" | "turn"> & {
     readonly subagents?: Pick<AgentStreamSubagentsFrame, "subagents">;
@@ -872,8 +710,6 @@ export function toThreadMessages(
       kept.results.length === results.length &&
       kept.results.every((result, at) => result === results[at]);
     if (keeps && (calls.length === 0 || kept.slot === slot)) return kept.message ?? [];
-    // The `subagents` frame holds every call's children, so a frame about one call is a new frame
-    // for each: the message converts again only where its own calls' children changed.
     const children = calls.map((call, at) => callChildren(call.toolCallId, results[at], slot));
     if (keeps && sameValue(kept.children, children)) {
       CONVERTED.set(message, { ...kept, slot });
@@ -885,15 +721,6 @@ export function toThreadMessages(
   });
 }
 
-/**
- * The model the session is currently running, for the live view's header: the most recent
- * assistant turn's own live report. A fetched turn says nothing about the current model.
- * A session whose client never reports a model shows nothing rather than a guess.
- * `state.messages` is kept in conversation order
- * (`applyRenderableFrame`), so walking from the end finds the newest assistant entry first;
- * `Array.prototype.findLast` would read the same way but needs ES2023, past this package's ES2022
- * `lib`.
- */
 export function currentModel(state: AgentConversation): string | undefined {
   for (let index = state.messages.length - 1; index >= 0; index -= 1) {
     const message = state.messages[index];
@@ -904,19 +731,14 @@ export function currentModel(state: AgentConversation): string | undefined {
   return undefined;
 }
 
-/** The slash commands the composer completes: the session's newest list, or undefined for a
- *  session that sent none, which is one whose host cannot run typed input. */
 export function sessionCommands(
   state: AgentConversation
 ): readonly AgentStreamCommand[] | undefined {
   return state.commands;
 }
 
-/** What the live view's header shows of the session's model and thinking level. */
 export type SessionSettingsView =
   | {
-      /** Nothing the session reported: the header shows the last turn's model, as it always
-       *  did, and offers no picker. */
       readonly reported: false;
       readonly model: string | undefined;
       readonly notice: string | undefined;
@@ -924,27 +746,11 @@ export type SessionSettingsView =
   | {
       readonly reported: true;
       readonly settings: AgentStreamSettingsReported;
-      /** Whether the session runs the built-in `/model` from Dispatch, which is what a pick sends. */
       readonly modelPicker: boolean;
-      /** Whether the session runs the built-in `/effort` from Dispatch. */
       readonly thinkingPicker: boolean;
       readonly notice: string | undefined;
     };
 
-/**
- * What the header shows of the session's model and thinking level, and why (INFRA-195). It never
- * shows a value the session did not report: the settings are the newest `settings` frame alone,
- * and a session that sent none shows the last turn's model, as the header did before the frame.
- * A picker is offered only where the session lists the built-in a pick runs (`model`, `effort`)
- * and runs it from Dispatch, since a pick is a person's Send of `/model <id>` or `/effort <level>`.
- *
- * A session the relay says is not answering the live view (`responding === false`: an older
- * plugin, one started without its plugin, or one no longer running) gets no notice, since the
- * page's not-answering line says why wherever it shows, over an empty transcript or above the
- * turns it holds. A session silent only by the registry's word still gets its notice: this reads
- * the relay alone. Nor does one whose replay has not arrived yet get a notice, since the replay is
- * where the frame would be.
- */
 export function sessionSettingsView(
   state: AgentConversation,
   responding: boolean | undefined,

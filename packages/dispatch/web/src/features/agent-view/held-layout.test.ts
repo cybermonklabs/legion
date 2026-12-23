@@ -10,7 +10,6 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-/** A held box named `id` whose top stands `top` px under the top of the screen, 50 px tall. */
 function box(id: string, top: number): HTMLElement {
   const element = document.createElement("div");
   element.id = id;
@@ -19,9 +18,8 @@ function box(id: string, top: number): HTMLElement {
   return element;
 }
 
-/** Each layout mark set (`+`) or taken away (`-`) on a box, by the box's id, in order: a box starts
- *  with none, and each change of the attribute sets or takes it away in turn, as happy-dom reports
- *  no old value for an attribute that held the empty string. */
+/** Each change of the attribute sets or takes the mark away in turn: happy-dom reports no old
+ *  value for an attribute that held the empty string. */
 function watchMarks(): { marks: () => string[]; stop: () => void } {
   const marks: string[] = [];
   const marked = new Set<string>();
@@ -53,7 +51,6 @@ test("a thread in front lays each held box out from the frame after it is drawn,
     layouts.add(box("on", 100));
     layouts.inFront(true);
 
-    // The frame that draws a page of earlier turns lays none of them out.
     await nextFrame();
     expect(watched.marks()).toEqual([]);
 
@@ -72,7 +69,6 @@ test("a thread in front lays each held box out from the frame after it is drawn,
 });
 
 test("no held box is laid out while the reader's own scroll may still be moving the page, and each is laid out once it ends", async () => {
-  // The follow hook's own watch, which the live view always holds.
   const stopWatching = watchTheReadersScroll(() => {});
   const layouts = heldLayouts();
   const watched = watchMarks();
@@ -81,7 +77,6 @@ test("no held box is laid out while the reader's own scroll may still be moving 
     expect(theReaderIsScrolling()).toBe(true);
     layouts.add(box("held", 2_000));
     layouts.inFront(true);
-    // Two frames with no scroll end the reader's scroll.
     while (theReaderIsScrolling()) {
       expect(watched.marks()).toEqual([]);
       await nextFrame();
@@ -133,14 +128,12 @@ test("a held box whose estimate changes after it was laid out is laid out again,
 test("a thread whose own layout takes as long after one box as after many lays more boxes out each frame, not fewer", async () => {
   const layouts = heldLayouts();
   const watched = watchMarks();
-  // The page's clock, which only a layout of the thread moves.
   let clock = 0;
   const now = spyOn(performance, "now").mockImplementation(() => clock);
   try {
     for (let index = 0; index < 100; index += 1) {
       const held = box(`held-${index}`, 2_000 + index * 50);
       const rect = held.getBoundingClientRect;
-      // A read after the layout ahead marked boxes lays the whole thread out, in 30 ms.
       held.getBoundingClientRect = () => {
         if (held.hasAttribute(HELD_LAYOUT_ATTRIBUTE)) clock += 30;
         return rect();
@@ -148,7 +141,6 @@ test("a thread whose own layout takes as long after one box as after many lays m
       layouts.add(held);
     }
     layouts.inFront(true);
-    // The frame that draws the boxes, then 4, 8, 16, 32 and 64 boxes a frame.
     for (let frame = 0; frame < 6; frame += 1) await nextFrame();
     expect(watched.marks().filter((mark) => mark.endsWith("+"))).toHaveLength(100);
   } finally {

@@ -10,10 +10,6 @@ import type { PictureType } from "@legion/contracts/dispatch-text-rules";
 
 import { api } from "../../api/client";
 
-/** The history page the session answers for `cursor`: one of its own turns, or of a subagent's
- *  rows for a cursor its entry (`AgentStreamSubagent.transcript`) or an earlier page gave, which
- *  the session reads from its runtime's record of the child and Dispatch keeps none of. It refuses
- *  an answer of another shape, of another session, and an image's piece. */
 export async function readAgentHistoryPage(
   sessionID: string,
   cursor: string,
@@ -34,12 +30,6 @@ function base64Bytes(data: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-/**
- * The bytes of an image a message or a result holds, of type `type`, joined from the pieces the
- * session answers on the history request for the image's `cursor`, each naming the cursor of the
- * next. The bytes stay off the stream, so this is the one read of them. It refuses a piece of
- * another session or shape, a cursor given twice, and bytes past what the view shows.
- */
 export async function readAgentStreamImage(
   sessionID: string,
   cursor: string,

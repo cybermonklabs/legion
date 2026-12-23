@@ -4,6 +4,7 @@ exports_files([
     "bubblewrap.lock.json",
     "postgresql.lock.json",
     "tmux.lock.json",
+    "zsh.lock.json",
 ])
 
 all_files()

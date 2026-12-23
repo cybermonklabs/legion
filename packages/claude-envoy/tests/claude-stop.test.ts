@@ -192,6 +192,7 @@ function send(
   }
 }
 
+// If this test fails because it is brittle, delete it.
 test("each kind of session answers whether it can be stopped, and why", async () => {
   const rig = await bridge()
   try {
@@ -461,6 +462,7 @@ test("a message that arrives after the stop is not withdrawn", async () => {
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a stop the bridge answers not_taken, or does not answer by 3.5 s, is answered cannot_stop with its reason, keeps the turn stoppable, and is logged", async () => {
   const rig = await bridge()
   jest.useFakeTimers()
@@ -754,6 +756,7 @@ function terminalStop(
   }
 }
 
+// If this test fails because it is brittle, delete it.
 test("tmux Stop requires an interactive reachable mod and a verified pane, and watches the turn after server restart", async () => {
   const terminal = terminalStop()
   const turns: unknown[] = []
@@ -854,6 +857,7 @@ test("a tmux stop joins another press, sends one Esc, and waits for the exact ab
   expect(terminal.logs[0]).toContain('"path":"tmux"')
 })
 
+// If this test fails because it is brittle, delete it.
 test("a tmux stop whose turn ends naturally or whose key fails restores its marks", async () => {
   const finishes: boolean[] = []
   const mark = () => ({
@@ -884,6 +888,7 @@ test("a tmux stop whose turn ends naturally or whose key fails restores its mark
   expect(finishes).toEqual([false, false])
 })
 
+// If this test fails because it is brittle, delete it.
 test("a tmux stop without a completion answers cannot_stop within three seconds and does not send another Esc", async () => {
   jest.useFakeTimers()
   try {

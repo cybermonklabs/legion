@@ -6,20 +6,16 @@ import { requestCodeHighlighting } from "../../refs/code-highlighting";
 import type { HighlightToken } from "../../refs/code-highlighting.worker";
 import type { CodeLanguage } from "../../refs/code-languages";
 
-/** A run of one line's characters, from `from` up to `to`. */
 interface Span {
   readonly from: number;
   readonly to: number;
 }
 
-/** A run a token colours: the light and dark colours the highlighter gives it. */
 interface TokenRun extends Span {
   readonly light: string;
   readonly dark: string;
 }
 
-/** A line as the diff draws it: its kind, its text, its syntax colours and the words its paired
- *  line does not share, each as a run of its own characters. */
 export interface DrawnLine {
   readonly kind: AgentStreamDiffLine["kind"];
   readonly text: string;
@@ -28,7 +24,6 @@ export interface DrawnLine {
   readonly changed: readonly Span[];
 }
 
-/** The runs a removed line and the added line paired with it each hold that the other does not. */
 function wordChanges(removed: string, added: string): { removed: Span[]; added: Span[] } {
   const changes = { added: [] as Span[], removed: [] as Span[] };
   let inRemoved = 0;
@@ -49,27 +44,20 @@ function wordChanges(removed: string, added: string): { removed: Span[]; added: 
   return changes;
 }
 
-/** A side of a diff: the file before it, of its context and removed lines, or the file after it,
- *  of its context and added lines. */
 export type DiffSide = "before" | "after";
 
-/** The side a line's own characters stand on; a context line stands on both, and is coloured as
- *  the file after the diff reads it. */
 function ownSide(line: AgentStreamDiffLine): DiffSide {
   return line.kind === "removed" ? "before" : "after";
 }
 
-/** One side of a hunk as the highlighter reads it: each of its lines that stands on that side, one
- *  per line. Each side of each hunk is read apart, so a comment or a string a removed line opens
- *  colours no added line after it, and one a hunk opens colours no line of the next hunk, which
- *  starts at another place in the file. */
+/** Each side of each hunk is read apart, so a comment or a string a removed line or a hunk opens
+ *  colours no line of the other side or of the next hunk. */
 export function sideSource(hunk: AgentStreamDiffHunk, side: DiffSide): string {
   return hunk.lines
     .flatMap((line) => (line.kind === "context" || ownSide(line) === side ? [line.text] : []))
     .join("\n");
 }
 
-/** The syntax colours of `source` in `language`, once the app's highlighter answers. */
 export function useCodeTokens(
   source: string,
   language: CodeLanguage | undefined
@@ -84,15 +72,10 @@ export function useCodeTokens(
   return drawn?.source === source ? drawn.tokens : undefined;
 }
 
-/** A hunk's lines as drawn: each keyed by its line number on the side it stands on, the tokens of
- *  its own side's source that fall in it moved to its own offsets, and the words each removed
- *  line of a run and the added line at its place in the run after it change. */
 export function drawnHunk(
   hunk: AgentStreamDiffHunk,
   tokens: Readonly<Record<DiffSide, readonly HighlightToken[] | undefined>>
 ): DrawnLine[] {
-  // Where the next line of each side starts in that side's source, and the first of its tokens
-  // that may fall in that line or after it.
   const at: Record<DiffSide, { start: number; next: number }> = {
     after: { next: 0, start: 0 },
     before: { next: 0, start: 0 },

@@ -2,10 +2,6 @@
  * The terminal-block element, copied from assistant-ui's `terminal-block.tsx` at commit
  * 0d24bdb7bbcc51bba387a05439c3c0d0af413cf3:
  * https://github.com/assistant-ui/assistant-ui/blob/0d24bdb7bbcc51bba387a05439c3c0d0af413cf3/packages/ui/src/components/react/assistant-ui/elements/terminal-block.tsx
- * Its ANSI reader is kept whole. The block takes the whole output rather than lines revealed one
- * by one, its lines fold behind the shared fold control, its colours are Dispatch's theme tokens,
- * and the ink variant, the copy button, stderr and the running cursor, which Dispatch does not
- * draw, are dropped. It adds the notes under the output a person's `!command` report ends with.
  *
  * Under assistant-ui's MIT License (its `LICENSE` file):
  *
@@ -179,7 +175,6 @@ export function parseAnsi(line: string): AnsiSegment[] {
   return segments;
 }
 
-/** The theme's tone for each ANSI colour a tool prints in; the rest draw in the block's own. */
 const ANSI_TONES: Partial<Record<AnsiColor, string>> = {
   31: dangerText,
   32: successText,
@@ -193,8 +188,6 @@ const ANSI_TONES: Partial<Record<AnsiColor, string>> = {
   96: linkText,
 };
 
-/** A line's runs, each in its tone, keyed by where its text starts among the line's printed
- *  characters; a line with no escape is its own text. */
 function AnsiLine({ line }: { line: string }): ReactNode {
   const segments = parseAnsi(line);
   const [only] = segments;
@@ -220,10 +213,8 @@ function AnsiLine({ line }: { line: string }): ReactNode {
   });
 }
 
-/** The lines a block shows before its fold. */
 const COLLAPSED_LINES = 20;
 
-/** A command and what it printed, as a block draws it. */
 interface Terminal {
   command?: string | undefined;
   cwd?: string | undefined;
@@ -233,21 +224,16 @@ interface Terminal {
   output: string | undefined;
 }
 
-/** What a command printed, a line each; a final line break draws no line of its own. */
 function outputLines(output: string | undefined): string[] {
   const lines = output === undefined || output === "" ? [] : output.split("\n");
   if (lines.at(-1) === "") lines.pop();
   return lines;
 }
 
-/** The prompt line of `command`, after `cwd` where the call names one. */
 function promptLine(command: string, cwd: string | undefined): string {
   return `${cwd === undefined ? "" : `${cwd} `}$ ${command}`;
 }
 
-/** The words a block shows of a command before a press opens more: its prompt line and its exit
- *  once it ended, the lines it printed up to its fold without their colour codes, and its notes,
- *  a line each. */
 export function terminalWords({
   command,
   cwd,
@@ -270,11 +256,6 @@ export function terminalWords({
   return [...(head === "" ? [] : [head]), ...shown, ...notes].join("\n");
 }
 
-/**
- * A command and what it printed: `command` at a `$` prompt (after `cwd`, where the call names
- * one), the exit code once it ended, the output in a `<pre>`, folded past `COLLAPSED_LINES`
- * lines, and `notes`, the sentences a report ends with, each a line of its own.
- */
 export function TerminalBlock({
   command,
   cwd,

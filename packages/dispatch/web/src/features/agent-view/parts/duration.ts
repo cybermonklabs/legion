@@ -2,7 +2,6 @@
  * `formatDuration`, copied from assistant-ui's `utils/duration.ts` at commit
  * 0d24bdb7bbcc51bba387a05439c3c0d0af413cf3:
  * https://github.com/assistant-ui/assistant-ui/blob/0d24bdb7bbcc51bba387a05439c3c0d0af413cf3/packages/ui/src/components/react/assistant-ui/utils/duration.ts
- * Its `clamp` from `utils/range.ts` is written inline.
  *
  * Under assistant-ui's MIT License (its `LICENSE` file):
  *
@@ -29,7 +28,6 @@
  * SOFTWARE.
  */
 
-/** A span of time as the elements print it: `840ms`, `1.8s`, `2m 05s`, `1h 04m`. */
 export function formatDuration(durationMs: number): string {
   const duration = Math.floor(Math.min(Math.max(durationMs, 0), Number.MAX_SAFE_INTEGER));
   if (duration < 1000) return `${duration}ms`;

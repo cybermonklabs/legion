@@ -4,7 +4,6 @@ import type { AgentStreamFrame } from "@legion/contracts";
 import { applyFrames, EMPTY_CONVERSATION, toThreadMessages } from "./conversation";
 import { callMember, RunsStore, threadRuns } from "./thread-runs";
 
-/** `calls` turns that each read a file: one run of `calls` members. */
 function readingTurns(calls: number): AgentStreamFrame[] {
   return Array.from({ length: calls }, (_, index) => ({
     kind: "message",
@@ -28,8 +27,6 @@ function readingTurns(calls: number): AgentStreamFrame[] {
   }));
 }
 
-// Every member of a run draws whether its run is open, and a long run draws at every frame: the
-// open state is worked out once for the run, so a frame's views cost time linear in its members.
 test("the members of a run read whether it is open from one reading of the run, however many they are", () => {
   const calls = 400;
   const messages = toThreadMessages(applyFrames(EMPTY_CONVERSATION, readingTurns(calls)));

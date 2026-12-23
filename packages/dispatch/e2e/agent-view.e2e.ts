@@ -373,11 +373,6 @@ function topmostTurn(page: Page): Promise<{ id: string; top: number }> {
   }, FRONT_LIVE_VIEW);
 }
 
-/** The turn of the reader's line, under the middle of the thread's screen (the turn below, where
- *  the middle falls between two), with its top edge relative to the thread's: the line the follow
- *  hook holds while the turns a scroll of the page's own brought near swap to their full form
- *  (`holdLine`, `use-live-follow.ts`), as a turn above it moves by what its held height missed.
- *  With `at`, the turn a scroll to `at` puts there, read off the page before that scroll. */
 function lineTurn(page: Page, at?: number): Promise<{ id: string; top: number }> {
   return page.evaluate(
     ({ front, scrolledTo }) => {
@@ -398,8 +393,6 @@ function lineTurn(page: Page, at?: number): Promise<{ id: string; top: number }>
   );
 }
 
-/** The reader is still at `place`: the same turn at the top of the thread's screen, its top edge
- *  within a pixel of where it stood. */
 async function expectReaderAt(page: Page, place: { id: string; top: number }): Promise<void> {
   const now = await topmostTurn(page);
   expect(now.id, "the turn at the top of the thread's screen").toBe(place.id);
@@ -610,9 +603,6 @@ test("the conversation view replays what the session held, streams its next turn
   }
 });
 
-// A turn that calls no tool is still a turn in progress: each tool call's header says how the
-// call stands in words, and prose has no header, so the turn itself carries the mark while it
-// streams.
 test("a turn that only writes prose is marked while it streams, and the mark goes when it ends", async ({
   browser,
 }) => {
@@ -1685,9 +1675,8 @@ test("on a phone the live view never scrolls the page, keeps its header and comp
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
     await composerInput.blur();
     await page.setViewportSize({ height: 844, width: 390 });
-    // The view leaves the keyboard's layout only at the resize the page has yet to handle, which
-    // shows the composer's rows again under a shorter thread: a bottom read before it falls short
-    // of the thread's bottom once they are back.
+    // Before the composer's rows come back under a shorter thread, a bottom read falls short of
+    // the thread's bottom.
     await expectKeyboardDown(page);
 
     // iOS Safari opens it by shrinking only the visual viewport. A reader at the newest turn
@@ -2553,9 +2542,8 @@ test("on a phone the live view's Jump to latest covers none of the composer and 
       { height: 800, width: 1280 },
     ]) {
       await page.setViewportSize(viewport);
-      // The turns about 1,200 change how far the transcript scrolls as they come near and swap to
-      // their full form, by what their held height missed: they are drawn in full first, so the
-      // reach read at the live end is the one the control's own appearance is held to.
+      // The turns about 1,200 change the transcript's reach as they swap to their full form, so
+      // they are drawn in full before the reach is read at the live end.
       await scrollThreadTo(page, 1_200);
       await expectSettledNear(frontLiveView(page).getByTestId("agent-thread"));
       await scrollThreadTo(page, "bottom");
@@ -2905,7 +2893,6 @@ test("a tool call's arguments that stream in past their box are a Tab stop with 
       await expectBoxIsNamedStop(stops, args, "the tool call arguments box");
     }
     expectNoUnnamedScrollStop({ "streaming tool call arguments at 1280": stops });
-    // Matches `TOOL_TEXT_NAMES.arguments` in `web/src/features/agent-view/parts/tool-fallback.tsx`.
     await expect(args).toHaveRole("region");
     await expect(args).toHaveAccessibleName("Tool call arguments");
   } finally {

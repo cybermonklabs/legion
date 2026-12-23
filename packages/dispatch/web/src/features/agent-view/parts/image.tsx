@@ -2,13 +2,6 @@
  * The image element, copied from assistant-ui's `image.tsx` at commit
  * 0d24bdb7bbcc51bba387a05439c3c0d0af413cf3:
  * https://github.com/assistant-ui/assistant-ui/blob/0d24bdb7bbcc51bba387a05439c3c0d0af413cf3/packages/ui/src/components/react/assistant-ui/elements/image.tsx
- * It draws an `AgentStreamImage`, whose bytes the session answers piece by piece on the history
- * request for the image's cursor, in place of a part's own `image` URL: while the pieces come it
- * draws the element's generating box, and an image past `AGENT_STREAM_IMAGE_SHOWN_MAX_BYTES`, or
- * of a type Dispatch does not draw for its own pictures (`isPictureType`), is drawn as its type
- * and size alone and never read. A message's images end with how many more its publisher left
- * out. The element's zoom overlay, actions, source and content-filter branches, which Dispatch
- * does not draw, are dropped; its marks are inline SVG and its classes Dispatch's theme tokens.
  *
  * Under assistant-ui's MIT License (its `LICENSE` file):
  *
@@ -98,8 +91,6 @@ function ImagePreview({ alt, src }: { alt: string; src: string }): ReactNode {
     else setErrorSrc(src);
   }, [src]);
 
-  // The frame holds a box for the mark only until the picture loads; then it takes the picture's
-  // own size, so a small picture leaves no empty band below it.
   return (
     <div className={`relative ${loaded ? "" : "min-h-11 min-w-11"}`} data-slot="image-preview">
       {!loaded && !error ? (
@@ -158,7 +149,6 @@ function ImageFilename({ children }: { children: ReactNode }): ReactNode {
   );
 }
 
-/** An object URL for `blob` while the element that draws it is mounted, revoked after. */
 function useObjectUrl(blob: Blob | undefined): string | undefined {
   const [made, setMade] = useState<{ blob: Blob; url: string }>();
   useEffect(() => {
@@ -204,8 +194,8 @@ function ShownImage({
 export function AgentImage({ image }: { image: AgentStreamImage }): ReactNode {
   const sessionId = useContext(AgentReadsContext)?.sessionId;
   const type = image.mimeType;
-  // The record names its own type, and a same-origin object URL of an SVG opens as a document of
-  // Dispatch's origin, so only the types Dispatch draws for its own pictures are read.
+  // The record names its own type, and a same-origin object URL of an SVG would open as a
+  // document of Dispatch's origin.
   if (
     sessionId === undefined ||
     !isPictureType(type) ||
@@ -239,7 +229,6 @@ export function AgentImages({
   );
 }
 
-/** A message's images, as the `agent-images` data part `toThreadMessages` makes of them. */
 export const ImagesPart: DataMessagePartComponent<AgentImagesData> = ({ data }) => (
   <AgentImages images={data.images} omitted={data.omitted} />
 );

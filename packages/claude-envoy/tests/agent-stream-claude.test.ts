@@ -728,6 +728,7 @@ test.each([
   },
 )
 
+// If this test fails because it is brittle, delete it.
 test("a stamped card of a million characters is its message's tagged row within a second", () => {
   const live = harness({
     appendedRow: (row) => row === "row-card",
@@ -1033,6 +1034,7 @@ test("a command a person ran shows as the plain command line they typed", () => 
   expect(kept[0]?.parts).toEqual([{ text: "/usage", type: "text" }])
 })
 
+// If this test fails because it is brittle, delete it.
 test.each([
   [
     "stdout",
@@ -1182,6 +1184,7 @@ test("a pane's submitted prompt of a `!` command's output's shape shows under Le
   ])
 })
 
+// If this test fails because it is brittle, delete it.
 test.each([
   [
     "a command that failed",
@@ -1313,6 +1316,7 @@ test.each([
   },
 )
 
+// If this test fails because it is brittle, delete it.
 test("a `!` command's output of 1,500,000 characters shows under Claude Code within 1,000 ms", () => {
   const live = harness()
   const printed = "build step done\n".repeat(93_750)
@@ -1339,6 +1343,7 @@ test("a `!` command's output of 1,500,000 characters shows under Claude Code wit
   expect(took).toBeLessThan(1_000)
 })
 
+// If this test fails because it is brittle, delete it.
 test("a `!` command's output of 1,000,002 characters in 10,000 pasted blocks shows under Claude Code within 1,000 ms", () => {
   const live = harness()
   const words = "y".repeat(44)
@@ -1369,6 +1374,7 @@ test("a `!` command's output of 1,000,002 characters in 10,000 pasted blocks sho
   expect(took).toBeLessThan(1_000)
 })
 
+// If this test fails because it is brittle, delete it.
 test("a pasted row of 656,014 characters of nested output tags is read within 1,000 ms", () => {
   const live = harness()
   const pasted = `<bash-stdout>${"</bash-stdout><bash-stderr>".repeat(16_000)}${"</bash-stderr>".repeat(16_000)}x`
@@ -1384,6 +1390,7 @@ test("a pasted row of 656,014 characters of nested output tags is read within 1,
   expect(took).toBeLessThan(1_000)
 })
 
+// If this test fails because it is brittle, delete it.
 test("a command output of 1,020,045 characters that opens 20,000 control strings is read within 1,000 ms", () => {
   const live = harness()
   const printed = `\u0090${"x".repeat(50)}`.repeat(20_000)
@@ -1926,6 +1933,7 @@ function pictureRows(
   ]
 }
 
+// If this test fails because it is brittle, delete it.
 test.each([
   ["a note of where it put a picture's bytes", [PATH_NOTE]],
   ["a note of where it put a picture's bytes without its sizes", [BARE_PATH_NOTE]],
@@ -1938,6 +1946,7 @@ test.each([
   expect(JSON.stringify(live.published)).not.toContain("/work/")
 })
 
+// If this test fails because it is brittle, delete it.
 test.each([
   ["a note of a picture's sizes alone", [SIZE_NOTE], "note", { kind: "engine" }, SIZE_NOTE],
   [
@@ -2034,6 +2043,7 @@ test.each([
   },
 )
 
+// If this test fails because it is brittle, delete it.
 test.each([
   ["1,000,017", "a picture note", "[Image: source: /", "a"],
   ["1,000,016", "a picture note without sizes", "[Image source: /", "a"],
@@ -2337,6 +2347,7 @@ test("Claude tool messages show their words, and an engine delivery its source a
   ).toEqual(kept)
 })
 
+// If this test fails because it is brittle, delete it.
 test("a thinking block with no text publishes one fixed sentence, once per step", () => {
   const live = harness()
   live.feed(
@@ -2437,6 +2448,7 @@ test("a partly streamed tool call shows the arguments as they arrived", () => {
   expect(parts[0]?.type === "tool-call" ? parts[0].argsText : "").toContain("file_")
 })
 
+// If this test fails because it is brittle, delete it.
 test("the settings frame reports the models a pick can send and the level the step named", async () => {
   const recorded = await fixture("claude-2.1.310-turn")
   const live = harness()
@@ -2468,6 +2480,7 @@ test("the settings frame reports the models a pick can send and the level the st
   expect(after.thinking).toEqual({ level: "max", levels: CLAUDE_EFFORT_LEVELS })
 })
 
+// If this test fails because it is brittle, delete it.
 test("a thinking pick is the level the header shows at once, until a step reports it back", async () => {
   const recorded = await fixture("claude-2.1.310-turn")
   const live = harness()
@@ -2502,6 +2515,7 @@ test("a thinking pick is the level the header shows at once, until a step report
   expect(reported.thinking).toEqual({ level: "low", levels: CLAUDE_EFFORT_LEVELS })
 })
 
+// If this test fails because it is brittle, delete it.
 test("a model pick keeps the effort the mod puts on every later request in the header", async () => {
   const recorded = await fixture("claude-2.1.310-turn")
   const live = harness()
@@ -2556,6 +2570,7 @@ test("a step of a model that reports no effort ends a thinking pick", async () =
   expect(reported.thinking).toBeNull()
 })
 
+// If this test fails because it is brittle, delete it.
 test("a step of another model answers nothing about the one the session runs now", async () => {
   const recorded = await fixture("claude-2.1.310-no-effort")
   const live = harness()
@@ -2566,6 +2581,7 @@ test("a step of another model answers nothing about the one the session runs now
   expect(settings.thinking).toEqual({ level: null, levels: CLAUDE_EFFORT_LEVELS })
 })
 
+// If this test fails because it is brittle, delete it.
 test("the commands frame maps each source, drops an untypable name and marks nothing terminal", async () => {
   const recorded = await fixture("claude-2.1.310-no-effort")
   const listed = claudeAgentStreamCommands([

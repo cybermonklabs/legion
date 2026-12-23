@@ -2,10 +2,6 @@ import { describe, expect, test } from "bun:test";
 
 import { callQuestions, readNativeQuestion } from "./native-question";
 
-// What Oh My Pi's terminal draws for an `ask` form is what the live view must show: its parser
-// (packages/tui/src/html-form/parse.ts at the `.omp-pin` tag) skips only some elements by tag
-// (`button`, `script`, `style`, `template`, …) and reads no `style`, `hidden` or `aria-hidden`
-// attribute, so a form or block that carries one is still drawn in the terminal, words and all.
 const args = (html: string) => JSON.stringify({ html }, null, 2);
 const fields = `<fieldset><legend>Which lemma order should we use?</legend>
 <label><input type="radio" name="order" value="a">Size first</label>
@@ -42,9 +38,6 @@ describe("readNativeQuestion shows the words the terminal draws", () => {
   });
 });
 
-// A call's form comes from its `question` view, every question of it in order; only an older Oh My
-// Pi plugin's `ask` (`byName`, which `toThreadMessages` sets) is read from its arguments, and no
-// other call's arguments are read at all.
 describe("callQuestions", () => {
   const form = args(`<form><p>Two lemma orders remain.</p>${fields}</form>`);
 

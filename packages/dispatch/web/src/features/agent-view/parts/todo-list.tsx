@@ -2,12 +2,6 @@
  * The todo-list element, copied from assistant-ui's `todo-list.tsx` at commit
  * 0d24bdb7bbcc51bba387a05439c3c0d0af413cf3:
  * https://github.com/assistant-ui/assistant-ui/blob/0d24bdb7bbcc51bba387a05439c3c0d0af413cf3/packages/ui/src/components/react/assistant-ui/elements/todo-list.tsx
- * It draws an `AgentStreamPlan`: its statuses are ACP's and Oh My Pi's (`AgentStreamPlanStatus`)
- * in place of the element's own, each said in Dispatch's words (`status-words.ts`) beside its mark
- * rather than for a screen reader alone, a blocked entry shows its blocker's words, entries of a
- * phase are listed under it, and the entries a publisher left out are counted (`left-out.tsx`).
- * Its fold of long lists and its entrance animation, which Dispatch does not draw, are dropped;
- * its marks are inline SVG and its classes Dispatch's theme tokens.
  *
  * Under assistant-ui's MIT License (its `LICENSE` file):
  *
@@ -104,8 +98,6 @@ type PhaseRun =
   | { readonly entry: AgentStreamPlanEntry }
   | { readonly phase: string; readonly entries: AgentStreamPlanEntry[] };
 
-/** Runs of entries in the list's order: those of one phase together under it, and an entry with
- *  no phase on its own. */
 function phaseRuns(entries: readonly AgentStreamPlanEntry[]): PhaseRun[] {
   const runs: PhaseRun[] = [];
   for (const entry of entries) {
@@ -118,9 +110,6 @@ function phaseRuns(entries: readonly AgentStreamPlanEntry[]): PhaseRun[] {
   return runs;
 }
 
-/** A to-do list whole: under `title`, where it has one, how many of its counted entries are done
- *  (an abandoned one is not counted), unless the place it stands says that already
- *  (`progress`), and each entry with its status in words, under its phase where it has one. */
 export function TodoList({
   plan,
   progress = true,
@@ -146,9 +135,7 @@ export function TodoList({
       )}
       <ul className="flex flex-col gap-1">
         {phaseRuns(plan.entries).map((run, index) =>
-          // An entry is keyed by the id its runtime keeps for it (Claude Code's task id); Oh My
-          // Pi and Codex keep none, and send the whole list each time, so their entries and runs
-          // are keyed by their place in it.
+          // Oh My Pi and Codex keep no id for an entry and send the whole list each time.
           "entry" in run ? (
             <TodoItem entry={run.entry} key={run.entry.id ?? index} />
           ) : (

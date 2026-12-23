@@ -6,11 +6,8 @@ import { dangerText, textSecondaryOnCanvas } from "../../../theme/shell-classes"
 import { SUBAGENT_STATE_WORDS } from "../plan-subagents";
 import { formatDuration } from "./duration";
 
-/** How long a running subagent's time steps: the drawn time shows whole seconds. */
 const CLOCK_MS = 1_000;
 
-/** The time now: read once each second while `ticking`, by the one clock a place that shows
- *  subagents shares, and not at all while none of them runs. */
 export function useNow(ticking: boolean): number {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -22,14 +19,11 @@ export function useNow(ticking: boolean): number {
   return now;
 }
 
-/** How long a subagent has run: to its end, or to `now` while it runs. */
 export function ranFor(subagent: AgentStreamSubagent, now: number): string | undefined {
   if (subagent.startedAt === undefined) return undefined;
   return formatDuration((subagent.endedAt ?? now) - subagent.startedAt);
 }
 
-/** Each state's mark, drawn on a 16-unit box: an empty ring before it starts, a half-filled one
- *  while it runs, a tick once done, a cross once failed, a bar where no end was recorded. */
 const MARKS: Readonly<Record<AgentStreamSubagentState, ReactNode>> = {
   completed: <path d="M4.5 8.5l2.5 2.5 4.5-5" />,
   failed: <path d="M5 5l6 6M11 5l-6 6" />,
@@ -48,8 +42,6 @@ const MARKS: Readonly<Record<AgentStreamSubagentState, ReactNode>> = {
   ),
 };
 
-/** Each state's colour: a failed child in the danger colour, a done one in the success colour,
- *  one with no recorded end in the warning colour, and one still at work in the text's. */
 const TONES: Readonly<Record<AgentStreamSubagentState, string>> = {
   completed: successText,
   failed: dangerText,
@@ -58,7 +50,6 @@ const TONES: Readonly<Record<AgentStreamSubagentState, string>> = {
   running: textSecondaryOnCanvas,
 };
 
-/** A subagent's state as one mark and one word, the same pair everywhere the view shows it. */
 export function SubagentState({ state }: { state: AgentStreamSubagentState }): ReactNode {
   return (
     <span

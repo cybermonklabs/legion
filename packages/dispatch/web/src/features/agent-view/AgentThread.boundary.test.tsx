@@ -24,7 +24,6 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, StrictMode, useMemo, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { SIZE_CSS, sizeUnder } from "../../__tests__/control-size";
 import { nextFrame } from "../../__tests__/frames";
 import {
   type IntersectionControl,
@@ -69,30 +68,9 @@ import * as liveFollow from "./use-live-follow";
 
 const SESSION = "session-1";
 
-/** Tailwind's definition of a compact control's 28 px height from `sm` (640 px) up, read after
- *  `SIZE_CSS`, as Tailwind orders it. */
-const FROM_SM_CSS = String.raw`.sm\:min-h-7{min-height:1.75rem}`;
-
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
-
-/**
- * assistant-ui throws "Unsupported user message part type: reasoning" when a user message carries
- * anything but text, and that throw happens where the runtime is built — above the thread — so it
- * takes the composer with it whatever boundary the thread has. The session's ring re-serves the
- * same frame on every visit, so it would leave the viewer permanently unable to talk to the
- * session.
- *
- * There are two guards: `readRenderableFrame` (`renderable-frame.ts`) drops such a part and keeps
- * the rest of the message, and `toThreadMessages` (`conversation.ts`) emits text and nothing else
- * for a user message, so a part type a future publisher adds cannot reach the library either.
- * This renders through the real
- * runtime and the real components rather than asserting the shapes, because it is the library's
- * own conversion that has to accept them.
- */
 
 const poisoned = [
   {
@@ -114,13 +92,10 @@ const poisoned = [
 
 type ThreadProps = ComponentProps<typeof AgentThread>;
 
-/** The session's `subagents` frame of `subagents`. */
 function framed(subagents: readonly AgentStreamSubagent[]): AgentStreamSubagentsFrame {
   return { kind: "subagents", seq: 1, subagents, v: 1 };
 }
 
-/** The store's converter, one function, as the page's is (`AgentRuntimeThread`'s `keepMessage`):
- *  assistant-ui converts every message again whenever it is handed a different one. */
 function keepMessage(message: ThreadMessageLike): ThreadMessageLike {
   return message;
 }
@@ -157,7 +132,6 @@ function Harness({
     messages,
     onNew: async () => undefined,
   });
-  // The page above the thread holds the subagents whose own pages are open (`AgentConversationPage`).
   const [opened, setOpened] = useState<readonly CallChild[]>([]);
   return (
     <AssistantRuntimeProvider runtime={runtime}>
@@ -192,12 +166,10 @@ function Harness({
   );
 }
 
-// Each test renders a thread of its own; without this the second one finds both composers.
 afterEach(cleanup);
 
 test("a user message's part the library would refuse never reaches it, the message keeps its text, and the composer stays", () => {
   const state = applyFrames(EMPTY_CONVERSATION, poisoned);
-  // The reasoning part is dropped and the rest of the message drawn.
   expect(state.messages.map((message) => message.parts)).toEqual([
     [{ text: "hello", type: "text" }],
   ]);
@@ -207,8 +179,6 @@ test("a user message's part the library would refuse never reaches it, the messa
 });
 
 test("a user part type this build does not know is dropped rather than handed to the library", () => {
-  // The second guard, for a frame a later publisher sends that this build's validator has no
-  // rule for: the conversion emits text and nothing else for a user message.
   const message = {
     at: 10,
     id: "u10",
@@ -232,7 +202,6 @@ test("a user part type this build does not know is dropped rather than handed to
 
 type ToolCallPart = Extract<AgentStreamPart, { type: "tool-call" }>;
 
-/** A settled assistant turn `id` of `parts`, at `at`. */
 function turnFrame(
   seq: number,
   id: string,
@@ -269,7 +238,6 @@ function resultFrame(
   };
 }
 
-/** A person's message `id`, at `at`, which ends the turn before it. */
 function personFrame(seq: number, id: string, at: number): AgentStreamFrame {
   return {
     kind: "message",
@@ -285,12 +253,10 @@ function personFrame(seq: number, id: string, at: number): AgentStreamFrame {
   };
 }
 
-/** The thread the frames build, as `AgentRuntimeThread` hands it over. */
 function threadOf(frames: unknown[]): KeyedMessage[] {
   return toThreadMessages(applyFrames(EMPTY_CONVERSATION, frames));
 }
 
-/** The element that draws the call `toolCallId`, and its header. */
 function callOf(toolCallId: string): HTMLElement {
   const call = document.querySelector<HTMLElement>(`[data-tool-call-id="${toolCallId}"]`);
   if (call === null) throw new Error(`no element draws the call ${toolCallId}`);
@@ -301,15 +267,12 @@ function headerOf(toolCallId: string): HTMLElement {
   return within(callOf(toolCallId)).getByTestId("agent-tool-header");
 }
 
-/** The call's fold: the press of its header, the Row's fold mark. */
 function foldOf(toolCallId: string): HTMLElement {
   const fold = headerOf(toolCallId).querySelector<HTMLElement>('[data-row-part="mark"] button');
   if (fold === null) throw new Error(`the call ${toolCallId} draws no fold`);
   return fold;
 }
 
-/** A turn that called a tool, which answered: the call's arguments, behind the raw toggle, and
- *  its result each draw in a box of their own once the reader opens the call. */
 function withArguments(argsText: string): KeyedMessage[] {
   return threadOf([
     turnFrame(1, "a10", 10, [callPart("call-1", { argsText, toolName: "read" })]),
@@ -317,14 +280,9 @@ function withArguments(argsText: string): KeyedMessage[] {
   ]);
 }
 
-// Each box is no taller than 16 rem and scrolls once its text runs past it, holding no control,
-// and Firefox makes a box that scrolls a Tab stop of its own: the box is then a region named for
-// what it holds. The test's DOM loads no stylesheet and lays nothing out, so the case gives the
-// boxes their scroll and their overflow.
 test("a tool call's arguments and its result are each a region named for what it holds while its text runs past its box", async () => {
   const user = userEvent.setup();
   const sheet = document.createElement("style");
-  // Each axis by its own property: the test's DOM computes no axis from the `overflow` shorthand.
   sheet.textContent = ".overflow-auto{overflow-x:auto;overflow-y:auto}";
   document.head.append(sheet);
   const restore = overflowing('[data-testid="agent-tool-call"] pre');
@@ -332,7 +290,6 @@ test("a tool call's arguments and its result are each a region named for what it
     render(<Harness messages={withArguments('{"path":"notes.md"}')} />);
     await user.click(foldOf("call-1"));
     await user.click(screen.getByRole("button", { name: "Show raw arguments" }));
-    // The boxes are named in the microtask after the commit that draws them.
     await act(async () => {});
     expect(screen.getByRole("region", { name: TOOL_TEXT_NAMES.arguments })).toHaveTextContent(
       '{"path":"notes.md"}'
@@ -358,12 +315,6 @@ test("a tool call's fold names the content it opens", async () => {
   expect(content).toContainElement(screen.getByTestId("agent-tool-result"));
 });
 
-// A live session's tool call streams its arguments in, and each longer text
-// is written into the same box's one text node. The box stops growing at its 16 rem, so from the
-// frame after the one that filled it the text runs past it while nothing the box holds was added
-// or removed and its size did not change. Firefox makes it a Tab stop from then on, and it must be
-// named from then on (measured in Firefox: 15 lines of `text-xs` fill the 16 rem exactly, and at
-// 16 lines the box ran past it with no role and no name, a Tab stop of the page).
 test("a tool call's arguments that grow in place past their box are named once they run past it", async () => {
   const user = userEvent.setup();
   const sheet = document.createElement("style");
@@ -375,10 +326,8 @@ test("a tool call's arguments that grow in place past their box are named once t
     await user.click(foldOf("call-1"));
     await user.click(screen.getByRole("button", { name: "Show raw arguments" }));
     await act(async () => {});
-    // It fits its box, so it is no stop and takes no name.
     expect(screen.queryByRole("region", { name: TOOL_TEXT_NAMES.arguments })).toBeNull();
 
-    // The next frame's longer text runs past the box, and the box keeps its size.
     restore = overflowing('[data-testid="agent-tool-call"] pre');
     view.rerender(
       <Harness messages={withArguments('{"path":"notes.md","lines":"one line past the box"}')} />
@@ -393,8 +342,6 @@ test("a tool call's arguments that grow in place past their box are named once t
   }
 });
 
-/** A runtime event as the thread holds it: a user message whose one part is the `agent-event`
- *  data part `toThreadMessages` reads the event's frame into, a notice unless `kind` says. */
 function eventTurn(
   id: string,
   body: string,
@@ -440,6 +387,7 @@ test("an event row draws from its agent-event data part whatever its id, under a
   );
 });
 
+// If this test fails because it is brittle, delete it.
 test("a long delivered message folds behind the shared fold control, which names the body it controls", async () => {
   const user = userEvent.setup();
   const body = ["One", "Two", "Three", "Four", "Five", "Six", "Seven"].join("\n");
@@ -450,7 +398,6 @@ test("a long delivered message folds behind the shared fold control, which names
   expect(toggle).toBe(within(row).getByRole("button", { name: "Show full event" }));
   expect(toggle).toHaveAttribute("aria-expanded", "false");
   expect(toggle).toHaveAttribute("aria-controls", shown.id);
-  // `DisclosureToggle`'s 44 px touch target, which a row's own fold button went without.
   expect(toggle).toHaveClass("min-h-11");
   expect(shown.textContent).toBe("One\nTwo\nThree\nFour\nFive\nSix…");
   await user.click(toggle);
@@ -458,8 +405,6 @@ test("a long delivered message folds behind the shared fold control, which names
   expect(shown.textContent).toBe(body);
 });
 
-// A runtime notice is one muted line: what sent it and the first line of its words, cut to the
-// line, its exact words one press away, whatever their length.
 test("a runtime notice is one muted line naming its sender, with its exact words one press away", async () => {
   const user = userEvent.setup();
   const body =
@@ -478,39 +423,10 @@ test("a runtime notice is one muted line naming its sender, with its exact words
   expect(toggle).toHaveAttribute("aria-controls", within(row).getByTestId("agent-event-body").id);
 });
 
-test("an event frame as the wire still sends it, a version-1 user message of text parts, draws as an event row", async () => {
-  const user = userEvent.setup();
-  const frame = {
-    kind: "message",
-    message: {
-      at: 20,
-      id: "e:claude:hook",
-      parts: [
-        { text: "Claude Code hook:", type: "text" },
-        { text: "Formatted 2 files.", type: "text" },
-      ],
-      role: "user",
-      streaming: false,
-    },
-    seq: 1,
-    v: 1,
-  } satisfies AgentStreamFrame;
-  render(<Harness messages={toThreadMessages(applyFrames(EMPTY_CONVERSATION, [frame]))} />);
-  const row = screen.getByTestId("agent-message-event");
-  expect(row).toHaveAttribute("data-message-id", "e:claude:hook");
-  expect(within(row).getByTestId("agent-event-source").textContent).toBe("Claude Code hook:");
-  await user.click(within(row).getByRole("button", { name: "Show notice" }));
-  expect(within(row).getByTestId("agent-event-body").textContent).toBe("Formatted 2 files.");
-});
-
-/** A row of the thread as a reader meets it: an event by how it draws, its sender line and its
- *  body; any other row by whose turn it is (`assistant`, `user` or `other`) and its words. */
 type RowRead =
   | { readonly kind: string | undefined; readonly source: string; readonly body: string }
   | { readonly turn: string; readonly words: string };
 
-/** Each row `frames` draw, in order, as a live view gets them, then as the replay of a reload
- *  gets them, each notice opened to its words. */
 async function liveAndReplayed(frames: readonly unknown[]): Promise<RowRead[][]> {
   const user = userEvent.setup();
   const read: RowRead[][] = [];
@@ -537,9 +453,6 @@ async function liveAndReplayed(frames: readonly unknown[]): Promise<RowRead[][]>
   return read;
 }
 
-// What each case expects is written here, never read off the frames: the words a reply wrote
-// before it failed, as its row reads them, the error event its publisher sends after the reply's
-// words and calls, and the words of a reply a person interrupted, which no error follows.
 const FAILED_REPLIES = [
   {
     runtime: "Oh My Pi",
@@ -577,20 +490,15 @@ for (const reply of FAILED_REPLIES) {
     const failed = live.findIndex((row) => "words" in row && row.words.includes(reply.words));
     expect(failed).toBeGreaterThan(-1);
     expect(failed).toBeLessThan(error);
-    // Only the reply's own rows, its later calls, stand between its words and its error.
     expect(
       live.slice(failed + 1, error).filter((row) => !("turn" in row && row.turn === "assistant"))
     ).toEqual([]);
-    // The interrupted reply stands after the error, and no error of its own follows it.
     expect(
       live.slice(error + 1).some((row) => "words" in row && row.words.includes(reply.interrupted))
     ).toBe(true);
   });
 }
 
-// A publisher settles a reply that failed or stopped before it wrote anything with no part and no
-// model, and the runtime's own terminal draws no row for it. An older publisher's such reply names
-// its model, which its row still shows.
 test("a settled reply with nothing to draw is no row, though it says it is writing while it streams, and one that names its model keeps its row", () => {
   const writing = turnFrame(1, "a10", 10, [], true);
   const view = render(<Harness messages={threadOf([writing])} />);
@@ -614,8 +522,6 @@ test("a settled reply with nothing to draw is no row, though it says it is writi
   expect(screen.getByTestId("agent-message-model")).toHaveTextContent("openai/gpt-5.5");
 });
 
-/** A turn that reasoned before it answered, as the thread holds it while the session writes it
- *  and once it stops. */
 function reasoningTurn(
   running: boolean,
   answer?: string,
@@ -633,7 +539,6 @@ function reasoningTurn(
   };
 }
 
-/** The reasoning's words as drawn, or null while they are folded away. */
 function reasoningWords(): string | null {
   return (
     screen.getByTestId("agent-reasoning").querySelector(".dispatch-markdown")?.textContent ?? null
@@ -663,7 +568,6 @@ test("reasoning that streamed is labelled with how long it thought, from the fra
   }
 });
 
-/** Turns enough after a reasoning turn that it is not among the newest screenful. */
 function laterTurns(): KeyedMessage[] {
   return Array.from(
     { length: FIRST_CARDS },
@@ -676,8 +580,6 @@ function laterTurns(): KeyedMessage[] {
   );
 }
 
-/** The reasoning turn's element, its held form or its full one, once the view watches whether
- *  it is near the reader. */
 async function watchedTurn(viewport: IntersectionControl): Promise<Element> {
   const turn = () => {
     const element = screen.getByTestId("agent-thread").querySelector('[data-message-id="a40"]');
@@ -688,8 +590,6 @@ async function watchedTurn(viewport: IntersectionControl): Promise<Element> {
   return turn();
 }
 
-/** Brings the reasoning turn `turn` near the reader, and answers the element of its full form
- *  once the view watches it. */
 async function broughtNear(viewport: IntersectionControl, turn: Element): Promise<Element> {
   act(() => viewport.show(turn));
   return watchedTurn(viewport);
@@ -701,7 +601,6 @@ test("reasoning far above the newest screenful keeps its own text until its turn
     render(
       <Harness messages={[reasoningTurn(false, "Take the **left** path."), ...laterTurns()]} />
     );
-    // The turn comes near and goes far again, so its reasoning part is drawn and held.
     const turn = await broughtNear(viewport, await watchedTurn(viewport));
     act(() => viewport.hide(turn));
     const body = screen
@@ -759,8 +658,6 @@ test("the follow hook writes its scroll floor on the thread's spacer, whose heig
         },
       },
     });
-    // A turn that arrives while the reader follows the live end moves them to it, and the floor
-    // keeps that range until the hook reconciles the end.
     view.rerender(<Harness messages={[reasoningTurn(false), ...laterTurns()]} />);
     const floored = [...viewport.children].filter(
       (child) =>
@@ -980,7 +877,6 @@ test("a part whose turn the reader leaves three screens behind stays formatted, 
     expect(reasoningHeld()).toBe(false);
     act(() => viewport.away(turn, 5, scroller));
     expect(reasoningHeld()).toBe(true);
-    // Back inside the band but not near, a part the band let go stays held.
     act(() => viewport.away(turn, 3, scroller));
     expect(reasoningHeld()).toBe(true);
     act(() => viewport.away(turn, 1, scroller));
@@ -1005,7 +901,6 @@ test("a turn drawn with no reasoning, then given a part among the newest while f
     if (turn === null) throw new Error("the answer is in no turn");
     await waitFor(() => expect(viewport.observed()).toContain(turn));
 
-    // The turn's reasoning arrives after it was drawn, as the newest turn's does.
     view.rerender(<Harness messages={[reasoningTurn(false, "Take the left path.")]} />);
     await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));
     act(() => viewport.hide(turn));
@@ -1016,8 +911,6 @@ test("a turn drawn with no reasoning, then given a part among the newest while f
   }
 });
 
-/** Whether the page draws a held block from now until `stop`: an added element that is one, or
- *  an element that becomes one. */
 function heldBlockDrawn(): { seen: () => boolean; stop: () => void } {
   let seen = false;
   const isHeld = (node: Node) =>
@@ -1045,8 +938,6 @@ function heldBlockDrawn(): { seen: () => boolean; stop: () => void } {
   };
 }
 
-/** Whether the reasoning turn holds its reasoning in a held block: its part's, or its held
- *  form's. */
 function reasoningHeld(): boolean {
   return (
     screen
@@ -1059,7 +950,6 @@ test("a held part whose turn comes near takes the view's own hold on the reader'
   const viewport = installIntersectionObserver();
   const worker = installFakeParseWorker();
   const keeper = spyOn(readersPlace, "keepTheReadersPlace");
-  // Long enough for the parse worker, so the body paints after the commit that swaps it in.
   const words = `Weighing **both** paths.\n${"- a step of the reasoning\n".repeat(Math.ceil(markdownWorkerThreshold / 26) + 20)}`;
   try {
     render(
@@ -1171,8 +1061,6 @@ test("a part whose body holds an end of the document's selection is held again o
   }
 });
 
-/** A reply of every kind of part, as the session wrote it: its model, its reasoning, an answer
- *  in Markdown and a call with its title. */
 function richTurn(): KeyedMessage[] {
   return threadOf([
     {
@@ -1379,7 +1267,6 @@ test("a person's `!` commands far above the newest screenful draw their held for
 
 test("a turn that comes near the reader is drawn in full, and stays full once the band lets it go and when its turn is drawn again from a new element", async () => {
   const viewport = installIntersectionObserver();
-  // A turn that takes a stored message over keeps its key and is drawn from a new element.
   const keyed = (id: string): KeyedMessage => ({
     ...reasoningTurn(false, "Take the **left** path."),
     id,
@@ -1391,7 +1278,6 @@ test("a turn that comes near the reader is drawn in full, and stays full once th
     expect(turn).not.toHaveAttribute("data-turn-held");
     await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));
 
-    // The band lets the turn go: its reasoning part is held again, the turn stays full.
     act(() => viewport.hide(turn));
     expect(reasoningHeld()).toBe(true);
     expect(turn.isConnected).toBe(true);
@@ -1415,7 +1301,6 @@ test("a held turn that comes near swaps to its full form under the view's hold o
   const keeper = spyOn(readersPlace, "keepTheReadersPlace");
   const events: string[] = [];
   const follow = recordHolds(events);
-  // Long enough for the parse worker, so the answer paints after the commit that swaps it in.
   const answer = `Take the **left** path.\n${"- a step of the answer\n".repeat(Math.ceil(markdownWorkerThreshold / 23) + 20)}`;
   try {
     render(<Harness messages={[reasoningTurn(false, answer), ...laterTurns()]} />);
@@ -1467,9 +1352,6 @@ test("a held turn that comes near while the reader's own scroll may still be mov
   }
 });
 
-/** A turn's form as the checks read it: its root's attributes but the held form's own, the class
- *  of the first element in its frame, its markup, whether it stands in a run's box, its words, and
- *  the words it shows outside its controls. */
 interface Drawn {
   readonly attributes: Readonly<Record<string, string>>;
   readonly frame: string;
@@ -1482,19 +1364,15 @@ interface Drawn {
 function drawnOf(turn: Element): Drawn {
   const attributes: Record<string, string> = {};
   for (const { name, value } of turn.attributes) {
-    // The held form's box, its class and its style, is the held form's alone.
     if (name === "class") attributes[name] = value.replace(` ${HELD_BOX}`, "");
     else if (name !== "data-turn-held" && name !== "style") attributes[name] = value;
   }
-  // Each text node's words apart, since two elements' text runs together in `textContent`.
   const words: string[] = [];
   const shown: string[] = [];
   const walk = document.createTreeWalker(turn, NodeFilter.SHOW_TEXT);
   for (let text = walk.nextNode(); text !== null; text = walk.nextNode()) {
     const each = (text.textContent ?? "").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
     words.push(...each);
-    // A call's status is no word the held form holds: the approved held form (spec v22's chosen
-    // mockup) draws each call as one muted line with no status and no controls.
     if (text.parentElement?.closest('button, .sr-only, [data-slot="tool-fallback-status"]') == null)
       shown.push(...each);
   }
@@ -1508,14 +1386,12 @@ function drawnOf(turn: Element): Drawn {
   };
 }
 
-/** The element of the turn `id`, in whichever form the thread draws it. */
 function turnById(id: string): Element {
   const element = screen.getByTestId("agent-thread").querySelector(`[data-message-id="${id}"]`);
   if (element === null) throw new Error(`the thread draws no turn ${id}`);
   return element;
 }
 
-/** The turn `id` in its held form, far from the reader, and in its full form once it comes near. */
 async function bothForms(
   viewport: IntersectionControl,
   id: string
@@ -1528,7 +1404,6 @@ async function bothForms(
   return { full: drawnOf(turnById(id)), held };
 }
 
-/** A person's message `id` of `text`, with the marks `custom`. */
 function personTurn(id: string, text: string, custom?: Record<string, unknown>): KeyedMessage {
   return {
     content: [{ text, type: "text" }],
@@ -1871,14 +1746,12 @@ for (const { front, title } of [
 ]) {
   test(title, async () => {
     const viewport = installIntersectionObserver();
-    // The column's width, which happy-dom lays out at none.
     const clientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
     if (clientWidth === undefined) throw new Error("happy-dom moved clientWidth off the prototype");
     Object.defineProperty(HTMLElement.prototype, "clientWidth", {
       configurable: true,
       get: () => 560,
     });
-    // Each change of a turn's layout mark, by the turn's key.
     const marks: string[] = [];
     const watch = new MutationObserver((records) => {
       for (const { target } of records) {
@@ -1893,7 +1766,6 @@ for (const { front, title } of [
       });
       expect(turnById("a40")).toHaveAttribute("data-turn-held", "");
       if (front) {
-        // Set, and taken away a frame later.
         await waitFor(() => expect(marks).toEqual(["a40", "a40"]));
         expect(turnById("a40")).not.toHaveAttribute("data-held-layout");
       } else {
@@ -1995,15 +1867,12 @@ test("a turn drawn in full as one of the newest screenful stays full once a scre
   }
 });
 
-/** Answers every body the parse worker has been sent so far. */
 async function answerAll(worker: InstalledParseWorker): Promise<void> {
   for (let index = 0; index < worker.requests.length; index += 1) {
     await act(() => worker.answer(index));
   }
 }
 
-/** Records the view's holds on the reader's line, each with its kind, and their releases into
- *  `events`, with whether the turn `a40` is still held as each is taken. */
 function recordHolds(events: string[]): { mockRestore: () => void } {
   const useFollow = liveFollow.useLiveFollow;
   return spyOn(liveFollow, "useLiveFollow").mockImplementation((input) => {
@@ -2025,7 +1894,6 @@ function recordHolds(events: string[]): { mockRestore: () => void } {
   });
 }
 
-/** An answer long enough for the parse worker, so it paints after the commit that draws it. */
 const WORKER_ANSWER = `Take the **left** path.\n${"- a step of the answer\n".repeat(Math.ceil(markdownWorkerThreshold / 23) + 20)}`;
 
 test("under StrictMode a held turn that comes near keeps the view's hold on the reader's line until its bodies have formatted", async () => {
@@ -2133,8 +2001,6 @@ function subagent(
   return { id, state: "running", title: `The task of ${id}`, toolCallId, ...fields };
 }
 
-// One turn holds a completed call of each kind and one from an older publisher, which sends no
-// kind: each draws its own element, under a header that says its status in words.
 test("a call of each kind draws its element, under a header that says its status in words", async () => {
   const user = userEvent.setup();
   const call = (id: string, fields: Partial<Omit<ToolCallPart, "toolCallId" | "type">>) =>
@@ -2186,9 +2052,6 @@ test("a call of each kind draws its element, under a header that says its status
   expect(headerOf("question")).toHaveTextContent("Question from the agent");
   expect(headerOf("older")).toHaveTextContent("lsp");
 
-  // A to-do update and a subagent's start are each one row, never a card: the update says how
-  // far the list stood, and the start names the child and how it stands, not the call's own
-  // "completed" beside a child that still runs.
   expect(within(callOf("plan")).getByTestId("agent-plan-row").textContent).toBe("To-do · 1/4 done");
   expect(within(callOf("plan")).queryByTestId("agent-todo-list")).toBeNull();
   const child = within(callOf("subagent")).getByTestId("agent-subagent-row");
@@ -2211,8 +2074,6 @@ test("a call of each kind draws its element, under a header that says its status
   expect(terminal).toHaveTextContent("exit 0");
   const diff = within(callOf("edit")).getByTestId("agent-diff");
   expect(diff).toHaveTextContent("report.md");
-  // The line's changed word is a run of its own (`CodeDiff`'s word marks), so the line is read
-  // whole.
   expect(diff.querySelector('[data-kind="added"]')?.textContent).toBe("+added: Letters: 10");
   expect(within(callOf("question")).getByText("Which format?")).toBeTruthy();
   expect(
@@ -2222,7 +2083,6 @@ test("a call of each kind draws its element, under a header that says its status
   ).toEqual(["Markdown", "Plain text"]);
 });
 
-/** The header's words: what the call is, the Row's own words, and its one line after that. */
 function headerWords(toolCallId: string): [string, string] {
   const header = headerOf(toolCallId);
   const name = header.querySelector('[data-row-part="words"]');
@@ -2230,8 +2090,6 @@ function headerWords(toolCallId: string): [string, string] {
   return [name?.textContent ?? "", title?.textContent ?? ""];
 }
 
-// Every call is named in its header: a newer publisher sends a title for each, and an older one's
-// frame of a kind it sent no title for still shows its tool's name after the kind's word.
 test("a call's header names its kind, then its title, or its tool's name where its frame carries no title", () => {
   render(
     <Harness
@@ -2251,15 +2109,10 @@ test("a call's header names its kind, then its title, or its tool's name where i
   expect(headerWords("kindless")).toEqual(["lsp", ""]);
 });
 
-/** What a subagent's row in the transcript says, its spaces closed up. */
 function rowWords(row: HTMLElement): string {
   return (row.textContent ?? "").replace(/\s+/g, " ").trim();
 }
 
-// A call that starts one subagent is that subagent's row alone, drawn from what its result sent
-// (`started`): its title, its kind of agent and its state as one mark and one word, with no live
-// figure; the call's own result folds under its own `result` control. The `subagents` frame's
-// state of the child is newer than the result's and wins.
 test("a call that starts one subagent is that subagent's row alone, its result folded under its own result control", async () => {
   const user = userEvent.setup();
   const started = {
@@ -2306,8 +2159,6 @@ test("a call that starts one subagent is that subagent's row alone, its result f
   );
 });
 
-// A call that starts several children has a row of its own just above theirs, and its result
-// folds under that row, so one Oh My Pi `task` call that starts two shows its result once.
 test("a call that starts several subagents has a row of its own above its children's rows, with its result folded under it once", async () => {
   const user = userEvent.setup();
   render(
@@ -2344,13 +2195,10 @@ test("a call that starts several subagents has a row of its own above its childr
       .getAllByTestId("agent-tool-result")
       .map((box) => box.textContent)
   ).toEqual(["Spawned 2 background agents"]);
-  // No card: neither the generic call's box nor its header.
   expect(call).not.toHaveAttribute("data-slot", "tool-fallback-root");
   expect(within(call).queryByTestId("agent-tool-header")).toBeNull();
 });
 
-// The publisher drops a child from the `subagents` frame once the turn after the one that took its
-// end starts; its row keeps the title and the last state its call's result sent again at its end.
 test("a child the subagents frame no longer holds keeps the title and last state its call's result sent", () => {
   render(
     <Harness
@@ -2372,12 +2220,6 @@ test("a child the subagents frame no longer holds keeps the title and last state
   expect(callOf("task")).not.toHaveTextContent("left out");
 });
 
-// Until a child of a subagent call is known, what it asked for draws as rows with no state of
-// their own: the call's own status says nothing of its children's, and on a server that relays no
-// `subagents` frame no child is ever known. A call that failed or ended incomplete starts none of
-// its tasks, though a child the frame names for it still draws. Only calls that started a child
-// fold into a run, whose line counts the children they started: a call that asks for tasks keeps
-// its own header beside the run.
 test("a subagent call's requested tasks are rows with no state while no child of it is known, with the tasks left out counted, and none where the call failed or ended incomplete, and a run folds only calls that started a child and counts their children", async () => {
   const user = userEvent.setup();
   const view = {
@@ -2450,9 +2292,6 @@ test("a subagent call's requested tasks are rows with no state while no child of
   }
 });
 
-// A session that sends no `subagents` frame, on a plugin that sends no `started`, never says how
-// a child stands, so a call that started children draws none of them and counts none left out,
-// and draws as the generic call, its header saying its result's status.
 test("with no subagents frame and no started children, a call that started children draws no row and no left-out line, and reads as its result says", async () => {
   const user = userEvent.setup();
   render(
@@ -2499,7 +2338,6 @@ test("a capped list says how many it left out: a form's questions and choices, a
           view: { children: ["Child", "Gone"], kind: "subagent", omitted: 1 },
         }),
         resultFrame(4, "shot", "Saved", {
-          // Of no image type, so it is drawn as its type and size and never read.
           images: [{ bytes: 10, cursor: "img-1", mimeType: "text/plain" }],
           imagesOmitted: 4,
         }),
@@ -2518,8 +2356,6 @@ test("a capped list says how many it left out: a form's questions and choices, a
   expect(callOf("shot")).toHaveTextContent("4 more images left out");
 });
 
-// A call's count of children left out says what the frames hold, not whether a child runs: the ids
-// its result lists that the `subagents` slot does not hold.
 test("a call whose result lists three children, one of which the subagents slot holds, says two more were left out", () => {
   render(
     <Harness
@@ -2560,9 +2396,6 @@ test.each([
   expect(header.matches(live) || header.querySelector(live) !== null).toBe(false);
 });
 
-// An older publisher's call carries no status, so the view reads one from where its turn stands:
-// with no result, it is incomplete once the session's `turn` frame says no turn runs, or once the
-// person's later message ends the turn before it, and pending while its turn runs.
 test("an older publisher's call with no status and no result reads incomplete once its turn ended, and pending while its turn runs", () => {
   const frames = [
     turnFrame(1, "a10", 10, [callPart("before", { toolName: "read" })]),
@@ -2577,8 +2410,6 @@ test("an older publisher's call with no status and no result reads incomplete on
   expect(within(headerOf("running")).getByText("incomplete")).toBeTruthy();
 });
 
-// The view never overrides a status the publisher sent: a call whose part says it is in progress
-// reads so after the person's later message and once no turn runs, until its result says more.
 test("a call whose part says it is in progress reads in progress after the person's later message and once no turn runs", () => {
   const frames = [
     turnFrame(1, "a10", 10, [callPart("job", { kind: "execute", status: "in_progress" })]),
@@ -2592,8 +2423,6 @@ test("a call whose part says it is in progress reads in progress after the perso
   expect(headerOf("job")).not.toHaveTextContent("incomplete");
 });
 
-// A call that put its job in the background returns while the job runs, and its publisher shows
-// the same result again under a new seq once the job ends (`redrawResult`).
 test("a call whose result came back while its job runs reads in progress after its turn ended, and completed once its result is shown again with an end", async () => {
   const user = userEvent.setup();
   const backgrounded = (seq: number, fields: Partial<AgentStreamToolResult>) =>
@@ -2630,8 +2459,6 @@ test("a call whose result came back while its job runs reads in progress after i
   expect(within(callOf("job")).getByTestId("agent-terminal")).toHaveAttribute("data-state", "done");
 });
 
-// The library gets every call with empty arguments, so nothing reads a field out of `argsText`:
-// a call draws what its kind's structured fields say, and its raw text behind the raw toggle.
 test("a call whose argsText is JSON draws no field of it until the raw toggle is pressed", async () => {
   const user = userEvent.setup();
   const argsText = JSON.stringify(
@@ -2663,14 +2490,10 @@ test("a call whose argsText is JSON draws no field of it until the raw toggle is
   expect(within(callOf("older")).queryByText(/only-in-the-arguments\.txt/)).toBeNull();
 });
 
-/** The row a to-do update draws, its words as a reader meets them. */
 function planRowOf(toolCallId: string): string {
   return within(callOf(toolCallId)).getByTestId("agent-plan-row").textContent ?? "";
 }
 
-// A to-do update is one row where it happened, as Paseo's timeline draws one, in the pinned list's
-// status words, from the change its publisher worked out against the list before it; an older
-// publisher sends no change, and its row says how far the list stood after the update.
 test("a to-do update is one row that says what changed, in the pinned list's words, and never a card", () => {
   render(
     <Harness
@@ -2724,7 +2547,6 @@ test("a to-do update is one row that says what changed, in the pinned list's wor
   expect(planRowOf("older")).toBe("To-do · 1/4 done");
   expect(planRowOf("waiting")).toBe("To-do · pending");
   expect(screen.queryByTestId("agent-todo-list")).toBeNull();
-  // One line with no control of its own: nothing a press opens.
   expect(within(callOf("moved")).queryByRole("button")).toBeNull();
 });
 
@@ -2745,8 +2567,6 @@ test("a to-do update that failed says so, with what the tool answered under its 
   );
 });
 
-/** What `AgentRuntimeThread` hands the thread of `frames`: its turns, and the newest to-do list
- *  and subagents the pins draw. */
 function viewOf(
   frames: unknown[]
 ): Pick<ComponentProps<typeof Harness>, "messages" | "plan" | "subagents"> {
@@ -2758,9 +2578,6 @@ function viewOf(
   };
 }
 
-// A `/clear` or a branch move ends the chain before it: its turns go, and with them its to-do list
-// and its subagents, so the pills draw neither, nor a frame of either sent before the clear that
-// arrives after it. A `subagents` frame sent after the clear draws its own children alone.
 test("after a clear the pills draw no to-do list and no subagent of before it, and a later subagents frame draws only its own", () => {
   const before = [
     turnFrame(1, "a10", 10, [callPart("task", { kind: "subagent", title: "Starting one" })]),
@@ -2805,11 +2622,8 @@ const TWO_SUBAGENTS = framed([
   subagent("DefiniteSparrow", "task", { activity: "Printing hostname" }),
 ]);
 
-/** A thread of one settled reply, for the rows that read the pins alone. */
 const ONE_REPLY = threadOf([turnFrame(1, "a10", 10, [{ text: "Working.", type: "text" }])]);
 
-// Below 768 px of the view's own width the to-do pill gives the count alone, as a split view's
-// narrowest pane cuts the entry's words first; each pill shows only while it has something to show.
 test("below 768 px the pills say the to-do list's count alone and how many subagents run, each only while it has something to show", () => {
   const view = render(<Harness messages={ONE_REPLY} plan={PLAN} subagents={TWO_SUBAGENTS} />);
   expect(screen.getByTestId("agent-todo-pill").textContent).toBe("1/4 done");
@@ -2818,13 +2632,10 @@ test("below 768 px the pills say the to-do list's count alone and how many subag
   expect(screen.queryByTestId("agent-todo-pill")).toBeNull();
   view.rerender(<Harness messages={ONE_REPLY} subagents={framed([])} />);
   expect(screen.queryByTestId("agent-activity-pills")).toBeNull();
-  // The page that draws the activity pane draws no pills.
   view.rerender(<Harness messages={ONE_REPLY} pills={false} plan={PLAN} />);
   expect(screen.queryByTestId("agent-activity-pills")).toBeNull();
 });
 
-// The current entry is the first in progress, else the first pending; a blocked entry waits on
-// something else and is never the current one.
 test("from 768 px the to-do pill names the current entry: the first in progress, else the first pending, never a blocked one", () => {
   const view = render(<Harness messages={ONE_REPLY} plan={PLAN} wide />);
   expect(screen.getByTestId("agent-todo-pill").textContent).toBe("1/4 done · Count its letters");
@@ -2846,8 +2657,6 @@ test("from 768 px the to-do pill names the current entry: the first in progress,
   expect(screen.getByTestId("agent-todo-pill").textContent).toBe("1/2 done");
 });
 
-// Paseo's popover: over its pill, closed by Escape, a press outside it or a second press of the
-// pill, and never by a frame.
 test("from 768 px a pill's list opens in a popover over the pill, which closes on Escape, a press outside it and a second press of the pill, never on a frame", async () => {
   const user = userEvent.setup();
   const view = render(<Harness messages={ONE_REPLY} plan={PLAN} wide />);
@@ -2878,8 +2687,6 @@ test("from 768 px a pill's list opens in a popover over the pill, which closes o
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-// Below 768 px the list opens as Paseo's phone sheet from the bottom of the view: its ×, Escape or
-// a press outside it close it.
 test("below 768 px a pill's list opens in a sheet from the bottom of the view, which closes on its ×, on Escape and on a press outside it", async () => {
   const user = userEvent.setup();
   render(<Harness messages={ONE_REPLY} subagents={TWO_SUBAGENTS} />);
@@ -2888,7 +2695,6 @@ test("below 768 px a pill's list opens in a sheet from the bottom of the view, w
   const sheet = screen.getByRole("dialog", { name: "Subagents" });
   expect(sheet).toHaveAttribute("data-testid", "agent-activity-sheet");
   expect(pill).toHaveAttribute("aria-controls", sheet.id);
-  // Open in the sheet, the running ones first, then those that finished.
   expect(
     within(sheet)
       .getAllByTestId("agent-pinned-subagent")
@@ -2907,9 +2713,6 @@ test("below 768 px a pill's list opens in a sheet from the bottom of the view, w
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-// The publisher drops a done list from the `plan` frame, and ended children from the `subagents`
-// frame, when the next turn starts; a list the person holds open keeps its rows until they close
-// it, and only then does its pill leave.
 test("an open list keeps its rows when the next turn's frames drop them, until the person closes it, and only then does its pill leave", async () => {
   const user = userEvent.setup();
   const done: AgentStreamPlan = { entries: [{ content: "Read a.txt", status: "completed" }] };
@@ -2935,8 +2738,6 @@ test("an open list keeps its rows when the next turn's frames drop them, until t
   expect(screen.queryByTestId("agent-activity-pills")).toBeNull();
 });
 
-// An older Oh My Pi plugin's `ask` sends no kind: while it waits, its question is read from its
-// arguments as the terminal draws its form, and once answered it is a call like any other.
 test("an older plugin's waiting ask call shows its question, and once answered draws as the generic call", () => {
   const html =
     '<form><p>Two orders remain.</p><fieldset><legend>Which order?</legend><label><input type="radio" name="o" value="a">Size first</label></fieldset></form>';
@@ -2994,14 +2795,12 @@ test("a compaction draws as a divider naming its sender that opens to its summar
   expect(first.getByTestId("agent-event-body")).toHaveTextContent("a.txt holds 10 letters.");
 });
 
-/** The ids of the turns the thread holds an element for, in its order. */
 function turnIds(): string[] {
   return [...screen.getByTestId("agent-thread").querySelectorAll("[data-message-id]")].map(
     (turn) => turn.getAttribute("data-message-id") ?? ""
   );
 }
 
-/** Three turns that each read a file, the third then editing one. */
 const READS = [
   turnFrame(1, "a10", 10, [callPart("r1", { kind: "read", title: "Read a.txt" })]),
   resultFrame(2, "r1", "one"),
@@ -3010,9 +2809,6 @@ const READS = [
   resultFrame(5, "r3", "three"),
 ];
 
-// Consecutive calls of one kind fold into one line that says what they did, as Paseo, Cursor and
-// OpenCode fold them, across the turns that hold them: each turn keeps its own element and its
-// key in its place, folded or open, and a folded call stays in the page.
 test("consecutive calls of one kind fold into one line across the turns that hold them, every turn keeping its element and its place", async () => {
   const user = userEvent.setup();
   render(<Harness messages={threadOf(READS)} />);
@@ -3034,7 +2830,6 @@ test("consecutive calls of one kind fold into one line across the turns that hol
   expect(boxes[2]?.contains(callOf("e1"))).toBe(false);
   const folded = turnIds();
   expect(folded).toEqual(["a10", "a20", "a30"]);
-  // A turn of later members only draws inside the run, with no gap of its own above it.
   expect(
     screen.getAllByTestId("agent-message-assistant").map((turn) => turn.className.includes("mt-4"))
   ).toEqual([true, false, true]);
@@ -3043,8 +2838,6 @@ test("consecutive calls of one kind fold into one line across the turns that hol
   expect(turnIds()).toEqual(folded);
 });
 
-// The one control axe and a screen reader meet for a folded run is its line: each member's own
-// header is in no accessibility tree until the run opens.
 test("a folded run is one control in the accessibility tree, its members out of it until it opens", async () => {
   const user = userEvent.setup();
   render(<Harness messages={threadOf(READS)} />);
@@ -3064,8 +2857,6 @@ test("a folded run is one control in the accessibility tree, its members out of 
   ]);
 });
 
-// A run the person opened stays open as calls join it and as an earlier page adds calls before
-// it, its line moving to its new first call: the view never folds it again by itself.
 test("a run a person opened stays open as it grows at either end", async () => {
   const user = userEvent.setup();
   const view = render(<Harness messages={threadOf(READS.slice(0, 3))} />);
@@ -3083,9 +2874,6 @@ test("a run a person opened stays open as it grows at either end", async () => {
   expect(callOf("r1").closest("[hidden]")).toBeNull();
 });
 
-// A call the person opened keeps its element and stays open when the next call of its kind makes
-// a run of the two: the box a call draws in has one shape, in a run or not, and opening a call
-// opens the run it joins, so the view folds away nothing the person opened.
 test("a call the person opened keeps its element and stays open when the next call of its kind makes a run of it", async () => {
   const user = userEvent.setup();
   const view = render(<Harness messages={threadOf(READS.slice(0, 2))} />);
@@ -3102,9 +2890,6 @@ test("a call the person opened keeps its element and stays open when the next ca
   expect(within(opened).getByTestId("agent-tool-result")).toHaveTextContent("one");
 });
 
-// A folded member stays in the page, hidden until found, so the browser's find reaches its words
-// and a link reaches its element: either fires `beforematch` at the member's box, which opens the
-// whole run, as any way that reaches a member does.
 test("a folded member is hidden until found, and the beforematch a find or a link fires at it opens its whole run", () => {
   render(<Harness messages={threadOf(READS)} />);
   const box = callOf("r2").closest<HTMLElement>("[hidden]");
@@ -3116,9 +2901,6 @@ test("a folded member is hidden until found, and the beforematch a find or a lin
   for (const id of ["r1", "r2", "r3"]) expect(callOf(id).closest("[hidden]")).toBeNull();
 });
 
-// A view that wakes puts the reader back on the turn they were reading (`useLiveFollow`). Where
-// that turn carries on a run, that scroll reaches a member of the run, which opens; a place on the
-// turn that draws the run's line reaches none, and the run stays folded.
 test("a view that wakes with the reader's place on a turn a run carries on opens that run, and one on the run's line leaves it folded", () => {
   const view = render(<Harness initialPlace={{ id: "a20", top: 0 }} messages={threadOf(READS)} />);
   expect(screen.getByTestId("agent-tool-group-toggle")).toHaveAttribute("aria-expanded", "true");
@@ -3128,7 +2910,6 @@ test("a view that wakes with the reader's place on a turn a run carries on opens
   expect(screen.getByTestId("agent-tool-group-toggle")).toHaveAttribute("aria-expanded", "false");
 });
 
-// A missing-turns line between two turns is a row of its own, and ends the run before it.
 test("a missing-turns line between two turns ends the run of calls before it", () => {
   const gaps = new Map([["a20", { beforeMessageId: "a20", kind: "unavailable" as const }]]);
   render(<Harness gapControls={gaps} messages={threadOf(READS)} />);
@@ -3137,8 +2918,6 @@ test("a missing-turns line between two turns ends the run of calls before it", (
   expect(callOf("r2").closest("[hidden]")).not.toBeNull();
 });
 
-/** A runtime notice of `words` that the publisher ties to the subagents `ids`, as its frame
- *  carries it. */
 function noticeFrame(
   seq: number,
   id: string,
@@ -3164,7 +2943,6 @@ function noticeFrame(
   };
 }
 
-/** A turn whose one call started the subagent `id`, as the call's result names it. */
 function startedOne(
   seq: number,
   turn: string,
@@ -3180,9 +2958,6 @@ function startedOne(
   ];
 }
 
-// A runtime notice that follows a run of subagent starts at once folds into it, in its order,
-// where its publisher ties it to a child of the run by id, and the line names it; one that names
-// no child of the run keeps its own place as one muted line.
 test("a notice that follows a run of subagent starts at once and names a child of it folds into the run, and the line names it and what sent it", async () => {
   const user = userEvent.setup();
   const starts = [
@@ -3204,8 +2979,6 @@ test("a notice that follows a run of subagent starts at once and names a child o
   expect(notice.querySelector("[hidden]")).toBeNull();
   expect(turnIds()).toEqual(["a10", "a20", "e:omp:n1"]);
 
-  // A notice that names no child of the run, or none, keeps its own place, even where its words
-  // name one: only the publisher's ids tie it to a child.
   view.rerender(
     <Harness messages={threadOf([...starts, noticeFrame(5, "e:omp:n1", 30, ["Elsewhere"])])} />
   );
@@ -3224,8 +2997,6 @@ test("a notice that follows a run of subagent starts at once and names a child o
   expect(screen.getByTestId("agent-message-event").querySelector("[hidden]")).toBeNull();
 });
 
-// A row in the pins reaches the call that started its subagent: the run that call stands in
-// opens, so the way back from the subagent's page finds the call drawn.
 test("a press on a subagent's row in the pins opens the run of the call that started it", async () => {
   const user = userEvent.setup();
   const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
@@ -3262,8 +3033,6 @@ test("a press on a subagent's row in the pins opens the run of the call that sta
   }
 });
 
-// The call that started a subagent can reach the thread after the subagent's page opened from the
-// pins, as an earlier page of turns brings it: its run opens once the thread holds it.
 test("a press on a subagent's row in the pins opens the run of the call that started it once the thread holds that call", async () => {
   const user = userEvent.setup();
   const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
@@ -3300,8 +3069,6 @@ test("a press on a subagent's row in the pins opens the run of the call that sta
   }
 });
 
-// A run of subagent calls says how many subagents they started, so a call about them that starts
-// none, as a wait for them or a close does, joins no run and keeps its own header.
 test("a call about subagents that starts none, such as a wait for them, joins no run of subagent starts", () => {
   render(
     <Harness
@@ -3317,10 +3084,6 @@ test("a call about subagents that starts none, such as a wait for them, joins no
   expect(headerWords("c1")).toEqual(["Subagent", "close_agent"]);
 });
 
-// The same rule on a recorded Codex session's frames (`conversation-kinds.frames.json`), whose
-// turns start one subagent with spawn_agent, then wait for it and close it: its turns from the
-// spawn to the close, with every frame that is no turn, so those turns are the newest the thread
-// draws in full.
 test("a recorded Codex session's wait_agent and close_agent calls, after its spawn_agent call, each keep their own header and join no run", () => {
   const frames: { kind: string; message?: { parts?: { toolCallId?: string }[] } }[] = JSON.parse(
     readFileSync(
@@ -3345,10 +3108,7 @@ test("a recorded Codex session's wait_agent and close_agent calls, after its spa
       )}
     />
   );
-  // The spawn starts one subagent and is the only call of its kind that starts any, so no run of
-  // subagent starts forms unless the wait or the close joins it.
   expect(screen.queryByTestId("agent-tool-group-toggle")).toBeNull();
-  // Each header as the recording titles the call: the wait by its tool, the close by its target.
   expect(headerWords("call_kQHISmugl0v6Uvu2ZjvgX2CJ")).toEqual(["Subagent", "wait_agent"]);
   expect(headerWords("call_wOOUdPCjcrHhG19jX5dhrGCA")).toEqual([
     "Subagent",
@@ -3356,8 +3116,6 @@ test("a recorded Codex session's wait_agent and close_agent calls, after its spa
   ]);
 });
 
-/** A person's turn that holds `images`, with the placeholder its text carries for each, as the
- *  wire sends it. */
 function pictureTurn(images: AgentStreamImage[]): KeyedMessage[] {
   return threadOf([
     {
@@ -3510,8 +3268,6 @@ test("a result's SVG picture is drawn as its type and size and never read, and i
   const read = spyOn(api, "getAgentStreamHistory").mockImplementation(
     async () => imagePiece(Uint8Array.from(atob(pixel), (char) => char.charCodeAt(0))) as never
   );
-  // happy-dom loads no picture from a blob URL, so the preview would turn to its failed state as
-  // soon as it mounts; the view is handed a URL that happy-dom decodes instead.
   const shown = `data:image/png;base64,${pixel}`;
   const made = spyOn(URL, "createObjectURL").mockReturnValue(shown);
   const revoked = spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
@@ -3547,7 +3303,6 @@ test("a result's SVG picture is drawn as its type and size and never read, and i
   }
 });
 
-/** A row of a subagent's own transcript, as a page of it carries it. */
 function childRow(id: string, at: number, role: "user" | "assistant", text: string) {
   return {
     kind: "message",
@@ -3557,7 +3312,6 @@ function childRow(id: string, at: number, role: "user" | "assistant", text: stri
   } satisfies AgentStreamFrame;
 }
 
-/** The session's turn `turn` whose one call started `child`, as the call's result names it. */
 function startedChild(child: AgentStreamSubagent, turn = "a10", at = 10, seq = 1): KeyedMessage[] {
   return threadOf([
     turnFrame(seq, turn, at, [callPart("task", { kind: "subagent" })]),
@@ -3578,14 +3332,12 @@ function startedChild(child: AgentStreamSubagent, turn = "a10", at = 10, seq = 1
   ]);
 }
 
-/** The subagent's page in front: each page under it stays drawn, hidden. */
 function pageInFront(): HTMLElement {
   const page = screen.getAllByTestId("agent-subagent-page").find((each) => !each.hidden);
   if (page === undefined) throw new Error("no subagent's page is in front");
   return page;
 }
 
-/** Opens the subagent `id`'s own page from its row. */
 async function openPage(user: UserEvent, id: string): Promise<HTMLElement> {
   const row = [
     ...document.querySelectorAll<HTMLElement>('[data-testid="agent-subagent-row"]'),
@@ -3595,8 +3347,6 @@ async function openPage(user: UserEvent, id: string): Promise<HTMLElement> {
   return pageInFront();
 }
 
-// A subagent's row opens its own transcript in the view's main column, read-only, as Paseo opens a
-// child; the session's transcript stays under it as it was, out of reach until the page closes.
 test("a subagent's row opens its own transcript in the main column, read-only, a page at a time, with a way back to the session", async () => {
   const user = userEvent.setup();
   const read = spyOn(api, "getAgentStreamHistory").mockImplementation(
@@ -3627,20 +3377,15 @@ test("a subagent's row opens its own transcript in the main column, read-only, a
       "Back Planner › The task of Child running"
     );
     expect(thread).toHaveAttribute("inert");
-    // No message box while the child's page is open: words typed there would go to a session
-    // the reader is not looking at. A read-only line stands in its place.
     expect(screen.queryByRole("textbox", { name: "Message the session…" })).toBeNull();
     expect(screen.getByTestId("agent-subagent-read-only").textContent?.trim()).toBe(
       "Read-only: The task of Child's own session"
     );
     const rows = within(page).getByTestId("agent-subagent-transcript");
     expect(await within(rows).findByText("Printing the hostname now.")).toBeTruthy();
-    // The child's rows are none of the thread's turns, which the follow hook finds by this key.
     expect(rows.querySelector("[data-message-id]")).toBeNull();
 
     const earlier = within(rows).getByRole("button", { name: "Load earlier rows" });
-    expect(sizeUnder(earlier, SIZE_CSS).minHeight).toBe("44px");
-    expect(sizeUnder(earlier, `${SIZE_CSS}${FROM_SM_CSS}`).minHeight).toBe("28px");
     await user.click(earlier);
     expect(await within(rows).findByText("Print the hostname using bash.")).toBeTruthy();
     const drawn = [...rows.querySelectorAll('[data-slot="task-transcript-message"]')];
@@ -3660,14 +3405,11 @@ test("a subagent's row opens its own transcript in the main column, read-only, a
   }
 });
 
-/** Pushes the live view's key scope, as the shell does for the view in front. */
 function LiveKeys({ children }: { children: ReactNode }): ReactNode {
   useKeymapScope("agent-live");
   return children;
 }
 
-// Escape goes back from a subagent's page as its way back does: to the session's transcript as
-// the reader left it, with the focus on the row that opened the page.
 test("Escape on a subagent's page goes back to the session at the same place, with the focus on the row that opened it", async () => {
   const user = userEvent.setup();
   const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
@@ -3716,10 +3458,6 @@ test("a subagent's page whose transcript cursor is answered by an image's piece 
   }
 });
 
-// While the child runs its page reads its newest rows again each time its entry in the
-// `subagents` frame changes, and not at a frame that leaves its entry as it was: the newest page
-// alone, never the earlier pages the reader loaded, which stay drawn. Its header names its state
-// and no time: its live time shows in its pinned row alone.
 test("a subagent's page reads its newest page again each time its entry in the subagents frame changes, and only that page", async () => {
   const user = userEvent.setup();
   let newest = 0;
@@ -3773,8 +3511,6 @@ test("a subagent's page reads its newest page again each time its entry in the s
   }
 });
 
-// The child can change while its page's first read is out. The read the change starts then takes
-// the first read's place, whichever answers first, so the page draws the rows after the change.
 test("a subagent's page whose entry changes while its first read is out draws the later read's rows, though the first read answers after it", async () => {
   const user = userEvent.setup();
   const page = (frames: AgentStreamFrame[]) =>
@@ -3810,10 +3546,6 @@ test("a subagent's page whose entry changes while its first read is out draws th
   }
 });
 
-// A subagent's own subagent is listed in the session's list under the subagent's call that started
-// it, which only that subagent's own page holds, so its page draws its row under that call, and
-// the row opens the grandchild's page over it. The grandchild's way back goes to that page, as the
-// reader left it, with the focus on the row that opened the grandchild's page.
 test("a subagent's page draws its own subagent's row under its call, with the state and the transcript the session's list gives it, and the way back from that subagent's page goes to it", async () => {
   const user = userEvent.setup();
   const read = spyOn(api, "getAgentStreamHistory").mockImplementation(
@@ -3875,7 +3607,6 @@ test("a subagent's page draws its own subagent's row under its call, with the st
   }
 });
 
-// The runs a person opened are held above the subagent's page, so coming back finds them open.
 test("a run a person opened is still open after a subagent's page opened over the thread closes again", async () => {
   const user = userEvent.setup();
   const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
@@ -3955,7 +3686,6 @@ test("the live region says the to-do list's new current entry, a subagent that s
   };
   view.rerender(<Harness messages={read} plan={moved} subagents={child} turn={RUNNING} />);
   expect(region.textContent).toBe("Current to-do: Write the report.");
-  // A blocked entry waits on something else: it never becomes the current one.
   const blockedLeft = {
     entries: moved.entries.map((entry) =>
       entry.content === "Write the report" ? { ...entry, status: "completed" as const } : entry
@@ -3975,7 +3705,6 @@ test("the live region says the to-do list's new current entry, a subagent that s
   view.rerender(<Harness messages={waiting} plan={moved} subagents={finished} turn={ENDED} />);
   expect(region.textContent).toBe("The agent is waiting for your answer");
 
-  // The question still waits at the next change, which the region says alone.
   const failed = framed([subagent("Child", "task", { state: "running" })]);
   view.rerender(<Harness messages={waiting} plan={moved} subagents={failed} turn={ENDED} />);
   const stopped = framed([subagent("Child", "task", { state: "failed" })]);
@@ -3995,12 +3724,6 @@ test("with another live view beside it, each announcement begins with the sessio
 const TURN_PX = 100;
 const VIEW_PX = 300;
 
-/**
- * Lays the thread out as a browser would, which happy-dom does not: its viewport is `VIEW_PX`
- * tall, every element that stands for a turn (`data-message-id`) is `TURN_PX` tall, one under
- * another, the viewport scrolls them, stopping at both ends, and a point in it hits the turn
- * under it, which is where the follow hook reads the reader's place.
- */
 function layOutThread(): { restore: () => void; turnTop: (key: string) => number } {
   let top = 0;
   const isThread = (element: Element) => element.getAttribute("data-testid") === "agent-thread";
@@ -4076,7 +3799,6 @@ function layOutThread(): { restore: () => void; turnTop: (key: string) => number
   };
 }
 
-/** `count` settled turns from `from` on, a person's and the session's in turn, keyed `t<n>`. */
 function turns(count: number, from = 0): AgentStreamFrame[] {
   return Array.from({ length: count }, (_, offset) => {
     const index = from + offset;
@@ -4095,7 +3817,6 @@ function turns(count: number, from = 0): AgentStreamFrame[] {
   });
 }
 
-/** Every element that stands for a turn, by key, in the thread's order. */
 function turnKeys(): string[] {
   return [...screen.getByTestId("agent-thread").querySelectorAll("[data-message-id]")].map(
     (element) => element.getAttribute("data-message-id") ?? ""

@@ -87,10 +87,7 @@ func OutOfWorkflow(status string) bool {
 // It lives here because two packages send it, and api does not import workflow: workflow's
 // refusals and notices over children still in the workflow, and api's refusals of close_root on a
 // child and of the removed child route. The legion tool's description carries these words
-// (packages/pi-legion/src/tools.ts), and these tests hold the copies together:
-// TestTheEndChildRuleGolden in internal/api writes this constant and StatusNotTakenYet to
-// packages/contracts/fixtures/daemon-api/end-child-rule.json, and
-// packages/pi-legion/src/tools.test.ts holds the description to that file.
+// (packages/pi-legion/src/tools.ts); a change here changes that copy too.
 const EndChildRule = "End a child with your own status write in Dispatch. " +
 	"Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
 	"dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
@@ -124,8 +121,7 @@ const EndChildRule = "End a child with your own status write in Dispatch. " +
 // names it, so the architect waits for read_record to show its move (dispatch://INFRA-3178 R1).
 //
 // It lives here, beside EndChildRule, because the legion tool's description carries both texts
-// (packages/pi-legion/src/tools.ts). The tests that hold EndChildRule to that description
-// hold this sentence to it too: TestTheEndChildRuleGolden writes both to end-child-rule.json.
+// (packages/pi-legion/src/tools.ts).
 const StatusNotTakenYet = "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it."
 
 // InWorkflow says whether an issue is in the workflow: its Dispatch status is one the workflow

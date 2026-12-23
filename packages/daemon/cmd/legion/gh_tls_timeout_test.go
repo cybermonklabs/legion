@@ -181,6 +181,7 @@ func legionWithTheProductsBounds(t *testing.T, env map[string]string, stdin stri
 	return runLegionCommand(t, cmd, stdin)
 }
 
+// If this test fails because it is brittle, delete it.
 // The leak guard's own bound: where the real gh of the guard's REST visibility read prints nothing
 // and sleeps past ghReadBound, as the real gh does while its TLS handshake stalls (it prints
 // `net/http: TLS handshake timeout` only at net/http's 10 s), the guard stops it at the bound,

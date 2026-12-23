@@ -2,13 +2,6 @@
  * The tool-fallback element, copied from assistant-ui's `tool-fallback.aui.tsx` at commit
  * 0d24bdb7bbcc51bba387a05439c3c0d0af413cf3:
  * https://github.com/assistant-ui/assistant-ui/blob/0d24bdb7bbcc51bba387a05439c3c0d0af413cf3/packages/ui/src/components/react/assistant-ui/elements/tool-fallback.aui.tsx
- * Its root, trigger, content, arguments and result are kept; the approval and interrupt parts,
- * which no Dispatch session sends, are dropped. The trigger reads the call's kind, status and
- * times from the call's `AgentToolArtifact` rather than from the library's part status, and the
- * states of the subagents the call started in place of its own status, its status is words rather
- * than an icon (the words and the failure rule are Dispatch's, `status-words.ts`), it is as tall
- * as the shared fold control, the result's images draw under the body, the arguments sit behind a
- * raw toggle, the icons are inline SVG and the classes are Dispatch's theme tokens.
  *
  * Under assistant-ui's MIT License (its `LICENSE` file):
  *
@@ -61,8 +54,6 @@ import { KindIcon } from "./kind-icon";
 import { QuestionNotice } from "./question-form";
 import { TOOL_STATUS_WORDS } from "./status-words";
 
-/** What a call's two boxes of text are called while each runs past its 16 rem and scrolls: the
- *  arguments the session called the tool with, and what the tool answered. */
 export const TOOL_TEXT_NAMES = {
   arguments: "Tool call arguments",
   result: "Tool call result",
@@ -70,7 +61,6 @@ export const TOOL_TEXT_NAMES = {
 
 export const textBoxClasses = `max-h-(--container-3xs) overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 
-/** The box one call draws in, which the thread's hooks find by its call's id. */
 function ToolFallbackRoot({
   children,
   kind,
@@ -96,10 +86,6 @@ function ToolFallbackRoot({
   );
 }
 
-/** The call's header: Row's fold mark folds the call, under the kind's words the kind's glyph,
- *  the call's one-line title cut to the row, its status in words and, once it ended, how long it
- *  ran. The status is plain text: a live region per call would read the whole thread aloud as it
- *  streams. */
 function ToolFallbackTrigger({
   artifact,
   controls,
@@ -162,8 +148,6 @@ function ToolFallbackContent({ children, id }: { children: ReactNode; id: string
   );
 }
 
-/** The call's arguments as the session sent them, behind a raw toggle: each kind draws what its
- *  structured fields say, and the raw text is there for a reader who wants it. */
 function ToolFallbackArgs({ argsText }: { argsText: string }): ReactNode {
   const [shown, setShown] = useState(false);
   const argsId = useId();
@@ -188,7 +172,6 @@ function ToolFallbackArgs({ argsText }: { argsText: string }): ReactNode {
   );
 }
 
-/** What the tool answered, where it answered anything. */
 export function ToolFallbackResult({ output }: { output: string | undefined }): ReactNode {
   if (output === undefined || output === "") return null;
   return (
@@ -202,9 +185,6 @@ export function ToolFallbackResult({ output }: { output: string | undefined }): 
   );
 }
 
-/** What an opened call shows: `children`, what the tool answered where none is given, the
- *  result's images and the raw toggle. A row that folds a call's result under a control of its
- *  own, as a subagent's row does, draws it too. */
 export function ToolFallbackOpened({
   argsText,
   artifact,
@@ -228,12 +208,6 @@ export function ToolFallbackOpened({
   );
 }
 
-/**
- * One call drawn as the generic tool view: its header, and, once the reader opens it, `children`
- * (what the tool answered, by default) and the raw toggle. `title` is the header's one line after
- * `label`. The `question` that waits for the person stands under the header whether the call is
- * open or not.
- */
 export function ToolFallback({
   argsText,
   artifact,

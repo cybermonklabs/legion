@@ -27,6 +27,7 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   MarginReadTogether,
+  OPENING_PAUSE_MS,
   PageReadTogether,
   usePageReadsPending,
 } from "../refs/reference-reads-together";
@@ -769,7 +770,28 @@ for (const paused of [false, true]) {
         </QueryClientProvider>
       </MemoryRouter>
     );
-    const view = render(draw(false));
+    // The opening pause's own timer, armed in the first render, would send the page's reads too,
+    // 5 s on; never arming it leaves the near reply's open surface (`ReadTogether interactive`) the
+    // only way they go.
+    const realTimeout = window.setTimeout.bind(window);
+    let held = 0;
+    const timer = spyOn(window, "setTimeout").mockImplementation(((
+      handler: TimerHandler,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      if (delay !== OPENING_PAUSE_MS) return realTimeout(handler, delay, ...args);
+      held += 1;
+      return -held;
+    }) as typeof window.setTimeout);
+    const view = (() => {
+      try {
+        return render(draw(false));
+      } finally {
+        timer.mockRestore();
+      }
+    })();
+    expect(held).toBe(paused ? 1 : 0);
     await userEvent
       .setup()
       .click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));

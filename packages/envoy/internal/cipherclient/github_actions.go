@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipherclient/github_actions.go
-
 package cipherclient
 
 import (
@@ -15,7 +13,6 @@ import (
 // token some other way than the runner's endpoint. It is read at every Token, since the broker
 // takes one token once, and an empty file is refused rather than presented.
 type WorkflowRunTokenFile struct {
-	// Path is the file the token is read from.
 	Path string
 }
 

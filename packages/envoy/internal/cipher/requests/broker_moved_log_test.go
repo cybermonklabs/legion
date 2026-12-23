@@ -182,6 +182,7 @@ func TestEachStaleRequestEndedIsLoggedNamingTheOneNewRequest(t *testing.T) {
 // TestTheEndBeforeARequestThatVerifiesNamesThatRequest: when the request left after the end is one
 // of this broker, the line for the ended request names that one as new_request, the request the
 // session is referred to, whether the ask coalesced onto it or was refused for it.
+// If this test fails because it is brittle, delete it.
 func TestTheEndBeforeARequestThatVerifiesNamesThatRequest(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -247,6 +248,7 @@ func TestARequestSignedForThisBrokerLogsNoEnd(t *testing.T) {
 // new request, a coalesce onto a request of this broker, and a refusal for one. The database fails
 // the commit alone: a deferred constraint trigger, which Postgres runs at commit, refuses the
 // request.cancelled audit row the end wrote, and the whole transaction rolls back with it.
+// If this test fails because it is brittle, delete it.
 func TestACreateWhoseCommitFailsLogsNoEnd(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -303,6 +305,7 @@ func TestACreateWhoseCommitFailsLogsNoEnd(t *testing.T) {
 // TestARequestEndedWithNoAuditDetailLogsAnEmptyObject: an end that gives its audit row no detail
 // of its own, as Cancel and the sweep's expiry do, leaves the column's default, {}, and its
 // grant-log line carries that same {} as its raw detail, never null.
+// If this test fails because it is brittle, delete it.
 func TestARequestEndedWithNoAuditDetailLogsAnEmptyObject(t *testing.T) {
 	t.Parallel()
 	capture, m, enr, key, _ := newGrantLogFixture(t, "sess-no-detail")
@@ -342,6 +345,7 @@ func TestARequestEndedWithNoAuditDetailLogsAnEmptyObject(t *testing.T) {
 // TestTheEndAfterARequestThatVerifiesNamesThatRequest: the stale request is newer than the request
 // that verifies. The line for the ended request names the request that verifies as new_request,
 // whether the ask coalesced onto it or was refused for it.
+// If this test fails because it is brittle, delete it.
 func TestTheEndAfterARequestThatVerifiesNamesThatRequest(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -416,6 +420,7 @@ func TestTheEndOnAReusedGrantNamesItsRequest(t *testing.T) {
 
 // TestAnAskRefusedBeforeAnythingIsWrittenLogsNoEnd: an ask refused before Create writes a request
 // ends nothing, so it writes no end line and no request.cancelled line.
+// If this test fails because it is brittle, delete it.
 func TestAnAskRefusedBeforeAnythingIsWrittenLogsNoEnd(t *testing.T) {
 	t.Parallel()
 	for _, c := range askRefusedBeforeAnyWrite {

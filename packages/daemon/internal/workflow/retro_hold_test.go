@@ -79,6 +79,7 @@ func lastStepEnd(t *testing.T, pool *pgxpool.Pool, key, role string) string {
 	return result
 }
 
+// If this test fails because it is brittle, delete it.
 // Releasing the hold before a retro restores a live approval binding's slot debt. The slot rule
 // must read the released standing, not the copied children hold that kept no slot. With no binding,
 // the same release starts the retro without asking admission for a slot.

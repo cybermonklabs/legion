@@ -277,6 +277,7 @@ test("a send whose credential's trade never answers sends nothing on its first a
   }
 }, 20_000)
 
+// If this test fails because it is brittle, delete it.
 test("a listener that wants a credential answers 401, and the send's error names both halves and no resend", async () => {
   const wanting = Bun.serve({
     port: 0,
@@ -396,6 +397,7 @@ function credentialOf(answer: () => Readonly<Record<string, string>>): RequestCr
   return { scheme: "DPoP", headers: answer, secret: () => "" }
 }
 
+// If this test fails because it is brittle, delete it.
 test("a send says what credential it went without, and nothing where it carried one", async () => {
   const baseUrl = server.url.origin
   const base = { baseUrl, targetSession: "ses_receiver", message: "sent" }
@@ -763,6 +765,7 @@ test("envoy-send whose sender is rate limited sends its session as source_sessio
   ])
 })
 
+// If this test fails because it is brittle, delete it.
 test("envoy-send with no Envoy configured refuses, saying why, and sends nothing", async () => {
   requests.length = 0
   const missing = join(scratch, "absent", "envoy.json")

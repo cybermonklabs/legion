@@ -28,14 +28,9 @@ import { TodoList } from "./parts/todo-list";
 import { pinnedPlan, pinnedSubagents, progressWords, subagentCounts } from "./plan-subagents";
 import { HIDDEN_WITH_KEYBOARD } from "./use-keyboard-overlay";
 
-/** The live view's own width from which the activity pane stands beside the transcript: below
- *  it, as in a split view's narrowest pane, the 320 px pane leaves the transcript too little room,
- *  and the two lists show as pills above the message box. The pane's container query writes the
- *  same width, which Tailwind reads only as written whole. */
+/** The pane's container query repeats this width: Tailwind reads a class only as written whole. */
 export const ACTIVITY_PANE_FITS_PX = 768;
 
-/** Whether `ref`'s element is drawn `px` wide or wider, read again as its width changes; its
- *  user draws again only when the width crosses `px`. */
 export function useDrawnAtLeast(ref: RefObject<HTMLElement | null>, px: number): boolean {
   const [wide, setWide] = useState(false);
   useLayoutEffect(() => {
@@ -50,12 +45,6 @@ export function useDrawnAtLeast(ref: RefObject<HTMLElement | null>, px: number):
   return wide;
 }
 
-/**
- * A subagent as the pins show it, as Happy Desktop's `DelegatedAgentActivity` does: its title,
- * the link that opens its own page in the view's main column, then its kind of agent and state,
- * how long it ran and how many tools it called, and what it does now as a line of its own. One
- * whose runtime records no transcript of it says so.
- */
 function PinnedSubagentRow({
   now,
   onOpen,
@@ -104,12 +93,6 @@ function PinnedSubagentRow({
   );
 }
 
-/**
- * The subagents the `subagents` frame holds: those still at work first, then those that stopped,
- * open under them in a pill's list, folded under "Finished N" in the pane, as Happy Desktop folds
- * them, and how many the frame left out. While one of them runs, the list's one clock moves its
- * time each second.
- */
 export function PinnedSubagents({
   foldFinished,
   frame,
@@ -153,8 +136,6 @@ export function PinnedSubagents({
   );
 }
 
-/** The two counts the pane's header holds: how far the to-do list is and how many subagents
- *  run, each where there is one. */
 export function activityCounts(
   plan: AgentStreamPlan | undefined,
   subagents: AgentStreamSubagentsFrame | undefined
@@ -166,9 +147,6 @@ export function activityCounts(
   return counts.join(" · ");
 }
 
-/** The control that opens and closes the activity pane, in the pane's header and in the view's
- *  header while the pane is closed. Its press takes it away and draws the other, so the page's
- *  hand-off (`handOff`, `useFocusPlace`) gives the focus to that one. */
 export function ActivityPaneToggle({
   handOff,
   onPress,
@@ -195,13 +173,6 @@ export function ActivityPaneToggle({
   );
 }
 
-/**
- * The activity pane, Happy Desktop's, at the right of the transcript: the session's to-do list,
- * in progress first and done last, and its subagents, running first and those that finished
- * folded under "Finished N", under a header that holds both counts and does not scroll. It shows
- * what the `plan` and `subagents` frames hold, which their publisher prunes when the session's
- * next turn starts; with both empty it says there is neither.
- */
 export function ActivityPane({
   handOff,
   onClose,
@@ -209,7 +180,6 @@ export function ActivityPane({
   plan,
   subagents,
 }: {
-  /** The page's hand-off of the focus the pane's close control takes away with the pane. */
   handOff: (event: FocusEvent) => void;
   onClose: () => void;
   onOpenSubagent: (child: CallChild) => void;
@@ -222,9 +192,8 @@ export function ActivityPane({
   const subagentsShown =
     subagents !== undefined && subagentCounts(subagents).total > 0 ? subagents : undefined;
   return (
-    // The view's container query takes the pane away in the layout that narrows the view under
-    // `ACTIVITY_PANE_FITS_PX`, a render before `wide` does: for that frame the pane would squeeze
-    // the transcript to a sliver, whose rewrapped height carries the reader's place off.
+    // The container query takes the pane away a render before `wide` does; for that frame the
+    // pane would squeeze the transcript and carry the reader's place off.
     <aside
       aria-label="Activity"
       className={`flex min-h-0 w-xs shrink-0 flex-col border-l pl-4 @max-[768px]:hidden ${borderDefault} ${HIDDEN_WITH_KEYBOARD}`}

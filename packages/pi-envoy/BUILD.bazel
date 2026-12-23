@@ -39,7 +39,7 @@ _TEST_DATA = _PACK_DATA + [
 
 _TIMEOUT = [
     "--timeout",
-    "266000",
+    "50000",
 ]
 
 _ENVOY = "extensions/envoy.test.ts"
@@ -212,9 +212,7 @@ bun_test(
     name = "bun_test_stall",
     size = "medium",
     srcs = [_ENVOY],
-    bun_args = [
-        "--timeout",
-        "310000",
+    bun_args = _TIMEOUT + [
         "-t",
         "'NATS path freezes'",
     ],

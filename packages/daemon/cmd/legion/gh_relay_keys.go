@@ -58,6 +58,11 @@ const ghKeyedLag = 180 * time.Second
 // stamped a little before this box's reading of the send is still looked at.
 const ghKeyedSkew = time.Minute
 
+var (
+	ghKeyedNow   = time.Now
+	ghKeyedSleep = backoff.Sleep
+)
+
 // ghKeyedJournalBound bounds a journal write made after gh has GitHub's answer, which gh's exit
 // must not cut short (the relay's close waits for this handler).
 const ghKeyedJournalBound = 10 * time.Second
@@ -169,7 +174,7 @@ func newGhKeyedWrites(env map[string]string, stderr io.Writer) *ghKeyedWrites {
 	if session == "" || !filepath.IsAbs(base) {
 		return nil
 	}
-	return &ghKeyedWrites{dir: filepath.Join(base, "legion-gh", "writes"), session: session, uid: os.Getuid(), now: time.Now,
+	return &ghKeyedWrites{dir: filepath.Join(base, "legion-gh", "writes"), session: session, uid: os.Getuid(), now: ghKeyedNow,
 		stderr: stderr, ownersDir: env["LEGION_GH_OWNERS_DIR"], opened: func() {}}
 }
 
@@ -806,7 +811,7 @@ func (k *ghKeyedWrite) wait(ctx context.Context, until time.Time) error {
 	if rest <= 0 {
 		return nil
 	}
-	return backoff.Sleep(ctx, rest)
+	return ghKeyedSleep(ctx, rest)
 }
 
 // ghKeyedAnswer writes status and body, JSON where there is one, as the answer gh reads in place

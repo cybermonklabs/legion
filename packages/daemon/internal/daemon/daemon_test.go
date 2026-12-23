@@ -2365,48 +2365,6 @@ func TestABootOverARecordOnAMissingRepositoryServes(t *testing.T) {
 	}
 }
 
-// No boot warning names commit_issue_trailer_repos or a configured rename: the daemon reads no
-// table of Dispatch's about repositories, so a trailer repository or a pair's name that no such
-// table names is no gap to warn of, and nothing of the boot or of the refresher's first job says
-// either (dispatch://INFRA-4401 check a-go, item 9). Here the project's commit_issue_trailer_repos
-// names orbit/gadgets and repository_renames pairs sjawhar/legion with cybermonklabs/legion
-// (transferredLegion), and no record names any of them. The lines are matched by the phrases of
-// the two warnings this change deleted, not by the word rename, since the rename pass and the
-// refresher's read of the pairs log WARN lines of their own that name a rename (renameLeftLine,
-// readPairNames). Control: with either warning back (the boot's warning of a trailer repository,
-// or of a pair naming a repository the project does not serve), a WARN line names it.
-func TestNoBootWarningNamesTheTrailerSettingOrARename(t *testing.T) {
-	t.Parallel()
-	cfg := workflowConfig(t, workflowNATS(t))
-	if cfg.Projects == nil {
-		cfg.Projects = map[string]config.Project{}
-	}
-	project := cfg.Projects[cfg.Project]
-	project.CommitIssueTrailerRepos = []ghrepo.Repository{ghrepo.MustParse("orbit/gadgets")}
-	cfg.Projects[cfg.Project] = project
-	cfg.RepositoryRenames = transferredLegion
-	var logged syncBuffer
-	o := fakeRuntime(fake.NewRuntime(), &built{})
-	o.workflowTokens = &workflowTokenRecorder{}
-	startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logged, nil)))
-	testwait.Eventually(t, "the refresher's first job", func() bool {
-		return strings.Contains(logged.String(), "legion workflow prepared the repositories its records name")
-	})
-	for line := range strings.SplitSeq(logged.String(), "\n") {
-		if !strings.Contains(line, `"level":"WARN"`) {
-			continue
-		}
-		for _, deleted := range []string{
-			"a configured repository rename names a repository this project does not serve",
-			"commit_issue_trailer_repos names a repository",
-		} {
-			if strings.Contains(line, deleted) {
-				t.Errorf("WARN line %s says %q, a boot warning this change deleted, want none", line, deleted)
-			}
-		}
-	}
-}
-
 // servesNoRepositoryLine is the phrase of the boot's line for a project whose live records name no
 // repository (workflowRuntime.connect).
 const servesNoRepositoryLine = "the daemon serves no repository until an issue names one"

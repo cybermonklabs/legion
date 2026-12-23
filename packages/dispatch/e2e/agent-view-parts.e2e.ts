@@ -1,13 +1,4 @@
-/** The live view's parts page: one session's conversation that holds a call of each kind in each
- *  status, the to-do list in each entry status, the subagents a call starts, and every other part
- *  a session draws (`e2e/agent-view-parts.frames.ts`), streamed to the session's live view and
- *  read as DOM and accessibility facts, through the hooks `e2e/agent-view-parts.ts` names.
- *
- *  No assertion reads prose but the words this file names: the status words below, a to-do row's
- *  change, a run's line, the activity pane's and the pills' counts, and the read-only bar of a
- *  subagent's page. The visual half of the page is the parts rows of `e2e/visual.e2e.ts`.
- *
- *  @stack real the parts reach the view as a session's replay and live frames through the relay,
+/** @stack real the parts reach the view as a session's replay and live frames through the relay,
  *  and the `!` report is drawn over the Dispatch message the server stored */
 import AxeBuilder from "@axe-core/playwright";
 import type {
@@ -54,7 +45,6 @@ import { expect, type Page, test } from "./test";
 import { centerOf } from "./touch";
 import { asUser } from "./users";
 
-/** The words a call's header shows for each status. */
 const CALL_WORDS: Record<AgentStreamToolStatus, string> = {
   completed: "completed",
   failed: "failed",
@@ -63,7 +53,6 @@ const CALL_WORDS: Record<AgentStreamToolStatus, string> = {
   pending: "pending",
 };
 
-/** The words the to-do list and a to-do row show for each entry status. */
 const ENTRY_WORDS: Record<AgentStreamPlanStatus, string> = {
   abandoned: "abandoned",
   blocked: "blocked",
@@ -72,7 +61,6 @@ const ENTRY_WORDS: Record<AgentStreamPlanStatus, string> = {
   pending: "pending",
 };
 
-/** The words a subagent's row, in the transcript or pinned, shows for each state. */
 const SUBAGENT_WORDS: Record<AgentStreamSubagentState, string> = {
   completed: "done",
   failed: "failed",
@@ -81,12 +69,10 @@ const SUBAGENT_WORDS: Record<AgentStreamSubagentState, string> = {
   running: "running",
 };
 
-/** `words` as a whole phrase in any case and spacing: "completed" does not match "incomplete". */
 function phrase(words: string): RegExp {
   return new RegExp(`(?<![\\p{L}\\p{N}])${words.split(" ").join("\\s+")}(?![\\p{L}\\p{N}])`, "iu");
 }
 
-/** What the pins count: the entries left out of the count are the abandoned ones. */
 function planCounts(plan: AgentStreamPlan) {
   const counted = plan.entries.filter((entry) => entry.status !== "abandoned");
   const done = counted.filter((entry) => entry.status === "completed").length;
@@ -95,17 +81,12 @@ function planCounts(plan: AgentStreamPlan) {
   return { current: current.content, done, total: counted.length };
 }
 
-/** A line of a call's arguments that only their raw JSON holds: its first member, as the
- *  publisher's pretty JSON writes it. */
 function rawLine(call: PartsCall): string {
   const line = call.argsText.split("\n")[1];
   if (line === undefined) throw new Error(`${call.id} has no member in its arguments`);
   return line.trim().replace(/,$/, "");
 }
 
-/** Seeds the parts session as `seedParts` does, with the person's `!` message stored on Dispatch
- *  and answered by the session's report, as a session answers every message it is sent
- *  (`e2e/agent-shell-command.e2e.ts`), so the view can draw the report as the person's command. */
 async function seedWithShell(subagents: "one" | "several"): Promise<PartsConversation> {
   await setLiveSessions([...PARTS_SESSIONS]);
   const asked = await createAgentMessage(PARTS_SESSION_ID, { body: SHELL_LINE, delivery: "steer" });
@@ -124,12 +105,8 @@ async function openParts(page: Page, conversation: PartsConversation): Promise<v
   await expectPartsDrawn(page, conversation);
 }
 
-/** The calls drawn with a header of their own: a to-do update and a subagent's start are rows,
- *  read by the rows below. */
 const HEADED_CALLS = PARTS_CALLS.filter((call) => call.kind !== "plan" && call.kind !== "subagent");
 
-/** Each headed call whose header does not show `statusOf(call)` in its words, shows another
- *  status's words, or holds a live region, named with what its header reads. */
 async function headersOff(
   page: Page,
   statusOf: (call: PartsCall) => AgentStreamToolStatus
@@ -166,7 +143,6 @@ async function headersOff(
   });
 }
 
-/** The raw argument lines the parts view shows now, each with its call. */
 async function rawShown(page: Page): Promise<string[]> {
   const text = await partsView(page).evaluate((view) => (view as HTMLElement).innerText);
   return PARTS_CALLS.filter((call) => text.includes(rawLine(call))).map(
@@ -174,9 +150,6 @@ async function rawShown(page: Page): Promise<string[]> {
   );
 }
 
-/** Opens every call's header that is shut, as a reader does, but never a call's raw toggle: the
- *  header where it is the disclosure itself, or else each shut disclosure inside it that is not
- *  named raw. */
 async function openEveryCall(page: Page): Promise<void> {
   const shut = (press: boolean) =>
     partsView(page).evaluate((view, pressing) => {
@@ -196,10 +169,8 @@ async function openEveryCall(page: Page): Promise<void> {
   await expect.poll(() => shut(false), { message: "every call's header is open" }).toBe(0);
 }
 
-/** No serious or other axe finding, at WCAG 2.0 and 2.1 A and AA, in the parts session's view,
- *  in light and in dark. */
 async function expectNoAxeFinding(page: Page, what: string): Promise<void> {
-  // As `e2e/accessibility.e2e.ts` says: the colour ease would put a scan inside a transition.
+  // The colour ease would put a scan inside a transition.
   await page.addStyleTag({ content: "*, *::before, *::after { transition: none !important; }" });
   const findings: string[] = [];
   for (const colorScheme of ["light", "dark"] as const) {
@@ -224,23 +195,19 @@ async function expectNoAxeFinding(page: Page, what: string): Promise<void> {
   expect(findings, `axe findings in the parts view, ${what}`).toEqual([]);
 }
 
-/** Widens the page to `width`: at the projects' 1280 px the page's navigation leaves the view
- *  under the 768 px the activity pane needs beside the transcript. */
+/** At the projects' 1280 px the navigation leaves the view under the pane's 768 px. */
 async function widen(page: Page, width = 1_600): Promise<void> {
   const viewport = page.viewportSize();
   if (viewport === null) throw new Error("the page has no viewport to widen");
   await page.setViewportSize({ height: viewport.height, width });
 }
 
-/** The call of the matrix of `kind` drawn in `status` while the last turn runs. */
 function matrixCall(kind: PartsCall["kind"], status: AgentStreamToolStatus): PartsCall {
   const call = PARTS_CALLS.find((each) => each.kind === kind && each.running === status);
   if (call === undefined) throw new Error(`the fixture holds no ${status} ${kind} call`);
   return call;
 }
 
-/** The to-do list as the pins order it: in progress first, then to do, then closed, each group
- *  in the list's own order. */
 function pinnedOrder(plan: AgentStreamPlan): AgentStreamPlanStatus[] {
   const rank: Record<AgentStreamPlanStatus, number> = {
     abandoned: 2,
@@ -294,8 +261,6 @@ test("each call's status shows as words in its header, and no raw arguments show
       })
       .toEqual([`${pressed.id}: ${rawLine(pressed)}`]);
 
-    // The person's later message, and the turn frame that says no turn runs: each call of the
-    // last turn that has no result is now incomplete.
     for (const frame of conversation.ending)
       await publishAgentStreamFrame(PARTS_SESSION_ID, { ...frame });
     await expect(partsView(page).locator('[data-message-id="u3"]')).toBeVisible();
@@ -320,7 +285,6 @@ test("a to-do update and a subagent's start are each a row in the transcript, ne
     await openParts(page, conversation);
     const thread = partsView(page).getByTestId("agent-thread");
 
-    // A to-do update says what it changed, in the pinned list's words, and draws no list.
     const update = callOf(page, PLAN_CALL_ID);
     await expect(update.getByTestId("agent-plan-row")).toHaveText(
       `To-do · "Read a.txt" ${ENTRY_WORDS.completed} · "Count its letters" ${ENTRY_WORDS.in_progress}`
@@ -331,8 +295,6 @@ test("a to-do update and a subagent's start are each a row in the transcript, ne
     await failed.getByRole("button", { name: "result" }).click();
     await expect(failed.getByTestId("agent-tool-result")).toContainText("todo: no task 7");
 
-    // A call that started two subagents: a row of its own above a row for each child, each with
-    // its title, kind and state, and its live time, tool count and activity only where pinned.
     const task = callOf(page, TASK_CALL_ID);
     await expect(task.getByTestId("agent-subagent-call")).toHaveText(/task · started 2 subagents/);
     const rows = task.getByTestId("agent-subagent-row");
@@ -348,18 +310,14 @@ test("a to-do update and a subagent's start are each a row in the transcript, ne
       await expect.soft(row).not.toContainText(child.activity ?? "");
       await expect.soft(row).not.toContainText(/tool calls?/);
     }
-    // A call that started one is that child's row alone, its result under its own control.
     const claude = callOf(page, CLAUDE_TASK_CALL_ID);
     await expect(claude.getByTestId("agent-subagent-row")).toHaveCount(1);
     await expect(claude.getByTestId("agent-subagent-call")).toHaveCount(0);
-    // Neither is a card: neither draws the generic call's box or its header.
     for (const call of [task, claude]) {
       await expect(call).not.toHaveAttribute("data-slot", "tool-fallback-root");
       await expect(call.getByTestId("agent-tool-header")).toHaveCount(0);
     }
 
-    // Two calls that each started one subagent fold into one run, and the notice that follows
-    // them at once, tied by its publisher to the second child, folds with them.
     const runTurn = thread.locator(`[data-message-id="${RUN_MESSAGE_ID}"]`);
     const runLine = runTurn.getByTestId("agent-tool-group-toggle");
     await expect(runLine).toHaveText(
@@ -376,7 +334,6 @@ test("a to-do update and a subagent's start are each a row in the transcript, ne
     await expect(notice.getByTestId("agent-event-source")).toHaveText(
       "Oh My Pi background result:"
     );
-    // The notice after it, which names no child of the run, keeps its own line in its place.
     await expect(
       thread.locator('[data-message-id="e:hook-context-1"]').getByTestId("agent-event-source")
     ).toBeVisible();
@@ -441,7 +398,6 @@ test("the activity pane at the right of the transcript pins the to-do list and t
     await expect(partsView(page).getByTestId("agent-subagents-pill")).toHaveText(
       `${running.length} subagents · ${running.length} running`
     );
-    // From 768 px a pill's list opens as a popover over the pill, and Escape closes it.
     await todoPill.getByRole("button").click();
     const list = page.getByRole("dialog", { name: "To-do" });
     await expect(list).toContainText(current);
@@ -551,8 +507,6 @@ test("a subagent's row opens its own read-only page over the transcript, and Esc
   }
 });
 
-// A parent's title can run to 2,000 characters, a session titled by its prompt's first line: on a
-// phone the subagent page's way back cuts it to the view's width and names it whole.
 // SLOW(>=2s): a replay of about fifty calls drawn at a phone's width, then a subagent's page.
 test("on a phone a subagent page's way back cuts a long parent title to the view's width and names it whole @phone-only", async ({
   browser,
@@ -588,12 +542,8 @@ test("on a phone a subagent page's way back cuts a long parent title to the view
   }
 });
 
-// A folded run's members stay in the page, hidden until found, where Chromium's find in page
-// reaches their words and, before it shows a match, fires `beforematch` at the hidden box and
-// reveals it. Playwright drives no find bar, and `window.find` fires no `beforematch`
-// (`Editor::FindString` in Blink's `editor.cc`), so the row reads the box as find reaches it, laid
-// out hidden with its words in the page, and fires the event find fires there: the whole run
-// opens.
+// Playwright drives no find bar, and `window.find` fires no `beforematch` (`Editor::FindString`
+// in Blink's `editor.cc`), so the row fires the event find fires at the hidden box.
 // SLOW(>=2s): a replay of about fifty calls drawn, then the event find fires.
 test("a folded run's member is hidden until found, and the beforematch the browser's find fires at it opens the whole run", async ({
   browser,
@@ -623,8 +573,6 @@ test("a folded run's member is hidden until found, and the beforematch the brows
   }
 });
 
-/** Sizes the viewport so the parts session's view is drawn `width` px wide: the columns beside
- *  the view keep their widths, so the view gains or loses each pixel the viewport does. */
 async function viewAt(page: Page, width: number): Promise<void> {
   const viewport = page.viewportSize();
   if (viewport === null) throw new Error("the page has no viewport to size");
@@ -640,9 +588,6 @@ async function viewAt(page: Page, width: number): Promise<void> {
   await expect.poll(() => viewWidth(page), { message: `the view is ${width} px wide` }).toBe(width);
 }
 
-// The pane's header holds both counts and does not scroll: a to-do list longer than the pane
-// scrolls under it to its end, and the header stays whole in view. The pane stands from 768 px of
-// the view's own width, and a view a pixel narrower draws the pills in its place.
 // SLOW(>=2s): a replay of about fifty calls drawn in a wide view, a long to-do list published
 // live, then the viewport sized twice to set the view's width.
 test("the activity pane's header stays in view while a list longer than the pane scrolls to its end, and the pane stands from a view 768 px wide, the pills one pixel under it", async ({
@@ -721,8 +666,6 @@ test("on a phone the to-do pill reads N/M done alone and a pill's list opens as 
   }
 });
 
-/** Below 768 px of the view's width: no pane, the to-do pill's count alone, and its list the
- *  package's bottom sheet, which Escape closes, giving the focus back to the pill. */
 async function expectPillsAndSheet(page: Page): Promise<void> {
   expect(await viewWidth(page), "the view is narrower than 768 px").toBeLessThan(768);
   const { current, done, total } = planCounts(PARTS_PLAN);
@@ -739,34 +682,22 @@ async function expectPillsAndSheet(page: Page): Promise<void> {
   await expect(press).toBeFocused();
 }
 
-/** The parts session's view, as the CSS selector a column reading takes. */
 const PARTS_VIEW = `[data-testid="agent-live-view"][data-session-id="${PARTS_SESSION_ID}"]`;
 
-/** What stands beside the live view in the layouts the row below reads, by the name a problem
- *  gives each: the shell's Navigation column, and the workspace's Open agents column and the rail
- *  it collapses to. */
 const BESIDE_THE_VIEW = {
   Navigation: BESIDE_THE_PAGE.Navigation,
   "Open agents": '[data-testid="open-agents-column"]',
   "the Open agents rail": '[data-testid="open-agents-rail"]',
 } as const;
 
-/** What stands beside an issue or a document and is not drawn on the live view's route: the
- *  shell hands Details only to the new issue page's frame, and a margin only to a route that has
- *  one (`app.tsx`'s `detailsDrawer` and `routeHasMargin`). Drawn there, either would stand beside
- *  the view unread by `BESIDE_THE_VIEW`, so the row fails on it. */
 const NOT_ON_THE_LIVE_ROUTE = {
   Details: "aside[data-details]",
   "the margin": BESIDE_THE_PAGE["the margin"],
   "the margin's rail": BESIDE_THE_PAGE["the margin's rail"],
 } as const;
 
-/** The transcript's least width beside the 320 px pane: what a view of 768 px, the narrowest the
- *  pane stands in, leaves it once the pane and the 16 px between them are taken. Narrower, the
- *  pane stands where the Design says it does not fit. */
 const TRANSCRIPT_BESIDE_PANE_PX = 768 - 320 - 16;
 
-/** Each name of `NOT_ON_THE_LIVE_ROUTE` drawn now, as a problem prefixed with `cell`. */
 async function drawnOnTheLiveRoute(page: Page, cell: string): Promise<string[]> {
   const drawn = await settledValue(`${cell}: Details and the margin`, () =>
     page.evaluate(
@@ -785,10 +716,6 @@ async function drawnOnTheLiveRoute(page: Page, cell: string): Promise<string[]> 
   return drawn.map((name) => `${cell}: ${name} is drawn on the live route`);
 }
 
-/** The problems of the pane at `cell`, in a view 768 px wide or more: the pane inside `<main>`'s
- *  column, meeting nothing of `BESIDE_THE_VIEW` and not the machine label under the message box,
- *  320 px wide, with the transcript beside it `TRANSCRIPT_BESIDE_PANE_PX` wide or more. `needs`
- *  names what of `BESIDE_THE_VIEW` the layout draws. */
 async function paneProblems(page: Page, cell: string, needs: readonly string[]): Promise<string[]> {
   await expect
     .poll(() => viewWidth(page), { message: `${cell}: the view is 768 px wide or more` })
@@ -827,9 +754,6 @@ async function paneProblems(page: Page, cell: string, needs: readonly string[]):
   return [...problems, ...(await drawnOnTheLiveRoute(page, cell))];
 }
 
-/** The problems of the to-do pill's sheet at `cell`, in a view narrower than 768 px, which draws
- *  no pane: the sheet, once the pill opens it, is the package's bottom sheet, across the window's
- *  width at its foot. Escape closes it again. */
 async function sheetProblems(page: Page, cell: string): Promise<string[]> {
   await expect
     .poll(() => viewWidth(page), { message: `${cell}: the view is narrower than 768 px` })
@@ -865,16 +789,6 @@ async function sheetProblems(page: Page, cell: string): Promise<string[]> {
   ];
 }
 
-// The live view has a route of its own, on which the shell draws neither Details nor the margin:
-// beside the view stand the Navigation and the Open agents column, or the rail that column
-// collapses to, and the column narrows the view. The view's own width, not the window's, chooses
-// the pane or the pills, so each layout below draws one of them: the pane and the popover stand
-// inside `<main>`'s column and meet nothing beside the view, and the sheet is the package's bottom
-// sheet across the window's foot. At 1440 px with Open agents at its 240 px, the pane, and once
-// the person closes it the to-do pill's popover; with Open agents widened to its 480 px, the to-do
-// pill's sheet; at 1280 px, the sheet; and with Open agents collapsed, the pane beside the rail.
-// The pane also meets no machine label under the message box, and leaves the transcript the
-// width a 768 px view leaves it.
 // SLOW(>=2s): a replay of about fifty calls drawn, then read in four layouts, with the pane closed
 // and opened again and the Open agents column dragged, reset and collapsed.
 test("the activity pane and the to-do pill's popover stand inside the page's column, clear of the Navigation and the Open agents column or its rail, and its sheet across the window's foot, at 1440 and 1280 px", async ({

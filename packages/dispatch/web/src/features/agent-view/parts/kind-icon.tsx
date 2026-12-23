@@ -1,8 +1,6 @@
 import type { AgentStreamToolKind } from "@legion/contracts";
 import type { ReactNode } from "react";
 
-/** Each kind's glyph, drawn on a 16-unit box in the text's colour, in place of the lucide-react
- *  icons the copied elements use. */
 const GLYPHS: Readonly<Record<AgentStreamToolKind, ReactNode>> = {
   edit: <path d="M10.5 2.5l3 3L6 13H3v-3z" />,
   execute: (
@@ -58,7 +56,6 @@ const GLYPHS: Readonly<Record<AgentStreamToolKind, ReactNode>> = {
   ),
 };
 
-/** The glyph of a call's kind; a call with no kind, from an older publisher, draws `other`'s. */
 export function KindIcon({ kind }: { kind: AgentStreamToolKind | undefined }): ReactNode {
   return (
     <svg

@@ -2,11 +2,6 @@
  * The code-diff element, copied from assistant-ui's `code-diff.tsx` at commit
  * 0d24bdb7bbcc51bba387a05439c3c0d0af413cf3:
  * https://github.com/assistant-ui/assistant-ui/blob/0d24bdb7bbcc51bba387a05439c3c0d0af413cf3/packages/ui/src/components/react/assistant-ui/elements/code-diff.tsx
- * It draws one file of an edit's `AgentStreamDiff`, a line of each hunk's starts above its lines,
- * and says each line's kind in words for a screen reader; its lines wrap rather than scroll, its
- * colours are Dispatch's theme tokens, its syntax colours and the words a removed line and the
- * added line paired with it change come from Dispatch's own rules (`./code-diff-lines`), and its
- * entrance animation, which Dispatch does not draw, is dropped.
  *
  * Under assistant-ui's MIT License (its `LICENSE` file):
  *
@@ -69,10 +64,6 @@ const TONE: Readonly<Record<AgentStreamDiffLine["kind"], string>> = {
   removed: `${diffRemovedBg} ${diffRemovedText}`,
 };
 
-/** A line's characters, cut where a token or a changed run starts or ends, each run in its
- *  token's colours and marked where its paired line does not hold it. The colours are the ones
- *  the app's stylesheet gives a highlighted token of inline code (`.proof-code-token` in a
- *  `.dispatch-markdown` `code[data-language]`), light or dark as the reader's scheme is. */
 function LineText({ line }: { line: DrawnLine }): ReactNode {
   const cuts = new Set([0, line.text.length]);
   for (const span of [...line.tokens, ...line.changed]) {
@@ -90,7 +81,6 @@ function LineText({ line }: { line: DrawnLine }): ReactNode {
       <span
         className={`${token === undefined ? "" : "proof-code-token"}${changed ? " underline decoration-2 underline-offset-2" : ""}`}
         data-changed={changed ? "" : undefined}
-        // A line's runs are cut by offset from its fixed text, so a run's start names it.
         key={from}
         // design-allow styleProp: the two custom properties a token's colours set need the cast React's `CSSProperties` asks of a custom key; the literal holds only them.
         style={{ "--code-dark": token?.dark, "--code-light": token?.light } as CSSProperties}

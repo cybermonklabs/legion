@@ -2,9 +2,6 @@ import { expect, test } from "bun:test";
 
 import { readRenderableFrame } from "./renderable-frame";
 
-// A newer publisher's optional fields reach the view where they check out, and one that does not
-// is dropped alone: the frame and the rest of its message or result still draw.
-
 const notice = (subagentIds: unknown): unknown => ({
   kind: "message",
   message: {

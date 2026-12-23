@@ -32,6 +32,7 @@ const (
 	settlementEndedOnRefusal   = "dispatch: document settlement ended on a room update its closed issue refused"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestAClosedIssuesOwedSettlementCompletes(t *testing.T) {
 	t.Parallel()
 	t.Run("AppendInsideTheCloseMargin", settleAnAppendInsideTheCloseMargin)

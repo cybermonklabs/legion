@@ -28,9 +28,9 @@
     "postpack": "rm -rf dist/skills",
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit",
     "test": "bun run test:main && bun run test:omp && bun run test:lifecycle-model",
-    "test:main": "bun test --timeout 266000 --path-ignore-patterns 'extensions/*-omp.test.ts' --path-ignore-patterns extensions/agent-stream-lifecycle-model.test.ts",
-    "test:omp": "bun test --timeout 266000 omp.test.ts",
-    "test:lifecycle-model": "bun test --timeout 266000 extensions/agent-stream-lifecycle-model.test.ts",
+    "test:main": "bun test --timeout 50000 --path-ignore-patterns 'extensions/*-omp.test.ts' --path-ignore-patterns extensions/agent-stream-lifecycle-model.test.ts",
+    "test:omp": "bun test --timeout 50000 omp.test.ts",
+    "test:lifecycle-model": "bun test --timeout 50000 extensions/agent-stream-lifecycle-model.test.ts",
     "lint": "bunx biome lint extensions/ src/"
   },
   "devDependencies": {
