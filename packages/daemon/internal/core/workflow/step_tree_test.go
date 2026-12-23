@@ -146,6 +146,7 @@ func treeSequences() []sequence {
 		s.Rows = s.Rows[:3]
 		s.ChildrenWaitedAt = 150
 	})
+	implementerLeft := keyed(implementerReport(), "implementer-left")
 
 	auditedBy := with(atTesting(), func(s *State) {
 		s.OwnArchitect = ownArchitect
@@ -256,6 +257,17 @@ func treeSequences() []sequence {
 						Phase: Reviewing, Summary: "reviewed", Why: awaitingWords("implementing", "a review asked for changes", "LEG-8 (todo)", "", "")}},
 					reviewerEnd(3, ResultFailed, 2),
 				}},
+			},
+		},
+		{
+			name: "a task at its retro, which nothing holds, refuses its retro's role's report of its implementing step, a step the task left, " +
+				"naming that step and the step the task stands at",
+			control: "the report is read at the retro, the step its role works where the task stands, rather than at step 2, the step of its own " +
+				"run; or it is refused with the words of a phase its role does not run, though its role works the retro",
+			start: atRetro(),
+			steps: []step{
+				{NewReport(200, implementerLeft), spent(atRetro(), 1, implementerLeft), []Effect{refuse(1, 409, notCurrent,
+					"the implementer's completion is of step 2 of task a of LEG-7, and the task stands at step 5; this completion changed nothing")}},
 			},
 		},
 		{
