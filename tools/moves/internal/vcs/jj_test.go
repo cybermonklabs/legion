@@ -155,6 +155,8 @@ func TestJJAdapter(t *testing.T) {
 			name = "colocate"
 		}
 		t.Run(name, func(t *testing.T) {
+			// Each mode uses its own temporary workspaces and the parent's read-only configuration.
+			t.Parallel()
 			t.Run("detects jj and starts from an empty working copy", func(t *testing.T) {
 				h := jjHistory(t, colocate)
 				co, err := vcs.Detect(ctx, h.dir)

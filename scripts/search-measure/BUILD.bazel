@@ -1,37 +1,20 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/sh:defs.bzl", "deadline_test")
+load("//bazel/sh:defs.bzl", "harness_test")
 
-deadline_test(
+harness_test(
     name = "unittest_test",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        "scripts/search-measure",
-        "pg_test",
-        "stream_test",
-        "measure_test",
-        "quality_run_test",
-        "quality_score_test",
-        "quality_judge_test",
-        "quality_rerank_test",
-        "quality_outcome_test",
-        "quality_gate_test",
-        "quality_leave_out_test",
-        "quality_candidates_test",
-        "dispatch_read_test",
-        "copy_frames_test",
-        "copy_run_test",
-        "copy_run_job_test",
-        "copy_rates_test",
-        "copy_token_test",
-        "copy_cache_test",
-        "copy_coverage_test",
-    ],
-    data = glob(["**"]) + [
-        "//:bazel_pins",
+    size = "medium",
+    src = "unittest.test.sh",
+    data = glob(
+        ["**"],
+        exclude = ["unittest.test.sh"],
+    ) + [
         "//packages/envoy/scripts:reads_scripts_search_measure",
         "//scripts/e2e/lib:reads_scripts_search_measure",
     ],
+    parts = "--list",
     services = ["postgres"],
+    shard_count = 3,
 )
 
 all_files()

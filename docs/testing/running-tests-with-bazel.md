@@ -4,7 +4,7 @@ Every modelled Go test, Bun suite, and shell or Python harness has a Bazel targe
 
 ```sh
 bazel test //packages/daemon/internal/api:api_test                 # one Go test target
-bazel test --config=race //packages/envoy/internal/bus:bus_test    # under the race detector (also --config=e2e, memory, multiprocess, natslive, pulumilive, serverchange, smoke, twobuild)
+bazel test --config=race //packages/envoy/internal/bus:bus_test    # first bus shard, under the race detector (also --config=e2e, memory, multiprocess, natslive, pulumilive, serverchange, smoke, twobuild)
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
 bazel test //.github/scripts:check_workflow_files_test             # one shell harness
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
@@ -289,12 +289,12 @@ An explicit `external` tag supplied on that target still wins; a part's opt-out 
 
 ## Benchmarks a gate reads
 
-A gate is a check in a Dispatch issue's Verification document that reads a benchmark's output, as INFRA-7430's checks do.
-For example, `pmdoc_bench_test` is a `go_test_part` whose `args` are `BENCH_ONCE` (`bazel/go/defs.bzl`).
-The part runs every benchmark of the package once and no test, in the plain build, so a benchmark that fails or does not finish fails that part, and Bazel reuses the part's result until one of the part's inputs changes.
-A benchmark that needs an outside input skips without it, so the part does not show that it runs; the part's BUILD comment names each such benchmark.
-`.github/scripts/go_name_lists.py` reads a `-test.run` of `^$` as naming no test, and fails such a part that gives no `-test.bench`.
-It also fails a target whose `-test.bench`, read up to a sub-benchmark's `/`, names a name that no benchmark of its package matches (`.` matches each), since go test then runs no benchmark and passes.
+A verification check can compare measurements from named Go benchmarks, as INFRA-7430 does.
+Run the document package's benchmarks on demand:
+
+```sh
+go test -run '^$' -bench . -benchtime=1x ./packages/envoy/internal/dispatch/pmdoc
+```
 
 ## Compiled types for a test that type-checks Go source
 
