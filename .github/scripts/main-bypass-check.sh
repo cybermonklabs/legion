@@ -502,6 +502,8 @@ def inputs_miss($in):
 # misses, in the header's order — or null when it meets them all. The decision and the reasoning
 # both read this one definition. $main is HEAD_HISTORY, $before BASE_SHA; K, the number of the
 # group's merges, is the place of the run's migration-base in its head's first-parent history.
+def whole_oid: if type == "string" then test("^([0-9a-f]{40}|[0-9a-f]{64})$") else false end;
+
 def group_run_miss($tree; $before; $main):
   (.inputs // null) as $in
   | attempts_miss(.headBranch; .attempts // []; .latestJobs) as $attempts_miss
@@ -519,6 +521,9 @@ def group_run_miss($tree; $before; $main):
       "has ci-ok (dispatch) concluded \($ci_ok | map(.conclusion // "not finished") | join(", "))"
     elif inputs_miss($in) != null then inputs_miss($in)
     elif $base == "" then "was dispatched with no migration-base, the commit its group was built on"
+    elif ($base | whole_oid | not) then "does not name a valid migration-base"
+    elif any($group[]; (.sha | whole_oid | not) or (.tree | whole_oid | not)) then
+      "does not have complete commit and tree IDs for its staged history"
     elif ($k // 0) < 1 then
       "names migration-base \($base), which its head's first-parent history does not hold below the head"
     elif ($main | length) <= $k
@@ -597,7 +602,9 @@ def train_base($history; $main):
 # the immediate first parent of the landing. A later head whose only parent is the
 # member head, and a pin over any other main commit, do not count.
 def member_merged($member; $sha; $main):
-  (.number | tostring) == $member.number and .mergedAt != null and .mergeCommitSha == $sha
+  (.number | tostring) == $member.number and
+  (.mergedAt | type == "string" and length > 0) and .mergeCommitSha == $sha
+  and (.headSha | whole_oid)
   and (.headSha == $member.sha
     or ((.headParents // []) as $parents | ($parents | length) == 2 and $parents[0] == $member.sha
       and $parents[1] == $main[1].sha));
@@ -643,8 +650,12 @@ def train_miss($claim; $run; $sha; $before; $main; $pulls):
     elif $run.event == "workflow_dispatch" and inputs_miss($run.inputs) != null then
       "names \($named), which \(inputs_miss($run.inputs))"
     elif $run.conclusion != "success" then "names \($named), which concluded \($run.conclusion // "nothing yet")"
+    elif ($run.headTree | if type == "string" then test("^[0-9a-f]{40}$") | not else true end) then
+      "names \($named), which has no verified tested tree"
     elif ($history | length) == 0 then
       "names \($named), whose head \($run.headSha // "none") has no history GitHub still serves"
+    elif ($run.headSha | whole_oid | not) or $run.headSha != $history[0].sha then
+      "names \($named), whose staged head does not match its recorded history"
     elif ($ci_ok | length) == 0 then "names \($named), which carries no \($ci_ok_name) of its own"
     elif ($ci_ok | any(.conclusion == "success") | not) then
       "names \($named), whose \($ci_ok_name) concluded \($ci_ok | map(.conclusion // "not finished") | join(", "))"
@@ -656,6 +667,8 @@ def train_miss($claim; $run; $sha; $before; $main; $pulls):
       "names \($named) and member #\($member.number) \($member.sha), which no merge in that run's history above \($history[$k].sha), its first commit on main, has as a parent other than its first"
     elif (any($main[1:][]; .sha == $before) | not) then
       "names \($named) and member #\($member.number) \($member.sha), which that run merged, but this push did not move main forward to it: it moved main from \($before), which the head's first-parent history does not hold below it"
+    elif $run.memberEvidence.badCurrent == true then
+      "names \($named), but GitHub's roster record for this merge disagrees with the push's pull request"
     elif $run.memberEvidence.forced == true then
       "names \($named), but the preceding run stopped before it tested main's tip"
     elif any(($run.priorRuns // [])[]; passed_prior_run | not) then
@@ -663,7 +676,7 @@ def train_miss($claim; $run; $sha; $before; $main; $pulls):
     elif $run.memberEvidence.contiguous != true and $run.memberEvidence.incomplete == true then "defer"
     elif $run.memberEvidence.contiguous != true then
       "names \($named) and member #\($member.number) \($member.sha), but main after \($history[$k].sha) is not a continuous landing of that run"
-    elif $run.memberEvidence.incomplete != true and $run.headTree != null and $run.headTree != $main[0].tree then
+    elif $run.memberEvidence.incomplete != true and $run.headTree != $main[0].tree then
       "names \($named), but its main tree differs from the tested tree and no member is proved outstanding"
     else null
     end;
@@ -684,7 +697,7 @@ def train_said($claim; $run; $sha; $before; $main; $pulls):
 | ($trailers | train_claim) as $claim
 | ($message | skip_marker) as $marker
 | [$runs[] | select(.headSha == $sha)] as $heads
-| (($heads | length) > 0 and ($ci_ok | any(.conclusion == "success"))) as $queue_tested
+| (any($heads[]; .conclusion == "success") and any($ci_ok[]; .conclusion == "success")) as $queue_tested
 | ($tree_runs | any(group_run_miss($tree; $before; $main) == null)) as $group_tested
 | train_miss($claim; $train_run; $sha; $before; $main; $pulls) as $train_status
 | "commit \($sha) (\($message | subject)): \(runs_said($heads)) and \(checks_said($ci_ok)); \(tree_said($tree; $before; $main; $tree_runs))\(pulls_said($pulls))\(train_said($claim; $train_run; $sha; $before; $main; $pulls))" as $read

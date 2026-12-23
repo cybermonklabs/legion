@@ -66,6 +66,8 @@ A trailer-free bot squash or stack follows the direct-merge path unless the queu
 An interrupted group's verified members wait for the group's last landing when its staged member list is known.
 GitHub's merge records determine which staged pull requests have landed on main.
 The final-member check does not require those earlier commits to have train trailers.
+A member is pending only if it is still open against main or its merge is proved later on main's first-parent history.
+A closed pull request or an off-main merge cannot defer main CI.
 The last landing dispatches if the landing sequence was interrupted or its tree differs from the tested tree.
 If a group stops early, the next train dispatches unless it tested from that main tip.
 If the evidence cannot be read or the proof reaches its eight-minute deadline, the bypass logs why and dispatches main CI.
