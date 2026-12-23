@@ -18,6 +18,23 @@ _CATALOG_READS = [
     "//tools/models/internal/runner:manifest_source_paths",
 ]
 
+_CATALOG_VALIDATION_READS = _CATALOG_READS + [
+    "//:go_work",
+    "//packages/envoy/internal/mergestate:go_files",
+    "//packages/envoy/internal/store:go_files",
+    "//packages/envoy/listenerwire/native:go_files",
+    "//packages/envoy/modelreplay/deliverypromise:manifest_directory",
+    "//packages/envoy/modelreplay/roleepoch:go_import_files",
+]
+
+# keep
+filegroup(
+    name = "delivery_promise_model_reads",
+    testonly = True,
+    srcs = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
+    visibility = ["//packages/envoy/modelreplay/deliverypromise:__pkg__"],
+)
+
 _MANIFEST_READS = _CATALOG_READS + [
     "//:go_work",
     "//packages/envoy/internal/mergestate:all_files",
@@ -63,15 +80,9 @@ with_tools_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "$${TEST_SRCDIR}/_main/$(rootpath :quint_pin_row)",
     ],
-    data = _CATALOG_READS + [
+    data = _CATALOG_VALIDATION_READS + [
         "matrix-leg.sh",
         ":quint_pin_row",
-        "//:go_work",
-        "//packages/envoy/internal/mergestate:go_files",
-        "//packages/envoy/internal/store:go_files",
-        "//packages/envoy/listenerwire/native:go_files",
-        "//packages/envoy/modelreplay/deliverypromise:go_import_files",
-        "//packages/envoy/modelreplay/roleepoch:go_import_files",
     ],
     tags = ["block-network"],
     test = "//bazel/sh:checkout.sh",
