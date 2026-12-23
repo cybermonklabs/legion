@@ -3,7 +3,7 @@ package docs
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -18,7 +18,7 @@ func TestOffsetBlocksCarriesTheAttributesTheRenderFound(t *testing.T) {
 	offsets := []pmdoc.BlockOffset{
 		{
 			ID: "c1", Type: "check", From: 0, To: 10,
-			Attributes: []model.BlockAttributeValue{
+			Attributes: []blockwire.BlockAttributeValue{
 				{Name: "serves", Value: "r1", Kind: "block[]"},
 				{Name: "surface", Value: "cli", Kind: "enum"},
 			},

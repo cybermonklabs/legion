@@ -2152,22 +2152,28 @@ export class DispatchClient {
     );
   }
 
+  /** A delayed acceptance sends the first-handling proof and uses its key for every retry. */
   async acceptMessageDelivery(
     id: string,
     attempt: number,
-    input: { readonly actor: Actor },
+    input: {
+      readonly actor: Actor;
+      readonly firstHandling?: { readonly token: string; readonly key: string };
+    },
     beforeFirstSend?: () => void,
     timing?: {
       readonly envoy_stored_at: string;
       readonly plugin_receipt_to_accept_ms: number;
     }
   ): Promise<AcceptedMessageDelivery> {
+    const proof = input.firstHandling;
+    const body = proof === undefined ? input : { actor: input.actor, first_handling: proof.token };
     return this.#write(
       "POST",
       ["api", "v1", "messages", id, "deliveries", String(attempt), "accept"],
       WRITE_ROWS.acceptMessageDelivery,
-      timing === undefined ? input : { ...input, ...timing },
-      { beforeFirstSend }
+      timing === undefined ? body : { ...body, ...timing },
+      { beforeFirstSend, key: proof?.key }
     );
   }
 

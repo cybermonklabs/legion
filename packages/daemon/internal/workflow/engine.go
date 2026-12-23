@@ -446,8 +446,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.closed(ctx, tx, fact)
 	case intake.PullRequestBranchReadDone:
 		return e.pullRequestBranchRead(ctx, tx, fact)
-	case intake.StackedCarryReadDone:
-		return e.stackedCarryRead(ctx, tx, fact)
 	case intake.PullRequestDequeued:
 		return e.dequeued(ctx, tx, fact)
 	case intake.PullRequestReviewRequests:

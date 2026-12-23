@@ -386,9 +386,7 @@ func (e *Engine) childrenHolding(ctx context.Context, tx pgx.Tx, issue record.Is
 
 // childrenHoldingStart is R9's guard on a start of to whatever issue stands in: the open Dispatch
 // children of issue that hold it, none where to is no phase of planning through accepting or the
-// pull request has merged. A merge into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase) is no merge of the issue, so its children hold the start
-// as an unmerged issue's do. The guard of a move between phases reads it after the phase the issue
+// pull request has merged. The guard of a move between phases reads it after the phase the issue
 // leaves (childrenHolding); a start of a task's step reads it alone (childrenHoldingTaskStart),
 // since that start is raised whatever place the task stood at.
 //
@@ -610,9 +608,7 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold, 
 // again. So is a parent that waits on its children already, wherever another task's work puts it:
 // its wait holds the start of its one owner (record.ChildrenWait.Owner), and no other task's work
 // is stopped for it (childrenHoldingStart). So is a parent whose pull request has merged, whose
-// worker R9 leaves unmessaged, but for a merge into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase), no merge of the parent, which stops it as an unmerged
-// parent is stopped.
+// worker R9 leaves unmessaged.
 //
 // So is a parent whose phase's role stands on an entry a move out of retro or merging raised
 // (record.RunEntry.From, record.Run.AcceptedEntry): a role's move back after the daemon accepted the
@@ -854,14 +850,13 @@ func undeliveredStart(issue record.Issue, at phase.Phase, role claim.Role, owed 
 //     the implementer merges forward once GitHub reads the pull request CONFLICTING (R10).
 //   - A parent whose pull request merged during the wait goes back to the very start it held, on
 //     the task it held, and keeps today's path for a merged pull request from there: the return
-//     starts what a move into that phase starts (start). A merge into another issue's branch
-//     (record.PullRequest.MergedIntoIssueBase) is no merge of the parent, which comes back as an
-//     unmerged parent does. A held accepting goes back to accepting, where no worker starts: a
-//     child's own architect whose claim failed is started again (reviveArchitect), as at every
-//     phase start of a child, and the accepting step starts under the architect that owns the
-//     issue, so the sign_off ends its run. Its architect learns of an issue entering accepting
-//     from the notice of the move that took it there, which the wait's own notice replaced, so
-//     the return tells it once, under the wait's kind (AwaitingChildrenNoticeKind), that the
+//     starts what a move into that phase starts (start). A held accepting goes back to accepting,
+//     where no worker starts: a child's own architect whose claim failed is started again
+//     (reviveArchitect), as at every phase start of a child, and the accepting step starts under
+//     the architect that owns the issue, so the sign_off ends its run. Its architect learns of an
+//     issue entering accepting from the notice of the move that took it there, which the wait's
+//     own notice replaced, so the return tells it once, under the wait's kind
+//     (AwaitingChildrenNoticeKind), that the
 //     issue waits on its sign_off. A held accepting on a walk with no step between the
 //     implementer's and the owner's acceptance comes back to accepting whatever its pull request
 //     did, and is told the same way.
@@ -998,7 +993,7 @@ type childrenBack struct {
 }
 
 // prMerged says whether the pull request of c's task, as the return read it (pr), merged during
-// the wait. A merge into another issue's branch is no merge of the parent.
+// the wait.
 func (c childrenBack) prMerged() bool {
 	return record.IssueMerged(c.pr)
 }
@@ -1142,9 +1137,8 @@ func (e *Engine) returnTask(ctx context.Context, tx pgx.Tx, held record.Children
 // (record.ChildrenWait.Children), whose record stands at done with its pull request recorded
 // merged, each with that pull request, in the order the wait recorded them: the words with which a
 // task the return starts names the children that merged during the wait, "" where none did. A
-// child the daemon holds no record of, one that left the workflow another way, one whose pull
-// request did not merge and one whose pull request merged into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase), which is no merge of the child, is no child that merged.
+// child the daemon holds no record of, one that left the workflow another way and one whose pull
+// request did not merge is no child that merged.
 func (e *Engine) mergedChildren(ctx context.Context, tx pgx.Tx, parent string, children []string) (string, error) {
 	if len(children) == 0 {
 		return "", nil
@@ -1327,14 +1321,12 @@ func (w Walk) startAt(place record.TaskPlace, at phase.Phase) waitStart {
 	return start
 }
 
-// returnClause is what the move's notice says of where the return takes the held start of r: the
-// start it goes back as where that is another place than the held start's, and "" where it goes
-// back to the held start itself (awaitingChildrenNotice).
+// returnClause names the step where the issue resumes after it has waited for its children.
 func returnClause(r childrenReturn) string {
 	if !r.moves() {
 		return ""
 	}
-	return fmt.Sprintf(", as %s unless its pull request merged meanwhile (a merge into another issue's branch is no merge of it)", r.Back.named())
+	return fmt.Sprintf(", as %s unless its pull request merged meanwhile", r.Back.named())
 }
 
 // returnStarts is what a rebuilt return task says it starts (returnTask): the start r goes back
@@ -1356,7 +1348,7 @@ func returnStarts(r childrenReturn) string {
 // (waitStart.named).
 func goesBack(r childrenReturn) string {
 	if r.moves() {
-		return fmt.Sprintf("goes back to %s by itself, or to %s, the start it holds, if its pull request merged during the wait (a merge into another issue's branch is no merge of it)", r.Back.named(), r.Held.named())
+		return fmt.Sprintf("goes back to %s by itself, or to %s, the start it holds, if its pull request merged during the wait", r.Back.named(), r.Held.named())
 	}
 	return fmt.Sprintf("goes back to %s, the start it holds, by itself", r.Held.named())
 }

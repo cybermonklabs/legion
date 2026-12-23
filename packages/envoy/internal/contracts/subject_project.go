@@ -168,6 +168,8 @@ func init() {
 		// (GithubRateSubject): an App installation's account, an App or the program names no
 		// project.
 		{family: GithubRateTopicPrefix + ">", read: noProject},
+		// Direct Send origin and handling records name a session and attempt, not a project.
+		{family: "envoy.private.direct_send.>", read: noProject},
 		// A role a session took from another, named by its claim's key (RoleClaimKey) before the
 		// previous holder and the attempt - or, for a handover record, before the replaced session
 		// and handover-<claimant> (bus.HandoverSubject), the same tokens: a key of one token, a

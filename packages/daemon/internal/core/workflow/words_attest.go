@@ -101,12 +101,10 @@ func ownOnMainWords(task string) string {
 		"Pass this step (a reviewer approves the pull request first, since a review that requests changes fails the step), and tell the architect what fails on main. Nothing was recorded.", task)
 }
 
-// failureOnMainWords is the words told the reviewer of task where a review of the pull request pull
-// at head requested changes and every task the review fails, failed, is on main by its own pull
-// request.
+// failureOnMainWords tells the reviewer that the tasks a review fails already count as merged.
 func failureOnMainWords(pull, head, task string, failed []string) string {
-	return fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task that step fails, %v, is merged to main as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. "+
-		"Approve the pull request, then pass this step, and tell the architect what fails on main.", pull, head, task, failed)
+	return fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task that step fails, %v, counts as merged, so no return can take that work back. Nothing was sent back. "+
+		"Approve the pull request, then pass this step, and tell the architect what failed.", pull, head, task, failed)
 }
 
 // linkedUndecidedWords is the words told the reviewer of task where a review of the linked pull
@@ -128,15 +126,11 @@ func closedPullRequestWords(task string, pr PullRequest) string {
 
 // mergedAtAnotherHeadWords is the words of the refusal of task's completion at commit on a pull
 // request merged at another head, pr the merged pull request as the state holds it: they name the
-// merged head and the route that works. A merge into another issue's branch is no merge of the task
-// (record's pickOwnRow and followsMerge), so a pull request of the task's branch to its base takes its
-// place; after a merge to main the implementer tells its architect what the merged head lacks, which
-// stops the task with stop_task and gives a plan version with a new task in its place.
+// merged head and the route that works. After the merge the implementer tells its architect what the
+// merged head lacks, which stops the task with stop_task and gives a plan version with a new task in
+// its place.
 func mergedAtAnotherHeadWords(task, commit string, pr PullRequest) string {
 	next := fmt.Sprintf("otherwise tell your architect what %s lacks: it stops task %s with stop_task, then gives a plan version with a new task in its place for that work.", pr.Head, task)
-	if pr.MergedIntoIssueBase {
-		next = "otherwise open a pull request of the task's branch to its base and complete again."
-	}
 	return fmt.Sprintf("pull request %s of task %s is merged at head %s, not at this completion's commit %s, so this completion cannot move the task; nothing was recorded. "+
 		"If %s holds your work, complete again with a report whose head is %s; %s",
 		prName(pr.Repo, pr.Number), task, pr.Head, commit, pr.Head, pr.Head, next)

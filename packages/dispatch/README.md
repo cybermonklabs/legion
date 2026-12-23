@@ -1012,6 +1012,15 @@ arguments. A total database time or an unexplained remainder does not prove a CP
 
 ### Page weight
 
+CI runs `//packages/dispatch:route_budget_test` against the production output of `//packages/dispatch:build`.
+The test checks which chunks each route loads and reports the raw JavaScript bytes for each route, the entry and other chunks, plus the gzip-9 entry size. It compares raw bytes with `web/route-budgets.json`.
+To run the budget command from this directory on a build without test hooks:
+
+```sh
+env -u DISPATCH_TEST_HOOKS bun run build:web -- --manifest
+bun run check:bundle-budget
+```
+
 `bun run measure:page-weight` measures what each page of a `--manifest` build makes a browser download: its JavaScript, by file and by module, and the JSON of its first load.
 It reads production through `dispatch proxy`, which carries reads alone, and sends no write.
 

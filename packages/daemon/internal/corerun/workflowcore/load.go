@@ -316,9 +316,8 @@ func reportTask(s workflow.State, r workflow.Report) string {
 // task is l's task as the core reads it: its line, place and standing, its counts of returns, the
 // owner's retro and the holds of its retro already told, its needs, heads and joins, what its step
 // waits for, whether a running task's join wait has no task_branch row of the issue's generation and
-// the task's attempt to make it (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head
-// of its own pull request, and whether it merged into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge).
+// the task's attempt to make it (JoinUnqueued, record.Store.TaskBranchQueued), and the state and
+// head of its own pull request.
 func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {
 	steps, err := l.lineSteps(issue.Project, issue.Key)
 	if err != nil {
@@ -345,7 +344,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	}
 	if pr != nil {
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
-		t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
+		t.PullRepo, t.PullNumber = pr.Repo, int64(pr.Number)
 		t.Forward = forwardOf(pr.ForwardRead)
 	}
 	held := t.State == workflow.TaskHeldForChildren
@@ -833,13 +832,13 @@ func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, store
 }
 
 // pullRequestOf is pr as the core reads it: its state, head and draft flag, its name, task and
-// branch, the working copy a task names for it, whether it merged into another issue's branch, its
+// branch, the working copy a task names for it, its
 // merge forward, its pushes, GitHub's last reads of its merge state with the evidence beside them,
 // the check runs on its head, the review decision it holds of its own, and the project's
 // review_on_github.
 func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.PullRequest {
 	read := workflow.PullRequest{State: string(pr.State), Head: pr.HeadSHA, Draft: pr.Draft, Repo: pr.Repo, Number: int64(pr.Number),
-		Task: pr.Task, Branch: pr.Branch, MergedIntoIssueBase: pr.MergedIntoIssueBase, WorkingCopy: c.flow.WorkingCopyArg(issue, pr.Branch),
+		Task: pr.Task, Branch: pr.Branch, WorkingCopy: c.flow.WorkingCopyArg(issue, pr.Branch),
 		MergeForward: mergeForwardOf(pr.MergeForward), MergeState: string(pr.MergeState), Mergeability: string(pr.Mergeability),
 		HeadChecks: string(pr.HeadChecks), Checks: c.flow.HeadChecks(pr), NullMergeableReads: int64(pr.NullMergeableReads),
 		NullMergeableSince: TimeOf(pr.NullMergeableSince), StateReadAt: TimeOf(pr.StateReadAt), EvidenceReadAt: TimeOf(pr.EvidenceReadAt),

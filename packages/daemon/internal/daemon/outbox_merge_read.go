@@ -142,9 +142,8 @@ type mergeReader struct {
 // and returns. Its candidates are the issue's cleared clocks, its retained pull request and the
 // pull request of its production check, the pull requests its external links name, and those
 // GitHub lists for each merge commit Dispatch's results compare a check with. Each candidate is read
-// from GitHub. The newest merged candidate that names no other issue and did not merge into another
-// issue's branch (judgeCandidateBase) answers the read, and the turn carries it back as one
-// intake.MergeRead fact of the row's issue and generation, and the row finishes. A search that ends
+// from GitHub. The newest merged candidate that names no other issue answers the read. The turn
+// applies one intake.MergeRead fact of the row's issue and generation, and the row finishes. A search that ends
 // with no answering candidate posts nothing: an unread merge is no merge. It saves its progress as
 // unread, and the row waits for a door's refresh. An ANSWERED issue's read of its known merge's
 // pull request (stage metadata) is judged the same way. A read that does not confirm that merge
@@ -243,11 +242,6 @@ func (r *outbox) mergeRead(ctx context.Context, row record.OutboxRow, payload re
 		return errors.Join(r.saveMergeRead(ctx, row, payload, progress, now), mergeReadLimit(sendErr))
 	}
 	progress = applyMergeAnswer(payload.Issue, recorded, progress, request, answer)
-	// A record that cannot be read leaves the attempt reserved, which the next turn counts
-	// uncertain, as a stop after the send does.
-	if err := judgeCandidateBase(ctx, r.pool, r.engine, issue.Key, issue.DefaultBranch, &progress, request); err != nil {
-		return fmt.Errorf("judge the base of a merge candidate of %s: %w", row.Issue, err)
-	}
 	if _, merge, done := nextMergeRequest(payload.Issue, recorded, history.Evidence, &progress); done && merge.Merged() {
 		return r.answerMergeRead(ctx, row, payload, merge, progress, now)
 	}
@@ -393,11 +387,10 @@ func mergeReadFailed(progress record.MergeReadProgress, cause error, now time.Ti
 //
 // An issue whose evidence is ANSWERED takes no candidate read: its known merge answers it, after
 // one ordinary read of its pull request where the merge lacks the base or the final head (stage
-// metadata), whose base is judged as a candidate's is (judgeCandidateBase). A merged answer that
-// names the issue (record.MergeReadAnswer.Names) gives the merge its base and final head. Any
-// other end of that read leaves the known merge unconfirmed: GitHub answered that the pull request
-// did not merge, that its branch names another issue or that its merge went into another issue's
-// branch, or that it holds no such pull request (a 404, send), or the stage stopped after its third
+// metadata). A merged answer that names the issue (record.MergeReadAnswer.Names) gives the merge
+// its base and final head. Any other end of that read leaves the known merge unconfirmed: GitHub
+// answered that the pull request did not merge, that it names another issue, or that it holds no
+// such pull request (a 404, send), or the stage stopped after its third
 // failed attempt. The known merge then never answers the read, and the read goes on as the search
 // of an issue with no proof of its merge does from its candidates: another row of the record that
 // answers ends it, and else it ends unread, so the workflow tells the controller what the record
@@ -575,39 +568,6 @@ func newestMerge(issue string, progress record.MergeReadProgress) (record.Merge,
 		}
 	}
 	return newest, newest.Merged()
-}
-
-// judgeCandidateBase judges the pull request whose read request just answered, a candidate's or an
-// ANSWERED issue's known merge's (stage metadata): a merged pull request whose base is another
-// issue's branch, or any join branch, is no merge of the issue, so it never answers the read, and
-// its answer is kept as one that does not (record.MergeReadAnswer.Names), with nothing more to
-// store. The base is judged
-// by engine's OtherIssueBase (workflow's Engine.OtherIssueBase), the one judge of that question,
-// which the merge itself records its answer by (record.PullRequest.MergedIntoIssueBase), over the
-// issue's default branch and the pull request's repository, in a read-only transaction of its own
-// on pool. The daemon's merge read (outbox.mergeRead) and the census's (ReadMergeCandidates) judge
-// by it alike. A request of another stage, a pull request not merged, and one that names another
-// issue already read nothing.
-func judgeCandidateBase(ctx context.Context, pool *store.Pool, engine *workflow.Engine, issue, defaultBranch string,
-	progress *record.MergeReadProgress, request mergeRequest) error {
-	if request.stage != mergeStageCandidates && request.stage != mergeStageMetadata {
-		return nil
-	}
-	candidate := progress.Candidates[request.candidate]
-	answer := candidate.Answer
-	if answer == nil || !answer.Merged || !answer.Names {
-		return nil
-	}
-	if engine == nil {
-		return errors.New("the merge read has no workflow engine to judge the base")
-	}
-	return store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		base, err := engine.OtherIssueBase(ctx, tx, defaultBranch, &record.PullRequest{Issue: issue, Repo: candidate.Repo, Base: answer.Base})
-		if err == nil && base != nil {
-			answer.Names = false
-		}
-		return err
-	})
 }
 
 // send makes request's one GET: Dispatch's read of the issue or of its results, one page of the

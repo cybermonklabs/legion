@@ -75,7 +75,7 @@ func (a *Admission) stalledMerges(ctx context.Context, tx pgx.Tx, issues []recor
 			delete(own, run.Ref)
 			continue
 		}
-		if pr.State == record.PullRequestMerged && !pr.MergedIntoIssueBase &&
+		if pr.State == record.PullRequestMerged &&
 			(len(linkedIssues) == 0 || linkedIssues[len(linkedIssues)-1] != task.issue) {
 			linkedIssues = append(linkedIssues, task.issue)
 		}
@@ -96,7 +96,7 @@ func (a *Admission) stalledMerges(ctx context.Context, tx pgx.Tx, issues []recor
 			if !pr.HeadUpdatedAt.After(cutoff) {
 				stalled = append(stalled, record.StalledMerge{Issue: issue, Task: task, Repo: pr.Repo, Number: pr.Number})
 			}
-		case pr.State == record.PullRequestMerged && !pr.MergedIntoIssueBase:
+		case pr.State == record.PullRequestMerged:
 			for _, wait := range linked[issue] {
 				if !wait.HeadUpdatedAt.After(cutoff) {
 					stalled = append(stalled, record.StalledMerge{Issue: issue, Task: task, Repo: wait.Repo, Number: wait.Number})

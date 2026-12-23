@@ -138,15 +138,6 @@ type DirectReview struct {
 	Decision *ReviewDecision `json:"decision,omitempty"`
 }
 
-// A wait lives on the merged pull request, not on its issue. Base can differ from the pull
-// request's base because a merge can move the wait to another branch.
-type StackedCheckWait struct {
-	Issue  string
-	Branch string
-	After  time.Time
-	Base   string
-}
-
 // ConflictRead is a first CONFLICTING read of a pull request's head (PullRequest.ConflictRead):
 // the head GitHub answered about, the base branch it answered against, and when that read was
 // made. Base is the branch's name, the one the read named (intake.PullRequestMergeability.Base)

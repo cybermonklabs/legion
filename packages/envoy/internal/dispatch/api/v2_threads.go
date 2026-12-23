@@ -225,8 +225,9 @@ type postCorrectionsV2 struct {
 // acceptDeliveryStateInput is the accepted arm of PUT /api/v2/messages/{id}/deliveries/{attempt}/state:
 // the session the attempt went to names itself in actor.
 type acceptDeliveryStateInput struct {
-	State string       `json:"state"`
-	Actor *model.Actor `json:"actor"`
+	State         string       `json:"state"`
+	Actor         *model.Actor `json:"actor"`
+	FirstHandling string       `json:"first_handling,omitempty"`
 }
 
 // messageRepliesV2Query is POST /api/v2/messages/{id}/replies's query.
@@ -868,7 +869,7 @@ func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.acceptDeliveryAs(w, r, actor, time.Time{}, 0)
+	s.acceptDeliveryAs(w, r, actor, time.Time{}, 0, body.FirstHandling)
 }
 
 // deliveryAttemptV2 is the attempt number names of message messageID, and where the message has no

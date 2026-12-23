@@ -14,31 +14,18 @@ import (
 // that writes nothing only where the public_leak_check.py beside the check it resolved hashes to
 // this (leakguard.GhRequest.ProvenCheck), so a pod under another pin, a tmux pane's check of
 // another version, and a check edited under the same tag get the whole guard. A bump of the pin
-// fails that test until the tag, the sha256 and the tests' port of the check all move: read the
-// new check's gh_guard, is_read, READ_ALL, READ_TWO, collect and api_read, and every definition
-// they reach (graphql_endpoint, API_VALUE_OPTS and FIELD_ARGS among them), against the old tag's;
-// port each change to what they read as a read into ghroutetest.PinnedCheckReads and the new
-// sha256 into ghroutetest.PinnedCheckPortSHA256; read the new check's fork_parent and vis_of, and
-// what they build their gh calls of (PARENT_LOOKUP_JQ, _read_visibility, and the environment each
-// sets and removes), against leakguard.ParentLookupArgs and leakguard.VisibilityReadArgs and the
-// variables cmd/legion's sharedCheckParentLookup and sharedCheckVisibilityRead ask of the call
-// (parentLookupUnset, GH_HOST, PUBLIC_LEAK_CHECK_VISIBILITY_READ), and move them with any change:
-// `legion gh` answers those two reads by their exact words and variables, every test builds the
-// call from those functions, and a call that differs in one word or one variable is guarded whole,
-// where a private-name rule naming the push's destination refuses the check's own read; read the
-// time each of those two gives one try of its gh call (PARENT_LOOKUP_SECONDS, _read_visibility's
-// timeout) against cmd/legion's visibilityAnswerBound, which with procgroup's grace must end every
-// gh it starts for them before the check stops waiting, and move docs/deployment.md's lines that
-// spell the lookup out with any change of its words, its variables or that time; read the words
-// _read_visibility (from leak-check-v54) looks for in its gh's standard error against those
-// `legion gh` prints when it cannot answer that read (leakguard's notFoundText and
-// rateLimitError); run the xcheck4069 harness against the new check with 0 mismatching rows; then
-// write its tag here and the sha256 of its public_leak_check.py,
-// `git show <tag>:leak-check/public_leak_check.py | sha256sum` in the shared check's own
-// repository.
+// fails that test until the tag, the SHA-256 and the test oracle all move. Compare the new check's
+// mode_gh and its read classification with the old tag, and port the changes to PinnedCheckReads.
+// Run TestGhReadsOnlyWhatTheSharedCheckReadsAsARead in this package and cross-check the real
+// Python checker with the harness at dispatch://INFRA-3562/artifact/xcheck4069-tar-gz.
+// Require zero mismatches before updating the pins. In agent-infra, compute the new digest with
+// `git show <tag>:leak-check/public_leak_check.py | sha256sum`.
+// Compare the check's GitHub callbacks with the matchers in cmd/legion/gh_visibility.go. Update
+// the visibility lookup instructions in docs/deployment.md if the callbacks change. The wrapper
+// must answer the visibility callback before the check's subprocess bound expires.
 const (
-	ReadsProvenCheckTag    = "leak-check-v65"
-	ReadsProvenCheckSHA256 = "c9de67d5912999d7f7aa144a3c56c87761fa28a67d2c9a731d32f1f395da6bb4"
+	ReadsProvenCheckTag    = "leak-check-v69"
+	ReadsProvenCheckSHA256 = "60e49a675a7fdf5760be6c952f32e29f0c3e63c646309a7bea29a248b90c4599"
 )
 
 // readLeaves are the leaves that send GitHub no request that writes, by the canonical path the
@@ -205,14 +192,10 @@ func readOptions(values, switches string) map[string]bool {
 // the shared check too, so that the check spends no visibility read on it either and refuses a
 // credential in it.
 //
-// The shared check counts a call as a read by the words it is typed with (the gh_guard of the
-// check ReadsProvenCheckTag names): its first two, which must be a pair of its READ_TWO or a first
-// word of its READ_ALL (is_read), every leaf of readLeaves among them when spelled by its
-// canonical path; or, for `gh api`, its own parse of the call's options (collect) and api_read
-// over it. It refuses a credential in every call this counts as a read, and returns for such a
-// call before it looks up any target. A call it does not count as a read goes on, after a match
-// of a rule other than a credential's, to look up its target's visibility, a REST request in an
-// hour that may have none to spare.
+// The shared check's mode_gh classifies GitHub-only calls by their parsed command words and,
+// for `gh api`, by the method, endpoint and supplied data. It returns for reads before it
+// looks up any target. The wrapper keeps a narrower grammar that also excludes options and
+// argument forms for which the two parsers might disagree.
 //
 // So this admits a read by a grammar of the words as typed, which gh's parse and the check's
 // read alike, and never by refusing the shapes the two were found to read otherwise: argv begins
@@ -323,18 +306,18 @@ func graphQLQueryRead(argv []string) bool {
 // begin with `-`. Every other word is an argument. For `gh api` (api) there is exactly one, its
 // endpoint, a relative REST path (apiRESTEndpoint), and each value passes apiReadValue.
 //
-// gh's parse (pflag) and the shared check's (collect) read a call in this grammar alike: each
-// option is a word both read as that option, each value is the word after it, which both take as
-// its value, and so for `gh api` the one word left is the endpoint to both, with no field or
-// input and no method but GET. The shapes left out are where they were found to differ: collect
-// reads `--` as no end of the options, scans a single-dash word past its `=` for an option that
-// takes a value (`-i=false` is `-f alse`), and, given an empty value, waits for the next word as
-// the value again (`-q "" -q -XPOST` is a POST).
+// In this grammar the option values cannot be mistaken for options by the shared check.
+// For the API, there is one relative REST endpoint and no field, input or method other than GET.
+// For other leaves, reject non-GitHub URLs even in option values. The wrapper
+// keeps these calls under the whole guard even if the checker counts them as reads.
 func readGrammar(args []string, options map[string]bool, api bool) bool {
 	arguments := 0
 	for i := 0; i < len(args); i++ {
 		word := args[i]
 		if !strings.HasPrefix(word, "-") {
+			if !api && !readURLOnGitHub(word) {
+				return false
+			}
 			arguments++
 			if api && (arguments > 1 || word == "" || !apiRESTEndpoint(word)) {
 				return false
@@ -353,15 +336,56 @@ func readGrammar(args []string, options map[string]bool, api bool) bool {
 			if api && !apiReadValue(word, args[i]) {
 				return false
 			}
+			if !api && (!readURLOnGitHub(args[i]) ||
+				((word == "-R" || word == "--repo") && !readRepoOnGitHub(args[i]))) {
+				return false
+			}
 		}
 	}
 	return !api || arguments == 1
 }
 
-// apiRESTEndpoint says whether gh api's endpoint is a relative REST path: no whole URL (any
-// `://`, which the shared check reads as no read), and a path that, read up to its query or
-// fragment and with its percent-escapes decoded, has no segment `graphql`, in any case, and no
-// segment `.` or `..`, which a server may resolve into another path. `gh api graphql` is GitHub's
+// readURLOnGitHub admits plain arguments and URLs on GitHub's public hosts.
+// Other URLs keep a call under the whole guard.
+func readURLOnGitHub(word string) bool {
+	if !strings.Contains(word, "://") {
+		return true
+	}
+	u, err := url.Parse(word)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "github.com", "www.github.com", "api.github.com", "uploads.github.com":
+		return true
+	default:
+		return false
+	}
+}
+
+// readRepoOnGitHub admits unqualified repository selectors and selectors
+// qualified by github.com or www.github.com. Other hosts need the whole guard.
+func readRepoOnGitHub(value string) bool {
+	if scheme, rest, ok := strings.Cut(value, "://"); ok &&
+		(strings.EqualFold(scheme, "http") || strings.EqualFold(scheme, "https")) {
+		value = rest
+	}
+	host, count := "", 0
+	for part := range strings.SplitSeq(value, "/") {
+		if part == "" {
+			continue
+		}
+		if count == 0 {
+			host = part
+		}
+		count++
+	}
+	return count < 3 || strings.EqualFold(host, "github.com") || strings.EqualFold(host, "www.github.com")
+}
+
+// apiRESTEndpoint requires a relative REST path: no whole URL (any `://`) and no segment
+// `graphql`, `.`, or `..` once the path is cut at its query or fragment and percent-decoded.
+// A server may resolve those segments to an endpoint this grammar cannot admit. `gh api graphql` is GitHub's
 // GraphQL API, and `/graphql`, `GRAPHQL`, `%67raphql` and `graphql#x` are the same endpoint by
 // other names. A REST path holding the word as a name (`repos/graphql/graphql-js`) is read the
 // same way, which costs that call the guard's visibility read and nothing more, and so is a path

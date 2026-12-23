@@ -71,11 +71,64 @@ func swapInstall(t *testing.T, launcher, program string) (string, string) {
 			t.Fatal(err)
 		}
 	}
-	digest, err := Manifest(func(name string) ([]byte, error) { return []byte(files[name]), nil })
+	digest, err := Manifest(theTag, func(name string) ([]byte, error) { return []byte(files[name]), nil })
 	if err != nil {
 		t.Fatal(err)
 	}
 	return filepath.Join(dir, checkName), digest
+}
+
+func TestUntaggedCheckUsesInstalledScannerConfig(t *testing.T) {
+	t.Parallel()
+	check, legacyDigest := swapInstall(t, swapLauncher(), swapClears)
+	dir := filepath.Dir(check)
+	config := filepath.Join(dir, "gitleaks.toml")
+	const rules = "title = 'tmux fixture'\n"
+	if err := os.WriteFile(config, []byte(rules), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256sumLineDigest(t, dir, []string{
+		"public-leak-check.sh", "public_leak_check.py", "README.md", "must-pass-lines.txt", "gitleaks.toml",
+	})
+	private := t.TempDir()
+	shared := func(want string) (sharedRun, error) {
+		guard := New(Options{
+			Check: check, Env: []string{CheckerVar + "=" + want}, PrivateCopyBase: private,
+		})
+		return guard.sharedCheck("verify the untagged checker")
+	}
+	t.Run("copies verified config", func(t *testing.T) {
+		run, err := shared(digest)
+		if err != nil {
+			t.Fatalf("sharedCheck with the installed config digest: %v", err)
+		}
+		t.Cleanup(run.remove)
+		got, err := os.ReadFile(filepath.Join(run.dir, "gitleaks.toml"))
+		if err != nil || string(got) != rules {
+			t.Fatalf("private gitleaks.toml = %q, %v; want %q", got, err, rules)
+		}
+	})
+	requireRefusal := func(t *testing.T, want string) {
+		t.Helper()
+		run, err := shared(want)
+		if err == nil {
+			run.remove()
+			t.Fatal("sharedCheck accepted the wrong manifest digest")
+		}
+		var failure *SetupFailure
+		if !errors.As(err, &failure) || failure.Why != whyOtherCheck {
+			t.Fatalf("sharedCheck error = %v; want manifest refusal", err)
+		}
+	}
+	t.Run("refuses digest without installed config", func(t *testing.T) {
+		requireRefusal(t, legacyDigest)
+	})
+	t.Run("refuses config digest after config removal", func(t *testing.T) {
+		if err := os.Remove(config); err != nil {
+			t.Fatal(err)
+		}
+		requireRefusal(t, digest)
+	})
 }
 
 // swapPlace puts body at dir/name the way a writer replaces a file another process may be reading:
@@ -401,7 +454,7 @@ func TestACheckUnderTheDigestRunsFromAPrivateCopyThatIsGoneAfter(t *testing.T) {
 				t.Errorf("the check ran from %s, want a directory of its own under %s, not the install %s", copied, base, filepath.Dir(check))
 			}
 			want := map[string]string{copied: "700", filepath.Join(copied, checkName): "500"}
-			for _, name := range ManifestFiles[1:] {
+			for _, name := range ManifestFiles(theTag)[1:] {
 				want[filepath.Join(copied, name)] = "400"
 			}
 			for path, mode := range want {

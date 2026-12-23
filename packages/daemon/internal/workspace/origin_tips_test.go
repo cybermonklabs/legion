@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
 // originTipsToken is the token the origin of these tests takes, as the implement App's lease of
@@ -51,7 +52,7 @@ func TestOriginTipsNameEveryBranchAndTagAtOrigin(t *testing.T) {
 	annotated := git("rev-parse", "refs/tags/v1")
 	origin := fixturegit.NewHTTPOrigin(t, bare, repo.String(), originTipsToken)
 
-	read, err := NewOriginTips(GitOrigin{Base: origin.Base}, origin.CA, func(_ context.Context, asked ghrepo.Repository) (string, error) {
+	read, err := NewOriginTips(procgroup.NoReaper, GitOrigin{Base: origin.Base}, origin.CA, func(_ context.Context, asked ghrepo.Repository) (string, error) {
 		if asked != repo {
 			t.Errorf("the token was asked for %s, want %s", asked, repo)
 		}
@@ -119,7 +120,7 @@ func TestOriginTipsNotAnsweredInFullAreAnError(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			base, ca := tc.origin()
-			read, err := NewOriginTips(base, ca, token(tc.token))
+			read, err := NewOriginTips(procgroup.NoReaper, base, ca, token(tc.token))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -139,7 +140,7 @@ func TestOriginTipsNotAnsweredInFullAreAnError(t *testing.T) {
 // refs/pull/1/head and refs/keep-around/<id> beside a branch and a tag names the branch's and the
 // tag's commits alone. git http-backend filters by the prefixes itself, so this origin is a stand-in
 // that ignores them.
-func TestOriginTipsPassOverRefsOutsideBranchesAndTags(t *testing.T) {
+func TestOriginTipsIgnorePullAndKeepAroundRefs(t *testing.T) {
 	t.Parallel()
 	branch, tag, pulled, kept := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40), strings.Repeat("4", 40)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -147,7 +148,7 @@ func TestOriginTipsPassOverRefsOutsideBranchesAndTags(t *testing.T) {
 			pktLine(kept+" refs/keep-around/"+kept+"\n") + pktLine(tag+" refs/tags/v1\n") + "0000"))
 	}))
 	t.Cleanup(server.Close)
-	read, err := NewOriginTips(GitOrigin{Base: server.URL}, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}),
+	read, err := NewOriginTips(procgroup.NoReaper, GitOrigin{Base: server.URL}, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}),
 		func(context.Context, ghrepo.Repository) (string, error) { return originTipsToken, nil })
 	if err != nil {
 		t.Fatal(err)
@@ -161,10 +162,36 @@ func TestOriginTipsPassOverRefsOutsideBranchesAndTags(t *testing.T) {
 	}
 }
 
+func TestOriginTipsKeepVerifiedTipsWhenNotesFetchFails(t *testing.T) {
+	t.Parallel()
+	branch, tag, note := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "fetch refused", http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(pktLine(branch+" refs/heads/main\n") + pktLine(tag+" refs/tags/preserve\n") +
+			pktLine(note+" refs/notes/progress\n") + "0000"))
+	}))
+	t.Cleanup(server.Close)
+	read, err := NewOriginTips(procgroup.NoReaper, GitOrigin{Base: server.URL}, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}),
+		func(context.Context, ghrepo.Repository) (string, error) { return originTipsToken, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	tips, err := read(context.Background(), ghrepo.MustParse("acme/widgets"))
+	if err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("read with a refused notes fetch: %v, want the fetch's 403", err)
+	}
+	if want := map[string]bool{branch: true, tag: true, note: true}; !maps.Equal(tips, want) {
+		t.Fatalf("origin's tips = %v, want its verified refs %v despite the refused fetch", tips, want)
+	}
+}
+
 // A bundle that holds no PEM certificate is refused when the read is made, before any request.
 func TestOriginTipsRefuseABundleWithNoCertificate(t *testing.T) {
 	t.Parallel()
-	_, err := NewOriginTips(GitOrigin{Base: "https://git.example.test"}, []byte("not a certificate"), func(context.Context, ghrepo.Repository) (string, error) {
+	_, err := NewOriginTips(procgroup.NoReaper, GitOrigin{Base: "https://git.example.test"}, []byte("not a certificate"), func(context.Context, ghrepo.Repository) (string, error) {
 		return "", errors.New("no request is made")
 	})
 	if err == nil || !strings.Contains(err.Error(), "no PEM certificate") {

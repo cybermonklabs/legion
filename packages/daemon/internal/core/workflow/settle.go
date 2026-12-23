@@ -44,12 +44,12 @@ func settle(s State, at core.Time) (State, []Effect) {
 }
 
 // returnsLacking says whether the settle's last pass returns task t of s: the plan attests, the tree
-// does not linger, t's own pull request did not merge to main (it would stand as on main,
-// standsOnMain, or as merged at the merge's gate, mergeAttested; a merge into another issue's branch
-// is no merge of its work), t passed, or merges and waits for attestation at the merge's gate, which
-// has not merged it, and t is in one of the pass's cases: its own head's read stands and lacks an
-// input (readLacksInput); or it implements and cannot be read, no run of it at its place standing in
-// the current generation (unreadable); or it implements and its pass went stale (passMoved).
+// does not linger, t's work is not on main (it would stand as on main, standsOnMain, or as merged at
+// the merge's gate, mergeAttested), t passed, or merges and waits for attestation at the merge's
+// gate, which has not merged it, and t is in one of the pass's cases: its own head's read stands and
+// lacks an input (readLacksInput); or it implements and cannot be read, no run of it at its place
+// standing in the current generation (unreadable); or it implements and its pass went stale
+// (passMoved).
 // While a task verifies, the pass holds an eligible return instead (returnLacking).
 func returnsLacking(s State, t Task) bool {
 	return s.Attests && !s.Lingers && !onMain(t) &&

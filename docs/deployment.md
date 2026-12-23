@@ -26,7 +26,8 @@ The loader refuses `projects.<KEY>.role_profile` as an unknown key of the projec
 
 The controller keeps each person's request in an open Dispatch record on one issue of its project, which carries the label `person-request`: an issue filed for new work, or the existing issue the request is about, with a task in that issue's plan or an ask on it where the request needs one.
 It closes a record by closing an issue filed for it, or by taking the label off an existing issue.
-After each compaction and each restart, its next model request gets its job, the labelled issues with their asks, and the records closed since its last read with their outcomes, read again from Dispatch: the labelled issues closed, the issues whose label came off, and the asks answered or resolved; the controller reads the tasks in their plans itself.
+The controller reads these records from Dispatch itself. The plugin does not add them to model requests, including after compaction, restart or recovery from a stuck tool.
+The plugin stops its stall recovery at cancellation for a controller. It does not exit the process to recover a call.
 It keeps no list of its own and writes no project document.
 
 Both tmux and Kubernetes launches carry `LEGION_ROLE_PROFILE=rebuilt`, including roles running on Claude Code.
@@ -988,7 +989,7 @@ every call of its `legion gh` refused, reads included, with a setup error naming
 and the digest found, so the check the machine's installer put there must be the tag the setting
 names, whole.
 
-Under a checker digest, `legion gh` writes the four files it hashed into a new 0700 directory before it runs the check, and removes that directory when the call ends. A role pod puts that directory under `/var/run/legion/private`, a memory-backed path only that role's mount namespace reaches. A tmux pane has no such mount: its fallback is a 0700 directory under `/tmp`. That fallback keeps other Unix users out and is removed on every normal call exit, but it does not isolate same-user panes and it is not the `/var/run/legion/private` boundary.
+Under a checker digest, `legion gh` writes the files it hashed into a new 0700 directory before it runs the check, and removes that directory when the call ends. A role pod puts that directory under `/var/run/legion/private`, a memory-backed path only that role's mount namespace reaches. A tmux pane has no such mount: its fallback is a 0700 directory under `/tmp`. That fallback keeps other Unix users out and is removed on every normal call exit, but it does not isolate same-user panes and it is not the `/var/run/legion/private` boundary.
 A broken setup on the machine is told to the pane all the same, as the path it is broken at: a
 stale `PUBLIC_LEAK_CHECK`, a `PUBLIC_LEAK_CHECK` or pointer file naming a directory or a file with
 no execute bit, a pointer file that names nothing or cannot be read, or, where nothing else names

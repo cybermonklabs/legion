@@ -135,7 +135,6 @@ go_library(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/vwsclient",
         "//packages/daemon/internal/vwsclient/vwsv1",
-        "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workspace",
         "//packages/daemon/internal/xdgstate",
         "//packages/envoy/cipheraddr",

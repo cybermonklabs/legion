@@ -158,7 +158,7 @@ func awaitingChildrenWords(parent string, t Task, cause string, open []OpenChild
 		parent, startNamed(t, t.At), cause, parent, openChildNames(open)) + childCycleSentences(open)
 	back := ""
 	if place := childrenReturnPlace(t); place != t.At {
-		back = fmt.Sprintf(", as %s unless its pull request merged meanwhile (a merge into another issue's branch is no merge of it)", startNamed(t, place))
+		back = fmt.Sprintf(", as %s unless its pull request merged meanwhile", startNamed(t, place))
 	}
 	return words + fmt.Sprintf(" The wait ends when no child under %[1]s is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under %[1]s to an issue outside its tree or to no parent."+
 		" Then %[1]s goes back to the start it held by itself%[4]s, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of %[1]s runs on its head merged with the tip of the pull request's base branch."+

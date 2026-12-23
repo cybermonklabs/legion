@@ -362,7 +362,9 @@ func TestAProjectReleaseDeleteRefusesASandboxWrittenSinceItWasRead(t *testing.T)
 // another project.
 func TestProjectSandboxesFromAPIListsASandboxTheStoreHasNotHeardOf(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, nil, withoutController(), withLaggingSandboxInformer(time.Minute))
+	held := make(chan struct{})
+	close(held)
+	g := newRig(t, nil, withoutController(), withHeldSandboxInformer(held, make(chan struct{})))
 	late := sandboxObject(t, "legion-legion-legion-300", "uid-late", modeSuspended,
 		map[string]string{labelProject: testProject, labelTree: "LEGION-300", labelIssue: "LEGION-300"})
 	cache := sandboxObject(t, "legion-legion-cache-late", "uid-cache", modeSuspended,

@@ -402,10 +402,7 @@ type phaseOwners struct {
 // root's row because a row says the daemon has started that one issue and nothing about the
 // tree: a root that arrived from another tree carries one while the tree of its own has still to
 // be opened (record.KeepsSlot).
-// A phase its own terminating fact has already met is given no owner either (PhaseFinished): a
-// root whose pull request merged into another issue's branch stands in merging, since that merge
-// moves nothing (record.PullRequest.MergedIntoIssueBase), until a person closes it, and resuming
-// its merger there would hand it the same phase again at every boot, for days.
+// A phase its own terminating fact has already met is given no owner either (PhaseFinished).
 // The owner of admitted and of accepting is an architect and no phase worker, so no issue in
 // either is given one. On a root it is the root's own architect, which admission starts with the
 // tree. On a child it is the architect that owns it: its own while that claim holds its role,

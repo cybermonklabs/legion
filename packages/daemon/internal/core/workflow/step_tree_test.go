@@ -111,10 +111,9 @@ func treeSequences() []sequence {
 		return Effect{ID: 2, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeAwaitingChildren, Task: "a", Place: 4, Role: Architect,
 			Phase: Testing, Summary: "tests pass", Verdict: VerdictPass, Why: why}}
 	}
-	const backAsTesting = ", as testing unless its pull request merged meanwhile (a merge into another issue's branch is no merge of it)"
+	const backAsTesting = ", as testing unless its pull request merged meanwhile"
 
 	merged := with(testingOpen, func(s *State) { s.PullRequest.State = PullRequestMerged })
-	intoBase := with(merged, func(s *State) { s.PullRequest.MergedIntoIssueBase = true })
 	twoTasks := with(testingOpen, func(s *State) {
 		s.Tasks = append(s.Tasks, Task{ID: "b", At: 1, State: TaskRunning, Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true}}})
 	})
@@ -249,17 +248,6 @@ func treeSequences() []sequence {
 			control: "the wait reads no merge of the pull request",
 			start:   merged,
 			steps:   []step{{NewReport(200, testerPass()), movedOn(merged), reviewerOwed(1)}},
-		},
-		{
-			name:    "an open Dispatch child holds the start after a merge into another issue's branch, which is no merge of the issue",
-			control: "a merge into another issue's branch reads as the issue's own merge",
-			start:   intoBase,
-			steps: []step{
-				{NewReport(200, testerPass()), reviewerWaits(intoBase,
-					"the tester completed testing, while these Dispatch children of LEG-7 were open: LEG-8 (todo)", "LEG-8"),
-					[]Effect{awaitReviewer, reviewerWaitNotice(awaitingWords("reviewing", "the tester completed testing", "LEG-8 (todo)", "", backAsTesting)),
-						testerEnd(3, 1, ResultPassed, 0)}},
-			},
 		},
 		{
 			name:    "an open Dispatch child, which binds no task, holds no start of a plan of two tasks",

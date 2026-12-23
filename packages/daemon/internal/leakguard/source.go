@@ -249,7 +249,7 @@ func (s *Source) read(ctx context.Context, tag string, bound time.Duration) (Ser
 	// does not pack is GitHub's answer. Each is said as the tarball's own failure, and a read whose
 	// context ended as readFailure says it.
 	in := &bodyRead{r: response.Body}
-	body, manifest, err := PackTarballManifest(in)
+	body, manifest, err := PackTarballManifest(tag, in)
 	if err != nil {
 		if ctx.Err() != nil {
 			return Served{}, s.readFailure(ctx, tag, bound, err)

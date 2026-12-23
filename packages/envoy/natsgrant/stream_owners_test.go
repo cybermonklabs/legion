@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -683,6 +684,83 @@ func TestEveryMessageAUserStoresOnTheCILaneIsRefusedByTheReadersRuleOrRepeatsAKe
 		}
 	}
 	require.Equal(t, len(answered), bare, "the header-less copies of the no_hdr direct gets")
+}
+
+func TestDirectSendHandlingTrustsTheRelayNotAHostOrAServerCopiedReply(t *testing.T) {
+	t.Parallel()
+	hub := startProbeHub(t, map[string]natsgrant.Permissions{
+		"host": natsgrant.Host("box-c"), "dispatch": natsgrant.Dispatch("dispatch-a"),
+		"edge": edge(t, "edge-a", "PRIV"),
+	})
+	info, err := hub.js.StreamInfo(bus.Stream)
+	require.NoError(t, err)
+	config := info.Config
+	config.Subjects = append(config.Subjects, "envoy.private.direct_send.>")
+	config.Metadata = map[string]string{bus.StreamIDMetadataKey: "stream-a"}
+	_, err = hub.js.UpdateStream(&config)
+	require.NoError(t, err)
+	reader, err := bus.Connect([]string{hub.server.AdminURL})
+	require.NoError(t, err)
+	t.Cleanup(reader.Close)
+	host, hostRefusals := streamNamesConnection(t, hub.server.URL(), hub.seeds["host"], "host")
+	dispatch, dispatchRefusals := streamNamesConnection(t, hub.server.URL(), hub.seeds["dispatch"], "dispatch")
+	edge, _ := streamNamesConnection(t, hub.server.URL(), hub.seeds["edge"], "edge")
+	const message = "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a"
+	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
+	const token = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	pub := bus.DirectSendPublication{
+		StreamID: "stream-a", Sequence: 17, EventID: "event-a",
+		Epoch: "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8",
+	}
+	at := time.Now().UTC()
+	ctx := testwait.Context(t)
+	origin, err := json.Marshal(pub)
+	require.NoError(t, err)
+	handling, err := json.Marshal(map[string]any{"publication": pub, "key": key, "token": token, "at": at})
+	require.NoError(t, err)
+	for _, row := range []struct{ session, directGet string }{
+		{"ses_control", ""}, {"ses_headers", "{}"}, {"ses_no_headers", `{"no_hdr":true}`},
+	} {
+		originSubject := "envoy.private.direct_send.origin." + row.session + "." + message + ".1"
+		handlingSubject := "envoy.private.direct_send.handled." + row.session + "." + message + ".1.stream-a.17.event-a"
+		enroll := natsgo.NewMsg(originSubject)
+		enroll.Data = origin
+		enroll.Header.Set(natsgo.MsgIdHdr, originSubject)
+		publishMsg(t, "dispatch", dispatch, enroll)
+		awaitStored(t, hub.js, bus.Stream, originSubject, "Dispatch's origin")
+		claim := natsgo.NewMsg(handlingSubject)
+		claim.Data = handling
+		claim.Header.Set(natsgo.MsgIdHdr, handlingSubject)
+		if row.directGet == "" {
+			publishMsg(t, "edge", edge, claim)
+			awaitStored(t, hub.js, bus.Stream, handlingSubject, "the relay's handling record")
+			got, event, err := reader.DirectSendReceivedAt(ctx, row.session, message, 1, key, token)
+			require.NoError(t, err)
+			require.True(t, got.Equal(at), "the control's valid handling proof was not read")
+			require.Equal(t, pub.EventID, event)
+			continue
+		}
+		for _, writer := range []struct {
+			conn     *natsgo.Conn
+			refusals <-chan error
+		}{{host, hostRefusals}, {dispatch, dispatchRefusals}} {
+			require.NoError(t, writer.conn.PublishMsg(claim))
+			refusal := testwait.Receive(t, "the direct handling publish to be refused", writer.refusals)
+			require.ErrorIs(t, refusal, natsgo.ErrPermissionViolation)
+			require.ErrorContains(t, refusal, handlingSubject)
+		}
+		// A Host can ask JetStream to deliver directly to the private subject. Use the
+		// exact Msg-Id it would need so header validation, not just ID comparison, is tested.
+		claim.Subject = "$KV." + bus.InterestBucket + "." + row.session
+		publishMsg(t, "host", host, claim)
+		awaitStored(t, hub.js, "KV_"+bus.InterestBucket, claim.Subject, "the planted source value")
+		require.NoError(t, host.PublishRequest("$JS.API.DIRECT.GET.KV_"+bus.InterestBucket+"."+claim.Subject, handlingSubject, []byte(row.directGet)))
+		awaitStored(t, hub.js, bus.Stream, handlingSubject, "the server-written handling record")
+		got, event, err := reader.DirectSendReceivedAt(ctx, row.session, message, 1, key, token)
+		require.ErrorContains(t, err, "invalid direct Send record")
+		require.True(t, got.IsZero())
+		require.Empty(t, event)
+	}
 }
 
 // underSourceID is body, a lane envelope, as a message on subject under the message id of its

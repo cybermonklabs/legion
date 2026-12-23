@@ -1417,34 +1417,6 @@ func TestAnOwnTestersFailureOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 	}
 }
 
-// C's pull request merged, but into another issue's branch (record.PullRequest.MergedIntoIssueBase),
-// so C's work is not merged as its own (record.IssueMerged): C does not stand as merged, and a read
-// of its head that lacks A sends it back to its implementation step.
-//
-// The fault it catches is a merge into another issue's branch read as C's own merge, under which C
-// stands and holds nothing while its work is not on main.
-func TestATaskMergedIntoAnotherIssuesBranchDoesNotStandAsMerged(t *testing.T) {
-	t.Parallel()
-	f := newAttestationFixture(t,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "e", steps: []string{"implementer"}, agents: []claim.Agent{"impl-e"}, needs: []string{"c"}, state: record.TaskWaiting})
-	pr := f.pulls["c"]
-	pr.State, pr.MergedIntoIssueBase = record.PullRequestMerged, true
-	seedPR(t, f.pool, pr)
-	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
-		return f.engine.coreEvents.Settle(ctx, tx, f.issue.Key, "settle:"+f.issue.Key)
-	})
-	read, queued := f.queuedRead("c")
-	if !queued {
-		t.Fatal("no ancestry read of C's head was queued")
-	}
-	f.answerRead(read, "head-c", map[string]string{"a": "head-a"}, map[string]string{"head:c": "head-c"})
-	if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State != record.TaskRunning || c.Place != stepPlace(1) || c.Counts.Pass != 1 {
-		t.Fatalf("C, merged into another issue's branch at a head that lacks A, = %+v, want it returned to its implementation step", c)
-	}
-}
-
 // C tests A and B. A's own pull request merged, so A's work is merged and no return can take it
 // back. A failure that names A alone is refused as the failure of main (FAILED_INPUTS_ON_MAIN),
 // unspent, and nothing changes; a failure that names A and B returns B alone, and D, which builds
@@ -1507,7 +1479,7 @@ func TestAFailureOfMergedWorkSendsNothingBack(t *testing.T) {
 //
 // The faults it catches are a rejection of merged work that leaves C waiting for an attestation no
 // return will bring, a late report that tells A's implementer of a failure it was never returned
-// for, and a rejoin that starts the reviewer again with no word that the failure is main's.
+// for, and a rejoin that starts the reviewer again with no word that the work counts as merged.
 func TestARejectedReviewOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -1531,8 +1503,8 @@ func TestARejectedReviewOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 	told := func(when string) {
 		t.Helper()
 		messages := attestationMessages(t, f.pool, f.issue.Key)
-		if len(messages) != 1 || messages[0].Claim != agentClaim(t, f.issue.Key, "rev-c") || !strings.Contains(messages[0].Body, "failure is main's") {
-			t.Fatalf("the messages %s = %+v, want one to C's reviewer that the failure is main's", when, messages)
+		if len(messages) != 1 || messages[0].Claim != agentClaim(t, f.issue.Key, "rev-c") || !strings.Contains(messages[0].Body, "counts as merged") || strings.Contains(messages[0].Body, "on main") {
+			t.Fatalf("the messages %s = %+v, want one to C's reviewer that the work counts as merged", when, messages)
 		}
 	}
 	told("after the rejection")
@@ -1785,12 +1757,11 @@ func TestAnImplementationTypeStepBeforeTheImplementerPassesWithNoCommit(t *testi
 }
 
 // C tests and reviews A together, a joined step, and A's own pull request merged. A maintainer
-// requests changes on C's review: the failure names only merged work, so it is main's on the
-// joined path too. A is not returned, C neither waits for an attestation nor is joined again, and
-// C's reviewer is told once that the failure is main's.
+// requests changes on C's review. A has merged and is not sent back. C does not wait for an
+// attestation or join again, and its reviewer is told once that the work counts as merged.
 //
 // The faults it catches are a joined report of the rejection that skips merged A and then joins C
-// again at once, and no word to the reviewer that the failure is main's.
+// again at once, and no word to the reviewer that the work counts as merged.
 func TestARejectedJoinedReviewOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -1817,22 +1788,21 @@ func TestARejectedJoinedReviewOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 	}
 	told := 0
 	for _, message := range attestationMessages(t, f.pool, f.issue.Key) {
-		if message.Claim == agentClaim(t, f.issue.Key, "rev-c") && strings.Contains(message.Body, "failure is main's") {
+		if message.Claim == agentClaim(t, f.issue.Key, "rev-c") && strings.Contains(message.Body, "counts as merged") && !strings.Contains(message.Body, "on main") {
 			told++
 		}
 	}
 	if told != 1 {
-		t.Fatalf("C's reviewer was told %d times that the failure is main's, want once: %+v", told, attestationMessages(t, f.pool, f.issue.Key))
+		t.Fatalf("C's reviewer was told %d times that the work counts as merged, want once: %+v", told, attestationMessages(t, f.pool, f.issue.Key))
 	}
 }
 
 // C implements, and its own reviewer reviews it. A maintainer requests changes on C's pull request.
-// While C's pull request is open, C goes back to its implementer. Once C's own pull request merged
-// into the issue's base, the failure names only merged work, so it is main's: C is not sent back,
-// and C's reviewer is told once that the failure is main's.
+// While C's pull request is open, C goes back to its implementer. Once C's own pull request merges,
+// C is not sent back and its reviewer is told once.
 //
-// The fault it catches is the review path asking whether a failure is main's only for a task that
-// implements nothing, so an implementing task's own review sends merged work back.
+// The fault it catches is the review path shielding merged work only for a task that implements
+// nothing, so an implementing task's own review sends merged work back.
 func TestAnOwnReviewRejectionOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 	t.Parallel()
 	for _, merged := range []bool{false, true} {
@@ -1861,7 +1831,7 @@ func TestAnOwnReviewRejectionOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 			returned := c.Place == stepPlace(1) || c.Counts.Pass > 0
 			told := 0
 			for _, message := range attestationMessages(t, f.pool, f.issue.Key) {
-				if message.Claim == agentClaim(t, f.issue.Key, "rev-c") && strings.Contains(message.Body, "failure is main's") {
+				if message.Claim == agentClaim(t, f.issue.Key, "rev-c") && strings.Contains(message.Body, "counts as merged") && !strings.Contains(message.Body, "on main") {
 					told++
 				}
 			}
@@ -1881,7 +1851,7 @@ func TestAnOwnReviewRejectionOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 				})
 				again := 0
 				for _, message := range attestationMessages(t, f.pool, f.issue.Key) {
-					if message.Claim == agentClaim(t, f.issue.Key, "rev-c") && strings.Contains(message.Body, "failure is main's") {
+					if message.Claim == agentClaim(t, f.issue.Key, "rev-c") && strings.Contains(message.Body, "counts as merged") && !strings.Contains(message.Body, "on main") {
 						again++
 					}
 				}

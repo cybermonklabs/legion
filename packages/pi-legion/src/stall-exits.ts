@@ -25,7 +25,7 @@ import type { LegionSessionKind } from "./classify";
  * (`src/claim-session.ts:43`). Under Kubernetes it is the pod's own, so a pod replacement resets
  * this count while the daemon's death budget is not reset — the two bounds are deliberately not
  * the same bound. Under tmux several panes share one state directory, so the file is named for
- * the claim it counts: a phase worker's issue and role, a root architect's tree, the controller.
+ * the claim it counts: a phase worker's issue and role, or a root architect's tree.
  * One worker's exits therefore never spend another's budget, and a relaunch of the same claim in
  * the same pod reads its own count back.
  *
@@ -51,21 +51,16 @@ export interface StallExitsRecord {
   readonly who: string;
 }
 
+type StallExitSession = Exclude<LegionSessionKind, { kind: "controller" }>;
+
 /** The counter file this session's claim counts in, under `stateDir`. */
-export function stallExitsFile(stateDir: string, session: LegionSessionKind): string {
+export function stallExitsFile(stateDir: string, session: StallExitSession): string {
   return path.join(stateDir, `legion-stall-exits-${stallExitsOwner(session)}.json`);
 }
 
-/**
- * The claim a count belongs to, as one path segment: a phase worker's issue and role, a root
- * architect's tree, the controller. A session that is no Legion role counts under one name of its
- * own; the plugin's entry arms this watch for Legion sessions only, so nothing in production
- * writes that file.
- */
-function stallExitsOwner(session: LegionSessionKind): string {
+/** The claim's file-name segment; production never creates a counter for `not-legion`. */
+function stallExitsOwner(session: StallExitSession): string {
   switch (session.kind) {
-    case "controller":
-      return "controller";
     case "root-architect":
       return `${sanitizeToken(session.tree)}-architect`;
     case "phase-worker":
@@ -79,7 +74,7 @@ export interface StallExitsDeps {
   /** `LEGION_STATE_DIR`, this worker's own state directory (`src/claim-session.ts:43`). */
   readonly stateDir: string;
   /** This session's Legion identity (`classifySession`), which names the file. */
-  readonly session: LegionSessionKind;
+  readonly session: StallExitSession;
   /** The clock the record's moment is taken from. */
   readonly now: () => number;
   readonly log: StallWatchdogLog;

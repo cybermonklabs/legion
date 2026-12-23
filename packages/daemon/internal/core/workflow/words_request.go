@@ -145,7 +145,7 @@ const requestBackwardMove = "request_backward_move"
 // goesBack).
 func goesBackWords(t Task) string {
 	if back := childrenReturnPlace(t); back != t.At {
-		return fmt.Sprintf("goes back to %s by itself, or to %s, the start it holds, if its pull request merged during the wait (a merge into another issue's branch is no merge of it)",
+		return fmt.Sprintf("goes back to %s by itself, or to %s, the start it holds, if its pull request merged during the wait",
 			startNamed(t, back), startNamed(t, t.At))
 	}
 	return fmt.Sprintf("goes back to %s, the start it holds, by itself", startNamed(t, t.At))

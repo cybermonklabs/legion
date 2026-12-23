@@ -185,15 +185,17 @@ function ladder(options: { abortsTurn: boolean; exitsRead?: number }): LadderRig
       },
     }),
     exits: {
-      read: () => exits,
-      write: (count) => {
-        exitsWritten.push(count);
-        exits = count;
-        return true;
+      counter: {
+        read: () => exits,
+        write: (count) => {
+          exitsWritten.push(count);
+          exits = count;
+          return true;
+        },
       },
-    },
-    exitProcess: (code) => {
-      exitCodes.push(code);
+      exitProcess: (code) => {
+        exitCodes.push(code);
+      },
     },
     log: { debug: () => {}, warn: () => {} },
   });

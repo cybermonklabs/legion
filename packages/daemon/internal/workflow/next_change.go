@@ -948,8 +948,8 @@ func nextChangeStartAt(issue record.Issue) *record.StartAt {
 // branchStartOf is the merge a next change of issue starts its branch from
 // (record.Issue.NextChangeStart): of the merges of the run the change leaves (mergesOfRun, the
 // reader the merge snapshot reads), the one GitHub made last by the snapshot's order (mergedAfter)
-// whose pull request is of the issue's own repository and merged into no other issue's branch,
-// with its own merge (mergeOf), zero where that run merged nothing there. The snapshot can be a
+// whose pull request is of the issue's own repository, with its own merge (mergeOf), zero where
+// that run merged nothing there. The snapshot can be a
 // linked merge of another repository, whose base and head name another repository's branch and
 // commit, so the branch, which stands in the issue's own repository, never starts from it. Where no
 // row of the record names the snapshot's merge, no merge of the run counts and the snapshot is the
@@ -965,7 +965,7 @@ func (e *Engine) branchStartOf(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	var newest *record.PullRequest
 	for _, pr := range merges {
-		if pr.MergedIntoIssueBase || !e.sameRepository(pr.Repo, issue.Repo) {
+		if !e.sameRepository(pr.Repo, issue.Repo) {
 			continue
 		}
 		if newest == nil || e.mergedAfter(pr, newest, snapshot) {

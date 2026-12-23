@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -18,34 +17,30 @@ const stackedCarryReadWayBackSQL = "stacked_carry_read_way_back.sql"
 
 // The way back of the release that reads whether a stacked change reached the default branch
 // deletes each queued stacked_carry_read row of the project that rolls back, the kind the release
-// before decodes in no lane, and no other row. The rows here are this release's
-// (record.NewOutboxRow): a stacked carry read and a notice of LEGION, and the same of OTHER, whose
-// daemon stays on this release. After the procedure LEGION holds no stacked carry read and keeps its
-// notice, and OTHER's rows stand as queued. A second run changes nothing.
+// before decodes in no lane, and no other row. The rows here are payloads that release queued, as
+// the outbox stores them: a stacked carry read and a notice of LEGION, and the same of OTHER, whose
+// daemon stays on that release. After the procedure LEGION holds no stacked carry read and keeps
+// its notice, and OTHER's rows stand as queued. A second run changes nothing.
 func TestTheStackedCarryReadWayBackDeletesOnlyItsProjectsReads(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	at := time.Date(2026, 12, 22, 4, 0, 0, 0, time.UTC)
-	read := record.StackedCarryRead{Repo: "acme/widgets", Branch: "legion/LEGION-2", Base: "legion/LEGION-1.b", After: at.Add(-time.Hour),
-		Commit: "1111111111111111111111111111111111111111", Number: 45, Head: "2222222222222222222222222222222222222222"}
-	notice := record.Notice{Kind: record.PRMergedIntoBaseNotice, Role: "architect", Reason: "The change is on legion/LEGION-1.b."}
+	read := `{"repo":"acme/widgets","branch":"legion/LEGION-2","base":"legion/LEGION-1.b","after":"2026-12-22T03:00:00Z",` +
+		`"commit":"1111111111111111111111111111111111111111","number":45,"head":"2222222222222222222222222222222222222222"}`
+	notice := `{"kind":"pr-merged-into-base","role":"architect","reason":"The change is on legion/LEGION-1.b."}`
 	store := emptyStore(t)
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	for _, q := range []struct {
-		issue   string
-		payload record.OutboxPayload
+		issue, kind, payload string
 	}{
-		{"LEGION-2", read}, {"LEGION-2", notice}, {"OTHER-7", read}, {"OTHER-7", notice},
+		{"LEGION-2", "stacked_carry_read", read}, {"LEGION-2", "notice", notice},
+		{"OTHER-7", "stacked_carry_read", read}, {"OTHER-7", "notice", notice},
 	} {
-		row, err := record.NewOutboxRow(q.issue, q.payload, at)
-		if err != nil {
-			t.Fatalf("queue the %T of %s: %v", q.payload, q.issue, err)
-		}
 		if _, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ($1, $2, $3, 0, $4, '')`, string(row.Kind), row.Issue, row.Payload, row.NextAt); err != nil {
-			t.Fatalf("insert the %T of %s: %v", q.payload, q.issue, err)
+			values ($1, $2, $3::jsonb, 0, $4, '')`, q.kind, q.issue, q.payload, at); err != nil {
+			t.Fatalf("insert the %s row of %s: %v", q.kind, q.issue, err)
 		}
 	}
 	rows := func() []string {

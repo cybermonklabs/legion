@@ -5,6 +5,9 @@ A sandbox test stays serial when it calls `t.Setenv` (`newSetupRig`), writes `gi
 A test whose launches must not give up while the tests beside it load the runner builds its rig with `withWaitsToTheirSpan()`, which takes the boot timeout to `testwait.DefaultSpan`, or to what is left of the test binary's deadline less 30 s when that is sooner.
 A second runtime of the same test (`secondRuntime`) builds its own options, so it needs the same timeout too, as `drift_test.go` gives it; #5651 makes `secondRuntime` take the rig's.
 A test that asserts which deadline a wait meets sets a `clocktest.Fake` as the runtime's clock (`g.r.clock = fc`) and moves it one recheck at a time (`step`), and runs beside the others.
+A launch that must give up at a deadline is checked on both sides of it: still waiting a recheck before, and ended at it (`givesUpAt`).
+A test whose wait runs on a ticker the runtime's clock does not drive, such as the Prober's refresher of the roles' `gh` files, builds its rig inside a `synctest.Test` bubble (`newBubbleProbeRig`) and waits with the bubble's own waits (`eventuallyInBubble`, `startWatchedInBubble`), since the bubble's `t` panics at `Deadline`.
+A test that needs the Sandbox store behind the API holds the Sandbox informer's events (`withHeldSandboxInformer`, `withHeldSandboxEvents`) and releases them itself, rather than delaying each event on the wall clock.
 `probeRow` keeps real-clock budgets for definitive refusals and uses the fake-clock driver (`runsOut`) for unfinished rows.
 The runtime reads ages against the rig's current time (`g.now` and `Options.Now`).
 Keep that time separate from its wait clock (`g.r.clock`).

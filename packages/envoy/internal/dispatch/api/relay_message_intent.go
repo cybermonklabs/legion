@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -163,11 +164,19 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 	}
 	m.message, m.pending = pending.message, pending
 	m.isConnectedOnly = pending.connectedOnly || isSessionSwitch(m.message, pending.resolved.Delivery)
+	var directSend *listenerwire.DirectSend
+	if !m.isConnectedOnly && m.message.IssueKey == nil && m.message.BroadcastID == nil &&
+		m.message.Author.Kind == "user" && m.message.Author.Act == nil &&
+		strings.HasPrefix(messageTarget(m.message.Target), "session:") &&
+		(pending.resolved.Delivery == "steer" || pending.resolved.Delivery == "aside") {
+		directSend = &listenerwire.DirectSend{MessageID: m.message.ID, Attempt: pending.attempt}
+	}
 	return resolvedDelivery{
 		target: pending.resolved, route: messageTarget(m.message.Target),
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.message.ID},
 		body: m.message.Body, idempotencyKey: m.intent.DedupeID, urgency: pending.urgency,
 		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: m.isConnectedOnly,
+		directSend: directSend,
 	}, nil, nil
 }
 

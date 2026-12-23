@@ -175,10 +175,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := records.OpenPullRequestsOnBase(ctx, tx, "acme/widgets", "main")
 			return err
 		},
-		"record Postgres.StackedMergesOnBase": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.StackedMergesOnBase(ctx, tx, "acme/widgets", "main")
-			return err
-		},
 		"record RenameCandidates": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := RenameCandidates(ctx, tx, "TEST", "acme/widgets", nil)
 			return err

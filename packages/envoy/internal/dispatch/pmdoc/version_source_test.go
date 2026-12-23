@@ -10,12 +10,12 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
 // sourceAttribute is one held attribute as VersionSource lists it.
-func sourceAttribute(name, value string, kind BlockAttributeKind) model.BlockAttributeValue {
-	return model.BlockAttributeValue{Name: name, Value: value, Kind: string(kind)}
+func sourceAttribute(name, value string, kind BlockAttributeKind) blockwire.BlockAttributeValue {
+	return blockwire.BlockAttributeValue{Name: name, Value: value, Kind: string(kind)}
 }
 
 // wantTypedSource is what a test expects of one typed block of a listing: its path, type and the
@@ -26,7 +26,7 @@ type wantTypedSource struct {
 	path, typ, savedID string
 	from, to           int
 	text               string
-	attributes         []model.BlockAttributeValue
+	attributes         []blockwire.BlockAttributeValue
 }
 
 // typedSourcesOf is each typed block of blocks, in the listing's order.
@@ -164,7 +164,7 @@ func TestTypedSourceRangesCutOriginalBytes(t *testing.T) {
 				{
 					path: "0", typ: "plan_task", savedID: "t1", from: 0, to: 93,
 					text: ":::plan_task{#t1 steps=\"implementer reviewer\" owner=\"ops\" merges=\"true\"}\nCafé 🧪 ship.\n:::",
-					attributes: []model.BlockAttributeValue{
+					attributes: []blockwire.BlockAttributeValue{
 						sourceAttribute("steps", "implementer reviewer", BlockAttributeString),
 						sourceAttribute("owner", "ops", BlockAttributeString),
 						sourceAttribute("merges", "true", BlockAttributeEnum),
@@ -174,7 +174,7 @@ func TestTypedSourceRangesCutOriginalBytes(t *testing.T) {
 					path: "1", typ: "plan_task", savedID: "t2", from: 95, to: 220,
 					text: ":::plan_task{#t2 parent=\"dispatch://HIST-2/artifact/plan-md#b-t1\" needs=\"dispatch://HIST-2/artifact/plan-md#b-t1\"}\nCheck.\n:::",
 					// Schema order, not the order the line writes them in.
-					attributes: []model.BlockAttributeValue{
+					attributes: []blockwire.BlockAttributeValue{
 						sourceAttribute("needs", "dispatch://HIST-2/artifact/plan-md#b-t1", BlockAttributeBlockList),
 						sourceAttribute("parent", "dispatch://HIST-2/artifact/plan-md#b-t1", BlockAttributeBlockList),
 					},
@@ -191,7 +191,7 @@ func TestTypedSourceRangesCutOriginalBytes(t *testing.T) {
 			typed: []wantTypedSource{{
 				path: "0", typ: "check", savedID: "c-one", from: 0, to: 154,
 				text: ":::check{#c-one serves=\"dispatch://HIST-1/spec#b-r-one@v1\" surface=\"api\" run=\"printf ok\" when=\"before_merge\" negative_control=\"print bad\"}\nPass café.\n:::",
-				attributes: []model.BlockAttributeValue{
+				attributes: []blockwire.BlockAttributeValue{
 					sourceAttribute("serves", "dispatch://HIST-1/spec#b-r-one@v1", BlockAttributeBlockList),
 					sourceAttribute("surface", "api", BlockAttributeEnum),
 					sourceAttribute("run", "printf ok", BlockAttributeString),
@@ -210,7 +210,7 @@ func TestTypedSourceRangesCutOriginalBytes(t *testing.T) {
 			typed: []wantTypedSource{{
 				path: "0", typ: "decision", savedID: "d-one", from: 0, to: 90,
 				text: ":::decision{#d-one uncertainty=\"high\" uncertainty_reason=\"Need evidence.\"}\nKeep café.\n:::",
-				attributes: []model.BlockAttributeValue{
+				attributes: []blockwire.BlockAttributeValue{
 					sourceAttribute("uncertainty", "high", BlockAttributeEnum),
 					sourceAttribute("uncertainty_reason", "Need evidence.", BlockAttributeString),
 				},
@@ -317,11 +317,11 @@ func TestSourceRangesKeepCRLFAndMultibyteBytes(t *testing.T) {
 	const markdown = "Préface 🧪 € 中.\n\n:::plan_task{#t1 owner=\"Zoë 🧪\" steps=\"implementer reviewer\"}\nCafé 🧪 ship.\n:::\n\n:::plan_task{#t2 needs=\"dispatch://HIST-2/artifact/plan-md#b-t1\"}\n中文 € é.\n:::\n"
 	const first = ":::plan_task{#t1 owner=\"Zoë 🧪\" steps=\"implementer reviewer\"}\nCafé 🧪 ship.\n:::"
 	const second = ":::plan_task{#t2 needs=\"dispatch://HIST-2/artifact/plan-md#b-t1\"}\n中文 € é.\n:::"
-	firstAttributes := []model.BlockAttributeValue{
+	firstAttributes := []blockwire.BlockAttributeValue{
 		sourceAttribute("steps", "implementer reviewer", BlockAttributeString),
 		sourceAttribute("owner", "Zoë 🧪", BlockAttributeString),
 	}
-	secondAttributes := []model.BlockAttributeValue{
+	secondAttributes := []blockwire.BlockAttributeValue{
 		sourceAttribute("needs", "dispatch://HIST-2/artifact/plan-md#b-t1", BlockAttributeBlockList),
 	}
 	listed := []string{"0 paragraph", "1 plan_task", "1.0 paragraph", "2 plan_task", "2.0 paragraph"}
@@ -444,8 +444,8 @@ func TestNestedTypedSourceRangesDoNotNormalize(t *testing.T) {
 		}
 		return string(markdown)
 	}
-	callout := func(kind, title string) []model.BlockAttributeValue {
-		return []model.BlockAttributeValue{
+	callout := func(kind, title string) []blockwire.BlockAttributeValue {
+		return []blockwire.BlockAttributeValue{
 			sourceAttribute("kind", kind, BlockAttributeEnum),
 			sourceAttribute("title", title, BlockAttributeString),
 		}
@@ -463,7 +463,7 @@ func TestNestedTypedSourceRangesDoNotNormalize(t *testing.T) {
 				{
 					path: "0", typ: "decision", savedID: "d-one", from: -1,
 					text: "::::decision{kept_by=\"user:alice\"  id=\"d-one\" uncertainty=\"low\" decided_by=\"user:bob\"}\nWe ship on Friday.\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::  \n::::",
-					attributes: []model.BlockAttributeValue{
+					attributes: []blockwire.BlockAttributeValue{
 						sourceAttribute("uncertainty", "low", BlockAttributeEnum),
 						sourceAttribute("decided_by", "user:bob", BlockAttributeActor),
 						sourceAttribute("kept_by", "user:alice", BlockAttributeActor),
@@ -567,7 +567,7 @@ func TestNestedTypedSourceRangesDoNotNormalize(t *testing.T) {
 			typed: []wantTypedSource{{
 				path: "0.1", typ: "ask", savedID: "ask-1", from: -1,
 				text: ":::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\n    - REST: Matches the existing platform\n    - gRPC: Adds streaming\n    :::",
-				attributes: []model.BlockAttributeValue{
+				attributes: []blockwire.BlockAttributeValue{
 					sourceAttribute("urgency", "med", BlockAttributeEnum),
 					sourceAttribute("multiple", "false", BlockAttributeBool),
 					sourceAttribute("state", "open", BlockAttributeEnum),
@@ -581,7 +581,7 @@ func TestNestedTypedSourceRangesDoNotNormalize(t *testing.T) {
 			typed: []wantTypedSource{{
 				path: "0", typ: "ask", savedID: "q2", from: 0, to: 288,
 				text: ":::ask{#q2 urgency=\"blocking\" multiple=\"false\" state=\"resolved\" answered_by=\"alice\" answered_at=\"2026-09-12T13:20:00Z\" selected=\"[&#x22;REST&#x22;]\" answer=\"Ship REST first.\" copied_from=\"q1\" copied_from_document=\"spec\"}\nWhich transport should we expose?\n\n* REST: matches the platform\n:::",
-				attributes: []model.BlockAttributeValue{
+				attributes: []blockwire.BlockAttributeValue{
 					sourceAttribute("urgency", "blocking", BlockAttributeEnum),
 					sourceAttribute("multiple", "false", BlockAttributeBool),
 					sourceAttribute("state", "resolved", BlockAttributeEnum),

@@ -438,10 +438,6 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 		st.takeMerge(t, step, claim, ended)
 		return
 	}
-	if step.Phase == Merging && t.PullState == PullRequestMerged && t.PullMergedIntoIssueBase {
-		st.tellEnded(ended)
-		return
-	}
 	entry := max(highestEntry(st.s.Runs, step.Role), roleEntry(st.s.Entries, step.Role)) + 1
 	st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim, Entry: entry, MovedBack: movedBack, Given: true})
 	if step.Role == Reviewer {
@@ -510,12 +506,11 @@ func startBusy(s State, t Task, step LineStep, claim string) bool {
 	return agentBusyUnder(s, t, step, claim, startIdentity(s, t, step, claim))
 }
 
-// takesMergeAtMove says whether t's move into merging takes a merge already made (the engine's
-// mergeClosesAtMove): t's own pull request merged to main (onMainByOwnPullRequest), so the merge
-// taken is t's own, never that of the pull request the loader gives the state for the event's task,
-// and no link of the issue's set holds its close (CloseHeld), where the engine starts the merger and
-// the issue waits in merging. A merge into another issue's branch starts no merger and takes nothing
-// (the engine's startStandingStep): the task stands at its merge, as enter leaves it.
+// takesMergeAtMove says whether t's move into merging takes a merge already made. Its own pull
+// request merged (onMainByOwnPullRequest), so the merge taken is
+// t's own, never that of the pull request the loader gives the state for the event's task, and no
+// link of the issue's set holds its close (CloseHeld), where the engine starts the merger and the
+// issue waits in merging.
 func takesMergeAtMove(s State, t Task) bool {
 	return onMainByOwnPullRequest(t) && !s.CloseHeld
 }

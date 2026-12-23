@@ -311,8 +311,8 @@ type Issue struct {
 	NextChangeFollowsRepo string
 	// NextChangeStart is the merge the newest next change starts its branch from, in the issue's
 	// own repository: the newest merge of the run that change left whose pull request is of that
-	// repository and merged into no other issue's branch (workflow's StartNextChange, read before
-	// the start's clear deletes that run's rows), by its Number, its Base and its final Head, the
+	// repository (workflow's StartNextChange, read before the start's clear deletes that run's
+	// rows), by its Number, its Base and its final Head, the
 	// only fields kept; zero where that run merged nothing there, whose change has no start at the
 	// branch and waits for no head, its branch made at the default branch only where GitHub holds
 	// none. The merge snapshot (Merge) can be a linked merge of another repository, whose
@@ -803,9 +803,7 @@ var TodaysSteps = func() []PlanStep {
 }()
 
 // implementationMoveStates are the pull request states that let an issue's implementation move on:
-// one open, whose work is still on its way, and one merged, whose work landed. A pull request that
-// merged into another issue's branch (PullRequest.MergedIntoIssueBase) is no merge of the issue and
-// lets nothing move, and every reader leaves it out with the list. Every place that asks the
+// one open, whose work is still on its way, and one merged, whose work landed. Every place that asks the
 // question reads it from here, through LetsImplementationMove: the workflow's
 // TriggerImplementationReady snapshot (workflow's transition), the notice that tells an architect
 // no pull request is there (workflow's pullRequestMissing), the implementer's completion of

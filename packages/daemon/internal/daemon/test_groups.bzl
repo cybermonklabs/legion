@@ -1787,7 +1787,7 @@ GROUPS = [
         "TestAMemoryTreeKeepsItsFilesAfterTheProjectMovesToModeOff",
         "TestAMergeAtAnUnrecordedHeadIsRecordedFromARead",
         "TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk",
-        "TestAMergeReadJudgesEachCandidatesBase",
+        "TestAMergeReadDoesNotUseTheCandidatesBase",
         "TestAMergeReadJudgesTheKnownMergesPullRequest",
         "TestAMergeReadRecoversTheSnapshot",
         "TestAMergeReadResumesItsPageAndBudget",

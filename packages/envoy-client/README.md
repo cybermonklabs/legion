@@ -526,11 +526,12 @@ server named or not, a listener at a plain http address of another machine turns
 whole, its tools included, since the token would cross the network unencrypted (a conflict with a
 NATS server is named first); this machine's own
 listener may be plain http, and a session not set to `listener` (a pod inside its cluster, say)
-keeps a plain http listener. The frames are JSON: the
-session sends `sub` of its own relay subject, `unsub`, and `pub` of a relay receipt on a frame's
-reply, which is all the socket takes; the listener sends `msg`, whose `headers` map each name, case
-kept, to the list of its values in order (`RelaySocketHeaders.get` and `values`), and `err`. A
-frame past 2 MiB, larger than any the listener sends, is dropped unread. A
+keeps a plain HTTP listener. The frames are JSON. The session sends `sub` for its own relay
+subject and `unsub`. An ordinary `pub` replies only to a frame the socket forwarded. For a direct
+Send with a first-handling subject, the session can claim it on that subject even after the
+socket reconnects. The claim does not acknowledge the frame. The listener sends `msg`, whose
+`headers` keep each name's case and the order of its values (`RelaySocketHeaders.get` and
+`values`), and `err`. The socket drops frames larger than 2 MiB.
 `sub` the listener refuses (`subject_not_granted`, or `subscription_limit` past the one
 subscription a socket holds) ends that subscription with an error naming its subject and code, as
 a nats.js subscription a server refused does, and is logged once; a frame it cannot

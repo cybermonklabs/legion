@@ -280,6 +280,11 @@ export class ListenerRelay implements InboundConnection {
     return subscription;
   }
 
+  /**
+   * Publishes `data` on `subject`. Ordinary receipts require a frame this socket forwarded.
+   * A first-handling claim can use any open socket for its session. A publish made while no
+   * socket is open is dropped, not queued for the next connection.
+   */
   publish(subject: string, data?: Uint8Array): void {
     if (this.#closedForGood) throw new LoggableError("the listener's relay socket is closed");
     this.#send({

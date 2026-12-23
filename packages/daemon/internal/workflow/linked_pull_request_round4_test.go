@@ -2,9 +2,10 @@ package workflow
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -15,21 +16,36 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
+// seedArchitectClaims seeds the working architect claim of each of keys, in project ACME's tree
+// root.
+func seedArchitectClaims(t *testing.T, pool *pgxpool.Pool, root string, keys ...string) {
+	t.Helper()
+	for _, key := range keys {
+		token, err := claim.NewToken("acme", key, claim.RoleArchitect)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation,
+			session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			values ($1, 'acme', $2, $3, 'architect', 1, $4, '', $5, 0, 0, 0, 0)`,
+			token, root, key, "session-"+key, supervise.StateWorking); err != nil {
+			t.Fatalf("seed the architect of %s: %v", key, err)
+		}
+	}
+}
+
 // The task's own pull request, which its issue also links in Dispatch, merged onto the branch of
-// another issue's open pull request is a stacked merge, as it is without the link: it closes
-// nothing, and the architect is told how to end the child (endChildWords), as
-// TestAMergeIntoAStackedBaseClosesNothing tells it for the same merge with no link. The rule of a
-// linked pull request (dispatch://INFRA-5910 D4) is for a linked pull request that is not the
-// task's own: the merge of the task's own pull request is the task's merge, linked or not, as
+// another issue's open pull request is the task's merge, as it is without the link and onto any
+// base: the merge of the task's own pull request is the task's merge, linked or not, as
 // TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge's "a merge of the task's own pull request the
-// issue links" closes the issue at it.
+// issue links" closes the issue at it. ACME-1 stands in merging at its retro; its own #43, linked,
+// merges onto legion/ACME-0: #43 is recorded as the task's own merge (record.PullRequest.MergedAsOwn),
+// ACME-1's merge snapshot names #43 at merge-43, ACME-1 leaves merging, and no pr-merged-into-base
+// notice is sent.
 //
-// The fault it catches: a merge handler that takes every linked pull request merged into another
-// issue's branch for a linked pull request that is not the task's own (merged reads pr.Linked
-// alone), under which the architect is told that the close "is judged again" and the prompt tells
-// it to end nothing by hand, the judge closes nothing (closeAwaitingMerge returns on
-// MergedIntoIssueBase), and the child waits in merging with nobody told to end it.
-func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsAStackedMerge(t *testing.T) {
+// The fault it catches: a merge handler that judges the merge by the base it went into, under which
+// ACME-1 stays in merging with no snapshot and its architect is told the work has not merged.
+func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsTheTasksMerge(t *testing.T) {
 	t.Parallel()
 	const root, child = "ACME-0", "ACME-1"
 	const repo, base = "acme/widgets", "legion/ACME-0"
@@ -49,7 +65,7 @@ func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsAStackedMerge(
 	issue := record.Issue{Key: child, Parent: new(root), Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
 		DefaultBranch: "main", Title: "child", Phase: phase.Merging, Status: "retro", Generation: 1, Rank: "B"}
 	seedAt(t, pool, issue, issue.Phase)
-	seedStackedArchitects(t, pool, root, child)
+	seedArchitectClaims(t, pool, root, root, child)
 	seedPR(t, pool, record.PullRequest{Issue: child, Repo: repo, Number: 43, Branch: "legion/ACME-1", Base: base, HeadSHA: "head",
 		State: record.PullRequestOpen})
 	apply("dispatch", "linked-43", intake.DispatchIssue{Key: child, Parent: root, ResolvedRepo: repo, Seq: 2, Type: "issue.updated",
@@ -60,19 +76,18 @@ func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsAStackedMerge(
 
 	apply("github", "merged-43", intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: base,
 		MergedAt: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)})
-	if got := storedIssue(t, pool, child); got.Phase != phase.Merging || got.Status != "retro" {
-		t.Fatalf("after the merge of %s's own #43 onto %s it stands in %s at %s, want merging at retro: a stacked merge closes nothing", child, base, got.Phase, got.Status)
+	if pr := storedPullRequest(t, pool, repo, 43); pr == nil || pr.State != record.PullRequestMerged || pr.Base != base || !pr.MergedAsOwn {
+		t.Errorf("after its merge onto %s %s#43 is %+v, want it merged there as %s's own merge", base, repo, pr, child)
 	}
-	notice := assertStackedMergeNotice(t, pool, issue)
-	for _, want := range []string{"#43", base, endChildWords} {
-		if !strings.Contains(notice.Reason, want) {
-			t.Fatalf("after the merge of %s's own linked #43 onto %s the architect's notice = %q, want it to contain %q, as for the same merge with no link: nothing else ends the child",
-				child, base, notice.Reason, want)
-		}
+	got := storedIssue(t, pool, child)
+	if got.Phase == phase.Merging {
+		t.Errorf("after the merge of %s's own #43 onto %s it stands in %s at %s, want it out of merging: the merge is the task's", child, base, got.Phase, got.Status)
 	}
-	if strings.Contains(notice.Reason, "judged again") {
-		t.Fatalf("after the merge of %s's own linked #43 onto %s the architect's notice = %q, want no word of a linked pull request that is not the task's own",
-			child, base, notice.Reason)
+	if got.Merge.Number != 43 || got.Merge.SHA != "merge-43" || got.Merge.Base != base {
+		t.Errorf("after the merge of %s's own #43 onto %s its merge snapshot is %+v, want #43 at merge-43 onto %s", child, base, got.Merge, base)
+	}
+	if told := noticesOf(t, pool, child, record.NoticeKind("pr-merged-into-base")); len(told) != 0 {
+		t.Errorf("after the merge of %s's own #43 onto %s its architect holds pr-merged-into-base %+v, want none", child, base, told)
 	}
 }
 

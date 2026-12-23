@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Pass late-direct-send to run the browser delivery check and the late model-switch control
+# using a local model fixture instead of provider credentials.
 set -euo pipefail
 for variable in $(compgen -e); do
   case $variable in
@@ -13,6 +15,14 @@ anthropic_url=${SESSION_SETTINGS_ANTHROPIC_BASE_URL:-}
 openai_url=${SESSION_SETTINGS_OPENAI_BASE_URL:-}
 unset SESSION_SETTINGS_ANTHROPIC_BASE_URL SESSION_SETTINGS_OPENAI_BASE_URL
 
+case $# in
+  0) ;;
+  1) [ "$1" = late-direct-send ] || { echo 'usage: dispatch-session-settings.sh [late-direct-send]' >&2; exit 2; } ;;
+  *) echo 'usage: dispatch-session-settings.sh [late-direct-send]' >&2; exit 2 ;;
+esac
+if [ "$#" -eq 1 ]; then
+  anthropic_key= openai_key= anthropic_url= openai_url=
+fi
 nats_version=v2.15.4
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -33,6 +43,7 @@ nats_pid=
 listener_pid=
 dispatch_pid=
 holder_pid=
+model_pid=
 database=
 database_created=
 
@@ -74,6 +85,7 @@ cleanup() {
   stop_pid "$listener_pid"
   stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$holder_pid"
+  stop_pid "$model_pid"
   stop_pid "$nats_pid"
   release_nats_host
   if [ -n "$database_created" ]; then
@@ -102,7 +114,11 @@ omp=${LEGION_TEST_OMP:-$(command -v omp || true)}
 if [ -z "$omp" ] && [ -x /opt/omp/bin/omp ]; then omp=/opt/omp/bin/omp; fi
 [ -n "$omp" ] || fail "LEGION_TEST_OMP is required: no omp is on PATH and the worker image's /opt/omp/bin/omp is absent"
 [ -x "$omp" ] || fail "LEGION_TEST_OMP names $omp, which is not an executable file"
-read -r -a models <<<"${SESSION_SETTINGS_MODELS:-anthropic/claude-haiku-5-5 openai/gpt-5-nano}"
+if [ "$#" -eq 1 ]; then
+  models=(rig-receipt-proof/receipt-check rig-broken/broken-model)
+else
+  read -r -a models <<<"${SESSION_SETTINGS_MODELS:-anthropic/claude-haiku-5-5 openai/gpt-5-nano}"
+fi
 [ "${#models[@]}" -eq 2 ] && [ "${models[0]}" != "${models[1]}" ] ||
   fail "SESSION_SETTINGS_MODELS must name two different provider/id models, not '${SESSION_SETTINGS_MODELS:-}'"
 for model in "${models[@]}"; do
@@ -192,6 +208,13 @@ time.sleep(1e9)' "$work/broken-port"
 until_true 30 "the broken provider's port to be held" test -s "$work/broken-port"
 broken_port=$(cat "$work/broken-port")
 
+model_port=
+if [ "$#" -eq 1 ]; then
+  start_process model bun "$root/scripts/e2e/lib/live-stop-model.ts" "$work/model-port" "$evidence/model-requests.jsonl"
+  until_true 15 "the local model to report its port" test -s "$work/model-port"
+  model_port=$(cat "$work/model-port")
+fi
+
 natives=$(omp_natives_dir)
 mkdir -p "$natives" "$work/home/.omp" "$work/agent" "$work/session" "$work/tmp"
 ln -sfT "$natives" "$work/home/.omp/natives"
@@ -206,6 +229,17 @@ providers:
       - id: broken-model
         name: Rig broken model
 EOF
+  if [ -n "$model_port" ]; then
+    cat <<EOF
+  rig-receipt-proof:
+    baseUrl: http://127.0.0.1:$model_port/v1
+    api: openai-completions
+    apiKey: receipt-proof-fixture-key
+    models:
+      - id: receipt-check
+        name: Receipt proof model
+EOF
+  fi
   [ -z "$1" ] || printf '  anthropic:\n    baseUrl: %s\n' "$1"
   [ -z "$2" ] || printf '  openai:\n    baseUrl: %s\n' "$2"
 }
@@ -239,6 +273,6 @@ note "NATS $nats_url, listener port $envoy_port, Dispatch port $dispatch_port, d
 note "setup took $((SECONDS - started))s"
 
 check=checks
-ANTHROPIC_API_KEY=$anthropic_key OPENAI_API_KEY=$openai_key bun "$driver" run "$work/rig.json" ||
+ANTHROPIC_API_KEY=$anthropic_key OPENAI_API_KEY=$openai_key bun "$driver" run "$work/rig.json" "$@" ||
   fail "the driver failed (the failing check is named above)"
 run_end

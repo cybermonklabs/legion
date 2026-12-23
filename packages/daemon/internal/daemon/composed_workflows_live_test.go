@@ -209,10 +209,6 @@ func composedReaders(t *testing.T) {
 	}
 	composedCapture(t, "readers-registration-refused.json", map[string]any{"status": status, "body": json.RawMessage(answer)})
 
-	// Old clients, new server: model.BlockAttributeValue.Kind is a string on the wire, not a closed
-	// enum, so the previous release's unchanged CLI and daemon client read the version this server's
-	// handler produced. Each must keep the block's id, its text, the exact issue value and the older
-	// steps, compared with that handler's own answer rather than with a hand-written copy.
 	served, rendering := map[string]string{}, ""
 	for _, block := range version.Blocks {
 		if block.ID != "child" {
