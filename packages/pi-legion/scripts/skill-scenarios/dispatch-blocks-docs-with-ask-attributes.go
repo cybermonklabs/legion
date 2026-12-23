@@ -15,7 +15,6 @@ func skillScenariosSetCapturedAsk(node *pmdoc.Node, ask model.Ask, copied string
 	setAskServerAttributes(node, ask, copied, false)
 }
 
-// This checkout serves the stored tree unchanged, so it needs no second rendering.
 func skillScenariosServedAskTree(tree *pmdoc.Node) (*pmdoc.Node, bool) {
 	return tree, false
 }

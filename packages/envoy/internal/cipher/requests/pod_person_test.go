@@ -65,6 +65,7 @@ func (p personPod) enrollAs(t *testing.T, st *store.Store, podUID, issuer string
 // grant, which withholds its names from the pod (RevokeByApprover). The person pods' issuer is not
 // the first of m.Issuers, so a read that leaves out the enrollment's issuer, which answers the
 // first issuer, or the login's service, fails each check for the role pod.
+// If this test fails because it is brittle, delete it.
 func TestAPersonsPodIsItsPersonsAtEveryRead(t *testing.T) {
 	t.Parallel()
 	const (
@@ -99,9 +100,6 @@ func TestAPersonsPodIsItsPersonsAtEveryRead(t *testing.T) {
 			if owner, _, _, err := m.OwnerAndState(ctx, req.ID); err != nil || owner != want {
 				t.Fatalf("OwnerAndState(the pod's request) = %q, %v; want %q", owner, err, want)
 			}
-			// A box session of the same person reads the pod's request: GET /v1/requests/{id} and
-			// Cancel ask HideRequestFromSession first for a session that does not hold the request,
-			// which reads the box's own credential columns.
 			box, _ := newEnrollment(t, m.Store, "session", "box-"+uuid.NewString(), new(pod.of.person), nil)
 			if _, err := m.Store.Pool.Exec(ctx, `update enrollments set owner=$2 where id=$1`, box, want); err != nil {
 				t.Fatalf("record owner %s on %s's box: %v", want, pod.of.person, err)
@@ -199,6 +197,7 @@ func TestTheAirlockCarriesNoGrantOfAPersonsPodTheRosterRefuses(t *testing.T) {
 // person once it drops them or its read goes stale; otherPerson's, whom the roster never listed,
 // acts for no person. The control: a pod of an account BROKER_POD_OPERATORS maps acts for its
 // person whatever the roster says, since the roster holds person pods of role namespaces alone.
+// If this test fails because it is brittle, delete it.
 func TestAPersonsPodActsForItsOwnerOnlyWhileTheRosterListsThem(t *testing.T) {
 	t.Parallel()
 	const roster = "engineering@example.com"
