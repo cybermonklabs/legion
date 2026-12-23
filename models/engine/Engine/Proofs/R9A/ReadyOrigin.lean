@@ -21,6 +21,10 @@ private theorem savedChange {s t : RuleRunner.State} {p event} (move : RuleRunne
     (id : SessionId) : SavedChange s t event id := by
   cases move <;> try exact Or.inl rfl
   case gap => exact Or.inl (congrFun (captureGapKeepsSaved _ _ _ _) _)
+  case ingress => cases ‹RuleRunner.Ingress› <;> exact Or.inl rfl
+  case releaseEndInput =>
+    unfold RuleRunner.NativeState.recordReleaseEnd
+    split <;> exact Or.inl rfl
   case retainReady attempt frame buffered retain =>
     by_cases same : id = attempt
     · subst id
