@@ -41,7 +41,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { isNotOfferedYet } from "../../api/client";
+import { api, isNotOfferedYet } from "../../api/client";
 import { agentConversationQuery, issueQuery } from "../../api/queries";
 import { fetchOrder, trackQueryFetches } from "../../api/query-refresh";
 import type {
@@ -63,6 +63,7 @@ import { useSending } from "../../hooks/useSending";
 import { useE2EDrawnValue } from "../../lib/e2e-delay";
 import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
+import { compareTimestamps } from "../../lib/timestamps";
 import {
   badgePrimary,
   quoteAccentBorder,
@@ -82,8 +83,9 @@ import { AgentMessageComposer } from "../agents/AgentMessageComposer";
 import { withdrawnFromSession } from "../agents/attempts";
 import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
-import type { ComposerOwner } from "../conversation/composer-model";
+import { type ComposerOwner, commentListKey } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
+import { rootOf } from "../conversation/conversation-model";
 import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
 import { heldSends } from "../conversation/held-sends";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
@@ -614,9 +616,47 @@ function CommentThreadBody({
   // Quote reply on the thread's words goes into its box, while the thread takes a reply and none
   // is out (`threads/quote-reply.ts`).
   const { sending } = useSending(threadSendKey(thread.thread_id));
-  const options = inboxCommentQuery(thread.thread_id);
-  const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.comment);
-  const comments = useQuery(inboxCommentQuery(thread.thread_id, timing.read));
+  // Control: the owner's whole comment list, read and filtered to this thread as `main` does.
+  const listOwner = given;
+  const focusedKey = inboxCommentQuery(thread.thread_id).queryKey;
+  const controlKey =
+    listOwner === undefined
+      ? focusedKey
+      : [...commentListKey(listOwner), "owner-wide-control", thread.thread_id];
+  const timing = useInboxOpenRead(
+    controlKey,
+    listOwner === undefined
+      ? DISPATCH_TIMING_GET_ROUTES.comment
+      : listOwner.kind === "issue"
+        ? DISPATCH_TIMING_GET_ROUTES.issueComments
+        : DISPATCH_TIMING_GET_ROUTES.artifactComments
+  );
+  type Focused = Awaited<ReturnType<typeof api.getComment>>;
+  const comments = useQuery({
+    queryKey: controlKey,
+    queryFn: (): Promise<Focused> =>
+      listOwner === undefined
+        ? timing.read((press) => api.getComment(thread.thread_id, press))
+        : timing
+            .read((press) =>
+              listOwner.kind === "issue"
+                ? api.listComments(listOwner.issueKey, undefined, press)
+                : api.listArtifactComments(listOwner.artifactId, press)
+            )
+            .then((list) => {
+              const byId = new Map(list.map((comment) => [comment.id, comment]));
+              const root = byId.get(thread.thread_id);
+              if (root === undefined) throw new Error("the thread's root is not in its owner list");
+              const replies = list
+                .filter((c) => c.id !== root.id && rootOf(byId, c).id === root.id)
+                .sort(
+                  (left, right) =>
+                    compareTimestamps(left.created_at, right.created_at) ||
+                    left.id.localeCompare(right.id)
+                );
+              return { comment: root, replies } as unknown as Focused;
+            }),
+  });
   const rootArtifact = comments.data?.comment.artifact_id ?? null;
   const owner: ThreadOwner | undefined =
     given ??
