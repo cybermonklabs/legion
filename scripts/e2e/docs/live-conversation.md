@@ -133,7 +133,7 @@ The fixture does not emit terminal-only `irc:relay` or `irc:workpool` observatio
 It does not turn `source_session_init` or `task-launch-discarded` bookkeeping into messages.
 
 The fixture tells the Oh My Pi model to give a fixed acknowledgement if the answer to the color ask starts a turn.
-The driver still checks the native Dispatch answer record and does not ignore any browser errors.
+On a head run, the driver rejects an automatic Dispatch answer-list row without excluding a direct Envoy delivery.
 
 An ordinary Pi prompt enters through the host's typed-input API.
 The driver also submits a real `/skill:conversation-test-fixture` command and compares its person row with the agent's `skill-prompt` event.
