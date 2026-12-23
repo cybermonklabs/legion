@@ -8,3 +8,5 @@ import Engine.Proofs.R12a.DutyServiceControls
 import Engine.Proofs.R12a.ForeignRank
 import Engine.Proofs.R12a.ReportCurrent
 import Engine.Proofs.R12a.ParentCurrency
+import Engine.Proofs.R12a.Originals
+import Engine.Proofs.R12a.GrantReady

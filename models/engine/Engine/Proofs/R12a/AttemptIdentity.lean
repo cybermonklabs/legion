@@ -52,7 +52,14 @@ private theorem fleetIdentity {s t : Fleet.State} {p e} (step : Fleet.Step s p e
   cases step <;> try exact unchanged rfl
   case engine => exact engineIdentity (by assumption)
   case admission =>
-    exact unchanged (Admission.admissionPreservesOtherOwners (by assumption)).1
+    have native := ‹Admission.Step _ _ _ _›
+    have allowed := ‹Fleet.allowAdmission _›
+    have frame {a z : Admission.State} {o action} (move : Admission.Step a o action z)
+        (guard : Fleet.allowAdmission action) : z.world.daemon.attempts = a.world.daemon.attempts := by
+      cases move <;> try solve | rfl | contradiction
+      exact (Admission.admissionPreservesOtherOwners
+        (Admission.Step.answer _ _ _ (by assumption) (by assumption) (by assumption))).1 .attempt (by decide)
+    exact unchanged (frame native allowed)
   case work =>
     cases ‹WorkStep _ _ _ _› <;> first | exact unchanged rfl | contradiction | exact coreIdentity (by assumption)
   case terminal =>
@@ -157,6 +164,7 @@ theorem originalAttemptIdentity (r : Runner Original) {n m id a} (later : n ≤ 
     (found : (world (r.state n)).daemon.attempts id = some a) :
     ∃ phase, (world (r.state m)).daemon.attempts id = some { a with phase } := by
   obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
   induction offset with
   | zero => exact ⟨a.phase, found⟩
   | succ offset prior =>

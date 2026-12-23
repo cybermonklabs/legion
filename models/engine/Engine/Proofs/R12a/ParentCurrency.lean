@@ -17,7 +17,17 @@ private theorem unchanged {s t : Engine.V7.State} {key : ParentDutyKey}
     (owed : t.owed key = s.owed key) (choice : t.decisions key = s.decisions key)
     (effect : t.parentEffects key = s.parentEffects key)
     (cancel : t.cancelledChoices key = s.cancelledChoices key) : CurrencyAt s t key := by
-  simp [CurrencyAt, owed, choice, effect, cancel]
+  refine ⟨?_, ?_, ?_⟩
+  · rintro (bad | bad | bad)
+    · exact (bad owed).elim
+    · exact (bad choice).elim
+    · exact (bad effect).elim
+  · intro recorded fresh
+    rw [choice, fresh] at recorded
+    cases recorded
+  · intro _ recorded fresh
+    rw [cancel, fresh] at recorded
+    cases recorded
 
 private theorem engineCurrency {s t : Engine.V7.State} {p e} (move : Engine.V7.Step s p e t) :
     ∀ key, CurrencyAt s t key := by
@@ -27,7 +37,15 @@ private theorem engineCurrency {s t : Engine.V7.State} {p e} (move : Engine.V7.S
     intro selected
     by_cases same : selected = key
     · subst selected
-      refine ⟨fun _ => current, ?_, ?_⟩ <;> simp
+      refine ⟨fun _ => current, ?_, ?_⟩
+      · intro recorded fresh
+        change s.decisions key = some .stopParent at recorded
+        rw [fresh] at recorded
+        cases recorded
+      · intro _ recorded fresh
+        change s.cancelledChoices key = some _ at recorded
+        rw [fresh] at recorded
+        cases recorded
     · exact unchanged (by simp [put, same]) rfl rfl rfl
   case commitParentChoice key choice parent sent current found custody mode session fresh notCancelled notStop =>
     intro selected
@@ -36,13 +54,24 @@ private theorem engineCurrency {s t : Engine.V7.State} {p e} (move : Engine.V7.S
       refine ⟨fun _ => current, ?_, ?_⟩
       · intro newly _
         exact (notStop (Option.some.inj (by simpa [put] using newly))).elim
-      · simp
+      · intro _ recorded fresh
+        change s.cancelledChoices key = some _ at recorded
+        rw [fresh] at recorded
+        cases recorded
     · exact unchanged rfl (by simp [put, same]) rfl rfl
   case commitParentEffect key choice decided current unapplied notCancelled notStop =>
     intro selected
     by_cases same : selected = key
     · subst selected
-      refine ⟨fun _ => current, ?_, ?_⟩ <;> simp
+      refine ⟨fun _ => current, ?_, ?_⟩
+      · intro recorded fresh
+        change s.decisions key = some .stopParent at recorded
+        rw [fresh] at recorded
+        cases recorded
+      · intro _ recorded fresh
+        change s.cancelledChoices key = some _ at recorded
+        rw [fresh] at recorded
+        cases recorded
     · exact unchanged rfl rfl (by simp [put, same]) rfl
   case cancelParentChoice key reason received stale because notApplied notCancelled =>
     intro selected
@@ -50,7 +79,10 @@ private theorem engineCurrency {s t : Engine.V7.State} {p e} (move : Engine.V7.S
     · subst selected
       refine ⟨?_, ?_, ?_⟩
       · simp
-      · simp
+      · intro recorded fresh
+        change s.decisions key = some .stopParent at recorded
+        rw [fresh] at recorded
+        cases recorded
       · intro why newly _
         have identified : some reason = some why := by simpa [put] using newly
         have sameReason := Option.some.inj identified
@@ -74,9 +106,6 @@ private theorem fleetCurrency {s t : Fleet.State} {p e} (move : Fleet.Step s p e
     ∀ key, CurrencyAt s.engine t.engine key := by
   cases move <;> try exact fun _ => unchanged rfl rfl rfl rfl
   case engine => exact engineCurrency (by assumption)
-  case admission => cases ‹Admission.Step _ _ _ _› <;> first | exact fun _ => unchanged rfl rfl rfl rfl | contradiction
-  case work => cases ‹WorkStep _ _ _ _› <;> first | exact fun _ => unchanged rfl rfl rfl rfl | contradiction
-  case terminal => cases ‹TerminalStep _ _ _ _› <;> first | exact fun _ => unchanged rfl rfl rfl rfl | contradiction
 
 private theorem timedCurrency {s t : TimedFleet.State} {p e} (move : TimedFleet.Step s p e t) :
     ∀ key, CurrencyAt s.fleet.engine t.fleet.engine key := fleetCurrency (TimedFleet.projectsFleet move)
@@ -118,7 +147,6 @@ private theorem originalParentStep {s t : RuleRunner.State} {p e}
     rcases ParentCapacityControls.originalMoves (by assumption) with native | ⟨_, observed⟩
     · exact timedCurrency native
     · exact observationCurrency observed
-  case acceptReady => unfold NativeTiming.acceptReady; split <;> exact fun _ => unchanged rfl rfl rfl rfl
   case workerClock => cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> exact fun _ => unchanged rfl rfl rfl rfl
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact fun _ => unchanged rfl rfl rfl rfl
   case drain =>
