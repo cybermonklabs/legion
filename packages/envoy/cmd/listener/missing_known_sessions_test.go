@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -36,10 +35,10 @@ func countLogLinesWhere(output, level, msg string, counts func(errorField string
 
 const knownBucketNotOpenLine = "the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket"
 
-// If this test fails because it is brittle, delete it.
 func TestAListenerStartsAndServesWithTheKnownSessionBucketMissing(t *testing.T) {
 	t.Parallel()
-	binary := cmdtest.Build(t, "envoy-listener")
+	binary := fastHealthHeldWindowsListenerBinary(t)
+	const monitorTicks = 8 * 250 * time.Millisecond
 	for _, row := range []struct {
 		name, bucket string
 		serves       bool
@@ -64,7 +63,6 @@ func TestAListenerStartsAndServesWithTheKnownSessionBucketMissing(t *testing.T) 
 			run := id.New()
 			registration := consumerRegistrationIn(t, "ses_optional_"+run, "epoch-1", "/work/optional", "notifications.team.optional-"+run)
 
-			started := time.Now()
 			listener := startListenerProcess(t, binary, uri, "optional-bucket")
 			t.Cleanup(func() {
 				if t.Failed() {
@@ -105,11 +103,11 @@ func TestAListenerStartsAndServesWithTheKnownSessionBucketMissing(t *testing.T) 
 			}
 			requireBucketMissing(t, js, bus.KnownSessionBucket, "after the registration")
 
-			time.Sleep(time.Until(started.Add(35 * time.Second)))
+			time.Sleep(monitorTicks)
 			if code, status, missing := healthzMissing(t, listener.port); code != http.StatusOK || status != "degraded" || !slices.Equal(missing, []string{bus.KnownSessionBucket}) {
-				t.Fatalf("/healthz after the monitor's first tick = %d %q %v, want 200 degraded naming %s", code, status, missing, bus.KnownSessionBucket)
+				t.Fatalf("/healthz after eight monitor ticks = %d %q %v, want 200 degraded naming %s", code, status, missing, bus.KnownSessionBucket)
 			}
-			requireBucketMissing(t, js, bus.KnownSessionBucket, "after the monitor's first tick")
+			requireBucketMissing(t, js, bus.KnownSessionBucket, "after eight monitor ticks")
 			output := listener.Output.String()
 			for _, line := range []struct {
 				level, msg string
