@@ -90,29 +90,156 @@ const idleRigSender = "idle-rig-sender"
 //
 // Every pod of the rig is launched and made quiet, and one pass of the daemon's own idle tick
 // releases them all: each live claim suspended with the source `released`, and the pod, its disk
-// and its Sandbox deleted. The held-stop pod's role process waits for both wake reports and
-// a retry of the stored wake before it exits. The other pod releases proceed at the same time.
-// Each subtest then drives its own pods' wakes, and those subtests run at once
-// (subtestsAtOnce): each reads and back-dates only its own issues' rows (quietIssues), and none
-// stops anything the others use. The two that count what the five-wake pass drove follow them, and
-// the restart of the daemon comes last.
+// and its Sandbox deleted. Each of the five wake sources resumes its own pod, and the role
+// receives its wake's task once. The restart uses the same listener and a pod still released.
 func TestIdleReleaseAndWake(t *testing.T) {
 	t.Parallel()
-	// The rig is given every plan that sets a field a role process reads as it starts (idleRigPlan):
-	// the topics the two subscribed pods' sessions take, as `envoy_subscribe` does.
-	// The held-stop pod's session deletes its session record at its SIGTERM and
-	// waits for the test to let it exit. The stuck pod's plan is left alone until its own subtest,
-	// which can set it then, since TakeTurn is read at each task (idleRigPlan): a session that
-	// acknowledges a task and takes no turn has a turn due, which is a pod the rule keeps.
-	rig := newIdleWakeRigWith(t, idleRigOptions{podLoadSettle: tasksRigLoadSettle, parallelStarts: true}, map[string]idleRigPlan{
+	rig := newIdleWakeRigWith(t, idleRigOptions{parallelStarts: true, outboxSweep: idleRigTick}, nil,
+		idleRigDelivery, idleRigChecks, idleRigRoleWake, idleRigAgentWake, idleRigBackstop, idleRigRestart)
+	rig.awaitReleased(rig.issues...)
+
+	// What each role was given before its pod was released — the phase task the daemon's boot
+	// handed it — is what every count below is taken from.
+	rig.markPrompts()
+
+	// The task each role was given at the rig's start is its phase's own: the daemon's boot
+	// starts the implementer of an issue at `implementing`, whose phase it is, and gives it that
+	// phase's task.
+	t.Run("APhaseTaskReachesItsRole", func(t *testing.T) {
+		idleRigRequireBootPhaseTasks(t, rig)
+	})
+
+	t.Run("AReleasedPodComesBackOnEachOfTheFiveWakes", func(t *testing.T) {
+		idleRigWakeAll(t, rig)
+	})
+
+	// This reads what the pass above drove: the five wakes happen once, and this counts what each
+	// woken role was given for them. The pass above waited for every one of these tasks, so a
+	// count of none here is a task that never came rather than one still on its way.
+	t.Run("EachWokenRoleGetsItsTaskOnceNamingTheWake", func(t *testing.T) {
+		for _, wake := range idleRigWakes(rig) {
+			prompts := rig.newPrompts(wake.issue)
+			if len(prompts) != 1 {
+				t.Errorf("%s's woken role was given %d tasks, want exactly one: %v", wake.issue.name, len(prompts), idleRigTexts(prompts))
+				continue
+			}
+			if !strings.Contains(prompts[0].Text, wake.task) {
+				t.Errorf("%s's woken role was given %q, want a task naming the wake with %q", wake.issue.name, prompts[0].Text, wake.task)
+			}
+			if wake.issue.name != idleRigDelivery && !strings.Contains(prompts[0].Text, idleRigWakePreamble) {
+				t.Errorf("%s's task does not say its pod was released and brought back: %q", wake.issue.name, prompts[0].Text)
+			}
+		}
+	})
+
+	// Each of the five wakes gives its woken role a task of no phase: the row every wake writes
+	// names none (workflow's wakeRow), and the operator's delivery is the operator's own task,
+	// which names none either.
+	t.Run("ATaskWithNoPhaseReachesItsRole", func(t *testing.T) {
+		for _, wake := range idleRigWakes(rig) {
+			if idleRigCount(rig.newPrompts(wake.issue), wake.task) == 0 {
+				t.Errorf("%s's woken role was never given its wake's task %q", wake.issue.name, wake.task)
+			}
+		}
+	})
+
+	// Last, because it restarts the daemon: the worker stream binds a port of its own on every
+	// boot, so the launchers of the pods the earlier subtests woke are left dialling the old one.
+	t.Run("AMessageSentDuringTheReleaseReachesTheWokenSessionOnceAcrossARestart", func(t *testing.T) {
+		// First the two the daemon was up for, the role message and the direct message of the
+		// five-wake pass. The role message's sender tries again, keeping nothing, and that next
+		// attempt reaches the woken session exactly once. The direct message needs no next
+		// attempt: the listener stored it when it was sent, so that one send reaches the woken
+		// session exactly once, from the session's own consumer.
+		idleRigRetryPublish(t, rig, rig.issue(idleRigRoleWake), "the role message the sender tried again", "role-retry-1")
+		idleRigDeliveredOnce(t, rig, rig.issue(idleRigAgentWake), "the direct message, again")
+
+		// Then the same two across a restart, on a pod still released: the listener reports both
+		// wakes while the daemon is down, its durable consumer holds them, and the daemon acts on
+		// them once it is back.
+		issue := rig.issue(idleRigRestart)
+		token := string(rig.token(issue))
+		session := rig.session(issue)
+		beforeResumes := idleRigReplayResumeCount(t, rig, issue)
+		stream, err := rig.js.Stream(context.Background(), "ENVOY_NOTIFICATIONS")
+		if err != nil {
+			t.Fatalf("read the listener's notification stream: %v", err)
+		}
+		streamInfo, err := stream.Info(context.Background())
+		if err != nil {
+			t.Fatalf("read the listener's notification stream position: %v", err)
+		}
+		beforeWake := streamInfo.State.LastSeq
+		rig.stopDaemon()
+		status, body := rig.listener.publish(map[string]any{
+			"topic": notify.RoleTopicPrefix + token, "message": "sent while the daemon was down",
+			"source": "agent", "source_session": idleRigSender, "idempotency_key": "restart-role-1",
+		})
+		idleRigKept(t, status, body, idleRigRoleLapsed)
+		status, body = rig.listener.send(map[string]any{
+			"target_session": session, "message": "sent to the session while the daemon was down",
+			"source": "agent", "source_session": idleRigSender, "idempotency_key": "restart-agent-1",
+		})
+		idleRigStoredForGone(t, status, body)
+		replaySeq := idleRigReplayWakeReports(t, rig, beforeWake, token, session)
+		rig.restart()
+		rig.awaitResumed(issue, 2)
+		idleRigAwaitWakeAck(t, rig, replaySeq)
+		// The two wakes the listener reported while the daemon was down reach it on its durable
+		// consumer once it is back, and the first of them resumes the claim: a wake acts only on
+		// a claim that is still released (workflow's wakeReleased), so the pod comes back once
+		// and its role is given exactly one task, naming the wake that woke it.
+		// The resume is the claim's; the task reaches its agent once the replacement pod is up and
+		// the delivery's own retry has found it, which is a few seconds later. Either wake may be
+		// the one that took it, so this waits for the task rather than for one wake's wording.
+		idleRigEventually(t, "the task the wake gave "+issue.key+"'s woken role", func() bool {
+			return len(rig.newPrompts(issue)) > 0
+		})
+		prompts := rig.newPrompts(issue)
+		if len(prompts) != 1 {
+			t.Fatalf("the woken role of %s was given %d tasks after the restart, want exactly one: %v",
+				issue.key, len(prompts), idleRigTexts(prompts))
+		}
+		role := "The wake is a message somebody published to your role topic (" + token + ")"
+		agent := "The wake is a message somebody sent to your session (" + session + ")"
+		if !strings.Contains(prompts[0].Text, role) && !strings.Contains(prompts[0].Text, agent) {
+			t.Errorf("the woken role of %s was given %q, want a task naming the role message or the direct message",
+				issue.key, prompts[0].Text)
+		}
+		if !strings.Contains(prompts[0].Text, idleRigWakePreamble) {
+			t.Errorf("%s's task does not say its pod was released and brought back: %q", issue.key, prompts[0].Text)
+		}
+		// The role message was kept for the role's next holder, so the claim the wake's own pod
+		// makes is what hands it over (drainKeptRole) and it reaches the woken session once:
+		// nothing but this pod coming back claims that role, so the kept copy moves no sooner
+		// than the wake. The direct message was stored on the session's own agent subject when it
+		// was sent, the listener knowing the session from its record (idleRigStoredForGone). The
+		// woken session registers under the same id, and its new consumer starts at the floor
+		// the released one left, so it is handed that message from its own consumer, once, and
+		// its sender has no second attempt to make.
+		idleRigDeliveredOnce(t, rig, issue, "sent while the daemon was down")
+		idleRigDeliveredOnce(t, rig, issue, "sent to the session while the daemon was down")
+		if resumes := idleRigReplayResumeCount(t, rig, issue); resumes != beforeResumes+1 {
+			t.Fatalf("the replayed wakes left %d resume records for %s, want %d", resumes, issue.key, beforeResumes+1)
+		}
+		seen := rig.agents.role(issue.key, string(issue.role))
+		if seen.Registered != 2 || seen.Session != session {
+			t.Fatalf("the replayed wakes registered role %s %d times in session %q, want two registrations in %q",
+				issue.key, seen.Registered, seen.Session, session)
+		}
+	})
+
+	rig.kube.requireServed(t)
+}
+
+func TestIdleWakesForTopicsAndDormantClaims(t *testing.T) {
+	t.Parallel()
+	rig := newIdleWakeRigWith(t, idleRigOptions{podLoadSettle: tasksRigLoadSettle, parallelStarts: true, outboxSweep: idleRigTick}, map[string]idleRigPlan{
 		idleRigSubscribed: {TakeTurn: true, Topics: []string{idleRigSubscribedTopic}},
 		idleRigStopped:    {TakeTurn: true, Topics: []string{idleRigStoppedTopic}},
 		idleRigHeldStop:   {TakeTurn: true, HoldsStop: true},
-	},
-		idleRigDelivery, idleRigChecks, idleRigRoleWake, idleRigAgentWake, idleRigBackstop,
-		idleRigKeepNone, idleRigSubscribed, idleRigStuck, idleRigRestart, idleRigLapsed, idleRigFreed,
+	}, idleRigKeepNone, idleRigSubscribed, idleRigStuck, idleRigLapsed, idleRigFreed,
 		idleRigHeldStop, idleRigStopped, idleRigExitedArchitect)
-
 	held := rig.issue(idleRigHeldStop)
 	letStopEnd := func() { rig.agents.setPlan(held.key, string(held.role), idleRigPlan{TakeTurn: true}) }
 	t.Cleanup(letStopEnd)
@@ -126,21 +253,10 @@ func TestIdleReleaseAndWake(t *testing.T) {
 	})
 	others := slices.DeleteFunc(slices.Clone(rig.issues), func(issue idleRigIssue) bool { return issue.key == held.key })
 	rig.awaitReleased(others...)
-	// What each role was given before its pod was released — the phase task the daemon's boot
-	// handed it — is what every count below is taken from.
 	rig.markPrompts()
-
-	run("AReleasedPodComesBackOnEachOfTheFiveWakes", func(t *testing.T) {
-		idleRigWakeAll(t, rig)
-	})
-
-	// The task each role was given at the rig's start is its phase's own: the daemon's boot
-	// starts the implementer of an issue at `implementing`, whose phase it is, and gives it that
-	// phase's task.
 	t.Run("APhaseTaskReachesItsRole", func(t *testing.T) {
 		idleRigRequireBootPhaseTasks(t, rig)
 	})
-
 	// Row (a) of check k3 (dispatch://INFRA-2846): a role message published right after the
 	// release finds the claim the released session left standing. The role process removed its
 	// session's record as it stopped and nothing else (idleRigRoleProcess.unregister), so the
@@ -254,40 +370,8 @@ func TestIdleReleaseAndWake(t *testing.T) {
 			t.Errorf("the stuck resume of %s was warned about %d times, want once", issue.key, warned)
 		}
 	})
-
 	wait()
 	letStopEnd()
-
-	// This reads what the pass above drove: the five wakes happen once, and this counts what each
-	// woken role was given for them. The pass above waited for every one of these tasks, so a
-	// count of none here is a task that never came rather than one still on its way.
-	t.Run("EachWokenRoleGetsItsTaskOnceNamingTheWake", func(t *testing.T) {
-		for _, wake := range idleRigWakes(rig) {
-			prompts := rig.newPrompts(wake.issue)
-			if len(prompts) != 1 {
-				t.Errorf("%s's woken role was given %d tasks, want exactly one: %v", wake.issue.name, len(prompts), idleRigTexts(prompts))
-				continue
-			}
-			if !strings.Contains(prompts[0].Text, wake.task) {
-				t.Errorf("%s's woken role was given %q, want a task naming the wake with %q", wake.issue.name, prompts[0].Text, wake.task)
-			}
-			if wake.issue.name != idleRigDelivery && !strings.Contains(prompts[0].Text, idleRigWakePreamble) {
-				t.Errorf("%s's task does not say its pod was released and brought back: %q", wake.issue.name, prompts[0].Text)
-			}
-		}
-	})
-
-	// Each of the five wakes gives its woken role a task of no phase: the row every wake writes
-	// names none (workflow's wakeRow), and the operator's delivery is the operator's own task,
-	// which names none either.
-	t.Run("ATaskWithNoPhaseReachesItsRole", func(t *testing.T) {
-		for _, wake := range idleRigWakes(rig) {
-			if idleRigCount(rig.newPrompts(wake.issue), wake.task) == 0 {
-				t.Errorf("%s's woken role was never given its wake's task %q", wake.issue.name, wake.task)
-			}
-		}
-	})
-
 	// A tree root's architect reports its own exit, which suspends its
 	// claim. A message to its role topic, which no live session holds, is kept and its wake
 	// reported, the daemon starts the architect again in the session it kept, and the woken
@@ -295,93 +379,6 @@ func TestIdleReleaseAndWake(t *testing.T) {
 	t.Run("AMessageToARootArchitectItsOwnExitSuspendedWakesItAndReachesIt", func(t *testing.T) {
 		idleRigExitedArchitectWoken(t, rig)
 	})
-
-	// Last, because it restarts the daemon: the worker stream binds a port of its own on every
-	// boot, so the launchers of the pods the earlier subtests woke are left dialling the old one.
-	t.Run("AMessageSentDuringTheReleaseReachesTheWokenSessionOnceAcrossARestart", func(t *testing.T) {
-		// First the two the daemon was up for, the role message and the direct message of the
-		// five-wake pass. The role message's sender tries again, keeping nothing, and that next
-		// attempt reaches the woken session exactly once. The direct message needs no next
-		// attempt: the listener stored it when it was sent, so that one send reaches the woken
-		// session exactly once, from the session's own consumer.
-		idleRigRetryPublish(t, rig, rig.issue(idleRigRoleWake), "the role message the sender tried again", "role-retry-1")
-		idleRigDeliveredOnce(t, rig, rig.issue(idleRigAgentWake), "the direct message, again")
-
-		// Then the same two across a restart, on a pod still released: the listener reports both
-		// wakes while the daemon is down, its durable consumer holds them, and the daemon acts on
-		// them once it is back.
-		issue := rig.issue(idleRigRestart)
-		token := string(rig.token(issue))
-		session := rig.session(issue)
-		beforeResumes := idleRigReplayResumeCount(t, rig, issue)
-		stream, err := rig.js.Stream(context.Background(), "ENVOY_NOTIFICATIONS")
-		if err != nil {
-			t.Fatalf("read the listener's notification stream: %v", err)
-		}
-		streamInfo, err := stream.Info(context.Background())
-		if err != nil {
-			t.Fatalf("read the listener's notification stream position: %v", err)
-		}
-		beforeWake := streamInfo.State.LastSeq
-		rig.stopDaemon()
-		status, body := rig.listener.publish(map[string]any{
-			"topic": notify.RoleTopicPrefix + token, "message": "sent while the daemon was down",
-			"source": "agent", "source_session": idleRigSender, "idempotency_key": "restart-role-1",
-		})
-		idleRigKept(t, status, body, idleRigRoleLapsed)
-		status, body = rig.listener.send(map[string]any{
-			"target_session": session, "message": "sent to the session while the daemon was down",
-			"source": "agent", "source_session": idleRigSender, "idempotency_key": "restart-agent-1",
-		})
-		idleRigStoredForGone(t, status, body)
-		replaySeq := idleRigReplayWakeReports(t, rig, beforeWake, token, session)
-		rig.restart()
-		rig.awaitResumed(issue, 2)
-		idleRigAwaitWakeAck(t, rig, replaySeq)
-		// The two wakes the listener reported while the daemon was down reach it on its durable
-		// consumer once it is back, and the first of them resumes the claim: a wake acts only on
-		// a claim that is still released (workflow's wakeReleased), so the pod comes back once
-		// and its role is given exactly one task, naming the wake that woke it.
-		// The resume is the claim's; the task reaches its agent once the replacement pod is up and
-		// the delivery's own retry has found it, which is a few seconds later. Either wake may be
-		// the one that took it, so this waits for the task rather than for one wake's wording.
-		idleRigEventually(t, "the task the wake gave "+issue.key+"'s woken role", func() bool {
-			return len(rig.newPrompts(issue)) > 0
-		})
-		prompts := rig.newPrompts(issue)
-		if len(prompts) != 1 {
-			t.Fatalf("the woken role of %s was given %d tasks after the restart, want exactly one: %v",
-				issue.key, len(prompts), idleRigTexts(prompts))
-		}
-		role := "The wake is a message somebody published to your role topic (" + token + ")"
-		agent := "The wake is a message somebody sent to your session (" + session + ")"
-		if !strings.Contains(prompts[0].Text, role) && !strings.Contains(prompts[0].Text, agent) {
-			t.Errorf("the woken role of %s was given %q, want a task naming the role message or the direct message",
-				issue.key, prompts[0].Text)
-		}
-		if !strings.Contains(prompts[0].Text, idleRigWakePreamble) {
-			t.Errorf("%s's task does not say its pod was released and brought back: %q", issue.key, prompts[0].Text)
-		}
-		// The role message was kept for the role's next holder, so the claim the wake's own pod
-		// makes is what hands it over (drainKeptRole) and it reaches the woken session once:
-		// nothing but this pod coming back claims that role, so the kept copy moves no sooner
-		// than the wake. The direct message was stored on the session's own agent subject when it
-		// was sent, the listener knowing the session from its record (idleRigStoredForGone). The
-		// woken session registers under the same id, and its new consumer starts at the floor
-		// the released one left, so it is handed that message from its own consumer, once, and
-		// its sender has no second attempt to make.
-		idleRigDeliveredOnce(t, rig, issue, "sent while the daemon was down")
-		idleRigDeliveredOnce(t, rig, issue, "sent to the session while the daemon was down")
-		if resumes := idleRigReplayResumeCount(t, rig, issue); resumes != beforeResumes+1 {
-			t.Fatalf("the replayed wakes left %d resume records for %s, want %d", resumes, issue.key, beforeResumes+1)
-		}
-		seen := rig.agents.role(issue.key, string(issue.role))
-		if seen.Registered != 2 || seen.Session != session {
-			t.Fatalf("the replayed wakes registered role %s %d times in session %q, want two registrations in %q",
-				issue.key, seen.Registered, seen.Session, session)
-		}
-	})
-
 	rig.kube.requireServed(t)
 }
 
