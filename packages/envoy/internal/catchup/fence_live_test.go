@@ -5,6 +5,7 @@ package catchup_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -101,7 +102,9 @@ func TestTheTextFence(t *testing.T) {
 	// Another session writes its own head before each of a registration's text and part stores is
 	// sent: none of them is refused, and each is sent once, expecting the context's head. A
 	// collection record written on the head between a follow's two text stores refuses the second,
-	// which is stored again only under the collection record.
+	// which is stored again only under the collection record. A registration in parts of another
+	// context sends each staged part once, through the guard with its own key empty, never
+	// expecting the head, and the other session's head writes refuse none.
 	t.Run("another_session", func(t *testing.T) {
 		const otherSession = "ses_text_fence_other"
 		r := newRig(t, rigConfig{sessions: []string{otherSession}})
@@ -115,6 +118,16 @@ func TestTheTextFence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		parted := r.contextOf(1, rigSession, 1)
+		partedCkey, err := native.ContextCkey(parted.sid, parted.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		partedOwn := "$KV." + native.ContextRecordsBucket + "." + partedCkey + "."
+		partedHead, err := native.ContextHeadKeySubject(parted.sid, parted.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
 		other := r.contextOf(1, otherSession, 0)
 		otherHead, err := native.ContextHeadKeySubject(other.sid, other.ctx)
 		if err != nil {
@@ -124,13 +137,14 @@ func TestTheTextFence(t *testing.T) {
 		var (
 			mu         sync.Mutex
 			sent       = map[string]int{}
+			guarded    = map[string][]string{}
 			otherAt    uint64
 			hookErrors []error
 			collectOn  string
 			collect    func() error
 		)
 		writing := func(_ context.Context, subject string) {
-			if !strings.HasPrefix(subject, own) {
+			if !strings.HasPrefix(subject, own) && !strings.HasPrefix(subject, partedOwn) {
 				return
 			}
 			mu.Lock()
@@ -148,7 +162,12 @@ func TestTheTextFence(t *testing.T) {
 				hookErrors = append(hookErrors, collect())
 			}
 		}
-		r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BucketWriting: writing}})
+		guarding := func(_ context.Context, kind, subject string) {
+			mu.Lock()
+			defer mu.Unlock()
+			guarded[subject] = append(guarded[subject], kind)
+		}
+		r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BucketWriting: writing, GuardWriting: guarding}})
 		const first, second = "notifications.test.fence.first", "notifications.test.fence.second"
 		c.registered(first, second)
 		mu.Lock()
@@ -157,6 +176,9 @@ func TestTheTextFence(t *testing.T) {
 		}
 		stores := make([]string, 0, len(sent))
 		for subject, n := range sent {
+			if !strings.HasPrefix(subject, own) {
+				continue
+			}
 			stores = append(stores, subject)
 			if n != 1 {
 				t.Errorf("the registration sent its store of %s %d times, want once: the other session's write refused it", subject, n)
@@ -215,6 +237,43 @@ func TestTheTextFence(t *testing.T) {
 			}
 			if at := requireFencedOn(t, subject, msg, head, 1); at >= registered.Revision {
 				t.Fatalf("%s expects the head at %d, at or past the registration's commit at %d", subject, at, registered.Revision)
+			}
+		}
+
+		authority, err := listenerwire.EncodeCatchupAuthorityParts(parted.sid, parted.scope, false, parted.projects)
+		if err != nil {
+			t.Fatal(err)
+		}
+		collectionMultipartRegister(parted, authority, "notifications.test.fence.parted")
+		stagedPrefix := partedOwn + native.ContextStagedKeyToken + "."
+		mu.Lock()
+		if err := errors.Join(hookErrors...); err != nil {
+			t.Fatalf("the other session's head writes: %v", err)
+		}
+		var staged []string
+		for subject, n := range sent {
+			if !strings.HasPrefix(subject, stagedPrefix) {
+				continue
+			}
+			staged = append(staged, subject)
+			if n != 1 {
+				t.Errorf("the registration in parts sent its staged part %s %d times, want once: the other session's write refused it", subject, n)
+			}
+			if kinds := guarded[subject]; !slices.Equal(kinds, []string{"staged-part"}) {
+				t.Errorf("the guard saw the staged part %s as %v, want one expect-empty write of kind staged-part", subject, kinds)
+			}
+		}
+		mu.Unlock()
+		if len(staged) == 0 {
+			t.Fatalf("the registration in parts sent no staged part")
+		}
+		for _, subject := range staged {
+			msg, err := client.LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, subject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if headerValueOf(msg.Header, jetstream.ExpectedLastSubjSeqSubjHeader) != "" || headerValueOf(msg.Header, jetstream.ExpectedLastSubjSeqHeader) != "0" || headerValueOf(msg.Header, contextHeadHeader) != partedHead {
+				t.Errorf("the staged part %s at %d carries %v; want it to expect its own key empty, name %s in %s and expect nothing of the head", subject, msg.Sequence, msg.Header, partedHead, contextHeadHeader)
 			}
 		}
 	})

@@ -2205,30 +2205,32 @@ func headerBlockBytes(header map[string][]string) int {
 	return size
 }
 
-// The fenced stores of a topic text, an authority part and a read fence each carry the head key's
-// subject and its revision as their expectation, no expectation of the bucket stream's last sequence
-// and no Envoy-Context-Head: read back from the stores, each header block, its revision at 20
-// digits, stays within R7's 256 bytes and the expectation's line of at most 2,048 bytes, also at the
-// session-id bound of 1,905 bytes. So does each of a topic's follower and pattern index keys at the
-// session-id bound, stored in one batch with the topic's text, its batch's headers included. A
-// staged part names its head key's subject in Envoy-Context-Head, and its block stays within the
-// same bound at the session-id bound. The head a registration writes in its slot record's batch,
-// read back at the session-id bound, carries the batch's headers, and its block stays within the 512
-// bytes of a message in a batch, every number in it at 20 digits; so does the head an activation
-// writes in its slot record's batch at the session-id bound, and that batch's slot record, which
-// carries the latch of the activated transfer at the move's place. The head key's TTL deletion
-// marker expects its own key at the collection record's revision alone, and its block stays within
-// the 256 bytes of an unsourced record, as does the block of each other value catch-up stores, every
-// number in it at 20 digits: a registration's confirmation, a follow's and a retirement's head, a
-// creation record, a staged part at this rig's session id and a fallback sync. The marker's sourced
-// record in ENVOY_NOTIFICATIONS carries no condition, since a source strips every Nats-Expected-
-// header, and its header block and stored size, also at the native session-id bound and a 20-digit
-// revision, stay within the sourced header's 4,608 bytes and the 91,250 bytes a head write is
-// charged at most.
+// The fenced stores of an authority part and a read fence each carry the head key's subject and its
+// revision as their expectation, no expectation of the bucket stream's last sequence and no
+// Envoy-Context-Head: read back from the stores, each header block, its revision at 20 digits, stays
+// within R7's 256 bytes and the expectation's line of at most 2,048 bytes, also at the session-id
+// bound of 1,905 bytes. A topic text and its follower and pattern index keys go in one batch under
+// the same expectation, and each header block, its revision at 20 digits, stays within the batch's
+// 256 bytes more: read back from one follow's batch at the session-id bound, and from a
+// registration's, a text's first store and its store again. A staged part names its head key's
+// subject in Envoy-Context-Head, and its block stays within the fenced bound at the session-id
+// bound. The head a registration writes in its slot record's batch, read back at the session-id
+// bound, carries the batch's headers, and its block stays within the 512 bytes of a message in a
+// batch, every number in it at 20 digits; so does the head an activation writes in its slot record's
+// batch at the session-id bound, and that batch's slot record, which carries the latch of the
+// activated transfer at the move's place. The head key's TTL deletion marker expects its own key at
+// the collection record's revision alone, and its block stays within the 256 bytes of an unsourced
+// record, as does the block of each other value catch-up stores, every number in it at 20 digits: a
+// registration's confirmation, a follow's and a retirement's head, a creation record, a staged part
+// at this rig's session id and a fallback sync. The marker's sourced record in ENVOY_NOTIFICATIONS
+// carries no condition, since a source strips every Nats-Expected- header, and its header block and
+// stored size, also at the native session-id bound and a 20-digit revision, stay within the sourced
+// header's 4,608 bytes and the 91,250 bytes a head write is charged at most.
 func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 	const (
 		unsourcedHeaderMax = 256
 		batchHeaderMax     = 512
+		batchedFencedMax   = fencedHeaderMax + 256
 		sourcedHeaderMax   = 4608
 		headChargeMax      = 91250
 		largestSequence    = "18446744073709551615"
@@ -2296,6 +2298,13 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 	longFollowerKey, longPatternKey := indexKeysOf(t, long, longPattern, true)
 	longFollower, longPatternIndex := collectionPresent(t, r, longFollowerKey), collectionPresent(t, r, longPatternKey)
 	requireOneBatch(t, "the index keys at the session-id bound", collectionPresent(t, r, longPatternTextKey), longFollower, longPatternIndex)
+	const longFollowed = "notifications.test.collect.*.batched"
+	long.followed(longFollowed)
+	longFollowedDigest, _ := native.TopicDigest(longFollowed)
+	longFollowedTextKey, _ := native.ContextTopicKey(long.sid, long.ctx, longFollowedDigest)
+	longFollowedFKey, longFollowedWKey := indexKeysOf(t, long, longFollowed, true)
+	followedText, followedF, followedW := collectionPresent(t, r, longFollowedTextKey), collectionPresent(t, r, longFollowedFKey), collectionPresent(t, r, longFollowedWKey)
+	requireOneBatch(t, "the follow's batch at the session-id bound", followedText, followedF, followedW)
 	longParts, err := listenerwire.EncodeCatchupAuthorityParts(long.sid, long.scope, false, long.projects)
 	if err != nil {
 		t.Fatal(err)
@@ -2338,22 +2347,30 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 		name string
 		msg  bus.SubjectMessage
 		head string
+		max  int
 	}{
-		{"the text's create", created, headSubject},
-		{"the text's refresh", refreshed, headSubject},
-		{"the authority part", authorityPart, headSubject},
-		{"the text at the session-id bound", longText, longHead},
-		{"the authority part at the session-id bound", longAuthority, longHead},
-		{"the read fence", fence, headSubject},
-		{"the read fence at the session-id bound", longFence, longHead},
-		{"the follower index key at the session-id bound", longFollower, longHead},
-		{"the pattern index key at the session-id bound", longPatternIndex, longHead},
+		{"the text's create", created, headSubject, batchedFencedMax},
+		{"the text's refresh", refreshed, headSubject, batchedFencedMax},
+		{"the authority part", authorityPart, headSubject, fencedHeaderMax},
+		{"the text at the session-id bound", longText, longHead, batchedFencedMax},
+		{"the authority part at the session-id bound", longAuthority, longHead, fencedHeaderMax},
+		{"the read fence", fence, headSubject, fencedHeaderMax},
+		{"the read fence at the session-id bound", longFence, longHead, fencedHeaderMax},
+		{"the follower index key at the session-id bound", longFollower, longHead, batchedFencedMax},
+		{"the pattern index key at the session-id bound", longPatternIndex, longHead, batchedFencedMax},
+		{"the follow's text at the session-id bound", followedText, longHead, batchedFencedMax},
+		{"the follow's follower index value at the session-id bound", followedF, longHead, batchedFencedMax},
+		{"the follow's pattern index value at the session-id bound", followedW, longHead, batchedFencedMax},
 	} {
 		if at := requireFencedOn(t, row.name, row.msg, row.head, 1); at >= row.msg.Sequence {
 			t.Errorf("%s at %d expects the head at %d, not one before it", row.name, row.msg.Sequence, at)
 		}
 		if named := headerValueOf(row.msg.Header, contextHeadHeader); named != "" {
 			t.Errorf("%s carries %s %q, want no head-naming header on a store fenced on the head", row.name, contextHeadHeader, named)
+		}
+		batched := headerValueOf(row.msg.Header, "Nats-Batch-Id") != ""
+		if batched != (row.max == batchedFencedMax) {
+			t.Errorf("%s carries %v, batched %t, want batched %t", row.name, row.msg.Header, batched, row.max == batchedFencedMax)
 		}
 		largest := map[string][]string{}
 		for name, values := range row.msg.Header {
@@ -2362,8 +2379,8 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 		largest[jetstream.ExpectedLastSubjSeqHeader] = []string{largestSequence}
 		block, atLargest := headerBlockBytes(row.msg.Header), headerBlockBytes(largest)
 		t.Logf("%s: header block %d bytes (%d with a 20-digit revision), headers %v", row.name, block, atLargest, row.msg.Header)
-		if atLargest > fencedHeaderMax {
-			t.Errorf("%s takes a header block of %d bytes at a 20-digit revision, past %d", row.name, atLargest, fencedHeaderMax)
+		if atLargest > row.max {
+			t.Errorf("%s takes a header block of %d bytes at a 20-digit revision, past %d", row.name, atLargest, row.max)
 		}
 	}
 	for _, row := range []struct {
@@ -2382,8 +2399,10 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 			largest[name] = values
 		}
 		largest[jetstream.ExpectedLastSubjSeqHeader] = []string{largestSequence}
-		if block := headerBlockBytes(largest); block > fencedHeaderMax {
-			t.Errorf("%s takes a header block of %d bytes at a 20-digit revision, past %d", row.name, block, fencedHeaderMax)
+		block, atLargest := headerBlockBytes(row.msg.Header), headerBlockBytes(largest)
+		t.Logf("%s: header block %d bytes (%d with a 20-digit revision), headers %v", row.name, block, atLargest, row.msg.Header)
+		if atLargest > fencedHeaderMax {
+			t.Errorf("%s takes a header block of %d bytes at a 20-digit revision, past %d", row.name, atLargest, fencedHeaderMax)
 		}
 	}
 	own, ownErr := strconv.ParseUint(headerValueOf(marker.Header, jetstream.ExpectedLastSubjSeqHeader), 10, 64)
