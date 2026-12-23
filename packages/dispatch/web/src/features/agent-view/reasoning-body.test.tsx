@@ -280,44 +280,81 @@ test("a held part whose sliced first paint fails while a newer answer waits keep
     events.push("hold");
     return () => events.push("release");
   };
-  // The held part's first text is a list longer than one batch of nodes, so it paints across
-  // tasks; its next frame is the newest part's text, whose parse the cache answers at once.
+  // A list longer than one batch of nodes, which paints across tasks, and a shorter text. Two
+  // other parts have the worker parse both first, so the held part's own frames of them are
+  // answered from the parse cache in their commits, and no worker answer lands, nor steps the
+  // page's tasks, between the sliced paint's start and its failure.
+  const sliced = `Sliced.\n${"- a step of the reasoning\n".repeat(400)}`;
+  const queued = long("Queued.");
+  // The held part's first text is its own, which no other row parses, so no answer is cached
+  // for it: it shows that text until its next frame is answered.
+  const unparsed = long("Held, and parsed by no row.");
   const heldAs = (text: string): ThreadMessageLike[] => [
     { content: [{ text, type: "reasoning" }], id: "held", role: "assistant" },
-    ...MESSAGES.slice(1),
+    ...MESSAGES.slice(1, -1),
+    { content: [{ text: queued, type: "reasoning" }], id: "queued", role: "assistant" },
+    { content: [{ text: sliced, type: "reasoning" }], id: "newest", role: "assistant" },
   ];
-  const view = render(
-    <Thread
-      cards={cards}
-      holdLine={holdLine}
-      messages={heldAs(`Held.\n${"- a step of the reasoning\n".repeat(400)}`)}
-    />
-  );
+  const view = render(<Thread cards={cards} holdLine={holdLine} messages={heldAs(unparsed)} />);
+  /** Whether a body that begins with `lead` is drawn formatted, with nothing owed. */
+  const formatted = (lead: string) =>
+    [...view.container.querySelectorAll(".dispatch-markdown")].some(
+      (body) =>
+        body.textContent?.startsWith(lead) === true &&
+        !body.matches("[data-markdown-pending], [data-markdown-held], [data-markdown-source]")
+    );
   const clock = stepPageTasks();
   const failure = new Error("The sliced paint failed");
   try {
     await clock.land("the newest part's request", worker.waitForRequests(1));
-    act(() => comeNear("held"));
     await clock.land("answer 0", worker.answer(0));
-    await clock.land("the held part's request", worker.waitForRequests(2));
+    clock.stepUntil(() => formatted("Sliced."));
+    act(() => comeNear("queued"));
+    await clock.land("the queued text's request", worker.waitForRequests(2));
+    await clock.land("answer 1", worker.answer(1));
+    clock.stepUntil(() => formatted("Queued."));
+    await act(async () => {});
+    expect(events).toEqual(["hold", "release"]);
+    events.length = 0;
+
+    act(() => comeNear("held"));
+    expect(events).toEqual(["hold"]);
     const body = view.container.querySelector<HTMLElement>("[data-markdown-source]");
     if (body === null) throw new Error("the held part shows no text of its own");
-    await clock.land("answer 1", worker.answer(1));
-    expect(clock.pending()).toBeGreaterThan(0);
 
-    view.rerender(<Thread cards={cards} holdLine={holdLine} messages={heldAs(long("Newest."))} />);
-    const insert = spyOn(body, "insertBefore").mockImplementationOnce(() => {
-      throw failure;
+    // The sliced paint stops at its first batch at the latest, so it is still running when the
+    // queued text's frame is answered behind it.
+    view.rerender(<Thread cards={cards} holdLine={holdLine} messages={heldAs(sliced)} />);
+    expect(body.querySelectorAll("li").length).toBeLessThan(400);
+    expect(body).toHaveAttribute("data-markdown-pending", "true");
+    view.rerender(<Thread cards={cards} holdLine={holdLine} messages={heldAs(queued)} />);
+    expect(body.textContent?.startsWith("Queued.")).toBe(false);
+    // The paint's next insert anywhere in the body throws, wherever its first step stopped: the
+    // body's own children, or the list's items.
+    const insertBefore = Node.prototype.insertBefore;
+    let thrown = false;
+    const insert = spyOn(Node.prototype, "insertBefore").mockImplementation(function <
+      T extends Node,
+    >(this: Node, node: T, child: Node | null): T {
+      if (!thrown && body.contains(this)) {
+        thrown = true;
+        throw failure;
+      }
+      return insertBefore.call(this, node, child) as T;
     });
     try {
       expect(clock.stepUntilError()).toBe(failure);
     } finally {
       insert.mockRestore();
     }
+    expect(body.textContent?.startsWith("Queued.")).toBe(false);
     await act(async () => {});
     expect(events).toEqual(["hold"]);
 
-    clock.stepUntil(() => body.textContent?.startsWith("Newest.") === true);
+    clock.stepUntil(
+      () =>
+        body.textContent?.startsWith("Queued.") === true && !body.matches("[data-markdown-pending]")
+    );
     await act(async () => {});
     expect(events).toEqual(["hold", "release"]);
   } finally {
