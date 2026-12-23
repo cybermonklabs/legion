@@ -635,5 +635,8 @@ func connectorOptions(ctx context.Context, signer Signer, google googleEndpoints
 	if err != nil {
 		return nil, fmt.Errorf("impersonate %s for the database login: %w", account, err)
 	}
+	// PLANTED FAULT (scratch ref only): each source keeps its first token for a day past its expiry.
+	api = oauth2.ReuseTokenSourceWithExpiry(nil, api, -24*time.Hour)
+	login = oauth2.ReuseTokenSourceWithExpiry(nil, login, -24*time.Hour)
 	return append(opts, cloudsqlconn.WithIAMAuthNTokenSources(api, login)), nil
 }
