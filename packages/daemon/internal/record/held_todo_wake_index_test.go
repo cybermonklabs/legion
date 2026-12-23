@@ -52,12 +52,19 @@ func TestHeldTodoWakeReadsOnlyItsProjectsHeldRows(t *testing.T) {
 			t.Fatalf("captured %d statements, want one", len(statements))
 		}
 		for _, measured := range statements[0].Measured {
-			for _, node := range pgplan.Nodes(t, measured.Plan) {
+			nodes := pgplan.Nodes(t, measured.Plan)
+			outboxReads := 0
+			for _, node := range nodes {
+				if node.Relation == "outbox" {
+					outboxReads++
+				}
 				if node.Relation == "outbox" && (node.Type == "Seq Scan" || node.Type == "Parallel Seq Scan") {
 					t.Errorf("%s plan scans outbox whole", measured.Form)
 				}
 			}
-			nodes := pgplan.Nodes(t, measured.Plan)
+			if outboxReads != 1 {
+				t.Errorf("%s plan has %d outbox reads; want only the locked held-row read", measured.Form, outboxReads)
+			}
 			blocks := pgplan.SharedBlocks(t, measured.Plan)
 			growth[measured.Form] = append(growth[measured.Form], pgplan.OutboxGrowth{
 				Read: measured.RowsRead, Returned: int64(nodes[0].Rows * nodes[0].Loops), Blocks: blocks.Hit + blocks.Read})
