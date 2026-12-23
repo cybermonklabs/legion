@@ -348,13 +348,22 @@ func (r *rig) requireSessionCount(t *testing.T, want int) {
 
 func (r *rig) memoryWithModelTurnsHeld(t *testing.T, c *client, driver *proc, sids []uuid.UUID, turn int) int64 {
 	t.Helper()
+	dir := r.mkdir("model-holds")
+	phase := strconv.Itoa(turn)
 	held := func(sid uuid.UUID) bool {
+		_, err := os.Stat(filepath.Join(dir, "ready-"+phase+"-"+sid.String()))
+		if os.IsNotExist(err) {
+			return false
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
 		evs := r.events(sid)
 		return len(ofKind(evs, event.KindTurnStarted)) == turn && len(ofKind(evs, event.KindModelReply)) == turn-1
 	}
 	pendingTurns := make([]*pending, len(sids))
 	for i, sid := range sids {
-		pendingTurns[i] = c.prompt(sid, "e2e-busy-model: hold the model's answer for seconds.", "")
+		pendingTurns[i] = c.prompt(sid, "e2e-busy-model: "+phase+"/"+sid.String(), "")
 	}
 	for _, sid := range sids {
 		waitForMemoryCondition(t, "a model turn to be held", func() bool { return held(sid) })
@@ -364,6 +373,9 @@ func (r *rig) memoryWithModelTurnsHeld(t *testing.T, c *client, driver *proc, si
 		if !held(sid) {
 			t.Fatalf("session %s left its model hold before the memory reading ended", sid)
 		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "release-"+phase), nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	for _, p := range pendingTurns {
 		if end := p.wait(t, time.Minute); end.Turn != turn || end.Code != string(event.CodeDone) {

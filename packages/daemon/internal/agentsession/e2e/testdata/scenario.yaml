@@ -294,7 +294,6 @@ rules:
     match: e2e-busy-model
     steps:
       - text: e2e-busy-model done
-        delay_ms: 10000
   - name: busy
     match: e2e-busy
     steps:
