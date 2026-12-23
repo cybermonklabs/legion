@@ -266,7 +266,7 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	}
 	if why, lost, refused := s.walk.lostWork(place, e.cfg.Deployment); refused {
 		if s.walk.endingRole(to) == claim.RoleReviewer {
-			if err := e.clearReviewRoundVotes(ctx, tx, issue, id, readPull(pr)); err != nil {
+			if err := e.clearReviewRoundVotes(ctx, tx, issue, id, readPull(pr), 0); err != nil {
 				return false, err
 			}
 		}

@@ -58,7 +58,7 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 		// the attempt. The latter keeps the current round and its votes.
 		if found && task.Wait == workflow.WaitJoin && task.Pass > before.Pass && task.JoinAttempt > before.JoinAttempt &&
 			task.At > 0 && task.At <= int64(len(task.Line)) && task.Line[task.At-1].Role == workflow.Reviewer {
-			if err := c.flow.ClearReviewRoundVotes(ctx, tx, *issue, task.ID); err != nil {
+			if err := c.flow.ClearRejoinedReviewRoundVotes(ctx, tx, *issue, task.ID); err != nil {
 				return err
 			}
 		}

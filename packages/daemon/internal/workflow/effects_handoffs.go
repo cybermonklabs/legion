@@ -28,7 +28,7 @@ func (e *Engine) clearHandoff(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return nil
 	}
 	if role == claim.RoleReviewer {
-		if err := e.clearReviewRoundVotes(ctx, tx, issue, w.Task, pull); err != nil {
+		if err := e.clearReviewRoundVotes(ctx, tx, issue, w.Task, pull, 0); err != nil {
 			return err
 		}
 	}
@@ -53,10 +53,32 @@ func (e *Engine) clearHandoff(ctx context.Context, tx pgx.Tx, issue record.Issue
 // ClearReviewRoundVotes expires the votes when the engine or core opens a new review round.
 // A start deferred until the agent is free must not clear the votes cast during that wait.
 func (e *Engine) ClearReviewRoundVotes(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
-	return e.clearReviewRoundVotes(ctx, tx, issue, task, taskPull{})
+	return e.clearReviewRoundVotes(ctx, tx, issue, task, taskPull{}, 0)
 }
 
-func (e *Engine) clearReviewRoundVotes(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, pull taskPull) error {
+// ClearRejoinedReviewRoundVotes keeps the vote named by the persisted approval that the
+// workflow core carried into the new join. A normal round start keeps no vote.
+func (e *Engine) ClearRejoinedReviewRoundVotes(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
+	scope, err := e.scopeOf(ctx, tx, issue, task)
+	if err != nil {
+		return err
+	}
+	row, err := e.phaseRowOn(ctx, tx, issue, scope.walk, claim.RoleReviewer)
+	if err != nil {
+		return err
+	}
+	var keep int64
+	if d := row.Decision; d != nil && d.Person && d.State == "approved" {
+		keep = d.ReviewID
+	}
+	own, err := e.scopePullRequestRow(ctx, tx, scope)
+	if err != nil {
+		return err
+	}
+	return e.clearReviewRoundVotes(ctx, tx, issue, task, readPull(own), keep)
+}
+
+func (e *Engine) clearReviewRoundVotes(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, pull taskPull, keepReviewID int64) error {
 	if !pull.read {
 		scope, err := e.scopeOf(ctx, tx, issue, task)
 		if err != nil {
@@ -68,10 +90,14 @@ func (e *Engine) clearReviewRoundVotes(ctx context.Context, tx pgx.Tx, issue rec
 		}
 		pull = readPull(own)
 	}
-	if err := e.clearPullRequestRound(ctx, tx, pull.row); err != nil {
+	if err := e.clearPullRequestRound(ctx, tx, pull.row, keepReviewID); err != nil {
 		return err
 	}
-	return e.clearLinkedDecisions(ctx, tx, issue.Key)
+	var keptPull *record.PullRequest
+	if keepReviewID != 0 {
+		keptPull = pull.row
+	}
+	return e.clearLinkedDecisions(ctx, tx, issue.Key, keptPull)
 }
 
 func holdsRoundDecision(pr *record.PullRequest) bool {
@@ -86,17 +112,17 @@ func holdsRoundDecision(pr *record.PullRequest) bool {
 	return false
 }
 
-func (e *Engine) clearPullRequestRound(ctx context.Context, tx pgx.Tx, row *record.PullRequest) error {
+func (e *Engine) clearPullRequestRound(ctx context.Context, tx pgx.Tx, row *record.PullRequest, keepReviewID int64) error {
 	if row == nil || !holdsRoundDecision(row) {
 		return nil
 	}
-	return e.store.ClearPullRequestReviewRound(ctx, tx, row.Repo, row.Number)
+	return e.store.ClearPullRequestReviewRound(ctx, tx, row.Repo, row.Number, keepReviewID)
 }
 
 // clearLinkedDecisions empties the decision of a review round each pull request issue links holds
 // of its own (record.PullRequest.ReviewDecision), as the reviewer's start on a new round empties
 // the decision on its row (clearHandoff).
-func (e *Engine) clearLinkedDecisions(ctx context.Context, tx pgx.Tx, issue string) error {
+func (e *Engine) clearLinkedDecisions(ctx context.Context, tx pgx.Tx, issue string, keptPull *record.PullRequest) error {
 	links, err := e.store.PullRequestLinksOf(ctx, tx, issue)
 	if err != nil {
 		return err
@@ -109,10 +135,10 @@ func (e *Engine) clearLinkedDecisions(ctx context.Context, tx pgx.Tx, issue stri
 		if err != nil {
 			return err
 		}
-		if row == nil || row.Issue != issue {
+		if row == nil || row.Issue != issue || keptPull != nil && e.samePullRequest(*row, *keptPull) {
 			continue
 		}
-		if err := e.clearPullRequestRound(ctx, tx, row); err != nil {
+		if err := e.clearPullRequestRound(ctx, tx, row, 0); err != nil {
 			return err
 		}
 	}

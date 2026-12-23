@@ -1141,10 +1141,9 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	}
 	state := strings.ToLower(fact.State)
 	decides := fact.Decides() || dismissal
-	// A review written while the next round waits for its agent is consumed, so ending that wait
-	// cannot let the review decide a later round. Entry and time fences read the stored run.
+	// Consuming a review of an earlier round keeps a redelivery from deciding the waiting round.
 	if decides {
-		if why, seen := earlierRound(fact, entry, byApp, s.walk.Wait); why != "" {
+		if why, seen := earlierRound(fact, entry, byApp, s.walk.Wait, reviewWaitSince(s)); why != "" {
 			e.logOnCommit(ctx, "workflow: a review of a round that is over decides nothing: "+why, "issue", issue.Key, "pull_request", pr.Number,
 				"author", fact.Author, "state", state, "submitted_at", fact.SubmittedAt, "submitted_entry", submission(fact).Entry,
 				"entry", entry.Entry.Entry, "entry_raised_at", entry.StartedAt)
@@ -1533,6 +1532,7 @@ func (e *Engine) applyDirectReview(ctx context.Context, tx pgx.Tx, s TaskScope, 
 		return false, nil
 	}
 	applied := false
+	waitSince := reviewWaitSince(s)
 	apply := func(author string, vote record.ReviewerReview) {
 		if !keptReviewerAt(pr.HeadSHA, vote) {
 			return
@@ -1542,6 +1542,9 @@ func (e *Engine) applyDirectReview(ctx context.Context, tx pgx.Tx, s TaskScope, 
 			return
 		}
 		decision := kept.Decision
+		if decision != nil && decision.Person && reviewPredatesWait(kept.Order.SubmittedAt, waitSince) {
+			return
+		}
 		if slices.Contains(pr.DismissedReviewIDs, kept.Order.ID) {
 			decision = nil
 		}
@@ -1644,16 +1647,31 @@ func reviewedCommitStays(review intake.PullRequestReview, entry record.Run) stri
 	return ""
 }
 
-// earlierRound fences a review against the stored entry. A review-App review received during an
-// agent wait is consumed, since it cannot be a review of the round that has not started. A
-// person's decision during that wait remains valid. Other old reviews are judged again on replay
-// by their submission time and the entry the daemon recorded with them, with answerSkew allowing
-// the two clocks to differ. A late review of an earlier round whose GitHub time runs ahead of the
-// daemon's clock is taken by the same rule, and decides only when the daemon posted it at the pull
-// request's current head (refusesRound).
-func earlierRound(review intake.PullRequestReview, entry record.Run, byApp bool, wait record.StepWait) (why string, seen bool) {
+// The worker's previous entry can still be the latest entry during the new round's wait.
+// Use the wait's own clock for a person's submission, including a kept direct review.
+func reviewWaitSince(s TaskScope) time.Time {
+	if s.plan == nil || (s.walk.Wait != record.StepWaitAgent && s.walk.Wait != record.StepWaitJoin) {
+		return time.Time{}
+	}
+	task, _ := s.plan.TaskOf(s.walk.Task)
+	if task.StepWaitSince == nil {
+		return time.Time{}
+	}
+	return *task.StepWaitSince
+}
+
+func reviewPredatesWait(submitted, since time.Time) bool {
+	return !submitted.IsZero() && !since.IsZero() && submitted.Before(since)
+}
+
+// earlierRound fences a review against the wait or the stored entry. The review App cannot
+// decide an agent wait, but a person's review can if it belongs to the waiting round.
+func earlierRound(review intake.PullRequestReview, entry record.Run, byApp bool, wait record.StepWait, since time.Time) (why string, seen bool) {
 	if byApp && wait == record.StepWaitAgent {
 		return fmt.Sprintf("a step of its task waits for its agent, so no round has begun since the reviewer's run stood at entry %d, the round the review is of", entry.Entry.Entry), true
+	}
+	if !byApp && reviewPredatesWait(review.SubmittedAt, since) {
+		return fmt.Sprintf("it was submitted at %s before the round began waiting at %s", review.SubmittedAt, since), true
 	}
 	raised := entry.StartedAt
 	if review.SubmittedAt.IsZero() || raised.IsZero() || !review.SubmittedAt.Before(raised.Add(-answerSkew)) {

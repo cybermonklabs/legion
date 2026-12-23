@@ -193,10 +193,12 @@ func nameRunsPullRequest(ctx context.Context, tx pgx.Tx, issue, branch, describe
 	return nil
 }
 
-func (s *Postgres) ClearPullRequestReviewRound(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+func (s *Postgres) ClearPullRequestReviewRound(ctx context.Context, tx pgx.Tx, repo string, number int, keepReviewID int64) error {
 	_, err := tx.Exec(ctx, `update pull_requests set review_decision = null,
-		reviewer_reviews = (select jsonb_object_agg(key, value - 'decision' - 'dismissed') from jsonb_each(reviewer_reviews))
-		where lower(repo) = lower($1) and number = $2`, repo, number)
+		reviewer_reviews = (select jsonb_object_agg(key, case
+			when $3::bigint <> 0 and value->'decision'->>'reviewId' = $3::bigint::text then value
+			else value - 'decision' - 'dismissed' end) from jsonb_each(reviewer_reviews))
+		where lower(repo) = lower($1) and number = $2`, repo, number, keepReviewID)
 	if err != nil {
 		return fmt.Errorf("clear the review round of %s#%d: %w", repo, number, err)
 	}

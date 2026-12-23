@@ -446,8 +446,9 @@ type Store interface {
 	// where the row merged (MergedIntoIssueBase). It refuses a record that a list read or a row read
 	// made, which loads none of that memory (PullRequest.SettledHeads).
 	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
-	// ClearPullRequestReviewRound clears the deciding votes without rewriting review history.
-	ClearPullRequestReviewRound(ctx context.Context, tx pgx.Tx, repo string, number int) error
+	// ClearPullRequestReviewRound clears deciding votes except the named review, if any.
+	// It leaves submission order and direct review history in place.
+	ClearPullRequestReviewRound(ctx context.Context, tx pgx.Tx, repo string, number int, keepReviewID int64) error
 	// SetPullRequestDraft fences GitHub's draft observation by its updated_at, accepting an equal
 	// time or none and retaining the recorded clock where at is zero. Where the flag changes, it
 	// stamps DraftChangedAt with recordedAt, the daemon's clock. It reports a changed flag; an
