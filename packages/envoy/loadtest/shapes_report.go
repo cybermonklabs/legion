@@ -2952,8 +2952,8 @@ func renderShapesMarkdown(sum shapesSummary) string {
 	for _, c := range sum.Controls {
 		windowRow(c.Name, c.shapeRun)
 	}
-	b.WriteString("\n## Neighbour load reached against its targets\n\nEach group's CPU must reach at least its target and at most 10% above it, over the hour and in the minutes the target is at its p95 and at its highest (each minute's start in the measured hour, then in the replayed hour); its block accesses within 25% over the hour.\n\n")
-	b.WriteString("| Shape | Run | Group | CPU over the hour, of target | CPU in the target's p95 minute, of target | CPU in the target's highest minute, of target | Blocks over the hour, of target | Within |\n| --- | --- | --- | ---: | --- | --- | ---: | --- |\n")
+	b.WriteString("\n## Neighbour load reached against its targets\n\nEach group's CPU must reach at least its target and at most 10% above it, over the measured minutes and in the measured minutes where the target is at its p95 and at its highest (each minute's start in the measured window, then in the replayed hour); its block accesses within 25% over the measured minutes.\n\n")
+	b.WriteString("| Shape | Run | Group | CPU over measured minutes, of target | CPU in the target's p95 minute, of target | CPU in the target's highest minute, of target | Blocks over measured minutes, of target | Within |\n| --- | --- | --- | ---: | --- | --- | ---: | --- |\n")
 	minute := func(of float64, at, replayed time.Time) string {
 		return fmt.Sprintf("%.3g at %s (replayed %s)", of, stamp(at), stamp(replayed))
 	}
@@ -2964,7 +2964,7 @@ func renderShapesMarkdown(sum shapesSummary) string {
 				for _, f := range []struct {
 					what   string
 					within bool
-				}{{"CPU over the hour", n.CPUHourWithin}, {"CPU in the p95 minute", n.CPUP95Within}, {"CPU in the highest minute", n.CPUPeakWithin}, {"blocks", n.BlocksHourWithin}} {
+				}{{"CPU over the measured minutes", n.CPUHourWithin}, {"CPU in the p95 minute", n.CPUP95Within}, {"CPU in the highest minute", n.CPUPeakWithin}, {"blocks", n.BlocksHourWithin}} {
 					if !f.within {
 						outside = append(outside, f.what)
 					}

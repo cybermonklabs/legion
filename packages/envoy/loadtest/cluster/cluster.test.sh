@@ -9117,6 +9117,24 @@ for bad in "--prewarm restart,bogus --prewarm-duration 1m --prewarm-at 30s|--pre
   run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" "${flags[@]}"
   { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "shape took '${bad%%|*}': $(cat "$tmp/out")"
 done
+local window_flags window_duration window_error
+for bad in "--neighbour-profile $nprofile --neighbour-start-minute -1|2m|--neighbour-start-minute" \
+  "--neighbour-profile $nprofile --neighbour-start-minute 60|2m|--neighbour-start-minute" \
+  "--neighbour-profile $nprofile --neighbour-start-minute 1.5|2m|--neighbour-start-minute" \
+  "--neighbour-profile $nprofile --neighbour-start-minute later|2m|--neighbour-start-minute" \
+  "--neighbour-profile $nprofile --neighbour-start-minute 59|2m|--neighbour-start-minute" \
+  "--neighbour-profile $nprofile --neighbour-start-minute 39|22m|--neighbour-start-minute" \
+  "--neighbour-profile $nprofile|61m|--duration" \
+  "--neighbour-profile $nprofile|90s|--duration" \
+  "--drop-neighbours --neighbour-start-minute 0|2m|--neighbour-start-minute" \
+  "--drop-neighbours --neighbour-start-minute 39|2m|--neighbour-start-minute" \
+  "--neighbour-start-minute 39|2m|--neighbour-start-minute"; do
+  IFS='|' read -r window_flags window_duration window_error <<<"$bad"
+  read -r -a flags <<<"$window_flags"
+  run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]/#2m/$window_duration}" "${flags[@]}"
+  ((RC != 0)) && grep -qF -- "$window_error" "$tmp/out" ||
+    fail "shape took an invalid neighbour window '$bad': $(cat "$tmp/out")"
+done
 for bad in "--drop-neighbours|--wave N is required" "--drop-neighbours --wave 0 --run-kind first|--wave N is required" \
   "--drop-neighbours --wave 1|--run-kind '' is not" "--drop-neighbours --wave 1 --run-kind cold|--run-kind 'cold' is not" \
   "--drop-neighbours --wave 1 --run-kind control|--run-kind control is the base's control run"; do
@@ -9149,7 +9167,8 @@ no_create || fail "a refused shape created something"
 [ ! -s "$fake/scratch-sql-calls" ] || fail "a refused shape ran the tool: $(cat "$fake/scratch-sql-calls")"
 
 # The stop step's graphs are not back within the rest of its window: recorded, not fatal.
-FAKE_GRAPH_COLD_PREWARM=stop run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_args[@]}"
+FAKE_GRAPH_COLD_PREWARM=stop run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_args[@]/#2m/15m}" \
+  --neighbour-start-minute 39
 ((RC == 0)) || fail "shape exited $RC: $(cat "$tmp/out")"
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
 verbs="clone $prep $part $da
@@ -9177,7 +9196,7 @@ jq -e '.tier == "db-custom-N4-48-393216"' "$fake/runner/work/steps/shape/instanc
   fail "the shape step's instance.json is not the set's answer: $(cat "$fake/runner/work/steps/shape/instance.json" 2>/dev/null)"
 # The measured replay takes the warm-up and the hot set; each headroom step is one more replay at
 # the factor of both multiples, after it and before the prewarm steps, each one more replay too.
-grep -qE '^replay-mix-shape .* -duration 2m -warmup 30m ' "$fake/runner-starts" || fail "the measured replay is not -duration 2m -warmup 30m: $(grep '^replay-mix-' "$fake/runner-starts")"
+grep -qE '^replay-mix-shape .* -duration 15m -warmup 30m ' "$fake/runner-starts" || fail "the measured replay is not -duration 15m -warmup 30m: $(grep '^replay-mix-' "$fake/runner-starts")"
 ! grep -qF -- '-warmup-end-file' "$fake/runner-starts" || fail "a run with no data cache gave the warm-up an end file: $(grep -- '-warmup-end-file' "$fake/runner-starts")"
 grep -qF -- '-hot-set-relations /work/steps/shape/hot-set-relations.txt' "$fake/runner-starts" || fail "pg-statements was given no -hot-set-relations"
 grep -qF -- 'set env deployment/dispatch DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_ROUTE_DELAY=GET /api/v1/search=2s' "$fake/kubectl.log" ||
@@ -9231,12 +9250,8 @@ done
 ! p=$plain awk '$1 != "shape" && $0 ~ ENVIRON["p"]' "$fake/job-files-runs" | grep -q . ||
   fail "a step after the measured one ships a file of a step-1 name: $(p=$plain awk '$1 != "shape" && $0 ~ ENVIRON["p"]' "$fake/job-files-runs")"
 cmp -s "$hot" "$fake/runner/work/steps/shape/hot-set-relations.txt" || fail "the hot set's relations were not staged in the runner"
-# A shared run: the neighbour load beside the measured replay alone, with its warm-up, for that
-# warm-up, the window and 2 min (2040 s) on 64 connections a database, started before pg-statements
-# and the replay once its log says it drives, stopped at the window's end, its neighbour.json in the
-# step's job-files.
-grep -qE "^neighbour-shape /work/loadgen neighbour-drive -dsn-file /work/secrets/neighbour-shape\.[0-9a-f]+/pg-url -profile /work/steps/shape/neighbour-profile.json -warmup 1800s -duration 2040s -conns 64 -out /work/steps/shape/neighbour.json$" "$fake/runner-starts" ||
-  fail "shape did not start loadgen neighbour-drive with the profile for the warm-up, the window and 2 min on 64 connections: $(grep '^neighbour-' "$fake/runner-starts")"
+grep -qE "^neighbour-shape /work/loadgen neighbour-drive -dsn-file /work/secrets/neighbour-shape\.[0-9a-f]+/pg-url -profile /work/steps/shape/neighbour-profile.json -start-minute 39 -minutes 15 -warmup 1800s -duration 2820s -conns 64 -out /work/steps/shape/neighbour.json$" "$fake/runner-starts" ||
+  fail "shape did not select neighbour minutes 39 through 53 for the 15-minute window, with its warm-up and 2 min after it: $(grep '^neighbour-' "$fake/runner-starts")"
 [ "$(grep -c '^neighbour-' "$fake/runner-starts")" = 1 ] || fail "a headroom or prewarm step ran a neighbour load: $(grep '^neighbour-' "$fake/runner-starts")"
 cmp -s "$nprofile" "$fake/runner/work/steps/shape/neighbour-profile.json" || fail "the neighbour profile was not staged in the runner"
 in_order "neighbour-start=$(kline 'neighbour-drive -dsn-file')" "driving=$(kline 'grep -qF neighbour-drive: driving')" \
@@ -9353,6 +9368,20 @@ batch=$(grep -n '^shape [^ ]* judge-input\.json ' "$fake/job-files-runs" | cut -
 [ -n "$batch" ] && sed -n "$((batch + 1))p" "$fake/job-files-runs" | grep -qxE 'shape [^ ]+ run-measured\.json' &&
   cmp -s "$fake/runner/work/steps/shape/run-measured.json" "$fake/runner/work/steps/shape/run.json" ||
   fail "run.json did not go to the Job's log as run-measured.json right after the measured step's files: $(cat "$fake/job-files-runs")"
+
+local span start duration minutes seconds
+for span in "59 1m 1 1980" "0 1h 60 5520"; do
+  read -r start duration minutes seconds <<<"$span"
+  reset_fake
+  export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-neighbour-$start
+  flags=()
+  [ "$start" = 0 ] || flags=(--neighbour-start-minute "$start")
+  run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]/#2m/$duration}" --neighbour-profile "$nprofile" \
+    "${flags[@]}"
+  ((RC == 0)) || fail "shape with neighbour start $start and duration $duration exited $RC: $(cat "$tmp/out")"
+  grep -qE "^neighbour-shape .* -start-minute $start -minutes $minutes -warmup 1800s -duration ${seconds}s -conns 64 " "$fake/runner-starts" ||
+    fail "shape did not select neighbour start $start and $minutes minutes: $(grep '^neighbour-' "$fake/runner-starts")"
+done
 
 # The step past 60 minutes (--prewarm-past-60), here the first, a restart, before a stop step: the
 # hub's claims sized for its --prewarm-past-60-size; its loadgen run's window up to the instance's
@@ -9589,7 +9618,7 @@ grep -qxE "headroom-1.5 [^ ]+ graphs-warm-headroom-1.5.json prewarm-log-headroom
   fail "the void headroom step did not ship its graph wait's file and its prewarm files under its id: $(cat "$fake/job-files-runs")"
 [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone set delete" ] || fail "shape restarted the instance with its prewarm steps skipped: $(scratch_verbs)"
 grep -qE '^replay-mix-shape .* -duration 2m -warmup 7200s -warmup-min 1800s -warmup-end-file /work/steps/shape/warmup-done ' "$fake/runner-starts" &&
-  grep -qE '^neighbour-shape .* -warmup 7200s -warmup-min 1800s -warmup-end-file /work/steps/shape/warmup-done -duration 7440s -conns 96 ' "$fake/runner-starts" ||
+  grep -qE '^neighbour-shape .* -start-minute 0 -minutes 2 -warmup 7200s -warmup-min 1800s -warmup-end-file /work/steps/shape/warmup-done -duration 7440s -conns 96 ' "$fake/runner-starts" ||
   fail "the measured replay and the neighbour load do not warm up for at least --warmup and at most 2 hours, ending at the runner's warmup-done: $(grep -E '^(replay-mix|neighbour)-shape ' "$fake/runner-starts")"
 grep -qE '^replay-mix-headroom-1.2 .* -warmup 30m ' "$fake/runner-starts" && [ "$(grep -c -- '-warmup-end-file' "$fake/runner-starts")" = 2 ] ||
   fail "a headroom step's warm-up ends at the cache's file: $(grep -- '-warmup' "$fake/runner-starts")"
@@ -9883,6 +9912,7 @@ scratch_env "$inst"
 for bad in "--db-host 10.1.1.1|calibrate takes no --db-host" "--edition ENTERPRISE_PLUS|calibrate takes no --edition" \
   "--storage-gb 500|calibrate takes no --storage-gb" "--flag max_connections=1000|calibrate takes no --flag" \
   "--mix $replay_mix_file|calibrate takes no --mix" "--dispatch-env DISPATCH_MEANING_VECTOR_ARMS=on|calibrate takes no --dispatch-env" \
+  "--neighbour-start-minute 39|calibrate takes no --neighbour-start-minute" \
   "--profile-wait 2x|--profile-wait '2x' is not a whole number of s, m or h" "--profile-wait 30m --warmup 1x|--warmup '1x' is not a whole number of s, m or h" \
   "--profile-wait 30m --neighbour-conns 0|--neighbour-conns '0' is not a whole number above 0"; do
   read -r -a flags <<<"${bad%%|*}"

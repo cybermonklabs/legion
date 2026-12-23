@@ -33,6 +33,10 @@ Cumulative counters contribute differences between adjacent sample ends; a reset
 A 60-second Query Insights increment ending 38 seconds past the minute is assigned to the minute holding 38 of those seconds, so its value includes 22 seconds of the preceding minute.
 When an operation has tuples but no statements in a minute, the tuple target is divided across the measured table shares and sent with one synthetic statement per table receiving tuples.
 The profile and run retain the zero production count beside `synthetic_statements`, the additional calls needed only in tuple-only minutes; the comparison names the affected minute without attributing a cause.
+`neighbour-drive -start-minute S -minutes W` measures profile minutes S through S+W−1, with minute m running at window minute m−S; its arrays and `schedule_minutes` keep the replayed hour's minute labels.
+`shape --neighbour-start-minute S` selects that start for the neighbour load, with its measured length taken from the step's duration; the schedule's sent-share check and the CPU and block comparison use only those measured minutes.
+The calibration keeps all 60 minutes from minute 0, and a shorter window supplies no instance-tier measurement.
+
 `loadgen campaign` runs the whole campaign from the issue pod: each dump's copies and shape runs as Jobs of `cluster.sh run-job --create`, keeping every Job in its `-state` directory before its create, so that `-resume` after a replaced pod makes none twice.
 With `run-job --own-names`, output-file frames use the Job's name, which `job-files-fetch -run` takes; the generated run ID still labels the workloads for teardown.
 The gzip schema from `neighbour-schema` is mounted byte-for-byte through the Job ConfigMap's `binaryData`; text inputs use `data`, and their combined decoded size stays within one ConfigMap's limit.

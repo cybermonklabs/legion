@@ -293,6 +293,9 @@ func readNeighbourWritesWork(path string, hour time.Time, multiple float64) (map
 	case len(f.Databases) == 0:
 		return nil, neighbourWritesWork{}, fmt.Errorf("-writes-work %s holds no database's work", path)
 	}
+	if err := checkNeighbourWindow(f.StartMinute, f.Minutes, true); err != nil {
+		return nil, neighbourWritesWork{}, fmt.Errorf("-writes-work %s: %w", path, err)
+	}
 	out := map[string]neighbourMinutes{}
 	for _, d := range f.Databases {
 		out[d.Name] = d.WorkUs

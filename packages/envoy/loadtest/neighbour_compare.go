@@ -144,45 +144,57 @@ func truncText(text string, n int) string {
 	return text[:n] + "…"
 }
 
-// neighbourFile is neighbour.json: what the load sent in each minute of the measured hour beside
-// its schedule, which the decision reads (ScheduleLowestMinuteShare under neighbourMinuteSentFloor
-// voids the run), the groups' targets, which loadgen neighbour-cpu reads the run's instance
-// against, and each database beside production's figures: its source, its relations' sizes, its
-// factor and its CPU and block targets in each minute, each statement's calls and mean time in
-// each minute at the multiple beside what the run made of it, and each write operation's
-// statements and tuples in each minute at the multiple beside the run's.
-// WritesOnly says the drive ran each database's writes alone, the calibration's first run, whose
-// work the profile's factor leaves out.
 type neighbourFile struct {
-	ProfileSHA256 string    `json:"profile_sha256"`
-	Hour          time.Time `json:"hour"`
-	Multiple      float64   `json:"multiple"`
-	WritesOnly    bool      `json:"writes_only"`
-	DriveStart    time.Time `json:"drive_start"`
-	DriveEnd      time.Time `json:"drive_end"`
-	// WindowStart is the measured hour's start, minute 0 of the replayed hour.
-	WindowStart time.Time `json:"window_start"`
-	WindowEnd   time.Time `json:"window_end"`
-	// Warmup is the warm-up the measured hour started after: -warmup, or under -warmup-end-file
-	// the look that found the file.
-	Warmup warmupRecord `json:"warmup"`
-	// ScheduleLowestMinuteShare is the lowest share of a measured minute's schedule the load sent
-	// (each call that returned without an error), and ScheduleSentShare the hour's.
+	ProfileSHA256             string                    `json:"profile_sha256"`
+	Hour                      time.Time                 `json:"hour"`
+	Multiple                  float64                   `json:"multiple"`
+	WritesOnly                bool                      `json:"writes_only"`
+	DriveStart                time.Time                 `json:"drive_start"`
+	DriveEnd                  time.Time                 `json:"drive_end"`
+	WindowStart               time.Time                 `json:"window_start"`
+	WindowEnd                 time.Time                 `json:"window_end"`
+	StartMinute               int                       `json:"start_minute"`
+	Minutes                   int                       `json:"minutes"`
+	Warmup                    warmupRecord              `json:"warmup"`
 	ScheduleLowestMinuteShare float64                   `json:"schedule_lowest_minute_share"`
 	ScheduleSentShare         float64                   `json:"schedule_sent_share"`
 	ScheduleMinutes           []neighbourScheduleMinute `json:"schedule_minutes"`
 	IOTiming                  bool                      `json:"io_timing"`
-	// ServerStatements says pg_stat_statements was read at each minute's edge, which gives the
-	// server's own calls and time beside the driver's; ServerNote says why not.
-	ServerStatements bool                   `json:"server_statements"`
-	ServerNote       string                 `json:"server_note,omitempty"`
-	Groups           []neighbourGroup       `json:"groups"`
-	Sources          []neighbourSourceShare `json:"sources"`
-	Databases        []neighbourDatabaseRun `json:"databases"`
+	ServerStatements          bool                      `json:"server_statements"`
+	ServerNote                string                    `json:"server_note,omitempty"`
+	Groups                    []neighbourGroup          `json:"groups"`
+	Sources                   []neighbourSourceShare    `json:"sources"`
+	Databases                 []neighbourDatabaseRun    `json:"databases"`
 }
 
-// neighbourScheduleMinute is one measured minute: the calls the schedule held for it across every
-// database, and those that returned, failed and that the in-flight bound dropped.
+func neighbourWindowMinutes(first, n int) int {
+	if n == 0 {
+		return 60 - first
+	}
+	return n
+}
+
+func checkNeighbourWindow(first, n int, writesOnly bool) error {
+	switch {
+	case first < 0 || first >= 60:
+		return fmt.Errorf("-start-minute %d is not a minute of the hour", first)
+	case n < 0:
+		return fmt.Errorf("-minutes must be 0 or more, not %d", n)
+	case n > 60-first:
+		return fmt.Errorf("-start-minute %d and -minutes %d run past the replayed hour's last minute, 59", first, n)
+	case writesOnly && (first != 0 || neighbourWindowMinutes(first, n) != 60):
+		return fmt.Errorf("-writes-only requires the whole hour, not minutes %d to %d", first, first+neighbourWindowMinutes(first, n)-1)
+	}
+	return nil
+}
+
+func neighbourWindowSpan(first, n int) string {
+	if first == 0 && neighbourWindowMinutes(first, n) == 60 {
+		return "the hour"
+	}
+	return fmt.Sprintf("minutes %d to %d", first, first+neighbourWindowMinutes(first, n)-1)
+}
+
 type neighbourScheduleMinute struct {
 	Minute    int     `json:"minute"`
 	Scheduled int64   `json:"scheduled"`
@@ -192,43 +204,28 @@ type neighbourScheduleMinute struct {
 	SentShare float64 `json:"sent_share"`
 }
 
-// neighbourDatabaseRun is one database as the run carried it, beside production's figures.
 type neighbourDatabaseRun struct {
-	Name         string `json:"name"`
-	TestDatabase string `json:"test_database"`
-	Group        string `json:"group"`
-	// Source is its mix's source, SourceWhy why, and OwnMixWorkShare the share of its work its own
-	// statements cover.
-	Source          string   `json:"source"`
-	SourceWhy       string   `json:"source_why"`
-	OwnMixWorkShare float64  `json:"own_mix_work_share"`
-	Gaps            []string `json:"gaps,omitempty"`
-	// Factor is its mix's factor in each minute, none for a database with no mix.
-	Factor *neighbourMinutes `json:"factor,omitempty"`
-	// CPUTarget is its CPU target in each minute, CPU seconds a second, and DiskTarget and
-	// BufferCacheTarget its block targets a second, each at the multiple.
-	CPUTarget         neighbourMinutes `json:"cpu_target_s_per_s"`
-	DiskTarget        neighbourMinutes `json:"disk_target_per_s"`
-	BufferCacheTarget neighbourMinutes `json:"buffer_cache_target_per_s"`
-	// ProductionBytes is the sum of its relations' measured sizes, RunBytes its test database's
-	// size as the drive found it.
-	ProductionBytes int64                   `json:"production_bytes"`
-	RunBytes        int64                   `json:"run_bytes"`
-	Relations       []neighbourRelationRun  `json:"relations"`
-	Statements      []neighbourStatementRun `json:"statements"`
-	Writes          []neighbourWriteRun     `json:"writes,omitempty"`
-	// NotRun is each statement that does not run on its schema, and NotRunShare their part of the
-	// database's work; WritesNotRun is each table's write the drive could not make, with its share
-	// of its operation.
-	NotRun       []neighbourNotRun `json:"not_run,omitempty"`
-	NotRunShare  float64           `json:"not_run_share"`
-	WritesNotRun []neighbourNotRun `json:"writes_not_run,omitempty"`
+	Name              string                  `json:"name"`
+	TestDatabase      string                  `json:"test_database"`
+	Group             string                  `json:"group"`
+	Source            string                  `json:"source"`
+	SourceWhy         string                  `json:"source_why"`
+	OwnMixWorkShare   float64                 `json:"own_mix_work_share"`
+	Gaps              []string                `json:"gaps,omitempty"`
+	Factor            *neighbourMinutes       `json:"factor,omitempty"`
+	CPUTarget         neighbourMinutes        `json:"cpu_target_s_per_s"`
+	DiskTarget        neighbourMinutes        `json:"disk_target_per_s"`
+	BufferCacheTarget neighbourMinutes        `json:"buffer_cache_target_per_s"`
+	ProductionBytes   int64                   `json:"production_bytes"`
+	RunBytes          int64                   `json:"run_bytes"`
+	Relations         []neighbourRelationRun  `json:"relations"`
+	Statements        []neighbourStatementRun `json:"statements"`
+	Writes            []neighbourWriteRun     `json:"writes,omitempty"`
+	NotRun            []neighbourNotRun       `json:"not_run,omitempty"`
+	NotRunShare       float64                 `json:"not_run_share"`
+	WritesNotRun      []neighbourNotRun       `json:"writes_not_run,omitempty"`
 }
 
-// neighbourWriteRun is one write operation of a database in each minute: production's statements
-// and tuples at the multiple, every table's together, the synthetic statements its tuple-only
-// minutes add, the statements the run sent that returned without an error and the tuples the
-// server answered they wrote.
 type neighbourWriteRun struct {
 	Operation            string           `json:"operation"`
 	ProductionStatements neighbourMinutes `json:"production_statements"`
@@ -238,7 +235,6 @@ type neighbourWriteRun struct {
 	TuplesWritten        [60]int64        `json:"tuples_written"`
 }
 
-// countWrite adds one table's write statement of operation op to its operation's minutes.
 func (d *neighbourDatabaseRun) countWrite(op string, s neighbourStatementRun) {
 	for i := range d.Writes {
 		w := &d.Writes[i]
@@ -254,7 +250,6 @@ func (d *neighbourDatabaseRun) countWrite(op string, s neighbourStatementRun) {
 	}
 }
 
-// neighbourRelationRun is one relation's measured size beside its test database's.
 type neighbourRelationRun struct {
 	Name            string `json:"name"`
 	Kind            string `json:"kind"`
@@ -262,11 +257,6 @@ type neighbourRelationRun struct {
 	RunBytes        *int64 `json:"run_bytes"`
 }
 
-// neighbourStatementRun is one statement in each minute of the measured hour: production's calls
-// at the multiple (the schedule) and mean time a call, beside the driver's calls sent, failed and
-// dropped and their mean time, and, where pg_stat_statements was read, the server's. A write
-// holds its tuples too: the schedule's at the multiple, those its returned calls asked for, and
-// those the server answered it wrote.
 type neighbourStatementRun struct {
 	Hash                string            `json:"hash"`
 	Text                string            `json:"text"`
@@ -289,8 +279,6 @@ type neighbourStatementRun struct {
 	FirstError          string            `json:"first_error,omitempty"`
 }
 
-// neighbourNotRun is a statement that does not run on its database's schema, with Postgres's
-// reason and its share of the database's execution time.
 type neighbourNotRun struct {
 	Hash  string  `json:"hash"`
 	Text  string  `json:"text"`
@@ -298,8 +286,6 @@ type neighbourNotRun struct {
 	Share float64 `json:"share"`
 }
 
-// productionMeanMs is a statement's measured mean time a call in each minute: its own series'
-// where it has calls in that minute, else the hour's.
 func productionMeanMs(s neighbourStatement) neighbourMinutes {
 	var out neighbourMinutes
 	for m := range out {
@@ -311,27 +297,26 @@ func productionMeanMs(s neighbourStatement) neighbourMinutes {
 	return out
 }
 
-// scheduleMinutes sums every statement's minutes into the schedule's, and answers the lowest
-// minute's share and the hour's.
-func scheduleMinutes(dbs []neighbourDatabaseRun) ([]neighbourScheduleMinute, float64, float64) {
-	out := make([]neighbourScheduleMinute, 60)
+func scheduleMinutes(dbs []neighbourDatabaseRun, first, n int) ([]neighbourScheduleMinute, float64, float64) {
+	out := make([]neighbourScheduleMinute, neighbourWindowMinutes(first, n))
 	var scheduled, sent int64
-	for m := range out {
-		out[m].Minute = m
+	for i := range out {
+		m := first + i
+		out[i].Minute = m
 		for _, d := range dbs {
 			for _, s := range d.Statements {
-				out[m].Scheduled += s.Scheduled[m]
-				out[m].Sent += s.Sent[m]
-				out[m].Errors += s.Errors[m]
-				out[m].Dropped += s.Dropped[m]
+				out[i].Scheduled += s.Scheduled[m]
+				out[i].Sent += s.Sent[m]
+				out[i].Errors += s.Errors[m]
+				out[i].Dropped += s.Dropped[m]
 			}
 		}
-		out[m].SentShare = 1
-		if out[m].Scheduled > 0 {
-			out[m].SentShare = float64(out[m].Sent) / float64(out[m].Scheduled)
+		out[i].SentShare = 1
+		if out[i].Scheduled > 0 {
+			out[i].SentShare = float64(out[i].Sent) / float64(out[i].Scheduled)
 		}
-		scheduled += out[m].Scheduled
-		sent += out[m].Sent
+		scheduled += out[i].Scheduled
+		sent += out[i].Sent
 	}
 	lowest := 1.0
 	for _, m := range out {
@@ -344,16 +329,15 @@ func scheduleMinutes(dbs []neighbourDatabaseRun) ([]neighbourScheduleMinute, flo
 	return out, lowest, hour
 }
 
-// serverMinutes fills each statement's server calls and mean time in each minute from the
-// readings at each minute's edge, readings[m] at minute m's start.
-func serverMinutes(dbs []neighbourDatabaseRun, readings []neighbourReadings) {
+func serverMinutes(dbs []neighbourDatabaseRun, readings []neighbourReadings, first int) {
 	for i := range dbs {
 		d := &dbs[i]
 		for j := range d.Statements {
 			s := &d.Statements[j]
 			var calls, mean neighbourMinutes
-			for m := 0; m+1 < len(readings) && m < 60; m++ {
-				got, ok := neighbourStatementDelta(neighbourWindowDelta(readings[m], readings[m+1]), d.TestDatabase, s.Text)
+			for i := 0; i+1 < len(readings) && first+i < 60; i++ {
+				m := first + i
+				got, ok := neighbourStatementDelta(neighbourWindowDelta(readings[i], readings[i+1]), d.TestDatabase, s.Text)
 				if ok && got.Calls > 0 {
 					calls[m] = float64(got.Calls)
 					mean[m] = got.ExecMs / float64(got.Calls)

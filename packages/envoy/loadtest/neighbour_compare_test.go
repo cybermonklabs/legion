@@ -10,7 +10,8 @@ import (
 // TestTheScheduleShareIsEachMinutesSentOverItsSchedule: a measured minute's share is the calls that
 // returned without an error over the calls the schedule held for it, summed over every statement of
 // every database; a minute that held none counts whole; the lowest minute's share is the one the
-// decision reads, and the hour's sits beside it.
+// decision reads, and the hour's sits beside it; a window's rows are its own minutes alone, each by
+// its minute of the hour, so a short minute outside it voids nothing.
 func TestTheScheduleShareIsEachMinutesSentOverItsSchedule(t *testing.T) {
 	var a, b neighbourStatementRun
 	for m := range 60 {
@@ -20,13 +21,21 @@ func TestTheScheduleShareIsEachMinutesSentOverItsSchedule(t *testing.T) {
 	a.Scheduled[3], a.Sent[3], a.Errors[3] = 100, 90, 10
 	b.Scheduled[3], b.Sent[3] = 100, 99
 	a.Scheduled[9], a.Sent[9], b.Scheduled[9], b.Sent[9] = 0, 0, 0, 0
-	minutes, lowest, hour := scheduleMinutes([]neighbourDatabaseRun{{Statements: []neighbourStatementRun{a}}, {Statements: []neighbourStatementRun{b}}})
+	minutes, lowest, hour := scheduleMinutes([]neighbourDatabaseRun{{Statements: []neighbourStatementRun{a}}, {Statements: []neighbourStatementRun{b}}}, 0, 60)
 	if !near(minutes[3].SentShare, 189.0/200) || minutes[3].Errors != 10 || minutes[9].SentShare != 1 || !near(lowest, 189.0/200) || !near(hour, (11600.0+189)/11800) {
 		t.Errorf("minute 3 sent %g with %d errors, minute 9 %g, lowest %g, hour %g; want 189 of 200, 10, 1, 189/200 and 11,789 of 11,800",
 			minutes[3].SentShare, minutes[3].Errors, minutes[9].SentShare, lowest, hour)
 	}
 	if lowest >= neighbourMinuteSentFloor {
 		t.Errorf("a minute at %g holds the floor of %g, want it under", lowest, neighbourMinuteSentFloor)
+	}
+	a.Scheduled[41], a.Sent[41] = 100, 50
+	window, lowest, _ := scheduleMinutes([]neighbourDatabaseRun{{Statements: []neighbourStatementRun{a}}}, 2, 2)
+	if len(window) != 2 || window[0].Minute != 2 || window[1].Minute != 3 || !near(lowest, 0.9) {
+		t.Errorf("the window of minutes 2 and 3 holds rows %+v and a lowest share of %g, want minutes 2 and 3 and minute 3's 0.9", window, lowest)
+	}
+	if window, lowest, _ = scheduleMinutes([]neighbourDatabaseRun{{Statements: []neighbourStatementRun{a}}}, 39, 2); len(window) != 2 || window[0].Minute != 39 || lowest != 1 {
+		t.Errorf("the window of minutes 39 and 40 holds rows %+v and a lowest share of %g, want minutes 39 and 40, both whole, minute 41's half outside it", window, lowest)
 	}
 }
 
@@ -37,7 +46,7 @@ const neighbourStoredText = "select token from claims where project = $1 and gen
 // TestTheServerMinutesAreEachStatementsIncreaseByShape: each statement's server calls and mean time
 // in a minute are the increase of its row between the readings at that minute's edges, found by
 // the text pg_stat_statements stores for it in its test database alone; a statement new in a minute
-// counts from zero.
+// counts from zero; in a window from a start minute, the readings' first minute is that minute.
 func TestTheServerMinutesAreEachStatementsIncreaseByShape(t *testing.T) {
 	at := time.Date(2026, 12, 22, 16, 0, 0, 0, time.UTC)
 	readings := []neighbourReadings{
@@ -52,10 +61,15 @@ func TestTheServerMinutesAreEachStatementsIncreaseByShape(t *testing.T) {
 	}
 	dbs := []neighbourDatabaseRun{{TestDatabase: "loadtest_neighbour_legion_infra", Statements: []neighbourStatementRun{
 		{Text: "select token from claims where project = $1 and generation > 0"}}}}
-	serverMinutes(dbs, readings)
+	serverMinutes(dbs, readings, 0)
 	s := dbs[0].Statements[0]
 	if s.ServerCalls == nil || s.ServerCalls[0] != 40 || s.ServerMeanMs[0] != 2 || s.ServerCalls[1] != 60 || s.ServerMeanMs[1] != 3 || s.ServerCalls[2] != 0 {
 		t.Errorf("the server minutes are %v calls at %v ms, want 40 at 2 ms, then 60 at 3 ms, then none", s.ServerCalls, s.ServerMeanMs)
+	}
+	serverMinutes(dbs, readings, 40)
+	s = dbs[0].Statements[0]
+	if s.ServerCalls[0] != 0 || s.ServerCalls[40] != 40 || s.ServerMeanMs[40] != 2 || s.ServerCalls[41] != 60 || s.ServerMeanMs[41] != 3 {
+		t.Errorf("from minute 40, the server minutes are %v calls at %v ms, want 40 at 2 ms in minute 40, then 60 at 3 ms in minute 41, and none before", s.ServerCalls, s.ServerMeanMs)
 	}
 }
 
@@ -185,6 +199,18 @@ func TestTheNeighbourComparisonNamesEachTupleOnlyMinuteBesideItsSyntheticStateme
 	if len(explained) != 2 || !explained["0"] || !explained["59"] {
 		t.Errorf("the comparison explains tuple-only minutes %v, want only 0 and 59:\n%s", explained, section)
 	}
+	run.StartMinute, run.Minutes = 45, 15
+	section = neighbourPostSection(t, renderNeighbourComparison(run, neighbourCPUFile{StartMinute: 45, Minutes: 15}), "legion_ossv")
+	explained = map[string]bool{}
+	for _, row := range neighbourPostMinuteRows(section) {
+		if row["Reason"] != "tuples with no statement of that operation; cause not measured" {
+			continue
+		}
+		explained[row["Minute"]] = true
+	}
+	if len(explained) != 1 || !explained["59"] {
+		t.Errorf("window comparison explains tuple-only minutes %v, want minute 59 alone:\n%s", explained, section)
+	}
 }
 
 func neighbourPostMinuteRows(section string) []map[string]string {
@@ -202,7 +228,7 @@ func neighbourPostMinuteRows(section string) []map[string]string {
 			headers = cells
 			continue
 		}
-		if len(cells) != len(headers) {
+		if len(cells) != len(headers) || strings.Trim(cells[0], "-:") == "" {
 			continue
 		}
 		row := map[string]string{}

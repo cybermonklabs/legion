@@ -832,7 +832,8 @@
 #       to read, naming it and its delete command.
 #   cluster.sh shape --namespace NS --prepared NAME --instance-part PART --delete-after TIME [set's SHAPE flags]
 #                  --instance-prefix P --tool-configmap NAME --tool-key KEY [--scratch-sql-image REF]
-#                  --prod-address IP --reuse-copy copy.json (--neighbour-profile FILE [--neighbour-conns N] | --drop-neighbours)
+#                  --prod-address IP --reuse-copy copy.json (--neighbour-profile FILE
+#                  [--neighbour-conns N] [--neighbour-start-minute S] | --drop-neighbours)
 #                  --wave N --run-kind first|second|control|control-delay|rerun|ladder
 #                  [--keep-instance] [--base-build] [--dispatch-env NAME=VALUE]... [--graph-bound KIND>N|KIND>=N]...
 #                  [--prewarm-log-pattern TEXT] [--headroom F[,F...] --headroom-duration D]
@@ -1011,12 +1012,14 @@
 #       request_line_p95.search above 1 s) skips the prewarm steps, which measure the time back
 #       within it; shape.json records that p95 and the skip, and the headroom steps still run. A
 #       shape is shared or alone, and shape takes exactly one of --neighbour-profile FILE (shared:
-#       loadgen neighbour-drive in the runner, on the clone's DSN, -warmup the measured replay's
-#       warm-up and -duration that warm-up, the window and 2 min, -conns --neighbour-conns (default
-#       64, so 256 calls in flight on each database), into neighbour.json, which job-files ships;
-#       the replay starts
-#       once its log says it drives, and it gets a SIGTERM at the window's end; the headroom and
-#       prewarm steps run without it) and --drop-neighbours (alone: each database
+#       loadgen neighbour-drive in the runner, on the clone's DSN, -start-minute --neighbour-start-minute
+#       (default 0, from 0 to 59) and -minutes the measured replay's --duration in whole minutes,
+#       from 1 to 60, with their sum at most 60; -warmup the measured replay's warm-up and -duration
+#       that warm-up, the window and 2 min; -conns --neighbour-conns (default 64, so 256 calls in
+#       flight on each database), into neighbour.json, which job-files ships. Warm-up and the
+#       post-window load use the hour's mean. The replay starts once its log says it drives, and
+#       it gets a SIGTERM at the window's end; the headroom and prewarm steps run without it)
+#       and --drop-neighbours (alone: each database
 #       loadtest_neighbour_* of the clone dropped with (force) after start --reuse-copy's guard,
 #       before the replay). A second run, a control and a control-delay run (--run-kind second,
 #       control, control-delay) take no --headroom and no --prewarm: they hold the warm-up, the
@@ -9826,21 +9829,25 @@ replay_meaning_graphs_unread() {
 
 # replay_neighbour_start NAME WARMUP_S DURATION: a shared shape run's neighbour load beside the
 # replay NAME: loadgen neighbour-drive in the runner on the copy's DSN (runner_start -C) with
-# REPLAY_NEIGHBOUR_PROFILE, -warmup the replay's warm-up (and its -warmup-min and -warmup-end-file
-# where the replay has them) and -duration that warm-up, the window and NEIGHBOUR_AFTER_SECONDS more,
+# REPLAY_NEIGHBOUR_PROFILE, -start-minute shape's --neighbour-start-minute (default 0), -minutes
+# DURATION in whole minutes, -warmup the replay's warm-up (and its -warmup-min and -warmup-end-file
+# where it has them), and -duration that warm-up, the window and NEIGHBOUR_AFTER_SECONDS more,
 # on REPLAY_NEIGHBOUR_CONNS connections to each database, into <step>/neighbour.json, beside which
 # job-files ships it. The replay starts only once the driver's log holds NEIGHBOUR_DRIVING_LINE, so
 # the schedule and the replay's warm-up start together; a driver that ends, or prints no such line
 # within NEIGHBOUR_START_SECONDS, stops the run.
 replay_neighbour_start() {
-  local name=$1 job=neighbour-$1 seconds deadline warmup_end=()
-  seconds=$(($2 + $(duration_seconds "$3") + NEIGHBOUR_AFTER_SECONDS))
+  local name=$1 job=neighbour-$1 seconds deadline warmup_end=() start=${OPT[neighbour-start-minute]:-0} window_s minutes
+  window_s=$(duration_seconds "$3")
+  minutes=$((window_s / 60))
+  seconds=$(($2 + window_s + NEIGHBOUR_AFTER_SECONDS))
   [ -z "$REPLAY_WARMUP_END_FILE" ] || warmup_end=(-warmup-min "$REPLAY_WARMUP_MIN" -warmup-end-file "$REPLAY_WARMUP_END_FILE")
   runner_put "$REPLAY_NEIGHBOUR_PROFILE" "/work/steps/$name/neighbour-profile.json"
   endpoints "$job"
-  note "replay-mix $name: starting the neighbour load (loadgen neighbour-drive, -warmup ${2}s, -duration ${seconds}s, -conns $REPLAY_NEIGHBOUR_CONNS) and waiting for its schedule to start before the replay"
+  note "replay-mix $name: starting the neighbour load (loadgen neighbour-drive, -start-minute $start, -minutes $minutes, -warmup ${2}s, -duration ${seconds}s, -conns $REPLAY_NEIGHBOUR_CONNS) and waiting for its schedule to start before the replay"
   runner_start -C "$JOB_SECRETS" "$job" /work/loadgen neighbour-drive -dsn-file "$JOB_SECRETS/pg-url" \
-    -profile "/work/steps/$name/neighbour-profile.json" -warmup "${2}s" ${warmup_end[@]+"${warmup_end[@]}"} -duration "${seconds}s" \
+    -profile "/work/steps/$name/neighbour-profile.json" -start-minute "$start" -minutes "$minutes" \
+    -warmup "${2}s" ${warmup_end[@]+"${warmup_end[@]}"} -duration "${seconds}s" \
     -conns "$REPLAY_NEIGHBOUR_CONNS" -out "/work/steps/$name/neighbour.json"
   deadline=$(($(now) + NEIGHBOUR_START_SECONDS))
   until kube_read exec "$RUNNER_POD" -c runner -- grep -qF "$NEIGHBOUR_DRIVING_LINE" "/work/logs/$job.log" 2>/dev/null; do
@@ -12727,9 +12734,9 @@ cmd_shape() {
   scratch_shape_split "$@"
   dispatch_env_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
-  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns wave run-kind hub-claim-bytes pause-max start-by $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns neighbour-start-minute wave run-kind hub-claim-bytes pause-max start-by $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
-  local prepared=${OPT[prepared]:-} part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-} reuse=${OPT[reuse-copy]:-} f
+  local prepared=${OPT[prepared]:-} part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-} reuse=${OPT[reuse-copy]:-} f neighbour_start neighbour_seconds
   scratch_target_opts shape
   scratch_tool_opts shape
   scratch_clone_opts shape "$prepared" "$part" "$delete_after"
@@ -12788,11 +12795,21 @@ cmd_shape() {
   SHAPE_PREWARM_LOG_PATTERN=${OPT[prewarm-log-pattern]-$PREWARM_LOG_PATTERN_DEFAULT}
   [[ -n $SHAPE_PREWARM_LOG_PATTERN && $SHAPE_PREWARM_LOG_PATTERN != *$'\n'* ]] ||
     die "shape: --prewarm-log-pattern is empty or holds a newline: it is the text the Dispatch pods' lines of the meaning-vector prewarm hold, one line"
+  [ -z "${OPT[neighbour-start-minute]+set}" ] || [ -n "${OPT[neighbour-profile]:-}" ] ||
+    die "shape: --neighbour-start-minute belongs to --neighbour-profile: the first hour minute of the measured neighbour window"
   if [ -n "${OPT[neighbour-profile]:-}" ]; then
     [ -z "${OPT[drop-neighbours]:-}" ] ||
       die "shape: --neighbour-profile (a shared run) and --drop-neighbours (an alone run) are refused together: a shape is shared or alone"
     [ -f "${OPT[neighbour-profile]}" ] || die "shape: --neighbour-profile '${OPT[neighbour-profile]}' is not a file: the profile loadgen neighbour-profile wrote"
     neighbour_conns_opt
+    neighbour_start=${OPT[neighbour-start-minute]-0}
+    [[ $neighbour_start =~ ^([0-9]|[1-5][0-9])$ ]] ||
+      die "shape: --neighbour-start-minute '$neighbour_start' is not a whole minute from 0 to 59"
+    neighbour_seconds=$(duration_seconds "${OPT[duration]}")
+    ((neighbour_seconds <= 3600 && neighbour_seconds % 60 == 0)) ||
+      die "shape: --duration '${OPT[duration]}' with --neighbour-profile must be whole minutes from 1m to 1h"
+    ((neighbour_start + neighbour_seconds / 60 <= 60)) ||
+      die "shape: --neighbour-start-minute $neighbour_start and --duration ${OPT[duration]} run past the replayed hour's last minute, 59"
   elif [ -z "${OPT[drop-neighbours]:-}" ]; then
     die "shape: --neighbour-profile FILE (a shared run: loadgen neighbour-drive beside the measured replay) or --drop-neighbours (an alone run: the clone's neighbour databases dropped) is required"
   else

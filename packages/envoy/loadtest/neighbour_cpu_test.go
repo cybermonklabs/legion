@@ -1,15 +1,20 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/oauth2"
 )
 
 // neighbourCPUTestWindow is the measured hour of neighbour-cpu's fixture.
@@ -201,6 +206,50 @@ func TestNeighbourCPUJudgesEachGroupByMinuteAgainstItsTargets(t *testing.T) {
 	}
 }
 
+func TestNeighbourCPUJudgesAWindowRunInItsOwnMinutes(t *testing.T) {
+	srv := httptest.NewServer(neighbourCPUTestFake(true, 32))
+	t.Cleanup(srv.Close)
+	path := neighbourCPUTestRun(t, false)
+	run, _, err := readStepFile[neighbourFile](path, "neighbour file", "a "+neighbourFileName, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.StartMinute, run.Minutes, run.WindowEnd = 40, 15, neighbourCPUTestWindow.Add(15*time.Minute)
+	if err := writeCompactJSON(path, run); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "window-cpu.json")
+	if err := neighbourCPUCommand([]string{"-neighbour", path, "-project", cloudsqlTestProject, "-instance", "example-scratch-shape", "-api", srv.URL, "-out", out}, cloudsqlTestTokens); err != nil {
+		t.Fatalf("neighbour-cpu: %v", err)
+	}
+	f, _, err := readStepFile[neighbourCPUFile](out, "window run", "a "+neighbourCPUFileName, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !near(f.CPUSecondsPerSecond[40], 10) || !near(f.CPUSecondsPerSecond[47], 20) || f.CPUSecondsPerSecond[7] != 0 || f.CPUSecondsPerSecond[55] != 0 {
+		t.Errorf("the instance's CPU is %v, want 10 s/s in minutes 40 to 54 and 20 in minute 47, the window's eighth, and none outside", f.CPUSecondsPerSecond)
+	}
+	broker := f.Groups[0]
+	if broker.CPUP95Minute != 40 || broker.CPUPeakMinute != 40 || !nearRel(broker.CPUHourOfTarget, 16.0/15) || !broker.CPUHourWithin ||
+		!broker.CPUP95MinuteAt.Equal(neighbourCPUTestWindow) || !broker.CPUPeakReplayedAt.Equal(storedTestHour.Add(40*time.Minute)) {
+		t.Errorf("broker's p95 minute %d at %s, highest %d replayed at %s, CPU over the window %g of its target; want minute 40 for both, at the window's start, replayed at %s, and 16/15",
+			broker.CPUP95Minute, broker.CPUP95MinuteAt, broker.CPUPeakMinute, broker.CPUPeakReplayedAt, broker.CPUHourOfTarget, storedTestHour.Add(40*time.Minute))
+	}
+	if f.StartMinute != 40 || f.Minutes != 15 || f.Tier != nil || f.OwnWorkTier != nil {
+		t.Errorf("the window run's file holds minute %d for %d minutes, tier %+v and own work tier %+v; want minute 40 for 15 minutes and no tier", f.StartMinute, f.Minutes, f.Tier, f.OwnWorkTier)
+	}
+	md, err := os.ReadFile(strings.TrimSuffix(out, ".json") + ".md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(md), "\n| 40 | ") || !strings.Contains(string(md), "\n| 54 | ") || strings.Contains(string(md), "\n| 39 | ") || strings.Contains(string(md), "\n| 55 | ") {
+		t.Errorf("the comparison's minute rows are not minutes 40 to 54 alone:\n%s", md)
+	}
+	if _, err := runNeighbourCPUAgainst(t, srv.URL, false, "-tier-runs", out); err == nil || !strings.Contains(err.Error(), "40") || !strings.Contains(err.Error(), "54") {
+		t.Errorf("a window run as a tier run: %v, want a refusal naming its minutes", err)
+	}
+}
+
 // TestNeighbourCPUCalibrationReachesItsTargetAndAtMostATenthAbove: a group's CPU holds where it
 // reaches at least its target and at most 10% above it over the hour, in the minute its target is
 // at its p95 and in the minute its target is highest, each beside the target in that minute, both
@@ -241,7 +290,7 @@ func TestNeighbourCPUCalibrationReachesItsTargetAndAtMostATenthAbove(t *testing.
 		t.Run(c.name, func(t *testing.T) {
 			g := neighbourCPUGroup{Name: neighbourGroupDaemons, CPU: c.cpu, CPUTarget: target,
 				Disk: everyNeighbourMinute(100 * c.blocks), DiskTarget: everyNeighbourMinute(100)}
-			misses := judgeNeighbourCPUGroup(&g, neighbourCPUTestWindow, storedTestHour)
+			misses := judgeNeighbourCPUGroup(&g, neighbourCPUTestWindow, storedTestHour, 0, 60)
 			if g.CPUP95Minute != 56 || !g.CPUP95MinuteAt.Equal(neighbourCPUTestWindow.Add(56*time.Minute)) || !g.CPUP95ReplayedAt.Equal(storedTestHour.Add(56*time.Minute)) ||
 				g.CPUPeakMinute != 59 || !g.CPUPeakMinuteAt.Equal(neighbourCPUTestWindow.Add(59*time.Minute)) || !g.CPUPeakReplayedAt.Equal(storedTestHour.Add(59*time.Minute)) {
 				t.Errorf("the judged minutes are %d at %s (replayed %s) and %d at %s (replayed %s), want the target's p95 minute 56 and its highest 59",
@@ -426,5 +475,150 @@ func TestNeighbourCPUPostsTheComparisonBesideProductionsFigures(t *testing.T) {
 		"-out", filepath.Join(t.TempDir(), "neighbour-cpu.txt")}, cloudsqlTestTokens)
 	if err == nil || !strings.Contains(err.Error(), ".json") {
 		t.Errorf("an -out of neighbour-cpu.txt answered %v, want a refusal naming .json", err)
+	}
+}
+
+func TestNeighbourCPUKeepsBoundaryWindowsAndFallbackWorkInHourMinutes(t *testing.T) {
+	for _, c := range []struct {
+		start, minutes, last int
+		insights             bool
+	}{
+		{0, 2, 1, true},
+		{45, 0, 59, true},
+		{45, 15, 59, false},
+	} {
+		t.Run(fmt.Sprintf("start-%d-insights-%t", c.start, c.insights), func(t *testing.T) {
+			srv := httptest.NewServer(neighbourCPUTestFake(c.insights, 32))
+			t.Cleanup(srv.Close)
+			path := neighbourCPUTestRun(t, false)
+			run, _, err := readStepFile[neighbourFile](path, "neighbour file", "a "+neighbourFileName, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run.StartMinute, run.Minutes = c.start, c.minutes
+			run.WindowEnd = run.WindowStart.Add(time.Duration(c.last-c.start+1) * time.Minute)
+			if err := writeCompactJSON(path, run); err != nil {
+				t.Fatal(err)
+			}
+			out := filepath.Join(t.TempDir(), "cpu.json")
+			if err := neighbourCPUCommand([]string{"-neighbour", path, "-project", cloudsqlTestProject, "-instance", "example-scratch-window", "-api", srv.URL, "-out", out}, cloudsqlTestTokens); err != nil {
+				t.Fatal(err)
+			}
+			f, _, err := readStepFile[neighbourCPUFile](out, "CPU file", "a "+neighbourCPUFileName, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f.StartMinute != c.start || f.Minutes != c.last-c.start+1 || f.Tier != nil || f.OwnWorkTier != nil {
+				t.Errorf("span %d for %d minutes, tier %+v, own tier %+v", f.StartMinute, f.Minutes, f.Tier, f.OwnWorkTier)
+			}
+			work := 1e6
+			if !c.insights {
+				work = 300e3
+			}
+			for m := range 60 {
+				if m < c.start || m > c.last {
+					if f.CPUSecondsPerSecond[m] != 0 || f.Databases[0].WorkUs[m] != 0 || f.Databases[0].Disk[m] != 0 || f.MeasuredCPU[m] != 0 {
+						t.Errorf("minute %d outside the window holds CPU %g, work %g, disk %g, measured CPU %g", m, f.CPUSecondsPerSecond[m], f.Databases[0].WorkUs[m], f.Databases[0].Disk[m], f.MeasuredCPU[m])
+					}
+					continue
+				}
+				if !near(f.Databases[0].WorkUs[m], work) || !near(f.Databases[0].Disk[m], 100) || !near(f.Databases[0].BufferCache[m], 1000) {
+					t.Errorf("minute %d holds work %g, disk %g, buffer %g; want %g, 100, 1000", m, f.Databases[0].WorkUs[m], f.Databases[0].Disk[m], f.Databases[0].BufferCache[m], work)
+				}
+			}
+			md, err := os.ReadFile(strings.TrimSuffix(out, ".json") + ".md")
+			if err != nil {
+				t.Fatal(err)
+			}
+			section := neighbourPostSection(t, string(md), "legion_infra")
+			for _, row := range neighbourPostMinuteRows(section) {
+				if row["Factor"] == "" && row["S1 calls ×10"] == "" {
+					continue
+				}
+				minute, err := strconv.Atoi(row["Minute"])
+				if err != nil || minute < c.start || minute > c.last {
+					t.Errorf("comparison row outside the window: %v", row)
+				}
+			}
+			if c.start == 45 && !strings.Contains(section, "| S1 | s1 | own | 100.0% | 9000 | 8850 |") {
+				t.Errorf("statement totals do not cover minutes 45 to 59 alone:\n%s", section)
+			}
+		})
+	}
+}
+
+func TestNeighbourCPURefusesInvalidWindowsBeforeReadingMonitoring(t *testing.T) {
+	for _, c := range []struct {
+		start, minutes int
+		writesOnly     bool
+	}{
+		{-1, 0, false},
+		{60, 0, false},
+		{0, -1, false},
+		{45, 16, false},
+		{45, 15, true},
+	} {
+		t.Run(fmt.Sprintf("start-%d-minutes-%d-writes-%t", c.start, c.minutes, c.writesOnly), func(t *testing.T) {
+			path := neighbourCPUTestRun(t, c.writesOnly)
+			run, _, err := readStepFile[neighbourFile](path, "neighbour file", "a "+neighbourFileName, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run.StartMinute, run.Minutes = c.start, c.minutes
+			if err := writeCompactJSON(path, run); err != nil {
+				t.Fatal(err)
+			}
+			called := false
+			err = neighbourCPUCommand([]string{"-neighbour", path, "-project", cloudsqlTestProject, "-instance", "example-scratch-window"},
+				func(context.Context) (oauth2.TokenSource, error) {
+					called = true
+					return nil, errors.New("unexpected credentials request")
+				})
+			if err == nil || called {
+				t.Errorf("invalid window returned %v, credentials requested %t; want refusal before credentials or Monitoring", err, called)
+			}
+		})
+	}
+}
+
+func TestNeighbourCPUJudgesOnlySelectedTargetPercentilesAndSums(t *testing.T) {
+	g := neighbourCPUGroup{Name: "selected", CPU: everyNeighbourMinute(1000), CPUTarget: everyNeighbourMinute(2000),
+		Disk: everyNeighbourMinute(3000), DiskTarget: everyNeighbourMinute(4000)}
+	for m := 45; m < 60; m++ {
+		g.CPU[m], g.CPUTarget[m], g.Disk[m], g.DiskTarget[m] = 10, 10, 100, 100
+	}
+	g.CPU[59], g.CPUTarget[59] = 20, 20
+	misses := judgeNeighbourCPUGroup(&g, neighbourCPUTestWindow, storedTestHour, 45, 15)
+	if len(misses) != 0 || g.CPUP95Minute != 59 || g.CPUPeakMinute != 59 ||
+		!g.CPUP95MinuteAt.Equal(neighbourCPUTestWindow.Add(14*time.Minute)) ||
+		!g.CPUP95ReplayedAt.Equal(storedTestHour.Add(59*time.Minute)) || g.CPUHourOfTarget != 1 || g.BlocksHourOfTarget != 1 {
+		t.Errorf("selected window: %+v, misses %v; want minute 59 at window minute 14 and both sums at target", g, misses)
+	}
+}
+
+func TestNeighbourCPUWritesWorkRequiresAWholeHourRecord(t *testing.T) {
+	for _, c := range []struct {
+		first, minutes int
+		want           bool
+	}{
+		{0, 0, true},
+		{0, 60, true},
+		{0, 15, false},
+		{45, 0, false},
+		{45, 15, false},
+	} {
+		path := filepath.Join(t.TempDir(), "writes-cpu.json")
+		if err := writeCompactJSON(path, neighbourCPUFile{WritesOnly: true, Hour: storedTestHour, Multiple: 10,
+			StartMinute: c.first, Minutes: c.minutes, Databases: []neighbourCPUDatabase{{Name: "broker", WorkUs: everyNeighbourMinute(1e6)}}}); err != nil {
+			t.Fatal(err)
+		}
+		work, _, err := readNeighbourWritesWork(path, storedTestHour, 10)
+		if c.want {
+			if err != nil || work["broker"][0] != 1e6 {
+				t.Errorf("whole-hour writes record %d/%d: work %v, error %v", c.first, c.minutes, work, err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "-writes-work") {
+			t.Errorf("partial writes record %d/%d accepted: %v", c.first, c.minutes, err)
+		}
 	}
 }

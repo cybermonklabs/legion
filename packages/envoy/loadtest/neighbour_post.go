@@ -11,15 +11,13 @@ import (
 // sets beside each other: each takes four columns, and a wider table is no longer read.
 const neighbourPostStatementsATable = 4
 
-// renderNeighbourComparison is the comparison neighbour-cpu writes beside its JSON, to post: the
-// run's load, run, beside production's figures at the multiple, and what f read of the run's
-// instance, its databases in run's order.
 func renderNeighbourComparison(run neighbourFile, f neighbourCPUFile) string {
 	var md markdown
+	first, n := run.StartMinute, neighbourWindowMinutes(run.StartMinute, run.Minutes)
 	md.line("# The neighbour load beside production's figures\n")
-	md.line("Profile %s: the replayed hour from %s at %g times production's figures, measured from %s to %s on an instance of %d vCPUs. "+
+	md.line("Profile %s: minutes %d to %d of the replayed hour from %s at %g times production's figures, measured from %s to %s on an instance of %d vCPUs. "+
 		"A database's CPU is its share of the instance's work times the instance's CPU, its share from %s.",
-		run.ProfileSHA256, run.Hour.Format(time.RFC3339), run.Multiple, run.WindowStart.Format(time.RFC3339), run.WindowEnd.Format(time.RFC3339), f.VCPUs, f.ShareSource)
+		run.ProfileSHA256, first, first+n-1, run.Hour.Format(time.RFC3339), run.Multiple, run.WindowStart.Format(time.RFC3339), run.WindowEnd.Format(time.RFC3339), f.VCPUs, f.ShareSource)
 	md.line("Stored and live series assign each increment to the minute holding its interval's midpoint. " +
 		"Query Insights' 60-second increments ending at :38 are assigned at :08 to the minute holding 38 of their 60 seconds; " +
 		"the increment still includes 22 seconds of the preceding minute.")
@@ -42,10 +40,9 @@ func renderNeighbourComparison(run neighbourFile, f neighbourCPUFile) string {
 	return md.String()
 }
 
-// renderNeighbourCalibration is the calibration's verdict: each group's CPU and block accesses
-// beside its targets, and each miss.
 func renderNeighbourCalibration(md *markdown, f neighbourCPUFile) {
 	md.line("\n## The calibration\n")
+	span := neighbourWindowSpan(f.StartMinute, f.Minutes)
 	if f.WritesOnly {
 		md.line("A run of the writes alone, judged against no target.\n")
 	} else {
@@ -53,8 +50,8 @@ func renderNeighbourCalibration(md *markdown, f neighbourCPUFile) {
 		if f.Meets {
 			meets = "yes"
 		}
-		md.line("Meets: %s. Each group's CPU reaches at least its target and at most %.0f%% above it over the hour, in the minute its target is at its p95 and in the minute its target is highest, each beside the target in that minute; its block accesses come within %.0f%% of theirs over the hour.\n",
-			meets, 100*neighbourCPUTolerance, 100*neighbourBlockTolerance)
+		md.line("Meets: %s. Each group's CPU reaches at least its target and at most %.0f%% above it over %s, in the minute its target is at its p95 and in the minute its target is highest, each beside the target in that minute; its block accesses come within %.0f%% of theirs over %s.\n",
+			meets, 100*neighbourCPUTolerance, span, 100*neighbourBlockTolerance, span)
 	}
 	for _, miss := range f.Misses {
 		md.line("- %s", mdCell(miss))
@@ -71,8 +68,8 @@ func renderNeighbourCalibration(md *markdown, f neighbourCPUFile) {
 	minute := func(m int, at, replayed time.Time) string {
 		return fmt.Sprintf("%d: %s (replayed %s)", m, at.Format(time.RFC3339), replayed.Format(time.RFC3339))
 	}
-	md.header("Group", "CPU over the hour, of its target", "Target's p95 minute", "CPU there, of the target", "Target's highest minute", "CPU there, of the target",
-		"Block accesses over the hour, of their target")
+	md.header("Group", "CPU over "+span+", of its target", "Target's p95 minute", "CPU there, of the target", "Target's highest minute", "CPU there, of the target",
+		"Block accesses over "+span+", of their target")
 	for _, g := range f.Groups {
 		md.row(g.Name, held(g.CPUHourOfTarget, g.CPUHourWithin),
 			minute(g.CPUP95Minute, g.CPUP95MinuteAt, g.CPUP95ReplayedAt), held(g.CPUP95OfTarget, g.CPUP95Within),
@@ -81,12 +78,10 @@ func renderNeighbourCalibration(md *markdown, f neighbourCPUFile) {
 	}
 }
 
-// renderNeighbourDatabase is one database beside production's figures: its mix's source and the
-// share of its work its own statements cover, its sizes, its minutes (factor, CPU and blocks
-// beside their targets, each write operation beside production's), each tuple-only minute, and
-// its statements' minutes.
 func renderNeighbourDatabase(md *markdown, run neighbourFile, d neighbourDatabaseRun, reading neighbourCPUDatabase) {
 	x := fmt.Sprintf("×%g", run.Multiple)
+	first, n := run.StartMinute, neighbourWindowMinutes(run.StartMinute, run.Minutes)
+	span := neighbourWindowSpan(first, n)
 	md.line("\n## %s (%s)\n", d.Name, d.Group)
 	md.line("Its mix: %s (%s); its own statements cover %s of its work. Its relations measure %d bytes; its test database, %s, holds %d.",
 		d.Source, mdCell(d.SourceWhy), neighbourPercent(d.OwnMixWorkShare), d.ProductionBytes, d.TestDatabase, d.RunBytes)
@@ -118,7 +113,7 @@ func renderNeighbourDatabase(md *markdown, run neighbourFile, d neighbourDatabas
 		header = append(header, w.Operation+" statements "+x, w.Operation+" synthetic statements", w.Operation+" sent", w.Operation+" tuples "+x, w.Operation+" tuples written")
 	}
 	md.header(header...)
-	for m := range 60 {
+	for m := first; m < first+n; m++ {
 		factor := "-"
 		if d.Factor != nil {
 			factor = fmt.Sprintf("%.3f", d.Factor[m])
@@ -134,7 +129,8 @@ func renderNeighbourDatabase(md *markdown, run neighbourFile, d neighbourDatabas
 
 	tupleOnly := false
 	for _, w := range d.Writes {
-		for m, tuples := range w.ProductionTuples {
+		for m := first; m < first+n; m++ {
+			tuples := w.ProductionTuples[m]
 			if w.ProductionStatements[m] != 0 || tuples <= 0 {
 				continue
 			}
@@ -158,13 +154,15 @@ func renderNeighbourDatabase(md *markdown, run neighbourFile, d neighbourDatabas
 		runMean = "the server's (pg_stat_statements)"
 	}
 	md.line("Each statement's calls in each minute, production's %s beside those sent that returned, and its mean time a call, production's beside %s, in ms.\n", x, runMean)
-	md.header("Statement", "Hash", "Origin", "Share of the mix's work", "Calls "+x+" over the hour", "Sent over the hour", "Text")
+	md.header("Statement", "Hash", "Origin", "Share of the mix's work", "Calls "+x+" over "+span, "Sent over "+span, "Text")
 	for i, s := range statements {
 		var sent int64
-		for _, n := range s.Sent {
-			sent += n
+		var calls float64
+		for m := first; m < first+n; m++ {
+			sent += s.Sent[m]
+			calls += s.ProductionCalls[m]
 		}
-		md.row(fmt.Sprintf("S%d", i+1), mdCell(s.Hash), mdCell(s.Origin), neighbourPercent(s.Share), fmt.Sprintf("%.0f", s.ProductionCalls.sum()), fmt.Sprint(sent), mdCell(truncText(s.Text, 200)))
+		md.row(fmt.Sprintf("S%d", i+1), mdCell(s.Hash), mdCell(s.Origin), neighbourPercent(s.Share), fmt.Sprintf("%.0f", calls), fmt.Sprint(sent), mdCell(truncText(s.Text, 200)))
 	}
 	for start := 0; start < len(statements); start += neighbourPostStatementsATable {
 		part := statements[start:min(start+neighbourPostStatementsATable, len(statements))]
@@ -175,7 +173,7 @@ func renderNeighbourDatabase(md *markdown, run neighbourFile, d neighbourDatabas
 		}
 		md.line("")
 		md.header(header...)
-		for m := range 60 {
+		for m := first; m < first+n; m++ {
 			cells := []string{fmt.Sprint(m)}
 			for _, s := range part {
 				mean := s.RunMeanMs[m]

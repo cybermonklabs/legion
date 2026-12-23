@@ -30,6 +30,9 @@ body: |-
   Its stored and live readings use each interval's midpoint, including the hour's boundary
   minutes. A write minute with tuples but no measured statements sends its tuples with one
   synthetic statement per receiving table, beside the unchanged production statement count.
+  A neighbour window starts at a selected minute of the replayed hour and keeps that hour's
+  labels in its schedule, readings and comparison; only its measured minutes decide its sent
+  share and CPU and block ratios. Calibration still measures the whole hour.
   The judge reports the database's reads, the hot set, disk rates against their
   limits, memory, the data cache, the resource that limits the shape, the related checks'
   cross-project leg, and counts every degraded search answer above every search limit. `loadgen
