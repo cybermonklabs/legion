@@ -829,6 +829,29 @@ var loneCRRow2Routes = []loneCRActRoute{
 		},
 	},
 	{
+		name: "DELETE /api/v1/projects/{key}/proven-sessions", via: []string{"actingPerson"}, settingsWriter: true,
+		personEntry: "r02-delete-api-v1-projects-key-proven-sessions-q-session-person-token", brokerEntry: "r02-delete-api-v1-projects-key-proven-sessions-q-session-broker-own-session",
+		prepare: func(t *testing.T, rig *loneCRFieldRig, _ map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+			project := rig.nextProject(t, "BDP")
+			rig.seedBrokerController(t, project)
+			// A project's proven_sessions is false as created, and turning it off again writes
+			// nothing, so the ordinary act needs it on to show its write.
+			seedExec(t, rig.database, "turn proven sessions on for "+project, `update projects set proven_sessions = true where key = $1`, project)
+			return http.MethodDelete, "/api/v1/projects/" + project + "/proven-sessions", nil, loneCRChanged("events")
+		},
+	},
+	{
+		name: "DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}", via: []string{"actingPerson"}, settingsWriter: true, ordinaryStatus: http.StatusNoContent,
+		personEntry: "r02-delete-api-v1-projects-key-spec-sources-owner-repo-q-session-person-token", brokerEntry: "r02-delete-api-v1-projects-key-spec-sources-owner-repo-q-session-broker-own-session",
+		prepare: func(t *testing.T, rig *loneCRFieldRig, _ map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+			project := rig.nextProject(t, "BDS")
+			rig.seedBrokerController(t, project)
+			seedExec(t, rig.database, "seed the spec source "+project+" deletes", `insert into spec_sources (project_key, repo, branch, created_by)
+				values ($1, 'acme/spec', 'main', '{"kind":"system","id":"test"}')`, project)
+			return http.MethodDelete, "/api/v1/projects/" + project + "/spec-sources/acme/spec", nil, loneCRChanged("events", "spec_sources")
+		},
+	},
+	{
 		name: "PATCH /api/v2/me/marks", branch: "filter/", via: []string{"actingPerson"}, keyed: true,
 		personEntry: "r02-patch-api-v2-me-marks-q-session-filter-person-token", brokerEntry: "r02-patch-api-v2-me-marks-q-session-filter-broker-own-session",
 		prepare: func(*testing.T, *loneCRFieldRig, map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
