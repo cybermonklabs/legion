@@ -389,50 +389,94 @@ tree_files(
 )
 
 # keep
-step_test(
+tree_files(
+    name = "squawk_migrations_files",
+    srcs = [":tree"],
+    name_suffixes = [".up.sql"],
+)
+
+# The Squawk lint's tree: its migrations, .squawk.toml and the script, run by checkout.sh.
+# keep
+sh_binary(
+    name = "squawk_migrations_command",
+    srcs = ["//bazel/sh:checkout.sh"],
+    data = [
+        ":squawk_migrations_files",
+        "//:.squawk.toml",
+        "//packages/envoy/scripts:squawk-migrations.sh",
+    ],
+)
+
+# Job test-arm64: Squawk lints the tree's migrations whose paths the base, the commit
+# the change lands onto (LEGION_BASE_SHA), does not hold. Squawk 2.75.0 is the release
+# .github/ci-tools.yaml's squawk rows pin for each CPU (the squawk tool), within a one-minute
+# deadline. It runs in the sandbox, in the tree of :squawk_migrations_command's declared files
+# (source_tree), and reads the base from @envoy_migrations_base (bazel/change_base.bzl): the
+# listing of every *.up.sql file the base holds, beside the base's migrations. Its key holds the
+# tree's migrations and those bytes, and no commit id, so a result is reused until a migration
+# changes at the head or the base. A run with no base fails, naming why.
+# keep
+with_tools_test(
     name = "squawk_migrations",
-    command = [
-        "bash",
-        "packages/envoy/scripts/squawk-migrations-check.sh",
-        "$${LEGION_BASE_SHA}",
+    size = "small",
+    args = [
+        "packages/envoy/scripts/squawk-migrations.sh",
+        "$${TEST_SRCDIR}/$(rlocationpath @envoy_migrations_base//:base)",
     ],
     data = [
-        "//:.github/ci-images.yaml",
-        "//:.squawk.toml",
-        "//.github/scripts:squawk-migrations.sh",
-        "//packages/envoy/internal/cipher/store:files_migrations_any",
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",
-        "//packages/envoy/scripts:squawk-migrations-check.sh",
+        "//:bazel_pins",
+        "@envoy_migrations_base//:base",
     ],
-    deadline = 180,
-    env_inherit = ["LEGION_BASE_SHA"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    deadline = 60,
+    test = ":squawk_migrations_command",
+    tools = [
+        "source_tree",
+        "squawk",
+    ],
+)
+
+# The files the edited-migrations check compares: every file of :tree below a store's directory
+# (the stores of internal/pgmigrate/cmd/edited-migrations), so a file a change adds there joins
+# them, and an edit to any other file leaves the check cached.
+# keep
+tree_files(
+    name = "edited_migrations_files",
+    srcs = [":tree"],
+    directories = [
+        "packages/envoy/internal/cipher/store/migrations",
+        "packages/envoy/internal/dispatch/store/migrations",
+        "packages/envoy/internal/dispatch/telemetry/schema",
+    ],
+)
+
+# The edited-migrations check's tree: the stores' migrations and the command, run by checkout.sh.
+# keep
+sh_binary(
+    name = "edited_migrations_command",
+    srcs = ["//bazel/sh:checkout.sh"],
+    data = [
+        ":edited_migrations_files",
+        "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
     ],
 )
 
 # keep
-step_test(
+with_tools_test(
     name = "edited_migrations",
-    command = [
-        "env",
-        "$${TEST_SRCDIR}/_main/$(rootpath //packages/envoy/internal/pgmigrate/cmd/edited-migrations)",
-        "--base",
-        "$${LEGION_BASE_SHA}",
+    size = "small",
+    args = [
+        "$(rootpath //packages/envoy/internal/pgmigrate/cmd/edited-migrations)",
+        "--base-state",
+        "$${TEST_SRCDIR}/$(rlocationpath @envoy_migrations_base//:base)",
     ],
     data = [
-        "//packages/envoy/internal/cipher/store:files_migrations_any",
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",
-        "//packages/envoy/internal/dispatch/telemetry:files_schema_all",
+        "//:bazel_pins",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
+        "@envoy_migrations_base//:base",
     ],
-    env_inherit = ["LEGION_BASE_SHA"],
-    tags = [
-        "no-sandbox",
-        "x86_64",
-    ],
+    tags = ["x86_64"],
+    test = ":edited_migrations_command",
+    tools = ["source_tree"],
 )
 
 # keep

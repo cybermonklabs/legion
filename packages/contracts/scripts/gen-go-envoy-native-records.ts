@@ -27,11 +27,6 @@ import {
 } from "../src/envoy-native-records";
 import { goRegexp, goTypedWords, goWord } from "./gen-go-words";
 
-// gen-go's output packages/envoy/listenerwire/native/records_generated.go: the protocol versions,
-// words, patterns and bounds of the presence, position and transfer records, from
-// src/envoy-native-records.ts, which the native package's hand-written codecs use.
-
-/** The Go name of each presence bound. */
 const PRESENCE_LIMIT_NAMES = {
   client_instance_id: "PresenceClientInstanceIDMaxBytes",
   plugin: "PresencePluginMaxBytes",
@@ -40,18 +35,13 @@ const PRESENCE_LIMIT_NAMES = {
   host: "PresenceHostMaxBytes",
   dir: "PresenceDirMaxBytes",
   title: "PresenceTitleMaxBytes",
-  capability: "PresenceCapabilityMaxBytes", // fixture-secret: a Go identifier, no credential
+  capability: "PresenceCapabilityMaxBytes",
   capabilities: "PresenceCapabilitiesMax",
   tmux_name: "PresenceTmuxNameMaxBytes",
   tmux_layout: "PresenceTmuxLayoutMaxBytes",
   tmux_index: "PresenceTmuxIndexMax",
 } as const satisfies Record<keyof typeof ENVOY_PRESENCE_LIMITS, string>;
 
-/**
- * One const line for each bound. No type check reads this script, so a bound added in TypeScript
- * with no Go name, or a Go name whose bound is gone, is refused here when it runs rather than
- * dropped from the Go or rendered as `undefined`.
- */
 function limits(names: Record<string, string>, values: Record<string, number>): string {
   for (const key of Object.keys(values)) {
     if (!(key in names)) throw new Error(`the bound ${key} has no Go name`);
