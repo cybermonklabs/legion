@@ -40,10 +40,13 @@ private def withEngine (s : State) (engine : V7.State) : State := { s with fleet
 private theorem engineStep {s : State} {engine : V7.State} {owner : Part} {action : V7.Action}
     (step : V7.Step s.fleet.engine owner action engine)
     (allowed : Fleet.allowCore action) (gate : s.fleet.engineGate action)
-    (regular : regular (.engine action)) (guard : s.baseGuard (.engine action)) :
+    (regular : regular (.engine action)) (guard : s.baseGuard (.engine action))
+    (notReboot : action ≠ .engine .reboot := by intro h; cases h) :
     Step s owner (.base (.engine action)) (withEngine s engine) := by
-  cases action <;>
-    exact .base _ _ _ _ (.engine _ _ _ _ step allowed gate) regular guard
+  let next := (withEngine s engine).fleet
+  have actual : Step s owner (.base (.engine action)) (s.afterBase (.engine action) next) :=
+    .base s owner (.engine action) next (.engine _ _ _ _ step allowed gate) regular guard
+  simpa only [afterBaseEngine _ _ _ notReboot, next, withEngine] using actual
 
 private theorem current : duty.current fixture.fleet.engine.world :=
   ⟨rfl, parent, child, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => by decide⟩

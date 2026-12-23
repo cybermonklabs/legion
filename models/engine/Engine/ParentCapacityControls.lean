@@ -500,16 +500,23 @@ private def withEngine (s : State) (engine : V7.State) : State :=
 private theorem worldStep {s : State} {p : Part} {e : V6.Event} {w : World}
     (move : Move s.fleet.engine.world p e w) (current : V7.Event.currentV7 e = true)
     (allowed : Fleet.allowCore (.engine e)) (gate : s.fleet.engineGate (.engine e))
-    (ordinary : regular (.engine (.engine e))) (guard : s.baseGuard (.engine (.engine e))) :
+    (ordinary : regular (.engine (.engine e))) (guard : s.baseGuard (.engine (.engine e)))
+    (notReboot : e ≠ .reboot := by intro h; cases h) :
     Step s p (.base (.engine (.engine e))) (withWorld s w) := by
-  cases e <;> exact .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ move current) allowed gate) ordinary guard
+  cases e <;> first
+  | exact .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ move current) allowed gate) ordinary guard
+  | exact (notReboot rfl).elim
 
 private theorem engineStep {s : State} {engine : V7.State} {owner : Part} {action : V7.Action}
     (step : V7.Step s.fleet.engine owner action engine)
     (allowed : Fleet.allowCore action) (gate : s.fleet.engineGate action)
-    (ordinary : regular (.engine action)) (guard : s.baseGuard (.engine action)) :
+    (ordinary : regular (.engine action)) (guard : s.baseGuard (.engine action))
+    (notReboot : action ≠ .engine .reboot := by intro h; cases h) :
     Step s owner (.base (.engine action)) (withEngine s engine) := by
-  cases action <;> exact .base _ _ _ _ (.engine _ _ _ _ step allowed gate) ordinary guard
+  let next := (withEngine s engine).fleet
+  have actual : Step s owner (.base (.engine action)) (s.afterBase (.engine action) next) :=
+    .base s owner (.engine action) next (.engine _ _ _ _ step allowed gate) ordinary guard
+  simpa only [afterBaseEngine _ _ _ notReboot, next, withEngine] using actual
 
 private def create (s : State) (i : IssueId) (parent : Option IssueId) : State :=
   let w := s.fleet.engine.world

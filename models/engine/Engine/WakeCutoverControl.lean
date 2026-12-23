@@ -13,7 +13,7 @@ private abbrev label (e : V6.Event) : TimedFleet.Event := .base (.engine (.engin
 private def running (merge : OpaqueMerge.State) := dutyDepartureState merge 8
 
 private def update (s : RuleRunner.State) (e : V6.Event) (w : World) : RuleRunner.State :=
-  let f := { s.fleet with fleet := { fleet s with engine := { (fleet s).engine with world := w } } }
+  let f := s.fleet.afterBase (.engine (.engine e)) { (fleet s) with engine := { (fleet s).engine with world := w } }
   { s with fleet := f, native := s.native.captureFleet s.fleet (label e) f }
 
 private def authored (merge : OpaqueMerge.State) : RuleRunner.State :=

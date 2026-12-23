@@ -110,6 +110,61 @@ inductive Step (v : Variant) : State → Part → Event → State → Prop where
       (actual : TimedFleet.Step s.fleet .daemon (.base (.engine (.engine (.attemptEnded id)))) t) :
       Step v s .daemon (.endObsolete id) { s with fleet := t }
 
+def State.withRecoverySnapshot (s : State) (snapshot : Option Fleet.State) : State :=
+  { s with fleet := { s.fleet with recoverySnapshot := snapshot } }
+
+def State.eraseRecovery (s : State) : State := s.withRecoverySnapshot none
+
+theorem Step.rebaseRecovery {v : Variant} {s t : State} {p : Part} {e : Event}
+    (move : Step v s p e t) (snapshot : Option Fleet.State) :
+    ∃ next, Step v (s.withRecoverySnapshot snapshot) p e next ∧
+      next.eraseRecovery = t.eraseRecovery := by
+  cases move
+  case native =>
+    expose_names
+    obtain ⟨next, replaces, same⟩ := actual.rebaseRecovery snapshot
+    have keepsGuard : (s.withRecoverySnapshot snapshot).actGuard e ∨
+        (v = .countsActBeforeRetirement ∧ (s.withRecoverySnapshot snapshot).currentActGuard e) := by
+      cases e <;> exact authorized
+    exact ⟨_, .native _ replaces connected keepsGuard, congrArg (fun f => s.afterFleet p f) same⟩
+  case disconnect => exact ⟨_, .disconnect _ (by assumption), rfl⟩
+  case receive => exact ⟨_, .receive _ (by assumption) (by assumption), rfl⟩
+  case reconnect => exact ⟨_, .reconnect _ (by assumption), rfl⟩
+  case skipSnapshot => exact ⟨_, .skipSnapshot _ (by assumption) (by assumption), rfl⟩
+  case retire =>
+    expose_names
+    obtain ⟨next, replaces, same⟩ := actual.rebaseRecovery snapshot
+    exact ⟨_, .retire _ _ _ next online older replaces, congrArg (fun f => { s with fleet := f }) same⟩
+
+theorem Step.recoveryEnabled {v : Variant} {s : State} {p : Part} {e : Event} (snapshot : Option Fleet.State) :
+    (∃ next, Step v (s.withRecoverySnapshot snapshot) p e next) ↔ ∃ next, Step v s p e next := by
+  constructor
+  · rintro ⟨_, move⟩
+    obtain ⟨next, step, _⟩ := move.rebaseRecovery s.fleet.recoverySnapshot
+    cases s
+    exact ⟨next, step⟩
+  · rintro ⟨_, move⟩
+    obtain ⟨next, step, _⟩ := move.rebaseRecovery snapshot
+    exact ⟨next, step⟩
+
+@[simp] theorem recoverySnapshotDoesNotChangeObservation (s : State) (snapshot : Option Fleet.State) :
+    Snapshot.read (s.withRecoverySnapshot snapshot).fleet = Snapshot.read s.fleet := rfl
+theorem sharedRecoveryReboot (v : Variant) (s : State) (next : Fleet.State)
+    (online : s.connected = true)
+    (edge : Fleet.Step s.fleet.fleet .daemon (.engine (.engine .reboot)) next) :
+    let t := s.afterFleet .daemon (s.fleet.afterBase (.engine (.engine .reboot)) next)
+    Step v s .daemon (.fleet (.base (.engine (.engine .reboot)))) t ∧
+      t.fleet.recoverySnapshot = some s.fleet.fleet ∧ t.fleet.fleet = next ∧
+      t.observed = s.observed ∧ t.acknowledged = s.acknowledged ∧ t.published = s.published :=
+  ⟨.native _ (.base _ _ _ _ edge trivial trivial) (.inr online) (.inl trivial), rfl, rfl, rfl, rfl, rfl⟩
+
+#print axioms sharedRecoveryReboot
+
+
+#print axioms Step.rebaseRecovery
+#print axioms Step.recoveryEnabled
+#print axioms recoverySnapshotDoesNotChangeObservation
+
 abbrev Path (v : Variant) := Fleet.Path (Step v)
 
 theorem gapReadsCurrentState {s t : State} {seq : Nat} (step : Step .original s .daemon (.reconnect seq) t) :
