@@ -946,7 +946,7 @@ type RoleHolder struct {
 	HandedBack bool   `json:"handed_back,omitempty"`
 	Holder     string `json:"holder"`
 	// HolderEpoch is the holder epoch of the claim the resolution read
-	// (store.RoleClaim.HolderEpoch): only a change of the role's holder raises it. It is left out
+	// (store.RoleClaim.HolderEpoch): a change of the role's holder raises it. It is left out
 	// for a claim that carries none, one the build before the holder epoch granted and no renewal
 	// has bound an epoch to.
 	HolderEpoch uint64       `json:"holder_epoch,omitempty"`

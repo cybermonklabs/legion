@@ -646,8 +646,9 @@ the old durable had acknowledged out of order.
 
 ## Raising the role claims' holder epochs after a restore
 
-Each role claim in `envoy_roles` carries a holder epoch, which only a change of holder raises. A
-restore of the role bucket from an older copy can bring back a claim at an epoch below one the
+Each role claim in `envoy_roles` carries a holder epoch, which a change of holder raises and which
+never goes down or repeats for its role. A restore of the role bucket from an older copy can bring
+back a claim at an epoch below one the
 listeners have already answered. After such a restore, and before any listener starts on the
 restored store, raise every standing claim with the listener's image and its own NATS settings
 (`NATS_URLS`, `ENVOY_MACHINE_ID`, the listener's NATS credential, and `ENVOY_EDGE_PROJECTS` at an

@@ -139,7 +139,7 @@ type Resolution struct {
 	HolderHandedBack bool
 	// HolderEpoch is the holder epoch of the claim this resolution read
 	// (store.RoleClaim.HolderEpoch), which a forward to the holder this resolution names writes
-	// as the envelope's holder_epoch: only a change of the role's holder raises it. It is the
+	// as the envelope's holder_epoch: a change of the role's holder raises it. It is the
 	// claim's own on Live and Lapsed alike, and 0 where the claim carries none and for Unclaimed.
 	HolderEpoch uint64
 	// HolderClaimedAt is the moment, in milliseconds since 1970-01-01T00:00:00Z, of the grant that

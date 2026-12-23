@@ -48,9 +48,11 @@ package main
 //     record read from the stream's leader
 //     (edgeScope.showsConfirmed, session.SessionRegistry.StoredByWriter), so a record the server
 //     wrote at a session's key reads as no session's, and a read that did not answer is the
-//     bus-unavailable 503, whose text names no session (edgeScope.confirmUnanswered); the interest
-//     list and another session's interests are 403, and the Legion agent registry is not written
-//     here.
+//     bus-unavailable 503, whose text names no session (edgeScope.confirmUnanswered), except
+//     where a role effect's stated holder_epochs asks it, which counts such a holder, and one not
+//     answered within roleHolderReadTimeout, as hidden and gives the effect its own checks
+//     (holderStatement); the interest list and another session's interests are 403, and the
+//     Legion agent registry is not written here.
 //   - The start: refused beside every other credential, beside Dispatch's principal, beside
 //     webhooks, and without the broker-token settings (validateEdgeMode).
 //

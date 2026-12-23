@@ -433,7 +433,7 @@ func TestARoleClaimsEpochIsReadFromItsGrantIDElseItsBoundField(t *testing.T) {
 	}
 }
 
-// TestARoleClaimsEpochRisesOnlyWhenItsHolderChanges verifies that only a change of holder raises
+// TestARoleClaimsEpochRisesOnlyWhenItsHolderChanges verifies that a change of holder raises
 // the epoch, while registrations, reads, hand-back marks and re-claims by the holding process
 // keep it, and epochs never go down or repeat along the revisions of the key.
 func TestARoleClaimsEpochRisesOnlyWhenItsHolderChanges(t *testing.T) {
@@ -1474,8 +1474,8 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 		}
 		ledger.recordRaised(t, "this build binds epoch", c2)
 
-		// This build's next renewal of the same claim keeps the epoch it bound: only a change of
-		// holder raises one, and a bound epoch is this grant's.
+		// This build's next renewal of the same claim keeps the epoch it bound: a renewal raises
+		// none, and a bound epoch is this grant's.
 		clk.Advance(beat)
 		if renewal, err := renewRoleClaims(t, reg, holderA, roleClaimInstance); err != nil || len(renewal.Renewed) != 1 {
 			t.Fatalf("this build's next renewal: %+v, %v", renewal, err)

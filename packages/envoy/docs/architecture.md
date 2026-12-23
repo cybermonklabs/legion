@@ -292,10 +292,12 @@ or below the gone horizon logs one warning at its start that names both values a
 ### The holder epoch
 
 Each role claim carries a holder epoch (`store.RoleClaim.HolderEpoch`): a reading of the
-listener's clock in microseconds since `1970-01-01T00:00:00Z`, which only a change of the role's
-holder raises. A grant of this build keeps it in `grant_id` as `<epoch>-<id>` (decimal digits, a
-hyphen and the 32 lower-case hexadecimal characters of `id.New`, `formatEpochGrantID`) and sets
-neither `holder_epoch` (`RoleClaim.BoundEpoch`) nor `holder_epoch_grant_id`
+listener's clock in microseconds since `1970-01-01T00:00:00Z`, which a change of the role's holder
+raises, as the raise after a restore does (`envoy-listener raise-holder-epochs`), and which never
+goes down or repeats for its role. A grant of this build keeps it in `grant_id` as `<epoch>-<id>`
+(decimal digits, a hyphen and the 32 lower-case hexadecimal characters of `id.New`,
+`formatEpochGrantID`) and sets neither `holder_epoch` (`RoleClaim.BoundEpoch`) nor
+`holder_epoch_grant_id`
 (`RoleClaim.BoundGrantID`) on such a claim, so the renewals and hand-back marks of either build
 keep it, and `RoleClaim.sameGrant` compares the random id across this build's grants. A claim an
 earlier build granted has no epoch in `grant_id`: its next renewal through this build binds a
@@ -309,7 +311,7 @@ with a conditional delete whose marker carries the deleted claim's epoch floor
 (`RoleClaim.epochFloor`) in the NATS header `Envoy-Holder-Epoch` (`epochDeleteHeader`,
 `bus.KeyValue.DeleteWithHeader`).
 
-Only a change of holder raises a role's epoch: a claim by another session, by another process of
+A change of holder raises a role's epoch: a claim by another session, by another process of
 the holder's session, a claim that names no process or one over a standing claim that names none
 (`RoleClaim.HeldByProcess`), and the adoption of a claim that names no process (`renewRoleClaim`,
 which writes `<raise>-<same id>` into `grant_id` where it carries an epoch, else into
