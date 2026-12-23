@@ -42,7 +42,8 @@ private theorem swapGitRule {s t : RuleRunner.State} {p : Part} {e : RuleRunner.
   | replaceSilent =>
     exact .replaceSilent _ _ _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
       (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) (by assumption)
-  | drain identified move keeps routed duties => exact .drain _ identified move keeps routed duties
+  | drain identified move keeps routed duties =>
+    cases ‹NativeDrain.Event› <;> exact .drain _ identified move keeps routed duties
   | dutyDrain => exact .dutyDrain _ _ _ _ _ (by assumption)
   | dutyInput move keeps allowed => exact .dutyInput _ move keeps allowed
   | discardDutyInput => exact .discardDutyInput _ _ _ (by assumption)

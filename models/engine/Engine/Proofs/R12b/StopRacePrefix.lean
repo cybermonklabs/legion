@@ -204,6 +204,7 @@ private theorem keepsFleet {s t : RuleRunner.State} {p e} (actual : RuleRunner.S
     · exact .admission _ (.observed (by assumption)) mode gap permit parent guard drain
     all_goals contradiction
   | parent move mode gap permit _ drain => exact .parent _ move mode gap permit guard drain
+  | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
 
 private theorem keepsVerdict : RuleRunner.Step (rules true) (RuleRunner.grantLaunchState merge 1) .dispatch
     (.eligibility RuleRunner.grantLaunchVerdict) (RuleRunner.grantLaunchState merge 2) := by

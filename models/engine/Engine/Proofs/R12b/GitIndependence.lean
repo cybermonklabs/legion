@@ -27,7 +27,13 @@ private theorem nativeIgnoresGit {s t : RuleRunner.State} {p : Part} {e : RuleRu
   | acceptReady =>
     exact .acceptReady _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
       (by assumption) (by assumption) (by assumption) (by assumption)
-  | discardReady => exact .discardReady _ _ (by assumption) (by assumption)
+  | discardReady => exact .discardReady _ _ (by assumption) (by assumption) (by assumption)
+  | redeliverReady => contradiction
+  | retainReady => exact .retainReady _ _ _ (by assumption) (by assumption)
+  | recoverReady =>
+    exact .recoverReady _ _ _ _ (by assumption) (by assumption) (by assumption)
+      (by assumption) (by assumption) (by assumption)
+  | retireReady => exact .retireReady _ _ _ (by assumption) (by assumption)
   | applyStop => exact .applyStop _ _ (by assumption)
   | expireQueue =>
     exact .expireQueue _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
@@ -36,10 +42,14 @@ private theorem nativeIgnoresGit {s t : RuleRunner.State} {p : Part} {e : RuleRu
   | workerDueSource => exact .workerDueSource _ (by assumption) (by assumption)
   | replaceSilent =>
     exact .replaceSilent _ _ _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
-      (by assumption) (by assumption) (by assumption) (by assumption) (by assumption)
-  | drain =>
-    cases ‹NativeDrain.Event› <;> exact .drain _ (by assumption) (by assumption) (by assumption) (by assumption)
-  | dutyInput => exact .dutyInput _ (by assumption) (by assumption)
+      (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) (by assumption)
+  | drain identified move keeps routed duties =>
+    cases ‹NativeDrain.Event› <;> exact .drain _ identified move keeps routed duties
+  | dutyDrain => exact .dutyDrain _ _ _ _ _ (by assumption)
+  | dutyInput move keeps allowed => exact .dutyInput _ move keeps allowed
+  | discardDutyInput => exact .discardDutyInput _ _ _ (by assumption)
+  | dropChildFailureDuty | gapDropChildFailureDuty =>
+    cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
   | trainInput => exact .trainInput _ (by assumption) (by assumption)
   | duties => exact .duties _ (by assumption) (by assumption) (by assumption)
   | finalization => exact .finalization _ (by assumption) (by assumption) (by assumption)

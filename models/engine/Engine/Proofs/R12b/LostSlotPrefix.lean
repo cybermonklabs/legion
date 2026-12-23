@@ -69,6 +69,7 @@ private theorem commonFleet {s t : RuleRunner.State} {p e} (faulty : Bool)
       · exact .admission _ (.observed (by assumption)) mode gap permit parent guarded drain
       all_goals contradiction
     | parent step mode gap permit _ drain => exact .parent _ step mode gap permit guarded drain
+    | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
 
 private theorem commonVerdict (faulty : Bool) :
     RuleRunner.Step (rules faulty) (RuleRunner.grantLaunchState merge 1) .dispatch
