@@ -260,10 +260,10 @@ func TestACreateIsRefusedWhenItsP0ScopeGoesBetweenItsTwoReads(t *testing.T) {
 	}
 }
 
-// Results retraction: the check's issue's project is read in the transaction before the issue's
-// owner lock, and again under it (refuseRetractionOfUncoveredCheck after store.LockOwner), so a
-// check whose project turned private while the retraction waited is refused as outside the
-// token's project.
+// Results retraction: the check's issue's project is read at the request's admission, before the
+// transaction (withinProjectScope, projectOfRetractedCheck), and again under the issue's owner lock
+// (refuseRetractionOfUncoveredCheck after store.LockOwner), so a check whose project turned private
+// while the retraction waited is refused as outside the token's project.
 func TestARetractionIsRefusedWhenItsCheckIsUncoveredBetweenItsTwoReads(t *testing.T) {
 	t.Parallel()
 	rig := newScopedRig(t)
