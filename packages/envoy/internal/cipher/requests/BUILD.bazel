@@ -206,6 +206,7 @@ go_test(
         "withheld_test.go",
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = [],  # keep
     deadline = 60,  # keep
     embed = [":requests"],
     services = ["postgres"],

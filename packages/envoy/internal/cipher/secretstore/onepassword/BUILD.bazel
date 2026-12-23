@@ -88,7 +88,6 @@ go_test(
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/ratelimit",
-        "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
         "@com_github_jackc_pgx_v5//pgxpool",
     ] + select({
