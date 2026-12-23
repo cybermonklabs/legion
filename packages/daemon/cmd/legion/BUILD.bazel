@@ -155,6 +155,10 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         "troubleshooting_refusals_extract.txt",  # keep
+        ":git_closer_fixture",  # keep
+        ":git_descriptor_fixture",  # keep
+        ":git_host_fixture",  # keep
+        ":legion_cli_fixture",  # keep
         "//:.github/go-release-targets.json",  # keep
         "//:.github/workflows/release.yaml",  # keep
         "//:deploy/kubernetes/daemon/legion.yaml.example",  # keep
@@ -162,13 +166,9 @@ go_test(
         "//packages/daemon:docker/gh",  # keep
         "//packages/daemon:docker/githooks/prepush-check",  # keep
         "//packages/daemon:docker/jj",  # keep
-        "//packages/daemon/internal/leakguard:all_files",  # keep
         "//packages/daemon/internal/api:legion_invalid_contract_fixture",  # keep
         "//packages/daemon/internal/api:legion_release_fixture",  # keep
-        ":git_closer_fixture",  # keep
-        ":git_descriptor_fixture",  # keep
-        ":git_host_fixture",  # keep
-        ":legion_cli_fixture",  # keep
+        "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
     deadline = 300,  # keep
     embed = [":legion_lib"],
