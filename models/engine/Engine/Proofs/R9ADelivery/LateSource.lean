@@ -63,4 +63,49 @@ theorem lateDutyCutoverOfSourceHistory (r : Runner Original) (b : Boundary)
 
 #print axioms lateDutyCutoverOfSourceHistory
 
+/-- A past legacy installation excludes only the exact late source on
+the same run and reservation, with no later native resumption. -/
+theorem legacyLateSourceOfExactHistory (r : Runner Original) (boot : Boots r)
+    {n old fence source settled : Nat} {key : EscalationKey} {duty : DutyId}
+    {res : Admission.Reservation} {debt : NativeDutyDrain.Debt}
+    {owner target : OpaqueModeDrain.Mode} {abort : Bool} {limits : NativeTiming.Limits}
+    (configured : (r.state settled).native.limits = some limits)
+    (afterFence : fence < source) (beforeInstall : source < settled) (beforeObservation : settled < n)
+    (fenced : IssueFenceAt r key.issue old fence owner target)
+    (before : CutoverRunAt (r.state fence) key old res)
+    (writer : r.owner source = .dispatch) (sameKey : debt.key = key)
+    (notWritten : NativeDutyDrain.source (timed (r.state source)) duty.native = none)
+    (born : NativeDutyDrain.source (timed (r.state (source + 1))) duty.native = some debt)
+    (inside : ∀ k, fence < k → k ≤ settled →
+      CutoverRunAt (r.state k) key (old + 1) res ∧ IssueDrainPhase (r.state k) key.issue owner target ∧
+      ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).epoch = old + 1 ∧
+      (r.state k).native.dutyDrain.snapshots (key.issue, old, duty.native) = none ∧
+      (r.state k).native.dutyDrain.proposals (key.issue, old, duty.native) = none ∧
+      (r.state k).native.dutyDrain.dispositions (key.issue, old, duty.native) = none)
+    (exactSource : NativeDutyDrain.source (timed (r.state settled)) duty.native = some debt)
+    (cutover : CutoverConclusion r settled key.issue (old + 1) owner target abort)
+    (toLegacy : (if abort then owner else target) = .a1)
+    (newRun : CutoverRunAt (r.state (settled + 1)) key (if abort then old + 2 else old + 1) res)
+    (noSuccessor : (r.state settled).native.dutyDrain.successors (key.issue, old, duty.native) = none)
+    (noLegacyCut : (r.state settled).native.dutyDrain.legacyWorkerCuts (key.issue, old, duty.native) = none)
+    (sameLegacyEra : ∀ k, settled < k → k ≤ n →
+      res ∈ (fleet (r.state k)).occupied ∧ (timed (r.state k)).current key ∧
+      ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).phase ≠ .active .a2)
+    (opened : DutyOpen (r.state n) key duty) (legacy : LegacyDeciderOwns r n key) :
+    LegacyDutySource r n key duty := by
+  obtain ⟨_, _, _, _, noProposal, noDisposition⟩ := inside settled (by omega) (Nat.le_refl _)
+  obtain ⟨finalMissing, successorMissing⟩ := conclusionLeavesLateDutyUnrecorded r duty.native configured
+    cutover noProposal noDisposition noSuccessor noLegacyCut
+  have sourceAtInstall := (conclusionKeepsDutySource r cutover duty.native).trans exactSource
+  obtain ⟨kept, currentSource, _, sameSince, sameDeadline⟩ :=
+    dutySourceKeepsKeyAndClock r boot (settled + 1) n duty debt sourceAtInstall (by omega)
+  have clock := dutyClockReadsSource (r.state n) duty
+  rw [currentSource, Option.map_some, sameSince, sameDeadline] at clock
+  exact ⟨source, by omega, debt, writer, sameKey, notWritten, born, opened, clock.symm,
+    Or.inr ⟨fence, settled, old, owner, target, abort, res, afterFence, beforeInstall, beforeObservation,
+      fenced, before, inside, cutover, toLegacy, newRun, sourceAtInstall, finalMissing, successorMissing,
+      sameLegacyEra, legacy⟩⟩
+
+#print axioms legacyLateSourceOfExactHistory
+
 end Engine.V7.Contracts.Proofs.R9ADelivery

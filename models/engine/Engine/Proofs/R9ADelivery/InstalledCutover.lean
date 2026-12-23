@@ -136,7 +136,7 @@ theorem legacyDutyHasExactSourceOrEarlierHandoff (r : Runner Original) (b : Boun
     exact actualClock
   by_cases after : m < birth
   · exact Or.inl ⟨birth, before, born, writer, bornKey, empty, issued, opened, bornClock,
-      latest birth after (Nat.le_of_lt before)⟩
+      Or.inl (latest birth after (Nat.le_of_lt before))⟩
   · exact Or.inr ⟨m, earlier, epoch, old, target, abort, birth, born, before, Nat.le_of_not_gt after,
       cutover, mode, legacy, writer, bornKey, empty, issued, bornClock⟩
 
