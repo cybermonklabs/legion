@@ -3189,6 +3189,47 @@ test("a Stop whose bridge answer names a known Send beside an unidentifiable mes
   }
 })
 
+// A Send a Stop left unknown whose cannot-tell reply has posted is answered, and Dispatch records a
+// Stop's naming of it over that answer, which the person would then see as Not run. So a later
+// Stop whose bridge removed its line untaken names nothing of it, and the plugin posts the bridge's
+// late withdrawal reply, with the Stop's turn, once; a repeated removal posts nothing more.
+test("in a pane, a Stop whose bridge removed the line of a Send left unknown whose cannot-tell reply has posted names nothing of it, and posts the bridge's withdrawal reply once", async () => {
+  const id = messageId(396)
+  const key = `${id}#1`
+  const rig = await bridge(undefined, undefined, {
+    receipts: true,
+    restored: {
+      handled: [key],
+      commands: [],
+      rows: [],
+      attempts: [{ key, state: "cannot-tell", cause: "unknown", posted: true, since: 1_000_000 }],
+    },
+  })
+  try {
+    for (const ordinal of [0, 1]) {
+      const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+      const stop = await rig.next(ordinal)
+      stop.answer({ ok: true, outcome: "stopped", withdrawn: [id] })
+      expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [], withdrawn_attempts: [] })
+      await waitFor(
+        async () =>
+          (await readUserTurnState(rig.stateFile)).attempts?.find((each) => each.key === key)
+            ?.state === "refused",
+        "the saved record of the bridge's withdrawal reply",
+      )
+    }
+    expect(rig.replies).toEqual([
+      expect.objectContaining({
+        id,
+        error: bridgeWithdrewReply(`withdrawn by a stop of turn ${TURN}`),
+      }),
+    ])
+    expect((await readUserTurnState(rig.stateFile)).withdrawn ?? []).toEqual([])
+  } finally {
+    rig.close()
+  }
+})
+
 test("a message a Stop could not identify gets the bridge's withdrawal reply once, from the frame of it this process holds when the bridge answers its line", async () => {
   const id = messageId(397)
   const reason = `withdrawn by a stop of turn ${TURN}`

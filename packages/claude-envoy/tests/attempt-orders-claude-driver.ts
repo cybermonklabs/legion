@@ -974,7 +974,7 @@ export class ClaudeOrderDriver implements HostDriver {
    *  bridge's stopped answer, and the answer naming each withdrawal the channel recorded, the
    *  bridge's and the waiting messages'. */
   async #bridgeStop(process: ClaudeProcess): Promise<StoppedAnswer> {
-    const marked = process.channel.markWaitingPersonMessages()
+    const marked = process.channel.markWaitingPersonMessages(TURN)
     const byBridge: string[] = []
     for (const line of process.lines) {
       if (line.unreached) continue
