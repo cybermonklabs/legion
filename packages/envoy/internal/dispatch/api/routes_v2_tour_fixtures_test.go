@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type routeTour struct {
@@ -41,6 +42,7 @@ type routeTour struct {
 	brokerAnswersMu             sync.Mutex
 	brokerAnswers               map[string]ciphertoken.Introspection
 	serviceTokens               *serviceTokenIssuer
+	moves                       *tourMoveRegistrations
 	personToken, scopelessToken string
 	rewriteModel                *modeltest.Model
 	statements                  *statementCounter
@@ -75,7 +77,8 @@ const (
 func newRouteTour(t *testing.T) *routeTour {
 	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
-	listenerURL := tourDeliveryListener(t, fakeURL)
+	moves := &tourMoveRegistrations{live: map[string]listenerwire.LiveMoveRegistration{}}
+	listenerURL := tourDeliveryListener(t, fakeURL, moves)
 	github := &tourGitHub{answers: map[string]http.HandlerFunc{}}
 	githubURL := githubtest.Server(t, githubtest.Spec{Handle: github.serve})
 	secrets := newTourSecretsBroker(t)
@@ -101,6 +104,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
 		accessAccounts:           []ServiceSubject{{Subject: tourAccessAccount}},
 		exclusionRosterReaders:   map[string]string{tourExclusionProject: tourExclusionService, "NOROSTER": tourExclusionService},
+		sessionMoveConsumers:     []ServiceSubject{{Subject: tourSessionMoveWatch}},
 		agentStream:              agentStream,
 		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		dashboardAssets:          holdingSourceMap(tourSourceMap),
@@ -120,6 +124,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		handler: handler, database: database, served: served, routes: routes,
 		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
 		serviceTokens:  serviceTokens,
+		moves:          moves,
 		agentStream:    agentStream,
 		personToken:    personalTokenOwnedBy(t, database, "alice", model.ScopePerson),
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
@@ -231,7 +236,7 @@ func (tour *routeTour) eventsBesideReceipts(t *testing.T) int {
 
 const tourRecipient = "session-tour-recipient"
 
-func tourDeliveryListener(t *testing.T, upstream string) string {
+func tourDeliveryListener(t *testing.T, upstream string, moves *tourMoveRegistrations) string {
 	t.Helper()
 	target, err := url.Parse(upstream)
 	if err != nil {
@@ -242,6 +247,9 @@ func tourDeliveryListener(t *testing.T, upstream string) string {
 		`"roles":[],"capabilities":["aside","btw","steer"]}]`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") &&
+			r.URL.Query().Get("view") == listenerwire.LiveMoveRegistrationView:
+			moves.answer(w, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 			writeSessionRecord(t, w, recipients, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
