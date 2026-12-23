@@ -24,6 +24,7 @@ inductive Variant where
   | acceptsSelfPass
   | releasesSlotOnRegisteredWait
   | skipsReleaseDrain
+  | staleParentEffect
   deriving DecidableEq, Repr
 
 inductive CloseEvidenceWith : Variant → CloseBasis → CloseBasis → Prop where
@@ -183,6 +184,24 @@ inductive MoveWith (variant : Variant) : State → Part → Event → State → 
       (unapplied : s.fleet.engine.parentEffects key = none) (notCancelled : s.fleet.engine.cancelledChoices key = none) :
       MoveWith variant s .dispatch (.base (.engine (.stopForChild key))) { s with fleet := {
         s.fleet with engine := s.fleet.engine.recordParentStop key choice parent } }
+  | staleParentEffect (s : State) (key : ParentDutyKey) (choice : ParentChoice) (parent child : Issue)
+      (mutant : variant = .staleParentEffect)
+      (sent : s.fleet.engine.parentChoices key = some choice)
+      (decided : s.fleet.engine.decisions key = some choice.choice)
+      (moved : ∃ newParent, s.fleet.engine.world.dispatch.parents key.child.issue = some newParent ∧
+        newParent ≠ key.parent.issue)
+      (foundParent : s.fleet.engine.world.dispatch.issues key.parent.issue = some parent)
+      (foundChild : s.fleet.engine.world.dispatch.issues key.child.issue = some child)
+      (parentEpoch : parent.key key.parent.issue = key.parent)
+      (childEpoch : child.key key.child.issue = key.child)
+      (active : parent.active) (unadmitted : key.child.issue ∉ s.fleet.engine.world.daemon.slots)
+      (custody : choice.actor = parent.custody.architect) (mode : choice.mode = parent.modeEpoch)
+      (session : s.fleet.engine.world.currentArchitect key.parent choice.authority)
+      (unapplied : s.fleet.engine.parentEffects key = none)
+      (notCancelled : s.fleet.engine.cancelledChoices key = none) (notStop : choice.choice ≠ .stopParent) :
+      MoveWith variant s .dispatch (.base (.engine (.commitParentEffect key))) { s with fleet := {
+        s.fleet with engine := { s.fleet.engine with
+          parentEffects := put s.fleet.engine.parentEffects key (some choice.choice) } } }
   | acceptsWrongCloseEvidence (s : State) (id actor mode : Nat) (key : EscalationKey) (session : SessionId)
       (row : Issue) (credited : CloseBasis)
       (sent : s.fleet.finalRequests id = some (.close key actor mode session))
