@@ -429,8 +429,8 @@ func rewriteRowOrderedStop(t *testing.T) {
 func rewriteRowLateProducer(t *testing.T) {
 	r := newFilterRewriteRow(t, "late-producer", rewriteKept, rewriteDropped)
 	// Write a narrower row without changing the consumer, so refollow has a write to make.
-	if removed, err := r.writer.deps.registry.Remove(testwait.Context(t), r.s.id, []string{rewriteDropped}, store.RoleReleaseAuthority{}, nil); err != nil || !slices.Equal(removed, []string{rewriteDropped}) {
-		t.Fatalf("prepare stored filter change: removed %v, error %v", removed, err)
+	if removal, err := r.writer.deps.registry.Remove(testwait.Context(t), r.s.id, []string{rewriteDropped}, store.RoleReleaseAuthority{}, nil); err != nil || !slices.Equal(removal.Removed, []string{rewriteDropped}) {
+		t.Fatalf("prepare stored filter change: removed %v, error %v", removal.Removed, err)
 	}
 	server := httptest.NewServer(r.writer.mux)
 	t.Cleanup(server.Close)

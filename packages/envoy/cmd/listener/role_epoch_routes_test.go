@@ -21,8 +21,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -59,6 +59,7 @@ func epochLane(role string) string { return contracts.RoleTopicPrefix + role }
 type epochRouteRig struct {
 	client   *bus.Client
 	registry *store.Registry
+	sessions *session.SessionRegistry
 	other    *store.Registry
 	routes   *http.ServeMux
 }
@@ -71,7 +72,7 @@ func newEpochRouteRig(t *testing.T) *epochRouteRig {
 	routes := http.NewServeMux()
 	registerV1Routes(routes, deps, "test-machine", epochRouteLogger(t))
 	registerInstance(t, sessions, epochRouteHolder, holdingProcess)
-	return &epochRouteRig{client: client, registry: registry, other: openEpochListenerStore(t, client), routes: routes}
+	return &epochRouteRig{client: client, registry: registry, sessions: sessions, other: openEpochListenerStore(t, client), routes: routes}
 }
 
 // seed gives role to the holder's process, as that process's own claim does, with
@@ -656,7 +657,7 @@ func runEpochRouteRows(t *testing.T, effect epochRouteEffect) {
 }
 
 const (
-	// epochRouteEdgeSession is a session at an edge listener whose broker token lists
+	// epochRouteEdgeSession is a session at an edge listener whose Dispatch agent token lists
 	// epochRouteEdgeProject alone, a project epochRouteRole, a Legion role of project PUB, does
 	// not work for, and epochRouteEdgeTopic a topic of that project on its interest record.
 	epochRouteEdgeSession = "ses_epoch_route_edge"
@@ -664,13 +665,22 @@ const (
 	epochRouteEdgeTopic   = "notifications.dispatch.project.PRIV"
 )
 
-// edgeHeld is a request's context as an edge listener admits a request on a broker token of
-// session listing projects (apiAuth: withBrokerCaller, then withEdgeHold), so every rule of the
-// edge holds the request to those projects (heldProjects).
-func edgeHeld(t *testing.T, session string, projects ...string) context.Context {
+func (r *epochRouteRig) edgeHeld(t *testing.T, sessionID string, projects ...string) context.Context {
 	t.Helper()
-	caller := ciphertoken.Caller{Session: session, Person: "edge@example.com", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: projects}
-	return withEdgeHold(withBrokerCaller(context.Background(), caller), epochRouteLogger(t))
+	if sessionID == epochRouteHolder {
+		if err := r.sessions.Delete(t.Context(), sessionID); err != nil {
+			t.Fatalf("remove the rig's shared registration for %s: %v", sessionID, err)
+		}
+	}
+	caller := agenttoken.Caller{TokenID: "edge-fixture-token", Owner: "edge@example.com", Projects: projects, AskedAt: time.Now()}
+	entry := session.SessionEntry{MachineID: "test-machine", ClientInstanceID: holdingProcess, Projects: projects, Edge: edgeBindingOf(caller)}
+	if _, revision, err := r.sessions.ReserveRegistration(t.Context(), sessionID, entry, func() error { return nil }, nil); err != nil || revision == 0 {
+		t.Fatalf("bind edge session %s: revision %d, error %v", sessionID, revision, err)
+	}
+	if _, _, err := r.sessions.PutWithin(t.Context(), sessionID, entry, nil); err != nil {
+		t.Fatalf("settle edge session %s: %v", sessionID, err)
+	}
+	return withEdgeHold(t.Context(), caller, epochRouteLogger(t))
 }
 
 // At an edge listener holder_epochs is held to the projects of the request's token, as each role
@@ -717,7 +727,7 @@ func runEdgeUnsubscribeOfAnotherProjectsRole(t *testing.T) {
 							t.Fatalf("UNKNOWN: %s's claim carries epoch %d, not one above the stated 1, so the row tests nothing", role, standing.HolderEpoch())
 						}
 					}
-					held := edgeHeld(t, epochRouteEdgeSession, epochRouteEdgeProject)
+					held := rig.edgeHeld(t, epochRouteEdgeSession, epochRouteEdgeProject)
 					send := func(epochs map[string]uint64) epochRouteAnswer {
 						t.Helper()
 						return rig.postOn(t, held, "/v1/interests/unsubscribe", listenerwire.UnsubscribeRequest{
@@ -760,7 +770,7 @@ func runEdgeUnsubscribeOfAnotherProjectsRole(t *testing.T) {
 		rig := newEpochRouteRig(t)
 		before := rig.seed(t, role)
 
-		answer := rig.postOn(t, edgeHeld(t, epochRouteHolder, contracts.RoleProject(role)), "/v1/interests/unsubscribe", listenerwire.UnsubscribeRequest{
+		answer := rig.postOn(t, rig.edgeHeld(t, epochRouteHolder, contracts.RoleProject(role)), "/v1/interests/unsubscribe", listenerwire.UnsubscribeRequest{
 			SessionID:        epochRouteHolder,
 			Topics:           lanes(false, role),
 			ClientInstanceID: holdingProcess,

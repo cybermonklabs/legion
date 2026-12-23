@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -393,9 +394,9 @@ func TestARefusedPrivateRegistrationDoesNotRepairAnEdgeBoundSession(t *testing.T
 	if _, _, err := rig.deps.sessions.PutWithin(t.Context(), sessionID, entry, nil); err != nil {
 		t.Fatalf("settle edge registration: %v", err)
 	}
-	rawPut(t, rig, bus.InterestBucket, sessionID, map[string]any{
-		"session_id": sessionID, "machine_id": entry.MachineID, "topics": []string{stored},
-	})
+	if _, err := rig.deps.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: entry.MachineID}, []string{stored}); err != nil {
+		t.Fatalf("store the edge session's interests: %v", err)
+	}
 	_, revision, err := rig.deps.registry.FromLeader(t.Context(), sessionID)
 	if err != nil {
 		t.Fatalf("read the fixture's interest row: %v", err)
