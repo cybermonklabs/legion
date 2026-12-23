@@ -1465,7 +1465,7 @@ var outboxClaimable builtSQL = outboxUnleasedDue + ` and ` + outboxInOrder + ` a
 var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 
 // lifecycleIndexKinds is the lifecycle lane's kinds, which outbox_project_kind_due's predicate
-// names (20261223034533) with the core-point lane's (projectKindDueKinds).
+// names with the core-point lane's (projectKindDueKinds).
 // TestLifecycleIndexKindsAreTheLifecycleLanesKinds holds it equal to laneKinds[LaneLifecycle].
 var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease,
 	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,

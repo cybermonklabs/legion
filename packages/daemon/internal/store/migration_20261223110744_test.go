@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-const taskPreparationRemovedVersion = 20261223034533
+const taskPreparationRemovedVersion = 20261223110744
 
 func TestTaskPreparationMigrationKeepsAncestryReadsAndRecoverableWaits(t *testing.T) {
 	t.Parallel()

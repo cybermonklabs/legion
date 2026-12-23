@@ -252,7 +252,7 @@ const workerEventsFenceMigration = 20261223023410
 // daemonTaskWritesRemovedMigration drops branch_refusals and close_comments, which
 // treeFenceMigration still needs. An older fixture replaying the fence must stop before this
 // migration so the upgrade installs the fence before dropping those tables.
-const daemonTaskWritesRemovedMigration = "20261223005610_daemon_task_writes_removed.up.sql"
+const daemonTaskWritesRemovedMigration = "20261223110655_daemon_task_writes_removed.up.sql"
 
 // storeWithholding opens a test database and seeds its schema with
 // migrateBeforeDaemonTaskWritesRemoval. It returns the store and its URL.

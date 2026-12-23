@@ -1,12 +1,12 @@
--- 20261223034533_task_preparation_removed.up.sql — remove the daemon's task preparation rows.
+-- 20261223110744_task_preparation_removed.up.sql — remove the daemon's task preparation rows.
 --
--- 20261223005610 retagged pending ancestry reads as task_attestation_read. Leave those rows
+-- 20261223110655 retagged pending ancestry reads as task_attestation_read. Leave those rows
 -- untouched. The heads checkpoint lived in the deleted writer rows, not in a separate table.
 -- Keep the 'join' wait and its attempt legal so the workflow can recover tasks that were waiting.
 -- Do not remove preparation while an unstarted owner-plan task still needs it to read a pull
 -- request, merge, or join several inputs. A reader awaiting a saved restart needs an open pull
 -- request. Check task_preparation_precheck.sql and clear affected plans on the earlier
--- release as described in docs/rollbacks/20261223034533_task_preparation_removed.md.
+-- release as described in docs/rollbacks/20261223110744_task_preparation_removed.md.
 --
 -- Run the way back with every daemon sharing this database stopped. It restores the previous
 -- due index. It does not requeue deleted writes or retag the ancestry reads: the preceding release
@@ -19,7 +19,7 @@
 --     'linger_close', 'workspace_remove', 'gate_seed', 'pending_basis_seed', 'reparent_seed',
 --     'task_branch', 'task_attestation_read', 'check_wake', 'check_look', 'check_bound', 'retro_bound',
 --     'wait_due', 'core_point');
--- delete from schema_version where version = 20261223034533;
+-- delete from schema_version where version = 20261223110744;
 -- commit;
 
 do $$

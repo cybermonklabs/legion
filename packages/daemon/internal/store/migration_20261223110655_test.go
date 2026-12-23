@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-const daemonTaskWritesRemovedVersion = 20261223005610
+const daemonTaskWritesRemovedVersion = 20261223110655
 
 func TestDaemonTaskWritesMigrationKeepsAttestationReadsAndLegacyWaits(t *testing.T) {
 	t.Parallel()

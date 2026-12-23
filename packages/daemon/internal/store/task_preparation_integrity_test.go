@@ -11,7 +11,7 @@ var taskPreparationPrecheck string
 
 func TestTaskPreparationUpgradeStopsForUnstartedPullRequestReaders(t *testing.T) {
 	t.Parallel()
-	const version = 20261223034533
+	const version = taskPreparationRemovedVersion
 	for _, tc := range []struct {
 		name   string
 		phase  string

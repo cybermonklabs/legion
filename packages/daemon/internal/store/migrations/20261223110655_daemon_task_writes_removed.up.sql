@@ -52,7 +52,7 @@
 --     'linger_close', 'workspace_remove', 'gate_seed', 'pending_basis_seed', 'reparent_seed',
 --     'issue_branch', 'task_branch', 'task_pull_requests_close', 'task_copy_remove',
 --     'check_wake', 'check_look', 'check_bound', 'retro_bound', 'wait_due', 'core_point');
--- delete from schema_version where version = 20261223005610;
+-- delete from schema_version where version = 20261223110655;
 -- commit;
 
 update outbox set kind = 'task_attestation_read', payload = payload - 'readAttestations' - 'heads'
