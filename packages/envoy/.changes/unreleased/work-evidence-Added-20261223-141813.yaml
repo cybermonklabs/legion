@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch retains acceptance, review receipts and attester evidence for the original pull request. It sends current CI failure links to the assigned tester or reviewer and preserves reports on finished work.
+time: 2026-12-23T14:18:13Z
+custom:
+    Issue: INFRA-3570

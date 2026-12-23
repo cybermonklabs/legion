@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 const (
@@ -21,10 +24,26 @@ const (
 func (s *server) postWorkReport(w http.ResponseWriter, r *http.Request) {
 	in := v2Body[engineevent.EngineWorkReportRequest](r)
 	if !validWorkUUID(in.RequestID) || !validWorkUUID(in.SessionRequestID) ||
-		(in.SessionAttempt != nil && !validWorkUUID(*in.SessionAttempt)) || in.WorkRound < 1 ||
+		(in.SessionAttempt != nil && !validWorkUUID(*in.SessionAttempt)) ||
+		(in.RoundID != nil && !validWorkUUID(*in.RoundID)) || in.WorkRound < 1 ||
 		(in.Outcome != "pass" && in.Outcome != "fail" && in.Outcome != "done") {
 		writeError(w, r, apicode.InvalidJSON, "Name the report request, the session request, the work round and the outcome.")
 		return
+	}
+	seen := make(map[engineevent.EngineEventPullRequest]struct{}, len(in.Evidence.PullRequests))
+	for i := range in.Evidence.PullRequests {
+		pr := &in.Evidence.PullRequests[i]
+		if _, _, err := refs.SplitGitHubRepo(pr.Repo); err != nil || pr.Number < 1 || !commitid.Valid(pr.Head) {
+			writeError(w, r, apicode.InvalidJSON, "Report evidence needs a repository, pull request number and head commit.")
+			return
+		}
+		pr.Repo, pr.Head = strings.ToLower(pr.Repo), strings.ToLower(pr.Head)
+		key := engineevent.EngineEventPullRequest{Repo: pr.Repo, Number: pr.Number}
+		if _, repeated := seen[key]; repeated {
+			writeError(w, r, apicode.InvalidJSON, "Report evidence can name each pull request only once.")
+			return
+		}
+		seen[key] = struct{}{}
 	}
 	key := r.PathValue("key")
 	req := engineRequest{ID: in.RequestID, Kind: "report", RunEpoch: in.RunEpoch, ModeEpoch: in.ModeEpoch, ExpectedRevision: in.ExpectedRevision}
@@ -39,7 +58,7 @@ func (s *server) postWorkReport(w http.ResponseWriter, r *http.Request) {
 	}
 	var proof workReportProof
 	s.commitEngineRequest(w, r, key, req, func(ctx context.Context, tx pgx.Tx, issue engineIssue, _ model.Actor) (string, error) {
-		if issue.Mode != "a2" {
+		if issue.Mode != "a1" && issue.Mode != "a2" {
 			return "writer_not_permitted", nil
 		}
 		var err error
@@ -186,13 +205,15 @@ func (s *server) creditWorkReport(ctx context.Context, tx pgx.Tx, issue engineIs
 	if err := tx.QueryRow(ctx, `select record_revision from work_records where issue_key = $1`, issue.Key).Scan(&revision); err != nil {
 		return err
 	}
-	id, _, err := s.openWorkObligation(ctx, tx, actor, engineevent.EngineWorkObligation{
-		AddressedIssue: issue.Key, Kind: "report", SourceKind: "report", SourceID: report.ReportID, RecordRevision: revision,
-	})
-	if err != nil {
-		return err
+	if issue.Mode == "a2" {
+		id, _, err := s.openWorkObligation(ctx, tx, actor, engineevent.EngineWorkObligation{
+			AddressedIssue: issue.Key, Kind: "report", SourceKind: "report", SourceID: report.ReportID, RecordRevision: revision,
+		})
+		if err != nil {
+			return err
+		}
+		report.ObligationID = &id
 	}
-	report.ObligationID = &id
 	if _, err := tx.Exec(ctx, `
 		with credited as (
 		    update work_reports set state = 'credited', payload = $3::jsonb

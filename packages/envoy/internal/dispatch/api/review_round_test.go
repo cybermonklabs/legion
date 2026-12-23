@@ -15,6 +15,11 @@ import (
 
 func TestReviewRoundBindsTheRuntimeAndCreditsOnlyItsAssignedReport(t *testing.T) {
 	t.Parallel()
+	t.Run("different agent key", func(t *testing.T) { proveReviewRound(t, "implementer-agent", true) })
+	t.Run("same agent key in another session", func(t *testing.T) { proveReviewRound(t, "reviewer-agent", false) })
+}
+
+func proveReviewRound(t *testing.T, implementer string, independent bool) {
 	rig, caller, key, revision := newWorkLedgerRig(t)
 	path := "/api/v2/issues/" + key
 	head := strings.Repeat("a", 40)
@@ -55,6 +60,14 @@ func TestReviewRoundBindsTheRuntimeAndCreditsOnlyItsAssignedReport(t *testing.T)
 		pinned.Round.PullRequests[0].Number != 31 || pinned.Round.PullRequests[0].Head != head {
 		t.Fatalf("reviewer has no exact round: %s", opened.Body)
 	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `with impl as (
+		insert into work_session_requests(request_id,issue_key,task_id,role,session_id,state)
+		values ($2,$1,'build','implementer','old-implementation-session','reported') returning request_id
+	) insert into work_reports(issue_key,report_id,task_id,session_request_id,session_attempt,state,payload)
+	select $1,$3,'build',request_id,$4,'credited',jsonb_build_object('author',jsonb_build_object('agent_key',$5::text,'session','old-implementation-session'))
+	from impl`, key, uuid.NewString(), uuid.NewString(), uuid.NewString(), implementer); err != nil {
+		t.Fatal(err)
+	}
 	attempt := uuid.NewString()
 	rig.broker.Says("daemon", liveDaemonTokenOf(caller.jkt, "WORK"))
 	fact := engineevent.EngineSessionFactRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision, AuthorityEpoch: json.RawMessage("null"),
@@ -79,8 +92,9 @@ func TestReviewRoundBindsTheRuntimeAndCreditsOnlyItsAssignedReport(t *testing.T)
 	standing := rig.serve(caller.presenting(t, http.MethodGet, path+"/review-standing", "architect", nil))
 	requireWorkEngineStatus(t, standing, http.StatusOK)
 	got := decodeBody[[]engineevent.EngineReviewStanding](t, standing)
-	if len(got) != 1 || got[0].RoundID != pinned.Round.ID || got[0].Verdict == nil || *got[0].Verdict != "approve" || got[0].Independent == nil || !*got[0].Independent {
-		t.Fatalf("the exact assigned round has no independent approval: %s", standing.Body)
+	if len(got) != 1 || got[0].RoundID != pinned.Round.ID || got[0].Verdict == nil || *got[0].Verdict != "approve" ||
+		got[0].Independent == nil || *got[0].Independent != independent {
+		t.Fatalf("independence want %t for the bound review: %s", independent, standing.Body)
 	}
 	if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, delivery.PullRequestHead{
 		Repo: repo, Number: 32, HeadSHA: strings.Repeat("b", 40), HeadRef: "replacement", BaseRef: "main", State: "open",

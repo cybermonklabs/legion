@@ -44,6 +44,9 @@ func TestAFreshAttesterRevokesOnlyTheChecksItsReportFails(t *testing.T) {
 		return map[string]any{"pull_requests": prs}
 	}
 	prime()
+	duplicate := r.report()
+	duplicate["attests"], duplicate["evidence"] = []string{"implementation"}, evidence(31, 31)
+	requireWorkEngineStatus(t, r.postReport(t, r.worker, duplicate), http.StatusBadRequest)
 	pass := r.report()
 	pass["attests"], pass["evidence"] = []string{"implementation"}, evidence(31, 32)
 	requireWorkEngineStatus(t, r.postReport(t, r.worker, pass), http.StatusOK)

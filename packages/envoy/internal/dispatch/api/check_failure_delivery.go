@@ -91,7 +91,13 @@ func prepareCIFailureDelivery(_ context.Context, c *checkStatesSettler, _ string
 				}
 				if issue.Mode == "a1" {
 					payload := engineevent.WorkCIFailureEngine{}.Payload
-					payload.TaskID, payload.WorkRound, payload.ObligationID = task, 1, uuid.NewString()
+					payload.TaskID, payload.ObligationID = task, uuid.NewString()
+					if err := tx.QueryRow(ctx, `select coalesce(max((r.payload->>'work_round')::bigint),1)
+						from work_reports r join work_session_requests w on w.request_id=r.session_request_id
+						where r.issue_key=$1 and r.task_id=$2 and r.state='credited' and w.run_epoch=$3 and w.mode_epoch=$4`,
+						issue.Key, task, issue.RunEpoch, issue.ModeEpoch).Scan(&payload.WorkRound); err != nil {
+						return nil, err
+					}
 					row, err := events.EngineWorkEvent(issueOwner(issue.Key).event(engineevent.EngineEventWorkCIFailure, model.CheckStatesActor, payload), issue.RunEpoch, issue.Mode, issue.ModeEpoch)
 					if err != nil {
 						return nil, err
