@@ -800,13 +800,14 @@ var sessionPairsEnded = regexp.MustCompile(`read every session pair of issue_ses
 // session pairs (legion.PhaseWorkKeys, statement_timeout 3.5 s), and the one line it logs
 // (runPass) names that read, the time it ran, past the bound, and the bound that ended it, so a
 // loop that retries such a read every PassRetry shows in the log and not only in stale rows. The
-// project's record names another build, so the pass reads it whole with no event to read
-// (TestEachBuildReadsTheProjectWholeOnceAndNeverAgain).
+// project's record names another build and predates the process, so the pass reads it whole with
+// no event to read (TestEachBuildReadsTheProjectWholeOnceAndNeverAgain).
 func TestAPassWhoseWholeReadEndsAtItsBoundLogsTheReadAndItsTime(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	run := newConsumer(t, 2)
 	run.pass(t)
 	run.at = run.at.Add(time.Minute)
+	run.restart()
 	run.exec(t, "record another build against the project", `
 		update issue_facts_computed set computed_build = $1 where project_key = $2
 	`, otherBuild, run.fixture.Project)
