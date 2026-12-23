@@ -1145,6 +1145,7 @@ type CheckCI struct {
 	Commit string `json:"commit,omitempty"`
 	Repo   string `json:"repo,omitempty"`
 	Result string `json:"result,omitempty"`
+	URL    string `json:"url,omitempty"`
 }
 
 type CheckResultEventPayload struct {

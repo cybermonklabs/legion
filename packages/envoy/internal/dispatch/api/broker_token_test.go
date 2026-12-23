@@ -129,6 +129,34 @@ func readOnlyToken(jkt string) ciphertoken.Introspection {
 	}
 }
 
+func TestJudgeServiceGatePrecedesGenericReadAndWhoami(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	judge := readOnlyToken(caller.jkt)
+	judge.Service = "dispatch-judge"
+	rig.broker.Says("judge-reader", judge)
+	rig.broker.Says("ordinary-reader", readOnlyToken(caller.jkt))
+	for _, tc := range []struct {
+		method, path string
+	}{
+		{http.MethodGet, "/api/v2/me"},
+		{http.MethodGet, "/api/v1/issues"},
+		{http.MethodGet, "/api/v1/issues/BRK-1/artifacts/other/text"},
+		{http.MethodPatch, "/api/v1/issues/BRK-1"},
+		{http.MethodHead, "/api/v1/issues/BRK-1"},
+		{http.MethodGet, "/ws/live"},
+	} {
+		response := rig.serve(caller.presenting(t, tc.method, tc.path, "judge-reader", nil))
+		if response.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s answered %d; want 401", tc.method, tc.path, response.Code)
+		}
+	}
+	if response := rig.serve(caller.presenting(t, http.MethodGet, "/api/v2/me", "ordinary-reader", nil)); response.Code != http.StatusOK {
+		t.Fatalf("ordinary reader's whoami answered %d; want 200", response.Code)
+	}
+}
+
 func liveDaemonToken(jkt string) ciphertoken.Introspection {
 	token := liveNamedToken(jkt)
 	token.Session, token.Scope = legionDaemonSessionPrefix+brokerTestProject, ciphertoken.ScopeLegionStatus
