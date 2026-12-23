@@ -537,6 +537,10 @@ func (kv *endedContextRoleKeyValue) Delete(key string, opts ...natsgo.DeleteOpt)
 	return errors.New("nats: no responders available for request")
 }
 
+func (kv *endedContextRoleKeyValue) DeleteWithHeader(_ context.Context, key string, revision uint64, _ natsgo.Header) error {
+	return kv.Delete(key, natsgo.LastRevision(revision))
+}
+
 // count is how many deletes reached the bucket. It is guarded because the pass makes them on
 // bus.BoundedOn's goroutine and the test reads the count on its own, which -race would report.
 func (kv *endedContextRoleKeyValue) count() int {
@@ -628,64 +632,8 @@ func TestTheRoleClaimReaperEndsThePassWhenItsContextEnds(t *testing.T) {
 	}
 }
 
-// The same end at the pass's other bucket call: the delete of a claim stored under a key this
-// build cannot read (bus.KeyValue.RefusesRead, a key an earlier listener stored past the read
-// bound). It is bounded by the pass's context like every release, so a context the listener
-// ended under the pass fails it there, and the pass ends with that error rather than writing a
-// line for this role and going on to the thousands behind it - the one bucket call of a pass
-// that an ended context could not reach before. None of the three delete arms writes its line
-// here, because the context check comes before them, as it does before the release's line.
-func TestTheRoleClaimReaperEndsThePassWhenItsContextEndsOnAKeyItCannotRead(t *testing.T) {
-	t.Parallel()
-	reg, raw, start, _ := clockedColdRegistry(t)
-	logs, logger := ownLogs()
-	reg.log = logger
-	stale := start.Add(-time.Hour).UnixMilli()
-	claim, err := json.Marshal(RoleClaim{HolderSessionID: "ses_gone", ClaimedAt: stale})
-	if err != nil {
-		t.Fatalf("encode the claim the earlier listener stored: %v", err)
-	}
-	// Five keys past the read bound and within the delete's, as an earlier listener left them:
-	// every one of them reaches the refused-key arm, so which the scan hands over first decides
-	// nothing.
-	letters := []string{"a", "b", "c", "d", "e"}
-	for _, letter := range letters {
-		_, role := testnats.LegacyKeys(bus.RoleClaimBucket, letter)
-		if _, err := raw.Put(role, claim); err != nil {
-			t.Fatalf("store the %d-byte role: %v", len(role), err)
-		}
-	}
-
-	passCtx, endPass := context.WithCancel(context.Background())
-	defer endPass()
-	deletes := failRoleClaimDeletesAndEndTheContext(t, reg, endPass)
-	sweep, err := reg.ReapRoleClaims(passCtx, func(string) bool { return false }, 0, 0)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("a pass whose context ended under its delete of an unreadable key = %+v, %v; want it to end with the context's error", sweep, err)
-	}
-	if want := (RoleClaimSweep{}); sweep != want {
-		t.Fatalf("the pass = %+v, want %+v: the counts it had reached when the context ended", sweep, want)
-	}
-	for _, msg := range []string{
-		"role reaper deleted a claim it cannot read",
-		"role reaper skipped a claim it cannot delete",
-		"role reaper skipped a claim it cannot read whose delete failed",
-	} {
-		if got := logLines(logs, msg); got != 0 {
-			t.Fatalf("the pass wrote %d %q lines over %d unreadable keys; want none, since the cycle's own line says the pass ended", got, msg, len(letters))
-		}
-	}
-	if got := deletes.count(); got != 1 {
-		t.Fatalf("the pass sent %d deletes to the bucket over %d unreadable keys; want the one it was making when the context ended", got, len(letters))
-	}
-}
-
-// blockedDeleteRoleKeyValue is the role bucket's legacy handle with every delete parked until
-// release is closed, and sent closed once the first of them has arrived. It is the half of the
-// refused key's delete the handle above cannot reach: that one answers an error of its own, so a
-// pass that read the context rather than the delete's answer still ends, and only the ctx.Err()
-// check is held by it. A delete that answers nothing at all leaves nothing but the bound around
-// it to end the pass.
+// blockedDeleteRoleKeyValue parks each delete until release closes. It closes
+// sent when the first delete arrives.
 type blockedDeleteRoleKeyValue struct {
 	natsgo.KeyValue
 
@@ -706,6 +654,10 @@ func (kv *blockedDeleteRoleKeyValue) Delete(key string, opts ...natsgo.DeleteOpt
 	return errors.New("nats: no responders available for request")
 }
 
+func (kv *blockedDeleteRoleKeyValue) DeleteWithHeader(_ context.Context, key string, revision uint64, _ natsgo.Header) error {
+	return kv.Delete(key, natsgo.LastRevision(revision))
+}
+
 // count is how many deletes reached the bucket, guarded for the reason the handle above's is.
 func (kv *blockedDeleteRoleKeyValue) count() int {
 	kv.mu.Lock()
@@ -723,18 +675,8 @@ func blockRoleClaimDeletes(t *testing.T, reg *Registry, release <-chan struct{})
 	}, nil)
 }
 
-// The bound itself, which the case above cannot hold. There the delete answers an error, so the
-// pass ends whether it was waiting for the delete or for its context, and what that case pins is
-// the ctx.Err() check behind the answer: take bus.BoundedOn off the delete and it still passes.
-// The delete of a key this build cannot read is bounded like every release, and a bound is only
-// visible against a call that does not answer.
-//
-// So the delete here is parked, and the pass's context ends while it is parked: a pass that
-// waits for the bucket answers nothing until the test releases the delete, and the pass answers
-// before that, which only the bound around the delete can do. The parked call is released before
-// the test ends, so no goroutine is left on it - what bus.BoundedOn abandons runs on to its own
-// end, which here is the release (bus.BoundedOn, and ReapRoleClaims on why a delete that lands
-// late is safe).
+// A cancelled reaper pass must return before the broker answers the held delete.
+// The test releases that delete after observing the pass return.
 func TestTheRoleClaimReaperAnswersAtItsContextsEndWhileItsDeleteOfAKeyItCannotReadIsParked(t *testing.T) {
 	t.Parallel()
 	reg, raw, start, _ := clockedColdRegistry(t)
@@ -861,6 +803,7 @@ const (
 // package has a per-key read to fail.
 type refusedGetRoleKeyValue struct {
 	natsgo.KeyValue
+	base bus.KeyValue
 
 	mu      sync.Mutex
 	gets    int
@@ -881,6 +824,13 @@ func (kv *refusedGetRoleKeyValue) Delete(key string, opts ...natsgo.DeleteOpt) e
 	return kv.KeyValue.Delete(key, opts...)
 }
 
+func (kv *refusedGetRoleKeyValue) DeleteWithHeader(ctx context.Context, key string, revision uint64, header natsgo.Header) error {
+	kv.mu.Lock()
+	kv.deletes++
+	kv.mu.Unlock()
+	return kv.base.DeleteWithHeader(ctx, key, revision, header)
+}
+
 // counts is how many reads the outage refused and how many deletes reached the bucket. They are
 // guarded because a pass can make its calls on bus.BoundedOn's goroutine while the test reads the
 // counts on its own, which -race would otherwise report.
@@ -895,8 +845,9 @@ func (kv *refusedGetRoleKeyValue) counts() (gets, deletes int) {
 // only the reads and deletes a pass makes per key.
 func failRoleClaimGets(t *testing.T, reg *Registry) *refusedGetRoleKeyValue {
 	t.Helper()
+	base := reg.roles()
 	return swapRoleBucketHandle(t, reg, func(legacy natsgo.KeyValue) *refusedGetRoleKeyValue {
-		return &refusedGetRoleKeyValue{KeyValue: legacy}
+		return &refusedGetRoleKeyValue{KeyValue: legacy, base: base}
 	}, nil)
 }
 

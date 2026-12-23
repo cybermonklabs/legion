@@ -702,7 +702,9 @@ marked with tags or annotations:
   the broker gets by federation as one Google service account, or `userdata` for a person's own
   prefix of a Cloud Storage bucket ([A person's user data](#a-persons-user-data)). For each of the
   last three, the account is the one the deployment binds the secret to
-  (`BROKER_SERVICE_ACCOUNT_SECRETS`). A secret with a type must have a current value.
+  (`BROKER_SERVICE_ACCOUNT_SECRETS`).
+  A `slack-login` secret mints a Slack access token from a rotating Slack login.
+  A secret with a type must have a current value.
   For one release, when `type` is absent, the broker reads the old `kind` tag instead and logs
   one warning per secret per broker process. An explicitly empty `type` takes precedence too.
   Writers use `type` on both stores. Deploy this reader before changing production tags; then
@@ -1050,7 +1052,7 @@ and then retires the key; any other value, and no tag, leaves the profile refuse
 `github-owners` or `scopes`, `github.value` of `app` on a source that is no `github-app` secret, or
 a block behind a kind with no `mint` way), `profile-looser` (looser than the
 source in tier, `requesters` or `maxGrant`), `profile-source-not-proxied` (a stored-token,
-`google-login`, `azure-login` or `anthropic-federation` source with no `proxy` tag and no `proxy`
+`google-login`, `azure-login`, `anthropic-federation` or `slack-login` source with no `proxy` tag and no `proxy`
 string, refused with its source, or a profile whose `github.value` is `app` behind no kind,
 refused alone), one of the airlock's refusals ([The airlock](#the-airlock)), or
 a tag rule its own tags over its source's break,
@@ -1591,9 +1593,14 @@ The broker evaluates every name
   `MIXED_APPROVERS`; request them separately.
 - A **type secret** has `type=github-app`, `type=github-app-kms`, `type=github-installations`,
   `type=google-login`, `type=azure-login`, `type=google-service-account`,
-  `type=anthropic-federation` or `type=userdata`, and a current stored value. A GitHub App value
-  holds an App identifier and private key, or, for `github-app-kms`, an App identifier and a
-  Cloud KMS key version ([A GitHub App key in Cloud KMS](#a-github-app-key-in-cloud-kms)).
+  `type=anthropic-federation`, `type=slack-login` or `type=userdata`, and a current stored value.
+  For `slack-login`, the stored value seeds a refresh chain with a client ID, Slack OAuth token endpoint and refresh token.
+  The broker stores the rotating pair encrypted with `BROKER_SLACK_CHAIN_KMS_KEY` and releases only the access token.
+  If Slack may have accepted a refresh but the broker cannot use the reply, the broker requires a new sign-in instead of sending that refresh token again.
+  A definite rate-limit refusal, including HTTP `429`, leaves the chain available for a later mint.
+  A GitHub App value holds an App
+  identifier and private key, or, for `github-app-kms`, an App identifier and a Cloud KMS key
+  version ([A GitHub App key in Cloud KMS](#a-github-app-key-in-cloud-kms)).
   An [access word](#github-app-access-words) or a declared profile supplies installation tokens.
   To use a `github-app` App's own JSON Web Token, ask for a [profile with `value: app`](#a-github-apps-own-token); a `github-app-kms` App's never leaves the broker.
   An installation-token release holds one token for each account in effect: the profile's
@@ -2303,8 +2310,8 @@ credential of it may go and how it goes in, for every secret of the kind:
 A stored secret is behind a kind when its `proxy` tag names that kind. Its `type` tag picks the
 way it takes, and the kind's `ways` must hold it: no type takes `swap`, or `sign` for an AWS key
 pair under a kind that lists `sign` and not `swap`; `github-app`, `github-app-kms`,
-`github-installations`, `google-login`, `google-service-account`, `anthropic-federation` and
-`userdata` take `mint`; `azure-login`
+`github-installations`, `google-login`, `google-service-account`, `anthropic-federation`,
+`slack-login` and `userdata` take `mint`; `azure-login`
 takes `exchange`. A profile is behind its source's kind. Each policy load refuses the secret, by
 its name, when its `proxy` tag names no kind of the file (`proxy-kind-unknown`), when its way is
 not one of the kind's (`proxy-way-not-in-kind`), and, for a kind with a `max_grant`, when it sets
@@ -2325,7 +2332,7 @@ With no profile, with a profile that has no `allow`, or with more than one profi
 the secret and each of those profiles are refused (`proxy-narrowed-profiles`), and a
 `proxy-narrowed` tag of any value but `true` refuses the secret (`proxy-narrowed-malformed`). So
 a reviewed change of the file alone cannot take a narrowing away. A profile whose source is a
-stored token, a `google-login`, an `azure-login` or an `anthropic-federation` secret with no `proxy`
+stored token, a `google-login`, an `azure-login`, an `anthropic-federation` or a `slack-login` secret with no `proxy`
 tag is refused with its source (`profile-source-not-proxied`): without the refusal the source
 would be released to an approved command as its value, and the profile's `allow` would never be
 read.
@@ -3293,8 +3300,8 @@ Three things the log does not say, which a reviewer has to be told:
 - A minted token — `github-app`, `google-login` and `google-service-account` alike — lives its own
   hour from the moment it was minted, an `azure-login` token until the token it carries ends (an
   hour after its mint, or the end of the broker's projected token for the one secret
-  `BROKER_AZURE_LOGIN_SECRET` names), an `anthropic-federation` token as long as Anthropic's
-  answer gave it, a `userdata` token for no longer than the account token and at most one hour, and a
+  `BROKER_AZURE_LOGIN_SECRET` names), an `anthropic-federation` or `slack-login` token as long as the upstream answer gave it,
+  a `userdata` token for no longer than the account token and at most one hour, and a
   `github-installations` token until the `expires_at` its minter stored, the broker handing it over
   only while more than 20 minutes of that are left.
   Revoking the grant stops the next release; it does not revoke a token the broker

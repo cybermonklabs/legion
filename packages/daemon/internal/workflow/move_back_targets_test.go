@@ -13,7 +13,7 @@ import (
 // (MoveBackTargets). The default steps name the four phases before accepting, reviewing among
 // them; `implementer reviewer acceptance:owner` names implementing and reviewing, and neither
 // planning nor testing, which that task has no step for. `implementer checker linter
-// acceptance:owner` names implementing alone: its two steps of roles the deployment defines both
+// acceptance:owner` names implementing alone: its two steps of roles the issues' plans define both
 // run as step, and a move back to step is refused there, since it does not say which of them. One
 // such step before the acceptance and one after it leave one step of step before it, which the
 // answer names. A task that needs other tasks and runs `acceptance:owner` first, which

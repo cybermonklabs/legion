@@ -498,6 +498,8 @@ func sameReadCheckClasses(t *testing.T) {
 				answer.Results.Checks[1] = b
 			case "before_merge_at_merge_head":
 				answer.Results.Checks[1] = beforeMergeNoResult("c-other", headTwo)
+				check := &answer.Results.Checks[1]
+				check.ComparedWith = append(check.ComparedWith, dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: headOne, Merged: true})
 				b.When = dispatch.CheckBeforeMerge
 				b.ComparedWith = []dispatch.CheckBasis{{Kind: dispatch.CheckBasisNamed, Commit: headOne}}
 				b.PassStands.Commit = headOne
@@ -746,7 +748,6 @@ func sameReadLifecycle(t *testing.T) {
 			if row.at == phase.Step || row.from == phase.Step {
 				seedStepsPlanDefining(t, rig.pool, waitRoot, changeGeneration, map[string]plan.Type{"checker": plan.TypeTesting},
 					"implementer", "checker")
-				withDeployment(rig.engine)
 			}
 			issue := rig.issue(waitRoot)
 			issue.Phase, issue.Status = row.at, row.status

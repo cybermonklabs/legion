@@ -240,12 +240,8 @@ func TestAWorkBackHookReachesTheNumberedImplementerBeforeItsNextRunStarts(t *tes
 	}
 }
 
-// A hook names roles of the deployment, and a role the plan in force of the issue defines is the
-// plan's role, even where the deployment defines a role of that name: it takes none of that role's
-// own settings, a hook's prompt among them. LEGION-208's plan defines prober, and the hook names
-// the implementer and prober, so the firing at the failed test reaches the implementer alone and
-// says so. A hook that names prober alone reaches nobody on that issue, and a firing that reaches
-// nobody writes nothing (fireHook).
+// Only Legion's roles receive configured hooks. A hook naming just a plan-defined role
+// must neither start that worker nor post a message.
 func TestAFiringPassesOverARoleThePlanOfTheIssueDefines(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

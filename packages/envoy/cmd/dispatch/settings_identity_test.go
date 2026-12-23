@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -76,6 +77,11 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("unset: IdentityHeader = %q, want cookie identity", boot.IdentityHeader)
 		}
 		refusedWith(t, map[string]string{"DISPATCH_IDENTITY": "basic"}, "DISPATCH_IDENTITY")
+		// Beside an identity it refuses, the start judges only what every identity refuses of the
+		// sign-in settings, so a domain alone, which iap takes, leaves the identity the refusal.
+		if _, err := resolveBootConfig(envGetter(iapIdentityEnvironment(map[string]string{"DISPATCH_IDENTITY": "iap-proxy"}))); err == nil || !strings.HasPrefix(err.Error(), `DISPATCH_IDENTITY="iap-proxy"`) {
+			t.Errorf("an identity of no form beside an IAP audience and a domain: err = %v, want the refusal of DISPATCH_IDENTITY", err)
+		}
 		if iap, err := resolveBootConfig(envGetter(iapIdentityEnvironment(nil))); err != nil || iap.IAPAudience != testIAPAudience {
 			t.Errorf("iap: IAPAudience = %q, %v", iap.IAPAudience, err)
 		}
@@ -277,6 +283,31 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("an account that left example.com, past the hour: whoami answered %d %s, want 401", response.Code, response.Body.String())
 			}
 		})
+	},
+	"DISPATCH_SIGNIN_WORKSPACE_DOMAINS": func(t *testing.T) {
+		// No reader takes the setting: beside Google sign-in the boot resolves exactly what it
+		// resolves without it.
+		domains := map[string]string{"DISPATCH_SIGNIN_WORKSPACE_DOMAINS": "example.net,example.org"}
+		without, err := resolveBootConfig(envGetter(googleSignInEnvironment(nil)))
+		if err != nil {
+			t.Fatalf("Google sign-in: %v", err)
+		}
+		with, err := resolveBootConfig(envGetter(googleSignInEnvironment(domains)))
+		if err != nil {
+			t.Fatalf("Google sign-in with DISPATCH_SIGNIN_WORKSPACE_DOMAINS: %v", err)
+		}
+		if !reflect.DeepEqual(with, without) {
+			t.Errorf("DISPATCH_SIGNIN_WORKSPACE_DOMAINS changed the boot configuration:\n%+v\nwant\n%+v", with, without)
+		}
+		// config check and migrate refuse a DISPATCH_ variable the table does not list, and
+		// take this one: config check passes, and migrate, whose same check runs before it opens
+		// the database, refuses only a setting planted to stop it there.
+		google := googleSignInEnvironment(domains)
+		requireConfigCheck(t, google, 0, "config check: OK")
+		google["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = "invalid-secret"
+		if out := releaseResult(t, google, 1, "DISPATCH_PARENT_STATUS_RULE_PROJECTS: invalid", "migrate"); strings.Contains(out, "DISPATCH_SIGNIN_WORKSPACE_DOMAINS") {
+			t.Errorf("migrate refused DISPATCH_SIGNIN_WORKSPACE_DOMAINS:\n%s", out)
+		}
 	},
 	"DISPATCH_IDENTITY_HEADER_TRUSTED": func(t *testing.T) {
 		for _, value := range []string{"", "true"} {

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -74,6 +76,7 @@ type overrides struct {
 	// next start into its issue pod (supervise.NewPodStartsSettling), for a rig whose role
 	// processes are stand-ins that load no session; zero is the gate's own (supervise.NewPodStarts).
 	podLoadSettle time.Duration
+	releaseTiming projectReleaseTiming
 	// controllerRetry is the first wait before a failed daemon-launched controller is retried; zero
 	// is controllerRetryFirst.
 	controllerRetry time.Duration
@@ -435,8 +438,11 @@ type plan struct {
 	// (api.Options.ControllerRepository), and controllerSkills the skills of its last read, which
 	// the registration of the daemon's own controller answers (api.Options.ControllerSkills). All
 	// nil without a workflow.
-	roleFile             func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
-	controllerRoleFile   func(ctx context.Context) (prompts.RepositoryRole, error)
+	roleFile           func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
+	controllerRoleFile func(ctx context.Context) (prompts.RepositoryRole, error)
+	// repositoryRoles is each role an issue repository's role files define (repositoryRoles.definedRoles),
+	// which an owner's launch is told; nil without a workflow.
+	repositoryRoles      func(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error)
 	controllerRepository func(ctx context.Context) (api.ControllerRepository, error)
 	controllerSkills     func() []api.RepositorySkillFile
 	// owner is the architect that owns a claim on an issue that is not its tree's root, read from
@@ -469,14 +475,6 @@ type plan struct {
 	// repository state's own (repositories.renames, which is cfg.RepositoryRenames). Never nil,
 	// as installed is not.
 	left *appauth.LeftOut
-	// deploymentApps is each role the deployment defines in its settings (`roles`) with the App
-	// its github_app names (deploymentApps(cfg.Roles)). It is the one map every reader of a
-	// role's App takes, beside a role of an issue's plan (run's claimApps, roleApps): handed to
-	// each runtime's bundle source (appauth.GitHubBundles, in tmuxRuntime and sandboxRuntime), the
-	// Kubernetes runtime's pods' Apps (sandbox.Options.RoleApps, which its drift check reads), a
-	// launch's addressing (appOwners, over sandbox.PodAppRoles) and role identities
-	// (specs.deployed).
-	deploymentApps appauth.DeploymentApps
 	// stepStands, lookHolds, retroWakeHolds, retroAfterCloseHolds, rootHears, rootTask, designNews,
 	// taskText, workingCopy and treeClosable are the workflow's answers to the supervisor's
 	// predicates; nil without a workflow, where every delivery is sent as it was queued and every
@@ -485,7 +483,7 @@ type plan struct {
 	recordStartFailure   func(context.Context, claim.Token, supervise.StartObligation, uint64, string) (bool, error)
 	waitHolds            func(context.Context, supervise.Claim, supervise.Delivery) (bool, error)
 	waitTaskCurrent      func(context.Context, supervise.Claim, string) (bool, error)
-	lookHolds            func(ctx context.Context, issue string, look supervise.CheckLook, lookID string) (bool, error)
+	lookHolds            func(ctx context.Context, issue string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error)
 	retroWakeHolds       func(ctx context.Context, issue string) (bool, error)
 	retroAfterCloseHolds func(ctx context.Context, issue string, run supervise.RetroRun) (bool, error)
 	rootHears            func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
@@ -511,10 +509,11 @@ type plan struct {
 	// one holder. Nil under tmux, and for a replaced runtime, where no launcher reports.
 	volumeReports *volumeTrimReports
 	// launchRounds is how the Kubernetes runtime's launches read the update round over a pod
-	// they would keep (launchRounds, prepareSandbox, sandbox.Options.RoundPodEnds): a pointer, so
-	// the runtime built inside openSupervision and the boot that fills it once the supervision is
-	// open hold the one holder. Nil under tmux, whose panes run in no pod, and for a replaced
-	// runtime, which is handed no such reading.
+	// they would keep, and whether a stop of a project's pause covers a pod they would end, and
+	// record a keep of such a pod (launchRounds, prepareSandbox, sandbox.Options.RoundPodEnds,
+	// PauseStopCovers, PauseStopKept): a pointer, so the runtime built inside openSupervision and
+	// the boot that fills it once the supervision is open hold the one holder. Nil under tmux,
+	// whose panes run in no pod, and for a replaced runtime, which is handed no such reading.
 	launchRounds *launchRounds
 	// launchMarks is how the Kubernetes runtime's launches tell the workflow of a gateway-class
 	// mark they could not write (launchMarks, prepareSandbox, sandbox.Options.LaunchMarkRefused):
@@ -531,6 +530,9 @@ type plan struct {
 	taskConfirmed func(c supervise.Claim)
 	// launchStarted records actual process starts and their step-run boundaries; nil without a workflow.
 	launchStarted func(c supervise.Claim) bool
+	workerEvent   func(context.Context, workerevent.Event) error
+	workerPrompt  func(context.Context, workerevent.Event, supervise.Delivery, string) error
+	workerRelease string
 	// sessionLost and sessionStoreFault tell the workflow that a claim forgot its recorded session
 	// and why, and that a start could not reach the session store at all; nil without a
 	// workflow, where neither is reported to anyone.
@@ -625,6 +627,7 @@ type plan struct {
 	bootCallBegan func(call string, began, deadline time.Time)
 	// podLoadSettle is the pod start gate's settle (overrides.podLoadSettle); zero is the gate's own.
 	podLoadSettle time.Duration
+	releaseTiming projectReleaseTiming
 	// controllerRetry is the controller keeper's first wait before it retries a failed controller.
 	controllerRetry time.Duration
 	// claimIndexRetry is overrides.claimIndexRetry, or claimIndexPause where it is nil.
@@ -799,11 +802,12 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		pluginRelaunchable = *o.pluginRelaunchable
 	}
 	p := plan{
-		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(), deploymentApps: deploymentApps(cfg.Roles),
+		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(),
 		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		tools: reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
 		bootCall: o.bootCall, bootCallBegan: o.bootCallBegan,
+		releaseTiming:   o.releaseTiming,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
 		strandedReportContext: o.strandedReportContext,
 		beforeServingLatched:  o.beforeServingLatched,

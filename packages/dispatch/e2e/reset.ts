@@ -26,12 +26,18 @@ const tables = [
   // The read-only personal tokens (migration 20261120023712), a table of their own beside
   // agent_tokens that no foreign key reaches.
   "agent_read_tokens",
+  // Run steps, events and grants follow their run through foreign keys.
+  "going_runs",
   "architecture_sources",
   "legion_current",
   "legion_observations",
   "legion_reads",
   "legion_settings",
   "delivery_settings",
+  // The search bar's new-issue label and session (migration 20261222194901), which overrides the
+  // server's environment once a row is stored: a row a scenario left would route the next
+  // scenario's new issues to its session.
+  "new_issue_settings",
   "delivery_changes",
   // The change log's outbox (migration 20261117100001), whose pending rows a drain moves into
   // delivery_changes: a row a scenario left pending would land in the next scenario's log.
@@ -54,10 +60,23 @@ const tables = [
   // named here.
   "branch_commits",
   "ci_merged_head_runs",
+  // The CI record of check runs, the CI-lane messages the intake parked, the stream ranges it never
+  // read and the held claims pending their holder's acknowledgement (migration
+  // 20261222141718_ci_check_runs): no foreign key reaches them, and a row a scenario left would serve
+  // as the next scenario's run of the same id or head, replay into it, read its statuses as
+  // incomplete, or take its delivery's copy as live work.
+  "ci_check_runs",
+  "ci_event_parked",
+  "ci_event_gaps",
+  "ci_event_held",
   // The issues whose check states are due to settle (migration 20261206090012_check_states). No
   // foreign key reaches it, since a mark takes no lock on its issue's row, so the closure below
   // does not find it: a mark a row left would settle the next row's issue that takes the same key.
   "check_states_owed",
+  // The issues owed their task count (migration 20261222175304_task_progress_owed), appended rows
+  // that no foreign key ties to an issue, so the closure below does not find it: a row a scenario
+  // left would owe the next scenario's issue that takes the same key.
+  "task_progress_owed",
   "user_issue_state",
   "user_agent_state",
   // The agents a person pinned (migration 20261106215223), a table of its own that no foreign
@@ -102,6 +121,11 @@ const tables = [
   // foreign key, so the closure below does not reach it from comments or messages: a row a
   // scenario left would outlive the post it names.
   "kept_delivery_expiries",
+  // The delivery intents the posts commit (migration 20261222210717_delivery_intents). Each names
+  // its post, its attempt and its event by id without a foreign key, so the closure below does
+  // not reach it from comments, messages or broadcasts: an intent a scenario left pending would
+  // be relayed into the next one.
+  "delivery_intents",
   "asks",
   "doc_checkpoints",
   "doc_snapshots",
@@ -246,12 +270,17 @@ const tables = [
   "github_read_claims",
   "pull_request_attribution_moves",
   "pull_request_link_reads",
+  // A queued parent pull request move left by one scenario would send the next
+  // scenario's pass to GitHub for a row it never wrote.
+  "pull_request_moves_owed",
   "pull_request_reads_owed",
   "pull_request_reviews",
   "pull_request_window_checks",
   "pull_request_window_facts",
   "pull_request_window_files",
   "merge_window_merge_groups",
+  "merge_window_base_force_pushes",
+  "merge_window_file_bootstrap_budget",
   "merge_window_code_owners",
   "merge_window_decision_inputs",
   "merge_window_decisions",
@@ -480,6 +509,10 @@ const kept: Readonly<Record<string, string>> = {
     "the period each leased loop of a live process last served, keyed by no row a scenario writes",
   ci_reconcile_passes:
     "a live process's CI reconcile passes, keyed by no row a scenario writes, whose identity a restart would hand to a pass still running (internal/dispatch/cireconcile/passes.go)",
+  ci_event_positions:
+    "a live process's position on its CI-lane durable (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the intake's next gap check would read the stream it already read as one it never read",
+  ci_event_projections:
+    "the version of each CI-lane kind's handler whose rederive a live process ran (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the next bind would run each one again",
   embedder_active: "a live process's embedder, keyed by no row a scenario writes",
   embeddings_rate_limit:
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
@@ -505,6 +538,8 @@ const kept: Readonly<Record<string, string>> = {
   access_events_scrubbed:
     "a marker no code reads yet (migration 20261116085957_project_access_changes)",
   schema_migrations: "the schema's own rows: boot applies every version it does not hold",
+  release_pass_receipts:
+    "written only by release passes, at a step-off boot or by `migrate`, never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready (internal/dispatch/readiness)",
   search_coverage_counts: keptCoverageCounts,
   search_coverage_deltas: keptCoverageCounts,
   text_trees:
@@ -557,8 +592,8 @@ const kept: Readonly<Record<string, string>> = {
 // the reset's to end. A terminate returns once its signal is sent, before the backend has ended.
 // The lock loop after it is what waits for it: a backend lets go of its locks only as it ends, so
 // a try that meets one of them waits for that table, and holds none while it does. This is the
-// one account of the abandoned reset; e2e/psql.ts, e2e/no-browser-rows.ts and the row that stands
-// one up, e2e/reset.e2e.ts, point here.
+// one account of the abandoned reset; e2e/psql.ts and the row that stands one up,
+// e2e/reset.e2e.ts, point here.
 //
 // The deletes check foreign keys one row at a time: each row the graph_nodes delete takes is
 // looked up in document_blocks, block_refs and comments, one query per row and key. A session

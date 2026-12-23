@@ -1,12 +1,6 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 
-/**
- * message-wait.ts refusing a command line before it reads any store. The surface is the command a
- * reader runs, spawned, read by its stdout, stderr and exit code: nothing of the script is
- * imported. A refused run opens no connection, so this file needs no database and no server.
- */
-
 const SCRIPT = join(import.meta.dir, "..", "message-wait.ts");
 
 test("a run without --dsn-file is refused, and says what that file must hold", async () => {
