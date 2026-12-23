@@ -48,7 +48,7 @@ private theorem actualSameRunRetirementUsesNative (r : Runner Original) (m reade
 
 /-- Recurring aborts eventually retire the old reader during one particular
 A2 generation, not after that generation has already been fenced again. -/
-theorem repeatedAbortRetiresWithinLastRestoredGeneration (r : Runner Original) (boot : Boots r)
+theorem repeatedAbortRetiresWithinLastRestoredGeneration (r : Runner Original) (_boot : Boots r)
     (first reader oldStamp : Nat) (key : EscalationKey) (limits : Limits) (daemon : DaemonService r)
     (config : ∀ k, (r.state k).native.limits = some limits)
     (firstCurrent : (timed (r.state first)).current key)
