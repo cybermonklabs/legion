@@ -74,12 +74,20 @@ func windowChangesScript(t *testing.T) []event.Event {
 	s.planned(c7)
 	s.result("c7", "package e\n")
 
-	// A refused call's error result ends the reply. The result of the other call
-	// extends that same tool message before the next model reply commits.
+	// Three refused calls leave a tool message with spare block capacity. A preview
+	// adds a missing result for the fourth call; its real result must not overwrite
+	// the preview's backing array and make the wire cache mistake it for the old block.
 	s.built = latest()
 	c8 := call("c8", "read", map[string]string{"path": "g.go"})
-	s.reply(model, "Reading g.go and h.go.", c8, call("c9", "read", map[string]string{}),
-		event.Item{Type: event.ItemFunctionCallOutput, CallID: "c9", Status: "incomplete", Output: event.Parts{{Type: "input_text", Text: "path is required"}}})
+	replyItems := []event.Item{c8}
+	for _, id := range []string{"c9", "c10", "c11"} {
+		replyItems = append(replyItems, call(id, "read", map[string]string{}))
+	}
+	for _, id := range []string{"c9", "c10", "c11"} {
+		replyItems = append(replyItems, event.Item{Type: event.ItemFunctionCallOutput, CallID: id, Status: "incomplete",
+			Output: event.Parts{{Type: "input_text", Text: "path is required"}}})
+	}
+	s.reply(model, "Reading g.go.", replyItems...)
 	s.planned(c8)
 	s.result("c8", "package g\n")
 	s.input("Thanks.")
