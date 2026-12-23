@@ -282,42 +282,6 @@ func suggestionOutcomePass(ctx context.Context, pool *store.Pool, horizon *event
 	return schedule.timerClock().Now().Add(settlesIn), nil
 }
 
-// RunSuggestionOutcomeSweep resolves LEGION-550's write_suggestions off the write path entirely:
-// whether the agent acted on a suggestion (cited it, or updated the suggested issue directly) or
-// overrode it (kept working on what it filed instead). It stops when ctx is done.
-//
-// It runs at startup, on the shared wake for EventsChannel (dispatch_events, migration 0107), and
-// when the last pass left work due. Starts are at least suggestionOutcomeSchedule.minGap apart;
-// that is also the retry delay after a failure or an event above the safe horizon. A commit that
-// was holding the horizon back sends its own wake when it lands. Later pages defer events and
-// suggestions younger than suggestionOutcomeSchedule.settle so an agent's related writes judge
-// together. The pass asks to run again when the deferred input settles.
-//
-// Each pass shares the event stream relay's horizon and reads it once (events.Horizon.SafeOrAwait).
-// With no proven position, Await waits for event writers open at the call or cancellation.
-// Event IDs are not commit order; the cap keeps the cursor from passing an uncommitted event.
-// With a null cursor the first page judges all pending suggestions. Later pages read up to
-// suggestionOutcomePage events and that many unswept suggestions (write_suggestions.swept,
-// migration 0155). They judge newly recorded suggestions against all their events and other
-// pending suggestions only when a page event names their source issue, source document or
-// suggested issue (touchedSuggestions).
-//
-// It takes no lease (duty.WokenLoop.Lease empty), as the embedding queue takes none: every page
-// runs in a transaction holding the suggestion_outcome_cursor row `for update`
-// (judgeSuggestionPage), which is what serialises two processes woken by one commit. The second
-// process's page waits there for the first's transaction and then reads the cursor that
-// transaction advanced, so it judges what the first did not rather than the same page twice. That
-// holds for the first pass on a database too: the row exists from migration 0154, with event_id
-// null, so the pass that finds it null holds the same row and the one behind it reads the id that
-// pass recorded. A lease over that would only make the second process retry later for a page the
-// cursor already serialises, and the work no wake announces - the Idempotency-Keys past their
-// window and the deliveries a dead process owed - is a leased timer of its own
-// (RunMaintenanceSweep), which is why this loop holds no lease connection and keeps no tick.
-//
-// Only an event can resolve a suggestion - every rule needs one written after the suggestion - so
-// a suggestion that commits after every pass its own write's event earned stays unswept until the
-// next event wakes the loop, which is no later than anything could resolve it, and is judged then
-// against all its events.
 func RunSuggestionOutcomeSweep(ctx context.Context, pool *store.Pool, horizon *events.Horizon, wake <-chan struct{}) {
 	runSuggestionOutcomeSweep(ctx, pool, horizon, wake, suggestionOutcomeSchedule)
 }

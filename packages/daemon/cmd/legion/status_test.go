@@ -13,11 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 )
 
-// `legion issue status <issue> <status>` is the operator's: without --operator-token-file it is a
-// usage error naming the flag, and the daemon is never reached — no grant is read from the
-// environment.
 func TestStatusIssueRequiresTheOperatorTokenFile(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	d := newControllerDaemon(t)
 	t.Setenv("LEGION_DAEMON_URL", d.url)
 	code, out, errb := issueStatus(t, "LEGION-208", "todo")
@@ -41,11 +37,7 @@ func issueStatus(t *testing.T, args ...string) (int, string, string) {
 	return code, out.String(), errb.String()
 }
 
-// From an operator shell, the operator's bearer buys a controller grant through the grants
-// route's operator form, and the grant sets the status: two requests, the bearer on the first
-// only.
 func TestStatusWithTheOperatorTokenFileMintsAGrantAndSetsTheStatus(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	d := newControllerDaemon(t)
 	tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
 	t.Setenv("LEGION_DAEMON_URL", "http://127.0.0.1:1")
@@ -84,7 +76,6 @@ func TestStatusWithTheOperatorTokenFileMintsAGrantAndSetsTheStatus(t *testing.T)
 	}
 }
 
-// --config finds the daemon the way `legion state --config` does.
 func TestStatusWithTheOperatorTokenFileFindsTheDaemonFromTheConfiguration(t *testing.T) {
 	t.Parallel()
 	d := newControllerDaemon(t)
@@ -98,9 +89,6 @@ func TestStatusWithTheOperatorTokenFileFindsTheDaemonFromTheConfiguration(t *tes
 	}
 }
 
-// The wrong bearer is the daemon's refusal, printed as every operator command prints one: the
-// grants route's refusal is coded, so its code stands beside the status. No status request
-// follows.
 func TestStatusWithAWrongOperatorTokenIsRefusedAndSetsNothing(t *testing.T) {
 	t.Parallel()
 	d := newControllerDaemon(t)
@@ -117,12 +105,6 @@ func TestStatusWithAWrongOperatorTokenIsRefusedAndSetsNothing(t *testing.T) {
 	}
 }
 
-// A status write fenced on a reading that a later event overtook is refused, and the line the
-// command prints names the refusal's code beside its status, as it names every coded refusal's: the
-// issue stands at last_seq 8 and the operator read it at 7, so the route's read of Dispatch shows
-// sequence 8 and it sends no write, the route answers 409 ISSUE_CHANGED naming the issue and the
-// sequence, and nothing is written. A script that reads last_seq again and writes again on that
-// refusal reads `(ISSUE_CHANGED)` here, and not the sentence, whose words are the route's to change.
 func TestIssueStatusAtAnOvertakenSequencePrintsTheRefusalsCode(t *testing.T) {
 	t.Parallel()
 	d := newControllerDaemon(t)
@@ -141,9 +123,6 @@ func TestIssueStatusAtAnOvertakenSequencePrintsTheRefusalsCode(t *testing.T) {
 	}
 }
 
-// refusal names a code only where the body carries one: a coded body prints its code beside the
-// status, and a sentence-only body, a body that is not JSON, one whose members are not the coded
-// shape's and an empty one print the status and the sentence or the body alone.
 func TestRefusalNamesTheCodeOfACodedBodyAlone(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -163,8 +142,6 @@ func TestRefusalNamesTheCodeOfACodedBodyAlone(t *testing.T) {
 	}
 }
 
-// Each usage error is its own, not the missing flag's: a status outside the three, a stray
-// argument, and a flag without its value are refused with exit 2 even with the token file given.
 func TestStatusIssueUsage(t *testing.T) {
 	t.Parallel()
 	tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
@@ -183,11 +160,6 @@ func TestStatusIssueUsage(t *testing.T) {
 	}
 }
 
-// The operator's `legion issue status` sends the sequence of the reading it was given, --sequence,
-// as the request's expectedSequence, so the daemon writes the status at that sequence and a move
-// made since the operator's reading is refused rather than written over. --sequence is required
-// and is at least 1: a run with none, or with 0, is a usage error, and the daemon is never
-// reached. The request is read as the JSON the daemon took, not as the Go type that encodes it.
 func TestIssueStatusSendsTheSequenceItIsGiven(t *testing.T) {
 	t.Parallel()
 	tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")

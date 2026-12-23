@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipher/proxy/aws_test.go
-//
-// The aws kind, end to end on the rig every other row runs on: a command signs with the
-// placeholder key pair the broker handed it, and what reaches the stand-in service is the same
-// call signed with the real key and carrying no placeholder anywhere. The stand-in verifies the
-// signature from the Signature Version 4 specification itself - the canonical request, the
-// string to sign, the derived key, the HMAC - rather than through the signer the proxy signs
-// with, so a signature this row accepts is one AWS would accept and not one the same code
-// agreed with itself about.
 package proxy
 
 import (

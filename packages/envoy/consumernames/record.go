@@ -16,16 +16,10 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// LogicalMetadataKey is the consumer metadata every physical consumer carries, naming its logical
-// name, so a list of the stream's consumers maps each one to its record without a name pattern.
 const LogicalMetadataKey = "envoy.logical"
 
-// StreamIdentityMetadataKey is the stream metadata that holds a stream's identity (the listener
-// writes it on ENVOY_NOTIFICATIONS when it creates the stream). A last floor counts only on the
-// stream whose identity it carries, so every family passes the same identity (StreamIdentity).
 const StreamIdentityMetadataKey = "envoy_stream_id"
 
-// StreamIdentity is info's stream identity (StreamIdentityMetadataKey), "" when it carries none.
 func StreamIdentity(info *jetstream.StreamInfo) string {
 	if info == nil {
 		return ""
@@ -33,17 +27,11 @@ func StreamIdentity(info *jetstream.StreamInfo) string {
 	return info.Config.Metadata[StreamIdentityMetadataKey]
 }
 
-// The cutover markers a store's sentinel holds (StoreState.Cutover).
 const (
-	// CutoverDone is written by the cutover's convert once every fixed name of the family is
-	// converted. It is the one marker under which Names serves a call (Admit).
-	CutoverDone = "done"
-	// CutoverRolledBack is written by the rollback's restore, so a later build in the fresh mode
-	// waits for the next convert.
+	CutoverDone       = "done"
 	CutoverRolledBack = "rolled_back"
 )
 
-// The operations a record holds in flight (Op.Kind).
 type OpKind string
 
 const (
@@ -52,18 +40,13 @@ const (
 	OpDelete  OpKind = "delete"
 )
 
-// Native is a native deliver policy a native create keeps (Start.Native): a first create, or a
-// missing current under Config.NativeMissingCurrent.
 type Native string
 
 const (
-	// NativeNew is jetstream.DeliverNewPolicy.
 	NativeNew Native = "new"
-	// NativeAll is jetstream.DeliverAllPolicy.
 	NativeAll Native = "all"
 )
 
-// Record is one logical name's selection record.
 type Record struct {
 	Key       string      `json:"key"`
 	Current   string      `json:"current,omitempty"`
@@ -75,13 +58,11 @@ type Record struct {
 	Restore   *Restore    `json:"restore,omitempty"`
 }
 
-// Abandoned is a retired candidate whose create its client may still wait for until Until.
 type Abandoned struct {
 	Name  string    `json:"name"`
 	Until time.Time `json:"until"`
 }
 
-// Op is an operation in flight.
 type Op struct {
 	Kind          OpKind        `json:"kind"`
 	Owner         string        `json:"owner,omitempty"`
@@ -94,14 +75,12 @@ type Op struct {
 	ReservedAt    time.Time     `json:"reserved_at"`
 }
 
-// Floor is an ack floor and where it was read.
 type Floor struct {
 	Floor    uint64 `json:"floor"`
 	Name     string `json:"name"`
 	StreamID string `json:"stream_id"`
 }
 
-// Restore is a rollback in progress (the rollback command's).
 type Restore struct {
 	Target string `json:"target"`
 	Start  uint64 `json:"start"`
@@ -146,16 +125,6 @@ func (r Record) abandon(candidate string, until time.Time) Record {
 	return r
 }
 
-// DropRetired is r with name, one of its retired names, dropped from Retired and Abandoned
-// together: the one rule Names.Cleanup drops a retired name by, for a reader that deletes retired
-// names itself (the operator's cleanup), so the record it writes stays one the stores read (each
-// abandoned name is also retired). deleted says the caller deleted the consumer, else it read the
-// name absent. An abandoned candidate read absent while now is before its until (Abandoned.Until)
-// and the settle age after it (defaultSettleAge, 2 s) is one whose create its client may still
-// wait for, and the consumer that create makes must stay named, so it is kept: the answer is then
-// r as it was and false, as it is for a name r does not retire. The settle age is the skew allowed
-// between the clock that wrote until, the retirer's, and now's, the dropper's, which can be
-// another host's. r itself is never changed.
 func (r Record) DropRetired(name string, deleted bool, now time.Time) (Record, bool) {
 	return r.dropRetired(name, deleted, now, defaultSettleAge)
 }
@@ -187,18 +156,12 @@ func (r Record) abandonedUntil(name string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// The families a store's sentinel names (StoreState.Family): the session family's bucket,
-// Dispatch's store, and a Legion daemon's store for one project (DaemonFamily).
 const (
 	SessionFamily      = "session"
 	DispatchFamily     = "dispatch"
 	daemonFamilyPrefix = "daemon/"
 )
 
-// DaemonFamily is the family of a Legion daemon's store for project: "daemon/<project>". A project
-// that is empty or holds a '/', white space or a control character makes no family a store keeps
-// (storeFamily): its keys could begin another project's, so it is refused as ErrInvalidFamily,
-// naming the family.
 func DaemonFamily(project string) (string, error) {
 	family := daemonFamilyPrefix + project
 	if err := CheckStoreFamily(family); err != nil {
@@ -207,9 +170,6 @@ func DaemonFamily(project string) (string, error) {
 	return family, nil
 }
 
-// CheckStoreFamily refuses, as ErrInvalidFamily naming it, a family no store keeps (storeFamily):
-// a store made for one could reach another family's rows. Every store's constructor calls it
-// (pgstore.New among them).
 func CheckStoreFamily(family string) error {
 	if !storeFamily(family) {
 		return fmt.Errorf("%w: %q is none of %s, %s or %s<project>, with a project that is not empty and holds no '/', white space or control character",
@@ -218,7 +178,6 @@ func CheckStoreFamily(family string) error {
 	return nil
 }
 
-// StoreState is what a store's sentinel holds.
 type StoreState struct {
 	Key          string   `json:"key"`
 	Family       string   `json:"family"`
@@ -243,10 +202,6 @@ func ownSentinel(state StoreState, key, family string) (StoreState, error) {
 	return state, nil
 }
 
-// EncodeSentinel is state as the store of family writes it under key (ownSentinel), and its
-// JSON: naming family, which it sets when state names none, and carrying key. A state that names
-// another family is refused as ErrSentinelFamily naming both, and nothing is encoded. Each store's
-// WriteSentinel writes what it answers.
 func EncodeSentinel(state StoreState, key, family string) ([]byte, error) {
 	state, err := ownSentinel(state, key, family)
 	if err != nil {
@@ -255,110 +210,49 @@ func EncodeSentinel(state StoreState, key, family string) ([]byte, error) {
 	return json.Marshal(state)
 }
 
-// Store keeps the selection records of one family.
 type Store interface {
 	State(ctx context.Context) (StoreState, error)
 	Read(ctx context.Context, logical string) (Record, uint64, error)
 	Write(ctx context.Context, logical string, record Record, revision uint64) (uint64, error)
 }
 
-// Server is the family's consumers on the server.
 type Server interface {
 	Info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error)
 	Delete(ctx context.Context, name string) error
 }
 
-// Start is where a consumer is created.
 type Start struct {
 	Seq    uint64
 	Native Native
 }
 
-// CreateFunc creates consumer name at start, with the family's configuration and the metadata
-// LogicalMetadataKey, and answers its info. A refusal for the stream's max_consumers wraps
-// ErrConsumerLimit. An error that is a *jetstream.APIError or wraps ErrConsumerLimit is an answer
-// from the server; any other error is a create whose outcome is unknown, which Names settles
-// with an info.
 type CreateFunc func(ctx context.Context, name string, start Start) (*jetstream.ConsumerInfo, error)
 
 var (
-	// ErrCutoverNotRun refuses every call in the fresh mode until the store's sentinel holds
-	// CutoverDone (Admit).
-	ErrCutoverNotRun = errors.New("consumer names: the cutover has not run")
-	// ErrNoStore is a selection store that is missing: the KV bucket or the table.
-	ErrNoStore = errors.New("consumer names: the selection store is missing")
-	// ErrNoSentinel is a store whose sentinel is absent: its key holds nothing, so a lost record
-	// cannot be told from a new key. A creator in the fixed mode may read it as no marker for a
-	// Postgres store (consumernames/pgstore) alone, as Dispatch and the daemons do. In the session
-	// bucket an absent sentinel, a delete or purge marker among them, is never no marker: the
-	// listener reads it as a failed read and reads again (bus.Client.ReadMarker), and only a bucket
-	// that does not exist is no marker. A sentinel key holding anything else is
-	// ErrMalformedSentinel, in either store.
-	ErrNoSentinel = errors.New("consumer names: the selection store's sentinel is missing")
-	// ErrMalformedSentinel is a store whose sentinel key holds something other than the store's own
-	// exact sentinel (DecodeSentinel): another JSON document, a field this build does not know (a
-	// newer build's sentinel among them), a sentinel under another key, or one that names another
-	// family (ErrSentinelFamily). It is never a missing sentinel: a creator in the fixed mode reads
-	// it as a failed read, so it never runs fixed names over a store whose marker it cannot read,
-	// and the fresh mode refuses every call over it. Only an operator's rewrite of the sentinel ends
-	// it.
-	ErrMalformedSentinel = errors.New("consumer names: the selection store's sentinel key holds no sentinel of its own")
-	// ErrRecordDeleted is a key whose last write is a delete or a purge marker.
-	ErrRecordDeleted = errors.New("consumer names: the selection record was deleted")
-	// ErrMalformedRecord is a key whose value is not that key's selection record: another JSON
-	// document, a field no record has, data after the record, a field that is not well formed, or a
-	// record carrying another key. Any principal holding a JetStream API grant can have the server
-	// store its answer under any key of the bucket through a request's reply subject, and one
-	// holding a direct get can copy another key's message there whole, so a value is never read as
-	// a record on its shape alone (DecodeRecord). It fails closed for that key alone: nothing is
-	// created or bound from it, and only an operator's repair of the key ends it. Under the
-	// sentinel's key such a value is ErrMalformedSentinel instead.
-	ErrMalformedRecord = errors.New("consumer names: the key holds no selection record of its own")
-	// ErrNoRecord is a key never written.
-	ErrNoRecord = errors.New("consumer names: no selection record")
-	// ErrConflict is a conditional write the store refused.
-	ErrConflict = errors.New("consumer names: the selection record changed under the write")
-	// ErrNoSafeStart refuses a missing current whose record proves no start.
-	ErrNoSafeStart = errors.New("consumer names: no safe start is known")
-	// ErrNotFound is a consumer the server does not hold.
-	ErrNotFound = errors.New("consumer names: no such consumer")
-	// ErrConsumerLimit is a create the server refused at the stream's max_consumers.
-	ErrConsumerLimit = errors.New("consumer names: the stream holds as many consumers as its max_consumers allows")
-	// ErrInvalidKey is a logical name that cannot be a key or a fixed consumer name.
-	ErrInvalidKey = errors.New("consumer names: a logical name no consumer can be named after")
-	// ErrKeyTooLong is a logical name whose fixed consumer name passes NATS's 255-byte limit.
-	ErrKeyTooLong = errors.New("consumer name is too long, maximum allowed is 255")
-	// ErrBusy is an operation another process holds in flight that this call could not settle
-	// before its context ended.
-	ErrBusy = errors.New("consumer names: another process's operation is in flight")
-	// ErrSentinelFamily is a well-formed sentinel under a store's sentinel key that names another
-	// family than the store's own (KVStore's SessionFamily, the family pgstore.New was given): a
-	// malformed sentinel, ErrMalformedSentinel.
-	ErrSentinelFamily = errors.New("consumer names: the sentinel names another store's family")
-	// ErrInvalidFamily is a family no store keeps: none of SessionFamily, DispatchFamily and
-	// DaemonFamily of a project that is not empty and holds no '/', white space or control
-	// character. CheckStoreFamily, pgstore.New and DaemonFamily refuse it, so no store reads,
-	// writes or lists the rows of a family it does not keep: a store of "daemon" alone would list
-	// every project's records.
-	ErrInvalidFamily = errors.New("consumer names: no store keeps that family")
-	// ErrUnexpectedConsumer is an operation's candidate the server holds that is not as the family
-	// creates it: its start differs from what the operation reserved, or a setting no correction in
-	// place reaches from what the family's create gives (Names.adoptable, Config.Adopt). Such a
-	// candidate is refused, naming it, and never published.
+	ErrCutoverNotRun      = errors.New("consumer names: the cutover has not run")
+	ErrNoStore            = errors.New("consumer names: the selection store is missing")
+	ErrNoSentinel         = errors.New("consumer names: the selection store's sentinel is missing")
+	ErrMalformedSentinel  = errors.New("consumer names: the selection store's sentinel key holds no sentinel of its own")
+	ErrRecordDeleted      = errors.New("consumer names: the selection record was deleted")
+	ErrMalformedRecord    = errors.New("consumer names: the key holds no selection record of its own")
+	ErrNoRecord           = errors.New("consumer names: no selection record")
+	ErrConflict           = errors.New("consumer names: the selection record changed under the write")
+	ErrNoSafeStart        = errors.New("consumer names: no safe start is known")
+	ErrNotFound           = errors.New("consumer names: no such consumer")
+	ErrConsumerLimit      = errors.New("consumer names: the stream holds as many consumers as its max_consumers allows")
+	ErrInvalidKey         = errors.New("consumer names: a logical name no consumer can be named after")
+	ErrKeyTooLong         = errors.New("consumer name is too long, maximum allowed is 255")
+	ErrBusy               = errors.New("consumer names: another process's operation is in flight")
+	ErrSentinelFamily     = errors.New("consumer names: the sentinel names another store's family")
+	ErrInvalidFamily      = errors.New("consumer names: no store keeps that family")
 	ErrUnexpectedConsumer = errors.New("consumer names: the consumer is not as its family creates it")
 )
 
-// IsSelectionStateLost reports whether err refuses a call because selection state is lost: a
-// missing store, sentinel or key, a sentinel key holding no sentinel of its own, a key whose last
-// write is a delete, or a key whose value is not its record.
 func IsSelectionStateLost(err error) bool {
 	return errors.Is(err, ErrNoStore) || errors.Is(err, ErrNoSentinel) || errors.Is(err, ErrMalformedSentinel) ||
 		errors.Is(err, ErrRecordDeleted) || errors.Is(err, ErrMalformedRecord)
 }
 
-// DecodeRecord reads data as the record of key: one JSON object of Record's fields and nothing
-// after it (decodeStrict), whose own key is key and whose every field is well formed (check).
-// Anything else is ErrMalformedRecord. Every store's read of a record decodes it here.
 func DecodeRecord(key string, data []byte) (Record, error) {
 	var record Record
 	if err := decodeStrict(data, &record); err != nil {
@@ -370,12 +264,6 @@ func DecodeRecord(key string, data []byte) (Record, error) {
 	return record, nil
 }
 
-// EncodeRecord is record's JSON, as a store writes it under its own key (Record.Key), which the
-// caller sets. A record every read of that key would refuse (check) is refused as
-// ErrMalformedRecord naming the key, and nothing is encoded: a store writes no record its readers
-// cannot read, so a writer outside Names that builds one, an operator's cleanup that drops a
-// retired name from Retired alone among them, fails at its own write and leaves the key as it was
-// for every reader. Every store's write of a record encodes it here.
 func EncodeRecord(record Record) ([]byte, error) {
 	if err := record.check(record.Key); err != nil {
 		return nil, fmt.Errorf("%w: the record of %s is not written: %w", ErrMalformedRecord, record.Key, err)
@@ -383,10 +271,6 @@ func EncodeRecord(record Record) ([]byte, error) {
 	return json.Marshal(record)
 }
 
-// DecodeSentinel reads data as the sentinel under key of a store of family, as DecodeRecord reads
-// a record: anything else, a sentinel of another family among them (ErrSentinelFamily), is
-// ErrMalformedSentinel, which no store answers as a missing sentinel. Every store's read of its
-// sentinel decodes it here.
 func DecodeSentinel(key, family string, data []byte) (StoreState, error) {
 	var state StoreState
 	if err := decodeStrict(data, &state); err != nil {
@@ -398,14 +282,6 @@ func DecodeSentinel(key, family string, data []byte) (StoreState, error) {
 	return state, nil
 }
 
-// DecodeKVValue reads data, the value of key in the session bucket (SessionBucket), as KVStore
-// reads it: under SentinelKey the session family's sentinel (DecodeSentinel, isSentinel true),
-// under any other key that key's record (DecodeRecord). A value that is not that key's own record
-// or the bucket's own sentinel is ErrMalformedRecord or ErrMalformedSentinel, naming the key: the
-// answer KVStore's Read and State give, which call it, so a reader of the bucket's raw messages
-// decodes them as the store does. It reads no delete or purge marker: a reader that sees the
-// message's KV-Operation header answers ErrRecordDeleted, or ErrNoSentinel under SentinelKey,
-// itself, as KVStore does, before it decodes anything.
 func DecodeKVValue(key string, data []byte) (record Record, state StoreState, isSentinel bool, err error) {
 	if key == SentinelKey {
 		if state, err = DecodeSentinel(key, SessionFamily, data); err != nil {
@@ -531,9 +407,6 @@ func storeFamily(family string) bool {
 	return ok && project != "" && !strings.ContainsFunc(project, func(r rune) bool { return r == '/' || unicode.IsSpace(r) || unicode.IsControl(r) })
 }
 
-// Admit decides, from the store's sentinel, what a consumer call does in the fresh mode: it is
-// served when the cutover is done, and refused with ErrCutoverNotRun before the cutover and after
-// a rollback. It is the one place that decision is made.
 func Admit(state StoreState) error {
 	if state.Cutover != CutoverDone {
 		return ErrCutoverNotRun
@@ -545,10 +418,6 @@ const maxFixedNameKey = 253
 
 const durableKeyPrefix = "durable."
 
-// DurableKey is the selection key, in a bucket the session records share, of the durable consumer
-// named durable: "durable." and the name with each byte outside [-_a-zA-Z0-9] written as '=' and
-// two uppercase hex digits, so the key is in the KV key alphabet ([-/_=.a-zA-Z0-9]) and two names
-// never share one. The listener's own durable is kept so, under its name bus.ListenerDurable.
 func DurableKey(durable string) string {
 	var key strings.Builder
 	key.WriteString(durableKeyPrefix)
@@ -563,11 +432,6 @@ func DurableKey(durable string) string {
 	return key.String()
 }
 
-// CheckDurableKey refuses a key DurableKey did not make (ErrInvalidKey): one whose escapes
-// durableOfKey cannot read back, or that DurableKey would not write for the durable it reads back
-// (a lowercase escape, an escape of a byte DurableKey writes as itself), so every key it passes
-// names one durable, the prefix its naming reads (DurableNaming). A family keyed by DurableKey
-// passes it as Config.CheckKey.
 func CheckDurableKey(key string) error {
 	if durable, ok := durableOfKey(key); !ok || durable == "" || DurableKey(durable) != key {
 		return fmt.Errorf("%w: %q is no durable's key", ErrInvalidKey, key)
@@ -575,11 +439,6 @@ func CheckDurableKey(key string) error {
 	return nil
 }
 
-// CheckKey refuses a logical name before anything is written, as the fixed names refused it at
-// their create: an empty name, one holding a '.', '*', '>', '/', '\' or any white space or control
-// character, which no consumer name or key token holds (ErrInvalidKey), and one of 254 bytes or
-// more, whose fixed name the server refused with its 10102 answer (ErrKeyTooLong). So no key a
-// family writes holds a '.', and every key that does is a system key (SentinelKey).
 func CheckKey(logical string) error {
 	if logical == "" || refusedNameChars(logical) {
 		return fmt.Errorf("%w: %q", ErrInvalidKey, logical)
@@ -590,18 +449,12 @@ func CheckKey(logical string) error {
 	return nil
 }
 
-// FreshName is a physical name never made before: prefix, '~' and a random suffix (freshSuffix).
-// A '~' is no character of a fixed name's family prefix, so no fresh name is a fixed one.
 func FreshName(prefix string) string {
 	return prefix + "~" + freshSuffix()
 }
 
 const freshAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
-// FreshSuffixLength is how many characters a fresh name's suffix holds: 22 of freshAlphabet, about
-// 131 bits, the length a NUID had, so no name grows. A fresh name is so 1 + FreshSuffixLength
-// bytes longer than its prefix (FreshName), which a caller that holds a name to NATS's 255-byte
-// limit for a consumer name counts (bus.CheckFreshListenerMachineID).
 const FreshSuffixLength = 22
 
 func freshSuffix() string {
@@ -622,11 +475,6 @@ func freshSuffix() string {
 	return string(suffix[:])
 }
 
-// LogicalOf is the logical name of a physical one, for a family whose Config.Prefix is the logical
-// name itself, such as a durable's (the listener's durable, Dispatch's and a daemon's): the name cut
-// at its last '~', or the name itself when it holds none (a fixed name). It does not hold for the
-// session family, whose prefix is the constant "session": LogicalOf("session~<random>") is
-// "session", and a session consumer's logical name is its LogicalMetadataKey metadata.
 func LogicalOf(physical string) string {
 	if i := strings.LastIndexByte(physical, '~'); i >= 0 {
 		return physical[:i]

@@ -15,22 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// R19: a block reserved for its author answers a pinned read of its own address, for anyone
-// else, exactly what an address nobody holds answers. refs.Node answers such a block to another
-// person as it answers a block no current version holds, so a pinned read reaches the branch that
-// shows a removed block's recorded text, and that text is the block's own.
-//
-// Two private blocks of one public document carry recorded text at version 1: `private`, which
-// the document still holds, and `gone`, which version 2 deleted. Each address, pinned to version
-// 1 and not, is read by the second person once before either block exists, when nothing holds
-// it, and again after both are written: the two answers are the same bytes. The author reads
-// each pinned address and is answered its text, the current block as unchanged and the deleted
-// one as removed at version 2.
-//
-// The store's writer refuses a block of a document reserved for its author, since not every read
-// of a block binds the predicate (graphstore.ErrVisibilityNotAdmitted), so the blocks' rows are
-// written by hand and their nodes seeded straight into the store, as
-// TestNoReadAnswersANodeTheActingPersonMayNotSee seeds its own (graphseedtest.SeedAuthorOnly).
 func TestAPinnedReadOfABlockHiddenFromTheReaderAnswersWhatNobodyHolds(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)

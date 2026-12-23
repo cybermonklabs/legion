@@ -104,15 +104,6 @@ func assertStartsItsFirstStepOnce(t *testing.T, pool *pgxpool.Pool, key string) 
 	}
 }
 
-// A task stopped before its first step went out never ran, so neither a later version of its plan
-// that changes it nor a person's todo on its root starts that step: each ends the stop, and the task
-// goes back the way a task that was never stopped goes into its first step, where the design gate,
-// the waiting line and admission decide when it starts. A root whose design gate is closed stays at
-// admitted with no worker started, and the approval that opens the gate starts its first step,
-// once. A child that waits on an unfinished Dispatch issue stays at admitted with no worker started,
-// and the close of that issue starts its first step, once. The control is a task whose work ran: it
-// is stopped at its first step, and a later version that changes it starts it again there at once,
-// its pass raised, as a stopped task restarts.
 func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) {
 	t.Parallel()
 	const blocker = "LEGION-BLOCKER"

@@ -98,8 +98,6 @@ func TestDispatchRendersTheMergeBotRunnerAccountAlone(t *testing.T) {
 	}
 }
 
-// A deployment can adopt the runner account before it upgrades the Dispatch image and model.
-// Both supported legacy answerers must still reach the app pod when that account is configured.
 func TestDispatchRunnerRetainsLegacyChatInputs(t *testing.T) {
 	t.Parallel()
 	const account = "runner@example.iam.gserviceaccount.com"

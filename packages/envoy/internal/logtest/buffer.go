@@ -21,6 +21,7 @@ type Buffer struct {
 	written strings.Builder
 	partial []byte
 	lines   testwait.Stream[string]
+	changed chan struct{}
 }
 
 // Write appends p to the buffer, and adds each line p completes to the stream.
@@ -37,7 +38,9 @@ func (b *Buffer) Write(p []byte) (int, error) {
 		b.lines.Add(string(b.partial))
 		b.partial, rest = b.partial[:0], after
 	}
-	return b.written.Write(p)
+	n, err := b.written.Write(p)
+	b.notify()
+	return n, err
 }
 
 // Stream is every complete line written to the buffer since it was made, without its newline, in
@@ -52,6 +55,31 @@ func (b *Buffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.written.String()
+}
+
+// Snapshot returns the current output and a channel closed when the output changes.
+func (b *Buffer) Snapshot() (string, <-chan struct{}) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.changed == nil {
+		b.changed = make(chan struct{})
+	}
+	return b.written.String(), b.changed
+}
+
+// Notify wakes a snapshot observer when the process that writes the buffer has exited,
+// even if the process did not write anything before exiting.
+func (b *Buffer) Notify() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.notify()
+}
+
+func (b *Buffer) notify() {
+	if b.changed != nil {
+		close(b.changed)
+		b.changed = nil
+	}
 }
 
 // Len is how many bytes have been written so far, for a reader that measures the log or marks a

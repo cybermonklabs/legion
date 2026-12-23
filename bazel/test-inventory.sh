@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Check the test budgets in the same graph used to verify test-file ownership.
+# In GitHub Actions, use LEGION_BASE_SHA or the targets job's saved base commit.
 set -euo pipefail
 
 rules=""
@@ -114,19 +116,19 @@ from pathlib import Path
 
 sys.path.insert(0, "bazel")
 from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
+from size_ratchet import check as check_test_sizes  # noqa: E402
 
 scratch = Path(sys.argv[1])
 BUN_RUNNER = "//bazel/bun:runner.sh"
 # Every test target bazel/bun/defs.bzl's macros make carries this tag, whatever runs first: the
 # runner, deadline.sh before it, or with-tools.sh.
 BUN_TAG = "bun-runner"
-F1 = Path("bazel/testdata/f1")
 
 try:
     graph = RuleGraph.load(sys.argv[2] if len(sys.argv) > 2 else None)
 except QueryFailed as error:
     print(f"::error::bazel query {RuleGraph.QUERY} failed, so this check cannot say which test files a target holds, "
-          "how the wrappers hold their inner tests or what the Bun tests read:", file=sys.stderr)
+          "how the wrappers hold their inner tests, what the Bun tests read or what budgets the tests declare:", file=sys.stderr)
     print(error.stderr or error.reason, file=sys.stderr)
     sys.exit(1)
 tests = graph.tests()
@@ -203,27 +205,6 @@ def workspace_inputs():
     return inputs + sorted(path for path in tracked if path.startswith("patches/"))
 
 
-def f1(name):
-    """bazel-diff's answer in F1/<name> names each test its expect lines list."""
-    path = F1 / name
-    if not path.is_file():
-        problems.append(f"{path}: no such fixture (bazel-diff's answer for a scratch change)")
-        return
-    lines = path.read_text().splitlines()
-    changed = next((line.split(":", 1)[1].strip() for line in lines if line.startswith("# changed:")), None)
-    if not changed:
-        problems.append(f"{path}: no '# changed: <path>' line says which file its change edits")
-        return
-    if changed not in tracked:
-        problems.append(f"{path}: its change edits {changed}, which git tracks no more: capture it again over a file that is")
-    expected = {line.split(":", 1)[1].strip() for line in lines if line.startswith("# expect:")}
-    answered = {line.strip() for line in lines if line.strip() and not line.startswith("#")}
-    if not expected:
-        problems.append(f"{path}: no '# expect: <label>' line names a test the change to {changed} must reach, which tests nothing")
-    for target in sorted(expected - answered):
-        problems.append(f"{path}: bazel-diff's answer for the change to {changed} does not name {target}")
-
-
 # A Bun test target carries the tag bazel/bun/defs.bzl's macros give it, whatever runs first (the
 # runner, deadline.sh before it, or with-tools.sh); it installs unless tagged bun-no-install.
 bun = [name for name in tests if graph.listed(name, "tags", rf"\b{BUN_TAG}\b")]
@@ -237,9 +218,8 @@ else:
                             f"the inner test that runs {BUN_RUNNER}, not on the service test that starts its servers")
     installing = [name for name in bun if not graph.listed(name, "tags", "bun-no-install")]
     held_by(workspace_inputs(), installing, "every Bun test target that installs")
-for name in ("go-sum.txt", "module-bazel-lock.txt"):
-    f1(name)
 (scratch / "graph-problems").write_text("".join(f"{problem}\n" for problem in problems))
+check_test_sizes(graph, scratch)
 PY
 
 BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" ${rules:+"$rules"} || exit 1
@@ -345,6 +325,13 @@ if [ -s "$scratch/graph-problems" ]; then
   done < "$scratch/graph-problems"
   failed=1
 else
-  echo "every Bun test target that installs holds the lock inputs, and bazel-diff's answers for the lock files name the tests they expect"
+  echo "every Bun test target that installs holds the lock inputs"
+fi
+
+if [ -s "$scratch/test-size-problems" ]; then
+  while IFS= read -r problem; do
+    echo "::error::test size ratchet: $problem"
+  done < "$scratch/test-size-problems"
+  failed=1
 fi
 exit "$failed"

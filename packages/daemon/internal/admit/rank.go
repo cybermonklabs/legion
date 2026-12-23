@@ -24,10 +24,8 @@ type rankReads struct {
 	decision    *record.RankDecision
 }
 
-// UseRankReads registers the reader's wake before Admission applies any facts.
 func (a *Admission) UseRankReads(wake func()) { a.rank.wake = wake }
 
-// TakeRankAsk takes the newest committed ask and starts its journal. Only one read is out at once.
 func (a *Admission) TakeRankAsk() (intake.RankAsk, bool) {
 	r := &a.rank
 	r.mu.Lock()
@@ -42,14 +40,12 @@ func (a *Admission) TakeRankAsk() (intake.RankAsk, bool) {
 	return ask, true
 }
 
-// RankDecision gives the last committed decision and its ask ID. Callers must not modify it.
 func (a *Admission) RankDecision() (uint64, *record.RankDecision) {
 	a.rank.mu.Lock()
 	defer a.rank.mu.Unlock()
 	return a.rank.accepted, a.rank.decision
 }
 
-// RankWatch reports whether the consumer should apply a foreign issue fact.
 func (a *Admission) RankWatch(key string, blockers []string) bool {
 	r := &a.rank
 	r.mu.Lock()

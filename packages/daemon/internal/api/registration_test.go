@@ -157,17 +157,6 @@ func runRole(h *harness, b *registrationBroker, role claim.Role, uid, session, t
 
 const claudeSession = "0b7c1d3e-5f60-4a72-8b94-c5d6e7f80912"
 
-// TestTheDaemonRegistersEachRoleSession: under a deployment that sets exchange_audience, the
-// daemon registers each role claim's session for the pod the claim's process runs in, once, bound
-// to the thumbprint of that role's own key, which the role's shim hello names. An Oh My Pi role
-// whose launch named no id (one into a kept pod that trades nothing) is registered under the
-// session its agent reports at its registration, after its hello, before that registration is
-// answered, so the agent holds no claim whose pod cannot trade. A Claude Code role's session is
-// the one the runtime chose for its launch, and it is registered at its shim's hello, before the
-// agent registers; the agent's registration under that same session registers nothing again.
-// Nothing is registered for a role whose hello has not arrived, nor for one whose hello names no
-// thumbprint: a registration is never made before the role's key is known. Each first write
-// presents the pod token the hello carried.
 func TestTheDaemonRegistersEachRoleSession(t *testing.T) {
 	t.Parallel()
 	broker := &registrationBroker{}
@@ -221,13 +210,6 @@ func TestTheDaemonRegistersEachRoleSession(t *testing.T) {
 	}
 }
 
-// TestTheDaemonRegistersTheIdItChose: an Oh My Pi role whose pod trades starts under a session id
-// the runtime chose for its launch (runtime.LaunchSessionNamer, the Sandbox runtime's ompInputs),
-// and the daemon registers that id for the role's pod at its shim's hello, bound to the thumbprint
-// that hello names and presenting the pod token it carried: nothing is registered before the
-// hello, and the agent's own registration under the same id registers nothing again. A relaunch
-// resumes that id, the claim's recorded session (SpawnSpec.ResumeSessionID, which the runtime
-// passes as `--resume <id>`), and registers it for the new pod at that pod's hello.
 func TestTheDaemonRegistersTheIdItChose(t *testing.T) {
 	t.Parallel()
 	const chosen = "019a2b3c-4d5e-7f60-8a71-92b3c4d5e6f7"
@@ -274,10 +256,6 @@ func TestTheDaemonRegistersTheIdItChose(t *testing.T) {
 	}
 }
 
-// TestARelaunchRegistersTheResumedSession: a claim relaunched into a new pod resumes its recorded
-// session, and the new pod's uid is registered for that session at its shim's first hello, before
-// the resumed agent registers again, presenting the new pod's token and bound to the thumbprint
-// that hello names. The old pod's registration is renewed no longer: its process was let go.
 func TestARelaunchRegistersTheResumedSession(t *testing.T) {
 	t.Parallel()
 	broker := &registrationBroker{}
@@ -438,10 +416,6 @@ func (c clientRegistrar) ReleasePodSessions(ctx context.Context, names []string)
 	return c.client.ReleasePodSessions(ctx, names)
 }
 
-// TestEachRegistrationCarriesItsRolesThumbprint: two roles of one issue pod read the same exchange
-// token, and each role's session is registered bound to the thumbprint its own shim's hello named
-// — never a sibling's — so the broker refuses either role a trade for the other's session. Every
-// renewal of each registration sends its own thumbprint again.
 func TestEachRegistrationCarriesItsRolesThumbprint(t *testing.T) {
 	t.Parallel()
 	const (
@@ -485,11 +459,6 @@ func TestEachRegistrationCarriesItsRolesThumbprint(t *testing.T) {
 	}
 }
 
-// TestNoRegistrationWithoutTheKey: with exchange_audience unset the daemon wires no registrar, and
-// the same runs — an Oh My Pi role, a Claude Code role whose session the runtime chose, and a
-// relaunch — answer every registration and leave every runtime call and every stored claim field
-// except PodSessionRegistered (recorded only when the registrar writes a registration) identical.
-// The keyed run is the control: it registers.
 func TestNoRegistrationWithoutTheKey(t *testing.T) {
 	t.Parallel()
 	type outcome struct {

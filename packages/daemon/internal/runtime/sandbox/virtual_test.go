@@ -18,31 +18,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// testVirtual names the root's issue, LEGION-208, for a virtual workspace on a 64Gi disk, reading
-// the git cache at its default base URL.
 func testVirtual() *Virtual {
 	return &Virtual{Issues: []string{testTree}, DiskSize: resource.MustParse("64Gi"), GitCache: DefaultGitCache}
 }
 
-// virtualSandbox is a microVM project whose virtual block is v.
 func virtualSandbox(v *Virtual) SandboxConfig {
 	return SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM(), Virtual: v}
 }
 
 const virtualWorkspace = "/vws/workspaces/sjawhar/legion-smoke/legion-208"
 
-// A virtual issue pod is the golden root-microvm-virtual.json, and holds each part of the virtual
-// pod shape by name: the template's workspace label, and the Kata kernel parameters that turn its
-// guest NIC's segmentation offload off; the vws sidecar first, privileged as root, with vwsd's
-// command line, which reads the repository from the git cache at the virtual block's base URL,
-// trusting the git cache's CA and sending the pod's provisioning token, the GitHub lease the cache
-// checks, its startup probe, block device and mounts; workspace-init second, told --virtual and
-// the git cache's address and CA and no repository cache's, and mounting the shared volume as the
-// roles container does; the roles container in /legion, its launcher told the workspace, and every
-// role told LEGION_WORKSPACE under /vws; and the volumes: the provisioning Secret's token and git
-// cache CA, the git cache's CA alone at the name vwsd reads, and the shared volume and block device.
-// A lazy listing adds `--listing lazy` to workspace-init's command alone, and a virtual block that
-// names another git cache base URL moves vwsd's and workspace-init's address with it.
 func TestVirtualPodShape(t *testing.T) {
 	t.Parallel()
 	r := sandboxRuntime(t, virtualSandbox(testVirtual()))
@@ -174,13 +159,6 @@ func TestVirtualPodShape(t *testing.T) {
 	}
 }
 
-// The vws sidecar's argv tells vwsd the git cache by exactly four flags beside the pod's own
-// (--device, --run, --owner): --git-cache, the block's base URL; --git-cache-ca-file, the CA's file
-// at the name the git-cache-ca volume projects; --git-token-file, the provisioning token's file,
-// the GitHub token provisioning reads the repository with; and --repo, the issue's owner/name. No
-// other flag is passed, none of the repository cache's (--cache-store, --cache-ca-file,
-// --cache-token-file) among them, and the address vwsd builds from them, base + "/" + repo, is the
-// one workspace-init reads, for the default base and for one with a path.
 func TestTheVwsSidecarIsToldTheGitCacheByFourFlags(t *testing.T) {
 	t.Parallel()
 	for _, base := range []string{DefaultGitCache, "https://git-cache.example:8443/mirror"} {
@@ -212,9 +190,6 @@ func TestTheVwsSidecarIsToldTheGitCacheByFourFlags(t *testing.T) {
 	}
 }
 
-// prepare gives an issue pod that mounts a virtual workspace the git cache alone, its repository's
-// address there, and every other issue pod its repository cache, as before; the controller's pod
-// reads no cache.
 func TestPrepareGivesAVirtualPodTheGitCacheAlone(t *testing.T) {
 	t.Parallel()
 	r := sandboxRuntime(t, virtualSandbox(testVirtual()))
@@ -231,9 +206,6 @@ func TestPrepareGivesAVirtualPodTheGitCacheAlone(t *testing.T) {
 	}
 }
 
-// A checkout pod is byte for byte the pod it was before virtual workspaces existed, whatever the
-// virtual block names besides it: the microVM root's golden and the gVisor root's. The control is
-// the same runtime's pod for an issue the block names, which differs from root-microvm.json.
 func TestCheckoutPodUnchanged(t *testing.T) {
 	t.Parallel()
 	others := &Virtual{Issues: []string{"LEGION-209"}, Repositories: []string{"sjawhar/other"}, DiskSize: resource.MustParse("64Gi")}
@@ -252,8 +224,6 @@ func TestCheckoutPodUnchanged(t *testing.T) {
 	}
 }
 
-// Only an issue pod in a microVM mounts a virtual workspace: a named issue whose pod runs in gVisor
-// keeps its checkout, and so does the controller.
 func TestVirtualWorkspaceOnlyInAMicroVM(t *testing.T) {
 	t.Parallel()
 	block := testVirtual()
@@ -284,7 +254,6 @@ func TestVirtualWorkspaceOnlyInAMicroVM(t *testing.T) {
 	}
 }
 
-// New refuses a virtual block whose disk is no positive size, as it refuses a zero issue volume.
 func TestNewRefusesAVirtualBlockWithNoDiskSize(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
@@ -298,11 +267,6 @@ func TestNewRefusesAVirtualBlockWithNoDiskSize(t *testing.T) {
 	}
 }
 
-// A role started in a live pod is told the workspace that pod was built with, never the one a
-// changed virtual block would give a new pod: a checkout pod kept after the issue became virtual
-// tells its next role the checkout, and a virtual pod kept after the issue left the block tells it
-// the virtual workspace. The control is the issue's next pod, which takes the new block. The
-// cluster holds the git cache's CA, which every virtual pod's launch reads.
 func TestAKeptPodKeepsTheWorkspaceItWasBuiltWith(t *testing.T) {
 	t.Parallel()
 	checkout, err := WorkspaceDir(rootSpec(t).Repository, testTree)

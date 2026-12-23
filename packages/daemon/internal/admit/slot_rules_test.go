@@ -163,31 +163,6 @@ func assertRowHolders(t *testing.T, pool *pgxpool.Pool, want ...string) {
 	}
 }
 
-// A1. One row rule per phase, read by admission passes over trees that run.
-//
-// The daemon creates a slots row for an issue when it starts it, and the phase rule deletes that
-// row in four cases only: the issue's own phase is done; Dispatch shows it in backlog, icebox,
-// triage or done; it belongs to a tree whose root closed or a tree the daemon no longer runs; or
-// it stands in accepting, retro or merging, which keep none (in the default steps, the phases
-// after the review). No other phase deletes a row, so an issue keeps its place against the cap
-// while it waits — in awaiting_person, in held, and as a root standing at admitted whose design
-// gate has opened, when it waits on no other issue. What the phase rule does not decide is a wait
-// on another issue: an issue the daemon started that waits on one in a phase that keeps a row
-// gives its row back (INFRA-3036, releaseSlotsForWaits), which is the root of the first tree
-// here.
-//
-// The first reading gives one started issue each phase and reads the rows one admission pass
-// leaves. The root gives up its row for an open child, and the unbound members in accepting,
-// retro and merging lose theirs. The other members keep their rows. The second reading
-// makes the three deletions that are left:
-// a phase of done while Dispatch still shows the issue at a running status, a Dispatch status
-// of backlog while the phase is still in the workflow, and a tree whose root closed. It reads
-// that those three rows go and no others. A child the daemon has not started holds no row
-// in either reading. A child it has started, which a person's todo re-entered at admitted,
-// keeps its row through both. The last reading checks the two together.
-//
-// A row is accounting and nothing else: the pass suspends no claim, moves no phase and writes
-// no Dispatch status, which the three unchanged reads around each pass pin.
 func TestSlotPerPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -300,13 +275,6 @@ func TestSlotPerPhase(t *testing.T) {
 	})
 }
 
-// A2. A tree holds one row for each started issue that keeps a slot. The fixture puts the
-// root in accepting with its admission row but no live binding, so the root gives up its row.
-// Each child takes one as its first phase starts.
-//
-// The root's own work comes back when the architect sends it to a phase of its own. It holds no
-// row then, so it waits in the line among the issues whose work came back, and the row its own
-// release left free is the one it takes.
 func TestATreeHoldsOneRowForEachIssueTheDaemonHasStarted(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

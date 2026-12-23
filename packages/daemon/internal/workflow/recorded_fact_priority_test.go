@@ -48,10 +48,6 @@ func TestAnAdoptedTodoMemberKeepsItsOwnPriority(t *testing.T) {
 
 var inherited = record.Resolved{Priority: record.P0, From: "OTHER-7", Known: true}
 
-// The two daemon-built facts keep the resolved priority a record holds, with its source, for a
-// member whose own priority is null: a fact that read the own null as a reason to drop the
-// inherited P0 would make the member wait under the cap after its re-entry or its adoption (C1 of
-// dispatch://INFRA-5636).
 func TestTheDaemonBuiltFactsKeepAnInheritedPriority(t *testing.T) {
 	t.Parallel()
 	t.Run("a re-entered child", func(t *testing.T) {

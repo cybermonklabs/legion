@@ -86,9 +86,6 @@ func mustSpend(t *testing.T, what string, result intake.Result) {
 	}
 }
 
-// A pull request is one row of the record, keyed by its repository and its number, with its issue
-// a column of the row (dispatch://INFRA-5910/spec#b-d1): two pull requests of one branch are two
-// rows, and a fact that names a number changes that number's row alone.
 func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
