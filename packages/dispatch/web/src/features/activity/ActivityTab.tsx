@@ -29,10 +29,9 @@ interface ActivityTabProps {
 }
 
 /**
- * The issue's whole event history: every event one line, newest first, broken by day and by the
- * reader's unread watermark. It writes no read mark - the Conversation is `last_read_seq`'s only
- * writer, so the watermark this draws has exactly one author - and it offers no composer and no
- * filters: this is the record, not a place to write.
+ * The issue's ordinary event history, newest first, with day and unread dividers.
+ * Engine copies of ordinary issue updates do not add rows.
+ * This tab has no composer or filters and does not mark events as read.
  */
 export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   const queryClient = useQueryClient();

@@ -376,7 +376,7 @@ func TestEngineProjectionUsesTheStoredIdentityWithoutOwnerPayload(t *testing.T) 
 	row := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "issue.labels_changed", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: map[string]any{"labels": []string{"legion", "owner-only-label"}, "legion": true},
-		Engine: projection,
+		Engine:  projection,
 	})
 	publisher := &recordingPublisher{}
 	stop := run(t, database, publisher, broker)

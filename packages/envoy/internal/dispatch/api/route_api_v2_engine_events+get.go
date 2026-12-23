@@ -21,7 +21,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "Read the project's engine facts after a project event sequence, oldest first. Only that project's proven daemon can read them.",
 		Handler:     s.getEngineEvents, Resource: "engine", Kind: kindReport,
 		Query: engineEventsQuery{}, List: listBounds{Default: 500, Max: 500},
-		Shape: routeShape{Status: http.StatusOK, Response: engineevent.EngineEventsPage{}},
+		Shape:    routeShape{Status: http.StatusOK, Response: engineevent.EngineEventsPage{}},
 		Refusals: listRefusals(serviceCallerRefusal),
 	}
 })
