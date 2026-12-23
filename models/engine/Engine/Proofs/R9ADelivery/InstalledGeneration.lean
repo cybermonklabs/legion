@@ -56,7 +56,7 @@ theorem activeCutsWithoutConclusionKeepGeneration (r : Runner Original) {limits 
   obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le lower
   exact through offset upper
 
-private theorem lastSelectedCut (selected : Nat → Prop) (first last : Nat)
+theorem lastSelectedCut (selected : Nat → Prop) (first last : Nat)
     (witness : ∃ m, first ≤ m ∧ m < last ∧ selected m) :
     ∃ m, first ≤ m ∧ m < last ∧ selected m ∧ ∀ j, m < j → j < last → ¬ selected j := by
   classical
@@ -102,6 +102,7 @@ theorem activeIssueHasInstalledGeneration (r : Runner Original) {limits : Limits
       (fun k lower upper installed actual => someCut ⟨k, lower, upper, installed, actual⟩))
 
 #print axioms ActiveIssueGenerationAt
+#print axioms lastSelectedCut
 #print axioms activeCutsWithoutConclusionKeepGeneration
 #print axioms activeIssueHasInstalledGeneration
 

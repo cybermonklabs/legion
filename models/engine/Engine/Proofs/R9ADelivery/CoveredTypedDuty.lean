@@ -62,23 +62,30 @@ private theorem openProposalResolvesCarry (r : Runner Original) {m old : Nat}
             matching.1.symm, matching.2.1.symm, matching.2.2.1.symm, matching.2.2.2⟩
         · cases reduced
 
-/-- At an actual covered cutover, an exact frozen duty still open on its
-original run must have a real proposal and the matching installed carry. -/
-theorem coveredOpenDutyInstallsCarry (r : Runner Original) (boot : Boots r) {limits : Limits}
-    (configured : (r.state 0).native.limits = some limits) {n fence settled old : Nat}
-    {key : EscalationKey} {duty : DutyId} {res : Admission.Reservation} {snapshot : NativeDutyDrain.Debt}
+/-- A covered switch with this exact old debt still open resolves the
+same clock and nudge. The proof names the actual earlier proposal edge. -/
+theorem coveredOpenDutyHasExactCarry (r : Runner Original) (boot : Boots r) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits) {fence settled old : Nat}
+    {key : EscalationKey} {duty : DutyId} {snapshot : NativeDutyDrain.Debt}
     {target : OpaqueModeDrain.Mode} {abort : Bool}
-    (fenced : DutyFenceAt r key.issue old fence) (ordered : fence < settled) (later : n ≤ settled)
+    (fenced : DutyFenceAt r key.issue old fence) (ordered : fence < settled)
     (scope : ∀ k, fence < k → k ≤ settled →
       (r.state k).native.dutyDrain.growingCuts (key.issue, old) = none ∧
       (r.state k).native.dutyDrain.snapshots (key.issue, old, duty.native) = some snapshot)
-    (keyMatches : snapshot.key = key) (clock : DutyClock (r.state n) duty = some (snapshot.since, snapshot.deadline))
+    (keyMatches : snapshot.key = key)
     (cutover : CutoverConclusion r settled key.issue (old + 1) .a2 target abort)
-    (installedRun : CutoverRunAt (r.state (settled + 1)) key (if abort then old + 2 else old + 1) res)
     (unwritten : (r.state settled).native.dutyDrain.dispositions (key.issue, old, duty.native) = none)
-    (uninstalled : (r.state settled).native.dutyDrain.successors (key.issue, old, duty.native) = none)
     (openNow : DutyOpen (r.state settled) key duty) (sameRun : ¬ IssueReplaced r settled key) :
-    DutyModeDispositionAt r n key duty old fence := by
+    ∃ m planned installed, fence < m ∧ m < settled ∧ DutyDrainAt (r.state m) key.issue old ∧
+      r.event m = .dutyDrain key.issue old duty.native ⟨planned, .carry⟩ ∧
+      (r.state m).native.dutyDrain.proposals (key.issue, old, duty.native) = none ∧
+      snapshot.key = planned.key ∧ snapshot.since = planned.since ∧ snapshot.deadline = planned.deadline ∧
+      (∀ stamp, snapshot.nudged = some stamp → planned.nudged = some stamp) ∧
+      (r.state settled).native.dutyDrain.resolve (timed (r.state settled)) key.issue old duty.native =
+        some ⟨installed, .carry⟩ ∧
+      NativeDutyDrain.source (timed (r.state settled)) duty.native = some installed ∧
+      installed.key = planned.key ∧ installed.since = planned.since ∧ installed.deadline = planned.deadline ∧
+      ∀ stamp, planned.nudged = some stamp → installed.nudged = some stamp := by
   have atInstall := (r.configurationIsImmutable settled).trans configured
   obtain ⟨frozen, stored⟩ := scope settled ordered (Nat.le_refl _)
   obtain ⟨proposal, proposed⟩ := coveredSnapshotNeedsProposal r atInstall cutover frozen stored unwritten
@@ -97,8 +104,35 @@ theorem coveredOpenDutyInstallsCarry (r : Runner Original) (boot : Boots r) {lim
   have resolves := checked.1 duty.native snapshot ((NativeDutyDrain.State.frozenCut frozen).trans stored)
   obtain ⟨installed, resolution, source, keyEq, since, deadline, nudge⟩ :=
     openProposalResolvesCarry r forRun openNow sameRun unwritten proposed resolves
+  exact ⟨m, planned, installed, afterFence, beforeInstall, stillDraining, written, fresh, same.1, same.2.1,
+    same.2.2.1, same.2.2.2, resolution, source, keyEq, since, deadline, nudge⟩
+
+#print axioms coveredOpenDutyHasExactCarry
+
+/-- At an actual covered cutover, an exact frozen duty still open on its
+original run must have a real proposal and the matching installed carry. -/
+theorem coveredOpenDutyInstallsCarry (r : Runner Original) (boot : Boots r) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits) {n fence settled old : Nat}
+    {key : EscalationKey} {duty : DutyId} {res : Admission.Reservation} {snapshot : NativeDutyDrain.Debt}
+    {target : OpaqueModeDrain.Mode} {abort : Bool}
+    (fenced : DutyFenceAt r key.issue old fence) (ordered : fence < settled) (later : n ≤ settled)
+    (scope : ∀ k, fence < k → k ≤ settled →
+      (r.state k).native.dutyDrain.growingCuts (key.issue, old) = none ∧
+      (r.state k).native.dutyDrain.snapshots (key.issue, old, duty.native) = some snapshot)
+    (keyMatches : snapshot.key = key) (clock : DutyClock (r.state n) duty = some (snapshot.since, snapshot.deadline))
+    (cutover : CutoverConclusion r settled key.issue (old + 1) .a2 target abort)
+    (installedRun : CutoverRunAt (r.state (settled + 1)) key (if abort then old + 2 else old + 1) res)
+    (unwritten : (r.state settled).native.dutyDrain.dispositions (key.issue, old, duty.native) = none)
+    (uninstalled : (r.state settled).native.dutyDrain.successors (key.issue, old, duty.native) = none)
+    (openNow : DutyOpen (r.state settled) key duty) (sameRun : ¬ IssueReplaced r settled key) :
+    DutyModeDispositionAt r n key duty old fence := by
+  obtain ⟨m, planned, installed, afterFence, beforeInstall, stillDraining, written, fresh, plannedKey, plannedSince,
+    plannedDeadline, _, resolution, source, keyEq, since, deadline, nudge⟩ :=
+    coveredOpenDutyHasExactCarry r boot configured fenced ordered scope keyMatches cutover unwritten openNow sameRun
+  have atInstall := (r.configurationIsImmutable settled).trans configured
+  have forRun := plannedKey.symm.trans keyMatches
   have plannedClock : DutyClock (r.state n) duty = some (planned.since, planned.deadline) := by
-    rw [← same.2.1, ← same.2.2.1]
+    rw [← plannedSince, ← plannedDeadline]
     exact clock
   exact nativeCarrySettlesAtExactConclusion r atInstall fenced later afterFence stillDraining written fresh
     plannedClock forRun beforeInstall cutover unwritten uninstalled resolution source keyEq since deadline nudge installedRun

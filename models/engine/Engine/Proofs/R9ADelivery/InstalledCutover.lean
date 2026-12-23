@@ -142,4 +142,132 @@ theorem legacyDutyHasExactSourceOrEarlierHandoff (r : Runner Original) (b : Boun
 
 #print axioms legacyDutyHasExactSourceOrEarlierHandoff
 
+private theorem firstConclusionInInterval (r : Runner Original) (issue first limit : Nat)
+    (found : ∃ m, first ≤ m ∧ m < limit ∧ ∃ gen, Ownership.Concludes (r.state m) (r.event m) issue gen) :
+    ∃ m, first ≤ m ∧ m < limit ∧ (∃ gen, Ownership.Concludes (r.state m) (r.event m) issue gen) ∧
+      ∀ j, first ≤ j → j < m → ∀ gen, ¬ Ownership.Concludes (r.state j) (r.event j) issue gen := by
+  classical
+  induction limit with
+  | zero => obtain ⟨m, _, impossible, _⟩ := found; omega
+  | succ limit ih =>
+    by_cases before : ∃ m, first ≤ m ∧ m < limit ∧ ∃ gen, Ownership.Concludes (r.state m) (r.event m) issue gen
+    · obtain ⟨m, low, high, selected, noEarlier⟩ := ih before
+      exact ⟨m, low, by omega, selected, noEarlier⟩
+    · obtain ⟨m, low, high, selected⟩ := found
+      have same : m = limit := by
+        apply Classical.byContradiction
+        intro differs
+        exact before ⟨m, low, by omega, selected⟩
+      exact ⟨m, low, high, selected, fun j later earlier gen h =>
+        before ⟨j, later, by omega, gen, h⟩⟩
+
+/-- The uninterrupted legacy tenure of a running architect comes from
+the first conclusion after the last active A2 cut on its launch run.
+An intervening A1-to-A1 abort does not replace this native handoff. -/
+theorem runningLegacyArchHasLastNativeHandoff (r : Runner Original) (b : Boundary) (boot : Boots r)
+    {limits : Limits} (configured : (r.state 0).native.limits = some limits)
+    (n : Nat) (key : EscalationKey) (id : SessionId)
+    (running : (world (r.state n)).currentArchitect key id) (current : (timed (r.state n)).current key)
+    (legacy : ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).phase = .active .a1) :
+    ∃ fence settled old res, fence < settled ∧ settled < n ∧
+      IssueFenceAt r key.issue old fence .a2 .a1 ∧ CutoverRunAt (r.state fence) key old res ∧
+      (∀ k, fence < k → k ≤ settled →
+        CutoverRunAt (r.state k) key (old + 1) res ∧ IssueDrainPhase (r.state k) key.issue .a2 .a1) ∧
+      CutoverConclusion r settled key.issue (old + 1) .a2 .a1 false ∧
+      CutoverRunAt (r.state (settled + 1)) key (old + 1) res ∧
+      (∀ k, settled < k → k ≤ n →
+        res ∈ (fleet (r.state k)).occupied ∧ (timed (r.state k)).current key ∧
+        ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).phase ≠ .active .a2) := by
+  classical
+  obtain ⟨launch, early, _, res, opened, launchCurrent, launchRun, admitted⟩ :=
+    runningArchitectHasNativeLaunch r b boot configured n key id running
+  let isNative (k : Nat) := ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).phase = .active .a2
+  obtain ⟨fence, afterLaunch, beforeN, native, last⟩ :=
+    lastSelectedCut isNative launch n ⟨launch, Nat.le_refl _, early, opened.2.1⟩
+  have noNative (k : Nat) (later : fence < k) (upper : k ≤ n) : ¬ isNative k := by
+    by_cases atEnd : k = n
+    · subst k
+      intro bad
+      cases legacy.symm.trans bad
+    · exact last k later (by omega)
+  have remains := currentBetweenExactCuts r launch n key launchCurrent current
+  have held := admittedReservationThroughCurrentInterval r boot launch n key res
+    ⟨res, launchRun.2.1, launchRun.2.2, admitted⟩ launchRun.2.1 launchRun.2.2 launchCurrent current
+  let cfg (k : Nat) := (r.configurationIsImmutable k).trans configured
+  have runAt (k stamp : Nat) (later : launch ≤ k) (before : k ≤ n) (row : Issue)
+      (known : (world (r.state k)).dispatch.issues key.issue = some row) (epoch : row.modeEpoch = stamp) :
+      CutoverRunAt (r.state k) key stamp res := by
+    obtain ⟨found, seen, runKey, _⟩ := remains k later before
+    have same := Option.some.inj (seen.symm.trans known)
+    subst found
+    exact ⟨⟨row, known, runKey.symm, epoch⟩, held k later before, launchRun.2.2⟩
+  have noExit : ∀ gen, ¬ Ownership.Concludes (r.state fence) (r.event fence) key.issue gen := by
+    intro gen picked
+    obtain ⟨_, cert⟩ := Ownership.certifiedConclusionAt r fence key.issue gen (cfg fence) picked
+    obtain ⟨_, owner, target, abort, actual, _, _⟩ := certifiedInstalledControlHasCutover r boot (cfg fence) cert
+    exact OpaqueModeDrain.Phase.noConfusion (native.symm.trans (show IssueDrainPhase (r.state fence) key.issue owner target from actual.2.2.1))
+  have entry : ∃ owner target, IssueDrainPhase (r.state (fence + 1)) key.issue owner target := by
+    cases phase : ((r.state (fence + 1)).native.drain.ledger (timed (r.state (fence + 1))) key.issue).phase with
+    | draining owner target => exact ⟨owner, target, phase⟩
+    | active owner =>
+      obtain ⟨row, seen, _, _⟩ := remains fence afterLaunch (by omega)
+      obtain ⟨next, visible, _, _⟩ := remains (fence + 1) (by omega) (by omega)
+      obtain ⟨epoch, _⟩ := Ownership.activeStampStepWithoutConclusion r fence key.issue row next
+        (cfg fence) seen visible phase noExit
+      have keep := R9.composedWindow configured (.start, 0) .a2 (by intro _ bad; cases bad)
+        native seen visible epoch.symm
+      exact (noNative (fence + 1) (by omega) (by omega) (keep.1.1.trans native)).elim
+  obtain ⟨oldOwner, aim, draining⟩ := entry
+  obtain ⟨actualFence, advanced⟩ :=
+    activeEntersDrainAt r configured fence key.issue .a2 oldOwner aim native draining
+  have sameOwner := OpaqueModeDrain.Phase.active.inj (native.symm.trans actualFence.1)
+  subst oldOwner
+  let old := ((r.state fence).native.drain.ledger (timed (r.state fence)) key.issue).epoch
+  have existsExit : ∃ m, fence + 1 ≤ m ∧ m < n ∧
+      ∃ gen, Ownership.Concludes (r.state m) (r.event m) key.issue gen := by
+    apply Classical.byContradiction
+    intro missing
+    have stay := drainStaysUntilExactConclusion r configured (fence + 1) n key.issue (old + 1)
+      (by omega) draining advanced (fun j lower upper gen picked => missing ⟨j, lower, upper, gen, picked⟩)
+    exact OpaqueModeDrain.Phase.noConfusion (stay.1.symm.trans legacy)
+  obtain ⟨settled, later, beforeEnd, ⟨gen, picked⟩, first⟩ :=
+    firstConclusionInInterval r key.issue (fence + 1) n existsExit
+  have window (k : Nat) (lower : fence < k) (upper : k ≤ settled) :=
+    drainStaysUntilExactConclusion r configured (fence + 1) k key.issue (old + 1)
+      (by omega) draining advanced (fun j lo hi => first j lo (Nat.lt_of_lt_of_le hi upper))
+  obtain ⟨installed, cert⟩ := Ownership.certifiedConclusionAt r settled key.issue gen (cfg settled) picked
+  obtain ⟨stamp, prior, target, abort, cutover, installedStamp, decider⟩ :=
+    certifiedInstalledControlHasCutover r boot (cfg settled) cert
+  have ⟨phaseAtExit, epochAtExit⟩ := window settled (by omega) (Nat.le_refl _)
+  have ⟨samePrior, sameTarget⟩ := OpaqueModeDrain.Phase.draining.inj (cutover.2.2.1.symm.trans phaseAtExit)
+  subst prior
+  subst target
+  have sameStamp := cutover.2.2.2.1.symm.trans epochAtExit
+  subst stamp
+  have a1 : installed = .a1 := by
+    cases installed with
+    | a1 => rfl
+    | a2 => exact (noNative (settled + 1) (by omega) (by omega) cert.installed.1).elim
+  subst installed
+  have finish : abort = false := by
+    cases abort
+    · rfl
+    · cases decider
+  subst abort
+  change aim = .a1 at decider
+  subst aim
+  obtain ⟨row, seen, stamp⟩ := fenceReadsAlignedRow r (cfg fence) actualFence
+  obtain ⟨after, visible, installedEpoch, _⟩ := cert.reflection
+  refine ⟨fence, settled, old, res, by omega, beforeEnd, actualFence,
+    runAt fence old afterLaunch (by omega) row seen stamp, ?_, cutover,
+    runAt (settled + 1) (old + 1) (by omega) (by omega) after visible (installedEpoch.trans installedStamp.symm), ?_⟩
+  · intro k a z
+    obtain ⟨phase, stamped⟩ := window k a z
+    obtain ⟨just, found, aligned⟩ := drainingUsesIssueEpoch r boot limits configured k key.issue .a2 .a1 phase
+    exact ⟨runAt k (old + 1) (by omega) (by omega) just found (aligned.trans stamped), phase⟩
+  · intro k a z
+    exact ⟨held k (by omega) z, remains k (by omega) z, noNative k (by omega) z⟩
+
+#print axioms runningLegacyArchHasLastNativeHandoff
+
 end Engine.V7.Contracts.Proofs.R9ADelivery

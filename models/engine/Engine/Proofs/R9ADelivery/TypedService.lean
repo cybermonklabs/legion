@@ -2,6 +2,8 @@ import Engine.Proofs.R9ADelivery.SwitchExit
 import Engine.Proofs.R9ADelivery.DrainAlignment
 import Engine.Proofs.Outbox.LiveQuiet
 import Engine.Proofs.R9A.ReceiptProgress
+import Engine.Proofs.R9.WorkerNudgeFrame
+import Engine.Proofs.R9BSilent.FrozenMarker
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -72,5 +74,76 @@ theorem exactOpenTypedDutyGetsRecord (r : Runner Original) (boot : Boots r) (dis
   exact never ⟨m + 1, Nat.le_trans lowerStart (Nat.le_succ_of_le later), record, appears⟩
 
 #print axioms exactOpenTypedDutyGetsRecord
+
+private theorem storedWorkReadsNudge (s : RuleRunner.State) (id : Nat) (debt : NativeDutyDrain.Debt)
+    (stored : NativeDutyDrain.source (timed s) (.work id) = some debt) :
+    (world s).daemon.nudged id = debt.nudged := by
+  change ((world s).dispatch.obligations id).map _ = some debt at stored
+  cases found : (world s).dispatch.obligations id <;> rw [found] at stored
+  · cases stored
+  · exact congrArg NativeDutyDrain.Debt.nudged (Option.some.inj stored)
+
+private theorem existingSourceKeepsNudge (r : Runner Original) {first last : Nat} {duty : DutyId}
+    {old new : NativeDutyDrain.Debt}
+    (before : NativeDutyDrain.source (timed (r.state first)) duty.native = some old)
+    (after : NativeDutyDrain.source (timed (r.state last)) duty.native = some new)
+    (later : first ≤ last) (stamp : Nat) (sample : old.nudged = some stamp) : new.nudged = some stamp := by
+  cases duty with
+  | work id =>
+    exact (storedWorkReadsNudge _ id new after).symm.trans
+      (R9.recordedNudgePersists r first id stamp ((storedWorkReadsNudge _ id old before).trans sample) last later)
+  | parent id =>
+    change ((fleet (r.state first)).engine.owed id).map _ = _ at before
+    cases row : (fleet (r.state first)).engine.owed id <;> rw [row] at before
+    · cases before
+    · have absent : none = old.nudged := congrArg NativeDutyDrain.Debt.nudged (Option.some.inj before)
+      cases absent.trans sample
+  | refusal id =>
+    change ((timed (r.state first)).refusalDuties id).map _ = _ at before
+    cases row : (timed (r.state first)).refusalDuties id <;> rw [row] at before
+    · cases before
+    · have absent : none = old.nudged := congrArg NativeDutyDrain.Debt.nudged (Option.some.inj before)
+      cases absent.trans sample
+
+/-- A still-open source on the same run can be carried without
+rewriting its key, deadline, or already-recorded nudge. -/
+theorem openDutyCanCarryOriginalSource (r : Runner Original) (boot : Boots r)
+    {first last : Nat} {key : EscalationKey} {duty : DutyId} {snapshot : NativeDutyDrain.Debt}
+    (stored : NativeDutyDrain.source (timed (r.state first)) duty.native = some snapshot)
+    (sameKey : snapshot.key = key) (later : first ≤ last)
+    (current : (timed (r.state last)).current key) (opened : DutyOpen (r.state last) key duty) :
+    ∃ debt, NativeDutyDrain.eligible (timed (r.state last)) key.issue duty.native = some debt ∧
+      snapshot.key = debt.key ∧ snapshot.since = debt.since ∧ snapshot.deadline = debt.deadline ∧
+      ∀ stamp, snapshot.nudged = some stamp → debt.nudged = some stamp := by
+  obtain ⟨debt, actual, keyEq, since, deadline⟩ :=
+    dutySourceKeepsKeyAndClock r boot first last duty snapshot stored later
+  have exactKey := keyEq.trans sameKey
+  have eligible := NativeDutyDrain.eligibleOfSource actual (congrArg EscalationKey.issue exactKey)
+    (exactKey.symm ▸ current) (by rw [exactKey]; cases duty <;> exact opened)
+  exact ⟨debt, eligible, keyEq.symm, since.symm, deadline.symm,
+    existingSourceKeepsNudge r (duty := duty) stored actual later⟩
+
+/-- The original source supplies a lawful carry for a frozen debt
+that stays open throughout a continuing drain. -/
+theorem exactFrozenOpenDutyGetsRecord (r : Runner Original) (boot : Boots r) (dispatch : DispatchService r)
+    {limits : Limits} (configured : (r.state 0).native.limits = some limits)
+    {first n old : Nat} {key : EscalationKey} {duty : DutyId} {snapshot : NativeDutyDrain.Debt}
+    (prior : first ≤ n)
+    (stored : NativeDutyDrain.source (timed (r.state first)) duty.native = some snapshot)
+    (sameKey : snapshot.key = key) (window : ∀ k ≥ n, DutyDrainAt (r.state k) key.issue old)
+    (captured : ∀ k ≥ n, (r.state k).native.dutyDrain.snapshots (key.issue, old, duty.native) = some snapshot)
+    (stillOpen : ∀ k ≥ n, (timed (r.state k)).current key ∧ DutyOpen (r.state k) key duty) :
+    ∃ m ≥ n, ∃ record, (r.state m).native.dutyDrain.dispositions (key.issue, old, duty.native) = some record ∨
+      (r.state m).native.dutyDrain.proposals (key.issue, old, duty.native) = some record := by
+  apply exactOpenTypedDutyGetsRecord r boot dispatch configured n key.issue old duty.native snapshot window
+  · intro m later
+    exact (NativeDutyDrain.State.frozenCut (R9BSilent.bootedTypedCutIsFrozen r boot m key.issue old)).trans
+      (captured m later)
+  · refine ⟨n, Nat.le_refl _, fun m later => ?_⟩
+    obtain ⟨current, opened⟩ := stillOpen m later
+    exact openDutyCanCarryOriginalSource r boot stored sameKey (prior.trans later) current opened
+
+#print axioms openDutyCanCarryOriginalSource
+#print axioms exactFrozenOpenDutyGetsRecord
 
 end Engine.V7.Contracts.Proofs.R9ADelivery
