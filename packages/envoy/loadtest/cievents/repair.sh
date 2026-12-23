@@ -55,7 +55,7 @@ seed_args=()
 control_args=()
 seed_limit=()
 control_limit=()
-if [ "$D7_REFRESH_BOUND" = 1 ]; then
+if [ "$D7_BENCH" = 1 ]; then
   # Archived d2vh7 seed, control and first stalled pass.
   seed_args=(-at 2026-12-22T21:32:24.346123995Z)
   control_args=(-fixture-at 2026-12-22T21:34:31.700388471Z)
@@ -359,14 +359,14 @@ if [ "$D7_BENCH" = 1 ]; then
     -repair-source "$BASE_ENVOY/internal/dispatch/cievents/repair.go" "${control_args[@]}" > "$OUT/d7bench-control.log" 2>&1 || d7_control_rc=$?
   cat "$OUT/d7bench-control.log"
   D7_AT=$(jq -er '.at | select(test("^[0-9T:.Z+-]+$"))' "$D7_DIR/frontier-control.json")
+  [ "$d7_control_rc" -eq 0 ] || failed "old view and its seeded positive/negative selections did not check"
+  seed_shape=$(jq -cS '{at, days, rows, given_up_need_10_rows, median_filled_in_days}' "$OUT/seed.json" | sha256sum)
+  [ "${seed_shape%% *}" = 0d51c0832f91ac5a86f521bc1fd8c977911a1d35293b174489c5137d5fcb1241 ] ||
+    failed "pinned seed manifest differs from d2vh7"
+  plant_shape=$(jq -cS '.planted | map({name, needs, head, ok})' "$D7_DIR/frontier-control.json" | sha256sum)
+  [ "${plant_shape%% *}" = c41c1bc32263d4869b1e6ad6461f7eb159d6212fbf7cb665bac241fa85b820c2 ] ||
+    failed "pinned plant identities differ from d2vh7"
   if [ "$D7_REFRESH_BOUND" = 1 ]; then
-    [ "$d7_control_rc" -eq 0 ] || failed "old view and its seeded positive/negative selections did not check"
-    seed_shape=$(jq -cS '{at, days, rows, given_up_need_10_rows, median_filled_in_days}' "$OUT/seed.json" | sha256sum)
-    [ "${seed_shape%% *}" = 0d51c0832f91ac5a86f521bc1fd8c977911a1d35293b174489c5137d5fcb1241 ] ||
-      failed "pinned seed manifest differs from d2vh7"
-    plant_shape=$(jq -cS '.planted | map({name, needs, head, ok})' "$D7_DIR/frontier-control.json" | sha256sum)
-    [ "${plant_shape%% *}" = c41c1bc32263d4869b1e6ad6461f7eb159d6212fbf7cb665bac241fa85b820c2 ] ||
-      failed "pinned plant identities differ from d2vh7"
     migration=internal/dispatch/store/migrations/20261222203719_ci_repair_frontier.up.sql
     timeout --kill-after=20s 8m psql "$DATABASE" -X -v ON_ERROR_STOP=1 --single-transaction \
       -f "$ENVOY/$migration" > "$D7_DIR/frontier-migration.log" 2>&1 ||
@@ -378,7 +378,6 @@ if [ "$D7_BENCH" = 1 ]; then
   fi
   explain_only "$BASE_ENVOY" "'$D7_AT'::timestamptz"
   mark old-view-explained
-  [ "$d7_control_rc" -eq 0 ] || failed "old-view control did not establish a changed nonempty selection; see $OUT/d7bench-control.log"
   D7_GITHUB=127.0.0.1:19041
   # shellcheck disable=SC2086 # D7_DISPATCH_FLAGS is a list of flags.
   "$DATA/bin/sim" d7bench -mode frontier-dispatch -database "$DATABASE" -out "$D7_DIR" \

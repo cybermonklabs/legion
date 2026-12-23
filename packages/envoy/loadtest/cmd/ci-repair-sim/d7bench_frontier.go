@@ -727,6 +727,7 @@ func (b *d7Bench) d7FrontierMeasure(rep *d7FrontierReport, rawPath string) error
 	}
 	if rep.DrainPass == "" {
 		d7log("1x-after: no pass reported zero visible pending marks")
+		verdict = errors.Join(verdict, errors.New("no pass drained the visible repair marks within the 1x-after window"))
 	} else {
 		d7log("1x-after: pass %s reported zero visible pending marks %.0f ms after 1x resumed", rep.DrainPass, rep.DrainMs)
 	}
