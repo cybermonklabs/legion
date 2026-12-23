@@ -3,6 +3,7 @@ import {
   CHECK_STATES_UNSETTLED,
   IDEMPOTENCY_KEY_COMMITTED,
   IDEMPOTENCY_KEY_IN_FLIGHT,
+  isIssueCloseRefusal,
   retriesUnderKey,
 } from "./dispatch-api-constants";
 import { IDEMPOTENCY_KEY_REUSED } from "./dispatch-api-limits";
@@ -50,6 +51,27 @@ test("retriesUnderKey parts from outage on 409 KEY_IN_FLIGHT and 503 CHECK_STATE
       .map((code) => `${status} ${code}`)
   );
   expect(parts).toEqual([`409 ${IDEMPOTENCY_KEY_IN_FLIGHT}`, `503 ${CHECK_STATES_UNSETTLED}`]);
+});
+
+test("issue close refusals require the corresponding HTTP status and code", () => {
+  const codes = [
+    "ISSUE_CHECKS_NOT_PASSING",
+    "ISSUE_CLOSE_BASIS_CHANGED",
+    "ISSUE_CHECKS_UNREADABLE",
+    "ISSUE_CHECKS_CHANGED",
+    IDEMPOTENCY_KEY_IN_FLIGHT,
+    "UNAVAILABLE",
+    undefined,
+  ];
+  const refusals = STATUSES.flatMap((status) =>
+    codes.filter((code) => isIssueCloseRefusal(status, code)).map((code) => `${status} ${code}`)
+  );
+  expect(refusals).toEqual([
+    "409 ISSUE_CHECKS_NOT_PASSING",
+    "409 ISSUE_CLOSE_BASIS_CHANGED",
+    "503 ISSUE_CHECKS_UNREADABLE",
+    "503 ISSUE_CHECKS_CHANGED",
+  ]);
 });
 
 // `Retry-After` is delay-seconds or an HTTP-date (RFC 9110 section 10.2.3); anything else, or no

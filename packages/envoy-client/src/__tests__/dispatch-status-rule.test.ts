@@ -177,6 +177,7 @@ let statusDryRun: Answer = dryRun;
 let patchAnswer: Answer | undefined;
 /** What a create answers next. */
 let createAnswer: Answer | undefined;
+let noteRecipients: unknown;
 
 /** The comment Dispatch's system actor writes on a child an option removed from its parent, in
  *  the words of `statusChangeRun.call` (packages/envoy/internal/dispatch/api/status_change.go). */
@@ -252,6 +253,7 @@ const server = Bun.serve({
             to: [],
             created_at: AT,
             deliveries: [],
+            write_recipients: noteRecipients,
           },
           { status: 201 }
         );
@@ -283,6 +285,7 @@ beforeEach(() => {
   statusDryRun = dryRun;
   patchAnswer = undefined;
   createAnswer = undefined;
+  noteRecipients = undefined;
   stateDir = makeDirectory();
   resetAdviceMemory();
 });
@@ -416,6 +419,7 @@ describe("dispatch issue-update closes with a reason", () => {
   test("a close whose final PATCH Dispatch keeps answering 503 ISSUE_CHECKS_CHANGED says the reason was posted", async () => {
     const message = "The inputs to the release check keep changing. Try the close again.";
     patchAnswer = { status: 503, body: { code: "ISSUE_CHECKS_CHANGED", error: message } };
+    noteRecipients = dryRun.body.write_recipients;
 
     const { code, stdout } = await run(close);
 
@@ -440,7 +444,66 @@ describe("dispatch issue-update closes with a reason", () => {
     expect(code, stdout).toBe(1);
     expect(stdout).toContain(`ISSUE_CHECKS_CHANGED: ${message}`);
     expect(stdout).toContain("The reason was posted; the issue stayed open");
+    expect(stdout).toContain("Recipients: nobody.");
   }, 30_000);
+
+  test.each([
+    [409, "ISSUE_CHECKS_NOT_PASSING", "The release check failed."],
+    [409, "ISSUE_CLOSE_BASIS_CHANGED", "Save your new repository before closing."],
+    [503, "ISSUE_CHECKS_UNREADABLE", "Dispatch could not read the release check."],
+  ] as const)(
+    "a final PATCH refused with %i %s reports the posted reason and its recipients",
+    async (status, refusal, message) => {
+      patchAnswer = { status, body: { code: refusal, error: message } };
+      noteRecipients = dryRun.body.write_recipients;
+
+      const { code, stdout } = await run(close);
+
+      expect(made().slice(0, 3)).toEqual([
+        `GET ${issuePath}`,
+        `POST ${dryRunPath}`,
+        `POST ${issuePath}/messages`,
+      ]);
+      const patches = made().slice(3);
+      if (status === 409) expect(patches).toHaveLength(1);
+      else expect(patches.length).toBeGreaterThan(1);
+      expect(patches).toEqual(patches.map(() => `PATCH ${issuePath}`));
+      expect(code, stdout).toBe(1);
+      expect(stdout).toContain(`${refusal}: ${message}`);
+      expect(stdout).toContain("The reason was posted; the issue stayed open");
+      expect(stdout).toContain("Recipients: nobody.");
+    },
+    30_000
+  );
+
+  test("an include-children close refused after preview reports the posted reason and its recipients", async () => {
+    const message = "A child's release check failed.";
+    statusChange = {
+      status: 409,
+      body: { code: "ISSUE_CHECKS_NOT_PASSING", error: message, changed: [] },
+    };
+    noteRecipients = dryRun.body.write_recipients;
+
+    const { code, stdout } = await run([...close, "--include-children"]);
+
+    expect(made()).toEqual([
+      `GET ${issuePath}`,
+      "GET /api/v1/issues",
+      `POST ${dryRunPath}`,
+      `POST ${issuePath}/messages`,
+      `POST ${dryRunPath}`,
+    ]);
+    expect(requests[2]?.body).toMatchObject({
+      dry_run: true,
+      include_children: true,
+      status: "done",
+    });
+    expect(requests[4]?.body).not.toHaveProperty("dry_run");
+    expect(code, stdout).toBe(1);
+    expect(stdout).toContain(`ISSUE_CHECKS_NOT_PASSING: ${message}`);
+    expect(stdout).toContain("The reason was posted; the issue stayed open");
+    expect(stdout).toContain("Recipients: nobody.");
+  });
 });
 
 describe("dispatch issue-update with an option of the status change", () => {

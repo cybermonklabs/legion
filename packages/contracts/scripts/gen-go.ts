@@ -94,6 +94,7 @@ import {
   IDEMPOTENCY_REPLAYED_HEADER,
   IDEMPOTENCY_RUN_LIMIT_MS,
   ISSUE_CHECKS_CHANGED,
+  ISSUE_CHECKS_NOT_PASSING,
   ISSUE_CHECKS_UNREADABLE,
   ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS,
   ISSUE_CLOSE_BASIS_CHANGED,
@@ -1184,6 +1185,7 @@ const CheckStatesUnsettled = ${JSON.stringify(CHECK_STATES_UNSETTLED)}
 // Close refusal codes shared by Dispatch and its clients.
 const (
 	IssueChecksChanged = ${JSON.stringify(ISSUE_CHECKS_CHANGED)}
+	IssueChecksNotPassing = ${JSON.stringify(ISSUE_CHECKS_NOT_PASSING)}
 	IssueChecksUnreadable = ${JSON.stringify(ISSUE_CHECKS_UNREADABLE)}
 	IssueCloseBasisChanged = ${JSON.stringify(ISSUE_CLOSE_BASIS_CHANGED)}
 )

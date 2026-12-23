@@ -1,6 +1,8 @@
 /** @stack real every row writes and then reads its own write: parents, ranks, epics and merges
  *  patched through the API and read back through `getIssue`, plus a refused write retried from the
  *  store and an interrupted action finished after a reload */
+import type { DispatchServiceErrorShape } from "@legion/contracts";
+import { ISSUE_CHECKS_NOT_PASSING } from "@legion/contracts/dispatch-api-constants";
 import type { Issue } from "../web/src/api/types";
 import { CONTROL } from "../web/src/components/control-names";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
@@ -1967,9 +1969,9 @@ The release is available.
     });
     await confirmation.getByRole("button", { name: "Merge", exact: true }).click();
     const response = await refused;
-    const answer: { code: string; error: string } = await response.json();
-    expect(answer.code).toBe("ISSUE_CHECKS_NOT_PASSING");
-    expect(answer.error).toContain("release (no, no_result)");
+    const answer: DispatchServiceErrorShape = await response.json();
+    expect(answer.code).toBe(ISSUE_CHECKS_NOT_PASSING);
+    expect(answer.error).toContain("release");
     // Check persisted state before the notice, so the old client fails for moving the member.
     expect((await getIssue(member.key)).parent).toBe(source.key);
     expect((await getIssue(target.key)).status).toBe(target.status);

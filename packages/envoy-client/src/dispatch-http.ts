@@ -144,8 +144,7 @@ import {
   IDEMPOTENCY_REPLAYED_HEADER,
   IDEMPOTENCY_RUN_LIMIT_MS,
   type IdempotencyLandedCode,
-  ISSUE_CHECKS_CHANGED,
-  ISSUE_CHECKS_UNREADABLE,
+  isIssueCloseRefusal,
   jitteredDelay,
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_RETRY_DELAYS_MS,
@@ -1564,7 +1563,7 @@ function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent
       status === 503 &&
       answer.echoed &&
       answer.error !== undefined &&
-      (answer.code === ISSUE_CHECKS_CHANGED || answer.code === ISSUE_CHECKS_UNREADABLE)
+      isIssueCloseRefusal(status, answer.code)
     )
       return "try-later";
     return mayHaveReachedServer(status) ? "may-have-run" : "try-later";

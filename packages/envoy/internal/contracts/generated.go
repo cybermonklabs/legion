@@ -894,6 +894,7 @@ const CheckStatesUnsettled = "CHECK_STATES_UNSETTLED"
 // Close refusal codes shared by Dispatch and its clients.
 const (
 	IssueChecksChanged     = "ISSUE_CHECKS_CHANGED"
+	IssueChecksNotPassing  = "ISSUE_CHECKS_NOT_PASSING"
 	IssueChecksUnreadable  = "ISSUE_CHECKS_UNREADABLE"
 	IssueCloseBasisChanged = "ISSUE_CLOSE_BASIS_CHANGED"
 )

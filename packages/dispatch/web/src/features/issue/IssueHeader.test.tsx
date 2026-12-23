@@ -184,10 +184,13 @@ test.each([
     const restoreReads = mockHeaderReads();
     const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
     const fetch = globalThis.fetch;
-    const patches: { body: RequestInit["body"]; key: string | null }[] = [];
+    const patches: { body: unknown; key: string | null }[] = [];
     const fetched = spyOn(globalThis, "fetch").mockImplementation((async (input, init) => {
       if (String(input) === "/api/v1/issues/CORE-1" && init?.method === "PATCH") {
-        patches.push({ body: init.body, key: new Headers(init.headers).get("Idempotency-Key") });
+        patches.push({
+          body: typeof init.body === "string" ? JSON.parse(init.body) : init.body,
+          key: new Headers(init.headers).get("Idempotency-Key"),
+        });
         return Response.json({ code, error: message }, { status });
       }
       return fetch(input, init);
@@ -224,7 +227,7 @@ test.each([
         { timeout: FIRST_BACKOFF_MS / 2 }
       );
       expect(Date.now() - pressedAt).toBeLessThan(FIRST_BACKOFF_MS);
-      expect(patches).toEqual([{ body: '{"status":"done"}', key: expect.any(String) }]);
+      expect(patches).toEqual([{ body: { status: "done" }, key: expect.any(String) }]);
       expect(client.getQueryData<IssueDetails>(issueQuery(base.key).queryKey)?.status).toBe(
         "in_progress"
       );

@@ -491,7 +491,7 @@ var (
 	IssueClaimed   = both("ISSUE_CLAIMED", http.StatusConflict)
 	IssueClosed    = both("ISSUE_CLOSED", http.StatusConflict)
 	// IssueChecksNotPassing refuses a close while a merged issue has a check that does not pass.
-	IssueChecksNotPassing = both("ISSUE_CHECKS_NOT_PASSING", http.StatusConflict)
+	IssueChecksNotPassing = both(contracts.IssueChecksNotPassing, http.StatusConflict)
 	// IssueChecksUnreadable asks the client to retry when failed reads are the only reason to refuse the close.
 	IssueChecksUnreadable = both(contracts.IssueChecksUnreadable, http.StatusServiceUnavailable)
 	// IssueChecksChanged asks for a retry when the stored inputs to the close keep changing.

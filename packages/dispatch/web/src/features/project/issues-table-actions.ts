@@ -98,6 +98,13 @@ export const ISSUES_NOT_LOADED = "Could not load issues.";
 const mergeReason = (into: string, title: string) =>
   `Merged into ${into} (“${title}”) from the issues table.`;
 
+function mergeCloseRefusal(source: string, error: unknown, context = ""): Error {
+  const message = apiErrorMessage(error, "The page could not reach Dispatch.");
+  return new Error(`The source epic ${source} remains open: ${context}${message}`, {
+    cause: error,
+  });
+}
+
 /** The status change that reopens an epic: the epic to In progress. Dispatch moves each closed
  *  issue above it, in a project that `DISPATCH_PARENT_STATUS_RULE_PROJECTS` lists, to In progress
  *  in the same write, so the body names no option. What an action sends before it moves an open
@@ -786,10 +793,7 @@ export function useIssueTableActions({
       await dryRunStatusChange(client, source, { status: "done" });
     } catch (error) {
       if (isParentStatusConflict(error)) return;
-      throw new Error(
-        `The source epic ${source} remains open: ${apiErrorMessage(error, "The page could not reach Dispatch.")}`,
-        { cause: error }
-      );
+      throw mergeCloseRefusal(source, error);
     }
   };
 
@@ -814,10 +818,7 @@ export function useIssueTableActions({
       await dryRunStatusChange(client, source, { status: "done" });
     } catch (error) {
       if (!isParentStatusConflict(error))
-        throw new Error(
-          `The source epic ${source} remains open: Dispatch could not check the issues under it. ${apiErrorMessage(error, "The page could not reach Dispatch.")}`,
-          { cause: error }
-        );
+        throw mergeCloseRefusal(source, error, "Dispatch could not check the issues under it. ");
       const held = (error.issues ?? []).map(
         ({ key, title }) => `${key} “${title}” (project ${issueProject(key)})`
       );
