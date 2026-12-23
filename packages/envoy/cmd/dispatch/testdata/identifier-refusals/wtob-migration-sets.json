@@ -1,6 +1,6 @@
 {
  "b": {
-  "commit": "ccd91893fa34555c182f7d76a900ce083359971d",
+  "commit": "298a7f84cee49e726c8f0e7f85faaa7d3b083517",
   "migrations": {
    "20261110214252_issue_design_gates.up.sql": {
     "creates": [
@@ -437,6 +437,37 @@
      "merge_bot_runner_events",
      "merge_bot_runner_events_parked",
      "merge_bot_runner_event_failures"
+    ]
+   },
+   "20261222135801_merge_window_repositories_private.up.sql": {
+    "adds": [
+     "merge_window_repositories.private"
+    ]
+   },
+   "20261222175100_baseline.up.sql": {
+    "creates": [
+     "ask_rewrites",
+     "definitions",
+     "design_gates",
+     "merge_window_merge_groups",
+     "merge_window_passes",
+     "merge_window_post_attempts",
+     "merge_window_repositories",
+     "merge_window_verdicts",
+     "pull_request_window_checks",
+     "pull_request_window_facts"
+    ]
+   },
+   "20261222175200_ask_rewrite_draft.up.sql": {
+    "adds": [
+     "ask_rewrites.draft",
+     "ask_rewrites.heartbeat_at"
+    ]
+   },
+   "20261222175400_merge_window_base_force_pushes.up.sql": {
+    "creates": [
+     "merge_window_base_force_pushes",
+     "merge_window_file_bootstrap_budget"
     ]
    }
   }

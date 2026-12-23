@@ -8899,10 +8899,10 @@ var identifierSpecVectorLeftW = identifierSpecVectorLeft{Build: "W 6cece6d2", SQ
 
 // identifierSpecVectorLeftB is B's: a document version, whole or delta, with no vector
 // (specVectorLeftSQL, versions.IsDocument("av") and versions.SearchOf("av") is null,
-// textversions/specvectors.go:141 at B ccd91893; versions/versions.go:256-260 and :238-241 there),
+// textversions/specvectors.go:141 at B 298a7f84; versions/versions.go:256-260 and :238-241 there),
 // written out, so a delta version, whose text its form row records (artifact_version_forms), and
 // which holds no markdown, counts too.
-var identifierSpecVectorLeftB = identifierSpecVectorLeft{Build: "B ccd91893", Forms: true,
+var identifierSpecVectorLeftB = identifierSpecVectorLeft{Build: "B 298a7f84", Forms: true,
 	SQL: `(av.markdown is not null or exists (select from public.artifact_version_forms version_form where version_form.version_id = av.id and version_form.text_form is not null)) and artifact_version_search(av.search) is null`}
 
 // identifierSpecVectorLeftH is H's, composed of H's own versions package as its
@@ -8911,16 +8911,16 @@ var identifierSpecVectorLeftH = identifierSpecVectorLeft{Build: "H", Forms: true
 	SQL: dispatchversions.IsDocument("av") + ` and ` + dispatchversions.SearchOf("av") + ` is null`}
 
 // identifierSpecVectorBuilds are the commits whose own spec vector left predicate the harness
-// cites: W, the warning release, and B, main at ccd91893.
+// cites: W, the warning release, and B, main at 298a7f84.
 var identifierSpecVectorBuilds = map[string]identifierSpecVectorLeft{
 	"6cece6d2631cdcae657df24b08c873a9acc6e08d": identifierSpecVectorLeftW,
-	"ccd91893fa34555c182f7d76a900ce083359971d": identifierSpecVectorLeftB,
+	"298a7f84cee49e726c8f0e7f85faaa7d3b083517": identifierSpecVectorLeftB,
 }
 
 // identifierStoreTestBuild is the build a test stack on a storetest database names, whose schema is
-// the head's: B at ccd91893, whose spec vector left predicate is the head's
+// the head's: B at 298a7f84, whose spec vector left predicate is the head's
 // (TestIdentifierSpecVectorOwedCountIsEachBuildsOwn).
-const identifierStoreTestBuild = "ccd91893fa34555c182f7d76a900ce083359971d"
+const identifierStoreTestBuild = "298a7f84cee49e726c8f0e7f85faaa7d3b083517"
 
 // identifierSpecVectorLeftOf is the spec vector left predicate of the build input runs: W's or B's
 // by its commit (identifierSpecVectorBuilds), or H's for the head under test (idRefDispatchCommitEnv).
@@ -8932,7 +8932,7 @@ func identifierSpecVectorLeftOf(input identifierRoleInput) (identifierSpecVector
 	if head := strings.TrimSpace(os.Getenv(idRefDispatchCommitEnv)); input.DispatchCommit != "" && input.DispatchCommit == head {
 		return identifierSpecVectorLeftH, nil
 	}
-	return identifierSpecVectorLeft{}, fmt.Errorf("role %s runs build %q, for which the harness cites no keyword spec vector left predicate (W 6cece6d2, B ccd91893, or the head %s)",
+	return identifierSpecVectorLeft{}, fmt.Errorf("role %s runs build %q, for which the harness cites no keyword spec vector left predicate (W 6cece6d2, B 298a7f84, or the head %s)",
 		input.Role, input.DispatchCommit, idRefDispatchCommitEnv)
 }
 
@@ -8968,7 +8968,7 @@ func identifierSpecVectorsOwedQuery(left identifierSpecVectorLeft) string {
 // count leaves it out and counts the owed issue alone, as the R4 image check does; W's predicate,
 // which knows no form row, reads it owed. W's commit chooses W's predicate, B's commit B's, the
 // head's commit H's, and any other commit is refused naming it. B's written-out predicate is the
-// one the head's versions package composes, as textversions/specvectors.go:141 does at B ccd91893
+// one the head's versions package composes, as textversions/specvectors.go:141 does at B 298a7f84
 // and H. (W's database is read with W's predicate in
 // TestR4SettleSpecVectorSQLAndImageCheckGiveEachIssueOneVerdict.)
 func TestIdentifierSpecVectorOwedCountIsEachBuildsOwn(t *testing.T) {
@@ -8979,7 +8979,7 @@ func TestIdentifierSpecVectorOwedCountIsEachBuildsOwn(t *testing.T) {
 		want   identifierSpecVectorLeft
 	}{
 		{"6cece6d2631cdcae657df24b08c873a9acc6e08d", identifierSpecVectorLeftW},
-		{"ccd91893fa34555c182f7d76a900ce083359971d", identifierSpecVectorLeftB},
+		{"298a7f84cee49e726c8f0e7f85faaa7d3b083517", identifierSpecVectorLeftB},
 		{head, identifierSpecVectorLeftH},
 	} {
 		if got, err := identifierSpecVectorLeftOf(identifierRoleInput{Role: "R", DispatchCommit: c.commit}); err != nil || got != c.want {

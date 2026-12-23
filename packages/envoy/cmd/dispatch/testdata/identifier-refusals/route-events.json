@@ -1,5 +1,5 @@
 {
- "base_commit": "ccd91893fa34555c182f7d76a900ce083359971d",
+ "base_commit": "298a7f84cee49e726c8f0e7f85faaa7d3b083517",
  "routes": {
   "DELETE /api/v1/artifacts/{id}": [
    {
@@ -518,13 +518,13 @@
    {
     "type": "subscription.remove_requested",
     "at": [
-     "internal/dispatch/api/subscribers.go:666"
+     "internal/dispatch/api/subscribers.go:663"
     ]
    },
    {
     "type": "subscription.removed",
     "at": [
-     "internal/dispatch/api/subscribers.go:575"
+     "internal/dispatch/api/subscribers.go:572"
     ]
    },
    {
@@ -856,7 +856,7 @@
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:2166",
+     "internal/dispatch/api/artifacts.go:2167",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -966,7 +966,7 @@
    {
     "type": "comment.anchor_refreshed",
     "at": [
-     "internal/dispatch/api/comment_projection.go:275",
+     "internal/dispatch/api/comment_projection.go:276",
      "internal/dispatch/docs/anchor_refresh.go:314",
      "internal/dispatch/events/broker.go:579"
     ]
@@ -980,7 +980,7 @@
    {
     "type": "comment.delivery",
     "at": [
-     "internal/dispatch/api/comment_delivery.go:799",
+     "internal/dispatch/api/comment_delivery.go:800",
      "internal/dispatch/events/broker.go:544"
     ]
    },
@@ -1940,13 +1940,13 @@
    {
     "type": "subscription.remove_requested",
     "at": [
-     "internal/dispatch/api/subscribers.go:666"
+     "internal/dispatch/api/subscribers.go:663"
     ]
    },
    {
     "type": "subscription.removed",
     "at": [
-     "internal/dispatch/api/subscribers.go:575"
+     "internal/dispatch/api/subscribers.go:572"
     ]
    },
    {
@@ -2768,6 +2768,270 @@
     ]
    }
   ],
+  "DELETE /api/v1/projects/{key}/access/persons/{email}": [
+   {
+    "type": "access_group.changed",
+    "at": [
+     "internal/dispatch/events/broker.go:392",
+     "internal/dispatch/events/broker.go:592"
+    ]
+   },
+   {
+    "type": "architecture.sync_failed",
+    "at": [
+     "internal/dispatch/events/broker.go:590"
+    ]
+   },
+   {
+    "type": "architecture.synced",
+    "at": [
+     "internal/dispatch/events/broker.go:590"
+    ]
+   },
+   {
+    "type": "artifact.version",
+    "at": [
+     "internal/dispatch/events/broker.go:648"
+    ]
+   },
+   {
+    "type": "ask.anchor_refreshed",
+    "at": [
+     "internal/dispatch/events/broker.go:579"
+    ]
+   },
+   {
+    "type": "ask.edited",
+    "at": [
+     "internal/dispatch/events/broker.go:616"
+    ]
+   },
+   {
+    "type": "ask.opened",
+    "at": [
+     "internal/dispatch/events/broker.go:222",
+     "internal/dispatch/events/broker.go:319",
+     "internal/dispatch/events/broker.go:324"
+    ]
+   },
+   {
+    "type": "ask.resolved",
+    "at": [
+     "internal/dispatch/events/broker.go:626"
+    ]
+   },
+   {
+    "type": "ask.rewrite_failed",
+    "at": [
+     "internal/dispatch/events/broker.go:583"
+    ]
+   },
+   {
+    "type": "ask.rewriting",
+    "at": [
+     "internal/dispatch/events/broker.go:583"
+    ]
+   },
+   {
+    "type": "check.state_changed",
+    "at": [
+     "internal/dispatch/events/broker.go:635"
+    ]
+   },
+   {
+    "type": "child.added",
+    "at": [
+     "internal/dispatch/events/broker.go:666"
+    ]
+   },
+   {
+    "type": "child.removed",
+    "at": [
+     "internal/dispatch/events/broker.go:666"
+    ]
+   },
+   {
+    "type": "child.status",
+    "at": [
+     "internal/dispatch/events/broker.go:666"
+    ]
+   },
+   {
+    "type": "comment.anchor_refreshed",
+    "at": [
+     "internal/dispatch/events/broker.go:579"
+    ]
+   },
+   {
+    "type": "comment.delivery",
+    "at": [
+     "internal/dispatch/events/broker.go:544"
+    ]
+   },
+   {
+    "type": "decision.kept",
+    "at": [
+     "internal/dispatch/events/broker.go:591"
+    ]
+   },
+   {
+    "type": "deploy.written",
+    "at": [
+     "internal/dispatch/events/broker.go:593"
+    ]
+   },
+   {
+    "type": "github_repository.invalidated",
+    "at": [
+     "internal/dispatch/events/broker.go:402",
+     "internal/dispatch/events/broker.go:403",
+     "internal/dispatch/events/broker.go:593"
+    ]
+   },
+   {
+    "type": "issue.closed",
+    "at": [
+     "internal/dispatch/events/broker.go:266"
+    ]
+   },
+   {
+    "type": "issue.role_holders_changed",
+    "at": [
+     "internal/dispatch/events/broker.go:592"
+    ]
+   },
+   {
+    "type": "issue.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:556"
+    ]
+   },
+   {
+    "type": "merge_bot.group_recorded",
+    "at": [
+     "internal/dispatch/events/broker.go:593"
+    ]
+   },
+   {
+    "type": "merge_window.stack_lending_changed",
+    "at": [
+     "internal/dispatch/events/broker.go:593"
+    ]
+   },
+   {
+    "type": "message.answered",
+    "at": [
+     "internal/dispatch/events/broker.go:547"
+    ]
+   },
+   {
+    "type": "message.created",
+    "at": [
+     "internal/dispatch/events/broker.go:547"
+    ]
+   },
+   {
+    "type": "message.delivery",
+    "at": [
+     "internal/dispatch/events/broker.go:544"
+    ]
+   },
+   {
+    "type": "message.withdrawn",
+    "at": [
+     "internal/dispatch/events/broker.go:544"
+    ]
+   },
+   {
+    "type": "plan.recorded",
+    "at": [
+     "internal/dispatch/events/broker.go:412",
+     "internal/dispatch/events/broker.go:594"
+    ]
+   },
+   {
+    "type": "priority.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:387",
+     "internal/dispatch/events/broker.go:591"
+    ]
+   },
+   {
+    "type": "project.access_changed",
+    "at": [
+     "internal/dispatch/access/store.go:777",
+     "internal/dispatch/events/broker.go:592"
+    ]
+   },
+   {
+    "type": "project.controller_changed",
+    "at": [
+     "internal/dispatch/events/broker.go:592"
+    ]
+   },
+   {
+    "type": "project.created",
+    "at": [
+     "internal/dispatch/events/broker.go:588"
+    ]
+   },
+   {
+    "type": "references.published",
+    "at": [
+     "internal/dispatch/events/broker.go:397",
+     "internal/dispatch/events/broker.go:553"
+    ]
+   },
+   {
+    "type": "settings.architecture_source.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:588"
+    ]
+   },
+   {
+    "type": "settings.project_default_assignee.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:589"
+    ]
+   },
+   {
+    "type": "settings.repo_project.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:588"
+    ]
+   },
+   {
+    "type": "settings.spec_source.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:589"
+    ]
+   },
+   {
+    "type": "step.recorded",
+    "at": [
+     "internal/dispatch/events/broker.go:410",
+     "internal/dispatch/events/broker.go:594"
+    ]
+   },
+   {
+    "type": "user_agent_state.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:590"
+    ]
+   },
+   {
+    "type": "user_state.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:590"
+    ]
+   },
+   {
+    "type": "user_thread_state.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:591"
+    ]
+   }
+  ],
   "DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}": [
    {
     "type": "access_group.changed",
@@ -3242,7 +3506,7 @@
    {
     "type": "project.updated",
     "at": [
-     "internal/dispatch/api/project_proven_sessions.go:134"
+     "internal/dispatch/api/project_proven_sessions.go:129"
     ]
    },
    {
@@ -4082,13 +4346,13 @@
    {
     "type": "subscription.remove_requested",
     "at": [
-     "internal/dispatch/api/subscribers.go:666"
+     "internal/dispatch/api/subscribers.go:663"
     ]
    },
    {
     "type": "subscription.removed",
     "at": [
-     "internal/dispatch/api/subscribers.go:575"
+     "internal/dispatch/api/subscribers.go:572"
     ]
    },
    {
@@ -4420,7 +4684,7 @@
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:2166",
+     "internal/dispatch/api/artifacts.go:2167",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -4530,7 +4794,7 @@
    {
     "type": "comment.anchor_refreshed",
     "at": [
-     "internal/dispatch/api/comment_projection.go:275",
+     "internal/dispatch/api/comment_projection.go:276",
      "internal/dispatch/docs/anchor_refresh.go:314",
      "internal/dispatch/events/broker.go:579"
     ]
@@ -4544,7 +4808,7 @@
    {
     "type": "comment.delivery",
     "at": [
-     "internal/dispatch/api/comment_delivery.go:799",
+     "internal/dispatch/api/comment_delivery.go:800",
      "internal/dispatch/events/broker.go:544"
     ]
    },
@@ -5228,13 +5492,13 @@
    {
     "type": "subscription.remove_requested",
     "at": [
-     "internal/dispatch/api/subscribers.go:666"
+     "internal/dispatch/api/subscribers.go:663"
     ]
    },
    {
     "type": "subscription.removed",
     "at": [
-     "internal/dispatch/api/subscribers.go:575"
+     "internal/dispatch/api/subscribers.go:572"
     ]
    },
    {
@@ -5794,6 +6058,270 @@
     ]
    }
   ],
+  "DELETE /api/v2/projects/{key}/access/persons/{email}": [
+   {
+    "type": "access_group.changed",
+    "at": [
+     "internal/dispatch/events/broker.go:392",
+     "internal/dispatch/events/broker.go:592"
+    ]
+   },
+   {
+    "type": "architecture.sync_failed",
+    "at": [
+     "internal/dispatch/events/broker.go:590"
+    ]
+   },
+   {
+    "type": "architecture.synced",
+    "at": [
+     "internal/dispatch/events/broker.go:590"
+    ]
+   },
+   {
+    "type": "artifact.version",
+    "at": [
+     "internal/dispatch/events/broker.go:648"
+    ]
+   },
+   {
+    "type": "ask.anchor_refreshed",
+    "at": [
+     "internal/dispatch/events/broker.go:579"
+    ]
+   },
+   {
+    "type": "ask.edited",
+    "at": [
+     "internal/dispatch/events/broker.go:616"
+    ]
+   },
+   {
+    "type": "ask.opened",
+    "at": [
+     "internal/dispatch/events/broker.go:222",
+     "internal/dispatch/events/broker.go:319",
+     "internal/dispatch/events/broker.go:324"
+    ]
+   },
+   {
+    "type": "ask.resolved",
+    "at": [
+     "internal/dispatch/events/broker.go:626"
+    ]
+   },
+   {
+    "type": "ask.rewrite_failed",
+    "at": [
+     "internal/dispatch/events/broker.go:583"
+    ]
+   },
+   {
+    "type": "ask.rewriting",
+    "at": [
+     "internal/dispatch/events/broker.go:583"
+    ]
+   },
+   {
+    "type": "check.state_changed",
+    "at": [
+     "internal/dispatch/events/broker.go:635"
+    ]
+   },
+   {
+    "type": "child.added",
+    "at": [
+     "internal/dispatch/events/broker.go:666"
+    ]
+   },
+   {
+    "type": "child.removed",
+    "at": [
+     "internal/dispatch/events/broker.go:666"
+    ]
+   },
+   {
+    "type": "child.status",
+    "at": [
+     "internal/dispatch/events/broker.go:666"
+    ]
+   },
+   {
+    "type": "comment.anchor_refreshed",
+    "at": [
+     "internal/dispatch/events/broker.go:579"
+    ]
+   },
+   {
+    "type": "comment.delivery",
+    "at": [
+     "internal/dispatch/events/broker.go:544"
+    ]
+   },
+   {
+    "type": "decision.kept",
+    "at": [
+     "internal/dispatch/events/broker.go:591"
+    ]
+   },
+   {
+    "type": "deploy.written",
+    "at": [
+     "internal/dispatch/events/broker.go:593"
+    ]
+   },
+   {
+    "type": "github_repository.invalidated",
+    "at": [
+     "internal/dispatch/events/broker.go:402",
+     "internal/dispatch/events/broker.go:403",
+     "internal/dispatch/events/broker.go:593"
+    ]
+   },
+   {
+    "type": "issue.closed",
+    "at": [
+     "internal/dispatch/events/broker.go:266"
+    ]
+   },
+   {
+    "type": "issue.role_holders_changed",
+    "at": [
+     "internal/dispatch/events/broker.go:592"
+    ]
+   },
+   {
+    "type": "issue.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:556"
+    ]
+   },
+   {
+    "type": "merge_bot.group_recorded",
+    "at": [
+     "internal/dispatch/events/broker.go:593"
+    ]
+   },
+   {
+    "type": "merge_window.stack_lending_changed",
+    "at": [
+     "internal/dispatch/events/broker.go:593"
+    ]
+   },
+   {
+    "type": "message.answered",
+    "at": [
+     "internal/dispatch/events/broker.go:547"
+    ]
+   },
+   {
+    "type": "message.created",
+    "at": [
+     "internal/dispatch/events/broker.go:547"
+    ]
+   },
+   {
+    "type": "message.delivery",
+    "at": [
+     "internal/dispatch/events/broker.go:544"
+    ]
+   },
+   {
+    "type": "message.withdrawn",
+    "at": [
+     "internal/dispatch/events/broker.go:544"
+    ]
+   },
+   {
+    "type": "plan.recorded",
+    "at": [
+     "internal/dispatch/events/broker.go:412",
+     "internal/dispatch/events/broker.go:594"
+    ]
+   },
+   {
+    "type": "priority.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:387",
+     "internal/dispatch/events/broker.go:591"
+    ]
+   },
+   {
+    "type": "project.access_changed",
+    "at": [
+     "internal/dispatch/access/store.go:777",
+     "internal/dispatch/events/broker.go:592"
+    ]
+   },
+   {
+    "type": "project.controller_changed",
+    "at": [
+     "internal/dispatch/events/broker.go:592"
+    ]
+   },
+   {
+    "type": "project.created",
+    "at": [
+     "internal/dispatch/events/broker.go:588"
+    ]
+   },
+   {
+    "type": "references.published",
+    "at": [
+     "internal/dispatch/events/broker.go:397",
+     "internal/dispatch/events/broker.go:553"
+    ]
+   },
+   {
+    "type": "settings.architecture_source.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:588"
+    ]
+   },
+   {
+    "type": "settings.project_default_assignee.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:589"
+    ]
+   },
+   {
+    "type": "settings.repo_project.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:588"
+    ]
+   },
+   {
+    "type": "settings.spec_source.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:589"
+    ]
+   },
+   {
+    "type": "step.recorded",
+    "at": [
+     "internal/dispatch/events/broker.go:410",
+     "internal/dispatch/events/broker.go:594"
+    ]
+   },
+   {
+    "type": "user_agent_state.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:590"
+    ]
+   },
+   {
+    "type": "user_state.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:590"
+    ]
+   },
+   {
+    "type": "user_thread_state.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:591"
+    ]
+   }
+  ],
   "DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": [
    {
     "type": "access_group.changed",
@@ -6061,6 +6589,7 @@
   "DELETE /api/v2/projects/{key}/legion/daemon": null,
   "DELETE /api/v2/session-groups/{id}": null,
   "GET /api/v1": null,
+  "GET /api/v1/access/person": null,
   "GET /api/v1/agents": null,
   "GET /api/v1/agents/known": null,
   "GET /api/v1/agents/states": null,
@@ -7995,6 +8524,7 @@
    }
   ],
   "GET /api/v1/asks/{id}/followers": null,
+  "GET /api/v1/asks/{id}/rewrites/stream": null,
   "GET /api/v1/block-links": null,
   "GET /api/v1/broadcasts": null,
   "GET /api/v1/broadcasts/{id}": null,
@@ -10142,8 +10672,8 @@
    {
     "type": "issue.pull_request_attribution_changed",
     "at": [
-     "internal/dispatch/delivery/pull_request_heads.go:727",
-     "internal/dispatch/delivery/pull_request_heads.go:840"
+     "internal/dispatch/delivery/pull_request_heads.go:767",
+     "internal/dispatch/delivery/pull_request_heads.go:880"
     ]
    },
    {
@@ -10302,6 +10832,7 @@
   "GET /api/v1/me/replies": null,
   "GET /api/v1/me/reviews": null,
   "GET /api/v1/me/state": null,
+  "GET /api/v1/members": null,
   "GET /api/v1/merge-window/repos/{owner}/{name}/tail": null,
   "GET /api/v1/messages/_test/queued": null,
   "GET /api/v1/messages/{id}": null,
@@ -10630,6 +11161,7 @@
   ],
   "GET /api/v1/priorities/{id}/history": null,
   "GET /api/v1/projects": null,
+  "GET /api/v1/projects/{key}/access": null,
   "GET /api/v1/projects/{key}/architecture": null,
   "GET /api/v1/projects/{key}/architecture-source": null,
   "GET /api/v1/projects/{key}/architecture-sources": null,
@@ -11276,6 +11808,7 @@
   "GET /api/v1/projects/{key}/legion/board": null,
   "GET /api/v1/projects/{key}/legion/daemon": null,
   "GET /api/v1/projects/{key}/legion/observations": null,
+  "GET /api/v1/projects/{key}/membership": null,
   "GET /api/v1/projects/{key}/plans": null,
   "GET /api/v1/projects/{key}/related": null,
   "GET /api/v1/projects/{key}/results": null,
@@ -11932,6 +12465,7 @@
   "GET /api/v1/users": null,
   "GET /api/v1/whoami": null,
   "GET /api/v1/words": null,
+  "GET /api/v2/access/person": null,
   "GET /api/v2/access/projects/{key}/repositories": null,
   "GET /api/v2/agents": null,
   "GET /api/v2/agents/states": null,
@@ -13539,6 +14073,7 @@
     ]
    }
   ],
+  "GET /api/v2/asks/{id}/rewrites/stream": null,
   "GET /api/v2/block-links": null,
   "GET /api/v2/block-schema": null,
   "GET /api/v2/broadcasts": null,
@@ -13887,6 +14422,9 @@
   "GET /api/v2/events/pages": null,
   "GET /api/v2/going-actions": null,
   "GET /api/v2/going-requests/{id}/stream": null,
+  "GET /api/v2/going-runs/{id}": null,
+  "GET /api/v2/going-runs/{id}/events": null,
+  "GET /api/v2/going-runs/{id}/plan": null,
   "GET /api/v2/handoffs/{id}": null,
   "GET /api/v2/issues": null,
   "GET /api/v2/issues/{key}": [
@@ -15024,8 +15562,8 @@
    {
     "type": "issue.pull_request_attribution_changed",
     "at": [
-     "internal/dispatch/delivery/pull_request_heads.go:727",
-     "internal/dispatch/delivery/pull_request_heads.go:840"
+     "internal/dispatch/delivery/pull_request_heads.go:767",
+     "internal/dispatch/delivery/pull_request_heads.go:880"
     ]
    },
    {
@@ -15831,10 +16369,12 @@
   "GET /api/v2/me/asks/waiting-count": null,
   "GET /api/v2/me/definitions": null,
   "GET /api/v2/me/github-account": null,
+  "GET /api/v2/me/inbox": null,
   "GET /api/v2/me/marks": null,
   "GET /api/v2/me/marks/{kind}/{id}": null,
   "GET /api/v2/me/signins": null,
   "GET /api/v2/me/threads": null,
+  "GET /api/v2/members": null,
   "GET /api/v2/merge-bot/groups": null,
   "GET /api/v2/merge-bot/journal": null,
   "GET /api/v2/merge-bot/shadow": null,
@@ -15880,8 +16420,8 @@
    {
     "type": "ask.answered",
     "at": [
-     "internal/dispatch/api/write_recipients.go:620",
-     "internal/dispatch/api/write_recipients.go:625"
+     "internal/dispatch/api/write_recipients.go:621",
+     "internal/dispatch/api/write_recipients.go:626"
     ]
    },
    {
@@ -15949,22 +16489,22 @@
    {
     "type": "comment.answered",
     "at": [
-     "internal/dispatch/api/write_recipients.go:620"
+     "internal/dispatch/api/write_recipients.go:621"
     ]
    },
    {
     "type": "comment.created",
     "at": [
-     "internal/dispatch/api/write_recipients.go:338",
-     "internal/dispatch/api/write_recipients.go:583",
-     "internal/dispatch/api/write_recipients.go:620"
+     "internal/dispatch/api/write_recipients.go:339",
+     "internal/dispatch/api/write_recipients.go:584",
+     "internal/dispatch/api/write_recipients.go:621"
     ]
    },
    {
     "type": "comment.delivery",
     "at": [
-     "internal/dispatch/api/write_recipients.go:338",
-     "internal/dispatch/api/write_recipients.go:341",
+     "internal/dispatch/api/write_recipients.go:339",
+     "internal/dispatch/api/write_recipients.go:342",
      "internal/dispatch/events/broker.go:544"
     ]
    },
@@ -16021,7 +16561,7 @@
    {
     "type": "message.answered",
     "at": [
-     "internal/dispatch/api/write_recipients.go:619",
+     "internal/dispatch/api/write_recipients.go:620",
      "internal/dispatch/events/broker.go:547"
     ]
    },
@@ -16029,9 +16569,9 @@
     "type": "message.created",
     "at": [
      "internal/dispatch/api/message_delivery.go:736",
-     "internal/dispatch/api/write_recipients.go:373",
-     "internal/dispatch/api/write_recipients.go:585",
-     "internal/dispatch/api/write_recipients.go:619",
+     "internal/dispatch/api/write_recipients.go:374",
+     "internal/dispatch/api/write_recipients.go:586",
+     "internal/dispatch/api/write_recipients.go:620",
      "internal/dispatch/events/broker.go:547"
     ]
    },
@@ -16039,8 +16579,8 @@
     "type": "message.delivery",
     "at": [
      "internal/dispatch/api/message_delivery.go:797",
-     "internal/dispatch/api/write_recipients.go:373",
-     "internal/dispatch/api/write_recipients.go:376",
+     "internal/dispatch/api/write_recipients.go:374",
+     "internal/dispatch/api/write_recipients.go:377",
      "internal/dispatch/events/broker.go:544"
     ]
    },
@@ -16458,6 +16998,7 @@
   ],
   "GET /api/v2/priorities/{id}/acts": null,
   "GET /api/v2/projects": null,
+  "GET /api/v2/projects/{key}/access": null,
   "GET /api/v2/projects/{key}/architecture": null,
   "GET /api/v2/projects/{key}/architecture-sources": null,
   "GET /api/v2/projects/{key}/artifacts": [
@@ -16779,12 +17320,15 @@
   ],
   "GET /api/v2/projects/{key}/asks/waiting-count": null,
   "GET /api/v2/projects/{key}/controller": null,
+  "GET /api/v2/projects/{key}/delivery": null,
   "GET /api/v2/projects/{key}/exclusion-roster": null,
   "GET /api/v2/projects/{key}/issues": null,
   "GET /api/v2/projects/{key}/legion/board": null,
   "GET /api/v2/projects/{key}/legion/daemon": null,
   "GET /api/v2/projects/{key}/legion/observations": null,
+  "GET /api/v2/projects/{key}/membership": null,
   "GET /api/v2/projects/{key}/near-copy-checks": null,
+  "GET /api/v2/projects/{key}/pipeline": null,
   "GET /api/v2/projects/{key}/plans": null,
   "GET /api/v2/reference-reads": null,
   "GET /api/v2/reference-targets": [
@@ -17765,7 +18309,7 @@
    {
     "type": "ask.edited",
     "at": [
-     "internal/dispatch/api/asks.go:822",
+     "internal/dispatch/api/asks.go:852",
      "internal/dispatch/docs/approval_ask.go:319",
      "internal/dispatch/docs/ask_blocks.go:1114",
      "internal/dispatch/docs/copied_asks.go:799",
@@ -18168,7 +18712,7 @@
    {
     "type": "comment.anchor_refreshed",
     "at": [
-     "internal/dispatch/api/comment_projection.go:275",
+     "internal/dispatch/api/comment_projection.go:276",
      "internal/dispatch/docs/anchor_refresh.go:314",
      "internal/dispatch/events/broker.go:579"
     ]
@@ -18418,7 +18962,7 @@
    {
     "type": "ask.opened",
     "at": [
-     "internal/dispatch/api/issue_ask_lifecycle.go:442",
+     "internal/dispatch/api/issue_ask_lifecycle.go:443",
      "internal/dispatch/docs/ask_blocks.go:1005",
      "internal/dispatch/docs/ask_blocks.go:1023",
      "internal/dispatch/docs/ask_blocks.go:1768",
@@ -18435,8 +18979,8 @@
    {
     "type": "ask.resolved",
     "at": [
-     "internal/dispatch/api/issue_ask_lifecycle.go:192",
-     "internal/dispatch/api/issue_ask_lifecycle.go:463",
+     "internal/dispatch/api/issue_ask_lifecycle.go:193",
+     "internal/dispatch/api/issue_ask_lifecycle.go:464",
      "internal/dispatch/docs/ask_blocks.go:1768",
      "internal/dispatch/docs/ask_blocks.go:668",
      "internal/dispatch/docs/ask_blocks.go:674",
@@ -18506,7 +19050,7 @@
    {
     "type": "comment.created",
     "at": [
-     "internal/dispatch/api/comment_create.go:1501"
+     "internal/dispatch/api/comment_create.go:1510"
     ]
    },
    {
@@ -18560,7 +19104,7 @@
      "internal/dispatch/api/issue_patch.go:1126",
      "internal/dispatch/api/issue_patch.go:1628",
      "internal/dispatch/api/issue_patch_rank.go:135",
-     "internal/dispatch/api/parent_status_rule.go:865",
+     "internal/dispatch/api/parent_status_rule.go:863",
      "internal/dispatch/events/broker.go:556"
     ]
    },
@@ -19605,13 +20149,13 @@
    {
     "type": "ask.asked_of",
     "at": [
-     "internal/dispatch/api/ask_asked_of.go:165"
+     "internal/dispatch/api/ask_asked_of.go:166"
     ]
    },
    {
     "type": "ask.edited",
     "at": [
-     "internal/dispatch/api/asks.go:822",
+     "internal/dispatch/api/asks.go:852",
      "internal/dispatch/docs/approval_ask.go:319",
      "internal/dispatch/docs/ask_blocks.go:1114",
      "internal/dispatch/docs/copied_asks.go:799",
@@ -20014,7 +20558,7 @@
    {
     "type": "comment.anchor_refreshed",
     "at": [
-     "internal/dispatch/api/comment_projection.go:275",
+     "internal/dispatch/api/comment_projection.go:276",
      "internal/dispatch/docs/anchor_refresh.go:314",
      "internal/dispatch/events/broker.go:579"
     ]
@@ -20263,7 +20807,7 @@
    {
     "type": "ask.opened",
     "at": [
-     "internal/dispatch/api/issue_ask_lifecycle.go:442",
+     "internal/dispatch/api/issue_ask_lifecycle.go:443",
      "internal/dispatch/docs/ask_blocks.go:1005",
      "internal/dispatch/docs/ask_blocks.go:1023",
      "internal/dispatch/docs/ask_blocks.go:1768",
@@ -20280,8 +20824,8 @@
    {
     "type": "ask.resolved",
     "at": [
-     "internal/dispatch/api/issue_ask_lifecycle.go:192",
-     "internal/dispatch/api/issue_ask_lifecycle.go:463",
+     "internal/dispatch/api/issue_ask_lifecycle.go:193",
+     "internal/dispatch/api/issue_ask_lifecycle.go:464",
      "internal/dispatch/docs/ask_blocks.go:1768",
      "internal/dispatch/docs/ask_blocks.go:668",
      "internal/dispatch/docs/ask_blocks.go:674",
@@ -20351,7 +20895,7 @@
    {
     "type": "comment.created",
     "at": [
-     "internal/dispatch/api/comment_create.go:1501"
+     "internal/dispatch/api/comment_create.go:1510"
     ]
    },
    {
@@ -20405,7 +20949,7 @@
      "internal/dispatch/api/issue_patch.go:1126",
      "internal/dispatch/api/issue_patch.go:1628",
      "internal/dispatch/api/issue_patch_rank.go:135",
-     "internal/dispatch/api/parent_status_rule.go:865",
+     "internal/dispatch/api/parent_status_rule.go:863",
      "internal/dispatch/events/broker.go:556"
     ]
    },
@@ -20797,9 +21341,9 @@
    {
     "type": "user_thread_state.updated",
     "at": [
-     "internal/dispatch/api/inbox_dismiss.go:490",
+     "internal/dispatch/api/inbox_dismiss.go:491",
      "internal/dispatch/api/inbox_read.go:582",
-     "internal/dispatch/api/replies.go:1240",
+     "internal/dispatch/api/replies.go:1103",
      "internal/dispatch/events/broker.go:591"
     ]
    }
@@ -21066,8 +21610,8 @@
    {
     "type": "user_thread_state.updated",
     "at": [
-     "internal/dispatch/api/inbox_dismiss.go:490",
-     "internal/dispatch/api/replies.go:1240",
+     "internal/dispatch/api/inbox_dismiss.go:491",
+     "internal/dispatch/api/replies.go:1103",
      "internal/dispatch/events/broker.go:591"
     ]
    }
@@ -21815,8 +22359,8 @@
     "type": "project.updated",
     "at": [
      "internal/dispatch/api/project_default_repository.go:125",
-     "internal/dispatch/api/project_gated_steps.go:207",
-     "internal/dispatch/api/project_proven_sessions.go:134"
+     "internal/dispatch/api/project_gated_steps.go:199",
+     "internal/dispatch/api/project_proven_sessions.go:129"
     ]
    },
    {
@@ -21913,13 +22457,13 @@
    {
     "type": "artifact.created",
     "at": [
-     "internal/dispatch/api/artifacts.go:1199"
+     "internal/dispatch/api/artifacts.go:1200"
     ]
    },
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:1196",
+     "internal/dispatch/api/artifacts.go:1197",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -22619,7 +23163,7 @@
    {
     "type": "message.answered",
     "at": [
-     "internal/dispatch/api/messages.go:537",
+     "internal/dispatch/api/messages.go:543",
      "internal/dispatch/events/broker.go:547"
     ]
    },
@@ -22627,7 +23171,7 @@
     "type": "message.created",
     "at": [
      "internal/dispatch/api/message_delivery.go:736",
-     "internal/dispatch/api/messages.go:535",
+     "internal/dispatch/api/messages.go:541",
      "internal/dispatch/events/broker.go:547"
     ]
    },
@@ -22810,20 +23354,20 @@
    {
     "type": "ask.follower_added",
     "at": [
-     "internal/dispatch/api/reviews.go:1267",
-     "internal/dispatch/api/reviews.go:986"
+     "internal/dispatch/api/reviews.go:1206",
+     "internal/dispatch/api/reviews.go:925"
     ]
    },
    {
     "type": "ask.handed_back",
     "at": [
-     "internal/dispatch/api/reviews.go:1330"
+     "internal/dispatch/api/reviews.go:1269"
     ]
    },
    {
     "type": "ask.opened",
     "at": [
-     "internal/dispatch/api/reviews.go:1137",
+     "internal/dispatch/api/reviews.go:1076",
      "internal/dispatch/docs/ask_blocks.go:1005",
      "internal/dispatch/docs/ask_blocks.go:1023",
      "internal/dispatch/docs/ask_blocks.go:1768",
@@ -23107,7 +23651,7 @@
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:2166",
+     "internal/dispatch/api/artifacts.go:2167",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -23142,8 +23686,8 @@
    {
     "type": "ask.opened",
     "at": [
-     "internal/dispatch/api/asks.go:304",
-     "internal/dispatch/api/asks.go:425",
+     "internal/dispatch/api/asks.go:327",
+     "internal/dispatch/api/asks.go:455",
      "internal/dispatch/docs/ask_blocks.go:1005",
      "internal/dispatch/docs/ask_blocks.go:1023",
      "internal/dispatch/docs/ask_blocks.go:1768",
@@ -23549,8 +24093,8 @@
    {
     "type": "decision.kept",
     "at": [
-     "internal/dispatch/api/decisions.go:355",
-     "internal/dispatch/api/decisions.go:448",
+     "internal/dispatch/api/decisions.go:356",
+     "internal/dispatch/api/decisions.go:449",
      "internal/dispatch/events/broker.go:591"
     ]
    },
@@ -23746,7 +24290,7 @@
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:2166",
+     "internal/dispatch/api/artifacts.go:2167",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -23856,7 +24400,7 @@
    {
     "type": "comment.anchor_refreshed",
     "at": [
-     "internal/dispatch/api/comment_projection.go:275",
+     "internal/dispatch/api/comment_projection.go:276",
      "internal/dispatch/docs/anchor_refresh.go:314",
      "internal/dispatch/events/broker.go:579"
     ]
@@ -23864,8 +24408,8 @@
    {
     "type": "comment.created",
     "at": [
-     "internal/dispatch/api/comment_create.go:1009",
-     "internal/dispatch/api/comment_create.go:1501"
+     "internal/dispatch/api/comment_create.go:1004",
+     "internal/dispatch/api/comment_create.go:1510"
     ]
    },
    {
@@ -23877,7 +24421,7 @@
    {
     "type": "comment.reopened",
     "at": [
-     "internal/dispatch/api/comment_create.go:1202"
+     "internal/dispatch/api/comment_create.go:1209"
     ]
    },
    {
@@ -24078,7 +24622,7 @@
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:2166",
+     "internal/dispatch/api/artifacts.go:2167",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -24713,7 +25257,7 @@
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:2166",
+     "internal/dispatch/api/artifacts.go:2167",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -25047,9 +25591,9 @@
    {
     "type": "ask.answered",
     "at": [
-     "internal/dispatch/api/ask_transitions.go:700",
-     "internal/dispatch/api/ask_transitions.go:81",
-     "internal/dispatch/api/ask_transitions.go:817",
+     "internal/dispatch/api/ask_transitions.go:699",
+     "internal/dispatch/api/ask_transitions.go:816",
+     "internal/dispatch/api/ask_transitions.go:82",
      "internal/dispatch/docs/approval_carry.go:878",
      "internal/dispatch/docs/ask_blocks.go:1025",
      "internal/dispatch/docs/ask_blocks.go:1768",
@@ -25352,7 +25896,7 @@
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:2166",
+     "internal/dispatch/api/artifacts.go:2167",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -25685,9 +26229,9 @@
    {
     "type": "ask.answered",
     "at": [
-     "internal/dispatch/api/ask_transitions.go:700",
-     "internal/dispatch/api/ask_transitions.go:81",
-     "internal/dispatch/api/ask_transitions.go:817",
+     "internal/dispatch/api/ask_transitions.go:699",
+     "internal/dispatch/api/ask_transitions.go:816",
+     "internal/dispatch/api/ask_transitions.go:82",
      "internal/dispatch/docs/approval_carry.go:878",
      "internal/dispatch/docs/ask_blocks.go:1025",
      "internal/dispatch/docs/ask_blocks.go:1768",
@@ -26005,9 +26549,9 @@
    {
     "type": "ask.answered",
     "at": [
-     "internal/dispatch/api/ask_transitions.go:700",
-     "internal/dispatch/api/ask_transitions.go:81",
-     "internal/dispatch/api/ask_transitions.go:817",
+     "internal/dispatch/api/ask_transitions.go:699",
+     "internal/dispatch/api/ask_transitions.go:816",
+     "internal/dispatch/api/ask_transitions.go:82",
      "internal/dispatch/docs/approval_carry.go:878",
      "internal/dispatch/docs/ask_blocks.go:1025",
      "internal/dispatch/docs/ask_blocks.go:1768",
@@ -26325,8 +26869,8 @@
    {
     "type": "ask.answered",
     "at": [
-     "internal/dispatch/api/ask_transitions.go:700",
-     "internal/dispatch/api/ask_transitions.go:817",
+     "internal/dispatch/api/ask_transitions.go:699",
+     "internal/dispatch/api/ask_transitions.go:816",
      "internal/dispatch/docs/approval_carry.go:878",
      "internal/dispatch/docs/ask_blocks.go:1025",
      "internal/dispatch/docs/ask_blocks.go:1768",
@@ -26362,7 +26906,7 @@
    {
     "type": "ask.resolved",
     "at": [
-     "internal/dispatch/api/ask_transitions.go:622",
+     "internal/dispatch/api/ask_transitions.go:621",
      "internal/dispatch/docs/ask_blocks.go:1768",
      "internal/dispatch/docs/ask_blocks.go:668",
      "internal/dispatch/docs/ask_blocks.go:674",
@@ -26645,8 +27189,8 @@
    {
     "type": "ask.answered",
     "at": [
-     "internal/dispatch/api/ask_transitions.go:700",
-     "internal/dispatch/api/ask_transitions.go:817",
+     "internal/dispatch/api/ask_transitions.go:699",
+     "internal/dispatch/api/ask_transitions.go:816",
      "internal/dispatch/docs/approval_carry.go:878",
      "internal/dispatch/docs/ask_blocks.go:1025",
      "internal/dispatch/docs/ask_blocks.go:1768",
@@ -26682,7 +27226,7 @@
    {
     "type": "ask.resolved",
     "at": [
-     "internal/dispatch/api/ask_transitions.go:497",
+     "internal/dispatch/api/ask_transitions.go:496",
      "internal/dispatch/docs/ask_blocks.go:1768",
      "internal/dispatch/docs/ask_blocks.go:668",
      "internal/dispatch/docs/ask_blocks.go:674",
@@ -26974,7 +27518,7 @@
    {
     "type": "ask.edited",
     "at": [
-     "internal/dispatch/api/asks.go:822",
+     "internal/dispatch/api/asks.go:852",
      "internal/dispatch/docs/approval_ask.go:319",
      "internal/dispatch/docs/ask_blocks.go:1114",
      "internal/dispatch/docs/copied_asks.go:799",
@@ -27011,14 +27555,14 @@
    {
     "type": "ask.rewrite_failed",
     "at": [
-     "internal/dispatch/api/ask_rewrite.go:978",
+     "internal/dispatch/api/ask_rewrite.go:1002",
      "internal/dispatch/events/broker.go:583"
     ]
    },
    {
     "type": "ask.rewriting",
     "at": [
-     "internal/dispatch/api/ask_rewrite.go:232",
+     "internal/dispatch/api/ask_rewrite.go:234",
      "internal/dispatch/events/broker.go:583"
     ]
    },
@@ -27125,7 +27669,7 @@
    {
     "type": "message.answered",
     "at": [
-     "internal/dispatch/api/messages.go:537",
+     "internal/dispatch/api/messages.go:543",
      "internal/dispatch/events/broker.go:547"
     ]
    },
@@ -27133,7 +27677,7 @@
     "type": "message.created",
     "at": [
      "internal/dispatch/api/message_delivery.go:736",
-     "internal/dispatch/api/messages.go:535",
+     "internal/dispatch/api/messages.go:541",
      "internal/dispatch/events/broker.go:547"
     ]
    },
@@ -27540,7 +28084,7 @@
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:2166",
+     "internal/dispatch/api/artifacts.go:2167",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -27650,7 +28194,7 @@
    {
     "type": "comment.anchor_refreshed",
     "at": [
-     "internal/dispatch/api/comment_projection.go:275",
+     "internal/dispatch/api/comment_projection.go:276",
      "internal/dispatch/docs/anchor_refresh.go:314",
      "internal/dispatch/events/broker.go:579"
     ]
@@ -27945,7 +28489,7 @@
    {
     "type": "comment.delivery",
     "at": [
-     "internal/dispatch/api/comment_delivery.go:799",
+     "internal/dispatch/api/comment_delivery.go:800",
      "internal/dispatch/events/broker.go:544"
     ]
    },
@@ -28147,7 +28691,7 @@
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:2166",
+     "internal/dispatch/api/artifacts.go:2167",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -28257,7 +28801,7 @@
    {
     "type": "comment.anchor_refreshed",
     "at": [
-     "internal/dispatch/api/comment_projection.go:275",
+     "internal/dispatch/api/comment_projection.go:276",
      "internal/dispatch/docs/anchor_refresh.go:314",
      "internal/dispatch/events/broker.go:579"
     ]
@@ -28490,7 +29034,7 @@
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:2166",
+     "internal/dispatch/api/artifacts.go:2167",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -28600,7 +29144,7 @@
    {
     "type": "comment.anchor_refreshed",
     "at": [
-     "internal/dispatch/api/comment_projection.go:275",
+     "internal/dispatch/api/comment_projection.go:276",
      "internal/dispatch/docs/anchor_refresh.go:314",
      "internal/dispatch/events/broker.go:579"
     ]
@@ -28895,13 +29439,13 @@
    {
     "type": "comment.answered",
     "at": [
-     "internal/dispatch/api/comment_delivery.go:2262"
+     "internal/dispatch/api/comment_delivery.go:2243"
     ]
    },
    {
     "type": "comment.delivery",
     "at": [
-     "internal/dispatch/api/comment_delivery.go:799",
+     "internal/dispatch/api/comment_delivery.go:800",
      "internal/dispatch/events/broker.go:544"
     ]
    },
@@ -29103,7 +29647,7 @@
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:2166",
+     "internal/dispatch/api/artifacts.go:2167",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -29213,7 +29757,7 @@
    {
     "type": "comment.anchor_refreshed",
     "at": [
-     "internal/dispatch/api/comment_projection.go:275",
+     "internal/dispatch/api/comment_projection.go:276",
      "internal/dispatch/docs/anchor_refresh.go:314",
      "internal/dispatch/events/broker.go:579"
     ]
@@ -30153,7 +30697,7 @@
    {
     "type": "comment.created",
     "at": [
-     "internal/dispatch/api/comment_create.go:1501"
+     "internal/dispatch/api/comment_create.go:1510"
     ]
    },
    {
@@ -30400,7 +30944,7 @@
    {
     "type": "ask.opened",
     "at": [
-     "internal/dispatch/api/issue_ask_lifecycle.go:442",
+     "internal/dispatch/api/issue_ask_lifecycle.go:443",
      "internal/dispatch/docs/ask_blocks.go:1005",
      "internal/dispatch/docs/ask_blocks.go:1023",
      "internal/dispatch/docs/ask_blocks.go:1768",
@@ -30417,8 +30961,8 @@
    {
     "type": "ask.resolved",
     "at": [
-     "internal/dispatch/api/issue_ask_lifecycle.go:192",
-     "internal/dispatch/api/issue_ask_lifecycle.go:463",
+     "internal/dispatch/api/issue_ask_lifecycle.go:193",
+     "internal/dispatch/api/issue_ask_lifecycle.go:464",
      "internal/dispatch/docs/ask_blocks.go:1768",
      "internal/dispatch/docs/ask_blocks.go:668",
      "internal/dispatch/docs/ask_blocks.go:674",
@@ -30686,13 +31230,13 @@
    {
     "type": "artifact.created",
     "at": [
-     "internal/dispatch/api/artifacts.go:1199"
+     "internal/dispatch/api/artifacts.go:1200"
     ]
    },
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:1196",
+     "internal/dispatch/api/artifacts.go:1197",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -31010,7 +31554,7 @@
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:2166",
+     "internal/dispatch/api/artifacts.go:2167",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -31598,7 +32142,7 @@
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:2166",
+     "internal/dispatch/api/artifacts.go:2167",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -31916,7 +32460,7 @@
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:2166",
+     "internal/dispatch/api/artifacts.go:2167",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -31951,8 +32495,8 @@
    {
     "type": "ask.opened",
     "at": [
-     "internal/dispatch/api/asks.go:304",
-     "internal/dispatch/api/asks.go:425",
+     "internal/dispatch/api/asks.go:327",
+     "internal/dispatch/api/asks.go:455",
      "internal/dispatch/docs/ask_blocks.go:1005",
      "internal/dispatch/docs/ask_blocks.go:1023",
      "internal/dispatch/docs/ask_blocks.go:1768",
@@ -32505,7 +33049,7 @@
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:2166",
+     "internal/dispatch/api/artifacts.go:2167",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -32615,7 +33159,7 @@
    {
     "type": "comment.anchor_refreshed",
     "at": [
-     "internal/dispatch/api/comment_projection.go:275",
+     "internal/dispatch/api/comment_projection.go:276",
      "internal/dispatch/docs/anchor_refresh.go:314",
      "internal/dispatch/events/broker.go:579"
     ]
@@ -32623,8 +33167,8 @@
    {
     "type": "comment.created",
     "at": [
-     "internal/dispatch/api/comment_create.go:1009",
-     "internal/dispatch/api/comment_create.go:1501"
+     "internal/dispatch/api/comment_create.go:1004",
+     "internal/dispatch/api/comment_create.go:1510"
     ]
    },
    {
@@ -32636,7 +33180,7 @@
    {
     "type": "comment.reopened",
     "at": [
-     "internal/dispatch/api/comment_create.go:1202"
+     "internal/dispatch/api/comment_create.go:1209"
     ]
    },
    {
@@ -33226,7 +33770,7 @@
    {
     "type": "message.answered",
     "at": [
-     "internal/dispatch/api/messages.go:537",
+     "internal/dispatch/api/messages.go:543",
      "internal/dispatch/events/broker.go:547"
     ]
    },
@@ -33234,7 +33778,7 @@
     "type": "message.created",
     "at": [
      "internal/dispatch/api/message_delivery.go:736",
-     "internal/dispatch/api/messages.go:535",
+     "internal/dispatch/api/messages.go:541",
      "internal/dispatch/events/broker.go:547"
     ]
    },
@@ -33527,8 +34071,8 @@
    {
     "type": "issue.pull_request_attribution_changed",
     "at": [
-     "internal/dispatch/delivery/pull_request_heads.go:727",
-     "internal/dispatch/delivery/pull_request_heads.go:840"
+     "internal/dispatch/delivery/pull_request_heads.go:767",
+     "internal/dispatch/delivery/pull_request_heads.go:880"
     ]
    },
    {
@@ -33621,7 +34165,7 @@
    {
     "type": "result.recorded",
     "at": [
-     "internal/dispatch/api/results.go:686"
+     "internal/dispatch/api/results.go:634"
     ]
    },
    {
@@ -34061,7 +34605,7 @@
    {
     "type": "ask.opened",
     "at": [
-     "internal/dispatch/api/issue_ask_lifecycle.go:442",
+     "internal/dispatch/api/issue_ask_lifecycle.go:443",
      "internal/dispatch/docs/ask_blocks.go:1005",
      "internal/dispatch/docs/ask_blocks.go:1023",
      "internal/dispatch/docs/ask_blocks.go:1768",
@@ -34078,8 +34622,8 @@
    {
     "type": "ask.resolved",
     "at": [
-     "internal/dispatch/api/issue_ask_lifecycle.go:192",
-     "internal/dispatch/api/issue_ask_lifecycle.go:463",
+     "internal/dispatch/api/issue_ask_lifecycle.go:193",
+     "internal/dispatch/api/issue_ask_lifecycle.go:464",
      "internal/dispatch/docs/ask_blocks.go:1768",
      "internal/dispatch/docs/ask_blocks.go:668",
      "internal/dispatch/docs/ask_blocks.go:674",
@@ -34149,7 +34693,7 @@
    {
     "type": "comment.created",
     "at": [
-     "internal/dispatch/api/comment_create.go:1501"
+     "internal/dispatch/api/comment_create.go:1510"
     ]
    },
    {
@@ -34203,7 +34747,7 @@
      "internal/dispatch/api/issue_patch.go:1126",
      "internal/dispatch/api/issue_patch.go:1628",
      "internal/dispatch/api/issue_patch_rank.go:135",
-     "internal/dispatch/api/parent_status_rule.go:865",
+     "internal/dispatch/api/parent_status_rule.go:863",
      "internal/dispatch/events/broker.go:556"
     ]
    },
@@ -34401,7 +34945,7 @@
    {
     "type": "ask.opened",
     "at": [
-     "internal/dispatch/api/issue_ask_lifecycle.go:442",
+     "internal/dispatch/api/issue_ask_lifecycle.go:443",
      "internal/dispatch/docs/ask_blocks.go:1005",
      "internal/dispatch/docs/ask_blocks.go:1023",
      "internal/dispatch/docs/ask_blocks.go:1768",
@@ -34418,8 +34962,8 @@
    {
     "type": "ask.resolved",
     "at": [
-     "internal/dispatch/api/issue_ask_lifecycle.go:192",
-     "internal/dispatch/api/issue_ask_lifecycle.go:463",
+     "internal/dispatch/api/issue_ask_lifecycle.go:193",
+     "internal/dispatch/api/issue_ask_lifecycle.go:464",
      "internal/dispatch/docs/ask_blocks.go:1768",
      "internal/dispatch/docs/ask_blocks.go:668",
      "internal/dispatch/docs/ask_blocks.go:674",
@@ -34489,7 +35033,7 @@
    {
     "type": "comment.created",
     "at": [
-     "internal/dispatch/api/comment_create.go:1501"
+     "internal/dispatch/api/comment_create.go:1510"
     ]
    },
    {
@@ -34543,7 +35087,7 @@
      "internal/dispatch/api/issue_patch.go:1126",
      "internal/dispatch/api/issue_patch.go:1628",
      "internal/dispatch/api/issue_patch_rank.go:135",
-     "internal/dispatch/api/parent_status_rule.go:865",
+     "internal/dispatch/api/parent_status_rule.go:863",
      "internal/dispatch/events/broker.go:556"
     ]
    },
@@ -34938,7 +35482,7 @@
    {
     "type": "user_thread_state.updated",
     "at": [
-     "internal/dispatch/api/inbox_dismiss.go:490",
+     "internal/dispatch/api/inbox_dismiss.go:491",
      "internal/dispatch/events/broker.go:591"
     ]
    }
@@ -35203,7 +35747,7 @@
    {
     "type": "user_thread_state.updated",
     "at": [
-     "internal/dispatch/api/inbox_dismiss.go:490",
+     "internal/dispatch/api/inbox_dismiss.go:491",
      "internal/dispatch/events/broker.go:591"
     ]
    }
@@ -37004,7 +37548,7 @@
    {
     "type": "project.created",
     "at": [
-     "internal/dispatch/api/projects.go:234",
+     "internal/dispatch/api/projects.go:271",
      "internal/dispatch/events/broker.go:588"
     ]
    },
@@ -37895,13 +38439,13 @@
    {
     "type": "artifact.created",
     "at": [
-     "internal/dispatch/api/artifacts.go:1199"
+     "internal/dispatch/api/artifacts.go:1200"
     ]
    },
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:1196",
+     "internal/dispatch/api/artifacts.go:1197",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -38219,7 +38763,7 @@
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:2166",
+     "internal/dispatch/api/artifacts.go:2167",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -38537,7 +39081,7 @@
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:2166",
+     "internal/dispatch/api/artifacts.go:2167",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -39131,13 +39675,13 @@
    {
     "type": "artifact.created",
     "at": [
-     "internal/dispatch/api/artifacts.go:1199"
+     "internal/dispatch/api/artifacts.go:1200"
     ]
    },
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:1196",
+     "internal/dispatch/api/artifacts.go:1197",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -39837,7 +40381,7 @@
    {
     "type": "message.answered",
     "at": [
-     "internal/dispatch/api/messages.go:537",
+     "internal/dispatch/api/messages.go:543",
      "internal/dispatch/events/broker.go:547"
     ]
    },
@@ -39845,7 +40389,7 @@
     "type": "message.created",
     "at": [
      "internal/dispatch/api/message_delivery.go:736",
-     "internal/dispatch/api/messages.go:535",
+     "internal/dispatch/api/messages.go:541",
      "internal/dispatch/events/broker.go:547"
     ]
    },
@@ -40020,20 +40564,20 @@
    {
     "type": "ask.follower_added",
     "at": [
-     "internal/dispatch/api/reviews.go:1267",
-     "internal/dispatch/api/reviews.go:986"
+     "internal/dispatch/api/reviews.go:1206",
+     "internal/dispatch/api/reviews.go:925"
     ]
    },
    {
     "type": "ask.handed_back",
     "at": [
-     "internal/dispatch/api/reviews.go:1330"
+     "internal/dispatch/api/reviews.go:1269"
     ]
    },
    {
     "type": "ask.opened",
     "at": [
-     "internal/dispatch/api/reviews.go:1137",
+     "internal/dispatch/api/reviews.go:1076",
      "internal/dispatch/docs/ask_blocks.go:1005",
      "internal/dispatch/docs/ask_blocks.go:1023",
      "internal/dispatch/docs/ask_blocks.go:1768",
@@ -40317,7 +40861,7 @@
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:2166",
+     "internal/dispatch/api/artifacts.go:2167",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -40352,8 +40896,8 @@
    {
     "type": "ask.opened",
     "at": [
-     "internal/dispatch/api/asks.go:304",
-     "internal/dispatch/api/asks.go:425",
+     "internal/dispatch/api/asks.go:327",
+     "internal/dispatch/api/asks.go:455",
      "internal/dispatch/docs/ask_blocks.go:1005",
      "internal/dispatch/docs/ask_blocks.go:1023",
      "internal/dispatch/docs/ask_blocks.go:1768",
@@ -40637,7 +41181,7 @@
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:2166",
+     "internal/dispatch/api/artifacts.go:2167",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -40747,7 +41291,7 @@
    {
     "type": "comment.anchor_refreshed",
     "at": [
-     "internal/dispatch/api/comment_projection.go:275",
+     "internal/dispatch/api/comment_projection.go:276",
      "internal/dispatch/docs/anchor_refresh.go:314",
      "internal/dispatch/events/broker.go:579"
     ]
@@ -40755,8 +41299,8 @@
    {
     "type": "comment.created",
     "at": [
-     "internal/dispatch/api/comment_create.go:1009",
-     "internal/dispatch/api/comment_create.go:1501"
+     "internal/dispatch/api/comment_create.go:1004",
+     "internal/dispatch/api/comment_create.go:1510"
     ]
    },
    {
@@ -40768,7 +41312,7 @@
    {
     "type": "comment.reopened",
     "at": [
-     "internal/dispatch/api/comment_create.go:1202"
+     "internal/dispatch/api/comment_create.go:1209"
     ]
    },
    {
@@ -40969,7 +41513,7 @@
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:2166",
+     "internal/dispatch/api/artifacts.go:2167",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -41604,7 +42148,7 @@
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:2166",
+     "internal/dispatch/api/artifacts.go:2167",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -41938,9 +42482,9 @@
    {
     "type": "ask.answered",
     "at": [
-     "internal/dispatch/api/ask_transitions.go:700",
-     "internal/dispatch/api/ask_transitions.go:81",
-     "internal/dispatch/api/ask_transitions.go:817",
+     "internal/dispatch/api/ask_transitions.go:699",
+     "internal/dispatch/api/ask_transitions.go:816",
+     "internal/dispatch/api/ask_transitions.go:82",
      "internal/dispatch/docs/approval_carry.go:878",
      "internal/dispatch/docs/ask_blocks.go:1025",
      "internal/dispatch/docs/ask_blocks.go:1768",
@@ -42243,7 +42787,7 @@
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:2166",
+     "internal/dispatch/api/artifacts.go:2167",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -42585,7 +43129,7 @@
    {
     "type": "ask.edited",
     "at": [
-     "internal/dispatch/api/asks.go:822",
+     "internal/dispatch/api/asks.go:852",
      "internal/dispatch/docs/approval_ask.go:319",
      "internal/dispatch/docs/ask_blocks.go:1114",
      "internal/dispatch/docs/copied_asks.go:799",
@@ -42622,14 +43166,14 @@
    {
     "type": "ask.rewrite_failed",
     "at": [
-     "internal/dispatch/api/ask_rewrite.go:978",
+     "internal/dispatch/api/ask_rewrite.go:1002",
      "internal/dispatch/events/broker.go:583"
     ]
    },
    {
     "type": "ask.rewriting",
     "at": [
-     "internal/dispatch/api/ask_rewrite.go:232",
+     "internal/dispatch/api/ask_rewrite.go:234",
      "internal/dispatch/events/broker.go:583"
     ]
    },
@@ -42736,7 +43280,7 @@
    {
     "type": "message.answered",
     "at": [
-     "internal/dispatch/api/messages.go:537",
+     "internal/dispatch/api/messages.go:543",
      "internal/dispatch/events/broker.go:547"
     ]
    },
@@ -42744,7 +43288,7 @@
     "type": "message.created",
     "at": [
      "internal/dispatch/api/message_delivery.go:736",
-     "internal/dispatch/api/messages.go:535",
+     "internal/dispatch/api/messages.go:541",
      "internal/dispatch/events/broker.go:547"
     ]
    },
@@ -43213,7 +43757,7 @@
    {
     "type": "comment.delivery",
     "at": [
-     "internal/dispatch/api/comment_delivery.go:799",
+     "internal/dispatch/api/comment_delivery.go:800",
      "internal/dispatch/events/broker.go:544"
     ]
    },
@@ -43477,13 +44021,13 @@
    {
     "type": "comment.answered",
     "at": [
-     "internal/dispatch/api/comment_delivery.go:2262"
+     "internal/dispatch/api/comment_delivery.go:2243"
     ]
    },
    {
     "type": "comment.delivery",
     "at": [
-     "internal/dispatch/api/comment_delivery.go:799",
+     "internal/dispatch/api/comment_delivery.go:800",
      "internal/dispatch/events/broker.go:544"
     ]
    },
@@ -44234,6 +44778,7 @@
    }
   ],
   "POST /api/v2/going-requests": null,
+  "POST /api/v2/going-runs": null,
   "POST /api/v2/issues": [
    {
     "type": "access_group.changed",
@@ -44385,7 +44930,7 @@
    {
     "type": "comment.created",
     "at": [
-     "internal/dispatch/api/comment_create.go:1501"
+     "internal/dispatch/api/comment_create.go:1510"
     ]
    },
    {
@@ -44598,13 +45143,13 @@
    {
     "type": "artifact.created",
     "at": [
-     "internal/dispatch/api/artifacts.go:1199"
+     "internal/dispatch/api/artifacts.go:1200"
     ]
    },
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:1196",
+     "internal/dispatch/api/artifacts.go:1197",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -44922,7 +45467,7 @@
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:2166",
+     "internal/dispatch/api/artifacts.go:2167",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -44957,8 +45502,8 @@
    {
     "type": "ask.opened",
     "at": [
-     "internal/dispatch/api/asks.go:304",
-     "internal/dispatch/api/asks.go:425",
+     "internal/dispatch/api/asks.go:327",
+     "internal/dispatch/api/asks.go:455",
      "internal/dispatch/docs/ask_blocks.go:1005",
      "internal/dispatch/docs/ask_blocks.go:1023",
      "internal/dispatch/docs/ask_blocks.go:1768",
@@ -45242,7 +45787,7 @@
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:2166",
+     "internal/dispatch/api/artifacts.go:2167",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -45352,7 +45897,7 @@
    {
     "type": "comment.anchor_refreshed",
     "at": [
-     "internal/dispatch/api/comment_projection.go:275",
+     "internal/dispatch/api/comment_projection.go:276",
      "internal/dispatch/docs/anchor_refresh.go:314",
      "internal/dispatch/events/broker.go:579"
     ]
@@ -45360,8 +45905,8 @@
    {
     "type": "comment.created",
     "at": [
-     "internal/dispatch/api/comment_create.go:1009",
-     "internal/dispatch/api/comment_create.go:1501"
+     "internal/dispatch/api/comment_create.go:1004",
+     "internal/dispatch/api/comment_create.go:1510"
     ]
    },
    {
@@ -45373,7 +45918,7 @@
    {
     "type": "comment.reopened",
     "at": [
-     "internal/dispatch/api/comment_create.go:1202"
+     "internal/dispatch/api/comment_create.go:1209"
     ]
    },
    {
@@ -45962,7 +46507,7 @@
    {
     "type": "message.answered",
     "at": [
-     "internal/dispatch/api/messages.go:537",
+     "internal/dispatch/api/messages.go:543",
      "internal/dispatch/events/broker.go:547"
     ]
    },
@@ -45970,7 +46515,7 @@
     "type": "message.created",
     "at": [
      "internal/dispatch/api/message_delivery.go:736",
-     "internal/dispatch/api/messages.go:535",
+     "internal/dispatch/api/messages.go:541",
      "internal/dispatch/events/broker.go:547"
     ]
    },
@@ -46259,8 +46804,8 @@
    {
     "type": "issue.pull_request_attribution_changed",
     "at": [
-     "internal/dispatch/delivery/pull_request_heads.go:727",
-     "internal/dispatch/delivery/pull_request_heads.go:840"
+     "internal/dispatch/delivery/pull_request_heads.go:767",
+     "internal/dispatch/delivery/pull_request_heads.go:880"
     ]
    },
    {
@@ -46353,7 +46898,7 @@
    {
     "type": "result.recorded",
     "at": [
-     "internal/dispatch/api/results.go:686"
+     "internal/dispatch/api/results.go:634"
     ]
    },
    {
@@ -46792,7 +47337,7 @@
    {
     "type": "ask.opened",
     "at": [
-     "internal/dispatch/api/issue_ask_lifecycle.go:442",
+     "internal/dispatch/api/issue_ask_lifecycle.go:443",
      "internal/dispatch/docs/ask_blocks.go:1005",
      "internal/dispatch/docs/ask_blocks.go:1023",
      "internal/dispatch/docs/ask_blocks.go:1768",
@@ -46809,8 +47354,8 @@
    {
     "type": "ask.resolved",
     "at": [
-     "internal/dispatch/api/issue_ask_lifecycle.go:192",
-     "internal/dispatch/api/issue_ask_lifecycle.go:463",
+     "internal/dispatch/api/issue_ask_lifecycle.go:193",
+     "internal/dispatch/api/issue_ask_lifecycle.go:464",
      "internal/dispatch/docs/ask_blocks.go:1768",
      "internal/dispatch/docs/ask_blocks.go:668",
      "internal/dispatch/docs/ask_blocks.go:674",
@@ -46880,7 +47425,7 @@
    {
     "type": "comment.created",
     "at": [
-     "internal/dispatch/api/comment_create.go:1501"
+     "internal/dispatch/api/comment_create.go:1510"
     ]
    },
    {
@@ -46934,7 +47479,7 @@
      "internal/dispatch/api/issue_patch.go:1126",
      "internal/dispatch/api/issue_patch.go:1628",
      "internal/dispatch/api/issue_patch_rank.go:135",
-     "internal/dispatch/api/parent_status_rule.go:865",
+     "internal/dispatch/api/parent_status_rule.go:863",
      "internal/dispatch/events/broker.go:556"
     ]
    },
@@ -48064,7 +48609,7 @@
    {
     "type": "project.created",
     "at": [
-     "internal/dispatch/api/projects.go:234",
+     "internal/dispatch/api/projects.go:271",
      "internal/dispatch/events/broker.go:588"
     ]
    },
@@ -48425,13 +48970,13 @@
    {
     "type": "artifact.created",
     "at": [
-     "internal/dispatch/api/artifacts.go:1199"
+     "internal/dispatch/api/artifacts.go:1200"
     ]
    },
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:1196",
+     "internal/dispatch/api/artifacts.go:1197",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -48784,7 +49329,7 @@
    {
     "type": "ask.opened",
     "at": [
-     "internal/dispatch/api/issue_ask_lifecycle.go:442",
+     "internal/dispatch/api/issue_ask_lifecycle.go:443",
      "internal/dispatch/docs/ask_blocks.go:1005",
      "internal/dispatch/docs/ask_blocks.go:1023",
      "internal/dispatch/docs/ask_blocks.go:1768",
@@ -48801,8 +49346,8 @@
    {
     "type": "ask.resolved",
     "at": [
-     "internal/dispatch/api/issue_ask_lifecycle.go:192",
-     "internal/dispatch/api/issue_ask_lifecycle.go:463",
+     "internal/dispatch/api/issue_ask_lifecycle.go:193",
+     "internal/dispatch/api/issue_ask_lifecycle.go:464",
      "internal/dispatch/docs/ask_blocks.go:1768",
      "internal/dispatch/docs/ask_blocks.go:668",
      "internal/dispatch/docs/ask_blocks.go:674",
@@ -48872,7 +49417,7 @@
    {
     "type": "comment.created",
     "at": [
-     "internal/dispatch/api/comment_create.go:1501"
+     "internal/dispatch/api/comment_create.go:1510"
     ]
    },
    {
@@ -48932,7 +49477,7 @@
      "internal/dispatch/api/issue_patch.go:1126",
      "internal/dispatch/api/issue_patch.go:1628",
      "internal/dispatch/api/issue_patch_rank.go:135",
-     "internal/dispatch/api/parent_status_rule.go:865",
+     "internal/dispatch/api/parent_status_rule.go:863",
      "internal/dispatch/events/broker.go:556"
     ]
    },
@@ -49101,7 +49646,7 @@
    {
     "type": "ask.asked_of",
     "at": [
-     "internal/dispatch/api/ask_asked_of.go:165"
+     "internal/dispatch/api/ask_asked_of.go:166"
     ]
    },
    {
@@ -50065,7 +50610,7 @@
    {
     "type": "plan.recorded",
     "at": [
-     "internal/dispatch/api/plans.go:167",
+     "internal/dispatch/api/plans.go:168",
      "internal/dispatch/events/broker.go:412",
      "internal/dispatch/events/broker.go:594"
     ]
@@ -52523,7 +53068,536 @@
    {
     "type": "user_thread_state.updated",
     "at": [
-     "internal/dispatch/api/replies.go:1240",
+     "internal/dispatch/api/replies.go:1103",
+     "internal/dispatch/events/broker.go:591"
+    ]
+   }
+  ],
+  "PUT /api/v1/members/{email}": null,
+  "PUT /api/v1/projects/{key}/access": [
+   {
+    "type": "access_group.changed",
+    "at": [
+     "internal/dispatch/events/broker.go:392",
+     "internal/dispatch/events/broker.go:592"
+    ]
+   },
+   {
+    "type": "architecture.sync_failed",
+    "at": [
+     "internal/dispatch/events/broker.go:590"
+    ]
+   },
+   {
+    "type": "architecture.synced",
+    "at": [
+     "internal/dispatch/events/broker.go:590"
+    ]
+   },
+   {
+    "type": "artifact.version",
+    "at": [
+     "internal/dispatch/events/broker.go:648"
+    ]
+   },
+   {
+    "type": "ask.anchor_refreshed",
+    "at": [
+     "internal/dispatch/events/broker.go:579"
+    ]
+   },
+   {
+    "type": "ask.edited",
+    "at": [
+     "internal/dispatch/events/broker.go:616"
+    ]
+   },
+   {
+    "type": "ask.opened",
+    "at": [
+     "internal/dispatch/events/broker.go:222",
+     "internal/dispatch/events/broker.go:319",
+     "internal/dispatch/events/broker.go:324"
+    ]
+   },
+   {
+    "type": "ask.resolved",
+    "at": [
+     "internal/dispatch/events/broker.go:626"
+    ]
+   },
+   {
+    "type": "ask.rewrite_failed",
+    "at": [
+     "internal/dispatch/events/broker.go:583"
+    ]
+   },
+   {
+    "type": "ask.rewriting",
+    "at": [
+     "internal/dispatch/events/broker.go:583"
+    ]
+   },
+   {
+    "type": "check.state_changed",
+    "at": [
+     "internal/dispatch/events/broker.go:635"
+    ]
+   },
+   {
+    "type": "child.added",
+    "at": [
+     "internal/dispatch/events/broker.go:666"
+    ]
+   },
+   {
+    "type": "child.removed",
+    "at": [
+     "internal/dispatch/events/broker.go:666"
+    ]
+   },
+   {
+    "type": "child.status",
+    "at": [
+     "internal/dispatch/events/broker.go:666"
+    ]
+   },
+   {
+    "type": "comment.anchor_refreshed",
+    "at": [
+     "internal/dispatch/events/broker.go:579"
+    ]
+   },
+   {
+    "type": "comment.delivery",
+    "at": [
+     "internal/dispatch/events/broker.go:544"
+    ]
+   },
+   {
+    "type": "decision.kept",
+    "at": [
+     "internal/dispatch/events/broker.go:591"
+    ]
+   },
+   {
+    "type": "deploy.written",
+    "at": [
+     "internal/dispatch/events/broker.go:593"
+    ]
+   },
+   {
+    "type": "github_repository.invalidated",
+    "at": [
+     "internal/dispatch/events/broker.go:402",
+     "internal/dispatch/events/broker.go:403",
+     "internal/dispatch/events/broker.go:593"
+    ]
+   },
+   {
+    "type": "issue.closed",
+    "at": [
+     "internal/dispatch/events/broker.go:266"
+    ]
+   },
+   {
+    "type": "issue.role_holders_changed",
+    "at": [
+     "internal/dispatch/events/broker.go:592"
+    ]
+   },
+   {
+    "type": "issue.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:556"
+    ]
+   },
+   {
+    "type": "merge_bot.group_recorded",
+    "at": [
+     "internal/dispatch/events/broker.go:593"
+    ]
+   },
+   {
+    "type": "merge_window.stack_lending_changed",
+    "at": [
+     "internal/dispatch/events/broker.go:593"
+    ]
+   },
+   {
+    "type": "message.answered",
+    "at": [
+     "internal/dispatch/events/broker.go:547"
+    ]
+   },
+   {
+    "type": "message.created",
+    "at": [
+     "internal/dispatch/events/broker.go:547"
+    ]
+   },
+   {
+    "type": "message.delivery",
+    "at": [
+     "internal/dispatch/events/broker.go:544"
+    ]
+   },
+   {
+    "type": "message.withdrawn",
+    "at": [
+     "internal/dispatch/events/broker.go:544"
+    ]
+   },
+   {
+    "type": "plan.recorded",
+    "at": [
+     "internal/dispatch/events/broker.go:412",
+     "internal/dispatch/events/broker.go:594"
+    ]
+   },
+   {
+    "type": "priority.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:387",
+     "internal/dispatch/events/broker.go:591"
+    ]
+   },
+   {
+    "type": "project.access_changed",
+    "at": [
+     "internal/dispatch/access/store.go:777",
+     "internal/dispatch/events/broker.go:592"
+    ]
+   },
+   {
+    "type": "project.controller_changed",
+    "at": [
+     "internal/dispatch/events/broker.go:592"
+    ]
+   },
+   {
+    "type": "project.created",
+    "at": [
+     "internal/dispatch/events/broker.go:588"
+    ]
+   },
+   {
+    "type": "references.published",
+    "at": [
+     "internal/dispatch/events/broker.go:397",
+     "internal/dispatch/events/broker.go:553"
+    ]
+   },
+   {
+    "type": "settings.architecture_source.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:588"
+    ]
+   },
+   {
+    "type": "settings.project_default_assignee.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:589"
+    ]
+   },
+   {
+    "type": "settings.repo_project.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:588"
+    ]
+   },
+   {
+    "type": "settings.spec_source.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:589"
+    ]
+   },
+   {
+    "type": "step.recorded",
+    "at": [
+     "internal/dispatch/events/broker.go:410",
+     "internal/dispatch/events/broker.go:594"
+    ]
+   },
+   {
+    "type": "user_agent_state.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:590"
+    ]
+   },
+   {
+    "type": "user_state.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:590"
+    ]
+   },
+   {
+    "type": "user_thread_state.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:591"
+    ]
+   }
+  ],
+  "PUT /api/v1/projects/{key}/access/persons/{email}": [
+   {
+    "type": "access_group.changed",
+    "at": [
+     "internal/dispatch/events/broker.go:392",
+     "internal/dispatch/events/broker.go:592"
+    ]
+   },
+   {
+    "type": "architecture.sync_failed",
+    "at": [
+     "internal/dispatch/events/broker.go:590"
+    ]
+   },
+   {
+    "type": "architecture.synced",
+    "at": [
+     "internal/dispatch/events/broker.go:590"
+    ]
+   },
+   {
+    "type": "artifact.version",
+    "at": [
+     "internal/dispatch/events/broker.go:648"
+    ]
+   },
+   {
+    "type": "ask.anchor_refreshed",
+    "at": [
+     "internal/dispatch/events/broker.go:579"
+    ]
+   },
+   {
+    "type": "ask.edited",
+    "at": [
+     "internal/dispatch/events/broker.go:616"
+    ]
+   },
+   {
+    "type": "ask.opened",
+    "at": [
+     "internal/dispatch/events/broker.go:222",
+     "internal/dispatch/events/broker.go:319",
+     "internal/dispatch/events/broker.go:324"
+    ]
+   },
+   {
+    "type": "ask.resolved",
+    "at": [
+     "internal/dispatch/events/broker.go:626"
+    ]
+   },
+   {
+    "type": "ask.rewrite_failed",
+    "at": [
+     "internal/dispatch/events/broker.go:583"
+    ]
+   },
+   {
+    "type": "ask.rewriting",
+    "at": [
+     "internal/dispatch/events/broker.go:583"
+    ]
+   },
+   {
+    "type": "check.state_changed",
+    "at": [
+     "internal/dispatch/events/broker.go:635"
+    ]
+   },
+   {
+    "type": "child.added",
+    "at": [
+     "internal/dispatch/events/broker.go:666"
+    ]
+   },
+   {
+    "type": "child.removed",
+    "at": [
+     "internal/dispatch/events/broker.go:666"
+    ]
+   },
+   {
+    "type": "child.status",
+    "at": [
+     "internal/dispatch/events/broker.go:666"
+    ]
+   },
+   {
+    "type": "comment.anchor_refreshed",
+    "at": [
+     "internal/dispatch/events/broker.go:579"
+    ]
+   },
+   {
+    "type": "comment.delivery",
+    "at": [
+     "internal/dispatch/events/broker.go:544"
+    ]
+   },
+   {
+    "type": "decision.kept",
+    "at": [
+     "internal/dispatch/events/broker.go:591"
+    ]
+   },
+   {
+    "type": "deploy.written",
+    "at": [
+     "internal/dispatch/events/broker.go:593"
+    ]
+   },
+   {
+    "type": "github_repository.invalidated",
+    "at": [
+     "internal/dispatch/events/broker.go:402",
+     "internal/dispatch/events/broker.go:403",
+     "internal/dispatch/events/broker.go:593"
+    ]
+   },
+   {
+    "type": "issue.closed",
+    "at": [
+     "internal/dispatch/events/broker.go:266"
+    ]
+   },
+   {
+    "type": "issue.role_holders_changed",
+    "at": [
+     "internal/dispatch/events/broker.go:592"
+    ]
+   },
+   {
+    "type": "issue.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:556"
+    ]
+   },
+   {
+    "type": "merge_bot.group_recorded",
+    "at": [
+     "internal/dispatch/events/broker.go:593"
+    ]
+   },
+   {
+    "type": "merge_window.stack_lending_changed",
+    "at": [
+     "internal/dispatch/events/broker.go:593"
+    ]
+   },
+   {
+    "type": "message.answered",
+    "at": [
+     "internal/dispatch/events/broker.go:547"
+    ]
+   },
+   {
+    "type": "message.created",
+    "at": [
+     "internal/dispatch/events/broker.go:547"
+    ]
+   },
+   {
+    "type": "message.delivery",
+    "at": [
+     "internal/dispatch/events/broker.go:544"
+    ]
+   },
+   {
+    "type": "message.withdrawn",
+    "at": [
+     "internal/dispatch/events/broker.go:544"
+    ]
+   },
+   {
+    "type": "plan.recorded",
+    "at": [
+     "internal/dispatch/events/broker.go:412",
+     "internal/dispatch/events/broker.go:594"
+    ]
+   },
+   {
+    "type": "priority.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:387",
+     "internal/dispatch/events/broker.go:591"
+    ]
+   },
+   {
+    "type": "project.access_changed",
+    "at": [
+     "internal/dispatch/access/store.go:777",
+     "internal/dispatch/events/broker.go:592"
+    ]
+   },
+   {
+    "type": "project.controller_changed",
+    "at": [
+     "internal/dispatch/events/broker.go:592"
+    ]
+   },
+   {
+    "type": "project.created",
+    "at": [
+     "internal/dispatch/events/broker.go:588"
+    ]
+   },
+   {
+    "type": "references.published",
+    "at": [
+     "internal/dispatch/events/broker.go:397",
+     "internal/dispatch/events/broker.go:553"
+    ]
+   },
+   {
+    "type": "settings.architecture_source.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:588"
+    ]
+   },
+   {
+    "type": "settings.project_default_assignee.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:589"
+    ]
+   },
+   {
+    "type": "settings.repo_project.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:588"
+    ]
+   },
+   {
+    "type": "settings.spec_source.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:589"
+    ]
+   },
+   {
+    "type": "step.recorded",
+    "at": [
+     "internal/dispatch/events/broker.go:410",
+     "internal/dispatch/events/broker.go:594"
+    ]
+   },
+   {
+    "type": "user_agent_state.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:590"
+    ]
+   },
+   {
+    "type": "user_state.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:590"
+    ]
+   },
+   {
+    "type": "user_thread_state.updated",
+    "at": [
      "internal/dispatch/events/broker.go:591"
     ]
    }
@@ -52989,7 +54063,7 @@
    {
     "type": "project.controller_changed",
     "at": [
-     "internal/dispatch/api/project_controller.go:287",
+     "internal/dispatch/api/project_controller.go:289",
      "internal/dispatch/events/broker.go:592"
     ]
    },
@@ -53798,7 +54872,7 @@
    {
     "type": "project.updated",
     "at": [
-     "internal/dispatch/api/project_gated_steps.go:207"
+     "internal/dispatch/api/project_gated_steps.go:199"
     ]
    },
    {
@@ -54068,7 +55142,7 @@
    {
     "type": "project.updated",
     "at": [
-     "internal/dispatch/api/project_proven_sessions.go:134"
+     "internal/dispatch/api/project_proven_sessions.go:129"
     ]
    },
    {
@@ -54718,9 +55792,9 @@
    {
     "type": "ask.answered",
     "at": [
-     "internal/dispatch/api/ask_transitions.go:700",
-     "internal/dispatch/api/ask_transitions.go:81",
-     "internal/dispatch/api/ask_transitions.go:817",
+     "internal/dispatch/api/ask_transitions.go:699",
+     "internal/dispatch/api/ask_transitions.go:816",
+     "internal/dispatch/api/ask_transitions.go:82",
      "internal/dispatch/docs/approval_carry.go:878",
      "internal/dispatch/docs/ask_blocks.go:1025",
      "internal/dispatch/docs/ask_blocks.go:1768",
@@ -54756,8 +55830,8 @@
    {
     "type": "ask.resolved",
     "at": [
-     "internal/dispatch/api/ask_transitions.go:497",
-     "internal/dispatch/api/ask_transitions.go:622",
+     "internal/dispatch/api/ask_transitions.go:496",
+     "internal/dispatch/api/ask_transitions.go:621",
      "internal/dispatch/docs/ask_blocks.go:1768",
      "internal/dispatch/docs/ask_blocks.go:668",
      "internal/dispatch/docs/ask_blocks.go:674",
@@ -55134,7 +56208,7 @@
    {
     "type": "comment.anchor_refreshed",
     "at": [
-     "internal/dispatch/api/comment_projection.go:275",
+     "internal/dispatch/api/comment_projection.go:276",
      "internal/dispatch/docs/anchor_refresh.go:314",
      "internal/dispatch/events/broker.go:579"
     ]
@@ -55349,7 +56423,7 @@
    {
     "type": "artifact.version",
     "at": [
-     "internal/dispatch/api/artifacts.go:2166",
+     "internal/dispatch/api/artifacts.go:2167",
      "internal/dispatch/docs/service.go:2764",
      "internal/dispatch/docs/settlement_version.go:213",
      "internal/dispatch/events/broker.go:648"
@@ -55459,7 +56533,7 @@
    {
     "type": "comment.anchor_refreshed",
     "at": [
-     "internal/dispatch/api/comment_projection.go:275",
+     "internal/dispatch/api/comment_projection.go:276",
      "internal/dispatch/docs/anchor_refresh.go:314",
      "internal/dispatch/events/broker.go:579"
     ]
@@ -55658,6 +56732,7 @@
    }
   ],
   "PUT /api/v2/credential-requests/{id}/state": null,
+  "PUT /api/v2/going-runs/{id}/state": null,
   "PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}": null,
   "PUT /api/v2/issues/{key}/claim": [
    {
@@ -56085,8 +57160,8 @@
    {
     "type": "decision.kept",
     "at": [
-     "internal/dispatch/api/decisions.go:355",
-     "internal/dispatch/api/decisions.go:448",
+     "internal/dispatch/api/decisions.go:356",
+     "internal/dispatch/api/decisions.go:449",
      "internal/dispatch/events/broker.go:591"
     ]
    },
@@ -56424,7 +57499,7 @@
    {
     "type": "plan.recorded",
     "at": [
-     "internal/dispatch/api/plans.go:167",
+     "internal/dispatch/api/plans.go:168",
      "internal/dispatch/events/broker.go:412",
      "internal/dispatch/events/broker.go:594"
     ]
@@ -58093,6 +59168,7 @@
     ]
    }
   ],
+  "PUT /api/v2/members/{email}": null,
   "PUT /api/v2/messages/{id}/deliveries/{attempt}/state": [
    {
     "type": "access_group.changed",
@@ -58290,6 +59366,534 @@
    {
     "type": "project.access_changed",
     "at": [
+     "internal/dispatch/events/broker.go:592"
+    ]
+   },
+   {
+    "type": "project.controller_changed",
+    "at": [
+     "internal/dispatch/events/broker.go:592"
+    ]
+   },
+   {
+    "type": "project.created",
+    "at": [
+     "internal/dispatch/events/broker.go:588"
+    ]
+   },
+   {
+    "type": "references.published",
+    "at": [
+     "internal/dispatch/events/broker.go:397",
+     "internal/dispatch/events/broker.go:553"
+    ]
+   },
+   {
+    "type": "settings.architecture_source.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:588"
+    ]
+   },
+   {
+    "type": "settings.project_default_assignee.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:589"
+    ]
+   },
+   {
+    "type": "settings.repo_project.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:588"
+    ]
+   },
+   {
+    "type": "settings.spec_source.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:589"
+    ]
+   },
+   {
+    "type": "step.recorded",
+    "at": [
+     "internal/dispatch/events/broker.go:410",
+     "internal/dispatch/events/broker.go:594"
+    ]
+   },
+   {
+    "type": "user_agent_state.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:590"
+    ]
+   },
+   {
+    "type": "user_state.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:590"
+    ]
+   },
+   {
+    "type": "user_thread_state.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:591"
+    ]
+   }
+  ],
+  "PUT /api/v2/projects/{key}/access": [
+   {
+    "type": "access_group.changed",
+    "at": [
+     "internal/dispatch/events/broker.go:392",
+     "internal/dispatch/events/broker.go:592"
+    ]
+   },
+   {
+    "type": "architecture.sync_failed",
+    "at": [
+     "internal/dispatch/events/broker.go:590"
+    ]
+   },
+   {
+    "type": "architecture.synced",
+    "at": [
+     "internal/dispatch/events/broker.go:590"
+    ]
+   },
+   {
+    "type": "artifact.version",
+    "at": [
+     "internal/dispatch/events/broker.go:648"
+    ]
+   },
+   {
+    "type": "ask.anchor_refreshed",
+    "at": [
+     "internal/dispatch/events/broker.go:579"
+    ]
+   },
+   {
+    "type": "ask.edited",
+    "at": [
+     "internal/dispatch/events/broker.go:616"
+    ]
+   },
+   {
+    "type": "ask.opened",
+    "at": [
+     "internal/dispatch/events/broker.go:222",
+     "internal/dispatch/events/broker.go:319",
+     "internal/dispatch/events/broker.go:324"
+    ]
+   },
+   {
+    "type": "ask.resolved",
+    "at": [
+     "internal/dispatch/events/broker.go:626"
+    ]
+   },
+   {
+    "type": "ask.rewrite_failed",
+    "at": [
+     "internal/dispatch/events/broker.go:583"
+    ]
+   },
+   {
+    "type": "ask.rewriting",
+    "at": [
+     "internal/dispatch/events/broker.go:583"
+    ]
+   },
+   {
+    "type": "check.state_changed",
+    "at": [
+     "internal/dispatch/events/broker.go:635"
+    ]
+   },
+   {
+    "type": "child.added",
+    "at": [
+     "internal/dispatch/events/broker.go:666"
+    ]
+   },
+   {
+    "type": "child.removed",
+    "at": [
+     "internal/dispatch/events/broker.go:666"
+    ]
+   },
+   {
+    "type": "child.status",
+    "at": [
+     "internal/dispatch/events/broker.go:666"
+    ]
+   },
+   {
+    "type": "comment.anchor_refreshed",
+    "at": [
+     "internal/dispatch/events/broker.go:579"
+    ]
+   },
+   {
+    "type": "comment.delivery",
+    "at": [
+     "internal/dispatch/events/broker.go:544"
+    ]
+   },
+   {
+    "type": "decision.kept",
+    "at": [
+     "internal/dispatch/events/broker.go:591"
+    ]
+   },
+   {
+    "type": "deploy.written",
+    "at": [
+     "internal/dispatch/events/broker.go:593"
+    ]
+   },
+   {
+    "type": "github_repository.invalidated",
+    "at": [
+     "internal/dispatch/events/broker.go:402",
+     "internal/dispatch/events/broker.go:403",
+     "internal/dispatch/events/broker.go:593"
+    ]
+   },
+   {
+    "type": "issue.closed",
+    "at": [
+     "internal/dispatch/events/broker.go:266"
+    ]
+   },
+   {
+    "type": "issue.role_holders_changed",
+    "at": [
+     "internal/dispatch/events/broker.go:592"
+    ]
+   },
+   {
+    "type": "issue.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:556"
+    ]
+   },
+   {
+    "type": "merge_bot.group_recorded",
+    "at": [
+     "internal/dispatch/events/broker.go:593"
+    ]
+   },
+   {
+    "type": "merge_window.stack_lending_changed",
+    "at": [
+     "internal/dispatch/events/broker.go:593"
+    ]
+   },
+   {
+    "type": "message.answered",
+    "at": [
+     "internal/dispatch/events/broker.go:547"
+    ]
+   },
+   {
+    "type": "message.created",
+    "at": [
+     "internal/dispatch/events/broker.go:547"
+    ]
+   },
+   {
+    "type": "message.delivery",
+    "at": [
+     "internal/dispatch/events/broker.go:544"
+    ]
+   },
+   {
+    "type": "message.withdrawn",
+    "at": [
+     "internal/dispatch/events/broker.go:544"
+    ]
+   },
+   {
+    "type": "plan.recorded",
+    "at": [
+     "internal/dispatch/events/broker.go:412",
+     "internal/dispatch/events/broker.go:594"
+    ]
+   },
+   {
+    "type": "priority.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:387",
+     "internal/dispatch/events/broker.go:591"
+    ]
+   },
+   {
+    "type": "project.access_changed",
+    "at": [
+     "internal/dispatch/access/store.go:777",
+     "internal/dispatch/events/broker.go:592"
+    ]
+   },
+   {
+    "type": "project.controller_changed",
+    "at": [
+     "internal/dispatch/events/broker.go:592"
+    ]
+   },
+   {
+    "type": "project.created",
+    "at": [
+     "internal/dispatch/events/broker.go:588"
+    ]
+   },
+   {
+    "type": "references.published",
+    "at": [
+     "internal/dispatch/events/broker.go:397",
+     "internal/dispatch/events/broker.go:553"
+    ]
+   },
+   {
+    "type": "settings.architecture_source.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:588"
+    ]
+   },
+   {
+    "type": "settings.project_default_assignee.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:589"
+    ]
+   },
+   {
+    "type": "settings.repo_project.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:588"
+    ]
+   },
+   {
+    "type": "settings.spec_source.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:589"
+    ]
+   },
+   {
+    "type": "step.recorded",
+    "at": [
+     "internal/dispatch/events/broker.go:410",
+     "internal/dispatch/events/broker.go:594"
+    ]
+   },
+   {
+    "type": "user_agent_state.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:590"
+    ]
+   },
+   {
+    "type": "user_state.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:590"
+    ]
+   },
+   {
+    "type": "user_thread_state.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:591"
+    ]
+   }
+  ],
+  "PUT /api/v2/projects/{key}/access/persons/{email}": [
+   {
+    "type": "access_group.changed",
+    "at": [
+     "internal/dispatch/events/broker.go:392",
+     "internal/dispatch/events/broker.go:592"
+    ]
+   },
+   {
+    "type": "architecture.sync_failed",
+    "at": [
+     "internal/dispatch/events/broker.go:590"
+    ]
+   },
+   {
+    "type": "architecture.synced",
+    "at": [
+     "internal/dispatch/events/broker.go:590"
+    ]
+   },
+   {
+    "type": "artifact.version",
+    "at": [
+     "internal/dispatch/events/broker.go:648"
+    ]
+   },
+   {
+    "type": "ask.anchor_refreshed",
+    "at": [
+     "internal/dispatch/events/broker.go:579"
+    ]
+   },
+   {
+    "type": "ask.edited",
+    "at": [
+     "internal/dispatch/events/broker.go:616"
+    ]
+   },
+   {
+    "type": "ask.opened",
+    "at": [
+     "internal/dispatch/events/broker.go:222",
+     "internal/dispatch/events/broker.go:319",
+     "internal/dispatch/events/broker.go:324"
+    ]
+   },
+   {
+    "type": "ask.resolved",
+    "at": [
+     "internal/dispatch/events/broker.go:626"
+    ]
+   },
+   {
+    "type": "ask.rewrite_failed",
+    "at": [
+     "internal/dispatch/events/broker.go:583"
+    ]
+   },
+   {
+    "type": "ask.rewriting",
+    "at": [
+     "internal/dispatch/events/broker.go:583"
+    ]
+   },
+   {
+    "type": "check.state_changed",
+    "at": [
+     "internal/dispatch/events/broker.go:635"
+    ]
+   },
+   {
+    "type": "child.added",
+    "at": [
+     "internal/dispatch/events/broker.go:666"
+    ]
+   },
+   {
+    "type": "child.removed",
+    "at": [
+     "internal/dispatch/events/broker.go:666"
+    ]
+   },
+   {
+    "type": "child.status",
+    "at": [
+     "internal/dispatch/events/broker.go:666"
+    ]
+   },
+   {
+    "type": "comment.anchor_refreshed",
+    "at": [
+     "internal/dispatch/events/broker.go:579"
+    ]
+   },
+   {
+    "type": "comment.delivery",
+    "at": [
+     "internal/dispatch/events/broker.go:544"
+    ]
+   },
+   {
+    "type": "decision.kept",
+    "at": [
+     "internal/dispatch/events/broker.go:591"
+    ]
+   },
+   {
+    "type": "deploy.written",
+    "at": [
+     "internal/dispatch/events/broker.go:593"
+    ]
+   },
+   {
+    "type": "github_repository.invalidated",
+    "at": [
+     "internal/dispatch/events/broker.go:402",
+     "internal/dispatch/events/broker.go:403",
+     "internal/dispatch/events/broker.go:593"
+    ]
+   },
+   {
+    "type": "issue.closed",
+    "at": [
+     "internal/dispatch/events/broker.go:266"
+    ]
+   },
+   {
+    "type": "issue.role_holders_changed",
+    "at": [
+     "internal/dispatch/events/broker.go:592"
+    ]
+   },
+   {
+    "type": "issue.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:556"
+    ]
+   },
+   {
+    "type": "merge_bot.group_recorded",
+    "at": [
+     "internal/dispatch/events/broker.go:593"
+    ]
+   },
+   {
+    "type": "merge_window.stack_lending_changed",
+    "at": [
+     "internal/dispatch/events/broker.go:593"
+    ]
+   },
+   {
+    "type": "message.answered",
+    "at": [
+     "internal/dispatch/events/broker.go:547"
+    ]
+   },
+   {
+    "type": "message.created",
+    "at": [
+     "internal/dispatch/events/broker.go:547"
+    ]
+   },
+   {
+    "type": "message.delivery",
+    "at": [
+     "internal/dispatch/events/broker.go:544"
+    ]
+   },
+   {
+    "type": "message.withdrawn",
+    "at": [
+     "internal/dispatch/events/broker.go:544"
+    ]
+   },
+   {
+    "type": "plan.recorded",
+    "at": [
+     "internal/dispatch/events/broker.go:412",
+     "internal/dispatch/events/broker.go:594"
+    ]
+   },
+   {
+    "type": "priority.updated",
+    "at": [
+     "internal/dispatch/events/broker.go:387",
+     "internal/dispatch/events/broker.go:591"
+    ]
+   },
+   {
+    "type": "project.access_changed",
+    "at": [
+     "internal/dispatch/access/store.go:777",
      "internal/dispatch/events/broker.go:592"
     ]
    },
@@ -58823,7 +60427,7 @@
    {
     "type": "project.controller_changed",
     "at": [
-     "internal/dispatch/api/project_controller.go:287",
+     "internal/dispatch/api/project_controller.go:289",
      "internal/dispatch/events/broker.go:592"
     ]
    },
