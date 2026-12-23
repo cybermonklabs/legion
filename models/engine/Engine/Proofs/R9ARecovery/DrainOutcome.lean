@@ -152,9 +152,10 @@ private theorem readCompletion {s next : NativeDrain.State} {f g : TimedFleet.St
     p = .dispatch ∧ g = f ∧ NativeDrain.InDrain s f issue ∧
       ∃ effect receipt, NativeDrain.Open s issue address effect ∧
         (s.rows issue).receipts address = some receipt ∧ receipt < (s.ledger f issue).epoch ∧
+        s.mayCompleteStart f issue effect receipt ∧
         next = s.setRows issue ((s.rows issue).dispose address .completed) := by
   cases step
-  exact ⟨rfl, rfl, by assumption, _, _, by assumption, by assumption, by assumption, rfl⟩
+  exact ⟨rfl, rfl, by assumption, _, _, by assumption, by assumption, by assumption, by assumption, rfl⟩
 
 /-- The first actual completion writes the same source's disposition and
 retains its earlier native receipt. This does not equate a start send with
@@ -172,7 +173,7 @@ theorem completionWritesExactDrainRecord {rules : Rules} (r : Runner rules) (n :
   let t := r.state (n+1)
   let address := NativeDrain.address stamp
   have step := r.nativeStepAt n _ label (by intro action impossible; cases impossible)
-  obtain ⟨owner, fleetEq, ⟨_, oldMode, target, phase⟩, effect, receipt, pending, actual, beforeFence, changed⟩ :=
+  obtain ⟨owner, fleetEq, ⟨_, oldMode, target, phase⟩, effect, receipt, pending, actual, beforeFence, _, changed⟩ :=
     readCompletion step.drainEffect
   have exactEffect : stamp = effect := Option.some.inj (source.symm.trans pending.1)
   subst effect
@@ -190,6 +191,22 @@ theorem completionWritesExactDrainRecord {rules : Rules} (r : Runner rules) (n :
     pending.2.2.1, afterEpoch, afterPhase, saved, written, receipt, actual, beforeFence⟩
 
 #print axioms completionWritesExactDrainRecord
+
+/-- At the actual completion of a native start, Dispatch read the result
+of that exact ticket. A running result also has its own grant receipt. -/
+theorem completingStartReadsDurableResult {rules : Rules} (r : Runner rules) (n issue : Nat)
+    (stamp : OpaqueModeDrain.Effect) (isStart : stamp.kind = .start)
+    (label : r.event n = .drain (.complete issue (NativeDrain.address stamp)))
+    (saved : ((r.state n).native.drain.rows issue).effects (NativeDrain.address stamp) = some stamp) :
+    (r.state n).native.drain.mayCompleteStart (timed (r.state n)) issue stamp stamp.epoch := by
+  have move := r.nativeStepAt n _ label (by intro action impossible; cases impossible)
+  obtain ⟨_, _, _, effect, _, pending, _, _, settled, _⟩ := readCompletion move.drainEffect
+  have exactEffect := Option.some.inj (saved.symm.trans pending.1)
+  subst effect
+  obtain ⟨epoch, result⟩ := settled isStart
+  exact fun _ => ⟨rfl, result⟩
+
+#print axioms completingStartReadsDurableResult
 
 private theorem inheritAtActualTransfer {s t : RuleRunner.State} {p issue address id limits}
     (move : RuleRunner.Step Original s p (.drain (.transfer issue address id)) t)

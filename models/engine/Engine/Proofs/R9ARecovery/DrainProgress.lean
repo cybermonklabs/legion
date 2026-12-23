@@ -9,6 +9,7 @@ open Engine.V6 TimedFleet
 private theorem quietDrainMayCancel (s : RuleRunner.State) (key : EscalationKey) (fence : Nat)
     (stamp : OpaqueModeDrain.Effect) (notMerge : stamp.kind ≠ .mergeAuthorization)
     (notStart : stamp.kind ≠ .start) (notGrant : ∀ id, stamp.kind ≠ .admissionGrant id)
+    (notExecution : stamp.kind ≠ .executionGrant)
     (quiet : s.native.pendingInput = none) (coherent : s.keepsMode s.fleet)
     (live : (s.native.drain.ledger s.fleet key.issue).process ≠ .crashed)
     (phase : ∃ old target, IssueDrainPhase s key.issue old target)
@@ -23,12 +24,42 @@ private theorem quietDrainMayCancel (s : RuleRunner.State) (key : EscalationKey)
   have cancel : NativeDrain.Step s.native.drain s.fleet .dispatch event
       (s.native.drain.setRows key.issue ((s.native.drain.rows key.issue).dispose address .cancelled)) s.fleet :=
     .cancel _ _ _ _ _ ⟨live, phase⟩ ⟨⟨effect, rfl, disposition, notMerge⟩, receipt⟩
-      (fun starts => (notStart starts).elim) (fun id same => (notGrant id same).elim)
+      (fun guarded => (guarded.elim notStart notExecution).elim) (fun id same => (notGrant id same).elim)
   have edge : ∃ out, RuleRunner.Step Original s .dispatch (.drain event) out :=
     ⟨_, .drain s rfl cancel coherent (Or.inr (Or.inl rfl)) trivial⟩
   obtain ⟨out, move⟩ := edge
   have normal : Original.allowsNormal s.native := by simp [RuleRunner.Rules.allowsNormal, quiet]
   exact ⟨.drain event, out, ⟨phase, epoch, effect, disposition, Or.inl rfl⟩, move, Or.inr (Or.inl normal)⟩
+
+theorem ordinaryNonStartHandler {issue : Nat} {address : NativeDrain.Addr} {event : RuleRunner.Event}
+    (notStart : address.1 ≠ .start) (observed : OrdinaryDispositionEvent issue address event) :
+    event = .drain (.cancel issue address) ∨ event = .drain (.complete issue address) ∨
+      ∃ id, event = .drain (.transfer issue address id) := by
+  cases event <;> try exact False.elim observed
+  case drain action =>
+    cases action <;> try exact False.elim observed
+    case cancel i a => obtain ⟨rfl, rfl⟩ := observed; exact Or.inl rfl
+    case complete i a => obtain ⟨rfl, rfl⟩ := observed; exact Or.inr (Or.inl rfl)
+    case transfer i a id => obtain ⟨rfl, rfl⟩ := observed; exact Or.inr (Or.inr ⟨id, rfl⟩)
+    case cancelStart i id => exact (notStart (congrArg Prod.fst observed.2).symm).elim
+
+theorem ordinaryNonStartHandlerIsDraining {rules : Rules} (r : Runner rules) (n issue : Nat)
+    (address : NativeDrain.Addr)
+    (notStart : address.1 ≠ .start) (observed : OrdinaryDispositionEvent issue address (r.event n)) :
+    ∃ old target, IssueDrainPhase (r.state n) issue old target := by
+  rcases ordinaryNonStartHandler notStart observed with cancel | complete | ⟨id, transfer⟩
+  · have step := (r.nativeStepAt n _ cancel (by intro _ impossible; cases impossible)).drainEffect
+    cases step
+    exact (by assumption : NativeDrain.InDrain _ _ _).2
+  · have step := (r.nativeStepAt n _ complete (by intro _ impossible; cases impossible)).drainEffect
+    cases step
+    exact (by assumption : NativeDrain.InDrain _ _ _).2
+  · have step := (r.nativeStepAt n _ transfer (by intro _ impossible; cases impossible)).drainEffect
+    cases step
+    exact (by assumption : NativeDrain.InDrain _ _ _).2
+
+#print axioms ordinaryNonStartHandler
+#print axioms ordinaryNonStartHandlerIsDraining
 
 /-- For an ordinary pending effect, the live drain always permits its exact
 cancellation. Fair service may choose transfer instead; either way we
@@ -37,6 +68,7 @@ theorem survivingUnreceivedEffectGetsFirstDrainRecord (r : Runner Original) (boo
     (service : DispatchService r) (limits : Limits) (configured : (r.state 0).native.limits = some limits)
     (n fence : Nat) (key : EscalationKey) (stamp : OpaqueModeDrain.Effect)
     (notMerge : stamp.kind ≠ .mergeAuthorization) (notStart : stamp.kind ≠ .start)
+    (notExecution : stamp.kind ≠ .executionGrant)
     (notGrant : ∀ id, stamp.kind ≠ .admissionGrant id) (older : stamp.epoch < fence)
     (fresh : ((r.state n).native.drain.rows key.issue).dispositions (NativeDrain.address stamp) = none)
     (coherent : ∀ m ≥ n, (r.state m).keepsMode (r.state m).fleet)
@@ -60,22 +92,13 @@ theorem survivingUnreceivedEffectGetsFirstDrainRecord (r : Runner Original) (boo
         rw [fresh] at same
         cases same
     obtain ⟨phase, epoch, effect, receipt, row, found, scope, rowEpoch⟩ := kept k later before
-    have label : (r.event k = .drain (.cancel key.issue address) ∨ r.event k = .drain (.complete key.issue address) ∨
-        ∃ id, r.event k = .drain (.transfer key.issue address id)) := by
-      generalize selected : r.event k = e at event ⊢
-      cases e <;> try exact False.elim event
-      case drain action =>
-        cases action <;> try exact False.elim event
-        case cancel i a => obtain ⟨rfl, rfl⟩ := event; exact Or.inl rfl
-        case complete i a => obtain ⟨rfl, rfl⟩ := event; exact Or.inr (Or.inl rfl)
-        case transfer i a id => obtain ⟨rfl, rfl⟩ := event; exact Or.inr (Or.inr ⟨id, rfl⟩)
-        case cancelStart i id => exact (notStart (congrArg Prod.fst event.2).symm).elim
+    have label := ordinaryNonStartHandler notStart event
     exact ⟨k, later, nativeDispositionSelectionWrites r boot k fence key stamp row
       ⟨phase, epoch, effect, before, label⟩ found scope rowEpoch older⟩
   · have pending (m : Nat) (later : n ≤ m) :
         ((r.state m).native.drain.rows key.issue).dispositions address = none :=
       Classical.byContradiction fun someResult => done ⟨m, later, someResult⟩
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, dispatchDrain, _⟩ := service
+    have dispatchDrain := service.2.2.2.2.2.2.2.2.2.2.2.1
     obtain ⟨m, later, _, selected⟩ := dispatchDrain.1 key.issue fence address stamp n (by
       intro k after
       obtain ⟨m, later, quiet, live⟩ := R9A.eventuallyQuietLiveDrain r boot service configured k key.issue
@@ -84,7 +107,7 @@ theorem survivingUnreceivedEffectGetsFirstDrainRecord (r : Runner Original) (boo
       have missing := pending m atWindow
       obtain ⟨phase, epoch, effect, receipt, _⟩ := kept m atWindow missing
       obtain ⟨e, out, selected, move, urgent⟩ := quietDrainMayCancel (r.state m) key fence stamp notMerge notStart
-        notGrant quiet (coherent m atWindow) live phase epoch effect missing receipt
+        notGrant notExecution quiet (coherent m atWindow) live phase epoch effect missing receipt
       have policy : r.policy m = Original := by simp [Runner.policy]
       exact ⟨m, later, e, out, selected, policy.symm ▸ move, policy.symm ▸ urgent⟩)
     have missing := pending m later
