@@ -220,7 +220,6 @@ DEV_BROKER_LOG="$WORK_DIR/dev-broker.log"
 PROFILES_FILE="$WORK_DIR/profiles.json"
 MEMORY_SECRETS_FILE="$WORK_DIR/memory-secrets.json"
 AZURE_TOKEN_FILE="$WORK_DIR/azure-identity-token"
-JUDGE_EXCHANGE_TOKEN_FILE="$WORK_DIR/judge-exchange-token"
 KEY_DIR="$WORK_DIR/session-key"
 ENROLL_JSON="$WORK_DIR/enrollment.json"
 RENEW_LOG="$WORK_DIR/renew.log"
@@ -377,9 +376,6 @@ SECOND_JUDGE_GUIDANCE="grant for the stack release job"
 JUDGE_MODEL="the-stand-in-judge-model"
 JUDGE_MODEL_PROTOCOL="anthropic-messages"
 JUDGE_MODEL_AUDIENCE="https://model.airlock.test"
-# The stand's Kubernetes issuer projects this account a token for the broker exchange alone.
-JUDGE_EXCHANGE_ACCOUNT="system:serviceaccount:example:dispatch-judge"
-JUDGE_EXCHANGE_AUDIENCE="example-judge-exchange"
 # The values the memory store holds for the two stored secrets. They are this script's own strings
 # and open nothing; a check compares what a stand-in was sent against them by length and prefix.
 DEMO_VALUE="the-real-airlock-demo-token-9f3a7c"
@@ -534,9 +530,10 @@ ACCOUNT_TOKEN_FILE="$BASE_DIR/account-token"
 LISTENER_TOKEN_FILE="$BASE_DIR/listener-token"
 REGISTRAR_TOKEN_FILE="$BASE_DIR/registrar-token"
 POD_TOKEN_FILE="$BASE_DIR/pod-token"
+JUDGE_EXCHANGE_TOKEN_FILE="$BASE_DIR/judge-exchange-token"
 SIGNIN_SECRET_FILE="$BASE_DIR/signin-client-secret"
 for needed in "$BROKER_BIN" "$AGENT_SECRETS_BIN" "$STANDS_BIN" "$ACCOUNT_TOKEN_FILE" \
-  "$LISTENER_TOKEN_FILE" "$REGISTRAR_TOKEN_FILE" "$POD_TOKEN_FILE" "$SIGNIN_SECRET_FILE"; do
+  "$LISTENER_TOKEN_FILE" "$REGISTRAR_TOKEN_FILE" "$POD_TOKEN_FILE" "$JUDGE_EXCHANGE_TOKEN_FILE" "$SIGNIN_SECRET_FILE"; do
   if [ ! -s "$needed" ]; then
     echo "dev-airlock: dev-broker.sh left no $needed; this script reads its work directory" >&2
     exit 1
@@ -577,6 +574,8 @@ REGISTRAR_ACCOUNT="$(issuer_field "$REGISTRAR_TOKEN_FILE" account)"
 POD_ACCOUNT="$(issuer_field "$POD_TOKEN_FILE" account)"
 BROKER_AUDIENCE="$(issuer_field "$POD_TOKEN_FILE" audience)"
 POD_UID="$(issuer_field "$POD_TOKEN_FILE" uid)"
+JUDGE_EXCHANGE_ACCOUNT="$(issuer_field "$JUDGE_EXCHANGE_TOKEN_FILE" account)"
+JUDGE_EXCHANGE_AUDIENCE="$(issuer_field "$JUDGE_EXCHANGE_TOKEN_FILE" audience)"
 
 # --- This stack's own database, on the server dev-broker.sh is already using. ---
 admin_psql -c "create database ${DB_NAME};"
@@ -843,11 +842,6 @@ jq -n \
 chmod 600 "$MEMORY_SECRETS_FILE"
 printf '%s' "$AZURE_FEDERATED_TOKEN" >"$AZURE_TOKEN_FILE"
 chmod 600 "$AZURE_TOKEN_FILE"
-jq -n --arg subject "$JUDGE_EXCHANGE_ACCOUNT" --arg audience "$JUDGE_EXCHANGE_AUDIENCE" \
-  '{subject: $subject, audience: $audience}' |
-  curl -fsS -H 'Content-Type: application/json' --data-binary @- "$ISSUER_URL/_dev/mint" |
-  jq -er '.token | select(type == "string" and length > 0)' >"$JUDGE_EXCHANGE_TOKEN_FILE"
-chmod 600 "$JUDGE_EXCHANGE_TOKEN_FILE"
 
 # --- The two fronts, bound before the brokers exist. Each broker's BROKER_PUBLIC_URL and
 # BROKER_AIRLOCK_PROXY_URL must name the front at boot - a session's proof is verified against

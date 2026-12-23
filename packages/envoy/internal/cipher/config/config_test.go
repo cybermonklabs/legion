@@ -4376,12 +4376,13 @@ func TestLoadReadsDispatchForAssigneesWithoutAModelJudge(t *testing.T) {
 
 func TestJudgeStartupCheckRequiresOneDispatchURL(t *testing.T) {
 	t.Parallel()
+	const check = "EX-42,0ca0c519-0940-43a0-8d2d-ea8e99a2a34a"
 	for _, tc := range []struct {
 		name, access, check string
 		wantError           bool
 	}{
-		{"different URL while enabled", "https://access.example", "EX-42,fixture", true},
-		{"same URL while enabled", "https://judge.example/", "EX-42,fixture", false},
+		{"different URL while enabled", "https://access.example", check, true},
+		{"same URL while enabled", "https://judge.example/", check, false},
 		{"different URL while disabled", "https://access.example", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4400,6 +4401,23 @@ func TestJudgeStartupCheckRequiresOneDispatchURL(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestLoadRefusesMalformedJudgeDispatchCheck(t *testing.T) {
+	t.Parallel()
+	for _, input := range []string{
+		"EX-42", "EX-42,fixture", "EX-42,00000000-0000-0000-0000-000000000000",
+		"ex-42,0ca0c519-0940-43a0-8d2d-ea8e99a2a34a", "EX-42,0CA0C519-0940-43A0-8D2D-EA8E99A2A34A",
+		"EX-42,0ca0c519-0940-43a0-8d2d-ea8e99a2a34a,extra",
+	} {
+		e := judgeEnv()
+		e["BROKER_PROJECT_ACCESS_URL"] = e["BROKER_JUDGE_DISPATCH_URL"]
+		e["BROKER_PROJECT_ACCESS_TOKEN_FILE"] = "/var/run/project-access/token"
+		e["BROKER_JUDGE_DISPATCH_CHECK"] = input
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_JUDGE_DISPATCH_CHECK must be KEY,UUID") {
+			t.Errorf("Load with startup check %q returned %v; want a format refusal", input, err)
+		}
 	}
 }
 

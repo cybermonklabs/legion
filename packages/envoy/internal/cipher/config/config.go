@@ -30,6 +30,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/fileerr"
@@ -540,9 +541,12 @@ type Config struct {
 	// BROKER_SERVICE_ACCOUNT_SECRETS: Google's own services run as those accounts and the broker
 	// must not be able to mint their tokens. Each refusal names the setting and the value.
 	JudgeModelAccount string
+	// BROKER_JUDGE_DISPATCH_URL, BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE: the Dispatch base
+	// URL and the projected pod token file the broker trades for the judge's read credential.
 	JudgeDispatchSettings
-	// JudgeDispatchCheck is the optional startup read check's issue key and answered ask ID.
-	JudgeDispatchCheck string
+	// BROKER_JUDGE_DISPATCH_CHECK: optional startup read check, as KEY,UUID for a public issue
+	// and an answered ask on that issue. The judge and project access must use the same URL.
+	JudgeDispatchCheck *JudgeDispatchCheck
 	// BROKER_JUDGE_TEST_SKIP_CHECKS: with it true, the judge's checks before the model are off,
 	// so a request one of them would hold back is asked about anyway. It is the negative
 	// control of the check the judge belongs to. For the broker's local stack alone: a
@@ -1295,6 +1299,19 @@ var JudgeSettings = []string{judgeModelURLSetting, judgeModelSetting, judgeModel
 type JudgeDispatchSettings struct {
 	JudgeDispatchURL               string
 	JudgeDispatchExchangeTokenFile string
+}
+
+type JudgeDispatchCheck struct {
+	Issue string
+	Ask   string
+}
+
+func ValidJudgeDispatchCheckIDs(issue, ask string) bool {
+	if issue == "" || record.IssueKeyInReason(issue) != issue {
+		return false
+	}
+	id, err := uuid.Parse(ask)
+	return err == nil && id != uuid.Nil && id.String() == ask
 }
 
 // LoadJudgeDispatch reads the settings shared by the broker and its read-only diagnostic.
@@ -3334,7 +3351,6 @@ func Load(getenv func(string) string) (Config, error) {
 		JudgeModelProtocol:        orDefault(getenv("BROKER_JUDGE_MODEL_PROTOCOL"), "anthropic-messages"),
 		JudgeModelAudience:        strings.TrimSpace(getenv("BROKER_JUDGE_MODEL_AUDIENCE")),
 		JudgeModelAccount:         strings.TrimSpace(getenv(judgeModelAccountSetting)),
-		JudgeDispatchCheck:        strings.TrimSpace(getenv(judgeDispatchCheckSetting)),
 		ProjectAccessURL:          policyInputs.ProjectAccessURL,
 		ProjectAccessTokenFile:    strings.TrimSpace(getenv("BROKER_PROJECT_ACCESS_TOKEN_FILE")),
 		AzureTokenFile:            orDefault(getenv("BROKER_AZURE_TOKEN_FILE"), secrets.DefaultAzureTokenFile),
@@ -3535,8 +3551,15 @@ func Load(getenv func(string) string) (Config, error) {
 	case cfg.ProjectAccessURL == "":
 		return Config{}, errors.New("BROKER_PROJECT_ACCESS_TOKEN_FILE is set and BROKER_PROJECT_ACCESS_URL is not: that URL names the Dispatch the broker asks about projects, so set both or neither")
 	}
-	if cfg.JudgeDispatchCheck != "" && (cfg.ProjectAccessURL == "" || cfg.ProjectAccessURL != cfg.JudgeDispatchURL) {
-		return Config{}, errors.New("BROKER_JUDGE_DISPATCH_CHECK requires BROKER_PROJECT_ACCESS_URL and BROKER_JUDGE_DISPATCH_URL to name the same Dispatch URL")
+	if raw := strings.TrimSpace(getenv(judgeDispatchCheckSetting)); raw != "" {
+		issue, ask, ok := strings.Cut(raw, ",")
+		if !ok || !ValidJudgeDispatchCheckIDs(issue, ask) {
+			return Config{}, errors.New("BROKER_JUDGE_DISPATCH_CHECK must be KEY,UUID for a public issue and an answered ask")
+		}
+		if cfg.ProjectAccessURL == "" || cfg.ProjectAccessURL != cfg.JudgeDispatchURL {
+			return Config{}, errors.New("BROKER_JUDGE_DISPATCH_CHECK requires BROKER_PROJECT_ACCESS_URL and BROKER_JUDGE_DISPATCH_URL to name the same Dispatch URL")
+		}
+		cfg.JudgeDispatchCheck = &JudgeDispatchCheck{Issue: issue, Ask: ask}
 	}
 	// The repositories settings are both or neither, for the same reasons.
 	cfg.ProjectRepositoriesURL = strings.TrimRight(strings.TrimSpace(getenv("BROKER_PROJECT_REPOSITORIES_URL")), "/")

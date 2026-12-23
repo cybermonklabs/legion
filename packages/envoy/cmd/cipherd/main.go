@@ -948,8 +948,8 @@ func main() {
 			stopNotify()
 		}
 	}()
-	if cfg.JudgeDispatchCheck != "" {
-		go checkJudgeDispatchAtStart(ctx, dispatch, cfg.JudgeDispatchCheck, cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile)
+	if cfg.JudgeDispatchCheck != nil {
+		go checkJudgeDispatchAtStart(ctx, dispatch, *cfg.JudgeDispatchCheck, cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile)
 	}
 	if proxyServer != nil {
 		go func() {

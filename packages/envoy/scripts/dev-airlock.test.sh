@@ -96,10 +96,6 @@ chmod +x "${fake_bin_dir}/psql"
 cat >"${fake_bin_dir}/curl" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${DEV_AIRLOCK_TEST_CURL_CALLS:?}"
-if [[ "$*" == *"/_dev/mint" ]]; then
-  cat >/dev/null
-  printf '%s\n' '{"token":"the-projected-judge-exchange-token"}'
-fi
 exit 0
 EOF
 chmod +x "${fake_bin_dir}/curl"

@@ -142,7 +142,10 @@ func TestTheRequestMachineCarriesWhoIsResponsible(t *testing.T) {
 
 	cfg.JudgeDispatchURL = "https://dispatch.internal.example"
 	cfg.JudgeDispatchExchangeTokenFile = filepath.Join(t.TempDir(), "exchange-token")
-	dispatch, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, nil)
+	if failed, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, nil); err == nil || failed != nil {
+		t.Fatalf("judgeDispatch with no local exchange = %#v, %v; want refusal", failed, err)
+	}
+	dispatch, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, localJudgeExchange{handler: http.NewServeMux()})
 	if err != nil || dispatch == nil || dispatch.BaseURL != cfg.JudgeDispatchURL || dispatch.HTTP == nil {
 		t.Fatalf("judgeDispatch = %#v, %v; want a read of Dispatch at %s", dispatch, err, cfg.JudgeDispatchURL)
 	}

@@ -15,13 +15,11 @@ import (
 	"os"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/judge"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
@@ -31,6 +29,9 @@ const judgeDispatchCheckCommand = "judge-dispatch-check"
 func judgeDispatch(settings config.JudgeDispatchSettings, brokerURL string, exchange http.RoundTripper) (*judge.Dispatch, error) {
 	if settings.JudgeDispatchURL == "" {
 		return nil, nil
+	}
+	if exchange == nil {
+		return nil, errors.New("the judge's Dispatch reader requires a local broker exchange transport")
 	}
 	key, err := proof.NewKey()
 	if err != nil {
@@ -102,14 +103,6 @@ func judgeExchangeLoopback(bind string) (*judgeLoopbackExchange, error) {
 	return &judgeLoopbackExchange{address: net.JoinHostPort(host, port)}, nil
 }
 
-func validJudgeCheckIDs(issue, ask string) bool {
-	if issue == "" || record.IssueKeyInReason(issue) != issue {
-		return false
-	}
-	id, err := uuid.Parse(ask)
-	return err == nil && id != uuid.Nil && id.String() == ask
-}
-
 func runJudgeDispatchCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet(judgeDispatchCheckCommand, flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -121,7 +114,7 @@ func runJudgeDispatchCheck(ctx context.Context, args []string, stdout, stderr io
 		}
 		return 2
 	}
-	if flags.NArg() != 0 || !validJudgeCheckIDs(*issue, *ask) {
+	if flags.NArg() != 0 || !config.ValidJudgeDispatchCheckIDs(*issue, *ask) {
 		fmt.Fprintln(stderr, "usage: envoy-broker judge-dispatch-check --issue KEY --ask UUID")
 		return 2
 	}
@@ -200,41 +193,33 @@ func judgeCheckReads(ctx context.Context, dispatch *judge.Dispatch, issue, ask s
 	a, askErr := reader.Ask(ctx, ask)
 	switch {
 	case issueErr != nil:
-		return errors.New("the issue or spec read failed")
+		return fmt.Errorf("the issue or spec read failed: %w", issueErr)
 	case i.Key != issue || i.Title == "" || i.Status == "":
 		return errors.New("Dispatch did not return the expected issue")
 	case !i.HasSpec:
 		return errors.New("the issue has no spec")
 	case askErr != nil:
-		return errors.New("the ask read failed")
+		return fmt.Errorf("the ask read failed: %w", askErr)
 	case a.ID != ask || a.IssueKey != issue || a.State != "answered" || a.AnsweredBy == "" || strings.TrimSpace(a.Question) == "":
 		return errors.New("Dispatch did not return an answered ask on the expected issue")
 	}
 	return nil
 }
 
-// Disabled unless an operator names a public issue and an answered ask. This check never gates startup.
-func checkJudgeDispatchAtStart(ctx context.Context, dispatch *judge.Dispatch, input, accessURL, accessTokenFile string) {
+// A read failure is reported after the broker starts; it does not stop the broker.
+func checkJudgeDispatchAtStart(ctx context.Context, dispatch *judge.Dispatch, check config.JudgeDispatchCheck, accessURL, accessTokenFile string) {
 	defer func() {
 		if recover() != nil {
 			slog.Error("judge-dispatch-check: startup check stopped unexpectedly")
 		}
 	}()
-	issue, ask, ok := strings.Cut(input, ",")
-	if !ok || !validJudgeCheckIDs(issue, ask) {
-		slog.Warn("judge-dispatch-check: expected a public issue key and an answered ask UUID")
-		return
-	}
+	issue, ask := check.Issue, check.Ask
 	ctx, cancel := context.WithTimeout(ctx, 8*judgeDispatchTimeout)
 	defer cancel()
 	if err := judgeCheckReads(ctx, dispatch, issue, ask, func(resource string, status int) {
 		slog.Info(judgeDispatchCheckCommand, "credential", "judge", "resource", resource, "status", status)
 	}); err != nil {
 		slog.Warn(judgeDispatchCheckCommand, "error", err)
-	}
-	if dispatch == nil || accessURL == "" || accessTokenFile == "" {
-		slog.Warn("judge-dispatch-check: access-account control is not configured")
-		return
 	}
 	account := ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", accessTokenFile)
 	if err := checkJudgeAccessAccount(ctx, accessURL, issue, ask, account); err != nil {

@@ -403,6 +403,7 @@ EXCHANGE_SESSION="example-worker-session"
 READ_ACCOUNT="system:serviceaccount:example-ns:example-reader"
 READ_SERVICE="example-reader"
 READ_SESSION="example-reader-session"
+JUDGE_EXCHANGE_ACCOUNT="system:serviceaccount:example-ns:dispatch-judge"
 # The two job entries (see the header). The job pod's account is a pod account of its own, listed
 # in no other setting, as the read entry's is; it writes EXCHANGE_PROJECT. The workflow's run is
 # the one dev-oidc-issuer answers a token request for in GitHub's place, for WORKFLOW_AUDIENCE.
@@ -419,6 +420,7 @@ ACCOUNT_TOKEN_FILE="$WORK_DIR/account-token"
 LISTENER_TOKEN_FILE="$WORK_DIR/listener-token"
 EXCHANGE_TOKEN_FILE="$WORK_DIR/exchange-token"
 READ_TOKEN_FILE="$WORK_DIR/read-token"
+JUDGE_EXCHANGE_TOKEN_FILE="$WORK_DIR/judge-exchange-token"
 JOB_TOKEN_FILE="$WORK_DIR/job-token"
 ACTIONS_REQUEST_TOKEN_FILE="$WORK_DIR/actions-request-token"
 REGISTRAR_TOKEN_FILE="$WORK_DIR/registrar-token"
@@ -710,6 +712,7 @@ echo "dev-broker: starting dev-oidc-issuer..." >&2
   --token "$BROKER_AUDIENCE=$LISTENER_ACCOUNT=$LISTENER_TOKEN_FILE" \
   --token "$EXCHANGE_AUDIENCE=$EXCHANGE_ACCOUNT=$EXCHANGE_TOKEN_FILE" \
   --token "$EXCHANGE_AUDIENCE=$READ_ACCOUNT=$READ_TOKEN_FILE" \
+  --token "$EXCHANGE_AUDIENCE=$JUDGE_EXCHANGE_ACCOUNT=$JUDGE_EXCHANGE_TOKEN_FILE" \
   --token "$EXCHANGE_AUDIENCE=$JOB_ACCOUNT=$JOB_TOKEN_FILE" \
   --token "$BROKER_AUDIENCE=$EXCHANGE_ACCOUNT=$POD_TOKEN_FILE" \
   --token "$BROKER_AUDIENCE=$REGISTRAR_ACCOUNT=$REGISTRAR_TOKEN_FILE" \

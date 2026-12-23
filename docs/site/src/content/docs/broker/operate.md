@@ -345,16 +345,17 @@ issuer as an account no entry lists. Every entry is read once, at the start: an 
 refuses the start for its form,
 before any other check reads its kind or its account.
 
-Five settings turn the model judge on, which decides one narrow class of the requests that would
+Three settings turn the model judge on, which decides one narrow class of the requests that would
 otherwise wait for a person ([Concepts](/legion/broker/concepts/#the-model-judge)): the endpoint
-and the id of the model it asks, the audience of the Google identity token the broker presents to
-that endpoint, and the Dispatch it reads an issue from with the file holding the broker's own
-projected ServiceAccount token for it. They are all-or-none: with none of them set there is no
+and the id of the model it asks, and the audience of the Google identity token the broker presents
+to that endpoint. The judge also needs the Dispatch reader, `BROKER_JUDGE_DISPATCH_URL` and
+`BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE` (the table below), and the broker refuses to start
+with the three set and the reader unset. The three are all-or-none: with none of them set there is no
 judge, and every human-tier request waits for the person who decides it today, except on a broker
 with `BROKER_SIGNIN=off`, which denies every such request at once and takes no judge
 ([A broker that signs nobody in](#a-broker-that-signs-nobody-in)); its `model judge state=off`
-boot line says so. A sixth setting names the protocol that endpoint speaks and has a default. A
-seventh, `BROKER_JUDGE_MODEL_ACCOUNT`, is optional: it names the Google service account whose
+boot line says so. A fourth setting names the protocol that endpoint speaks and has a default. A
+fifth, `BROKER_JUDGE_MODEL_ACCOUNT`, is optional: it names the Google service account whose
 identity token the judge presents, which the broker mints for that audience at IAM Service Account
 Credentials' `generateIdToken`, spending the access token the metadata server answers for the
 pod. It is for a pod that runs as a bare Workload Identity principal, whose metadata server
@@ -364,10 +365,10 @@ or `identity=` and the account's email. The
 [configuration reference](/legion/broker/reference/config/) names each and gives its accepted
 values. `BROKER_JUDGE_TEST_SKIP_CHECKS` turns the judge's checks before the model off, as the
 local stack's negative control of them, and a production start — one whose store is no
-development store — is refused naming it. The broker reads the same Dispatch for
-one more thing: the assignee of the issue a Legion worker pod's claim names, whose Inbox alone lists
+development store — is refused naming it. The Dispatch reader serves
+one more thing, with or without a model: the assignee of the issue a Legion worker pod's claim names, whose Inbox alone lists
 that pod's request for a shared human-tier secret
-([Concepts](/legion/broker/concepts/#approvals)). With the judge's settings unset it reads no
+([Concepts](/legion/broker/concepts/#approvals)). With `BROKER_JUDGE_DISPATCH_URL` unset it reads no
 assignee, and such a request waits in every person's Inbox.
 
 `BROKER_SECRETS_STORE` picks the secret store, by its name in the store registry: each store is one
@@ -2312,8 +2313,8 @@ does not return the expected data. It does not run the model, open a secret requ
 notify anyone.
 
 For a deployment check, set `BROKER_JUDGE_DISPATCH_CHECK=KEY,UUID` for one rollout.
-The broker refuses this configuration if `BROKER_JUDGE_DISPATCH_URL` and
-`BROKER_PROJECT_ACCESS_URL` do not name the same URL. Once it starts, the broker runs
+The broker refuses a malformed issue key or ask UUID, and refuses this configuration if
+`BROKER_JUDGE_DISPATCH_URL` and `BROKER_PROJECT_ACCESS_URL` do not name the same URL. Once it starts, the broker runs
 the judge's check, then sends `BROKER_PROJECT_ACCESS_TOKEN_FILE` only to the configured
 project-access URL for the same three content paths and the project's membership route.
 Expect three `200` responses for the judge, three `401 UNAUTHORIZED` responses for the
@@ -2534,8 +2535,8 @@ gets one until the broker is rolled forward again.
   too, whose DPoP proofs name `BROKER_PUBLIC_URL/v1/oauth/token`; at the broker's edge they name
   `BROKER_EDGE_URL/v1/oauth/token` instead ([The edge](#the-edge-device-login-from-outside-the-private-network)).
 - The model judge adds two outbound calls. The broker reads one Dispatch issue, that issue's spec
-  document and the ask the reason cites at `BROKER_JUDGE_DISPATCH_URL`, with its own projected
-  ServiceAccount token, and writes nothing there: no ask, no comment, no status. At the same
+  document and the ask the reason cites at `BROKER_JUDGE_DISPATCH_URL`, with the
+  `dispatch-judge` token it trades in process at its own token endpoint, and writes nothing there: no ask, no comment, no status. At the same
   address and with the same token it reads the issue a Legion worker pod's claim names, for its
   assignee alone, when that pod asks for a shared human-tier secret. It calls the model at
   `BROKER_JUDGE_MODEL_URL`, presenting its machine's own Google identity token for
