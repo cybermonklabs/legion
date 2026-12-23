@@ -234,7 +234,7 @@ test("a scroller with a name and role of its own gets them back once it fits, th
         timed,
         '#inbox-pane [data-inbox-thread="thread-1"]',
         () => true,
-        false,
+        () => false,
         inboxOpenPrefix("1", "thread-1")
       );
       if (stop !== undefined) stops.push(stop);

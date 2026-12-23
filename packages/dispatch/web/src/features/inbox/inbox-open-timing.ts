@@ -230,8 +230,8 @@ export function inboxOpenResultSelector(threadId: string, target: "thread" | "as
 /** Watches for the draw of the open's result once its data is there. The reading pane also calls
  *  this with no data for a thread, so each ready call holds its own count until its cleanup.
  *  An empty call cannot clear another call's readiness. The mark names the open's timed read only
- *  where the result is drawn from that read's answer: `response`, the answer the result is drawn
- *  from where that is not `data` itself. */
+ *  where the result is drawn from that read's answer when the mark is sent: `response`, the answer
+ *  the result is drawn from where that is not `data` itself. */
 export function useInboxOpenResult(
   open: InboxOpenTiming | undefined,
   data: object | undefined,
@@ -241,6 +241,13 @@ export function useInboxOpenResult(
 ): void {
   const hasResult = data !== undefined;
   const matchesResponse = hasResult && open?.result === response;
+  // The watch reads this at its mark rather than being armed again when it changes: a stopped
+  // watch that took its frame estimate ends the open there (`waitForInboxOpen`), before the
+  // browser has handed over the paints it already made.
+  const drawnFromAnswer = useRef(matchesResponse);
+  useLayoutEffect(() => {
+    drawnFromAnswer.current = matchesResponse;
+  });
   const generation = useInboxOpenGeneration();
   useLayoutEffect(() => {
     if (open === undefined || !hasResult) return;
@@ -255,8 +262,8 @@ export function useInboxOpenResult(
       open.press,
       inboxOpenResultSelector(threadId, target),
       open.isCurrent,
-      matchesResponse,
+      () => drawnFromAnswer.current,
       inboxOpenPrefix(generation, threadId)
     );
-  }, [generation, hasResult, matchesResponse, open, target, threadId]);
+  }, [generation, hasResult, open, target, threadId]);
 }

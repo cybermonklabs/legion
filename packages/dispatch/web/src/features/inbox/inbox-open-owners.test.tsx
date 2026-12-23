@@ -246,7 +246,13 @@ async function drawThrough(owner: OwnerCase, moment: Moment): Promise<string> {
     if (timed?.name !== "dispatch.inbox.open") throw new Error("The open was not timed");
     screen.now.mockReturnValue(110);
     act(() => {
-      const stop = drawInboxOpenResult(timed, RESULT, () => true, false, first);
+      const stop = drawInboxOpenResult(
+        timed,
+        RESULT,
+        () => true,
+        () => false,
+        first
+      );
       if (stop !== undefined) stops.push(stop);
     });
   };

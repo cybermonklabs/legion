@@ -134,7 +134,7 @@ fi
 if [[ -n $placement ]]; then printf '%s\n\n' "$placement"; fi >"$out/report.md"
 bun e2e/acceptance/inbox-open-press-report.ts "$out" web/dist >>"$out/report.md" 2>"$out/report.err"
 verdict=$?
-tail -c 3000 "$out/report.err"
+cat "$out/report.err"
 cat "$out/report.md"
 if [[ $status -ne 0 ]]; then
   exit 1

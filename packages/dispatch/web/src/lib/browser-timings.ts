@@ -670,18 +670,17 @@ function answeredFields(
 }
 
 /** Watches the result `selector` names for `press`'s open, whose result's identifiers start with
- *  `identifierPrefix`, until its mark. */
+ *  `identifierPrefix`, until its mark, which names the open's answered request where
+ *  `drawnFromAnswer` says the result is drawn from that request's answer. */
 export function drawInboxOpenResult(
   press: NamedInboxPress,
   selector: string,
   isCurrent: () => boolean,
-  matchesResponse: boolean,
+  drawnFromAnswer: () => boolean,
   identifierPrefix: string
 ): (() => void) | undefined {
   const root = document.getElementById("main-content");
   if (root === null || press.marked || !recent(press) || !isCurrent()) return;
-  const request = matchesResponse ? press.request : undefined;
-  const requestStart = matchesResponse ? press.answeredRequestStart : undefined;
   let estimated = false;
   const current = () =>
     !press.marked && stillHere(press.visit) && isCurrent() && (estimated || pressInTime(press));
@@ -697,6 +696,9 @@ export function drawInboxOpenResult(
       // A watch that took its estimate ends the open there however it stops, though the open is
       // no longer current (`waitForInboxOpen`): only a mark already sent holds it back.
       if (estimated ? !press.marked : current()) {
+        const answered = drawnFromAnswer();
+        const request = answered ? press.request : undefined;
+        const requestStart = answered ? press.answeredRequestStart : undefined;
         press.marked = true;
         press.cancelBound?.();
         releaseInboxPaints(press);

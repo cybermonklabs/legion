@@ -13,7 +13,7 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import { act, render, renderHook } from "@testing-library/react";
-import { createElement, type ReactNode, use } from "react";
+import { createElement, type ReactNode, use, useLayoutEffect, useState } from "react";
 
 import { appQueryClient } from "../__tests__/app-query-client";
 import { settle } from "../__tests__/fake-clock";
@@ -29,8 +29,16 @@ import {
 } from "../features/inbox/inbox-open-timing";
 import { useInboxAskRead } from "../features/inbox/inbox-row-reads";
 import type * as BrowserTimings from "./browser-timings";
-import { identifyBrowserUser, startBrowserVisit, timeInboxRead } from "./browser-timings";
+import {
+  holdFirstScreenWithoutContent,
+  identifyBrowserUser,
+  observeBrowserTimings,
+  startBrowserVisit,
+  timeInboxRead,
+} from "./browser-timings";
+import { inboxOpenPrefix } from "./inbox-open-end";
 import type { rumMark } from "./rum";
+import { INBOX_OPEN_BODY_ATTRIBUTE } from "./timing-contract";
 
 /** Moves the harness's held clock (`now`, its `performance.now()`), which starts at 0:
  *  `performance.now()` reads `at`, and every timer due by `at` runs. */
@@ -439,6 +447,7 @@ function MessageThread(): ReactNode {
 interface InboxOpenPage {
   readonly attempts: () => number;
   readonly mark: Mock<typeof rumMark>;
+  readonly paint: (element: Element, renderTime: number) => void;
   readonly pane: HTMLElement;
   readonly refresh: (queryKey: QueryKey) => Promise<void>;
   readonly reselect: (at: number) => Promise<void>;
@@ -450,16 +459,20 @@ interface InboxOpenPage {
  *  its reading pane, which reads the row as the page does: through the Inbox's own hooks, the
  *  page's query client with its two retries 500 ms apart (`appQueryClient`), and the API client's
  *  transport, which times each attempt the open passes its press to. Each attempt takes the next
- *  of `answers`. `cached` fills the page's cache before the press. `to` moves the held clock
- *  inside `act` and lets the read and the pane go on as far as they can. `refresh(queryKey)` asks
- *  for that query again, as an invalidation does (`invalidateQueries`). `reselect(at)` selects the
- *  row `row-2` at `at`, which takes the pane away, and presses `row-1` again at once, while another
- *  view of the ask `row-1` observes its read. */
+ *  of `answers`. `cached` fills the page's cache before the press. On a page with Element Timing
+ *  (`elementTiming`), `paint` hands the page an element's paint at `renderTime`. `to` moves the
+ *  held clock inside `act` and lets the read and the pane go on as far as they can.
+ *  `refresh(queryKey)` asks for that query again, as an invalidation does (`invalidateQueries`).
+ *  `reselect(at)` selects the row `row-2` at `at`, which takes the pane away, and presses `row-1`
+ *  again at once, while another view of the ask `row-1` observes its read. */
 async function withInboxOpen(
   Pane: () => ReactNode,
   answers: readonly ReadAnswer[],
   body: (page: InboxOpenPage) => Promise<void>,
-  cached?: (client: QueryClient) => void
+  {
+    cached,
+    elementTiming = false,
+  }: { cached?: (client: QueryClient) => void; elementTiming?: boolean } = {}
 ): Promise<void> {
   const main = document.createElement("main");
   main.id = "main-content";
@@ -493,10 +506,16 @@ async function withInboxOpen(
     );
   const unmounts: (() => void)[] = [];
   try {
-    // This visit starts no first-screen watcher: no load or press opened it.
+    // This visit starts no first-screen watcher: no load or press opened it, and a page with
+    // Element Timing holds the one its observer's start would arm.
     identifyBrowserUser(undefined);
     Object.defineProperty(document, "hidden", { configurable: true, value: false });
-    history.replaceState(null, "", "/");
+    if (elementTiming) {
+      unmounts.push(holdFirstScreenWithoutContent("inbox"));
+      screen.observe("/", observeBrowserTimings);
+    } else {
+      history.replaceState(null, "", "/");
+    }
     startBrowserVisit("/", "/", "inbox", undefined);
     to(100);
     cached?.(client);
@@ -509,6 +528,7 @@ async function withInboxOpen(
     await body({
       attempts: () => attempts,
       mark: screen.mark,
+      paint: (element, renderTime) => act(() => screen.emit([elementPaint(element, renderTime)])),
       pane,
       refresh: (queryKey) =>
         act(async () => {
@@ -586,6 +606,88 @@ test("an Inbox open whose first attempt answers with its timing ID sends one mea
     await to(20_000);
     expect(mark).toHaveBeenCalledTimes(1);
   });
+});
+
+/** The ask `row-1`'s card, its words tagged for the open, drawn once the open's read has answered,
+ *  as a decision is (`DocumentPane`): its result is the ask its row holds, said to be drawn from
+ *  the read's answer only once `drawnFromRead` is called, as a decision's early form says it once
+ *  it is ready, which can come after the decision drew from its document. */
+function lateAnswerPane() {
+  const row = { ask: { id: "row-1" } };
+  let fromRead = () => {};
+  function Pane(): ReactNode {
+    const { open, thread } = useInboxAskRead("row-1");
+    const [read, setRead] = useState(false);
+    useLayoutEffect(() => {
+      fromRead = () => setRead(true);
+    });
+    useInboxOpenResult(
+      open,
+      thread.data === undefined ? undefined : row,
+      "row-1",
+      "ask",
+      read ? thread.data : undefined
+    );
+    if (thread.data === undefined) return null;
+    return createElement(
+      "div",
+      { "data-ask-card": "row-1", ref: laidOut },
+      createElement(
+        "p",
+        {
+          elementtiming: `${inboxOpenPrefix("0", "row-1")}:question`,
+          [INBOX_OPEN_BODY_ATTRIBUTE]: "",
+          ref: laidOut,
+        },
+        "Ready?"
+      )
+    );
+  }
+  return { Pane, drawnFromRead: () => act(() => fromRead()) };
+}
+
+// The browser can hand over a paint tens of milliseconds after it made it, so a stop of the watch
+// once it took its frame estimate would end the open there, before that paint arrives. A result
+// said to be drawn from the open's read only after that estimate stops no watch: the open ends at
+// its paint, and names the read it was drawn from by then.
+test("an Inbox open whose result is said to be drawn from its read after its frame estimate ends at its paint, naming that read", async () => {
+  const timingId = "0d5b1f7e-8c1a-4f53-9a0e-6f2c1b9d4e21";
+  const first = Promise.withResolvers<Response>();
+  const { Pane, drawnFromRead } = lateAnswerPane();
+  await withInboxOpen(
+    Pane,
+    [first.promise],
+    async ({ mark, paint, pane, runFrame, to }) => {
+      first.resolve(Response.json(ASK, { headers: { [DISPATCH_TIMING_ID_HEADER]: timingId } }));
+      await to(400);
+      runFrame(500);
+      runFrame(516);
+      await to(530);
+      drawnFromRead();
+      await to(560);
+      expect(mark).not.toHaveBeenCalled();
+      const question = pane.querySelector("[data-ask-card] p");
+      if (question === null) throw new Error("The card's question is not drawn.");
+      paint(question, 520);
+      expect(mark.mock.calls).toEqual([
+        [
+          "dispatch.inbox.open",
+          {
+            duration_ms: 420,
+            element_timing: "supported",
+            estimate_ms: 416,
+            press_to_mark_ms: 460,
+            render_source: "element",
+            request_id: timingId,
+            request_ms: 300,
+            request_route: "/api/v1/asks/{id}",
+            request_start_ms: 0,
+          },
+        ],
+      ]);
+    },
+    { elementTiming: true }
+  );
 });
 
 test("an Inbox open whose first attempt answers with no timing ID names no request in its measured mark, only the attempt's start", async () => {
@@ -843,7 +945,7 @@ test.each(["its own read", "the cache"] as const)(
         await to(20_000);
         expect(mark).toHaveBeenCalledTimes(1);
       },
-      own ? undefined : cachedList(WITH_ROOT, false)
+      { cached: own ? undefined : cachedList(WITH_ROOT, false) }
     );
   }
 );
@@ -895,7 +997,7 @@ test.each(["still out at its bound", "refused to the end"] as const)(
         await to(20_000);
         expect(mark).toHaveBeenCalledTimes(out ? 1 : 0);
       },
-      cachedList(WITHOUT_ROOT, true)
+      { cached: cachedList(WITHOUT_ROOT, true) }
     );
   }
 );
@@ -980,7 +1082,7 @@ test.each(["an Inbox open", "a comment"] as const)(
             press,
             `[data-open="${open}"]`,
             () => true,
-            false,
+            () => false,
             String(open)
           );
         }

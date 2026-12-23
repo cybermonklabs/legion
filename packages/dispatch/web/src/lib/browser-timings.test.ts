@@ -1277,6 +1277,8 @@ let nativeOpenCase = 0;
 /** The prefix of the identifiers the selected thread's result carries in this file's opens. */
 const PREFIX = inboxOpenPrefix("1", "row-1");
 const OPEN_RESULT = '#inbox-pane [data-inbox-thread="row-1"]';
+/** Says the result is drawn from no answered read of its open (`drawInboxOpenResult`). */
+const NO_READ = () => false;
 
 /** The identifier of the result's part `part` under the open's prefix. */
 function tag(part: string): string {
@@ -1401,7 +1403,7 @@ test.each([
       result.removeAttribute("data-inbox-thread");
       const attribute = target.slice(1, target.indexOf("="));
       result.setAttribute(attribute, "row-1");
-      timings.drawInboxOpenResult(press, `#inbox-pane ${target}`, () => true, false, PREFIX);
+      timings.drawInboxOpenResult(press, `#inbox-pane ${target}`, () => true, NO_READ, PREFIX);
       to(250);
       screen.emit([elementPaint(content, 240)]);
       expect(screen.mark.mock.calls).toEqual([
@@ -1421,7 +1423,7 @@ test.each([
 
 test("an Inbox open waits past its frame estimate for native content paint and keeps the estimate diagnostic", async () => {
   await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(216);
     frame(232);
     expect(screen.mark).not.toHaveBeenCalled();
@@ -1446,7 +1448,7 @@ test("an Inbox open waits past its frame estimate for native content paint and k
 
 test("an Inbox open takes a native paint the browser made but had not delivered when its estimate timer fires", async () => {
   await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(216);
     frame(232);
     screen.queue([elementPaint(content, 300)]);
@@ -1531,7 +1533,7 @@ test.each([
   "an Inbox open rejects $wrong as native content, bounds its missing-entry wait and names the entry's check",
   async ({ wrong, entry: rejected, incomplete, targets, unpainted, bound }) => {
     await withNativeInboxOpen(({ timings, press, content, result, pane, screen, frame, to }) => {
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       if (wrong === "outside the result") pane.append(content);
       if (wrong === "no elementtiming") content.removeAttribute("elementtiming");
       if (wrong === "previous selection") {
@@ -1593,7 +1595,7 @@ test("an Inbox open's native mark names no missed paint, though the watch turned
     stray.textContent = "A paragraph of the pane outside the result";
     stray.setAttribute("elementtiming", tag("stray"));
     pane.append(stray);
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(216);
     frame(232);
     to(250);
@@ -1623,7 +1625,7 @@ test("an Inbox open's missed-paint record keeps at most twenty entries and count
     list.setAttribute("elementtiming", "inbox-content");
     list.getBoundingClientRect = () => new DOMRect(0, 50, 200, 20);
     result.append(list);
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     to(250);
     screen.emit([
       ...Array.from({ length: 25 }, (_, index) => paintedOutOfView(content, 101 + index)),
@@ -1657,7 +1659,7 @@ test.each([
   async ({ platform }) => {
     await withNativeInboxOpen(
       ({ timings, press, screen, frame }) => {
-        timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+        timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
         frame(216);
         frame(232);
         expect(screen.mark.mock.calls).toEqual([
@@ -1689,7 +1691,7 @@ test.each([
   async ({ platform }) => {
     await withNativeInboxOpen(
       ({ timings, press, screen, frame }) => {
-        timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+        timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
         frame(216);
         frame(232);
         expect(screen.mark.mock.calls).toEqual([
@@ -1727,7 +1729,7 @@ test.each([
 test("an Inbox open whose missed-paint record throws where support is unknown still ends at its estimate, and reports the failure", async () => {
   await withNativeInboxOpen(
     ({ timings, press, screen, frame }) => {
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       frame(216);
       // Only the record reads the page's count of layout changes once the watch has armed.
       const counted = Object.getOwnPropertyDescriptor(BrowserDraws.prototype, "layoutChanges");
@@ -1785,7 +1787,7 @@ test.each([
   async ({ abandoned, pressToMark, checks, received, ...view }) => {
     await withNativeInboxOpen(({ timings, press, screen, content, frame, to }) => {
       let current = true;
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => current, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => current, NO_READ, PREFIX);
       frame(216);
       frame(232);
       expect(screen.mark).not.toHaveBeenCalled();
@@ -1844,7 +1846,7 @@ test.each([
   async ({ left, pressToMark }) => {
     await withNativeInboxOpen(async ({ timings, press, result, screen, frame, to }) => {
       let current = true;
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => current, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => current, NO_READ, PREFIX);
       frame(216);
       frame(232);
       to(500);
@@ -1890,7 +1892,7 @@ test.each([
 test("an Inbox open left while its result draws again after its frame estimate has a lower bound no lower than staying would have taken by then", async () => {
   await withNativeInboxOpen(async ({ timings, press, result, screen, frame, to }) => {
     let current = true;
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => current, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => current, NO_READ, PREFIX);
     frame(216);
     frame(232);
     to(500);
@@ -1917,7 +1919,7 @@ test("an Inbox open left while its result draws again after its frame estimate h
 test("an Inbox result estimated just before the press bound remains a missing observation, not a late-content bound", async () => {
   await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
     to(14_900);
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(14_916);
     frame(14_932);
     to(15_100);
@@ -1996,7 +1998,7 @@ test.each(["visible", "offscreen", "folded"] as const)(
       control.textContent = "Reply";
       control.getBoundingClientRect = () => new DOMRect(0, 100, 200, 40);
       result.append(reply, control);
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       frame(216);
       frame(232);
       to(250);
@@ -2038,7 +2040,7 @@ test.each(["pending", "untagged", "never eligible"] as const)(
       text.getBoundingClientRect = () => new DOMRect(0, 50, 200, 40);
       reply.append(text);
       result.append(reply);
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       frame(216);
       frame(232);
       to(250);
@@ -2106,7 +2108,7 @@ test("an Inbox open whose body formats after the second a native paint is waited
     text.getBoundingClientRect = () => new DOMRect(0, 50, 200, 40);
     reply.append(text);
     result.append(reply);
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(216);
     frame(232);
     to(250);
@@ -2139,7 +2141,7 @@ test("an Inbox open whose body formats after the second a native paint is waited
 // for a native paint again once it is drawn, rather than its estimate a second after the bound.
 test("an Inbox open whose result draws again after its frame bound waits for the redrawn body's paint", async () => {
   await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(216);
     frame(232);
     const reply = document.createElement("div");
@@ -2188,7 +2190,7 @@ test("an Inbox open completed by a change no watch counted ends at its native pa
     text.getBoundingClientRect = () => new DOMRect(0, replyTop, 200, 40);
     reply.append(text);
     result.append(reply);
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(216);
     frame(232);
     to(250);
@@ -2215,7 +2217,7 @@ test("an Inbox open completed by a change no watch counted ends at its native pa
 // and is drawn just before the estimate timer still gets a whole wait for its paint.
 test("an Inbox open whose result is drawn again just before its estimate timer waits a whole wait from that draw", async () => {
   await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(216);
     frame(232);
     to(700);
@@ -2259,7 +2261,7 @@ test("an Inbox open whose result is drawn again just before its estimate timer w
 // bound, never at an estimate.
 test("an Inbox open whose result is still incomplete at its bound ends over its bound, not at an estimate", async () => {
   await withNativeInboxOpen(async ({ timings, press, result, screen, frame, to }) => {
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(216);
     frame(232);
     result.append(pendingReply());
@@ -2372,14 +2374,14 @@ test("a comment whose bound's timer fires while the clock reads short of the bou
 // end a result still incomplete at the bound, once.
 test("an Inbox open armed again after a frame bound ends over its bound when its result is still incomplete there", async () => {
   await withNativeInboxOpen(async ({ timings, press, result, screen, frame, to }) => {
-    const first = timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    const first = timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(216);
     frame(232);
     result.append(pendingReply());
     await mutationsDelivered();
     frame(250);
     first?.();
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(266);
     to(15_099);
     expect(screen.mark).not.toHaveBeenCalled();
@@ -2391,7 +2393,7 @@ test("an Inbox open armed again after a frame bound ends over its bound when its
 
 test("an Inbox open armed again after a frame bound ends over its bound when a frame passes the bound before its timer", async () => {
   await withNativeInboxOpen(async ({ timings, press, result, screen, frame, to }) => {
-    const first = timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    const first = timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(216);
     frame(232);
     const reply = pendingReply();
@@ -2399,7 +2401,7 @@ test("an Inbox open armed again after a frame bound ends over its bound when a f
     await mutationsDelivered();
     frame(250);
     first?.();
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(266);
     to(14_800);
     reply.append(document.createTextNode(" still formatting"));
@@ -2414,14 +2416,14 @@ test("an Inbox open armed again after a frame bound ends over its bound when a f
 // markOverBound holds an early call: the watch's own bound timer can fire short of the bound.
 test("an Inbox open armed again after a frame bound whose timer fires while the clock reads short of the bound ends over its bound only at the bound", async () => {
   await withNativeInboxOpen(async ({ timings, press, result, screen, frame, to }) => {
-    const first = timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    const first = timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(216);
     frame(232);
     result.append(pendingReply());
     await mutationsDelivered();
     frame(250);
     first?.();
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(266);
     to(15_100, 15_099.5);
     expect(screen.mark).not.toHaveBeenCalled();
@@ -2465,7 +2467,7 @@ test.each([
   async ({ armedAt, stopAt, drawsAgain, estimate, commit, lower, pressToMark }) => {
     await withNativeInboxOpen(({ timings, press, screen, frame, to }) => {
       to(armedAt);
-      const stop = timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      const stop = timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       frame(armedAt + 16);
       frame(armedAt + 32);
       to(stopAt);
@@ -2473,7 +2475,7 @@ test.each([
       stop?.();
       if (drawsAgain) {
         expect(
-          timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX)
+          timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX)
         ).toBeUndefined();
       }
       expect(screen.mark.mock.calls).toEqual([
@@ -2512,7 +2514,7 @@ test.each([
 test("an Inbox open whose frame estimate falls at its bound ends over its bound", async () => {
   await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
     to(14_900);
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(14_916);
     content.getBoundingClientRect = () => {
       screen.now.mockReturnValue(15_100);
@@ -2533,8 +2535,8 @@ test("an Inbox open whose frame estimate falls at its bound ends over its bound"
 test("an Inbox open whose watch stops while another of its watches waits past its frame estimate ends at that watch's paint", async () => {
   await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
     to(14_900);
-    const stop = timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    const stop = timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(14_916);
     frame(14_932);
     to(15_000);
@@ -2558,7 +2560,7 @@ test("an Inbox open whose watch stops while another of its watches waits past it
 
 test("an Inbox open whose native-wait decision throws while its result draws waits on, and ends over its bound", async () => {
   await withNativeInboxOpen(async ({ timings, press, result, screen, frame, to }) => {
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(216);
     frame(232);
     const reply = pendingReply();
@@ -2593,7 +2595,7 @@ test("an Inbox open whose native-wait decision throws while its result draws wai
 // carries the record of why no native paint ended it, with the open's lower bound.
 test("an Inbox open whose native-wait decision throws once its result is drawn ends at its estimate with its missed paint and lower bound", async () => {
   await withNativeInboxOpen(async ({ timings, press, content, screen, frame, to }) => {
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(216);
     frame(232);
     const read = content.getBoundingClientRect;
@@ -2653,7 +2655,7 @@ test("an Inbox open armed after its result painted ends at that paint", async ()
   await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
     screen.emit([elementPaint(content, 150)]);
     to(250);
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(266);
     expect(screen.mark.mock.calls).toEqual([
       [
@@ -2677,7 +2679,7 @@ test("an Inbox open armed after its result was put into the page again does not 
     result.append(content);
     await mutationsDelivered();
     to(250);
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(266);
     frame(282);
     to(1_282);
@@ -2704,7 +2706,7 @@ test.each([
         paint === "before the press" ? elementPaint(content, 90) : paintedOutOfView(content, 150),
       ]);
       to(250);
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       frame(266);
       frame(282);
       to(1_282);
@@ -2827,7 +2829,7 @@ test("an Inbox open with a stand-in in view and no body shown yet takes no frame
       later.setAttribute(INBOX_OPEN_LATER_ATTRIBUTE, "");
       later.getBoundingClientRect = () => new DOMRect(0, 50, 200, 40);
       result.append(later);
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       frame(216);
       frame(232);
       to(1_300);
@@ -2876,7 +2878,7 @@ test.each([
         holder.setAttribute(attribute, "");
         holder.getBoundingClientRect = () => new DOMRect(0, 50, 200, 40);
         result.append(holder);
-        timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+        timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
         frame(216);
         frame(232);
         to(1_300);
@@ -2909,7 +2911,7 @@ test("an Inbox open whose picture is still loading takes no frame bound, and com
     picture.getBoundingClientRect = () => new DOMRect(0, 0, 200, 40);
     content.removeAttribute("elementtiming");
     content.replaceChildren(picture);
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(216);
     frame(232);
     to(1_400);
@@ -2941,7 +2943,7 @@ test.each(["completes", "is cancelled"] as const)(
       const added = spyOn(root, "addEventListener");
       const removed = spyOn(root, "removeEventListener");
       try {
-        const cancel = timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+        const cancel = timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
         const types = ["load", "error", "transitionend", "animationend"];
         const listeners = types.map(
           (type) =>
@@ -2991,7 +2993,7 @@ test("an Inbox open ends where the shared end rule says, whether or not the lab'
         reply.getBoundingClientRect = () => new DOMRect(0, 50, 200, 40);
         result.append(reply);
         await mutationsDelivered();
-        timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+        timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
         frame(216);
         frame(232);
         const entries = [
@@ -3053,7 +3055,7 @@ async function snippetWithdrawn({
   const reply = pendingReply();
   result.append(reply);
   await mutationsDelivered();
-  timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+  timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
   frame(216);
   to(230);
   screen.emit([elementPaint(content, 220)]);
@@ -3123,7 +3125,7 @@ test("a paragraph put back after its snippet is withdrawn and never painted agai
 test("an Inbox open with no demanded element in view is a missing observation that says so", async () => {
   await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
     content.textContent = "";
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(216);
     frame(232);
     to(250);
@@ -3179,7 +3181,7 @@ test("an Inbox open ends at what is shown though another body's box reaches into
         : []) as unknown as DOMRectList;
     });
     try {
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       frame(216);
       frame(232);
       to(250);
@@ -3231,7 +3233,7 @@ test("an Inbox open reads no block of a body below the fold, on any pass", async
     });
     reply.append(...blocks);
     result.append(reply);
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(216);
     frame(232);
     to(250);
@@ -3267,7 +3269,7 @@ test("an entry of another selection's identifier never ends the open", async () 
     kept.setAttribute("elementtiming", inboxOpenIdentifier(inboxOpenPrefix("0", "row-1"), "reply"));
     kept.getBoundingClientRect = () => new DOMRect(0, 50, 200, 40);
     result.append(kept);
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(216);
     frame(232);
     to(270);
@@ -3302,7 +3304,7 @@ test.each([
     await withNativeInboxOpen(({ timings, press, pane, content, screen, frame, to }) => {
       let top = 900;
       content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       to(210);
       screen.emit([paintedOutOfView(content, 205)]);
       to(300);
@@ -3393,7 +3395,7 @@ test.each([
       const lead = readingColumn(pane);
       let top = 900;
       content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       to(210);
       screen.emit([paintedOutOfView(content, 205)]);
       to(250);
@@ -3441,7 +3443,7 @@ test.each([
       const lead = readingColumn(pane);
       let top = 900;
       content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       to(210);
       screen.emit([paintedOutOfView(content, 205)]);
       to(250);
@@ -3477,7 +3479,7 @@ test("a reader's wheel after the reading column's content grew and was painted n
     const lead = readingColumn(pane);
     let top = 900;
     content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     to(210);
     screen.emit([paintedOutOfView(content, 205)]);
     to(250);
@@ -3516,7 +3518,7 @@ test("the browser's anchoring made before a frame the watch samples and heard af
     const lead = readingColumn(pane);
     let top = 900;
     content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     to(210);
     screen.emit([paintedOutOfView(content, 205)]);
     to(250);
@@ -3591,7 +3593,7 @@ test.each(["textarea", "content-editable box"] as const)(
       pane.prepend(lead, between, field);
       let top = 900;
       content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       to(210);
       screen.emit([paintedOutOfView(content, 205)]);
       to(250);
@@ -3634,7 +3636,7 @@ test("an anchoring scroll after the deepest box the reading column showed was re
     pane.prepend(outer);
     let top = 900;
     content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     to(210);
     screen.emit([paintedOutOfView(content, 205)]);
     to(250);
@@ -3672,7 +3674,7 @@ test("the browser's clamp of a reading column whose content got shorter names ne
     Object.defineProperty(pane, "scrollHeight", { configurable: true, value: 2_000 });
     let top = 900;
     content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     to(210);
     screen.emit([paintedOutOfView(content, 205)]);
     to(250);
@@ -3715,7 +3717,7 @@ test.each([
       if (field === "ambiguous_scroll") readingColumn(pane);
       let top = 900;
       content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       to(202);
       if (field === "reader_resize") {
         window.dispatchEvent(new Event("resize"));
@@ -3757,7 +3759,7 @@ test("an act after the out-of-view paint is recorded as its cause over one made 
   await withNativeInboxOpen(({ timings, press, result, pane, content, screen, frame, to }) => {
     let top = 900;
     content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     to(202);
     pane.dispatchEvent(new Event("wheel", { bubbles: true }));
     result.dispatchEvent(new Event("scroll"));
@@ -3785,7 +3787,7 @@ test("a reader's scroll after an out-of-view paint's paint phase and before its 
   await withNativeInboxOpen(({ timings, press, pane, content, screen, frame, to }) => {
     let top = 900;
     content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     to(204);
     pane.dispatchEvent(new Event("wheel", { bubbles: true }));
     pane.dispatchEvent(new Event("scroll"));
@@ -3818,7 +3820,7 @@ test("a scroll heard before the open's first frame, after its commit replaced wh
     const drawn = document.createElement("div");
     layOut(drawn, 400, 40);
     before.replaceWith(drawn);
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     to(210);
     screen.emit([paintedOutOfView(content, 205)]);
     pane.scrollTop += 50;
@@ -3860,7 +3862,7 @@ test("a reader's wheel after the reading column's content grew before the open's
     lead.lift(50);
     pane.dispatchEvent(new Event("scroll"));
     to(210);
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(216);
     frame(232);
     to(1_232);
@@ -3902,7 +3904,7 @@ test("the forced anchoring sequence's two anchoring scrolls name neither the rea
     pane.prepend(body);
     let top = 900;
     content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     to(210);
     screen.emit([paintedOutOfView(content, 205)]);
     to(250);
@@ -4008,7 +4010,7 @@ test("the browser's anchoring after the commit's placement and before the first 
     content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
     moveTheBox(pane, 10);
     pane.dispatchEvent(new Event("scroll"));
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     moveTheBox(pane, 1_250);
     await mutationsDelivered();
     to(203);
@@ -4089,7 +4091,7 @@ test.each([
       content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
       moveTheBox(pane, 10);
       pane.dispatchEvent(new Event("scroll"));
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       await mutationsDelivered();
       to(202);
       moveTheBox(pane, 1_250);
@@ -4132,7 +4134,7 @@ test("the browser's anchoring after the page moved the reading column ahead of t
     content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
     moveTheBox(pane, 10);
     pane.dispatchEvent(new Event("scroll"));
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     await mutationsDelivered();
     to(216);
     moveTheBox(pane, 1_250);
@@ -4206,7 +4208,7 @@ test.each([
       content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
       moveTheBox(pane, 10);
       pane.dispatchEvent(new Event("scroll"));
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       await mutationsDelivered();
       to(202);
       moveTheBox(pane, 1_250);
@@ -4247,7 +4249,7 @@ test("the browser's anchoring to the box after one it no longer anchors to names
     content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
     moveTheBox(pane, 10);
     pane.dispatchEvent(new Event("scroll"));
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     moveTheBox(pane, 1_250);
     await mutationsDelivered();
     to(207);
@@ -4301,7 +4303,7 @@ test.each([
       pane.prepend(...boxes, next);
       let top = 900;
       content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       to(210);
       screen.emit([paintedOutOfView(content, 205)]);
       to(250);
@@ -4347,7 +4349,7 @@ test("the browser's anchoring to an absolutely positioned box placed inside the 
     pane.prepend(holder);
     let top = 900;
     content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     to(210);
     screen.emit([paintedOutOfView(content, 205)]);
     to(250);
@@ -4392,7 +4394,7 @@ test("the browser's anchoring to a box spilling out of one above the view names 
     pane.prepend(short, next);
     let top = 900;
     content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     to(210);
     screen.emit([paintedOutOfView(content, 205)]);
     to(250);
@@ -4428,7 +4430,7 @@ test.each([
     await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
       let top = 900;
       content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       to(210);
       screen.emit([paintedOutOfView(content, 205)]);
       to(300);
@@ -4549,7 +4551,7 @@ test("a reply painted below the fold and moved into view by the page's layout en
     await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
       const { formatShorter, reply, words } = replyUnderAFormattingOne(result);
       await mutationsDelivered();
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       frame(216);
       to(230);
       screen.emit([elementPaint(content, 220, 210), paintedOutOfView(reply, 220)]);
@@ -4598,7 +4600,7 @@ test("a reply whose box reaches into view while its words still lie below the vi
     await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
       const { formatShorter, place, reply, words } = replyUnderAFormattingOne(result);
       await mutationsDelivered();
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       frame(216);
       to(230);
       screen.emit([elementPaint(content, 220, 210), paintedOutOfView(reply, 220)]);
@@ -4660,7 +4662,7 @@ test.each([
         async ({ timings, press, pane, result, content, screen, frame, to }) => {
           const { formatShorter, place, reply, words } = replyUnderAFormattingOne(result);
           await mutationsDelivered();
-          timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+          timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
           frame(216);
           to(230);
           screen.emit([elementPaint(content, 220, 210), paintedOutOfView(reply, 220)]);
@@ -4699,7 +4701,7 @@ test("an element's first intersection record never counts as its move into view"
     await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
       const { formatShorter, reply, words } = replyUnderAFormattingOne(result);
       await mutationsDelivered();
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       frame(216);
       to(230);
       screen.emit([elementPaint(content, 220, 210), paintedOutOfView(reply, 220)]);
@@ -4732,7 +4734,7 @@ test("a reply moved into view in a frame that painted no entry of the open is a 
     await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
       const { formatShorter, reply, words } = replyUnderAFormattingOne(result);
       await mutationsDelivered();
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       frame(216);
       to(230);
       screen.emit([elementPaint(content, 220, 210), paintedOutOfView(reply, 220)]);
@@ -4785,7 +4787,7 @@ test("a reply moved into view in a frame no change queued is read against that f
       footer.getBoundingClientRect = () => new DOMRect(0, 1_200, 200, 40);
       result.append(later, reply, footer);
       await mutationsDelivered();
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       frame(216);
       to(240);
       screen.emit([elementPaint(content, 240, 230), paintedOutOfView(reply, 240)]);
@@ -4825,7 +4827,7 @@ test("a reader's scroll in the frame that moved a reply into view keeps the open
       async ({ timings, press, pane, result, content, screen, frame, to }) => {
         const { formatShorter, reply, words } = replyUnderAFormattingOne(result);
         await mutationsDelivered();
-        timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+        timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
         frame(216);
         to(230);
         screen.emit([elementPaint(content, 220, 210), paintedOutOfView(reply, 220)]);
@@ -4875,7 +4877,7 @@ test("a reader's scroll while an Inbox open's native wait runs past its bound is
       result.append(reply);
       await mutationsDelivered();
       to(14_900);
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       to(14_910);
       screen.emit([paintedOutOfView(reply, 14_905)]);
       intersections.cross(reply, false, 14_912);
@@ -4930,7 +4932,7 @@ test.each([
           readingColumn(pane);
           const { formatShorter, reply, words } = replyUnderAFormattingOne(result);
           await mutationsDelivered();
-          timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+          timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
           frame(216);
           to(230);
           screen.emit([elementPaint(content, 220, 210), paintedOutOfView(reply, 220)]);
@@ -4970,7 +4972,7 @@ test("a reply's entering-view record from before its latest paint out of view gi
     await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
       const { formatShorter, reply, words } = replyUnderAFormattingOne(result);
       await mutationsDelivered();
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       frame(216);
       to(230);
       screen.emit([elementPaint(content, 220, 210), paintedOutOfView(reply, 220)]);
@@ -5023,7 +5025,7 @@ test("a picture still loading at no size where it lies in view holds the open un
       () => box,
       () => loaded
     );
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(216);
     frame(232);
     to(250);
@@ -5060,7 +5062,7 @@ test.each([
       () => new DOMRect(0, top, 0, 0),
       () => loaded
     );
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
     frame(216);
     frame(232);
     to(250);
@@ -5153,7 +5155,7 @@ test.each([
       async ({ timings, press, result, content, pane, screen, frame, to }) => {
         const release = holding(hold, { content, pane, result });
         await mutationsDelivered();
-        timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+        timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
         frame(216);
         frame(232);
         to(700);
@@ -5305,7 +5307,7 @@ async function withWaitingBody(
       );
       try {
         await mutationsDelivered();
-        timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+        timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
         await body({
           leave: () => {
             Object.defineProperty(document, "hidden", { configurable: true, value: true });
@@ -5457,7 +5459,7 @@ test("an Inbox open whose decision's record in its block holds no question, opti
       );
       try {
         await mutationsDelivered();
-        timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+        timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
         frame(216);
         frame(232);
         to(250);
@@ -5501,7 +5503,7 @@ test.each([
       } else {
         content.append(label);
       }
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
       frame(216);
       frame(232);
       to(1_300);
