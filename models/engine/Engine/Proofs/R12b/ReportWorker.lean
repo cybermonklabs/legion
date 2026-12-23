@@ -305,6 +305,25 @@ private theorem commitCaptured (merge : OpaqueMerge.State) :
       have exactId : 7 = id := of_decide_eq_true (Bool.and_eq_true_iff.mp wrote).1
       exact (atId exactId.symm).elim
 
+def recordedReport (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.State :=
+  let s := afterReboot merge
+  let t := reportAnswerFleet s reportProbe 1
+  reportAnswerState s 6 (if faulty then Audit.restoreObligations s.fleet t else t)
+
+theorem configuredReportAnswerSteps (merge : OpaqueMerge.State) (faulty : Bool) :
+    RuleRunner.Step (rules faulty) (afterReboot merge) .dispatch (.fleet (.base (.work (.answer 6))))
+      (recordedReport merge faulty) := by
+  let s := afterReboot merge
+  obtain ⟨actual, _, wrote, _⟩ :=
+    reportAnswerRecordsExactObligation s reportProbe 1 issue rfl rfl rfl rfl rfl (readyReport merge) rfl rfl
+  obtain ⟨original, mutant⟩ :=
+    nativeReportAnswerSteps reportProbe rfl rfl rfl rfl rfl wrote actual (commitCaptured merge)
+  cases faulty
+  · exact original
+  · exact mutant
+
+#print axioms configuredReportAnswerSteps
+
 theorem configuredReportObligationFork (merge : OpaqueMerge.State) :
     ∃ good bad,
       RuleRunner.Step Original (afterReboot merge) .dispatch (.fleet (.base (.work (.answer 6)))) good ∧
