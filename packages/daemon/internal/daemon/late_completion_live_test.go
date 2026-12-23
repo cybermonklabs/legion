@@ -90,7 +90,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
@@ -100,6 +99,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -191,17 +191,14 @@ type lateAnswer struct {
 	lines  []loggedRecord
 }
 
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestLateCompletionsThroughTheRealLegionToolLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	proveLateCompletionPairing(t, runtime.BackendOmp, "")
 }
 
+//nolint:paralleltest // fixtureenv.Live restores the script's environment outside Bazel, and the proof can set LEGION_E2E_DAEMON_LOG with t.Setenv. Outside Bazel that environment can name LEGION_OMP_PATH; the Bazel run keeps TestMain's guard and its gh stand-in instead of restoring the runner's.
 func TestLateCompletionsThroughTheRealClaudeLegionToolLive(t *testing.T) {
-	// Not parallel: fixtureenv.Live restores the script's environment outside Bazel, and the
-	// proof can set LEGION_E2E_DAEMON_LOG with t.Setenv. Outside Bazel that environment can name
-	// LEGION_OMP_PATH; the Bazel run keeps TestMain's guard and its gh stand-in instead of
-	// restoring the runner's.
 	if os.Getenv("LEGION_TEST_BUILD_BAZEL") == "" {
 		fixtureenv.Live(t)
 	}
@@ -555,7 +552,7 @@ func (r *lateCompletionLive) seed() {
 	ctx := context.Background()
 	listed := r.dispatch.issue(r.key)
 	engine := workflow.New(r.records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, r.st.Pool(), "the late completion's seed", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
 			Title: listed.Title, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",

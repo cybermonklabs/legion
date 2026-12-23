@@ -14,9 +14,6 @@ go_library(
 
 go_test(
     name = "testexec_test",
-    srcs = [
-        "startmark_test.go",
-        "testexec_test.go",
-    ],
+    srcs = ["testexec_test.go"],
     embed = [":testexec"],
 )

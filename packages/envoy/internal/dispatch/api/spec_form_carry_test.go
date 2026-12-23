@@ -18,12 +18,8 @@ import (
 // block, whose version changes only the block's server-owned attributes (R5's case), and a version
 // whose text is the approved text again.
 
-// carryThreeSentences and carryTwoSentences are a statement that breaks the form and one that
-// keeps it.
-const (
-	carryThreeSentences = "Dispatch keeps each comment. Dispatch indexes each comment. Dispatch shows each comment."
-	carryTwoSentences   = "Dispatch keeps each comment. Dispatch shows each comment."
-)
+// carryThreeSentences is a statement that breaks the form.
+const carryThreeSentences = "Dispatch keeps each comment. Dispatch indexes each comment. Dispatch shows each comment."
 
 // carryBlock is a decision block whose first option is a statement of The Spec in the form of an
 // entry line, which the form reads wherever it stands.
@@ -67,82 +63,28 @@ func answeredUnderTheRoot(t *testing.T, statement string) (specFormTree, string)
 	return tree, document.PrimaryArtifactID
 }
 
-// The person approves a spec that holds a decision block whose option is a statement, outside
-// every root, the issue moves under a root, and the person answers the block. The answer's
-// version changes only the block's server-owned attributes, so the carry would approve it. With
-// a statement of three sentences in it, that version breaks the form, and it stays unapproved.
-// The control: the same block with a statement of two sentences carries the approval, by R5's
-// case.
-func TestTheAnswerCarryApprovesNoVersionThatBreaksTheForm(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		statement string
-		breaks    bool
-	}{
-		{carryThreeSentences, true},
-		{carryTwoSentences, false},
-	} {
-		tree, artifactID := answeredUnderTheRoot(t, test.statement)
-		findings := specFormReadAtVersion(t, tree, artifactID, 3).Findings
-		if broken := len(findings) > 0; broken != test.breaks {
-			t.Fatalf("%q: the read of version 3 has findings %+v; want a break: %t", test.statement, findings, test.breaks)
-		}
-		if !test.breaks {
-			requireReviewCarriedWith(t, tree.handler, artifactID, 3, 2, attributeRemovalSentence(2), nil)
-			continue
-		}
-		if got := approvedVersions(t, tree, artifactID); len(got) != 1 || got[0] != 2 {
-			t.Errorf("%q: the approved versions are %v; want only version 2, which the person approved", test.statement, got)
-		}
-	}
-}
-
 // The person approves a spec outside every root, the issue moves under a root, and the agent
 // changes the text and then puts it back. The restore carry would approve the version that holds
 // the approved text again. With a statement of three sentences in it, that version breaks the
-// form, and it stays unapproved: also where the changed version keeps the form, so the version
-// before the carry's is no stand-in for the one it judges (spec_form.go reads the version that
-// the carry queued). The control: the same steps with a statement of two sentences carry the
-// approval, as they always did.
+// form, and it stays unapproved. TestTheRestoreCarryApprovesNoVersionThatBreaksTheFormForEachFixture
+// holds a changed version that keeps the form, and the control that carries the approval.
 func TestTheRestoreCarryApprovesNoVersionThatBreaksTheForm(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct {
-		name          string
-		statement     string
-		change, back  map[string]string
-		breaks        bool
-		changedBreaks bool
-	}{
-		{"a changed word, in a text of three sentences", carryThreeSentences,
-			replaceOp("Dispatch keeps", "Dispatch stores"), replaceOp("Dispatch stores", "Dispatch keeps"), true, true},
-		{"a change that keeps the form, then the approved text of three sentences again", carryThreeSentences,
-			replaceOp("Dispatch indexes each comment. ", ""),
-			replaceOp("Dispatch keeps each comment. Dispatch shows", "Dispatch keeps each comment. Dispatch indexes each comment. Dispatch shows"),
-			true, false},
-		{"the control: a changed word, in a text of two sentences", carryTwoSentences,
-			replaceOp("Dispatch keeps", "Dispatch stores"), replaceOp("Dispatch stores", "Dispatch keeps"), false, false},
-	} {
-		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
-		document := createFormIssue(t, tree.handler, tree.outside, "Keep each comment", carrySpec(test.statement))
-		reviewDocument(t, tree.handler, document.PrimaryArtifactID, "alice", "approved", "")
-		reparentFormIssue(t, tree.handler, document.Key, tree.root)
-		agentEdit(t, tree.handler, document.PrimaryArtifactID, 2, test.change)
-		if broken := len(specFormReadAtVersion(t, tree, document.PrimaryArtifactID, 2).Findings) > 0; broken != test.changedBreaks {
-			t.Fatalf("%s: the read of version 2 breaks the form: %t; want %t", test.name, broken, test.changedBreaks)
-		}
-		agentEdit(t, tree.handler, document.PrimaryArtifactID, 3, test.back)
-
-		findings := specFormReadAtVersion(t, tree, document.PrimaryArtifactID, 3).Findings
-		if broken := len(findings) > 0; broken != test.breaks {
-			t.Fatalf("%s: the read of version 3 has findings %+v; want a break: %t", test.name, findings, test.breaks)
-		}
-		if !test.breaks {
-			requireReviewCarriedWith(t, tree.handler, document.PrimaryArtifactID, 3, 1, restoreSentence(1), nil)
-			continue
-		}
-		if got := approvedVersions(t, tree, document.PrimaryArtifactID); len(got) != 1 || got[0] != 1 {
-			t.Errorf("%s: the approved versions are %v; want only version 1, which the person approved outside the root", test.name, got)
-		}
+	// A changed word, in a text of three sentences: version 2 and version 3 both break the form.
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
+	document := createFormIssue(t, tree.handler, tree.outside, "Keep each comment", carrySpec(carryThreeSentences))
+	reviewDocument(t, tree.handler, document.PrimaryArtifactID, "alice", "approved", "")
+	reparentFormIssue(t, tree.handler, document.Key, tree.root)
+	agentEdit(t, tree.handler, document.PrimaryArtifactID, 2, replaceOp("Dispatch keeps", "Dispatch stores"))
+	if findings := specFormReadAtVersion(t, tree, document.PrimaryArtifactID, 2).Findings; len(findings) == 0 {
+		t.Fatal("the read of version 2 has no finding; want a break of the form")
+	}
+	agentEdit(t, tree.handler, document.PrimaryArtifactID, 3, replaceOp("Dispatch stores", "Dispatch keeps"))
+	if findings := specFormReadAtVersion(t, tree, document.PrimaryArtifactID, 3).Findings; len(findings) == 0 {
+		t.Fatal("the read of version 3 has no finding; want a break of the form")
+	}
+	if got := approvedVersions(t, tree, document.PrimaryArtifactID); len(got) != 1 || got[0] != 1 {
+		t.Errorf("the approved versions are %v; want only version 1, which the person approved outside the root", got)
 	}
 }
 

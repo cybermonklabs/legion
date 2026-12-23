@@ -14,12 +14,9 @@ import (
 type InProcessServer = testnatsinprocess.Server
 
 // StartInProcess runs a nats-server with JetStream of t's own inside the test process, shut down
-// and its store removed when t ends, and returns it with its client URL. It is the server a
-// forced-order test of the daemon holds: packages/envoy/scripts/forced-order.sh -C packages/daemon
-// builds the test binary with a nats-server that carries the hold points
-// (testnatsinprocess.Hook), which no release binary can. It links the nats-server the module
-// requires, v2.15.4, the version the clustered hub runs, and is the test's alone, so none of URL's
-// reset, leak check or one-test-at-a-time hold applies to it.
+// and its store removed when t ends, and returns it with its client URL. It links the nats-server
+// the module requires, v2.15.4, the version the clustered hub runs, and is the test's alone, so
+// none of URL's reset, leak check or one-test-at-a-time hold applies to it.
 func StartInProcess(t testing.TB) (*InProcessServer, string) {
 	t.Helper()
 	return testnatsinprocess.Start(t)
@@ -98,7 +95,6 @@ func StartAnnouncing(t testing.TB, version string) (*InProcessServer, string) {
 }
 
 // ServerVersion is the version of the nats-server this test binary links and the in-process
-// servers run: v2.15.4, as the module requires, which is the release
-// packages/envoy/scripts/forced-order.sh builds the binary against. A test whose
-// rows differ by release names each row by it (testnatsinprocess.ServerVersion).
+// servers run: v2.15.4, as the module requires. A test whose rows differ by release names each row
+// by it (testnatsinprocess.ServerVersion).
 func ServerVersion() string { return testnatsinprocess.ServerVersion() }
