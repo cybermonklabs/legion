@@ -1,15 +1,11 @@
-// Frame parser, record-key classifier, and JSON count report for the test-only one-module
-// evaluation counter (`test/one-module-copy.ts`, `extensions/legion-one-module-omp.test.ts`).
 import { mkdir, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import type { OneModuleCopy, UnobservedLinkedPopulation } from "./one-module-copy";
 
-/** Environment variable naming the path where P1 writes the JSON count report before asserting. */
 export const COUNT_REPORT = "LEGION_TEST_COUNT_REPORT";
 
-/** One JSON line an instrumented copied executable file appends on evaluation. */
 export const EvaluationLine = z.object({
   file: z.string(),
   pid: z.number(),
@@ -17,10 +13,8 @@ export const EvaluationLine = z.object({
 });
 export type EvaluationLine = z.infer<typeof EvaluationLine>;
 
-/** Context key family for Oh My Pi's extension module loader (both share one numeric rank). */
 export type ContextKeyFamily = "mtime" | "omp-context";
 
-/** Classification of a parsed evaluating record's query key. */
 export type RecordKey =
   | {
       readonly kind: "context";
@@ -40,7 +34,6 @@ export type RecordKey =
       readonly key: string;
     };
 
-/** Result of parsing an evaluating record's raw error-frame text. */
 export type ParsedFrame =
   | {
       readonly ok: true;
@@ -59,8 +52,6 @@ const ERROR_HEADER = /^Error(?::|\s|$)/;
 const TRAILING_LINE_COL = /:\d+(?::\d+)?$/;
 const DIGITS_ONLY = /^\d+$/;
 
-/** Extracts the record location from a single trimmed stack frame line, with or without `at `,
- *  optional `async `, and optional `<fn> (<location>)` wrapper. */
 function extractRawLocation(frameLine: string): string | undefined {
   let body = frameLine;
   if (body.startsWith("at ")) body = body.slice(3).trimStart();
@@ -78,7 +69,6 @@ function extractRawLocation(frameLine: string): string | undefined {
   return undefined;
 }
 
-/** Classifies the raw query string (everything after `?`, or `null` when `?` is absent). */
 function classifyQuery(rawQuery: string | null): RecordKey {
   if (rawQuery === null) return { kind: "plain" };
   if (rawQuery.length === 0) return { kind: "unrecognized", key: "?" };
@@ -101,11 +91,6 @@ function classifyQuery(rawQuery: string | null): RecordKey {
   return { kind: "unrecognized", key: `?${rawQuery}` };
 }
 
-/**
- * Extracts the evaluating record's location from raw `Error().stack` text or a single frame line,
- * strips trailing `:line:column` (or `:line`), and classifies its record key. Never infers a
- * missing key from surrounding context.
- */
 export function parseEvaluationFrame(rawFrame: string): ParsedFrame {
   const lines = rawFrame
     .replace(/\r\n/g, "\n")
@@ -183,7 +168,6 @@ export function parseEvaluationFrame(rawFrame: string): ParsedFrame {
   return { ok: true, frameLine, location, filePath, key: classifyQuery(rawQuery) };
 }
 
-/** One evaluation classified into a context rank (`?mtime=<n>` or `?omp-context=<n>`). */
 export interface ContextEvaluationRecord {
   readonly family: ContextKeyFamily;
   readonly rank: number;
@@ -191,7 +175,6 @@ export interface ContextEvaluationRecord {
   readonly frameLine: string;
 }
 
-/** One evaluation classified as plain (no query) or native asset (`?omp-native-import`). */
 export interface KeyedLocationRecord {
   readonly file: string;
   readonly location: string;
@@ -199,7 +182,6 @@ export interface KeyedLocationRecord {
   readonly frameLine: string;
 }
 
-/** One evaluation whose frame or key could not be classified, making counts incomplete. */
 export interface IncompleteEvaluationRecord {
   readonly file: string;
   readonly reason: string;
@@ -207,7 +189,6 @@ export interface IncompleteEvaluationRecord {
   readonly rawFrame: string;
 }
 
-/** Per-file summary inside `CountReport`. */
 export interface ObservedFileReport {
   readonly total: number;
   readonly complete: boolean;
@@ -217,7 +198,6 @@ export interface ObservedFileReport {
   readonly incomplete: readonly IncompleteEvaluationRecord[];
 }
 
-/** JSON count report built from the evaluation log and the copy's populations. */
 export interface CountReport {
   readonly pid: number;
   readonly totalLinesInProcess: number;
@@ -250,10 +230,6 @@ export interface BuildCountReportInput {
   readonly unobservedLinked: UnobservedLinkedPopulation;
 }
 
-/**
- * Builds the JSON count report for `pid` from `evaluations` and `copy`. Records are never merged
- * by physical file name, and any unparseable frame or unrecognized key marks `complete: false`.
- */
 export function buildCountReport(input: BuildCountReportInput): CountReport {
   const own = input.evaluations.filter((line) => line.pid === input.pid);
   const foreignPidLines = input.evaluations.length - own.length;
@@ -393,7 +369,6 @@ export function buildCountReport(input: BuildCountReportInput): CountReport {
   };
 }
 
-/** Writes `report` as formatted JSON to `reportPath`, creating parent directories as needed. */
 export async function writeCountReport(reportPath: string, report: CountReport): Promise<void> {
   await mkdir(path.dirname(reportPath), { recursive: true });
   await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");

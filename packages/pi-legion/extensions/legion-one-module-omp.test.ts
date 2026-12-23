@@ -52,45 +52,11 @@ import {
   writeCountReport,
 } from "../test/one-module-counter";
 
-// One extension load evaluates each source file once, on the real Oh My Pi. Its legacy loader
-// imports each entry with `?mtime=<tag>`, a tag of that load, and rewrites each graph file's
-// imports as Bun loads it: on merge-base Oh My Pi, a workspace package imported by name from a
-// file reached by name alone loses the tag, so `packages/envoy-client/src/transport.ts` evaluates
-// twice in one Legion pane (once under the entry's tag and once with no query; dispatch://INFRA-8096).
-// Context-owned source records under the fix use `?mtime=<rank>` or `?omp-context=<rank>`, sharing
-// one numeric rank per extension load.
-//
-// The evidence comes from inside the pane's own process. A separate probe extension would get a
-// load and a tag of its own, so the pane loads a copy of the two entries and of every workspace
-// package they reach (test/one-module-copy.ts), where every copied executable source file carries
-// one kind-neutral appended statement that writes its physical file, `process.pid`, and raw
-// `Error().stack` to `LEGION_TEST_EVAL_LOG` on each evaluation.
-// The second row holds the copy to the checkout: every copied executable file carries its
-// statement, import specifiers and resolutions match the checkout, and each population is inventoried.
-//
-// LEGION_TEST_OMP names the binary, the fork pin in .omp-pin that CI's pi-legion job installs
-// (.github/actions/install-omp). The pane is an ordinary session, with no LEGION_* variable, no
-// ENVOY_URL and no NATS server: module evaluation depends on none of them, and with neither
-// ENVOY_URL nor ENVOY_NATS_URL nor a profile envoy.json the session's Envoy is off
-// (`envoySettings` in packages/envoy-client/src/envoy-settings.ts). A run without the binary skips
-// the pane's row, except on GitHub Actions, where a skip would hide the only run of the check on
-// the host that ships it.
 const omp = process.env.LEGION_TEST_OMP;
 const onActions = process.env.GITHUB_ACTIONS === "true";
 
-// The two pane rows each start a cold Oh My Pi pane, which reads 5-6 s, more than Bun's 5000 ms
-// default. In a builds Job (2 CPUs) on 2026-12-09, on the merge-base Oh My Pi, the count row took
-// 10.2 s (its copy built first) and the asset row, with four scripted turns, 7.0 s. Each takes the
-// guard of the cold role-pane rows
-// (packages/pi-legion/package.json's "//" note), in every mode: `useRowGuard` for the shared wait's
-// deadline, the same value as `test`'s third argument for Bun's row kill, and as the afterEach's own
-// hook timeout, whose raw awaits (killing omp, stopping the stand-in) also outlast 5000 ms under load.
 const COLD_PANE_GUARD_MS = 300_000;
 
-// The copy's row builds the copy when it runs first, checks every copied executable file's
-// appended statement, scans and resolves every import from both sides, and walks linked
-// dependencies outside the copy: 8.4 s in an issue pod (gVisor, shared CPUs) when it builds the copy
-// itself, more than Bun's 5000 ms default. Its guard is well above twice that, for dev-box load.
 const COPY_GUARD_MS = 60_000;
 
 const cleanup: Cleanup = [];
@@ -98,23 +64,17 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 }, COLD_PANE_GUARD_MS);
 
-/** The copy's scratch root, which the file's hooks make and remove. */
 const scratch = temporaryDirectory("legion-one-module-copy-");
-/** Per-row scratch directories for the pane-free counter controls. */
 const counterDirs = temporaryDirectories("legion-counter-control-");
 let built: Promise<OneModuleCopy> | undefined;
 
-/** The copy P1 and P2 share, built into `scratch` by whichever row runs first. */
 function oneModuleCopy(): Promise<OneModuleCopy> {
   built ??= buildOneModuleCopy(scratch);
   return built;
 }
 
-/** The id of the RPC `get_state` request whose answer shows that the pane started. */
 const STATE_REQUEST = "one-module-state";
 
-/** Decodes a context record key (`?mtime=<n>` or `?omp-context=<n>`) from an evaluation line,
- *  failing with a message that prints the key when the frame or key is in neither family. */
 function requireContextKey(
   line: EvaluationLine,
   context: string
@@ -139,33 +99,16 @@ function requireContextKey(
   return { family: parsed.key.family, rank: parsed.key.rank, raw: parsed.key.raw };
 }
 
-/** This file as a timing driver names its rows, from the repository's root. Each pane row hands
- * `observeAction` its own title, the full name the driver selects it by, and asserts on what the
- * action returned once the action's time is recorded. */
 const THIS_FILE = "packages/pi-legion/extensions/legion-one-module-omp.test.ts";
 
-/** What the pane's own process evaluated, read once the pane had answered `get_state` and the
- * evaluation log held a line of each entry from its process: what the row asserts on, and all it
- * asserts on. */
 interface PaneEvaluations {
-  /** The pane's answer to `get_state`. */
   readonly answer: object | undefined;
-  /** The pane's pid. */
   readonly pid: number;
-  /** Every line of the evaluation log from the pane's process. */
   readonly own: readonly EvaluationLine[];
-  /** Each entry's lines among them. */
   readonly entryLines: ReadonlyMap<string, readonly EvaluationLine[]>;
-  /** transport.ts's lines among them. */
   readonly transports: readonly EvaluationLine[];
 }
 
-/**
- * The whole action of the row below, past its preconditions on the copy: starts a pane of the
- * copy's two entries against a stand-in that serves no model, asks it for `get_state`, waits for
- * the answer and for a line of each entry from its process in the evaluation log, reads that log,
- * and writes the count report when LEGION_TEST_COUNT_REPORT names a path. It asserts nothing.
- */
 async function observeTransportEvaluations(
   binary: string,
   copy: OneModuleCopy
@@ -175,7 +118,6 @@ async function observeTransportEvaluations(
     "legion-one-module-omp-",
     cleanup
   );
-  // No turn runs; the profile still needs a model, and none may reach a real one.
   const { base } = serveStandin(cleanup, () => new Response("not served", { status: 404 }));
   await writeStandinProfile(home, base);
   const log = path.join(root, "evaluations.jsonl");
@@ -201,8 +143,6 @@ async function observeTransportEvaluations(
   );
   rpc.send({ id: STATE_REQUEST, type: "get_state" });
 
-  // 1. Collect the pane's own pid and every log line from that pid, for both entries and for
-  //    transport.ts, before decoding any record key.
   const readLog = async (): Promise<EvaluationLine[]> =>
     completeLines(await readFile(log, "utf8").catch(() => "")).map((line) =>
       EvaluationLine.parse(JSON.parse(line))
@@ -233,8 +173,6 @@ async function observeTransportEvaluations(
   );
   const transports = own.filter((line) => line.file === TRANSPORT);
 
-  // 2. Write the count report when LEGION_TEST_COUNT_REPORT names a path, before any assertion,
-  //    so a failing run still leaves the report. The variable changes no assertion.
   const reportPath = process.env[COUNT_REPORT];
   if (reportPath !== undefined && reportPath.length > 0) {
     const unobservedLinked = await unobservedLinkedFiles(copy);
@@ -256,8 +194,6 @@ test.skipIf(omp === undefined && !onActions)(
     if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
     const copy = await oneModuleCopy();
 
-    // The entries whose graph evaluates transport.ts as the loader loads it, by static imports;
-    // the Legion entry's is the graph the row is about.
     const chains = new Map<string, readonly string[]>();
     for (const entry of ENTRIES) {
       const chain = await staticImportChain(copy, entry, TRANSPORT);
@@ -289,7 +225,6 @@ test.skipIf(omp === undefined && !onActions)(
         .map((line) => JSON.stringify(line)),
     ].join("\n");
 
-    // 3. Assert each entry evaluated exactly once in the pane's process.
     for (const entry of ENTRIES) {
       expect(
         entryLines.get(entry) ?? [],
@@ -297,15 +232,11 @@ test.skipIf(omp === undefined && !onActions)(
       ).toHaveLength(1);
     }
 
-    // 4. Assert transport.ts's total evaluations in the pane's process equal the number of entry
-    //    contexts whose static graph reaches it. On M this fails first (duplicate evaluation).
     expect(
       transports,
       `${TRANSPORT}'s total evaluations in the pane's process (expected ${chains.size}, one per reaching entry context)\n${context}`
     ).toHaveLength(chains.size);
 
-    // 5. Only now decode each record key (`?mtime=<n>` or `?omp-context=<n>`, sharing one numeric
-    //    rank). A key in neither family fails with a message printing the key.
     const entryRanks = new Map<string, number>();
     for (const entry of ENTRIES) {
       const line = entryLines.get(entry)?.[0];
@@ -348,7 +279,6 @@ test(
     const copy = await oneModuleCopy();
     const populations = await copiedPopulations(copy);
 
-    // Every copied executable source file must carry its appended evaluation statement.
     const missingStatement: string[] = [];
     for (const file of populations.executable) {
       const text = await readFile(path.join(copy.root, file), "utf8");
@@ -359,7 +289,6 @@ test(
       `copied executable files missing their appended evaluation statement (of ${populations.executable.length} executable files)`
     ).toEqual([]);
 
-    // Declaration files are never instrumented.
     const instrumentedDeclarations: string[] = [];
     for (const file of populations.declaration) {
       const text = await readFile(path.join(copy.root, file), "utf8");
@@ -435,8 +364,6 @@ const DriverOutput = z.object({
 });
 type DriverOutput = z.infer<typeof DriverOutput>;
 
-/** Normalizes absolute paths and `file://` URLs inside a fixture run directory to relative paths
- *  so original and instrumented runs compare 1:1. */
 function normalizeDriverOutput(output: DriverOutput, runDir: string) {
   const relPath = (absolute: string): string => path.relative(runDir, absolute);
   const relUrl = (url: string): string => path.relative(runDir, fileURLToPath(new URL(url)));
@@ -525,7 +452,6 @@ test("the evaluation statement preserves CommonJS and kind-open module behaviour
   await cp(FIXTURE_DIR, originalDir, { recursive: true });
   await cp(FIXTURE_DIR, instrumentedDir, { recursive: true });
 
-  // Apply the exact same instrumentFile helper the copy uses to every executable fixture file.
   const instrumentedFiles: string[] = [];
   for (const name of (await readdir(instrumentedDir)).sort()) {
     if (!isExecutableSourceFile(name)) continue;
@@ -554,14 +480,11 @@ test("the evaluation statement preserves CommonJS and kind-open module behaviour
       evalLog: path.join(workDir, `instrumented-${order}-eval.jsonl`),
     });
 
-    // Export behaviour, chosen kind (require.cache, ES namespace shape of CJS), and native
-    // resolution (require.resolve and import.meta.resolve) must match identically.
     expect(
       normalizeDriverOutput(instrumented.output, instrumentedDir),
       `behaviour, kind, and resolution for load order ${order}`
     ).toEqual(normalizeDriverOutput(original.output, originalDir));
 
-    // External evaluation counts must match between original and instrumented runs.
     const originalExternalCounts = countByFile(original.externalLines);
     const instrumentedExternalCounts = countByFile(instrumented.externalLines);
     expect(
@@ -569,14 +492,12 @@ test("the evaluation statement preserves CommonJS and kind-open module behaviour
       `external evaluation counts for load order ${order}`
     ).toEqual(originalExternalCounts);
 
-    // In the instrumented run, the instrument's own line count for each file equals its external count.
     const instrumentCounts = countByFile(instrumented.evalLines);
     expect(
       instrumentCounts,
       `instrument line counts vs external counts for load order ${order}`
     ).toEqual(instrumentedExternalCounts);
 
-    // Every recorded instrument line must parse cleanly and name the exact physical fixture file.
     for (const line of instrumented.evalLines) {
       const parsed = parseEvaluationFrame(line.frame);
       expect(parsed.ok, `parsed frame for ${line.file}: ${JSON.stringify(line.frame)}`).toBe(true);
@@ -586,7 +507,6 @@ test("the evaluation statement preserves CommonJS and kind-open module behaviour
     }
   }
 
-  // With LEGION_TEST_EVAL_LOG unset, the instrumented fixtures do nothing extra and write no log.
   const unsetEvalLog = path.join(workDir, "unset-eval.jsonl");
   const withoutLog = await runFixtureSubprocess({
     fixtureRoot: instrumentedDir,
@@ -599,7 +519,6 @@ test("the evaluation statement preserves CommonJS and kind-open module behaviour
 });
 
 test("the frame parser classifies record keys and marks unknown or missing frames incomplete", () => {
-  // file:// URL and plain path, with and without function-name wrapper, with async, with/without :line:col.
   expect(
     parseEvaluationFrame(
       "Error\n    at file:///copy/packages/envoy-client/src/transport.ts?mtime=1700000:42:15"
@@ -668,7 +587,6 @@ test("the frame parser classifies record keys and marks unknown or missing frame
     key: { kind: "context", family: "mtime", rank: 99, raw: "?mtime=99" },
   });
 
-  // Unrecognized keys stay classified as unrecognized (never plain, never context).
   for (const query of [
     "?",
     "?mtime=abc",
@@ -685,7 +603,6 @@ test("the frame parser classifies record keys and marks unknown or missing frame
     }
   }
 
-  // Missing or non-file frames fail parsing cleanly.
   for (const bad of [
     "",
     "Error",
@@ -696,7 +613,6 @@ test("the frame parser classifies record keys and marks unknown or missing frame
     expect(parseEvaluationFrame(bad).ok, `bad frame ${JSON.stringify(bad)}`).toBe(false);
   }
 
-  // Count report groups context ranks, separates plain/native/incomplete, and never collapses incomplete to zero.
   const syntheticCopy: OneModuleCopy = {
     checkout: "/checkout",
     root: "/copy",
@@ -774,76 +690,42 @@ test("the frame parser classifies record keys and marks unknown or missing frame
   });
 });
 
-// A Legion pane reads the JSON assets its graph owns as data (`with { type: "json" }`), inside its
-// own process, on the real Oh My Pi. The pane's graph imports no text asset, so this row reads its
-// JSON assets; text-asset parity is proven by the fork's loader rows. Each asset shows in what the
-// pane sends its stand-in:
-// - packages/pi-shared/src/role-skills.json: of the skills this plugin's rows name, the first model
-//   request's system prompt lists the Legion skills every row names and no community skill, which
-//   is what a session outside a Legion pane is given (`sessionSkills`, src/role-skills.ts);
-// - packages/contracts/src/dashboard-pages.json: the turn-end stale-ask reminder prints an old
-//   ask's dashboard page, under a document segment the pages file names, as that ask's
-//   `dispatch://` reference, since the session's link base is no plain URL (`linkFor`,
-//   packages/envoy-client/src/dispatch-commands/links.ts);
-// - packages/pi-envoy/package.json: every Dispatch request the pane's Envoy extension makes on its
-//   own names the release that file holds (`PI_ENVOY_USER_AGENT`, extensions/envoy.ts).
-// The pane loads both source entries from the checkout, against a stand-in that is its model, its
-// Envoy listener and its Dispatch. The assets are imported here only to read what each request
-// must carry; nothing here copies them or reaches a private export.
-
-/** The checkout this file is in, whose two entries the pane loads. */
 const CHECKOUT_ROOT = path.resolve(import.meta.dir, "..", "..", "..");
 const MESSAGES = "/anthropic/v1/messages";
 const OPEN_ASKS = "/api/v1/asks/open";
-/** The issue, document and id of the one old ask the stand-in's Dispatch holds for the session. */
 const ISSUE = "DSP-1";
 const DOCUMENT_SLUG = "brief-md";
 const ASK_ID = "00000000-0000-4000-8000-0000000000b1";
-/** The open-asks snapshot's moment, and when the ask was opened: 25 hours before it, past the
- *  stale-ask check's 24-hour threshold. */
 const AS_OF = "2026-12-01T12:00:00.000Z";
 const OPENED_AT = "2026-11-30T11:00:00.000Z";
-/** The stale-ask reminder's first sentence (`headerText`, packages/envoy-client/src/stale-asks.ts). */
 const REMINDER_HEAD = "Before you end this turn, check the old asks you have open in Dispatch.";
-/** A Dispatch link base that is no plain http(s) URL, since it carries a query: each link the
- *  session prints is then a `dispatch://` reference. */
 const UNCLEAN_PUBLIC_URL = "http://dispatch.invalid/?links=references";
 
-/** Every row of the role skill table, its comment aside. */
 const ROLE_SKILL_ROWS = Object.entries(roleSkillsTable).flatMap(([key, row]) =>
   key === "//" || typeof row !== "object" ? [] : [row as Record<string, readonly string[]>]
 );
-/** Every skill a row names, of every source. */
 const ROW_SKILLS = new Set(ROLE_SKILL_ROWS.flatMap((row) => Object.values(row).flat()));
-/** The Legion skills the rows name, each once, in order. */
 const LEGION_ROW_SKILLS = [...new Set(ROLE_SKILL_ROWS.flatMap((row) => row.legion ?? []))].sort();
 
-/** One request the stand-in took: `seq` is its place in the order the server took them. */
 interface RecordedRequest extends Request {
   readonly seq: number;
   readonly method: string;
-  /** The query as the URL carried it, `?` included, or "" for none. */
   readonly query: string;
   readonly userAgent: string | null;
 }
 
-/** A Messages stream of one scripted reply. */
 function reply(blocks: readonly Block[], id: string): Response {
   return new Response(messageStream(blocks, id), {
     headers: { "content-type": "text/event-stream" },
   });
 }
 
-/** A turn of the conversation: a Messages request with a system prompt and tools that is no
- *  self-check. The host's auxiliary requests carry neither, and a self-check names `<btw>`. */
 const isTurn = (request: Request): boolean =>
   request.path === MESSAGES &&
   request.body.system !== undefined &&
   Array.isArray(request.body.tools) &&
   !isSelfCheck(request);
 
-/** The skills a request's system prompt lists, by name: the `- <name>: <description>` lines of
- *  its `<skills>` block, in order. */
 function listedSkills(request: Request): string[] {
   const system = request.body.system;
   const text = Array.isArray(system)
@@ -866,8 +748,6 @@ function listedSkills(request: Request): string[] {
     .sort();
 }
 
-/** Dispatch's open asks of `session`: one question on DSP-1's document, opened 25 hours before
- *  the snapshot, whose page is `page`. */
 function openAsks(session: string, page: string): Record<string, unknown> {
   return {
     session_id: session,
@@ -898,28 +778,13 @@ function openAsks(session: string, page: string): Record<string, unknown> {
   };
 }
 
-/** What the asset row's pane left, read once its omp had ended: what the row asserts on, and all
- * it asserts on. */
 interface AssetPane {
-  /** The dashboard page of the stand-in's one open ask, under the pages file's first document
-   *  segment. */
   readonly askPage: string;
-  /** Every request the stand-in took, in order, copied once omp had ended. */
   readonly requests: readonly RecordedRequest[];
-  /** The open-asks reads the stand-in answered with the old ask, by their place in `requests`. */
   readonly snapshotReads: readonly number[];
-  /** Those requests, one line each, for every failure message. */
   readonly seen: string;
 }
 
-/**
- * The whole action of the row below: makes the pane's scratch root and its Envoy configuration,
- * serves the stand-in, starts the pane of the checkout's two entries with skills on and a link
- * base that is no plain URL, sends the prompt, waits for its run to end, ends omp, and copies the
- * requests. The stand-in answers the turn-end open-asks read with the one old ask, and every other
- * open-asks read 503: the arming read before the first turn and the self-check's (`since`) start
- * no side turn then. It asserts nothing.
- */
 async function observeAssetPane(binary: string): Promise<AssetPane> {
   const { root, home, workspace, sessions } = await ompRoot(binary, "legion-asset-pane-", cleanup);
   await writeFile(path.join(root, "envoy.json"), "{}\n");
@@ -953,8 +818,6 @@ async function observeAssetPane(binary: string): Promise<AssetPane> {
       snapshotReads.push(recorded.seq);
       return Response.json(openAsks(url.searchParams.get("session") ?? "", askPage));
     }
-    // The Envoy listener: any request answers with an interest, and a registration with the
-    // consumer the listener gave the session (`deliveryFor`).
     const id = typeof body.session_id === "string" ? body.session_id : "";
     return Response.json({
       session_id: id,
@@ -994,7 +857,6 @@ async function observeAssetPane(binary: string): Promise<AssetPane> {
     },
     cleanup
   );
-  // Each request in the order the stand-in took it, with what it was, for every failure below.
   const trace = () =>
     requests
       .map((request) => {
@@ -1037,21 +899,15 @@ test.skipIf(omp === undefined && !onActions)(
       () => observeAssetPane(omp)
     );
 
-    // Two turns: the prompt's, and the one the stale-ask reminder continued it with.
     const turns = requests.filter(isTurn);
     expect(turns.length, `the conversation's turns\n${seen}`).toBe(2);
     const [first, continued] = turns as [RecordedRequest, RecordedRequest];
 
-    // 1. role-skills.json: of the rows' skills, the session lists the Legion skills every row
-    //    names, and no community skill.
     expect(
       listedSkills(first).filter((name) => ROW_SKILLS.has(name)),
       `the rows' skills the first request lists\n${seen}`
     ).toEqual(LEGION_ROW_SKILLS);
 
-    // 2. dashboard-pages.json: the turn-end read the stand-in answered with the old ask came
-    //    between the two turns, and the reminder names the ask by its dispatch:// reference, read
-    //    off its page under the pages file's document segment, never by the page itself.
     const [snapshotRead] = snapshotReads;
     if (snapshotRead === undefined) throw new Error(`no open-asks read got the ask\n${seen}`);
     expect(snapshotRead).toBeGreaterThan(first.seq);
@@ -1061,8 +917,6 @@ test.skipIf(omp === undefined && !onActions)(
     expect(reminder).toContain(`dispatch://${ISSUE}/ask/${ASK_ID}`);
     expect(reminder).not.toContain(askPage);
 
-    // 3. pi-envoy's package.json: every open-asks read, each the pane's own extension's, names
-    //    the release that file holds.
     const reads = requests.filter((request) => request.path === OPEN_ASKS);
     expect(
       reads.map((request) => request.userAgent),
