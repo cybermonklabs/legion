@@ -959,18 +959,38 @@ st_wait_for() {
   done
 }
 
-# st_wait_counted SECONDS EVERY WHAT LOG COMMAND…: runs COMMAND every EVERY seconds until it
-# succeeds, for at most SECONDS. COMMAND prints one line of what is still owed, which each poll
-# appends to LOG after the seconds waited and which is also printed every five minutes, so a wait
-# that runs out names what did not drain. Every server the stage booted must stay up.
-st_wait_counted() {
-  local limit=$1 every=$2 what=$3 log=$4 waited=0 counts pid
+# st_wait_draining STALL EVERY WHAT LOG COMMAND…: runs COMMAND every EVERY seconds until it
+# succeeds. COMMAND prints one line whose NAME=N words are the counts still owed. The wait goes on
+# while any count reaches a new low, and dies once none has for STALL seconds, naming them. Each
+# poll appends to LOG the seconds waited, the line and how fast each count fell since the poll
+# before, an hour, which is also printed every five minutes. Every server the stage booted must
+# stay up.
+st_wait_draining() {
+  local stall=$1 every=$2 what=$3 log=$4 waited=0 progressed=0 counts word name value rates pid
+  local -a words
+  local -A low=() last=()
   shift 4
   while true; do
     counts="$("$@")" && break
-    printf '%s %s\n' "$waited" "${counts:-unread}" >>"$log" || st_die "could not write $log"
-    [[ "$waited" -lt "$limit" ]] || st_die "$what did not happen within ${limit}s; still owed: ${counts:-unread}"
-    ((waited % 300 >= every)) || st_log "$what: ${waited}s, still owed: ${counts:-unread}"
+    rates=""
+    read -ra words <<<"$counts"
+    for word in "${words[@]}"; do
+      [[ "$word" =~ ^([a-z_]+)=([0-9]+)$ ]] || continue
+      name=${BASH_REMATCH[1]} value=${BASH_REMATCH[2]}
+      if [[ -z "${low[$name]:-}" ]]; then
+        low[$name]=$value
+      elif ((value < low[$name])); then
+        low[$name]=$value
+        progressed=$waited
+      fi
+      [[ -z "${last[$name]:-}" ]] || rates+=" $name $(((last[$name] - value) * 3600 / every))"
+      last[$name]=$value
+    done
+    printf '%s %s;%s\n' "$waited" "${counts:-unread}" "${rates:+ falling an hour:$rates}" >>"$log" ||
+      st_die "could not write $log"
+    ((waited - progressed < stall)) ||
+      st_die "$what stalled: no owed count fell for ${stall}s; still owed: ${counts:-unread}"
+    ((waited % 300 >= every)) || st_log "$what: ${waited}s, still owed: ${counts:-unread};${rates:+ falling an hour:$rates}"
     for pid in "$baseline_pid" "${st_drain_pids[@]}"; do
       kill -0 "$pid" 2>/dev/null || st_die "a server exited while waiting for $what"
     done
@@ -2468,6 +2488,8 @@ SQL
 # a facts row or record, a filing, a Legion session title, a staged artifact or a top-issue.json,
 # before it writes anything. Then, in order:
 #
+#   - A preflight (st_preflight) writes one item of every kind the parts below write, and stops the
+#     stage at the first that fails, within its first minutes rather than after hours of writes.
 #   - The fixture's own server (--fixture-server-binary, built from fixture.json's server_commit)
 #     serves the fixture database, with --drain-servers more of it on the same database, whose
 #     queues claim their own batches. short-transactions.ts issue-artifacts writes through its
@@ -2476,14 +2498,15 @@ SQL
 #     documents of --document-bytes (the fixture's median document version where not given) and
 #     the rest as files. Beside it short-transactions.ts search-tails writes production's search
 #     tails: --tail-comments comments over --tail-bound distinct lexemes, counting the fixture's
-#     own, each on an issue of its own, the largest of --tail-comment-max; and on the project's
-#     third open issue a document of --tail-document-max lexemes and a version of its spec of
-#     --tail-issue-max. The servers run until their queues hold none of the writes' work, each
-#     poll's counts in logs/settle.log; the stage dies unless search_items then holds every tail
-#     and no message or ask over the bound. The events the writes appended stand published as the
-#     seed leaves every event, and the stage prints the bytes every table gained, dying past
-#     --max-added-bytes. fixture/top-issue.json names the two issues and their artifacts for the
-#     top-issue drive.
+#     own, each on an issue of its own, the largest of --tail-comment-max; and on an open issue of
+#     the project whose spec version the server takes a document of --tail-document-max lexemes and
+#     a version of its spec of --tail-issue-max. The servers run while what their queues owe of the
+#     writes' work keeps falling, until it is none, each minute's counts and rates in
+#     logs/settle.log, and the stage dies when none of it has fallen for --settle-stall seconds; it
+#     also dies unless search_items then holds every tail and no message or ask over the bound. The
+#     events the writes appended stand published as the seed leaves every event, and the stage
+#     prints the bytes every table gained, dying past --max-added-bytes. fixture/top-issue.json
+#     names the two issues and their artifacts for the top-issue drive.
 #   - In one transaction it makes every issue a Legion issue: each issue's first seed-session pairs
 #     (by md5) become its six Legion roles' sessions, their events carrying the role's title as an
 #     event's actor does, and an issue with no such pair gets one event of each role. Each issue
@@ -2506,10 +2529,9 @@ SQL
 # fixture's fingerprint comment stands. checkpoint then packs it.
 st_stage_legion_facts() {
   local admin_env="" app_env="" fixture_dir="" out="" binary="" commit="" fixture_binary="" loadgen=""
-  # Four hours: the fixture's server drains its embedding queue at about 9,600 vectors an hour a
-  # process on this fixture, and the staged rows owe about 140,000 vectors, which the first server
-  # and --drain-servers more drain together while the writes run and after.
-  local listen_limit=3600 settle_limit=14400 facts_limit=3600 drain_servers=5
+  # The settling is a staging wait: it goes on while what the servers owe keeps falling, and stops
+  # only when none of it has fallen for --settle-stall seconds, or at the Job's own deadline.
+  local listen_limit=3600 settle_stall=1200 facts_limit=3600 drain_servers=5 preflight_ranks=32
   local tuples_total=3968124 tuples_share=0.5537 tuples_p50=312 tuples_p99=2112 tuples_max=10680
   local observations_total=10198663 observations_p50=313 observations_p99=4868 observations_max=47448
   local admission_blocks=111624 issue_artifacts=30430 issue_versions=31140 top_versions=28290
@@ -2520,6 +2542,9 @@ st_stage_legion_facts() {
   # bound, which the stage reports beside the fixture's and does not write.
   local tail_bound=750 tail_comments=4659 tail_comment_max=28524 tail_document_max=84363
   local tail_issue_max=19798 tail_documents=65962
+  # What the parts share: the issues they write on, what the fixture owed and held before them, and
+  # the search tail's issue and spec, which the preflight's search-tails chooses.
+  local first="" second="" before_id="" over_before="" writes="" tail_issue="" tail_spec_artifact="" tail_spec_name=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --admin-dsn-env) admin_env=${2:-}; st_value "$1" "$admin_env"; shift 2 ;;
@@ -2531,9 +2556,10 @@ st_stage_legion_facts() {
       --fixture-server-binary) fixture_binary=${2:-}; st_value "$1" "$fixture_binary"; shift 2 ;;
       --loadgen-binary) loadgen=${2:-}; st_value "$1" "$loadgen"; shift 2 ;;
       --listen-limit) listen_limit=${2:-}; st_value "$1" "$listen_limit"; shift 2 ;;
-      --settle-limit) settle_limit=${2:-}; st_value "$1" "$settle_limit"; shift 2 ;;
+      --settle-stall) settle_stall=${2:-}; st_value "$1" "$settle_stall"; shift 2 ;;
       --facts-limit) facts_limit=${2:-}; st_value "$1" "$facts_limit"; shift 2 ;;
       --drain-servers) drain_servers=${2:-}; st_value "$1" "$drain_servers"; shift 2 ;;
+      --preflight-ranks) preflight_ranks=${2:-}; st_value "$1" "$preflight_ranks"; shift 2 ;;
       --tuples-total) tuples_total=${2:-}; st_value "$1" "$tuples_total"; shift 2 ;;
       --tuples-share) tuples_share=${2:-}; st_value "$1" "$tuples_share"; shift 2 ;;
       --tuples-p50) tuples_p50=${2:-}; st_value "$1" "$tuples_p50"; shift 2 ;;
@@ -2563,7 +2589,7 @@ st_stage_legion_facts() {
   [[ -n "$admin_env" && -n "$app_env" && -n "$fixture_dir" && -n "$out" && -n "$binary" && -n "$commit" && -n "$fixture_binary" && -n "$loadgen" ]] ||
     st_refuse "stage-legion-facts needs --admin-dsn-env, --app-dsn-env, --fixture-dir, --out, --server-binary, --server-commit, --fixture-server-binary and --loadgen-binary"
   local name value
-  for name in listen_limit settle_limit facts_limit tuples_total tuples_p50 tuples_p99 tuples_max \
+  for name in listen_limit settle_stall facts_limit preflight_ranks tuples_total tuples_p50 tuples_p99 tuples_max \
     observations_total observations_p50 observations_p99 observations_max admission_blocks issue_artifacts \
     issue_versions top_versions file_bytes max_added_bytes ${document_bytes:+document_bytes} tail_bound \
     tail_comments tail_comment_max tail_document_max tail_issue_max tail_documents; do
@@ -2647,8 +2673,10 @@ SQL
   local db_admin
   run_database_url_env db_admin "$st_admin_env" "$database" "this recipe stages the fixture there" ||
     st_refuse "$db_admin"
+  st_stage_choose
+  st_preflight
   st_stage_issue_artifacts
-  st_stage_legion_inputs
+  st_stage_legion_inputs "$database" "$db_admin" ""
   st_stage_legion_rows
 }
 
@@ -2662,10 +2690,11 @@ st_staged_bytes() {
 }
 
 # st_staged_artifacts_owed: prints what the fixture servers' queues still owe of the staged writes'
-# work, and succeeds once they owe none of it: no search item or term owed, no document settlement
-# pending, no staged document or the search tail's spec owing its block windows, and no more
-# vectors unembedded than before the writes. It also prints the rows the embedding queue holds,
-# re-embeddings of a changed text among them, which the settling does not wait for.
+# work, each count as NAME=N, which st_wait_draining follows, and succeeds once they owe none of it:
+# no search item or term owed, no document settlement pending, no staged document or the search
+# tail's spec owing its block windows, and no more vectors unembedded than before the writes. It
+# also prints the allowance and the rows the embedding queue holds, re-embeddings of a changed text
+# among them, which the settling does not wait for.
 st_staged_artifacts_owed() {
   local answer counts settled
   answer="$(st_psql "$db_admin" -tA -F '|' -v pending="$st_pending_vectors" -v spec="$tail_spec_artifact" <<'SQL'
@@ -2678,11 +2707,11 @@ with vectors as (
     (select count(*) from search_term_queue) as search_terms,
     (select count(*) from doc_settlements_pending) as settlements,
     (select count(*) from document_block_versions v join artifacts a on a.id = v.artifact_id
-      where (a.slug like 'staged-%' or a.id = :'spec'::uuid) and v.windows_owed_at is not null) as windows,
+      where (a.slug like 'staged-%' or a.id = nullif(:'spec', '')::uuid) and v.windows_owed_at is not null) as windows,
     unembedded, queued
   from vectors
 )
-select format('search_items_queue %s, search_term_queue %s, doc_settlements_pending %s, staged block versions owing windows %s, vectors unembedded %s (allowance %s), embedding queue %s',
+select format('search_items_queue=%s search_term_queue=%s doc_settlements_pending=%s staged_windows_owed=%s vectors_unembedded=%s (allowance %s, embedding queue %s)',
     search_items, search_terms, settlements, windows, unembedded, :pending, queued),
   search_items = 0 and search_terms = 0 and settlements = 0 and windows = 0 and unembedded <= :pending
 from owed;
@@ -2762,11 +2791,13 @@ st_wait_writers() {
   st_writer_pids=()
 }
 
-# st_stage_issue_artifacts: st_stage_legion_facts' first part, the top issue's artifacts and
-# production's search tails through the fixture's own servers, whose locals it reads.
-st_stage_issue_artifacts() {
-  local chosen first second before_id tail_issue="" tail_spec_artifact="" tail_spec_name="" over_before writes
-  local artifacts_pid tails_pid pid
+# st_stage_choose: what stage-legion-facts writes on, read from the fixture before any write into
+# the stage's locals: the top issue and its second, the median document version, the vectors owed
+# and the newest event before the writes, the fixture's own search tails, the search tail's spec
+# candidates and the comments' issues, and each table's bytes. It dies if a message or an ask is
+# over the bound, which no write here could undo.
+st_stage_choose() {
+  local chosen
   st_admin_psql -c "alter database \"$database\" with allow_connections true" ||
     st_die "could not open the fixture $database"
   chosen="$(st_psql "$db_admin" -tA <<'SQL'
@@ -2785,17 +2816,17 @@ SQL
   st_pending_vectors="$(st_psql "$db_admin" -tAc 'select count(*) from embeddings where embedding is null and not dead')" ||
     st_die "could not count the vectors owed"
   before_id="$(st_psql "$db_admin" -tAc 'select coalesce(max(id), 0) from events')" || st_die "could not read the newest event"
-  # The search tails: the fixture's own rows over the bound count toward --tail-comments, and no
-  # message or ask may be over it, which no write here could undo.
+  # The fixture's own comments over the bound count toward --tail-comments.
   st_search_tails_read >"$st_work/tails-before.txt" || st_die "could not read the fixture's search_items"
   ! awk -v bound="$tail_bound" '($1 == "message" || $1 == "ask") && $4 > bound { found = 1 } END { exit !found }' "$st_work/tails-before.txt" ||
     st_die "the fixture holds a message or an ask over $tail_bound lexemes, which production's tails hold none of: $(tr '\n' ';' <"$st_work/tails-before.txt")"
   over_before="$(awk '$1 == "comment" { print $3 }' "$st_work/tails-before.txt")"
   writes=$((tail_comments - ${over_before:-0}))
   ((writes >= 1)) || writes=1
-  # An issue Legion runs takes a spec version from a person or an architect alone, so a root whose
-  # labels do not name Legion comes first.
-  chosen="$(st_psql "$db_admin" -tA -F $'\t' -v first="$first" -v second="$second" <<'SQL'
+  # The spec candidates: open issues of the largest project whose spec is a document. An issue
+  # Legion runs takes a spec version from a person or an architect alone, so roots whose labels do
+  # not name Legion come first.
+  st_psql "$db_admin" -tA -F $'\t' -v first="$first" -v second="$second" >"$st_work/tail-spec-candidates.txt" <<'SQL' ||
 with largest as (select project_key from issues group by 1 order by count(*) desc, 1 limit 1)
 select i.key, a.id, a.name from issues i join artifacts a on a.issue_key = i.key and a.is_primary
 where i.project_key = (select project_key from largest) and i.closed_at is null
@@ -2803,46 +2834,35 @@ where i.project_key = (select project_key from largest) and i.closed_at is null
   and exists (select 1 from artifact_versions v where v.artifact_id = a.id and v.markdown is not null)
 order by i.parent_key is not null or exists (select 1 from unnest(i.labels) l where lower(l collate "C") = 'legion'),
   md5(i.key), i.key
-limit 1
+limit 20
 SQL
-  )" || st_die "could not choose the search tail's issue"
-  IFS=$'\t' read -r tail_issue tail_spec_artifact tail_spec_name <<<"$chosen"
-  [[ -n "$tail_issue" && -n "$tail_spec_artifact" && -n "$tail_spec_name" ]] ||
+    st_die "could not choose the search tail's spec candidates"
+  [[ -s "$st_work/tail-spec-candidates.txt" ]] ||
     st_die "the largest project holds no third open issue with a document as its spec for the search tail"
-  st_psql "$db_admin" -tA -v first="$first" -v second="$second" -v tail="$tail_issue" -v n="$writes" \
+  st_psql "$db_admin" -tA -v first="$first" -v second="$second" -v n="$writes" \
     >"$st_work/tail-comment-issues.txt" <<'SQL' ||
-select key from issues where key not in (:'first', :'second', :'tail') order by md5(key), key limit :n
+select key from issues where key not in (:'first', :'second') order by md5(key), key limit :n
 SQL
     st_die "could not choose the search tail's comments' issues"
   st_staged_bytes "$st_work/bytes-before.txt"
-  st_log "the top issue's artifacts: $issue_artifacts on $first ($documents documents of $document_bytes bytes, $files files of $file_bytes bytes, $extra second versions), and $top_versions versions of one document on $second; the fixture's server writes them (logs/fixture-server.log, logs/issue-artifacts.log)"
-  st_log "the search tails: $writes comments over $tail_bound lexemes, the largest of $tail_comment_max, beside the fixture's ${over_before:-0}, one on each of $writes issues; on $tail_issue a document of $tail_document_max lexemes and its spec ($tail_spec_name) of $tail_issue_max (logs/search-tails.log); $drain_servers more fixture servers drain the queues beside the first (logs/fixture-drain-N.log)"
+}
+
+# st_fixture_server_start LOG: the stub embedder and the fixture's own server on the fixture
+# database, its log logs/LOG.
+st_fixture_server_start() {
   st_start_stub "$loadgen" "$stub_port"
   run_database_url_env st_conninfo "$st_app_env" "$database" "the fixture's own server writes the staged artifacts there" ||
     st_refuse "$st_conninfo"
   st_server_inputs "$fixture_commit" "$fixture_binary" "$stub_port" "$listen_limit"
-  st_log_names["baseline-server"]="fixture-server.log"
+  st_log_names["baseline-server"]="$1"
   baseline_start
   st_check_commit "$fixture_commit"
-  # The two writers touch other issues, whose owner locks the server takes apart, so they run side
-  # by side; the top artifact's versions, one after another on one issue, are the longest.
-  ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" issue-artifacts --url "$baseline_url" --token-env ST_AGENT_TOKEN \
-    --issue "$first" --documents "$documents" --files "$files" --extra-versions "$extra" --top-issue "$second" \
-    --top-versions "$top_versions" --document-bytes "$document_bytes" --file-bytes "$file_bytes" \
-    --out "$st_out/top-issue.json" >"$st_out/logs/issue-artifacts.log" 2>&1 &
-  artifacts_pid=$!
-  st_writer_pids+=("$artifacts_pid")
-  ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" search-tails --url "$baseline_url" --token-env ST_AGENT_TOKEN \
-    --comment-issues "$st_work/tail-comment-issues.txt" --comments "$writes" --comment-max "$tail_comment_max" \
-    --bound "$tail_bound" --issue "$tail_issue" --document-lexemes "$tail_document_max" \
-    --spec-name "$tail_spec_name" --spec-lexemes "$tail_issue_max" \
-    --out "$st_out/search-tails.json" >"$st_out/logs/search-tails.log" 2>&1 &
-  tails_pid=$!
-  st_writer_pids+=("$tails_pid")
-  st_boot_drains "$drain_servers"
-  st_wait_writers "$artifacts_pid:the top issue's artifacts:$st_out/logs/issue-artifacts.log" \
-    "$tails_pid:the search tails:$st_out/logs/search-tails.log"
-  st_wait_counted "$settle_limit" 60 "the staged writes' settling" "$st_out/logs/settle.log" st_staged_artifacts_owed
+}
+
+# st_fixture_servers_stop STUB_LOG: stops every fixture server and the stub embedder, and keeps
+# their logs, the stub's as logs/STUB_LOG, since each start of the stub writes its log afresh.
+st_fixture_servers_stop() {
+  local pid
   for pid in "${st_drain_pids[@]}"; do
     st_stop_pid "$pid"
   done
@@ -2853,8 +2873,87 @@ SQL
   st_log_names=()
   st_stop_pid "$st_stub_pid"
   st_stub_pid=""
-  # The head's server starts the stub again, which writes its log afresh.
-  cp "$st_work/stub-embed.log" "$st_out/logs/stub-embed-fixture.log" || st_die "could not keep the stub embedder's log"
+  cp "$st_work/stub-embed.log" "$st_out/logs/$1" || st_die "could not keep the stub embedder's log"
+}
+
+# st_artifacts_writer PHASE: short-transactions.ts issue-artifacts' PHASE through the fixture's
+# server.
+st_artifacts_writer() {
+  ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" issue-artifacts --url "$baseline_url" --token-env ST_AGENT_TOKEN \
+    --issue "$first" --documents "$documents" --files "$files" --extra-versions "$extra" --top-issue "$second" \
+    --top-versions "$top_versions" --document-bytes "$document_bytes" --file-bytes "$file_bytes" --phase "$1" \
+    --preflight-record "$st_out/issue-artifacts-preflight.json" --out "$st_out/top-issue.json"
+}
+
+# st_tails_writer PHASE: short-transactions.ts search-tails' PHASE through the fixture's server.
+st_tails_writer() {
+  ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" search-tails --url "$baseline_url" --token-env ST_AGENT_TOKEN \
+    --comment-issues "$st_work/tail-comment-issues.txt" --comments "$writes" --comment-max "$tail_comment_max" \
+    --bound "$tail_bound" --spec-candidates "$st_work/tail-spec-candidates.txt" \
+    --document-lexemes "$tail_document_max" --spec-lexemes "$tail_issue_max" --phase "$1" \
+    --preflight-record "$st_out/search-tails-preflight.json" --out "$st_out/search-tails.json"
+}
+
+# st_preflight: stage-legion-facts' preflight, whose locals it reads: one item of every kind each
+# later part writes, before any long write, so a part that cannot run stops the stage in its first
+# minutes. The fixture's server writes the top issue's first document, file, second version and
+# top-artifact version, and the search tails' largest comment, spec version and document, which
+# count among the stage's writes; the settling waits for their work as it waits for all of it. Then,
+# on a copy of the fixture, the Legion facts' inputs of the --preflight-ranks largest ranks, the two
+# largest figures among them, are written in their one transaction, and the head's server computes
+# the facts row of every issue they observe; the copy is dropped. Each probe's result is logged,
+# and the first that fails stops the stage.
+st_preflight() {
+  local copy="${database}_preflight" copy_admin keys
+  st_log "preflight: one item of every kind the stage writes, before its long writes (logs/preflight-*.log)"
+  st_fixture_server_start preflight-fixture-server.log
+  st_artifacts_writer preflight >"$st_out/logs/preflight-issue-artifacts.log" 2>&1 ||
+    st_die "preflight: the top issue's first document, file, second version and top-artifact version were not written: $(tail -n 5 "$st_out/logs/preflight-issue-artifacts.log")"
+  st_log "preflight: the top issue's first document, file, second version and top-artifact version are written"
+  st_tails_writer preflight >"$st_out/logs/preflight-search-tails.log" 2>&1 ||
+    st_die "preflight: the search tails' largest comment, spec version and document were not written: $(tail -n 5 "$st_out/logs/preflight-search-tails.log")"
+  keys="$(bun "$st_ts" get --file "$st_out/search-tails-preflight.json" --keys spec_issue,spec_artifact,spec_name)" ||
+    st_die "could not read search-tails-preflight.json"
+  { read -r tail_issue; read -r tail_spec_artifact; read -r tail_spec_name; } <<<"$keys"
+  st_log "preflight: the search tails' largest comment, $tail_issue's spec ($tail_spec_name) and a document on it are written ($(grep -c 'answered 404' "$st_out/logs/preflight-search-tails.log") spec candidates refused before it)"
+  st_wait_draining "$settle_stall" 60 "preflight: the settling of those writes" "$st_out/logs/preflight-settle.log" st_staged_artifacts_owed
+  st_fixture_servers_stop stub-embed-preflight.log
+  st_log "preflight: the Legion facts' inputs of the $preflight_ranks largest ranks in $copy, a copy of the fixture"
+  st_create_database "$copy" "$database"
+  run_database_url_env copy_admin "$st_admin_env" "$copy" "this recipe copies the fixture there for the preflight" ||
+    st_refuse "$copy_admin"
+  st_psql "$copy_admin" -c 'create extension if not exists pg_textsearch' -c 'create extension if not exists pg_prewarm' ||
+    st_die "preflight: could not create pg_textsearch and pg_prewarm in $copy"
+  st_stage_legion_inputs "$copy" "$copy_admin" "$preflight_ranks"
+  st_admin_psql -c "alter database \"$copy\" with allow_connections true" || st_die "could not open $copy"
+  st_log "preflight: the inputs' transaction committed in $copy"
+  st_head_facts "$copy" observed preflight-facts-server
+  st_log "preflight: the head's consumer wrote the facts row of every observed issue in $copy"
+  st_drop_database "$copy"
+  st_log "preflight passed"
+}
+
+# st_stage_issue_artifacts: st_stage_legion_facts' first part after the preflight, whose locals it
+# reads: the rest of the top issue's artifacts and of production's search tails, through the
+# fixture's own servers.
+st_stage_issue_artifacts() {
+  local artifacts_pid tails_pid
+  st_log "the top issue's artifacts: $issue_artifacts on $first ($documents documents of $document_bytes bytes, $files files of $file_bytes bytes, $extra second versions), and $top_versions versions of one document on $second; the fixture's server writes them (logs/fixture-server.log, logs/issue-artifacts.log)"
+  st_log "the search tails: $writes comments over $tail_bound lexemes, the largest of $tail_comment_max, beside the fixture's ${over_before:-0}, one on each of $writes issues; on $tail_issue a document of $tail_document_max lexemes and its spec ($tail_spec_name) of $tail_issue_max (logs/search-tails.log); $drain_servers more fixture servers drain the queues beside the first (logs/fixture-drain-N.log)"
+  st_fixture_server_start fixture-server.log
+  # The two writers touch other issues, whose owner locks the server takes apart, so they run side
+  # by side; the top artifact's versions, one after another on one issue, are the longest.
+  st_artifacts_writer rest >"$st_out/logs/issue-artifacts.log" 2>&1 &
+  artifacts_pid=$!
+  st_writer_pids+=("$artifacts_pid")
+  st_tails_writer rest >"$st_out/logs/search-tails.log" 2>&1 &
+  tails_pid=$!
+  st_writer_pids+=("$tails_pid")
+  st_boot_drains "$drain_servers"
+  st_wait_writers "$artifacts_pid:the top issue's artifacts:$st_out/logs/issue-artifacts.log" \
+    "$tails_pid:the search tails:$st_out/logs/search-tails.log"
+  st_wait_draining "$settle_stall" 60 "the staged writes' settling" "$st_out/logs/settle.log" st_staged_artifacts_owed
+  st_fixture_servers_stop stub-embed-fixture.log
   st_search_tails_read >"$st_work/tails-after.txt" || st_die "could not read the fixture's search_items"
   st_search_tails_check "$st_work/tails-after.txt"
   # Every event the seed writes stands published (dispatch-seed's writeEvents), as production's
@@ -2876,26 +2975,29 @@ SQL
     st_die "could not describe the top-issue drive"
 }
 
-# st_stage_legion_inputs: st_stage_legion_facts' second part, the Legion facts' inputs in one
-# transaction, whose locals it reads. The staged rows are the rows production's writers leave:
-# events' actors as the event broker stores a session's, session_titles and issue_sessions as their
-# triggers keep them, the plan and run nodes and tuples as workflowstore's writes leave them, by
-# the project's daemon session, and observations under the observations' lock, as the intake's
-# writes leave them with legion_current kept by its trigger.
+# st_stage_legion_inputs DATABASE ADMIN_DSN [RANKS]: st_stage_legion_facts' second part, the Legion
+# facts' inputs in one transaction in DATABASE (ADMIN_DSN, the administrative DSN's connection to
+# it), whose locals it reads; with RANKS, those of the RANKS largest ranks alone, as the preflight
+# writes them in a copy. The staged rows are the rows production's writers leave: events' actors
+# as the event broker stores a session's, session_titles and issue_sessions as their triggers keep
+# them, the plan and run nodes and tuples as workflowstore's writes leave them, by the project's
+# daemon session, and observations under the observations' lock, as the intake's writes leave them
+# with legion_current kept by its trigger.
 st_stage_legion_inputs() {
-  st_log "the Legion facts' inputs: every issue's Legion sessions, its shape's workflow tuples and observations, and $admission_blocks admission blocks"
+  local target=$1 target_admin=$2 ranks=${3:-}
+  st_log "the Legion facts' inputs in $target${ranks:+, of the largest $ranks ranks}: Legion sessions, workflow tuples and observations, and $admission_blocks admission blocks"
   # psql reads a \copy's file name as written, so the shape goes into a schema of the stage's own
   # first, which the transaction below takes it from and drops.
-  st_admin_psql -c "alter database \"$database\" with allow_connections true" ||
-    st_die "could not open the fixture $database"
-  st_psql "$db_admin" -1 -c 'create schema short_transactions_stage' \
+  st_admin_psql -c "alter database \"$target\" with allow_connections true" ||
+    st_die "could not open $target"
+  st_psql "$target_admin" -1 -c 'create schema short_transactions_stage' \
     -c 'create table short_transactions_stage.shape (rank int primary key, tuples int not null, observations int not null, plan_versions int not null)' \
     -c 'create table short_transactions_stage.runs (rank int, ordinal int, kind text, place int, role text, typed boolean, start_commit boolean, failed boolean, end_commit boolean, running boolean, primary key (rank, ordinal))' \
     -c "\\copy short_transactions_stage.shape from '$st_work/shape-issues.csv' with (format csv)" \
     -c "\\copy short_transactions_stage.runs from '$st_work/shape-runs.csv' with (format csv)" ||
-    st_die "could not load the shape into $database"
-  st_admin_psql -v db="$database" -v tuples_max="$tuples_max" -v observations_max="$observations_max" \
-    -v admission_blocks="$admission_blocks" <<'SQL' ||
+    st_die "could not load the shape into $target"
+  st_admin_psql -v db="$target" -v tuples_max="$tuples_max" -v observations_max="$observations_max" \
+    -v admission_blocks="$admission_blocks" -v ranks="${ranks:-2147483647}" <<'SQL' ||
 select current_database() as admin_db \gset
 \connect :"db"
 begin;
@@ -2933,6 +3035,10 @@ begin
       (select count(*) from stage_shape);
   end if;
 end $$;
+-- The largest ranks come first (legion-shape), so a preflight's ranks hold both largest figures.
+delete from stage_issues where rank >= :ranks;
+delete from stage_shape where rank >= :ranks;
+delete from stage_runs where rank >= :ranks;
 -- The sessions: each issue's first seed-session pairs by md5 become its Legion roles' sessions,
 -- their events carrying the role's title as an event's actor carries it (actor.origin.session_title).
 create temporary table stage_roles as
@@ -2944,7 +3050,7 @@ select p.issue_key, p.session_id as seed_session, r.role,
   'Legion ' || r.role || ' · ' || p.issue_key as title
 from (select issue_key, session_id,
         (row_number() over (partition by issue_key order by md5(issue_key || ':' || session_id), session_id) - 1)::int as position
-      from issue_sessions where session_id like 'seed-session-%') p
+      from issue_sessions where session_id like 'seed-session-%' and issue_key in (select key from stage_issues)) p
 join stage_roles r on r.position = p.position;
 create index on stage_sessions (issue_key, seed_session);
 analyze stage_sessions;
@@ -3232,14 +3338,17 @@ vacuum (analyze) legion_reads;
 \connect :"admin_db"
 alter database :"db" with allow_connections false;
 SQL
-    st_die "could not stage the Legion facts' inputs in $database"
+    st_die "could not stage the Legion facts' inputs in $target"
 }
 
-# st_staged_facts_written: the head's consumer, serving the copy st_conninfo names, has recorded
-# every project with an observation as read whole by this build, and every issue has its row.
+# st_staged_facts_written SCOPE: the head's consumer, serving the copy st_conninfo names, has
+# recorded every project with an observation as read whole by this build, and every issue has its
+# row (SCOPE all), or every issue with an observation (SCOPE observed, the preflight's).
 st_staged_facts_written() {
-  [[ "$(st_psql "$st_conninfo" -tA -v commit="$commit" <<'SQL'
-select not exists (select 1 from issues i where not exists (select 1 from issue_facts f where f.issue_key = i.key))
+  [[ "$(st_psql "$st_conninfo" -tA -v commit="$commit" -v scope="$1" <<'SQL'
+select not exists (select 1 from issues i
+    where (:'scope' = 'all' or exists (select 1 from legion_observations o where o.issue_key = i.key))
+      and not exists (select 1 from issue_facts f where f.issue_key = i.key))
   and not exists (select 1 from projects p
     where exists (select 1 from legion_observations o where o.project = p.key)
       and not exists (select 1 from issue_facts_computed c where c.project_key = p.key and c.computed_build = :'commit'))
@@ -3247,11 +3356,41 @@ SQL
   )" == t ]]
 }
 
+# st_head_facts COPY SCOPE PREFIX: the head's server (--server-binary, stamped with
+# --server-commit) serves the database COPY, migrating it, until st_staged_facts_written SCOPE
+# holds; it prints the times and the consumer's first pass lines, and stops. Its log is
+# logs/PREFIX-server.log and its pass lines logs/PREFIX-passes.log.
+st_head_facts() {
+  local copy=$1 scope=$2 prefix=$3 started listening finished
+  st_start_stub "$loadgen" "$stub_port"
+  run_database_url_env st_conninfo "$st_app_env" "$copy" "the head's server computes the Legion facts there" ||
+    st_refuse "$st_conninfo"
+  st_server_inputs "$commit" "$binary" "$stub_port" "$listen_limit"
+  st_log_names["baseline-server"]="$prefix-server.log"
+  started="$(st_now_us)"
+  baseline_start
+  listening="$(st_now_us)"
+  st_check_commit "$commit"
+  st_wait_for "$facts_limit" "the head's Legion facts consumer's rows ($scope issues) in $copy" st_staged_facts_written "$scope"
+  finished="$(st_now_us)"
+  st_log "the consumer's rows stand in $copy: the server listened $(((listening - started) / 1000000)) s after its start, and every row stood $(((finished - listening) / 1000000)) s after it listened (read every 10 s); its passes:"
+  grep -F 'Legion facts pass' "$baseline_log" >"$st_out/logs/$prefix-passes.log" ||
+    st_die "the server's log holds no Legion facts pass line"
+  awk 'NR <= 20' "$st_out/logs/$prefix-passes.log"
+  st_log "$(wc -l <"$st_out/logs/$prefix-passes.log") pass lines in all (logs/$prefix-passes.log)"
+  baseline_stop_server
+  st_copy_server_logs || st_die "could not keep the head's server's log"
+  baseline_stop
+  st_log_names=()
+  st_stop_pid "$st_stub_pid"
+  st_stub_pid=""
+}
+
 # st_stage_legion_rows: st_stage_legion_facts' last part, whose locals it reads: the head's
 # consumer computes every row on a copy of the fixture, the rows it wrote come into the fixture as
 # it stored them, and the stage prints what the fixture holds.
 st_stage_legion_rows() {
-  local copy="${database}_legion_facts" copy_admin table columns theirs started listening finished copies=()
+  local copy="${database}_legion_facts" copy_admin table columns theirs copies=()
   st_log "the head's server serves a copy of the fixture, $copy, until its Legion facts consumer has written every row (logs/legion-facts-server.log)"
   st_create_database "$copy" "$database"
   run_database_url_env copy_admin "$st_admin_env" "$copy" "this recipe copies the fixture there for the head's consumer" ||
@@ -3260,25 +3399,7 @@ st_stage_legion_rows() {
   # copies get them the same way).
   st_psql "$copy_admin" -c 'create extension if not exists pg_textsearch' -c 'create extension if not exists pg_prewarm' ||
     st_die "could not create pg_textsearch and pg_prewarm in $copy"
-  st_start_stub "$loadgen" "$stub_port"
-  run_database_url_env st_conninfo "$st_app_env" "$copy" "the head's server computes the Legion facts there" ||
-    st_refuse "$st_conninfo"
-  st_server_inputs "$commit" "$binary" "$stub_port" "$listen_limit"
-  st_log_names["baseline-server"]="legion-facts-server.log"
-  started="$(st_now_us)"
-  baseline_start
-  listening="$(st_now_us)"
-  st_check_commit "$commit"
-  st_wait_for "$facts_limit" "the head's Legion facts consumer's row of every issue" st_staged_facts_written
-  finished="$(st_now_us)"
-  st_log "the consumer's rows stand: the server listened $(((listening - started) / 1000000)) s after its start, and every row stood $(((finished - listening) / 1000000)) s after it listened (read every 10 s); its passes:"
-  grep -F 'Legion facts pass' "$baseline_log" >"$st_out/logs/legion-facts-passes.log" ||
-    st_die "the server's log holds no Legion facts pass line"
-  awk 'NR <= 20' "$st_out/logs/legion-facts-passes.log"
-  st_log "$(wc -l <"$st_out/logs/legion-facts-passes.log") pass lines in all (logs/legion-facts-passes.log)"
-  baseline_stop_server
-  st_stop_pid "$st_stub_pid"
-  st_stub_pid=""
+  st_head_facts "$copy" all legion-facts
   st_psql "$copy_admin" -c 'select project_key, computed_at, computed_rows, computed_build from issue_facts_computed order by 1' ||
     st_die "could not read the consumer's whole-read records"
   # The rows come into the fixture as the consumer stored them, column for column, with no trigger

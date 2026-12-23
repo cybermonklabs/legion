@@ -6415,26 +6415,33 @@ $S postgres-stop --pgbin /usr/lib/postgresql/18/bin --dir "$RUN/pg"
   largest at the growth factor, the totals exact, one issue at each largest figure. The defaults are
   INFRA's counts times 2.4: `--tuples-total 3968124 --tuples-share 0.5537 --tuples-p50 312
   --tuples-p99 2112 --tuples-max 10680 --observations-total 10198663 --observations-p50 313
-  --observations-p99 4868 --observations-max 47448 --admission-blocks 111624`. Before them the
-  fixture's own server writes, through its upload route, `--issue-artifacts 30430` artifacts and
+  --observations-p99 4868 --observations-max 47448 --admission-blocks 111624`. A preflight comes
+  first and stops the stage at the first item that fails, logging each: the fixture's server writes
+  the top issue's first document, file, second version and top-artifact version and the search
+  tails' largest comment, spec version and document, and they settle; then, on a copy of the
+  fixture, the inputs of the `--preflight-ranks 32` largest ranks are written in their transaction
+  and the head's server computes the facts rows of the issues they observe. Then the fixture's own
+  server writes, through its upload route, the rest of `--issue-artifacts 30430` artifacts and
   `--issue-versions 31140` versions on one issue and a document of `--top-artifact-versions 28290`
   versions on a second, `--size-null-share 0.72427` of the versions as documents of the fixture's
   median document version (`--document-bytes`). Beside them `short-transactions.ts search-tails`
   writes production's search tails, in distinct lexemes of a `search_items` row, times 2.4 (INFRA's
   exact counts): `--tail-comments 4659` comments over `--tail-bound 750`, counting the fixture's
-  own, each on an issue of its own and the largest of `--tail-comment-max 28524`, and on a third
-  issue of the largest project a document of `--tail-document-max 84363` and a version of its spec
-  of `--tail-issue-max 19798`; no message or ask may be over the bound. `--drain-servers 5` more of
-  the fixture's servers serve the same database, so their embedding queues claim batches beside
-  the first's and their commits overlap: one process embedded a batch of 96 in about 36-40 s on
-  this fixture, about 9,600 vectors an hour. The servers run until their queues owe none of the
-  writes' work, for at most `--settle-limit 14400` seconds, each minute's counts in
-  `logs/settle.log` and a timeout naming what is still owed; `search_items` must then hold every
-  tail, which the stage prints beside production's documents over the bound (65,962 at 2.4x, not
-  written). It prints the bytes each table gained, dying past `--max-added-bytes`;
-  `fixture/top-issue.json` names both issues. The head's server then serves a copy of the fixture
-  until its consumer has written every issue's row, and those rows come into the fixture as stored.
-  A fixture that already holds any of these rows is refused.
+  own, each on an issue of its own and the largest of `--tail-comment-max 28524`, and on an open
+  issue of the largest project whose spec version the server takes (a candidate answered 404
+  stores nothing and the next is tried) a version of its spec of `--tail-issue-max 19798` and a
+  document of `--tail-document-max 84363`; no message or ask may be over the bound.
+  `--drain-servers 5` more of the fixture's servers serve the same database, so their embedding
+  queues claim batches beside the first's and their commits overlap: one process embedded a batch
+  of 96 in about 36-40 s on this fixture, about 9,600 vectors an hour. The servers run while what
+  their queues owe of the writes' work keeps reaching new lows, until it is none, each minute's
+  counts and their rates an hour in `logs/settle.log`; the stage dies once none has fallen for
+  `--settle-stall 1200` seconds, naming them. `search_items` must then hold every tail, which the
+  stage prints beside production's documents over the bound (65,962 at 2.4x, not written). It
+  prints the bytes each table gained, dying past `--max-added-bytes`; `fixture/top-issue.json`
+  names both issues. The head's server then serves a copy of the fixture until its consumer has
+  written every issue's row, and those rows come into the fixture as stored. A fixture that
+  already holds any of these rows is refused.
 - A drive on a fixture with `fixture/top-issue.json` runs `short-transactions.ts top-issue-drive`
   beside its measured load: `--top-issue-per-hour R` reads an hour (default 7,400, production's
   top issue's busiest hour of 3,091 times 2.4), split by `--top-issue-shares` (default

@@ -151,10 +151,10 @@ const USAGE = `usage: bun short-transactions.ts <subcommand> [flags]
             --observations-max N --out-issues FILE --out-runs FILE --out-summary FILE
   issue-artifacts --url URL --token-env NAME --issue KEY --documents N --files N
             --extra-versions N --top-issue KEY --top-versions N --document-bytes N
-            --file-bytes N --out FILE
+            --file-bytes N [--phase preflight|rest|all] [--preflight-record FILE] --out FILE
   search-tails --url URL --token-env NAME --comment-issues FILE --comments N --comment-max N
-            --bound N --issue KEY --document-lexemes N --spec-name NAME --spec-lexemes N
-            [--lanes N] --out FILE
+            --bound N --spec-candidates FILE --document-lexemes N --spec-lexemes N [--lanes N]
+            [--phase preflight|rest|all] [--preflight-record FILE] --out FILE
   top-issue-drive --record FILE [--per-hour R] [--shares KIND=S,...]
             (--describe yes | --url URL --token-env NAME --until FILE --out FILE [--ready FILE])
   get       --file FILE (--key KEY [--join FIELD] | --keys KEY,...)
@@ -45348,18 +45348,39 @@ const WORDS = ("staged artifact version issue document review plan merge test de
   "tuple facts consumer project session event change log index table query plan cost time bound " +
   "result").split(" ");
 
+/** A writer's phase: the preflight writes the first item of each kind, rest every other, all both. */
+type WriterPhase = "preflight" | "rest" | "all";
+
+function writerPhase(flags: Flags): WriterPhase {
+  const phase = optional(flags, "--phase") ?? "all";
+  if (phase !== "preflight" && phase !== "rest" && phase !== "all") {
+    throw new InputError(`--phase takes preflight, rest or all, not ${JSON.stringify(phase)}`);
+  }
+  return phase;
+}
+
+/** What issue-artifacts' preflight wrote, which its rest reads to write the whole record. */
+interface IssueArtifactsPreflight {
+  documents: string[];
+  files: string[];
+  top_artifact: string;
+}
+
 /**
  * runIssueArtifacts writes, through the server's own upload route (POST /api/v1/issues/{key}/
  * artifacts), production's top issue's artifacts at the stage's figures on --issue: --documents
  * markdown documents of --document-bytes each and --files files of --file-bytes each, one version
  * each, then one more version of each of the first --extra-versions documents; and on --top-issue
  * one document uploaded --top-versions times, the artifact of the most versions. The two issues
- * are written side by side, each one write after another, as their owner's lock orders them. It
- * writes the record the top-issue drive reads (TopIssueRecord) to --out.
+ * are written side by side, each one write after another, as their owner's lock orders them. With
+ * --phase preflight it writes the first document, file, second version and top-artifact version
+ * alone and records their slugs in --preflight-record; with --phase rest it writes every other
+ * item, reading that record. It writes the record the top-issue drive reads (TopIssueRecord) to
+ * --out, but for the preflight.
  */
 async function runIssueArtifacts(flags: Flags): Promise<number> {
   refuseUnknown(flags, ["--url", "--token-env", "--issue", "--documents", "--files", "--extra-versions",
-    "--top-issue", "--top-versions", "--document-bytes", "--file-bytes", "--out"]);
+    "--top-issue", "--top-versions", "--document-bytes", "--file-bytes", "--phase", "--preflight-record", "--out"]);
   const url = required(flags, "--url").replace(/\/+$/, "");
   const bearer = { bearer: secretFrom(flags, "--token-env") };
   const issue = required(flags, "--issue");
@@ -45373,6 +45394,9 @@ async function runIssueArtifacts(flags: Flags): Promise<number> {
   const fileBytes = integer(required(flags, "--file-bytes"), "--file-bytes", 1, 4_000_000);
   if (extra > documents) throw new InputError("--extra-versions may not pass --documents");
   if (topVersions < 1) throw new InputError("--top-versions must be 1 or more");
+  const phase = writerPhase(flags);
+  const from = phase === "rest" ? 1 : 0;
+  const to = (count: number) => (phase === "preflight" ? Math.min(count, 1) : count);
   const upload = async (key: string, name: string, body: unknown, what: string) => {
     for (let attempt = 1; ; attempt++) {
       const answer = await call(url, "POST", `/api/v1/issues/${key}/artifacts`, bearer, body);
@@ -45396,41 +45420,51 @@ async function runIssueArtifacts(flags: Flags): Promise<number> {
     summary: `staged version ${version}`,
     actor: actor("short-transactions-stage"),
   });
-  const artifacts: { slug: string; versions: number }[] = [];
+  const written: IssueArtifactsPreflight =
+    phase === "rest"
+      ? readJSON<IssueArtifactsPreflight>(required(flags, "--preflight-record"))
+      : { documents: [], files: [], top_artifact: "" };
   const writeIssue = async () => {
-    for (let index = 0; index < documents; index++) {
+    for (let index = from; index < to(documents); index++) {
       const body = documentBody(index, 1);
-      artifacts.push({ slug: await upload(issue, body.name, body, `document ${index + 1}`), versions: 1 });
+      written.documents.push(await upload(issue, body.name, body, `document ${index + 1}`));
       if ((index + 1) % 1000 === 0) console.log(`${issue}: ${index + 1}/${documents} documents`);
     }
-    for (let index = 0; index < files; index++) {
+    for (let index = from; index < to(files); index++) {
       const name = `staged-file-${String(index + 1).padStart(5, "0")}.txt`;
       const form = new FormData();
       form.set("name", name);
       form.set("summary", "staged file");
       form.set("file", new Blob([stagedMarkdown(index, 1, fileBytes)], { type: "text/plain" }), name);
       form.set("actor", JSON.stringify(actor("short-transactions-stage")));
-      artifacts.push({ slug: await upload(issue, name, form, `file ${index + 1}`), versions: 1 });
+      written.files.push(await upload(issue, name, form, `file ${index + 1}`));
       if ((index + 1) % 1000 === 0) console.log(`${issue}: ${index + 1}/${files} files`);
     }
-    for (let index = 0; index < extra; index++) {
+    for (let index = from; index < to(extra); index++) {
       const body = documentBody(index, 2);
       await upload(issue, body.name, body, `document ${index + 1}'s second version`);
-      const written = artifacts[index];
-      if (written !== undefined) written.versions = 2;
     }
   };
-  let topSlug = "";
   const writeTop = async () => {
-    for (let version = 1; version <= topVersions; version++) {
+    for (let version = from + 1; version <= to(topVersions); version++) {
       const body = { ...documentBody(0, version), name: "staged-history.md" };
-      topSlug = await upload(topIssue, body.name, body, `version ${version}`);
+      written.top_artifact = await upload(topIssue, body.name, body, `version ${version}`);
       if (version % 1000 === 0) console.log(`${topIssue}: ${version}/${topVersions} versions`);
     }
   };
   await Promise.all([writeIssue(), writeTop()]);
+  if (phase === "preflight") {
+    writeFileSync(required(flags, "--preflight-record"), canonical(written));
+    return 0;
+  }
   const record: TopIssueRecord = {
-    issue, artifacts, top_issue: topIssue, top_artifact: { slug: topSlug, versions: topVersions },
+    issue,
+    artifacts: [
+      ...written.documents.map((slug, index) => ({ slug, versions: index < extra ? 2 : 1 })),
+      ...written.files.map((slug) => ({ slug, versions: 1 })),
+    ],
+    top_issue: topIssue,
+    top_artifact: { slug: written.top_artifact, versions: topVersions },
   };
   writeFileSync(required(flags, "--out"), canonical(record));
   return 0;
@@ -45483,22 +45517,33 @@ export function searchTailLexemes(count: number, max: number, bound: number): nu
   );
 }
 
+/** What search-tails' preflight wrote, which its rest reads to write the whole record. */
+interface SearchTailsPreflight {
+  spec_issue: string;
+  spec_artifact: string;
+  spec_name: string;
+  document_slug: string;
+  refused: string[];
+}
+
 /**
  * runSearchTails writes production's search tails through the server's own routes: --comments
  * comments over --bound distinct lexemes, searchTailLexemes' counts up to --comment-max, the i-th
  * on the i-th issue --comment-issues names, so each takes its own owner lock and --lanes of them
- * are written at once; and on --issue a document of --document-lexemes (POST .../artifacts) and a
- * version of its spec, the document --spec-name, of --spec-lexemes. The largest comment, the
- * document and the spec go first, so a refusal shows before the rest. Each comment names its own
- * Idempotency-Key, so a retried one is stored once. It writes what it wrote to --out.
+ * are written at once; a version of an issue's spec of --spec-lexemes, on the first of
+ * --spec-candidates (lines of issue, spec artifact id and spec name, tab-separated) whose upload
+ * the server takes; and a document of --document-lexemes on that issue (POST .../artifacts). A
+ * candidate the server answers 404 is passed over: such an upload stores nothing. The largest
+ * comment, the spec and the document are the preflight (--phase preflight), recorded in
+ * --preflight-record; the other comments are the rest (--phase rest), which reads that record;
+ * --phase all writes both. Each comment names its own Idempotency-Key, so a retried one is stored
+ * once. It writes what it wrote to --out, but for the preflight.
  */
 async function runSearchTails(flags: Flags): Promise<number> {
   refuseUnknown(flags, ["--url", "--token-env", "--comment-issues", "--comments", "--comment-max", "--bound",
-    "--issue", "--document-lexemes", "--spec-name", "--spec-lexemes", "--lanes", "--out"]);
+    "--spec-candidates", "--document-lexemes", "--spec-lexemes", "--lanes", "--phase", "--preflight-record", "--out"]);
   const url = required(flags, "--url").replace(/\/+$/, "");
   const bearer = { bearer: secretFrom(flags, "--token-env") };
-  const issue = required(flags, "--issue");
-  const specName = required(flags, "--spec-name");
   const bound = integer(required(flags, "--bound"), "--bound", 1, SEARCH_TAIL_VOCABULARY - 1);
   const lexemes = (name: string) => integer(required(flags, name), name, bound + 1, SEARCH_TAIL_VOCABULARY);
   const commentMax = lexemes("--comment-max");
@@ -45506,24 +45551,27 @@ async function runSearchTails(flags: Flags): Promise<number> {
   const specLexemes = lexemes("--spec-lexemes");
   const comments = integer(required(flags, "--comments"), "--comments", 1, 1_000_000);
   const lanes = integer(optional(flags, "--lanes") ?? "4", "--lanes", 1, 64);
-  const keys = readFileSync(required(flags, "--comment-issues"), "utf8")
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line !== "");
+  const phase = writerPhase(flags);
+  const lines = (name: string) =>
+    readFileSync(required(flags, name), "utf8")
+      .split("\n")
+      .filter((line) => line.trim() !== "");
+  const keys = lines("--comment-issues").map((line) => line.trim());
   if (keys.length < comments) {
     throw new InputError(`--comment-issues names ${keys.length} issues, fewer than --comments ${comments}: each comment goes on an issue of its own`);
   }
   const counts = searchTailLexemes(comments, commentMax, bound);
-  const write = async (path: string, body: unknown, what: string, extra: Record<string, string> = {}) => {
+  const send = async (path: string, body: unknown, extra: Record<string, string> = {}) => {
     for (let attempt = 1; ; attempt++) {
       const answer = await call(url, "POST", path, bearer, body, extra);
-      if (answer.status === 200 || answer.status === 201) return answer;
-      if ((answer.status === 0 || answer.status === 503) && attempt < 5) {
-        await Bun.sleep(1000 * attempt);
-        continue;
-      }
-      throw new Error(`${what} (POST ${path}) answered ${answer.status}: ${answer.error ?? answer.text.slice(0, 500)}`);
+      if ((answer.status !== 0 && answer.status !== 503) || attempt >= 5) return answer;
+      await Bun.sleep(1000 * attempt);
     }
+  };
+  const write = async (path: string, body: unknown, what: string, extra: Record<string, string> = {}) => {
+    const answer = await send(path, body, extra);
+    if (answer.status === 200 || answer.status === 201) return answer;
+    throw new Error(`${what} (POST ${path}) answered ${answer.status}: ${answer.error ?? answer.text.slice(0, 500)}`);
   };
   const stage = actor("short-transactions-stage");
   let written = 0;
@@ -45534,16 +45582,43 @@ async function runSearchTails(flags: Flags): Promise<number> {
     written++;
     if (written % 500 === 0) console.log(`${written}/${comments} comments`);
   };
-  await comment(0);
-  const uploaded = await write(`/api/v1/issues/${issue}/artifacts`,
-    { name: "staged-search-tail.md", content: searchTailText(documentLexemes, comments), summary: "staged search tail", actor: stage },
-    `the document of ${documentLexemes} lexemes on ${issue}`);
-  const documentSlug = stringMember(member(parseJSON(uploaded.text), "artifact"), "slug");
-  if (!documentSlug) throw new Error(`the upload of the search tail's document to ${issue} named no slug`);
-  await write(`/api/v1/issues/${issue}/artifacts`,
-    { name: specName, content: searchTailText(specLexemes, comments + 1), summary: "staged search tail", actor: stage },
-    `${issue}'s spec (${specName}) of ${specLexemes} lexemes`);
-  console.log(`the largest comment (${commentMax} lexemes), the document (${documentLexemes}) and ${issue}'s spec (${specLexemes}) are written`);
+  let preflight: SearchTailsPreflight;
+  if (phase === "rest") {
+    preflight = readJSON<SearchTailsPreflight>(required(flags, "--preflight-record"));
+    written = 1;
+  } else {
+    await comment(0);
+    const refused: string[] = [];
+    let chosen: string[] | undefined;
+    for (const line of lines("--spec-candidates")) {
+      const [issue, artifact, name] = line.split("\t");
+      if (!issue || !artifact || !name) throw new InputError(`--spec-candidates holds ${JSON.stringify(line)}, not an issue, an artifact and a name`);
+      const answer = await send(`/api/v1/issues/${issue}/artifacts`,
+        { name, content: searchTailText(specLexemes, comments + 1), summary: "staged search tail", actor: stage });
+      if (answer.status === 200 || answer.status === 201) {
+        chosen = [issue, artifact, name];
+        break;
+      }
+      if (answer.status !== 404) {
+        throw new Error(`${issue}'s spec (${name}) of ${specLexemes} lexemes answered ${answer.status}: ${answer.error ?? answer.text.slice(0, 500)}`);
+      }
+      console.log(`${issue}'s spec (${name}) answered 404 and stored nothing; the next candidate is tried`);
+      refused.push(issue);
+    }
+    if (chosen === undefined) throw new Error(`the server took no spec version on any of ${refused.length} candidates: ${refused.join(", ")}`);
+    const [specIssue, specArtifact, specName] = chosen as [string, string, string];
+    const uploaded = await write(`/api/v1/issues/${specIssue}/artifacts`,
+      { name: "staged-search-tail.md", content: searchTailText(documentLexemes, comments), summary: "staged search tail", actor: stage },
+      `the document of ${documentLexemes} lexemes on ${specIssue}`);
+    const documentSlug = stringMember(member(parseJSON(uploaded.text), "artifact"), "slug");
+    if (!documentSlug) throw new Error(`the upload of the search tail's document to ${specIssue} named no slug`);
+    preflight = { spec_issue: specIssue, spec_artifact: specArtifact, spec_name: specName, document_slug: documentSlug, refused };
+    console.log(`the largest comment (${commentMax} lexemes), ${specIssue}'s spec (${specLexemes}) and the document (${documentLexemes}) are written`);
+    if (phase === "preflight") {
+      writeFileSync(required(flags, "--preflight-record"), canonical(preflight));
+      return 0;
+    }
+  }
   let next = 1;
   const lane = async () => {
     while (next < comments) await comment(next++);
@@ -45553,8 +45628,8 @@ async function runSearchTails(flags: Flags): Promise<number> {
   writeFileSync(required(flags, "--out"), canonical({
     bound,
     comments: { count: comments, largest: counts[0], smallest: counts[comments - 1], lexemes: counts.reduce((sum, n) => sum + n, 0) },
-    document: { issue, slug: documentSlug, lexemes: documentLexemes },
-    spec: { issue, name: specName, lexemes: specLexemes },
+    document: { issue: preflight.spec_issue, slug: preflight.document_slug, lexemes: documentLexemes },
+    spec: { issue: preflight.spec_issue, name: preflight.spec_name, lexemes: specLexemes, refused: preflight.refused },
   }));
   return 0;
 }

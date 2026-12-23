@@ -27099,7 +27099,7 @@ st_stage_author_nodes --admin-dsn-env ST_ADMIN --fixture-dir "$ST_FIXTURE" ${fla
  * the stage's three parts and the probe write their name to the dir's calls file, and bun answers
  * fixture.json's database, server commit and stub port while legion-shape runs for real.
  */
-function stageLegionFacts(dir: string, flags: string, probe = "held 0 16435") {
+function stageLegionFacts(dir: string, flags: string, probe = "held 0 16435", preflightFails = "") {
   return recipeShell(
     ["st_stage_legion_facts", "st_value", "st_refuse", "st_die", "st_commit", "st_executable"],
     `require_commands() { :; }
@@ -27111,8 +27111,10 @@ st_guard_dsns() { st_admin_env=$1; st_app_env=$2; }
 st_check_postgres() { :; }
 run_database_url_env() { printf -v "$1" '%s' "postgres://stage/$3"; }
 st_admin_psql() { cat >/dev/null; echo probe >>"$ST_CALLS"; printf '%s\\n' "$ST_PROBE"; }
+st_stage_choose() { echo choose >>"$ST_CALLS"; }
+st_preflight() { echo preflight >>"$ST_CALLS"; [[ -z "$ST_PREFLIGHT_FAILS" ]] || st_die "preflight: $ST_PREFLIGHT_FAILS"; }
 st_stage_issue_artifacts() { echo artifacts >>"$ST_CALLS"; }
-st_stage_legion_inputs() { echo inputs >>"$ST_CALLS"; }
+st_stage_legion_inputs() { echo "inputs $*" >>"$ST_CALLS"; }
 st_stage_legion_rows() { echo rows >>"$ST_CALLS"; }
 bun() { if [[ "$2" == get ]]; then printf 'fixture_db\\n%s\\n18443\\n' "$ST_FIXTURE_COMMIT"; else command bun "$@"; fi; }
 st_ts=$ST_TS
@@ -27123,6 +27125,7 @@ st_stage_legion_facts ${flags}`,
       ST_OUT: join(dir, `out-${runs++}`),
       ST_CALLS: join(dir, "calls"),
       ST_PROBE: probe,
+      ST_PREFLIGHT_FAILS: preflightFails,
       ST_TS: SCRIPT,
       ST_FIXTURE_COMMIT: "605c67fb7612b3a945ad2430da92443a65069e6e",
       ST_ADMIN: "postgres://stage",
@@ -27143,12 +27146,17 @@ function legionFactsDir(name: string): string {
   return dir;
 }
 
-test("RF1: stage-legion-facts computes its shape from the figures, then probes, writes the artifacts, the inputs and the rows, and refuses figures no stage can hold before it connects", () => {
+test("RF1: stage-legion-facts computes its shape from the figures, then probes, chooses, runs its preflight, writes the artifacts, the inputs and the rows, stops at a failed preflight before any long write, and refuses figures no stage can hold before it connects", () => {
   const dir = legionFactsDir("rf1");
   const ran = stageLegionFacts(dir, `${LEGION_FACTS_NEEDS} --server-binary /bin/true`);
   expect(ran.stderr.toString()).toBe("");
   expect(ran.exitCode).toBe(0);
-  expect(readFileSync(join(dir, "calls"), "utf8")).toBe("probe\nartifacts\ninputs\nrows\n");
+  expect(readFileSync(join(dir, "calls"), "utf8")).toBe("probe\nchoose\npreflight\nartifacts\ninputs fixture_db postgres://stage/fixture_db \nrows\n");
+  rmSync(join(dir, "calls"));
+  const stopped = stageLegionFacts(dir, `${LEGION_FACTS_NEEDS} --server-binary /bin/true`, "held 0 16435", "the spec version answered 404");
+  expect(stopped.exitCode).toBe(1);
+  expect(stopped.stderr.toString()).toContain("preflight: the spec version answered 404");
+  expect(readFileSync(join(dir, "calls"), "utf8")).toBe("probe\nchoose\npreflight\n");
   const out = readdirSync(dir).find((name) => name.startsWith("out-")) ?? "";
   const shape = JSON.parse(readFileSync(join(dir, out, "legion-shape.json"), "utf8"));
   expect(shape.workflow_tuples).toMatchObject({ total: 3968124, held: 9100, p50: 312, p99: 2112, max: 10680 });
@@ -27284,6 +27292,28 @@ test("RF6: issue-artifacts writes every document, file and version through the u
     expect(uploads.filter((upload) => upload.key === "SEED1-2" && upload.name === "staged-history.md")).toHaveLength(4);
     expect(uploads.filter((upload) => upload.multipart).map((upload) => upload.name)).toEqual(["staged-file-00001.txt", "staged-file-00002.txt"]);
     for (const upload of uploads) expect(JSON.parse(upload.actor)).toEqual({ kind: "session", id: "short-transactions-stage" });
+    const phased = join(work, `rf6-${runs++}.json`);
+    const preflightRecord = join(work, `rf6-${runs++}-preflight.json`);
+    const before = uploads.length;
+    const phase = (name: string) =>
+      Bun.spawn(
+        ["bun", SCRIPT, "issue-artifacts", "--url", server.url.origin, "--token-env", "ST_TOKEN", "--issue", "SEED1-1",
+          "--documents", "3", "--files", "2", "--extra-versions", "1", "--top-issue", "SEED1-2", "--top-versions", "4",
+          "--document-bytes", "300", "--file-bytes", "64", "--phase", name, "--preflight-record", preflightRecord,
+          "--out", phased],
+        { env: { ...process.env, ST_TOKEN: "token" }, stderr: "pipe", stdout: "pipe" }
+      );
+    expect(await phase("preflight").exited).toBe(0);
+    expect(uploads.slice(before).map((upload) => `${upload.key} ${upload.name}`).sort()).toEqual([
+      "SEED1-1 staged-document-00001.md",
+      "SEED1-1 staged-document-00001.md",
+      "SEED1-1 staged-file-00001.txt",
+      "SEED1-2 staged-history.md",
+    ]);
+    expect(existsSync(phased)).toBe(false);
+    expect(await phase("rest").exited).toBe(0);
+    expect(uploads.length - before).toBe(10);
+    expect(JSON.parse(readFileSync(phased, "utf8"))).toEqual(JSON.parse(readFileSync(out, "utf8")));
   } finally {
     server.stop(true);
   }
@@ -27384,60 +27414,77 @@ st_index_ratio postgres://copy`,
   expect(JSON.parse(readFileSync(join(refused.out, "index-ratio.json"), "utf8")).fixture_ratio).toBe(2.48);
 });
 
-test("RF9: the staged writes' settling records every poll's counts of what is still owed, prints them every five minutes, fails at its limit naming them, and fails when a server exits", () => {
-  const wait = (owed: number, limit: number, every: number, servers = "baseline_pid=$$; st_drain_pids=($$)") => {
+test("RF9: the staged writes' settling goes on while an owed count reaches a new low, past the old 14,400 s limit, logs each count's rate every poll, dies naming the counts once none has fallen for the stall window, and dies when a server exits", () => {
+  const wait = (mode: string, polls: number, every: number, servers = "baseline_pid=$$; st_drain_pids=($$)") => {
     const dir = join(work, `rf9-${runs++}`);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "polls"), "0");
     const ran = recipeShell(
-      ["st_wait_counted", "st_die"],
+      ["st_wait_draining", "st_die"],
       `st_log() { printf 'LOG %s\\n' "$*"; }
 sleep() { :; }
 ${servers}
 owed() {
-  local n
+  local n left
   n=$(($(cat "$ST_DIR/polls") + 1))
   printf '%s' "$n" >"$ST_DIR/polls"
-  printf 'search_items_queue %s, vectors unembedded %s\\n' "$((ST_OWED - n))" "$((2 * (ST_OWED - n)))"
-  ((n >= ST_OWED))
+  case "$ST_MODE" in
+    falling) left=$((ST_POLLS - n)) ;;
+    stalled) left=7 ;;
+    oscillating) left=$((10 + n % 2)) ;;
+  esac
+  printf 'search_items_queue=%s vectors_unembedded=%s (allowance 5, embedding queue 9)\\n' "$left" "$((2 * left))"
+  ((n >= ST_POLLS))
 }
-st_wait_counted "$ST_LIMIT" "$ST_EVERY" "the staged writes' settling" "$ST_DIR/settle.log" owed`,
+st_wait_draining 1200 "$ST_EVERY" "the staged writes' settling" "$ST_DIR/settle.log" owed`,
       [],
-      { ST_DIR: dir, ST_OWED: String(owed), ST_LIMIT: String(limit), ST_EVERY: String(every) }
+      { ST_DIR: dir, ST_MODE: mode, ST_POLLS: String(polls), ST_EVERY: String(every) }
     );
     return { ran, log: readFileSync(join(dir, "settle.log"), "utf8") };
   };
-  const settled = wait(4, 100, 10);
+  const settled = wait("falling", 4, 10);
   expect(settled.ran.exitCode).toBe(0);
   expect(settled.log).toBe(
-    "0 search_items_queue 3, vectors unembedded 6\n10 search_items_queue 2, vectors unembedded 4\n" +
-      "20 search_items_queue 1, vectors unembedded 2\n30 search_items_queue 0, vectors unembedded 0\n"
+    "0 search_items_queue=3 vectors_unembedded=6 (allowance 5, embedding queue 9);\n" +
+      "10 search_items_queue=2 vectors_unembedded=4 (allowance 5, embedding queue 9); falling an hour: search_items_queue 360 vectors_unembedded 720\n" +
+      "20 search_items_queue=1 vectors_unembedded=2 (allowance 5, embedding queue 9); falling an hour: search_items_queue 360 vectors_unembedded 720\n" +
+      "30 search_items_queue=0 vectors_unembedded=0 (allowance 5, embedding queue 9)\n"
   );
-  expect(settled.ran.stdout.toString()).toContain("LOG the staged writes' settling: 0s, still owed: search_items_queue 3, vectors unembedded 6");
-  expect(settled.ran.stdout.toString()).toContain("LOG the staged writes' settling happened after 30s: search_items_queue 0, vectors unembedded 0");
-  const late = wait(100, 600, 60);
-  expect(late.ran.exitCode).toBe(1);
-  expect(late.ran.stderr.toString()).toContain(
-    "the staged writes' settling did not happen within 600s; still owed: search_items_queue 89, vectors unembedded 178"
+  expect(settled.ran.stdout.toString()).toContain(
+    "LOG the staged writes' settling happened after 30s: search_items_queue=0 vectors_unembedded=0 (allowance 5, embedding queue 9)"
   );
-  expect(late.log.trim().split("\n")).toHaveLength(11);
-  expect(late.ran.stdout.toString().match(/still owed:/g)).toHaveLength(2);
-  const exited = wait(100, 600, 10, "true & gone=$!; wait $gone; baseline_pid=$$; st_drain_pids=($gone)");
+  const long = wait("falling", 301, 60);
+  expect(long.ran.stderr.toString()).toBe("");
+  expect(long.ran.exitCode).toBe(0);
+  expect(long.log.trim().split("\n")).toHaveLength(301);
+  expect(long.ran.stdout.toString()).toContain("LOG the staged writes' settling happened after 18000s");
+  expect(long.ran.stdout.toString().match(/still owed:/g)).toHaveLength(60);
+  const stalled = wait("stalled", 30, 60);
+  expect(stalled.ran.exitCode).toBe(1);
+  expect(stalled.ran.stderr.toString()).toContain(
+    "the staged writes' settling stalled: no owed count fell for 1200s; still owed: search_items_queue=7 vectors_unembedded=14 (allowance 5, embedding queue 9)"
+  );
+  expect(stalled.log.trim().split("\n")).toHaveLength(21);
+  const oscillating = wait("oscillating", 40, 60);
+  expect(oscillating.ran.exitCode).toBe(1);
+  expect(oscillating.ran.stderr.toString()).toContain("stalled: no owed count fell for 1200s");
+  expect(oscillating.log.trim().split("\n")).toHaveLength(22);
+  const exited = wait("falling", 100, 10, "true & gone=$!; wait $gone; baseline_pid=$$; st_drain_pids=($gone)");
   expect(exited.ran.exitCode).toBe(1);
   expect(exited.ran.stderr.toString()).toContain("a server exited while waiting for the staged writes' settling");
   const owedOf = (answer: string) =>
     recipeShell(["st_staged_artifacts_owed"], `st_psql() { cat >/dev/null; printf '%s\\n' "$ST_ANSWER"; }\nst_staged_artifacts_owed`, [], {
       ST_ANSWER: answer,
     });
-  const drained = owedOf("search_items_queue 0, embedding queue 7|t");
+  const drained = owedOf("search_items_queue=0 (embedding queue 7)|t");
   expect(drained.exitCode).toBe(0);
-  expect(drained.stdout.toString()).toBe("search_items_queue 0, embedding queue 7\n");
-  const owing = owedOf("search_items_queue 12, embedding queue 7|f");
+  expect(drained.stdout.toString()).toBe("search_items_queue=0 (embedding queue 7)\n");
+  const owing = owedOf("search_items_queue=12 (embedding queue 7)|f");
   expect(owing.exitCode).toBe(1);
-  expect(owing.stdout.toString()).toBe("search_items_queue 12, embedding queue 7\n");
+  expect(owing.stdout.toString()).toBe("search_items_queue=12 (embedding queue 7)\n");
 });
 
-test("RF10: search-tails writes the largest comment, the document and the spec first, then every comment on an issue of its own, each text of exactly its count of distinct one-lexeme tokens, and records what it wrote", async () => {
+test("RF10: search-tails writes the largest comment, a spec version on the first candidate the server takes and a document there first, then every comment on an issue of its own, each text of exactly its count of distinct one-lexeme tokens; its preflight and rest write the whole; and it records what it wrote", async () => {
   const counts = searchTailLexemes(4659, 28524, 750);
   expect(counts[0]).toBe(28524);
   expect(counts[counts.length - 1]).toBe(751);
@@ -27465,6 +27512,7 @@ test("RF10: search-tails writes the largest comment, the document and the spec f
       const body = (await request.json()) as { body?: string; name?: string; content?: string; actor: unknown };
       writes.push({ path, name: body.name, text: body.body ?? body.content ?? "", key: request.headers.get("idempotency-key"), actor: body.actor });
       if (path.endsWith("/comments")) return Response.json({ id: `comment-${writes.length}` }, { status: 201 });
+      if (path === "/api/v1/issues/SEED1-8/artifacts") return Response.json({ code: "NOT_FOUND", error: "not found" }, { status: 404 });
       return Response.json({ artifact: { slug: (body.name ?? "").replace(".", "-") }, version: { number: 1 } }, { status: 201 });
     },
   });
@@ -27472,12 +27520,13 @@ test("RF10: search-tails writes the largest comment, the document and the spec f
     const dir = join(work, `rf10-${runs++}`);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "issues.txt"), "SEED1-1\nSEED1-2\nSEED2-3\nSEED1-4\nSEED3-5\nSEED1-6\n");
-    const tails = (comments: string) =>
+    writeFileSync(join(dir, "candidates.txt"), "SEED1-8\ta8\tSpec of SEED1-8\nSEED1-9\ta9\tSpec of SEED1-9.md\n");
+    const tails = (comments: string, phase = "all") =>
       Bun.spawn(
         ["bun", SCRIPT, "search-tails", "--url", server.url.origin, "--token-env", "ST_TOKEN", "--comment-issues",
-          join(dir, "issues.txt"), "--comments", comments, "--comment-max", "900", "--bound", "750", "--issue", "SEED1-9",
-          "--document-lexemes", "1200", "--spec-name", "Spec of SEED1-9.md", "--spec-lexemes", "800", "--lanes", "2",
-          "--out", join(dir, "search-tails.json")],
+          join(dir, "issues.txt"), "--comments", comments, "--comment-max", "900", "--bound", "750", "--spec-candidates",
+          join(dir, "candidates.txt"), "--document-lexemes", "1200", "--spec-lexemes", "800", "--lanes", "2",
+          "--phase", phase, "--preflight-record", join(dir, "preflight.json"), "--out", join(dir, `search-tails-${phase}.json`)],
         { env: { ...process.env, ST_TOKEN: "token" }, stderr: "pipe", stdout: "pipe" }
       );
     const ran = tails("5");
@@ -27487,10 +27536,11 @@ test("RF10: search-tails writes the largest comment, the document and the spec f
       expect(new Set(tokens).size).toBe(tokens.length);
       return tokens.length;
     };
-    expect(writes.slice(0, 3).map((write) => [write.path, write.name, distinct(write.text)])).toEqual([
+    expect(writes.slice(0, 4).map((write) => [write.path, write.name, distinct(write.text)])).toEqual([
       ["/api/v1/issues/SEED1-1/comments", undefined, 900],
-      ["/api/v1/issues/SEED1-9/artifacts", "staged-search-tail.md", 1200],
+      ["/api/v1/issues/SEED1-8/artifacts", "Spec of SEED1-8", 800],
       ["/api/v1/issues/SEED1-9/artifacts", "Spec of SEED1-9.md", 800],
+      ["/api/v1/issues/SEED1-9/artifacts", "staged-search-tail.md", 1200],
     ]);
     const comments = writes.filter((write) => write.path.endsWith("/comments"));
     expect(comments.map((write) => write.path).sort()).toEqual(
@@ -27500,12 +27550,20 @@ test("RF10: search-tails writes the largest comment, the document and the spec f
     expect(new Set(comments.map((write) => write.key)).size).toBe(5);
     for (const write of comments) expect(write.key).toBe(`short-transactions-search-tail-${write.path.split("/")[4]}`);
     for (const write of writes) expect(write.actor).toEqual({ kind: "session", id: "short-transactions-stage" });
-    expect(JSON.parse(readFileSync(join(dir, "search-tails.json"), "utf8"))).toEqual({
+    const record = {
       bound: 750,
       comments: { count: 5, largest: 900, smallest: 751, lexemes: searchTailLexemes(5, 900, 750).reduce((sum, n) => sum + n, 0) },
       document: { issue: "SEED1-9", slug: "staged-search-tail-md", lexemes: 1200 },
-      spec: { issue: "SEED1-9", name: "Spec of SEED1-9.md", lexemes: 800 },
-    });
+      spec: { issue: "SEED1-9", name: "Spec of SEED1-9.md", lexemes: 800, refused: ["SEED1-8"] },
+    };
+    expect(JSON.parse(readFileSync(join(dir, "search-tails-all.json"), "utf8"))).toEqual(record);
+    const before = writes.length;
+    expect(await tails("5", "preflight").exited).toBe(0);
+    expect(writes.length - before).toBe(4);
+    expect(JSON.parse(readFileSync(join(dir, "preflight.json"), "utf8"))).toMatchObject({ spec_issue: "SEED1-9", spec_artifact: "a9", refused: ["SEED1-8"] });
+    expect(await tails("5", "rest").exited).toBe(0);
+    expect(writes.length - before).toBe(8);
+    expect(JSON.parse(readFileSync(join(dir, "search-tails-rest.json"), "utf8"))).toEqual(record);
     const short = tails("7");
     expect(await short.exited).toBe(2);
     expect(await new Response(short.stderr).text()).toContain("names 6 issues, fewer than --comments 7");
@@ -27552,6 +27610,80 @@ st_search_tails_check "$1"`,
   const empty = check("");
   expect(empty.exitCode).toBe(1);
   expect(empty.stderr.toString()).toContain("0 comments over 750, not 4659");
+});
+
+test("RF12: the preflight writes one item of every kind each later part writes, settles them, runs the Legion inputs and the facts pass on a copy, logs each probe, and stops at the first that fails", () => {
+  const preflight = (fails: string) => {
+    const dir = join(work, `rf12-${runs++}`);
+    mkdirSync(join(dir, "logs"), { recursive: true });
+    writeFileSync(
+      join(dir, "search-tails-preflight.json"),
+      JSON.stringify({ spec_issue: "SEED1-9", spec_artifact: "a9", spec_name: "Spec", document_slug: "d", refused: ["SEED1-8"] })
+    );
+    const ran = recipeShell(
+      ["st_preflight", "st_die", "st_refuse"],
+      `st_log() { printf 'LOG %s\\n' "$*"; }
+step() { echo "$1" >>"$ST_DIR/calls"; [[ "$ST_FAILS" != "$1" ]]; }
+st_fixture_server_start() { step "server $1"; }
+st_artifacts_writer() { step "artifacts $1"; }
+st_tails_writer() { echo "SEED1-8's spec (x) answered 404 and stored nothing"; step "tails $1"; }
+st_wait_draining() { step "settle $3"; }
+st_fixture_servers_stop() { step "stop $1"; }
+st_create_database() { step "copy $1 from $2"; }
+run_database_url_env() { printf -v "$1" '%s' "postgres://stage/$3"; }
+st_psql() { step extensions; }
+st_stage_legion_inputs() { step "inputs $1 $3" || st_die "could not stage the Legion facts' inputs in $1"; }
+st_admin_psql() { step open; }
+st_head_facts() { step "facts $1 $2 $3" || st_die "the server exited while waiting for the head's Legion facts consumer's rows"; }
+st_drop_database() { step "drop $1"; }
+st_admin_env=ST_ADMIN database=fixture_db preflight_ranks=32 settle_stall=1200 st_out=$ST_DIR st_ts=$ST_TS
+st_preflight
+echo "chosen: $tail_issue $tail_spec_artifact $tail_spec_name"`,
+      [],
+      { ST_DIR: dir, ST_FAILS: fails, ST_TS: SCRIPT }
+    );
+    return { ran, calls: readFileSync(join(dir, "calls"), "utf8").trim().split("\n") };
+  };
+  const every = [
+    "server preflight-fixture-server.log",
+    "artifacts preflight",
+    "tails preflight",
+    "settle preflight: the settling of those writes",
+    "stop stub-embed-preflight.log",
+    "copy fixture_db_preflight from fixture_db",
+    "extensions",
+    "inputs fixture_db_preflight 32",
+    "open",
+    "facts fixture_db_preflight observed preflight-facts",
+    "drop fixture_db_preflight",
+  ];
+  const passed = preflight("");
+  expect(passed.ran.stderr.toString()).toBe("");
+  expect(passed.ran.exitCode).toBe(0);
+  expect(passed.calls).toEqual(every);
+  const out = passed.ran.stdout.toString();
+  for (const line of [
+    "LOG preflight: the top issue's first document, file, second version and top-artifact version are written",
+    "LOG preflight: the search tails' largest comment, SEED1-9's spec (Spec) and a document on it are written (1 spec candidates refused before it)",
+    "LOG preflight: the inputs' transaction committed in fixture_db_preflight",
+    "LOG preflight: the head's consumer wrote the facts row of every observed issue in fixture_db_preflight",
+    "LOG preflight passed",
+    "chosen: SEED1-9 a9 Spec",
+  ]) {
+    expect(out).toContain(line);
+  }
+  for (const [fails, said] of [
+    ["tails preflight", "preflight: the search tails' largest comment, spec version and document were not written"],
+    ["artifacts preflight", "preflight: the top issue's first document, file, second version and top-artifact version were not written"],
+    ["inputs fixture_db_preflight 32", "could not stage the Legion facts' inputs in fixture_db_preflight"],
+    ["facts fixture_db_preflight observed preflight-facts", "the server exited while waiting for the head's Legion facts consumer's rows"],
+  ] as const) {
+    const failed = preflight(fails);
+    expect(failed.ran.exitCode).toBe(1);
+    expect(failed.ran.stderr.toString()).toContain(said);
+    expect(failed.calls).toEqual(every.slice(0, every.indexOf(fails) + 1));
+    expect(failed.ran.stdout.toString()).not.toContain("preflight passed");
+  }
 });
 
 let leftByMH16: string | undefined;
