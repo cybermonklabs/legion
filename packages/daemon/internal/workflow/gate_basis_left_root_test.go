@@ -31,9 +31,7 @@ func TestAPendingBasisOpensNothingOnARootThatLeftTheWorkflow(t *testing.T) {
 	for _, place := range []struct {
 		name  string
 		leave func(t *testing.T, pool *pgxpool.Pool, engine *Engine)
-		// told is how many resting-root notices the ancestor's architect holds once the root
-		// stands there: the pending registration's, and the leave's where the engine applied one.
-		told int
+		told  int
 	}{
 		{"moved to the backlog", func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 			closeIssue(t, pool, engine, gatedRoot, "", "backlog", 20)

@@ -15,14 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The tree whose child's architect a phase start revives: its root and the child under it.
 const (
 	reviveRoot  = "LEGION-208"
 	reviveChild = "LEGION-209"
 )
 
-// reviveIssue is key, an issue of reviveRoot's tree on a repository the engine serves, standing at
-// at with status: the root itself, or a child under the root.
 func reviveIssue(key string, at phase.Phase, status string) record.Issue {
 	issue := record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: reviveRoot,
 		Project: "LEGION", Title: key, Phase: at, Generation: 1, Status: status, Rank: "V"}
@@ -32,8 +29,6 @@ func reviveIssue(key string, at phase.Phase, status string) record.Issue {
 	return issue
 }
 
-// seedReviveTree records reviveRoot's live tree: the root standing at rootAt (seedAt), its design
-// gate open and its admission slot held, as a running tree's root stands.
 func seedReviveTree(t *testing.T, pool *pgxpool.Pool, rootAt phase.Phase) {
 	t.Helper()
 	seedAt(t, pool, reviveIssue(reviveRoot, rootAt, PhaseStatus(rootAt)), rootAt)
@@ -41,9 +36,6 @@ func seedReviveTree(t *testing.T, pool *pgxpool.Pool, rootAt phase.Phase) {
 	seedSlot(t, pool, record.Slot{Issue: reviveRoot, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 }
 
-// seedRoleClaim records the claim token of issue's role in state, suspended by by when it is
-// suspended, as the claim store holds it, on the session ses-<role>: the reviewer's is the
-// session its reviews' footer names (reviewBody).
 func seedRoleClaim(t *testing.T, pool *pgxpool.Pool, token claim.Token, issue string, role claim.Role, state supervise.ClaimState, by supervise.SuspendSource) {
 	t.Helper()
 	session := "ses-" + string(role)
@@ -55,8 +47,6 @@ func seedRoleClaim(t *testing.T, pool *pgxpool.Pool, token claim.Token, issue st
 	}
 }
 
-// seedIssuesArchitect records issue's architect claim in state, suspended by by when it is
-// suspended.
 func seedIssuesArchitect(t *testing.T, pool *pgxpool.Pool, issue string, state supervise.ClaimState, by supervise.SuspendSource) {
 	t.Helper()
 	token, err := claim.NewToken("legion", issue, claim.RoleArchitect)
@@ -66,7 +56,6 @@ func seedIssuesArchitect(t *testing.T, pool *pgxpool.Pool, issue string, state s
 	seedRoleClaim(t, pool, token, issue, claim.RoleArchitect, state, by)
 }
 
-// architectStartsOf is every start of issue's architect the outbox holds, oldest first.
 func architectStartsOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.SuperviseRequest {
 	t.Helper()
 	var starts []record.SuperviseRequest
@@ -78,14 +67,10 @@ func architectStartsOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.
 	return starts
 }
 
-// plainArchitectStart is the start of a child's architect in reviveRoot's tree at generation
-// (childArchitectStart), with no phase, task, entry, slot mark or kept decisions.
 func plainArchitectStart(generation uint64) record.SuperviseRequest {
 	return record.SuperviseRequest{Op: "start", Tree: reviveRoot, Role: claim.RoleArchitect, Generation: generation}
 }
 
-// reviveMove is one transition that starts a phase of an issue: the phase it moves the issue from
-// and to, the rows the issue needs to stand at from (seed), and the fact that moves it (apply).
 type reviveMove struct {
 	name     string
 	from, to phase.Phase
@@ -93,8 +78,6 @@ type reviveMove struct {
 	apply    func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string)
 }
 
-// plannerCompletes is the planner's completion of planning, which moves the issue to implementing
-// and starts its implementer.
 var plannerCompletes = reviveMove{
 	name: "the planner's completion", from: phase.Planning, to: phase.Implementing,
 	seed: func(t *testing.T, pool *pgxpool.Pool, key string) {
@@ -110,12 +93,6 @@ var plannerCompletes = reviveMove{
 	},
 }
 
-// reviewerApproves is the review App's approval of the head the issue's pull request stands at,
-// its checks green and GitHub reporting it clean, which moves the issue to accepting: a phase
-// whose role is the architect, so no worker is started. The reviewer's claim is seeded under the
-// token the daemon starts the reviewer under (seedRoleClaim), and the daemon's record of the
-// approval names that claim (record.SubmittedReview): a review of the review App decides its round
-// only when the record names the reviewer's claim (byReviewer).
 var reviewerApproves = reviveMove{
 	name: "the reviewer's approval", from: phase.Reviewing, to: phase.Accepting,
 	seed: func(t *testing.T, pool *pgxpool.Pool, key string) {
@@ -141,8 +118,6 @@ var reviewerApproves = reviveMove{
 	},
 }
 
-// moved applies move to the issue key, which stands at move.from with its rows seeded, and fails
-// the test unless the issue then stands at move.to.
 func (move reviveMove) moved(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	move.apply(t, pool, engine, key)

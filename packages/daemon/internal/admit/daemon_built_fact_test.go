@@ -29,11 +29,6 @@ import (
 // fact, the row holds every value, every sequence and its dispatch_seq as that reading wrote them.
 func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
 	t.Parallel()
-	// Admission's promotion of a root re-enters the child stranded in its tree with the child's
-	// own recorded values (reenterStrandedChildren, Engine.ReenterChild): the setting of
-	// TestPromotingAWaitingRootReentersAChildStrandedWhileItsLabelWasOff, whose events before the
-	// promoting one run on the engine and admission alone, as that test sends them, so the
-	// promoting fact is the only one the mirror meets.
 	t.Run("admission's start of a stranded child", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -43,8 +38,6 @@ func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
 		parent := root
 		putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: root, Tree: root, Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 1})
 		putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "child", Tree: root, Parent: &parent, Phase: phase.Done, Generation: 1, Status: "done", Rank: "C", LastDispatchSeq: 1})
-		// The child closed with no merge in its record: a person confirmed that its work never
-		// merged (D17), so its stranded todo re-enters it as today.
 		confirmNeverMerged(t, pool, child)
 		apply(t, pool, admission, "root-unlabeled", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: root, Rank: "B"}, engine)
 		apply(t, pool, admission, "child-reopened-unlabeled", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: root, Rank: "C"}, engine)
@@ -68,12 +61,6 @@ func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
 		}
 	})
 
-	// A queued root's adoption into the live tree its parent finished in moves every member of
-	// its own tree, and enters each todo member with that member's recorded values (Engine.Adopt,
-	// moveIntoTree): the setting of TestAQueuedRootUnderAFinishedChildOfALiveTreeJoinsTheTree, with
-	// one todo member M of the queued root's own tree, on a controller tick applied as a fact. The
-	// row checked is M's: no release read carries M, while the queued root's own row a release's
-	// read can write first.
 	t.Run("Adopt's entry of a queued root's todo members", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -103,9 +90,6 @@ func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
 	})
 }
 
-// copyRow is one row of the copy of Dispatch's issues as these tests read it by SQL: each of its
-// five values with the sequence of the reading that wrote it (a parent of none read as ""), and
-// the row's own sequence, the highest of any reading the row took.
 type copyRow struct {
 	Status      string
 	StatusSeq   int64
@@ -120,8 +104,6 @@ type copyRow struct {
 	Seq         int64
 }
 
-// putCopyRowAt10 writes key's row of the copy as one reading at 10 of all five values, none of
-// which a record of these tests holds, and answers the row that reading writes.
 func putCopyRowAt10(t *testing.T, pool *pgxpool.Pool, key string) copyRow {
 	t.Helper()
 	row := copyRow{Status: "backlog", StatusSeq: 10, Parent: "LEGION-300", ParentSeq: 10, Blockers: []string{"LEGION-301"}, BlockersSeq: 10,
@@ -136,7 +118,6 @@ func putCopyRowAt10(t *testing.T, pool *pgxpool.Pool, key string) copyRow {
 	return row
 }
 
-// copiedRow is key's row of the copy, read by SQL.
 func copiedRow(t *testing.T, pool *pgxpool.Pool, key string) copyRow {
 	t.Helper()
 	var row copyRow

@@ -17,17 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// firstVersionTheCensusReads is 20261201223437_done_by_checks, the first migration whose schema
-// the census reads: it adds the merge snapshot's columns, and 20261201223438_merged_new_work above
-// it the never-merged confirmation. The schema of every embedded migration below it holds neither,
-// which is the older schema the census must read too.
 const firstVersionTheCensusReads = 20261201223437
 
-// mergeHistoryDatabase is a database of its own, as a URL a daemon's postgres_dsn takes, and a
-// store open on it. When main is true it holds the schema of every embedded migration below
-// firstVersionTheCensusReads, each applied and its version recorded as Migrate records it, so a
-// Migrate of it would apply every embedded migration from that version on; when false, every
-// migration, as a clone of the package's migrated template holds it.
 func mergeHistoryDatabase(t *testing.T, main bool) (string, *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -51,7 +42,7 @@ func mergeHistoryDatabase(t *testing.T, main bool) (string, *store.Store) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	var versions []int64
-	first := 0 // the first embedded version the database does not hold
+	first := 0
 	for _, migration := range all {
 		if migration.Version >= firstVersionTheCensusReads {
 			first = migration.Version
@@ -71,7 +62,6 @@ func mergeHistoryDatabase(t *testing.T, main bool) (string, *store.Store) {
 	if len(versions) == 0 {
 		t.Fatalf("no embedded migration stands below %d, so none was applied", firstVersionTheCensusReads)
 	}
-	// A timestamp version is past int4, so Migrate widens the column at the first one it records.
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "alter table schema_version alter column version type bigint"); err != nil {
 			return err
@@ -84,7 +74,6 @@ func mergeHistoryDatabase(t *testing.T, main bool) (string, *store.Store) {
 	return dsn, st
 }
 
-// mergeHistoryConfig is a legion.yaml of project ACME whose postgres_dsn is dsn.
 func mergeHistoryConfig(t *testing.T, dsn string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -96,7 +85,6 @@ func mergeHistoryConfig(t *testing.T, dsn string) string {
 	return path
 }
 
-// execAll runs each statement on st, in a transaction of its own.
 func execAll(t *testing.T, st *store.Store, statements ...string) {
 	t.Helper()
 	for _, statement := range statements {
@@ -109,18 +97,12 @@ func execAll(t *testing.T, st *store.Store, statements ...string) {
 	}
 }
 
-// The inserts of the census's fixtures, in the columns both the schema of every migration below
-// 20261201223437 and the full schema hold.
-
-// historyIssue records key of project on repo, in phase with Dispatch showing dispatchStatus.
 func historyIssue(key, project, repo, phase, dispatchStatus string) string {
 	status := map[string]string{"done": "done", "implementing": "in_progress"}[phase]
 	return fmt.Sprintf(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, dispatch_status)
 		values ('%s', '%s', '%s', '%s', '%s', 1, '%s', 'A', 1, '%s', '%s')`, key, key, project, key, phase, status, repo, dispatchStatus)
 }
 
-// historyPullRequest records key's pull request number on repo in state, with a base, a final
-// head and, for a merged one, its merge commit.
 func historyPullRequest(key, repo string, number int, state string) string {
 	mergeSHA := ""
 	if state == "merged" {
@@ -132,28 +114,23 @@ func historyPullRequest(key, repo string, number int, state string) string {
 		key, repo, number, key, strings.Repeat("a", 40), state, mergeSHA)
 }
 
-// historyCheck records key's production check of pull request number on repo, closed.
 func historyCheck(key, project, repo string, number int) string {
 	return fmt.Sprintf(`insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at, closed_at, outcome)
 		values ('%s', '%s', '%s', '%s', %d, '%s', now(), now() + interval '1 hour', now(), 'recorded')`,
 		key, project, key, repo, number, strings.Repeat("c", 40))
 }
 
-// historyClock records the clock a clear kept of pull request number on repo, naming key.
 func historyClock(key, repo string, number int) string {
 	return fmt.Sprintf(`insert into cleared_pull_requests (repo, number, issue, head_updated_at, cleared_at)
 		values ('%s', %d, '%s', now(), now())`, repo, number, key)
 }
 
-// census is one run of `legion merge-history-report` with args: its exit and each line it
-// printed, by the line's first word.
 type census struct {
 	code   int
 	lines  map[string][]string
 	stdout string
 }
 
-// runCensus runs `legion merge-history-report args…` through the command dispatcher.
 func runCensus(t *testing.T, args ...string) census {
 	t.Helper()
 	code, stdout, _ := legionRun(t, append([]string{"merge-history-report"}, args...)...)
@@ -167,8 +144,6 @@ func runCensus(t *testing.T, args ...string) census {
 	return census{code: code, lines: lines, stdout: stdout}
 }
 
-// counts is the issues, done, requested and missing_metadata values of the line label: a class,
-// or total.
 func (c census) counts(label string) [4]string {
 	fields := c.lines[label]
 	var got [4]string
@@ -182,7 +157,6 @@ func (c census) counts(label string) [4]string {
 	return got
 }
 
-// expect fails the test unless the census exited code and counted each label as want says.
 func (c census) expect(t *testing.T, what string, code int, want map[string][4]string) {
 	t.Helper()
 	if c.code != code {
@@ -288,8 +262,6 @@ func TestMergeHistoryReportLooksUpConfigWithoutARolePromptFile(t *testing.T) {
 	}
 }
 
-// catalogText is each column of the database's current schema with its type, and each table, one
-// a line, sorted: what a migration of the census's input would change.
 func catalogText(t *testing.T, st *store.Store) []string {
 	t.Helper()
 	rows, err := st.Pool().Query(context.Background(), `select 'column ' || table_name || '.' || column_name || ' ' || data_type

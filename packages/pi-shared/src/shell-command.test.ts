@@ -2,17 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { dispatchCommandHead } from "./shell-command";
 
-/** The real bash the differential test below feeds, resolved once: the corpus runs it hundreds of
- * times, and a spawn by bare name walks PATH again for every one of them. A machine without a bash
- * runs the test not at all and says so, once for the file: a call per row would print the warning
- * per row. */
 const bash = hostTool("bash");
 const withoutBash = skipWithout("bash");
 
-/** Whether a real non-interactive bash, fed `command` and then `echo NEXT` over a pipe as the
- * `bash` tool's persistent shell is fed, runs exactly one command and then NEXT. `dispatch` is a
- * stand-in that prints RAN without reading stdin, so a here-document bash left open (it swallows
- * `echo NEXT` as body), a second command, or a command bash never ran each print something else. */
 function bashRunsOneCommand(command: string): boolean {
   const script = `dispatch() { echo RAN; }\n${command}\necho NEXT\n`;
   const run = Bun.spawnSync([bash ?? "bash", "--noprofile", "--norc"], {
@@ -25,16 +17,8 @@ function bashRunsOneCommand(command: string): boolean {
 
 const lines = (...parts: string[]): string => parts.join("\n");
 
-/** Characters JavaScript's `\s` takes as whitespace and bash's lexer does not: a no-break space,
- * a byte-order mark and an ideographic space. Bash reads each as part of the word beside it. */
 const UNICODE_BLANKS = ["\u00a0", "\ufeff", "\u3000"];
 
-/** Commands built from every way a here-document can be opened, written and ended that the scan
- * and bash might read differently: `<<` and `<<-`; quoted, unquoted and double-quoted delimiters;
- * the Unicode blanks above beside the quotes, inside the delimiter and before and after the
- * terminator; spaces and tabs before and after the terminator; LF and CRLF line ends; the
- * terminator as the last line, before blank lines, and before a second command; two
- * here-documents; and the delimiter inside the body. */
 function hereDocumentCorpus(): string[] {
   const heads = [
     "dispatch message --issue LEGION-2 --body-file -",
@@ -101,10 +85,6 @@ function hereDocumentCorpus(): string[] {
   ];
 }
 
-/** Commands whose head line carries a `#`: a trailing comment of plain and of quoted words, with
- * and without a here-document after it, a comment holding what would be a second command, an
- * expansion or a here-document opener, a `#` inside quotes and inside a word, a `#` after a
- * backslash or a Unicode blank, and a comment before a second command. */
 function commentCorpus(): string[] {
   return [
     "dispatch comment --issue X-1 --body hi # see 'r'",
@@ -131,7 +111,6 @@ function commentCorpus(): string[] {
   ];
 }
 
-/** Whether the scan reads `command` as one `dispatch` command. */
 const isDispatchCommand = (command: string): boolean => dispatchCommandHead(command) !== undefined;
 
 describe("a dispatch command's head", () => {
@@ -230,10 +209,7 @@ describe("a dispatch command's head", () => {
     expect(dispatchCommandHead(canonical)).toBe("dispatch message --issue LEGION-2 --body-file -");
   });
 
-  // The scan may refuse what bash would run as one command (a CRLF command, an unquoted
-  // delimiter, a `#` inside a word), but it never accepts one bash would read otherwise: the class
-  // of the tab-stripped and whitespace-trimmed terminators, each of which let a here-document
-  // swallow the next command, and a comment taken to end where bash does not end it.
+  // If this test fails because it is brittle, delete it.
   test.skipIf(withoutBash)(
     "matches a real bash on every here-document and comment it accepts",
     () => {
@@ -241,7 +217,6 @@ describe("a dispatch command's head", () => {
       const accepted = corpus.filter(isDispatchCommand);
       const disagreements = accepted.filter((command) => !bashRunsOneCommand(command));
       expect(disagreements).toEqual([]);
-      // The corpus reaches the scan's accepting paths, not only its refusals.
       expect(accepted).toContain(
         lines("dispatch message --issue LEGION-2 --body-file - <<'EOF'", "a body", "EOF")
       );

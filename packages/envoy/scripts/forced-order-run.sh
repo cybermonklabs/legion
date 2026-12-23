@@ -42,8 +42,9 @@ run_case() {
     echo "FAIL $import_prefix/$path (test process exited $status)" >&2
     return "$status"
   fi
-  if ! jq -es --arg name "$name" '
-    any(.[]; .Test == $name and .Action == "pass")
+  if ! jq -es --arg name "$name" --arg may_skip " ${FORCED_ORDER_MAY_SKIP:-} " '
+    any(.[]; .Test == $name and
+      (.Action == "pass" or (.Action == "skip" and ($may_skip | contains(" " + $name + " ")))))
   ' "$events" >/dev/null; then
     echo "FAIL $import_prefix/$path ($name did not pass)" >&2
     return 1

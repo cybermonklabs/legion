@@ -35,6 +35,7 @@ import (
 // rebuilds the report from the report the step applied, which holds no review decision, so the
 // message loses the review's reason.
 func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-211"
 	for _, tc := range []struct {
 		name        string
@@ -56,14 +57,11 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *te
 			if len(told) != 1 || told[0].Claim != "legion-legion-legion-211-implementer-a" || told[0].Role != claim.RoleImplementer {
 				t.Fatalf("the prompts queued = %+v, want one, to a's implementer", told)
 			}
-			// "fix a" is the review's request for changes: its presence shows the late review sent it.
 			for _, mark := range []string{req.Report, "fix a", "joined-head", "A failed; B passed"} {
 				if !strings.Contains(told[0].Body, mark) {
 					t.Errorf("a's implementer is told %q, want %q in it unchanged", told[0].Body, mark)
 				}
 			}
-			// The session is told twice: in the reviewer's report body and as the session the report
-			// was written for.
 			if strings.Count(told[0].Body, reviewer.session) < 2 {
 				t.Errorf("a's implementer is told %q, want the reviewer's session %q in it twice", told[0].Body, reviewer.session)
 			}
@@ -80,10 +78,6 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *te
 				t.Fatalf("c = %+v with its reviewer's row %+v, want c waiting for attestation at attempt 1 and the row holding the report", c, row)
 			}
 
-			// The same completion sent again changes nothing. Where the step joined c again, the
-			// rejoin raised c's pass, which the completion's key names, so the retry reaches the
-			// route's wait fence: its answer must say the first completion stands, not that the
-			// report was lost. In the control the key is the first's: already recorded.
 			req.GrantID = reviewer.grant(t)
 			retry := h.complete(req)
 			if tc.passedAgain {
@@ -109,6 +103,7 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *te
 // reviewer reports at a head no request for changes names, so the report is no late review. It is
 // the control of the words a step joined again answers (the test above).
 func TestACompletionOfAStepWaitingForItsGateIsRefusedInTheWaitingWords(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-211"
 	h, _, reviewer, req := attestationHandoffFixture(t, claim.RoleReviewer, nil)
 	lateReviewOfReturnedInput(t, h, key, false)
@@ -131,6 +126,7 @@ func TestACompletionOfAStepWaitingForItsGateIsRefusedInTheWaitingWords(t *testin
 // The fault it catches: a fence that picks the join words for every join wait, which tells a
 // worker that never completed that its completion stands.
 func TestAFirstCompletionAfterAMidRunRejoinIsNotToldItStands(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-211"
 	h, _, tester, req := attestationHandoffFixture(t, claim.RoleTester, nil)
 	records := record.NewStore()
@@ -166,11 +162,6 @@ func TestAFirstCompletionAfterAMidRunRejoinIsNotToldItStands(t *testing.T) {
 	}
 }
 
-// lateReviewOfReturnedInput makes attestationHandoffFixture's reviewer case the stand of a late
-// review: c joined once (attempt 1) and waits for attestation, since a person requested changes
-// at joined-head (body "fix a") before the reviewer reported, which failed a at c's step, entry 1,
-// and returned it. Where passedAgain, a passed again at source-a2; else a runs its implementation
-// step again.
 func lateReviewOfReturnedInput(t *testing.T, h *harness, key string, passedAgain bool) {
 	t.Helper()
 	records := record.NewStore()
@@ -199,7 +190,6 @@ func lateReviewOfReturnedInput(t *testing.T, h *harness, key string, passedAgain
 	}
 }
 
-// capPrompts is each prompt the outbox holds for key, in order.
 func capPrompts(t *testing.T, h *harness, key string) []record.CapPrompt {
 	t.Helper()
 	rows, err := h.store.Pool().Query(context.Background(), `select payload->>'claim', payload->>'role', payload->>'body' from outbox
@@ -218,7 +208,6 @@ func capPrompts(t *testing.T, h *harness, key string) []record.CapPrompt {
 	return prompts
 }
 
-// lateReviewedTask is task c of key's plan at generation 1 and its reviewer's row at step 1.
 func lateReviewedTask(t *testing.T, h *harness, key string) (record.PlanTask, record.PhaseRow) {
 	t.Helper()
 	var c record.PlanTask

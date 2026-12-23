@@ -20,16 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// PostgreSQL refuses a NUL and a byte that is not UTF-8 in text (SQLSTATE 22021), and a \u0000
-// escape in jsonb (22P05). Text the daemon stores from a worker, a runtime or a fact is stored
-// with U+FFFD in their place instead, and the write that carries it is taken. A request body that
-// holds a NUL is refused by the API's decoder before its route reads it (decodeJSON), so a test of
-// such a route hands the fact or the event the route would build to the daemon below the API.
-// Every test here writes through the harness's store, which store.Open built.
-
-// storeRefusal is the server's refusal of a statement in err's chain, and "" when err carries
-// none. A launch the runtime refused answers an error whatever the store did with the claim; what
-// this tells apart is a write of the claim the store refused.
 func storeRefusal(err error) string {
 	var refused *pgconn.PgError
 	if errors.As(err, &refused) {
@@ -38,7 +28,6 @@ func storeRefusal(err error) string {
 	return ""
 }
 
-// storableText fails the test unless got is text PostgreSQL takes: valid UTF-8 with no NUL.
 func storableText(t *testing.T, what, got string) {
 	t.Helper()
 	if !utf8.ValidString(got) || strings.ContainsRune(got, 0) {
@@ -46,9 +35,6 @@ func storableText(t *testing.T, what, got string) {
 	}
 }
 
-// refusedStart is a phase worker's claim on issue whose every launch the runtime refused with
-// refusal, created and launched as the harness's launchIn does, and the claim the store holds for
-// it once the launch budget ran out.
 func refusedStart(t *testing.T, h *harness, issue string, refusal error) supervise.Claim {
 	t.Helper()
 	token, err := claim.NewToken(testProject, issue, claim.RoleImplementer)
@@ -84,6 +70,7 @@ func refusedStart(t *testing.T, h *harness, issue string, refusal error) supervi
 
 // The agent's tool step is stored with U+FFFD where its tool name and its call id held a NUL.
 func TestAStoredStepHoldsReplacementCharacterForNULInItsToolAndCallID(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	conn := fake.NewConn()
@@ -111,6 +98,7 @@ func TestAStoredStepHoldsReplacementCharacterForNULInItsToolAndCallID(t *testing
 // A start the runtime refused with a NUL and a lone 0xff in its text is stored with U+FFFD for
 // each, as the claim's last start failure and in the failure its spent budget wrote.
 func TestAStartRefusalWithNULAndAnInvalidByteIsStoredWithReplacementCharacters(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	const cleaned = "the launcher refused the start: it answered \uFFFD and \uFFFD"
 
@@ -130,6 +118,7 @@ func TestAStartRefusalWithNULAndAnInvalidByteIsStoredWithReplacementCharacters(t
 // far-side text: its first words, U+FFFD for its NUL and its lone 0xff, cut to 2048 runes ending
 // with an ellipsis.
 func TestAMegabyteStartRefusalWithNULIsStoredBoundedTo2048Runes(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	const line = "the launcher's stderr goes on, line after line.\n"
 	const first = "the launcher refused the start: it answered \x00 and \xff\n"
@@ -147,12 +136,8 @@ func TestAMegabyteStartRefusalWithNULIsStoredBoundedTo2048Runes(t *testing.T) {
 	}
 }
 
-// plantedQueryToken is a credential a far side's text carries in a URL's query, which the claim
-// and the store keep the text without (storetext.FarSideText).
 const plantedQueryToken = "planted-query-token-5c1e"
 
-// listedClaim is token's claim as the operator's listing answers it: the machine's own claim, as
-// GET /legion/v1/operator/claims serves it.
 func listedClaim(t *testing.T, h *harness, token claim.Token) OperatorClaim {
 	t.Helper()
 	recorder := h.operator(http.MethodGet, "/legion/v1/operator/claims", nil)
@@ -174,6 +159,7 @@ func listedClaim(t *testing.T, h *harness, token claim.Token) OperatorClaim {
 // claim as the store holds it: the operator's listing, which reads the machine's claim, answers
 // the stored cause, with U+FFFD for the NUL and the URL without its query, before any restart.
 func TestALeakCheckCauseWithNULAndAQueryTokenIsHeldInMemoryAsItIsStored(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	cause := "the shared public leak check could not be installed: the launcher answered \x00 reading " +
 		"https://codeload.example.test/legion/tar.gz/v3?token=" + plantedQueryToken + " for its slice"
@@ -194,6 +180,7 @@ func TestALeakCheckCauseWithNULAndAQueryTokenIsHeldInMemoryAsItIsStored(t *testi
 // A death whose runtime account holds a NUL and a lone 0xff is stored with U+FFFD for each as the
 // claim's last death cause, and the death's own write of the claim is taken.
 func TestADeathDetailWithNULAndAnInvalidByteIsStoredWithReplacementCharacters(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, _ := h.launch("LEGION-209", claim.RoleImplementer)
 	h.ready(token, "ses_implementer", 1)
@@ -215,8 +202,6 @@ func TestADeathDetailWithNULAndAnInvalidByteIsStoredWithReplacementCharacters(t 
 	}
 }
 
-// phaseFinishedSummaries is the summary of each phase-finished notice of role's completion on
-// issue queued in the outbox, in no order.
 func phaseFinishedSummaries(t *testing.T, h *harness, issue string, role claim.Role) []string {
 	t.Helper()
 	rows, err := h.store.Pool().Query(h.ctx, `select payload->>'summary' from outbox
@@ -237,6 +222,7 @@ func phaseFinishedSummaries(t *testing.T, h *harness, issue string, role claim.R
 // is taken with no error: the tester's phase row and the phase-finished notice it queues for the
 // architect hold the summary with U+FFFD.
 func TestHandoffCompleteFactBelowTheAPIStoresASummaryWithNULAsReplacementCharacter(t *testing.T) {
+	t.Parallel()
 	h, engine, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedPullRequest(t, h, "LEGION-208", headSHA)
@@ -271,6 +257,7 @@ func TestHandoffCompleteFactBelowTheAPIStoresASummaryWithNULAsReplacementCharact
 // to the claim's machine below the API. A claim that keeps the request's own text hands the agent,
 // and the operator's listing, a NUL the store never shows.
 func TestADeliveredTaskWithNULReachesTheAgentAsItIsStored(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleTester)
 	registered := h.registered(boot, "ses_tester")
@@ -314,6 +301,7 @@ func TestADeliveredTaskWithNULReachesTheAgentAsItIsStored(t *testing.T) {
 // held in the claim's window of turn outcomes as the store holds it: U+FFFD for the NUL and the
 // URL without its query, so the refusal a retry's log line names is the stored one.
 func TestARefusedTurnsMessageWithNULAndAQueryTokenIsHeldInMemoryAsItIsStored(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, _ := h.launch("LEGION-209", claim.RoleImplementer)
 	h.ready(token, "ses_implementer", 1)
@@ -345,6 +333,7 @@ func TestARefusedTurnsMessageWithNULAndAQueryTokenIsHeldInMemoryAsItIsStored(t *
 // worker answered it with are held by the claim as the store holds them, U+FFFD for each NUL:
 // the operator's listing answers the stored head, and the claim holds the stored reasons.
 func TestAnUpdateRoundsReasonsAndHeadWithNULAreHeldInMemoryAsTheyAreStored(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, _ := h.launch("LEGION-209", claim.RoleImplementer)
 	h.ready(token, "ses_implementer", 1)

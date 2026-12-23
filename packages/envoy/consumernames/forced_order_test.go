@@ -20,33 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The held-write collision through the protocol itself, on the hooked server
-// (scripts/forced-order.sh), on each of the plan's topologies (forcedorder.Topologies): a family of
-// this file's own (jsFamily, KVStore) whose consumer's state write is held while Names replaces it,
-// or deletes it and creates it again. The package has no build before this one to run the rows
-// against, so each row's control is that build's order run raw on the same servers first: a delete
-// and a create of one name under the same held write, which must lose the acknowledged state's
-// messages. Before each create by start sequence a row waits until every copy of the stream stores
-// its last message (forcedorder.Servers.AwaitEveryCopyStored), which only nats-server 2.10.29 needs:
-// its replicas clamp a start past their own last sequence.
-//
-// Every JetStream call of these rows takes the test's own context (testwait.Context). A call whose
-// context has no deadline (context.Background, t.Context, or testwait.Context under -timeout 0)
-// runs under nats.go's own default instead, five seconds (jetstream.go:1277-1281), which a publish,
-// a consumer create or an acknowledgement on a three-member cluster passes on a loaded runner: on
-// 2026-12-17 the R3 topology of the replacement row failed in #8874's merge group with the bare line
-// "context deadline exceeded" (run 50010738902, job 154161324816), before the row logged the
-// control's held write, and the group behind it was rebuilt. The bound a row needs instead is the
-// test binary's, which testwait gives. A read a server can leave unanswered is sent again
-// (readConsumer) under a window of the row's own.
-
 const (
 	protocolMessages = 30
 	protocolAcked    = 20
 	protocolWindow   = 8 * time.Second
 )
 
-// protocolRig is hooked servers in a topology with testStream and the selection bucket.
 type protocolRig struct {
 	*forcedorder.Servers
 	live      *liveStore
@@ -56,11 +35,7 @@ type protocolRig struct {
 func newProtocolRig(t *testing.T, topo forcedorder.Topology) *protocolRig {
 	t.Helper()
 	servers := forcedorder.Start(t, topo)
-	// No boundary: a boundary would start each first create no later than it, before the row's own
-	// messages.
 	live := newLiveStoreAt(t, servers.URL, &StoreState{Cutover: CutoverDone}, topo.Replicas)
-	// No read of the bucket until the meta leader has applied it, which can be after its create
-	// answered (testnats.Cluster.AwaitStreamApplied).
 	if servers.Cluster != nil {
 		servers.Cluster.AwaitStreamApplied(t, "$G", "KV_"+SessionBucket)
 	}
@@ -80,9 +55,6 @@ func (r *protocolRig) publish(t *testing.T, subject string) []uint64 {
 	return seqs
 }
 
-// heldConsumer fetches every message of consumer name once the server answers it led (awaitLed),
-// acks the first protocolAcked, waits for its o.dat to hold that floor on every host, and holds,
-// before its I/O, the write of the next ack.
 func (r *protocolRig) heldConsumer(t *testing.T, name string, seqs []uint64) forcedorder.Held {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -115,10 +87,6 @@ func (r *protocolRig) heldConsumer(t *testing.T, name string, seqs []uint64) for
 	return held
 }
 
-// preferredAnswersUnled bounds anEnsureWhoseHeldCandidateReadsAbsent's read of its held candidate
-// while every vote of the candidate's group is held: nats-server v2.15.4's preferred member of a
-// new group with no leader answers the consumer's info only until the group's node is
-// lostQuorumInterval old (jetstream_api.go:5729, raft.go:333), and no member answers it after.
 const preferredAnswersUnled = 10 * time.Second
 
 type pullReadiness struct {
@@ -129,11 +97,6 @@ type pullReadiness struct {
 	consumer jetstream.Consumer
 }
 
-// Ensure can answer a consumer before its servers apply its assignment, and an unled consumer
-// delivers nothing (TestForcedOrderAConsumerEnsureAnsweredBeforeItIsLedIsFetchedOnceItIs). A led
-// consumer's pull subscription can reach the client's server after its info does, on a different
-// route. The $JS.API.> service-import wildcard also matches the pull subject but cannot serve it,
-// so generic subscription interest is insufficient.
 func (r *protocolRig) awaitLed(t *testing.T, name string) jetstream.Consumer {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -162,37 +125,23 @@ func (r *protocolRig) awaitLed(t *testing.T, name string) jetstream.Consumer {
 	}).consumer
 }
 
-// readConsumer reads consumer name, sent again while no server answers it (testnats.ReadAgain).
-// nats-server v2.15.1 answers a CONSUMER.INFO from no member while the consumer's new group elects
-// its leader, and nats.go sends a request once, so a read bound to ctx alone waits for ctx's end:
-// under testwait.Context that is the test binary's deadline less its margin
-// (TestForcedOrderAReadinessWaitSendsAgainAConsumerReadNoServerAnswers).
 func (r *protocolRig) readConsumer(ctx context.Context, reads *testnats.ReadLimit, name string) (jetstream.Consumer, error) {
 	return testnats.ReadAgain(ctx, reads, func(ctx context.Context) (jetstream.Consumer, error) {
 		return r.live.js.Consumer(ctx, testStream, name)
 	})
 }
 
-// releaseAndRestart waits for the replacement's own first state write on every host, releases the
-// held writes, waits for each to finish, restarts the servers, and goes on with a new store
-// connection, since the restart closed the old one and it does not reconnect.
 func (r *protocolRig) releaseAndRestart(t *testing.T, mark int, held forcedorder.Held) {
 	t.Helper()
 	r.AwaitNewerWrites(t, mark, testStream, held.Stores)
 	r.ReleaseAndLand(t, held)
 	r.Restart(t, testStream)
-	// The bucket elects independently of NAMES; its first read must not race that election.
 	if r.Cluster != nil {
 		r.Cluster.AwaitStreamApplied(t, "$G", "KV_"+SessionBucket)
 	}
 	r.live = reconnectLiveStore(t, r.URL)
 }
 
-// delivered reads consumer name for protocolWindow, acking each, until it has every one of until,
-// and answers the stream sequences, sorted and once each. Its read of the consumer is sent again
-// while no member answers it (readConsumer), each send bounded by one run of reads, so a
-// CONSUMER.INFO the server leaves unanswered costs that bound rather than the rest of the window.
-// internal/bus's forcedPull reads its consumer the same way.
 func (r *protocolRig) delivered(t *testing.T, name string, until []uint64) []uint64 {
 	t.Helper()
 	r.awaitLed(t, name)
@@ -232,9 +181,6 @@ func (r *protocolRig) delivered(t *testing.T, name string, until []uint64) []uin
 	return slices.Compact(seqs)
 }
 
-// The same-name control must recover the predecessor's late state, which has delivered beyond the
-// re-creation's start while keeping its earlier ack floor. It would otherwise deliver the first
-// message the re-creation was meant to deliver.
 func (r *protocolRig) sameNameControl(t *testing.T) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -270,8 +216,6 @@ func (r *protocolRig) sameNameControl(t *testing.T) {
 	t.Logf("control: the same-name re-creation recovered delivered %d and ack floor %d, past its start %d", state.Delivered.Stream, state.AckFloor.Stream, seqs[protocolAcked+1])
 }
 
-// reconnectLiveStore is a liveStore on a new connection to servers that already hold the stream
-// and the bucket.
 func reconnectLiveStore(t *testing.T, uri string) *liveStore {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
@@ -406,21 +350,6 @@ func TestForcedOrderAConsumerEnsureAnsweredBeforeItIsLedIsFetchedOnceItIs(t *tes
 	r.ReleaseAndLand(t, held)
 }
 
-// anEnsureWhoseHeldCandidateReadsAbsent is the row's order on a server whose info answers a
-// consumer no member has applied "not found" (nats-server v2.15.4): the held candidate's create
-// wait is canceled once the members reach their apply holds, its info answers not found, and
-// Ensure retires it and reserves a fresh candidate. The holds are released at that reservation
-// (Config.Reserved, before the fresh candidate's create is sent), so the held candidate is applied
-// after all, beside the fresh one,
-// and the votes of its Raft group are held there on every copy but the candidate's
-// (testnats.VoteRequest), so it has no leader. Ensure answers the fresh candidate; the held one
-// stays retired while the server holds it, until Cleanup deletes it, once its votes are released
-// and it is led, and drops it from the record, after which the stream holds no consumer of the
-// logical name that the record does not name; and the fresh one delivers every message from the
-// start the first create was given. The controls: the server answers the held candidate's info
-// "not found" when the fresh one is reserved, so the retirement followed that answer; and while its
-// votes are held the held candidate answers its info with no leader, the moment in which a delete
-// would be applied and never answered.
 func anEnsureWhoseHeldCandidateReadsAbsent(t *testing.T, r *protocolRig, seqs []uint64, holds []*testnats.Hold) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -448,9 +377,6 @@ func anEnsureWhoseHeldCandidateReadsAbsent(t *testing.T, r *protocolRig, seqs []
 				t.Fatalf("the apply of %s gives it the Raft group %q, want the one group %q on every member", held, event.Group, group)
 			}
 		}
-		// No member has made the held candidate's Raft group while its apply is parked, so these
-		// holds are armed before the group's first vote: one on each copy but the candidate's, which
-		// keeps the group from electing a leader until they are released.
 		for range holds[1:] {
 			votes = append(votes, r.Hooks.Hold(testnats.VoteRequest, testnats.RaftGroup(group)))
 		}
@@ -463,10 +389,6 @@ func anEnsureWhoseHeldCandidateReadsAbsent(t *testing.T, r *protocolRig, seqs []
 		for _, vote := range votes {
 			t.Logf("held %s", vote.Reached(t))
 		}
-		// Control: the order run 50493234252 fell into, its test-arm64 leg 11 hung on. While the
-		// group has no leader its preferred member answers the held candidate's info
-		// (jsConsumerInfoRequest, nats-server v2.15.4 jetstream_api.go:5725-5741), and no member
-		// answers its delete (processClusterDeleteConsumer, jetstream_cluster.go:8279-8283).
 		answer, cancel := context.WithTimeout(ctx, preferredAnswersUnled)
 		defer cancel()
 		consumer, err := r.readConsumer(answer, testnats.NewReadLimit(), held)
@@ -508,11 +430,6 @@ func anEnsureWhoseHeldCandidateReadsAbsent(t *testing.T, r *protocolRig, seqs []
 	if fresh == "" || sel.Record.Current != fresh {
 		t.Fatalf("Ensure answered %s, want a fresh candidate reserved in place of the held %s (reserved %q)", sel.Record.Current, held, fresh)
 	}
-	// Only the candidate's leader answers Cleanup's delete (processClusterDeleteConsumer, nats-server
-	// v2.15.4 jetstream_cluster.go:8279-8283): a delete sent while the group has none is applied and
-	// never answered, and Cleanup waits for its answer to the test's own bound, as run 50493234252
-	// did for 7m53s. So the row lets the group vote, and deletes the candidate once it is led, not
-	// once it answers, which its preferred member does with no leader.
 	for _, vote := range votes {
 		vote.Release()
 	}
@@ -535,7 +452,6 @@ func anEnsureWhoseHeldCandidateReadsAbsent(t *testing.T, r *protocolRig, seqs []
 	}
 }
 
-// consumersOf is every consumer of testStream that names logical in its metadata, sorted.
 func (r *protocolRig) consumersOf(t *testing.T, logical string) []string {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -557,10 +473,6 @@ func (r *protocolRig) consumersOf(t *testing.T, logical string) []string {
 	return names
 }
 
-// led reports whether info, a consumer's info as the server conn is connected to answers it, shows
-// the consumer led: on a cluster, a leader in its cluster information, which a member that has not
-// applied the consumer's assignment leaves out; a lone server's consumer has no Raft group and is
-// led once it answers.
 func led(conn *natsgo.Conn, info *jetstream.ConsumerInfo) bool {
 	if conn.ConnectedClusterName() == "" {
 		return true

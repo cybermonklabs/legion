@@ -23,9 +23,6 @@ import (
 
 const refusedStartIssue = "LEGION-209"
 
-// returnedToARefusedStart drives a return onto a step that needs an unlisted model. Task a of
-// LEGION-209 stands at step 2, after first's run ended. When next reports a failure and returns
-// to step 1, the engine opens first's new run only if its model is listed.
 func returnedToARefusedStart(t *testing.T, modelListed bool) (*harness, liveClaim) {
 	t.Helper()
 	key := refusedStartIssue
@@ -40,8 +37,6 @@ func returnedToARefusedStart(t *testing.T, modelListed bool) (*harness, liveClai
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: "owner", GivenAt: time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)}
-		// A plan of two tasks: the seed of the issue places the one task of a plan of one itself, and
-		// opens its runs (recordtest.SeedAt), where a plan of several stands as the test wrote it.
 		tasks := []record.PlanTask{
 			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.",
 				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
@@ -131,8 +126,6 @@ func returnedToARefusedStart(t *testing.T, modelListed bool) (*harness, liveClai
 		}
 		return h, first
 	}
-	// The start that ran opened first's run of the raised entry and queued its task: the claim takes
-	// that task, as its turn does, so it serves the run the owed answer reads.
 	var entry int64
 	if err := h.store.Pool().QueryRow(ctx, `select entry from step_starts
 		where issue = $1 and task = 'a' and kind = 'step' and place = 1 and run = 'open'`, key).Scan(&entry); err != nil {
@@ -183,8 +176,6 @@ func TestARefusedStartsClaimOwesNothing(t *testing.T) {
 			_ = json.Unmarshal(answer.Body.Bytes(), &failure)
 			after, processedAfter := standing(), processed()
 			if modelListed {
-				// The run first's started step opened completes: a leaves step 1, and the route marks
-				// the completion processed. Any refusal, HANDOFF_NOT_CURRENT_STEP among them, fails here.
 				if answer.Code != http.StatusOK || after == before || processedAfter != processedBefore+1 {
 					t.Fatalf("first's pass of the run its started step opened = %d %s; a %s -> %s, processed %d -> %d; want 200, a moved on and the completion processed",
 						answer.Code, answer.Body, before, after, processedBefore, processedAfter)
