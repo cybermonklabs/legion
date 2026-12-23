@@ -61,11 +61,12 @@ const (
 // TestACountFromAnOlderSnapshotNeverReplacesANewerOne and api's
 // TestAKeyedStoreThatMakesItsVersionsPartitionLeavesTheKeyUnmarked), the 1 text that the test
 // of ConnClosed, which the merge of the merge train's group sg3 adds, sends and no census ran,
-// and the 1 text that ImportSnapshot sends for the inbox read the merge of group sg6 adds (one
-// record for every snapshot id), counted 24,902 distinct texts sent by the server's tests
-// (testdata/classof_sent.tsv.gz).
+// the 1 text that ImportSnapshot sends for the inbox read the merge of group sg6 adds (one
+// record for every snapshot id), and the 1 text of the people store's membership read that
+// measures the confirmation's age with clock_timestamp() (a census at 172aa18b95c8), counted
+// 24,903 distinct texts sent by the server's tests (testdata/classof_sent.tsv.gz).
 // The spec sets the bound at twice that count, with a minimum of 4,096.
-const classCacheBound = max(4096, 2*24902)
+const classCacheBound = max(4096, 2*24903)
 
 var statementClasses = classCache{entries: make(map[string]statementClass)}
 
