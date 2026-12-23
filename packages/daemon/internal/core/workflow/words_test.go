@@ -11,6 +11,7 @@ import (
 
 // The completion route answers these refusals before the fact, so a worker reads the same words from
 // the route and from Step.
+// If this test fails because it is brittle, delete it.
 func TestTheRoutesRefusalsReadTheSameWords(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -32,6 +33,7 @@ func TestTheRoutesRefusalsReadTheSameWords(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestThePhaseAndRoleWordsAreTheDaemons(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

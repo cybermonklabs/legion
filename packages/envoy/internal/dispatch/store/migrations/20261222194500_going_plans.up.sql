@@ -21,6 +21,7 @@ create table going_plan_rows (
   row integer not null check (row >= 0),
   -- Keep the reviewed JSON's key order so the saved version can be recomputed.
   change json not null,
+  -- squawk-ignore prefer-bigint-over-int
   needs integer[] not null,
   state text not null check (state = 'waiting'),
   shown json not null,

@@ -26,18 +26,6 @@ The arm64 legs restore go-daemon, then go-envoy-test (where `host-go` is true), 
 All legs use setup-bazel's shared repository cache and R2 remote cache, with no Bazel disk cache or disk-cache fill.
 The actual repository-cache and remote-cache behavior is described in [the cache notes](ci-caches.md#the-bazel-caches).
 
-## The build graph for the tests that read it
-
-A test that reads the build graph names `GRAPH_TEST_ENV` of `bazel/staged_graph.bzl` in its `env_inherit`, and its own leg makes the graph.
-After Bazel is set up, "Read whether this leg runs a test that reads the build graph" reads the leg's entry in `selection.json` and writes its `graph` output as `true` where `env_inherit` holds `CI_SIZE_GRAPH`, else `false`.
-"Write the build graph for this leg's tests that read it" runs only under `if: steps.graph-tests.outputs.graph == 'true'`.
-It runs `.github/scripts/ci-graph.sh /tmp/ci-graph.jsonl` and appends what `ci-graph.sh --env /tmp/ci-graph.jsonl` prints to `$GITHUB_ENV`: `CI_SIZE_GRAPH`, `CI_SIZE_TREE_DIGEST` and `CI_SIZE_INPUT_DIGEST`, which the script's header describes.
-Every other leg makes no graph, and no job uploads or downloads one.
-The path is the same literal on a host runner and in test-browser's container, since each such test inherits it, so it is in the test's key.
-The test's harness calls `staged_graph()` of `bazel/staged_graph.py` first: it refuses an unset graph or digest, a digest other than what `ci-graph.sh --env` gives in the test's checkout, and a graph whose tree record names another tree, so a cached result stands only for the tree, the modes and the graph it read.
-The query asks for no target's dependencies, so Bazel fetches only the rule repositories that BUILD files load.
-A failed graph fails the step before the leg's tests, and the merge bot reads that as a setup failure (`stagingSetupSteps` in `packages/envoy/internal/dispatch/mergebot/staging_recovery.go`), as it reads a failed "Set up Bazel".
-
 ## Restore ordering
 
 An extracting cache restore runs before every step that can write a path it restores, including a test or script that starts host Go.
@@ -157,11 +145,10 @@ So each action that holds much more than its default reserves what it was measur
   A machine line lists the three largest processes every 15 s, so each figure is a lower bound.
   `//packages/envoy/internal/dispatch/api:api_test` runs as eight shards; one shard held 7,756 MB and its Postgres 476 MB (#10241's run 50191670816), so each shard reserves 9,600 MB, the whole budget, and runs only while nothing else runs.
   The API test parts that take a Postgres reserve 2,500 MB (`_API_PART_TAGS`): the largest of their binaries held 1,282 MB and its Postgres 382 MB in that run, and the tag keeps half again over the sum, since a machine line gives a lower bound.
-  `//packages/envoy/cmd/listener:listener_writer_inventory_test` reserves 3,900 MiB from another measure: its test binary, the five copies of it that it starts and their `go list` compiles raised a 4-CPU build pod's used memory, page cache included, by at most 3,524 MiB in three runs.
 - Builds that hold gigabytes reserve them too: the dashboard's Vite build (`//packages/dispatch:web_dist`, 5,600 MB), the historical web build (`:legacy_web_dist`, 5,200 MB) and the declarations' tsc (`:typecheck_declarations`, 2,300 MB), through `bun_build`'s `memory` and `dispatch_web_build`'s `resource_set`.
 - The darwin vets of the envoy and daemon modules, whose `go vet` compiles several of their packages at once, run alone (`exclusive-if-local`), as the infra module's already did.
 - A test that runs the host go compiles inside the one slot its own test holds, so Bazel's accounting does not see those compiles: in run 49293949881 two of them reached 7.2 and 4.6 GB and the leg swapped until it lost its runner.
-  Each such test that is not `exclusive-if-local` reserves what its host go held, with `cpu:2`: `//packages/envoy:go_vet_linux` (6.4 GB), the envoy module's three cipher vets and its modellive vet, the dispatch command's two-build tests, `//packages/envoy/infra/host:host_pulumilive_test` and `//packages/daemon/cmd/legion:legion_test`.
+  Each such test that is not `exclusive-if-local` reserves what its host go held, with `cpu:2`: `//packages/envoy:go_vet_linux` (6.4 GB), the envoy module's three cipher vets and its modellive vet, the dispatch command's two-build tests, `//packages/envoy/infra/host:host_pulumilive_test`, `//packages/daemon/cmd/legion:legion_test` and `//.github/scripts:check_test_sleeps` (7.4 GB in one compile of its golangci-lint: untagged, it ran beside `go_vet_linux` in run 51197596762's `test-arm64 (8)` until the runner ran out of memory).
   The dispatch command's checkout-build test runs no go command: the `:checkout_builds` action (`packages/envoy/cmd/dispatch/checkout_builds.bzl`) makes its builds and reserves, in its `resource_set`, the 5,216 MB they held in run 50601219288's `test-arm64 (3)` and a tenth more, with two CPUs.
   The dispatch command's merge-bot runtime test runs no go command either, except in a planted control: it takes its servers from that action and its worker and checker from their `go_binary` rules, and reserves what its concurrent cases held.
   The legs also restore the go-envoy-race cache for the host-go forced-order tests, so their race builds are not compiled from nothing.

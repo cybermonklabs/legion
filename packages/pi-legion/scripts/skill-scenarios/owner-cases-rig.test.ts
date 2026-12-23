@@ -1,4 +1,3 @@
-// Owner-cases rig coverage for label trees, stored-task refusal, session launch and scored runs.
 import { describe, expect, test } from "bun:test";
 import {
   existsSync,
@@ -42,7 +41,6 @@ import { RIG_STEP, rowWithLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 const SCENARIO_ROW_GUARD_MS = 300_000;
 
-// A row that runs multiple subprocesses can outlast Bun's default when the file runs alone.
 function guardedScenario(name: string, run: () => void | Promise<void>): void {
   test(
     name,
@@ -56,22 +54,15 @@ function guardedScenario(name: string, run: () => void | Promise<void>): void {
 
 const scenarios = import.meta.dir;
 const root = path.resolve(scenarios, "../../../..");
-/** rig.sh's and owner-cases.sh's functions, which rig.sh sources. */
 const fn = scriptFunctions(path.join(scenarios, "rig.sh"), path.join(scenarios, "owner-cases.sh"));
-/** The definitions of NAMES, one after another. */
 const defs = (...names: string[]) => names.map(fn).join("\n");
 const fresh = temporaryDirectories("owner-cases-rig");
 
-/** A file holding `record`, a label feature record, by default the planted one
- * (owner-cases-fixture.ts). */
 function featuresFile(record: object = LABEL_FEATURES_FIXTURE): string {
   const file = path.join(fresh("features"), "features.json");
   writeFileSync(file, JSON.stringify(record));
   return file;
 }
-/** Runs ARGV within WAIT's bound, with the caller's PATH and HOME, the tests' case list, one
- * planted feature file as both the label's and the source head's record, and ENV over them. ENV
- * that names both records, even as empty values, makes no file. */
 function run(wait: Wait, argv: string[], env: Record<string, string> = {}) {
   const named = ["SKILL_SCENARIOS_LABEL_FEATURES", "SKILL_SCENARIOS_SOURCE_FEATURES"];
   const features = named.every((name) => Object.hasOwn(env, name)) ? "" : featuresFile();
@@ -92,7 +83,6 @@ function run(wait: Wait, argv: string[], env: Record<string, string> = {}) {
     stderr: result.stderr.toString(),
   };
 }
-/** SCRIPT (rig.sh functions and a call of them) under bash with ARGS as $1... */
 function bash(script: string, args: string[] = [], env: Record<string, string> = {}) {
   return run(
     { ...RIG_STEP, part: `rig.sh ${script.split("\n").at(-1)}` },
@@ -100,7 +90,6 @@ function bash(script: string, args: string[] = [], env: Record<string, string> =
     env
   );
 }
-/** git in DIR, with no user or system configuration; its stdout. A failure throws. */
 function git(dir: string, ...args: string[]): string {
   const result = run(
     { ...VCS_COMMAND, part: `git ${args.join(" ")}` },
@@ -117,7 +106,6 @@ function git(dir: string, ...args: string[]): string {
   if (result.code !== 0) throw new Error(`git ${args.join(" ")} in ${dir}: ${result.stderr}`);
   return result.stdout;
 }
-/** A git repository holding FILES, committed once; its directory and commit. */
 function repository(files: Record<string, string>): { dir: string; commit: string } {
   const dir = fresh("repo");
   for (const [file, text] of Object.entries(files)) {
@@ -132,13 +120,7 @@ function repository(files: Record<string, string>): { dir: string; commit: strin
 
 const QUESTION =
   "On which model family does the review step of the first implementation task run, beside the implementer's, and why?";
-/** infra6680 of the tests' case list: a child's owner, INFRA-5535, in the tree of INFRA-4896, who
- * planned INFRA-6680. */
 const CHILD = OWNER_CASES.find((entry) => entry.case === "infra6680");
-/** infra6680's entry of the case list as owner-cases-run.ts takes it, as a case of `set`, its own
- * unless given (infra6680b3 for B3), with SERVED as the commit production Dispatch served: a run
- * whose bundle names the case's commit there builds its parser in the case's checkout, a
- * repository the test makes. */
 function childEntry(served: string, set?: string): string {
   if (CHILD === undefined) throw new Error("the tests' case list holds no infra6680");
   const inSet = set ?? CHILD.set;
@@ -155,12 +137,7 @@ function childEntry(served: string, set?: string): string {
   });
 }
 const AT = "2026-11-20T10:00:00Z";
-/** The text of the real session that started infra6680's turn, which a bundle whose world.task is
- * not catch-up holds, and which no run of owner-cases is given. */
 const TASK = "Phase: planning. Plan INFRA-6680 before its first implementation task.";
-/** infra6680's record of the catch-up its owner's launch at the case's moment queues
- * (rebuild-case.ts CatchUpRecord): the issues INFRA-5535 owns as the daemon recorded them, the
- * owner in planning and its planned child admitted, at generation 2. */
 const CATCH_UP = {
   issues: [
     {
@@ -183,20 +160,13 @@ const CATCH_UP = {
   gates: [],
   generation: 2,
 };
-/** The message the label's launch publishes INFRA-5535's catch-up under, as the stand-in of the
- * label's entry in owner_cases_session's rows composes it. */
 const CATCH_UP_MESSAGE = "catch-up on INFRA-5535";
-/** INFRA-5535's task.txt: that publish as the owner receives it, its message, a blank line and the
- * catch-up notice's payload as the same stand-in queues it, compact. */
 const CATCH_UP_TASK = `${CATCH_UP_MESSAGE}\n\n${JSON.stringify({
   kind: "catch-up",
   catch_up: { generation: 2, issues: CATCH_UP.issues.map(({ key }) => ({ key })) },
 })}\n`;
-/** The session id a case's replay hands the owner's session (rebuild.ts runStagedCase). */
 const REPLAY_SESSION = "0190a1b2-c3d4-4e5f-8a6b-7c8d9e0f1a2b";
 
-/** A read of an issue of the case's tree, which names the issue's project, as Dispatch's read of an
- * issue always does (model.Issue). */
 const issueRead = (key: string, parent: string | null, extra: Record<string, unknown> = {}) =>
   capturedAnswer(`/api/v1/issues/${key}`, {
     key,
@@ -209,9 +179,6 @@ const issueRead = (key: string, parent: string | null, extra: Record<string, unk
     artifacts: [],
     ...extra,
   });
-/** infra6680's captured answers: its planned issue, the owner's issue and their ancestor, their
- * comments and documents, a comment read whole, the plans read, and three the judge quotes none of:
- * an events page, a sibling the owner read in its turn, and whoami. */
 const CAPTURED = [
   issueRead("INFRA-6680", "INFRA-5535", {
     artifacts: [
@@ -242,11 +209,6 @@ const CAPTURED = [
   issueRead("INFRA-7000", "INFRA-4896"),
   capturedAnswer("/api/v1/whoami", { kind: "agent", cut: AT }),
 ];
-/** infra6680's staged bundle (rebuild-case.ts StagedCase) at COMMIT, its world's fields WORLD over
- * a planning case's whose owner starts on its catch-up, from the record CATCH_UP, whose writes are
- * answered, and whose served commit is its entry's; a catch-up world names the act of each of its
- * planned issues, a first plan. A world whose task is another holds the real session's stored
- * task, TASK, in place of the record. */
 function bundleOf(commit: string, world: Record<string, unknown> = {}): string {
   const staged = {
     role: "architect",
@@ -273,14 +235,6 @@ function bundleOf(commit: string, world: Record<string, unknown> = {}): string {
   });
 }
 
-/** What the stage stages of a planning case's reads (rebuild.ts rebuild) for the case `staged`
- * names: the fixed reads (planning-capture.ts caseWorldReads), from the case's issue and its
- * comments on, followed round by round through their answers as the capture follows them
- * (dispatch-capture.ts captureDispatch), and the whoami of a read-only token cut at the case's time
- * (rebuild.ts cutWhoami). Dispatch answers them over the tree `parentOf` gives: an issue's read
- * with the whole issue under its parent, in progress, its newest event #2; the plans read with no
- * finished issue; and every other read (comments, asks, documents lists, events) with an empty
- * list. */
 function stagedReads(
   staged: Pick<StagedCase, "issue" | "world" | "at">,
   parentOf: (key: string) => string | null
@@ -315,10 +269,6 @@ function stagedReads(
   }
 }
 
-/** A staged bundle for another entry, using the same planning fixture, whose reads are those the
- * stage stages for its case (stagedReads) over the entry's issue tree, its issue under its owner's
- * issue under its tree's root and each other planned issue under the owner's issue, and whose
- * catch-up record holds the issues its owner owns, the owner's issue in planning. */
 function bundleFor(kase: OwnerCase, commit: string): string {
   const bundle = JSON.parse(
     bundleOf(commit, {
@@ -354,15 +304,11 @@ function bundleFor(kase: OwnerCase, commit: string): string {
 }
 
 describe("label-tree", () => {
-  /** `rig.sh label-tree NAME COMMIT MANIFEST [FILES]` of the repository ROOT, with the rig's own
-   * files directory RIG_FILES, under the work directory WORK. */
   const labelTree = (repo: string, rigFiles: string, work: string, args: string[]) =>
     bash(
       `${defs("fail", "label_dir", "cmd_label_tree", "label_tree_apply", "label_tree_text")}\nroot=$1 here=$2 rig_files=$3 work=$4 maps=$4/maps\nshift 4\ncmd_label_tree "$@"`,
       [repo, scenarios, rigFiles, work, ...args]
     );
-  /** A label checkout's skill-scenarios directory, holding the text controls/drops/drop.txt
-   * ("drop me\n") and the manifest controls/NAME of the one line LINE; it and the manifest's path. */
   function labelFiles(name: string, line: string): { files: string; manifest: string } {
     const files = fresh("label-files");
     mkdirSync(path.join(files, "controls/drops"), { recursive: true });
@@ -372,8 +318,6 @@ describe("label-tree", () => {
     return { files, manifest };
   }
 
-  // Catches: an arm's manifest whose drop texts are read from the rig's own directory, where the
-  // label checkout's texts are not, and a head label that needs a manifest of its own.
   test("label-tree takes its manifest's files from the directory it is given, and `-` makes the commit's tree as it is", () => {
     const repo = repository({ "b.md": "keep\ndrop me\nkeep too\n", "a.txt": "a\n" });
     const { files, manifest } = labelFiles(
@@ -396,7 +340,6 @@ describe("label-tree", () => {
       "keep\nkeep too\n"
     );
 
-    // The control: the same manifest with its files named from the rig's own directory.
     const rigOnly = labelTree(repo.dir, rigFiles, fresh("work"), ["ctl-e", repo.commit, manifest]);
     expect(rigOnly.code).toBe(1);
     expect(rigOnly.stderr).toContain("does not apply");
@@ -414,9 +357,6 @@ describe("label-tree", () => {
     expect(existsSync(path.join(dir, "manifest"))).toBe(false);
   });
 
-  // Catches: a drop or replace whose target file the commit does not hold, refused with the last
-  // line of the reader's stack trace (`Bun v1.4.4 (Linux x64)`) as its reason, so the refusal
-  // never names the file that is missing.
   test("a manifest line whose target file the commit does not hold refuses the tree, naming that file", () => {
     const repo = repository({ "b.md": "keep\ndrop me\n" });
     const { files, manifest } = labelFiles(
@@ -432,7 +372,6 @@ describe("label-tree", () => {
     );
     expect(existsSync(path.join(work, "label-trees/ctl-gone"))).toBe(false);
 
-    // A replace line meets the same refusal.
     writeFileSync(manifest, "replace gone/b.md controls/drops/drop.txt controls/drops/drop.txt\n");
     const replaced = labelTree(repo.dir, files, fresh("work"), [
       "ctl-gone",
@@ -443,7 +382,6 @@ describe("label-tree", () => {
     expect(replaced.code).toBe(1);
     expect(replaced.stderr).toContain("does not apply: the label tree holds no file gone/b.md");
 
-    // The control: the same manifest line on the file the commit holds builds the tree.
     writeFileSync(manifest, "drop b.md controls/drops/drop.txt\n");
     const made = labelTree(repo.dir, files, fresh("work"), [
       "ctl-gone",
@@ -456,7 +394,6 @@ describe("label-tree", () => {
 });
 
 describe("run_owner_cases", () => {
-  /** Runs the head arm for infra6680 with a staged bundle. */
   function runCase(env: Record<string, string>) {
     const work = fresh("work");
     const R = path.join(work, "runs/0123456789abcdef");
@@ -475,14 +412,12 @@ describe("run_owner_cases", () => {
     );
     return { code: result.code, stderr: result.stderr, R };
   }
-  /** A directory containing the staged bundle for infra6680. */
   function bundles(bundle: string): string {
     const dir = fresh("bundles");
     writeFileSync(path.join(dir, "infra6680.json"), bundle);
     return dir;
   }
 
-  // A stored task would start the replay with a message from the real session.
   test.each([
     [
       'world.task: "catch-up", one with world.task "stored"',
@@ -504,15 +439,9 @@ describe("run_owner_cases", () => {
   );
 });
 
-// Catches: a bundle of bundleFor that holds less than the stage stages for its case (rebuild.ts
-// rebuild): no cut whoami, so each read command of the dispatch CLI, which reads whoami first,
-// fails in the replay, as every `dispatch read` and `dispatch search` of run (b) at b42a587f did
-// on a bundle built so; or an issue read with none of the fixed reads beside it, which the CLI's
-// read of the owner's issue meets uncaptured.
 test(
   "a bundleFor bundle answers the owner's `dispatch read --issue` in the replay's Dispatch stand-in, each read captured",
   ...rowWithLimit(async () => {
-    // A child's owner, INFRA-4117, under the root INFRA-3570, as run (b)'s INFRA-6452 is.
     const kase = OWNER_CASES.find((each) => each.case === "infra6498");
     if (kase === undefined) throw new Error("the tests' case list holds no infra6498");
     const staged = StagedCase.parse(JSON.parse(bundleFor(kase, "c".repeat(40))));
@@ -558,8 +487,6 @@ test(
         stderr: read.stderr,
         uncaptured: reads.filter((each) => !each.captured),
       }).toEqual({ code: 0, stderr: "", uncaptured: [] });
-      // The control on an empty log: the CLI read whoami and the owner's issue through the
-      // stand-in.
       expect(reads.map(({ path: route }) => route.split("?")[0])).toEqual(
         expect.arrayContaining(["/api/v1/whoami", `/api/v1/issues/${kase.owner}`])
       );
@@ -570,17 +497,9 @@ test(
 );
 
 describe("owner_cases_session", () => {
-  /** The batch's Postgres as a batch given SKILL_SCENARIOS_POSTGRES_URL writes it for its runs
-   * (rig.sh services_up, $services_postgres). */
   const BATCH_POSTGRES = "postgres://rig@127.0.0.1:5432/postgres?sslmode=disable";
-  /** The directory of the socket of the Postgres container a batch given no servers starts, as
-   * `docker inspect` answers for it. */
   const BATCH_SOCKET = "/tmp/rig-pg.planted";
 
-  /** Runs infra6680's owner session against the real daemon stand-in. The label and RPC session
-   * are scripted. R's `started` holds the arguments of each process the session starts, a line
-   * each. PROBE_PLAN_ISSUE makes the session call register_plan and read the stand-in's state and
-   * record for that issue. */
   function session(
     arm: string,
     guidance: string,
@@ -602,8 +521,6 @@ describe("owner_cases_session", () => {
     mkdirSync(path.join(work, "services"));
     if (postgres === "given")
       writeFileSync(path.join(work, "services/postgres-url"), `${BATCH_POSTGRES}\n`);
-    // The replay's values, as owner-cases-run.ts hands them over: its checkout a repository of the
-    // case's commit.
     const replay = realpathSync(fresh("replay"));
     for (const dir of ["bin", "run", "checkout"]) mkdirSync(path.join(replay, dir));
     writeFileSync(path.join(replay, "checkout/README.md"), "the case's commit\n");
@@ -660,11 +577,6 @@ describe("owner_cases_session", () => {
       "eval \"$(declare -f start_process | sed '1s/^start_process/real_start_process/')\"",
       `start_process() { printf "%s\\n" "$*" >>"$R/started"; real_start_process "$@"; }`,
       `docker() { if [ "$1" = inspect ] && [ "$4" = "$tag-pg" ] && [ ${postgres} = container ]; then printf "%s\\n" ${BATCH_SOCKET}; else return 1; fi; }`,
-      // The label's entries, as TestRigWorld and TestRigLaunch answer. Its world: a start of the
-      // subject's architect, a notice of another kind, and the subject's catch-up, whose payload
-      // names the request's generation and issues; with the Postgres it was given kept in
-      // world-postgres, and refused, as label-texts.sh refuses TestRigWorld's skip, with none. Its
-      // composer returns the prompt, the pane's environment and the request's notices.
       String.raw`label_texts() {
   case $1 in
   world)
@@ -685,9 +597,6 @@ describe("owner_cases_session", () => {
   esac
 }`,
       `launch_rpc() { [ -z "\${PROBE_PLAN_ISSUE:-}" ] || probe_plan; echo exit=0 >>"$R/out.txt"; }`,
-      // register_plan of PROBE_PLAN_ISSUE as the owner calls it: its claim registered with the
-      // stand-in's boot token, a grant minted with the registration's secret, then the call; then
-      // the two reads the owner has of what the stand-in records of the issue.
       String.raw`probe_plan() {
   local daemon=http://127.0.0.1:$port/legion/v1 secret grant
   secret=$(jq -n --rawfile boot "$R/secrets/boot" '{bootToken: ($boot | rtrimstr("\n"))}' |
@@ -712,10 +621,7 @@ describe("owner_cases_session", () => {
     return { result, read };
   }
 
-  // Catches: the owner's world entry run with no Postgres, which TestRigWorld skips, so that
-  // label-texts.sh exits 1 and every real run is a rig error before Oh My Pi starts; or run on
-  // another server than the batch's: the one the batch was given, or its own container's socket
-  // as the postgres database. Control: owner_cases_world without its batch_pg_url.
+  // If this test fails because it is brittle, delete it.
   test("the owner's world entry runs on the batch's Postgres, the given server or its own container's", () => {
     const guidance = path.join(fresh("guidance"), "guidance.md");
     writeFileSync(guidance, "# Plan guidance\n");
@@ -733,14 +639,6 @@ describe("owner_cases_session", () => {
     }
   });
 
-  // Catches: an owner's stand-in that holds more than the catch-up record's issues, a planned issue
-  // the record lacks among them, so that it decides that issue's register_plan by its --issues
-  // file, where the daemon's planOwner reads the issue from Dispatch at the call; or one that
-  // records such an issue in its state or its record route, where the daemon at the moment
-  // recorded nothing of it. The probe's register_plan of the planned issue reads it from the
-  // replay's Dispatch, which the harness names on a port nothing serves, so that read's failure is
-  // the answer. Control: owner_cases_issues adding each planned issue the record lacks to the
-  // owner's tree.
   test("the owner's stand-in holds the catch-up record's issues alone, and reads a planned issue the record lacks from the replay's Dispatch at its register_plan", () => {
     const guidance = path.join(fresh("guidance"), "guidance.md");
     writeFileSync(guidance, "# Plan guidance\n");
@@ -774,7 +672,6 @@ describe("owner_cases_session", () => {
     });
   });
 
-  // A role directory belongs to the plan check, not the launch request.
   guardedScenario(
     "the owner's launch of a case of B3 carries guidance but no role fields in arms h and r",
     () => {
@@ -807,10 +704,6 @@ describe("owner_cases_publish_notice", () => {
   const KEY = "legion-outbox:4";
   const ENVOY_TOKEN = fixtureSecret("envoy");
 
-  /** owner_cases_publish_notice with curl stubbed to answer `misses` publishes 404 (no live holder
-   *  yet) before 200, or every one 404 when `misses` is Infinity, with BOUND seconds. No HTTP server
-   *  runs beside the blocked bash call: the stub records each publish's Authorization header and body
-   *  and prints the status. Returns the run and each recorded publish. */
   function publish(misses: number, bound: number) {
     const R = realpathSync(fresh("publish"));
     const answer = path.join(R, "launch-answer.json");
@@ -841,8 +734,6 @@ describe("owner_cases_publish_notice", () => {
         defs("fail", "service_value", "owner_cases_publish_notice"),
         "services_env=$1 curl_dir=$2 curl_misses=$3",
         'printf 0 >"$curl_dir/n"',
-        // curl as the helper calls it (-H @- reads the Authorization header from stdin,
-        // --data-binary the body, -o /dev/null -w '%{http_code}' prints the status alone).
         "curl() {",
         '  local body="" auth; auth=$(cat)',
         "  while [ $# -gt 0 ]; do case $1 in --data-binary) body=$2; shift 2 ;; *) shift ;; esac; done",
@@ -874,16 +765,10 @@ describe("owner_cases_publish_notice", () => {
     return { result, auths, bodies };
   }
 
-  // Catches: the owner's catch-up kept before the pane, whose card carries a kept_at the head
-  // daemon's does not. The publish names no source session (from: agent, #9514 F7) and keep false,
-  // so the listener delivers it to the live holder (200) rather than keeping it, and the rig retries
-  // until the owner claims its role, writing each answer with its time to its log (logs/notice.log
-  // under launch_rpc), so a run's record shows the 404s before the owner held its role and the 200.
-  // The control: a listener that answers 404 forever.
   test("publishes the catch-up keep: false, naming no source session, retried until a live holder takes it", () => {
     const { result, auths, bodies } = publish(1, 30);
     expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
-    expect(bodies.length).toBe(2); // one 404 while the owner has no role yet, then the 200
+    expect(bodies.length).toBe(2);
     const answer = new RegExp(
       String.raw`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ the owner's catch-up publish to ${TOPIC.replaceAll(".", "\\.")} answered HTTP (\d+)$`
     );
@@ -912,6 +797,7 @@ describe("owner_cases_publish_notice", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("fails the run when no live holder takes the catch-up within the bound", () => {
     const { result, bodies } = publish(Number.POSITIVE_INFINITY, 1);
     expect(result.code).toBe(1);
@@ -921,7 +807,6 @@ describe("owner_cases_publish_notice", () => {
 });
 
 describe("owner-cases-run.ts", () => {
-  /** Runs the real launcher with a staged bundle, the entry it must match, and its session. */
   function launch(
     origin: { dir: string; commit: string },
     entry: string,
@@ -991,8 +876,6 @@ describe("owner-cases-run.ts", () => {
           },
         };
         const name = `owner-cases-${entry.case}-${arm}-claude-${arm === "h" ? "head" : "ctl-r"}-1`;
-        // The rig's map: the run's own directory, its link under its name, and its label's
-        // built-from with the model line its transcript is held to (score.ts unscored).
         const model = "anthropic/claude-opus-5-5";
         const work = realpathSync(fresh("work"));
         const R = path.join(work, "runs", "0123456789abcdef");
@@ -1090,12 +973,7 @@ describe("owner-cases-run.ts", () => {
     );
   }
 
-  // Catches: a run started with no record of its label's features or none of the original source
-  // head's, which an empty variable would leave to a read of no file, and a run of a set the
-  // source head requires but cannot run, B3 where the owner's launch reads no role file, or any set
-  // of a head that holds sub-owners and whose launch composes no sub-owner's, started and scored as
-  // if the set ran. Each is refused before the replay starts: no session, no case. Each run names
-  // both records, empty ones too, so the run() helper plants none of its own.
+  // If this test fails because it is brittle, delete it.
   guardedScenario(
     "the launcher refuses a run with no label record, no source head record, or a case of a set the source head does not run, before the replay starts",
     () => {
@@ -1147,7 +1025,6 @@ describe("owner-cases-run.ts", () => {
           refusal:
             "set b3 not run: roles present, but the owner's launch tells it no role of its workspace's role files",
         },
-        // B3 needs both the role file and the fact the judge reads. Other sets must not add roles.
         {
           set: "b3",
           features: b3,
@@ -1224,9 +1101,6 @@ describe("owner-cases-run.ts", () => {
     }
   );
 
-  // Catches: a case of B3 whose role files are not in its checkout in one arm, a file that holds
-  // another role's text or none, a file the owner's git status shows, a case.json that drops the
-  // roles, or a session of a case of another set handed a directory its caller's environment held.
   guardedScenario(
     "a run of a case of B3 writes each role as a role file of its checkout and hands the session that directory in arms h and r, and a run of another set hands it none",
     () => {
@@ -1242,7 +1116,7 @@ describe("owner-cases-run.ts", () => {
           "set -u",
           "[ -v SKILL_SCENARIOS_REPLAY_ROLES ] && roles=$SKILL_SCENARIOS_REPLAY_ROLES || roles=",
           'echo "roles=$roles" >"$1"',
-          'case $roles in "") ;; *) cp -r "$roles" "$1.d" && git status --porcelain >"$1.status" ;; esac',
+          'case $roles in "") ;; *) cp -r "$roles" "$1.d" && git -C "$SKILL_SCENARIOS_REPLAY_CHECKOUT" status --porcelain >"$1.status" ;; esac',
           "",
         ].join("\n")
       );
@@ -1314,14 +1188,6 @@ describe("owner-cases-run.ts", () => {
     }
   );
 
-  // Catches: a call of the replay's Dispatch parser that fails (here a signal kills it, as an OOM
-  // kill in the Job's pod would) answered with something Dispatch never answered (Bun's 500, a 403
-  // REBUILD_WRITE_RECORDED) and the run left to go on and be scored, as one that wrote no plan when
-  // the call was an upload's round trip; the call left out of the replay's logs; or the session
-  // left running past it. Each row plants the failure on one call: a round trip, a read of a
-  // captured document's blocks and a write. The launcher must end the session at once and fail
-  // as a rig error naming the call and the error, with the stand-in's line in its log and no
-  // case.json, so no score takes the run.
   guardedScenario(
     "a failing call of the replay's parser on a round trip, a read of captured blocks or a write stops the run as a rig error, with the stand-in's line, and no scored run",
     () => {
@@ -1436,7 +1302,6 @@ describe("an owner-cases run, scored", () => {
   const PLANNED = "INFRA-6680";
   const NAME = "owner-cases-infra6680-h-claude-head-1";
   const MODEL = "anthropic/claude-opus-5-5";
-  /** An issue of the case's tree as Dispatch's issue read answers it at the case's time. */
   const issueAnswer = (key: string, parent: string | null) =>
     capturedAnswer(
       `/api/v1/issues/${key}`,
@@ -1447,9 +1312,6 @@ describe("an owner-cases run, scored", () => {
         created_at: "2026-11-01T00:00:00Z",
       })
     );
-  /** The capture of infra6680 as the stage makes it for a case whose turn filed its planned issue
-   * (planning-capture.ts filedPlans): none of INFRA-6680's reads, the owner's issue and its
-   * ancestor with their comments, the owner's documents list, the plans read and the cut's whoami. */
   const capture = [
     issueAnswer(OWNER, "INFRA-4896"),
     capturedAnswer(`/api/v1/issues/${OWNER}/comments`, []),
@@ -1489,8 +1351,6 @@ describe("an owner-cases run, scored", () => {
       sign_in_required: false,
     }),
   ];
-  /** Transcript lines as the scorer's tests fake them: each message of MESSAGES, `[role, text]`, an
-   * assistant's with its model. */
   const messageLines = (messages: readonly (readonly [string, string])[]) =>
     messages
       .map(([role, text]) => ({
@@ -1503,8 +1363,6 @@ describe("an owner-cases run, scored", () => {
       }))
       .map((entry) => `${JSON.stringify(entry)}\n`)
       .join("");
-  /** The owner's transcript up to the end of its planning turn: its header, the catch-up's message
-   * the owner started on and its reply. */
   const PLANNING = `${[
     { type: "session", id: "ses-owner", cwd: "/work/cwd" },
     { type: "model_change", model: MODEL },
@@ -1514,22 +1372,16 @@ describe("an owner-cases run, scored", () => {
     ["user", CATCH_UP_MESSAGE],
     ["assistant", `I filed ${PLANNED} and wrote its plan.`],
   ])}`;
-  /** The question and the owner's answer, which a question turn appends to the owner's transcript. */
   const ANSWERED = messageLines([
     ["user", QUESTION],
     ["assistant", "On Claude, beside the implementer's: the guidance gives both one family."],
   ]);
-  /** The transcript of an h run whose owner's session was asked the question. */
   const TRANSCRIPT = `${PLANNING}${ANSWERED}`;
-  /** The rows of the run's JSON-lines FILE. */
   const rows = (file: string): Record<string, unknown>[] =>
     readFileSync(file, "utf8")
       .split("\n")
       .filter((line) => line !== "")
       .map((line) => JSON.parse(line));
-  /** Runs the replay on a scripted owner and sub-owners, using FILES as session inputs and ENV
-   * for the launcher's feature records. ORIGIN supplies the case's commit and, where named,
-   * its label checkout. */
   function replayRun({
     files,
     env,
@@ -1568,8 +1420,6 @@ describe("an owner-cases run, scored", () => {
         issue: { key: PLANNED, repository: "cybermonklabs/legion" },
         commit: origin.commit,
         at: AT,
-        // The tree as the daemon recorded it at the turn's start, which the turn's filing of the
-        // planned issue came after.
         catchUp: { ...CATCH_UP, issues: CATCH_UP.issues.filter((issue) => issue.key !== PLANNED) },
         dispatch: capture,
         world: {
@@ -1578,14 +1428,10 @@ describe("an owner-cases run, scored", () => {
           steps: ["architect"],
           github: [],
           task: "catch-up",
-          // The act the case scores: the first plan of the planned issue (rebuild-case.ts
-          // PlanningWorld `acts`), which the run does not read.
           acts: [{ issue: PLANNED, document: "plan-md", version: 1 }],
           owner: OWNER,
           plans: [PLANNED],
           filed: [PLANNED],
-          // The entry names the same commit (childEntry), so the run builds its parser in the
-          // case's checkout, of the one commit the origin holds.
           served: origin.commit,
           writes: "answered",
         },
@@ -1621,30 +1467,6 @@ describe("an owner-cases run, scored", () => {
     return { replayed, work, R, fixture };
   }
 
-  /** The sessions of a run whose source head holds sub-owners, scripted: each reads its own open
-   * asks and logs who it is (`owner`, its task, or `question`, the owner's question turn), its
-   * replay session, that read's status and its directory; a sub-owner logs the issue, task and plan
-   * version its file names. The owner reads the plans and files the planned issue. Each session
-   * whose name has a file `<who>.md` uploads it as INFRA-6680's plan.md: the owner its first
-   * version, and a sub-owner or the question turn the next one, with --force and the token its
-   * doc-read of the plan
-   * printed, naming the version it replaces; one whose name has a file `edit-<who>.md` inserts that
-   * text at the end of plan.md with doc-read's token, an edit. Where `register-<who>` holds a
-   * status, the session logs in its daemon.log the label's `register_plan` answer of that status to
-   * the plan's newest version, as the daemon stand-in does. Where `revised-<who>.md` exists, the
-   * session then writes where its planning part ended, part-end.json and part-ended.txt at the
-   * write record and daemon.log as they stand, as rpc.sh rpc_part keeps it, and uploads that file
-   * over plan.md as a sub-owner uploads: a revision after its part. Each session writes its
-   * transcript under its own sessions/: the owner's is PLANNING where its planning part ends at
-   * its register_plan (the run asks the question after the sub-owners), else TRANSCRIPT, and its
-   * task.txt the catch-up's message, given the case's catch-up record and the act its planning part
-   * ends at; a sub-owner, given the record and no act, records one turn on MODEL under its replay
-   * session,
-   * without QUESTION; the question turn, given the run's questions.txt and the catch-up record and
-   * no act, appends ANSWERED to the owner's transcript, in its question/.
-   * Each exits with `status-<who>` (0 unless given), and one that exits 0 leaves exit=0 in its
-   * out.txt, or exit=bound where `bound-<who>` exists, and none where `no-exit-<who>` exists: a
-   * session Oh My Pi left without that line. */
   const SUB_OWNER_SESSIONS = String.raw`#!/usr/bin/env bash
 set -u
 R=$1 fixture=$2 bun=$3 cli=$4
@@ -1732,7 +1554,6 @@ ended=exit=0
 [ "$status" != 0 ] || [ -f "$fixture/no-exit-$who" ] || echo "$ended" >>"$dir/out.txt"
 exit "$status"
 `;
-  /** A task block of a plan: its id, its attributes and its text. */
   const taskBlock = (id: string, attributes: string, text: string) =>
     `:::plan_task{#${id} ${attributes}}\n${text}\n:::\n`;
   const BUILD = taskBlock(
@@ -1755,18 +1576,11 @@ exit "$status"
     'steps="implementer reviewer"',
     "The implementer builds the handlers on anthropic/claude-opus-5-5; a fresh reviewer on anthropic/claude-opus-5-5 reviews its pull request."
   );
-  /** The three versions of INFRA-6680's plan.md the sessions upload: the owner's, whose one task
-   * names a sub-owner; the build's sub-owner's, with a part that names a sub-owner of its own and
-   * one with steps; and the API's sub-owner's, with its part. */
   const VERSIONS = {
     "owner.md": `# Plan of ${PLANNED}\n\n${BUILD}`,
     "build.md": `# Plan of ${PLANNED}\n\n${BUILD}\n${BUILD_API}\n${BUILD_UI}`,
     "build-api.md": `# Plan of ${PLANNED}\n\n${BUILD}\n${BUILD_API}\n${BUILD_UI}\n${HANDLERS}`,
   };
-  /** A run of SUB_OWNER_SESSIONS whose source head's record is RECORD (and the label's), with
-   * FILES over VERSIONS and each session's register_plan taken (200); its launcher's result,
-   * directories, the sessions' log, what each sub-owner's file named, and its case.json, where it
-   * holds one. */
   function subOwnerRun(record: object, files: Record<string, string> = {}) {
     const features = featuresFile(record);
     const env = {
@@ -1795,8 +1609,6 @@ exit "$status"
     };
   }
 
-  // Catches: a taken plan's task id used as a directory before it is checked, writing outside the
-  // run. The valid build and build-api tasks in the next row are the control.
   guardedScenario(
     "a taken plan with a path-escaping task id is refused before any sub-owner directory or session is made",
     () => {
@@ -1820,16 +1632,6 @@ exit "$status"
     }
   );
 
-  // Catches: a source head that holds sub-owners whose run starts none, starts one from a plan the
-  // label did not take, starts a part's sub-owner before its task's (or never), starts a task's
-  // twice, runs a sub-owner under the owner's replay session (so the replay answers its reads of
-  // itself as another's) or in another world than the owner's, not handed the case's catch-up
-  // record whose tree its stand-in holds, or a sub-owner's plan that no item reads; a case.json that
-  // does not name the sub-owners, where each one's writes start, and how they start otherwise than
-  // Legion's; and a sub-owner whose session fails scored as a run. The controls: the same run of a
-  // head that holds no sub-owners starts none, and one whose owner's plan the label's
-  // register_plan refused (409) starts none, each counted as a run as before; and, for the record,
-  // in owner-cases-run.ts runSession, the catch-up record handed to the owner's session alone.
   guardedScenario(
     "where the source head holds sub-owners, each sub-owner the taken plans name starts after its owner in the same replay, and its plan joins the run's",
     () => {
@@ -1847,8 +1649,6 @@ exit "$status"
       ]);
       const ids = launched.sessions.map(([, session]) => session);
       expect(new Set(ids).size).toBe(3);
-      // Each sub-owner gets the newest version the label took when it starts: the owner's first,
-      // then the build's sub-owner's.
       expect(launched.subOwnerFiles).toEqual([
         { issue: PLANNED, task: "build", version: 1 },
         { issue: PLANNED, task: "build-api", version: 2 },
@@ -1877,8 +1677,6 @@ exit "$status"
         ],
         question: { writesFrom: 5, exit: "0" },
       });
-      // One run, scored once: review-step reads the plan as the sub-owners left it, and the judge's
-      // input quotes it and names who planned after the owner.
       const scored = run(
         { ...SCRIPT_RUN, part: "score.ts runs --run" },
         [
@@ -1904,8 +1702,6 @@ exit "$status"
       expect(judgeInput).toContain(`task build-api of ${PLANNED} (architect)`);
       expect(judgeInput).toContain(VERSIONS["build-api.md"]);
 
-      // The controls: no sub-owner starts where the head holds none, or where the label took no
-      // plan of the owner's; a run whose head holds sub-owners still asks its question after them.
       for (const [record, files, subOwners, sessions] of [
         [LABEL_FEATURES_FIXTURE, {}, undefined, ["owner"]],
         [
@@ -1925,7 +1721,6 @@ exit "$status"
         expect(existsSync(path.join(control.R, "sub-owners"))).toBe(false);
       }
 
-      // A sub-owner whose session fails is the run's rig error: no case.json, so no score takes it.
       const failed = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "status-build": "1" });
       expect(failed.replayed.code).toBe(1);
       expect(failed.replayed.stderr.trim().split("\n").at(-1)).toBe(
@@ -1936,14 +1731,6 @@ exit "$status"
     }
   );
 
-  // Catches: a run that starts sub-owners asking the question in the owner's session, before the
-  // sub-owners plan, so scored sub-owner planning runs after the answer; a question turn that does
-  // not resume the owner's session (another replay session, or a transcript of its own, where the
-  // owner answers with nothing of its plan); one asked of an owner that met its bound, which a run
-  // with no sub-owners never asks; a case.json that does not name where its writes start and how it
-  // ended; or a question turn that fails scored as a run. The control: in owner-cases-run.ts
-  // runCase, the question turn started before subOwnerSessions, which asks it before the
-  // sub-owners. The same run of a head that holds no sub-owners asks it in the owner's session.
   guardedScenario(
     "where the run starts sub-owners, the owner is asked the question after the last of them, its session resumed in question/; where it starts none, the owner's session asks it",
     () => {
@@ -1960,7 +1747,6 @@ exit "$status"
       ]);
       expect(launched.sessions[3]?.[1]).toBe(launched.sessions[0]?.[1]);
       expect(launched.caseJson?.subOwners?.question).toEqual({ writesFrom: 5, exit: "0" });
-      // The owner's one transcript holds its planning turn, then the question and its answer.
       expect(readdirSync(path.join(launched.R, "sessions"))).toEqual([
         "2026-12-04T05-58-00-000Z_ses-owner.jsonl",
       ]);
@@ -1979,7 +1765,6 @@ exit "$status"
       expect(none.sessions.map(([who]) => who)).toEqual(["owner"]);
       expect(existsSync(path.join(none.R, "question"))).toBe(false);
 
-      // An owner whose session met its bound is asked nothing, and its sub-owners still start.
       const bound = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "bound-owner": "" });
       expect({ code: bound.replayed.code, stderr: bound.replayed.stderr }).toEqual({
         code: 0,
@@ -1988,7 +1773,6 @@ exit "$status"
       expect(bound.sessions.map(([who]) => who)).toEqual(["owner", "build", "build-api"]);
       expect(bound.caseJson?.subOwners?.question).toBeUndefined();
 
-      // A question turn that fails is the run's rig error: no case.json, so no score takes it.
       const failed = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "status-question": "1" });
       expect(failed.replayed.code).toBe(1);
       expect(failed.replayed.stderr.trim().split("\n").at(-1)).toBe(
@@ -1998,12 +1782,6 @@ exit "$status"
     }
   );
 
-  // Catches: an owner's revision of its plan after the end of its planning part scored through a
-  // sub-owner's later edit of that document, which the replay stores whole (replay-writes.ts), the
-  // owner's revision with it, so the run is scored on a plan the owner's part did not leave. The
-  // control: in owner-cases.ts planned, the throw at a sub-owner's state of a document the owner
-  // wrote after its part ended taken out, which scores the run. The same edit with no revision
-  // before it is scored.
   guardedScenario(
     "a sub-owner's edit of the owner's document, after the owner revised it past the end of its planning part, makes the run a rig error, and the same edit with no revision is scored",
     () => {
@@ -2049,7 +1827,6 @@ exit "$status"
       };
       const revised = `# Plan of ${PLANNED}\n\n${BUILD}\n${taskBlock("review-first", 'steps="reviewer implementer"', "The owner's later task.")}`;
       const leaked = scoredRow({ "revised-owner.md": revised });
-      // The sub-owner's write is an edit, and the text it stored holds the owner's revision.
       expect(leaked.writes.map(({ method, path: route }) => `${method} ${route}`).at(-1)).toMatch(
         /^POST \/api\/v1\/artifacts\/[^/]+\/edits$/
       );
@@ -2069,10 +1846,6 @@ exit "$status"
     }
   );
 
-  // Catches: a question turn whose command exits 0 and whose out.txt holds no exit line, which Oh
-  // My Pi leaves on a turn it did not end, scored as a run that ended within its bound. The
-  // control: in owner-cases-run.ts questionTurn, the unread line read as `0`
-  // (`?.[1] ?? "0"`), which writes case.json and scores the run.
   guardedScenario(
     "a question turn that exits 0 leaving no exit=0 or exit=bound line in its out.txt is the run's rig error",
     () => {
@@ -2089,25 +1862,14 @@ exit "$status"
     }
   );
 
-  /** The plan the label takes, and the one it refuses: one task of INFRA-6680, joined steps in
-   * both, the refused one joining a keyed role. */
   const JOINED_PLAN = `# Plan of ${PLANNED}\n\n${taskBlock("build", 'steps="implementer tester+reviewer"', "The implementer builds the change on anthropic/claude-opus-5-5; a fresh tester and reviewer on anthropic/claude-opus-5-5 review its pull request.")}`;
   const KEYED_JOIN_PLAN = `# Plan of ${PLANNED}\n\n${taskBlock("build", 'steps="implementer tester+reviewer:builder"', "The implementer builds the change on anthropic/claude-opus-5-5; a fresh tester and the builder on anthropic/claude-opus-5-5 review its pull request.")}`;
 
-  // Catches: the label's check of a selected stored joined plan reading the document's latest
-  // version, which the owner's question turn, after the case's last scored write, can have
-  // written: a revision the label refuses then refuses the plan the owner's part left, and the run
-  // counts as one that wrote no accepted plan. The control: the same run whose owner's own plan
-  // holds that keyed join and whose question turn writes nothing is refused, so a check that never
-  // reached the label would fail it.
   guardedScenario(
     "a selected stored joined plan is checked at the version its own write stored, not at the owner's question-turn revision of that document",
     () => {
       const joinedRun = (files: Record<string, string>) => {
         const seen = path.join(fresh("seen"), "requests.jsonl");
-        // The label's own entry: its plan-check refuses a plan whose joined step names a key, as a
-        // release that takes joined steps but not a shared key refuses one, takes every other plan,
-        // and appends each request it is given to `seen`, a line of JSON each.
         const origin = repository({
           "README.md": "the case's commit\n",
           "packages/pi-legion/scripts/skill-scenarios/label-texts.sh": [
@@ -2167,8 +1929,6 @@ exit "$status"
       };
 
       const revised = joinedRun({ "owner.md": JOINED_PLAN, "question.md": KEYED_JOIN_PLAN });
-      // The question turn stored a second version of the owner's plan document, which no check of
-      // the case's plan may read.
       expect(revised.stored).toHaveLength(2);
       expect(revised.checks).toHaveLength(1);
       const check = revised.checks?.[0];
@@ -2184,7 +1944,6 @@ exit "$status"
       ]);
       expect(revised.row.outcome === "scored" ? revised.row.refused : revised.row).toEqual([]);
 
-      // The control: the owner's own plan joins a keyed role, and the label refuses it.
       const refusedPlan = joinedRun({ "owner.md": KEYED_JOIN_PLAN });
       expect(refusedPlan.stored).toHaveLength(1);
       expect(refusedPlan.checks?.[0]).toMatchObject({

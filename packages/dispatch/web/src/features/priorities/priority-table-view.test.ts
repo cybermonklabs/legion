@@ -19,10 +19,6 @@ const COLUMNS: readonly TableColumn<Row>[] = [
 
 const GRAMMAR = priorityTableGrammar("p", COLUMNS, [{ id: "title", desc: false }]);
 
-// An unrelated write must leave the address's own value whole: the search box caps what the
-// reader types (`useTableAddress`'s `setSearch`), and this grammar rewrites every field of the
-// view, so a cut on the way in would shorten a longer `?p.q=` a link carried as soon as the
-// reader pressed a header or stepped a page.
 test("a sort or a page step leaves a longer ?p.q= a link carried whole", () => {
   const long = "y".repeat(SEARCH_QUERY_MAX + 42);
   const linked = new URLSearchParams(`p.q=${long}`);
@@ -40,16 +36,9 @@ test("a sort or a page step leaves a longer ?p.q= a link carried whole", () => {
 
 const PRIORITIES = priorityTableGrammar("p", PRIORITY_COLUMNS, PRIORITY_SORTING);
 
-/** The priorities table's one order, which it opens in. */
 const ORDER: SortingState = [{ id: "order", desc: false }];
-/** The page size that shows every row (`ALL_ROWS`). */
 const MAX = Number.MAX_SAFE_INTEGER;
 
-/** One link and what the grammar made of it: the view it read (sorting, grouping, filters,
- *  search, page, page size), the address it wrote back over the link, the one it wrote over an
- *  empty address, and the one it wrote over the link with every filter taken off, `null` where
- *  the capture did not hold it. An address is spelled as a link spells it, `""` for none. Every
- *  row holds all ten, since Bun hands a row shorter than its callback a `done` in the gap. */
 type Fixture = readonly [
   link: string,
   sorting: SortingState,
@@ -63,9 +52,6 @@ type Fixture = readonly [
   withoutFilters: string | null,
 ];
 
-// Every spelling a saved link holds for the priorities table reads and writes as these rows say;
-// the rows were captured from the table's grammar before it took the shared one, so a saved link
-// opens the same view and a write leaves the same address.
 test.each<Fixture>([
   ["", ORDER, [], [], "", 0, 50, "", "", null],
   ["?p.sort=-rank", ORDER, [], [], "", 0, 50, "", "", null],

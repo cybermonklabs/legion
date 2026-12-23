@@ -15,7 +15,7 @@ go_library(
 
 go_test(
     name = "listenerwire_test",
-    size = "medium",
+    size = "small",
     srcs = [
         "expects_reply_test.go",
         "fixtures_test.go",

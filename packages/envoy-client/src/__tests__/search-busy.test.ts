@@ -14,9 +14,6 @@ function busyResponse(): Response {
   );
 }
 
-// A search refused with 503 SEARCH_BUSY ran nothing because every meaning slot was held. A send
-// after the Retry-After only adds to that load while it lasts, so the client sends the search
-// once and the refusal reaches the caller at once.
 test("a busy search is sent once, and its refusal reaches the caller with no wait", async () => {
   let attempts = 0;
   const waits: number[] = [];

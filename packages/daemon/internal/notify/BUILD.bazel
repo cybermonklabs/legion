@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/notify",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/core",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/redact",
         "//packages/envoy/listenerwire",

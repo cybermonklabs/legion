@@ -623,6 +623,51 @@ func TestTheGateFailsAPullRequestDispatchHoldsNoHeadOf(t *testing.T) {
 	}
 }
 
+func TestTheGateUsesTheRequestedRepositoryWhenParentAndForkShareAPullRequestNumber(t *testing.T) {
+	t.Parallel()
+	const parent = "acme-upstream/widgets"
+	const number = 70
+	var pulls gatePulls
+	r := newGateRigServing(t, "# Verification\n", pulls.routes())
+	ctx, pool := t.Context(), r.served.deps.Store.Pool
+	branch := "legion/" + r.issue
+	if _, err := pool.Exec(ctx, `delete from issue_external_links where issue_key = $1`, r.issue); err != nil {
+		t.Fatal(err)
+	}
+	pulls.set(number, "feat: change the widget", branch, headCommit, r.repo, "Dispatch: "+r.issue, time.Now().Add(-time.Hour))
+	r.readClaim(t, number)
+	claimed, err := delivery.MergeBotClaimedHeads(ctx, pool, r.repo, r.issue, number, nil)
+	if err != nil || len(claimed) != 1 || claimed[0].HeadRef != branch || claimed[0].HeadSHA != headCommit {
+		t.Fatalf("the fork's explicit claim = %+v (%v), want an open head on %s at %s", claimed, err, branch, headCommit)
+	}
+	recordAssigneeGateAcceptanceOf(t, r, number, headCommit)
+	requireRefusal := func(when string) {
+		t.Helper()
+		got, err := r.gate.ResultsAt(ctx, r.issue, headCommit, r.repo, r.base, number, mergebot.SnapshotChecks{})
+		if err != nil || !got.Read || !got.AcceptanceRequired || got.AcceptancePassed {
+			t.Errorf("%s: gate for %s#%d on %s = %+v (%v), want the assignee acceptance refused", when, r.repo, number, branch, got, err)
+		}
+	}
+	requireRefusal("before the parent is stored")
+
+	// The same commit is also the final head of the parent's pull request, on a non-Legion branch.
+	const parentBranch = "widget-fix"
+	merged := time.Now()
+	if err := delivery.UpsertPullRequestHead(ctx, pool, nil, delivery.PullRequestHead{
+		Repo: parent, Number: number, HeadRef: parentBranch, HeadSHA: headCommit, BaseRef: "main",
+		State: "merged", MergedAt: &merged, CheckedAt: &merged, ReadVia: r.repo,
+		IssueKey: &r.issue, AttributionSource: "title", AttributionComplete: true, Title: r.issue + ": fix the widget",
+		URL: fmt.Sprintf("https://github.com/%s/pull/%d", parent, number),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	requireRefusal("with the same-numbered merged parent attributed via the fork")
+	got, err := r.gate.storedGateHead(ctx, r.issue, parent, number, &gateOpenHeads{repo: parent, number: number})
+	if err != nil || got.RowRepo() != parent || got.Repo != r.repo || got.Open || got.HeadRef != parentBranch || got.HeadSHA != headCommit {
+		t.Errorf("stored head for %s#%d = %+v (%v), want the merged parent row read through %s", parent, number, got, err, r.repo)
+	}
+}
+
 func TestTheGateFindsTheStoredPullRequestWithoutCase(t *testing.T) {
 	t.Parallel()
 	r := newGateRig(t, gateCheck)

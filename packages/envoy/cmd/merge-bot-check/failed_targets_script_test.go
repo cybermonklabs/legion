@@ -13,22 +13,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// These tests run .github/scripts/leg-failed-targets.sh, the leg's step that writes the failed-target
-// file, in a scratch checkout of a group whose tree does not compile, then read the file as the
-// merge bot does (mergebot.FindCause). Staging run 51114548132 is the case: a member's change broke
-// the compile of packages/envoy/internal/bus, which merge-bot-check depends on, and a merge-bot-check
-// built from the tree under test could not be built to write the file, so the bot had no cause.
-//
-// The group's base defines envelopeMsgID in packages/envoy/internal/bus/msgid.go and uses it in
-// nats.go. The stand-in Bazel answers the script's queries and, for `bazel run` of merge-bot-check,
-// builds as Bazel would: it fails, with the compile error, in a workspace whose msgid.go no longer
-// defines the symbol, and otherwise records the directory it ran in and the arguments it would run
-// merge-bot-check with. The test then runs merge-bot-check failed-targets on those arguments here,
-// so the file is the one the leg would upload.
-
-// The fixture's packages/envoy/internal/bus at the group's base, where nats.go uses the symbol that
-// msgid.go defines; the compile error of that package once the definition is gone, as rules_go
-// reports it; and the failed target whose build reaches it.
 const (
 	scriptBusUse        = "package bus\n\nfunc header() string { return envelopeMsgID }\n"
 	scriptBusDefinition = "package bus\n\nconst envelopeMsgID = \"Nats-Msg-Id\"\n"
@@ -36,7 +20,6 @@ const (
 	scriptFailedTarget  = "//packages/envoy/internal/bus:bus_test"
 )
 
-// scriptBazel is the stand-in Bazel. It logs each call and the directory it runs in to $STUB_LOG.
 const scriptBazel = `#!/usr/bin/env bash
 set -euo pipefail
 printf '%s in %s\n' "$*" "$PWD" >> "$STUB_LOG"
@@ -83,7 +66,6 @@ case "$command" in
 esac
 `
 
-// scriptGit runs git in dir with no configuration of the machine's or the user's.
 func scriptGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=fixture", "-c", "user.email=fixture@example.com"}, args...)...)
@@ -105,18 +87,11 @@ func scriptWrite(t *testing.T, name, text string) {
 	}
 }
 
-// scriptMember is one pull request of the group: its number and the files it changes, each to the
-// text given.
 type scriptMember struct {
 	number int
 	files  map[string]string
 }
 
-// groupCause runs leg-failed-targets.sh over a group of members on the fixture's base, the group's
-// tree checked out as the leg checks it out, its compile of packages/envoy/internal/bus failed in the
-// verdict as Bazel reports it, and reads the file the leg would upload as the merge bot does. A leg
-// that uploads no file is a failed job with no file (FailedJob's nil TargetsFile). It returns the
-// cause and the script's stderr, and checks what the script leaves behind.
 func groupCause(t *testing.T, members ...scriptMember) (mergebot.Cause, string) {
 	t.Helper()
 	if _, err := exec.LookPath("jq"); err != nil {
@@ -126,7 +101,6 @@ func groupCause(t *testing.T, members ...scriptMember) (mergebot.Cause, string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The script names the checkout by its working directory, so the path has no link in it.
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -165,7 +139,6 @@ func groupCause(t *testing.T, members ...scriptMember) (mergebot.Cause, string) 
 	temp := t.TempDir()
 	scriptWrite(t, filepath.Join(temp, "leg/ordinary/verdict.json"), `{"outcome":"FAIL","complete":true,"reasons":[],"deleted_packages":[],"targets":[
 {"label":"`+scriptFailedTarget+`","outcome":"FAIL","complete":true,"reasons":["TargetComplete reports a failed build"],"status":"FAILED_TO_BUILD","failure":{"class":"spawn.NON_ZERO_EXIT","log":"`+scriptCompileError+`","exit":1}}]}`)
-	// The counts of run 51114548132's leg: read, unchanged, in a job container with no systemd.
 	scriptWrite(t, filepath.Join(temp, "leg/ordinary/oom-kills.json"), `{"vmstat":{"before":0,"after":0},"cgroup":{"before":0,"after":0},"control":"not_run (exit 127)"}`)
 	scriptWrite(t, filepath.Join(temp, "ci-targets/ci-executed.json"), `{"Files":[".github/workflows/ci.yaml"],"Data":[],"Tools":[]}`)
 	scriptWrite(t, filepath.Join(temp, "runtime.bazelrc"), "test:ci --test_env=LEGION_SERVICE_IMAGES=v1\n")
@@ -212,7 +185,7 @@ func groupCause(t *testing.T, members ...scriptMember) (mergebot.Cause, string) 
 			t.Fatal(err)
 		}
 	}
-	return mergebot.FindCause([]mergebot.FailedJob{{TargetsFile: file}}, changes), stderr.String()
+	return mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.DecodeFailedTargets(file)}}, changes), stderr.String()
 }
 
 // The use is in the base, so the one member that removes the symbol's definition is the one whose
