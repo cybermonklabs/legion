@@ -55,7 +55,7 @@ func (s *Service) serveTail(ctx context.Context, req *bus.ServiceRequest, reques
 			}
 			return listenerwire.CatchupTailAnswer{RequestID: request.RequestID, Challenge: &challenge}, true
 		}
-		accountedSeq, accountedAt, err := s.firstWatermark(ctx, conn, sid, cid, c.class.Pair.Seq, c.head.value.Registration)
+		accountedSeq, accountedAt, err := s.firstWatermark(ctx, conn, sid, cid, c.head.revision, c.class.Pair.Seq, c.head.value.Registration)
 		if err != nil {
 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 		}

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -39,32 +38,43 @@ type Ownership struct {
 	Reason string
 }
 
-// Read reads the readiness entry on conn from the leader of Bucket's stream (bus.Client.LastBySubject,
-// never a direct get, which a copy that is behind answers with an older entry) and answers owned
-// only for an entry whose stored time, by the leader's clock, is at most Freshness before now and
-// whose body decodes as listenerwire.Health naming listenerwire.FanoutReadinessService, carries
-// Partitions P and lists in OwnerPhases each partition's slot, "0" to P-1, with every slot it lists,
-// the router's included, in phase listenerwire.FanoutReadinessActive. Every other entry is not
-// owned, with the reason: a missing key, an older entry, a bucket that does not exist, any other
-// answer the server gives, a body that does not decode or names another service, no partition count
-// or one above maxPartitions, no slot list, a slot in any other phase, whether fan-out names that
-// phase or not, a partition missing from the list, a slot listed twice, and a slot that is neither a
-// partition of 0 to P-1 nor the router. Only a read the connection itself failed, with no answer from
-// the server, is an error.
+// Read reads only Key through its subject-form direct get. Any replica may answer, so an older
+// answer must meet the same freshness and ownership checks as every other entry. An entry is owned
+// only while its stored time is within Freshness and its health body names fan-out and lists each
+// partition once, with every listed owner, the router included, active. Missing, refused or
+// malformed answers are not owned with a reason. A connection failure is returned as an error.
 func Read(ctx context.Context, conn *bus.Client, now time.Time) (Ownership, error) {
 	subject := "$KV." + Bucket + "." + Key
-	entry, err := conn.LastBySubject(ctx, "KV_"+Bucket, subject)
-	var refusal *jetstream.APIError
+	answer, err := bus.RequestConfirmedOnConn(ctx, conn.Connection(), "$JS.API.DIRECT.GET.KV_"+Bucket+"."+subject, nil)
 	switch {
-	case errors.Is(err, bus.ErrNoMessage):
-		return notOwned("fan-out's readiness entry %s holds no entry", subject)
-	case errors.Is(err, bus.ErrNoStream):
-		return notOwned("fan-out's bucket %s is not found", Bucket)
-	case errors.As(err, &refusal), errors.Is(err, nats.ErrNoResponders):
+	case errors.Is(err, bus.ErrPublishDenied), errors.Is(err, nats.ErrPermissionViolation), errors.Is(err, nats.ErrNoResponders):
 		return notOwned("the read of fan-out's readiness entry %s was refused: %v", subject, err)
 	case err != nil:
 		return Ownership{}, err
 	}
+	if status := answer.Header.Get("Status"); status != "" {
+		return notOwned("the read of fan-out's readiness entry %s answered status %s: %s", subject, status, answer.Header.Get("Description"))
+	}
+	for _, header := range [...]struct{ name, want string }{
+		{nats.JSStream, "KV_" + Bucket},
+		{nats.JSSubject, subject},
+		{nats.JSSequence, ""},
+		{nats.JSTimeStamp, ""},
+	} {
+		values := answer.Header.Values(header.name)
+		if len(values) != 1 || values[0] == "" || header.want != "" && values[0] != header.want {
+			return notOwned("fan-out's readiness entry answered invalid %s: %q", header.name, values)
+		}
+	}
+	sequence, err := strconv.ParseUint(answer.Header.Get(nats.JSSequence), 10, 64)
+	if err != nil || sequence == 0 {
+		return notOwned("fan-out's readiness entry answered invalid sequence %q", answer.Header.Get(nats.JSSequence))
+	}
+	stored, err := time.Parse(time.RFC3339Nano, answer.Header.Get(nats.JSTimeStamp))
+	if err != nil {
+		return notOwned("fan-out's readiness entry answered invalid stored time: %v", err)
+	}
+	entry := bus.SubjectMessage{Data: answer.Data, Sequence: sequence, Time: stored}
 	if age := now.Sub(entry.Time); age > Freshness {
 		return notOwned("fan-out's readiness entry was stored at %s, %s before %s, older than %s", entry.Time.UTC().Format(time.RFC3339), age, now.UTC().Format(time.RFC3339), Freshness)
 	}

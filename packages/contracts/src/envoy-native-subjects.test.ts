@@ -312,9 +312,6 @@ describe("TestCatchupVisibilitySubjectVectors", () => {
   });
 });
 
-// Catch-up's confirmation record and witness live in ENVOY_CONTROL, beside the leading copies of
-// fan-out's pass records on their own pass subject there, and neither closing subject answers a
-// project.
 test("the closing subjects and the leading copies' pass subject are ENVOY_CONTROL's", () => {
   expect({
     visibility: ENVOY_CATCHUP_VISIBILITY_SUBJECT,
@@ -571,10 +568,6 @@ test("a project's wake goes through legionProjectToken, and a private one keeps 
   }
 });
 
-// The merge-state parser reads back the tokens mergeStateSubject writes, for a session named ci,
-// stream or pr too, and refuses every other GitHub subject: a token short or over, a number or
-// session not of its form, the superseded spelling, and a subject whose owner and name tokens are _
-// and that is no merge-state copy.
 test("parseMergeStateSubject reads back mergeStateSubject's tokens and refuses every other subject", () => {
   const cases: [string, MergeStateCopy | undefined][] = [
     [

@@ -1,7 +1,3 @@
-// search_as_of_phrase_test.go holds the keyword table's match at a past time (text_matched,
-// searchAsOfVersions) to the answer the full query gives over the versions at the cut, for a
-// phrase, a negated word and a query with no indexable part, and holds what a phrase search's
-// keyword legs read at a cut to the bound of what the same legs read at the present.
 package api
 
 import (
@@ -52,15 +48,6 @@ func requirePhraseHits(t *testing.T, w *searchAtCutWorld, q string, cut *asof.Cu
 	}
 }
 
-// TestAPhraseSearchAtACutFindsOnlyTheVersionsThenThatHoldThePhrase: a phrase search at a cut finds
-// a comment whose version at the cut holds the phrase, and not a comment whose version at the cut
-// holds the phrase's words apart. Nor does it find a comment by a version that held the phrase
-// and that a later version replaced before the cut, a comment that took the phrase after the cut,
-// or a comment written with it after the cut. The keyword table's match reads its index by the
-// phrase's words alone (searchAsOfVersions), so every version that holds the words is a
-// candidate, those at the cut that do not hold the phrase among them; only the full query, tested
-// on the versions at the cut, leaves those out. The present finds the comments that hold the
-// phrase now, so their absence at the cut is the cut's.
 func TestAPhraseSearchAtACutFindsOnlyTheVersionsThenThatHoldThePhrase(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "PHRASEF", "Mend the harbour nets", "The net mender's list.")
@@ -88,14 +75,6 @@ func TestAPhraseSearchAtACutFindsOnlyTheVersionsThenThatHoldThePhrase(t *testing
 	requirePhraseHits(t, w, phrase, &cut, cases)
 }
 
-// TestANegatedWordAtACutLeavesOutTheVersionsThenThatHoldIt: a search of a word and a negated word
-// (`lantern -harbor`, which websearch_to_tsquery reads as 'lantern' & !'harbor', and querytree as
-// 'lantern') finds at a cut a comment whose version at the cut holds the word alone, and not one
-// whose version at the cut holds both words. A comment that took the negated word after the cut is
-// found, and one that dropped it after the cut is not; the present answers both the other way,
-// so the answer is the cut's. The keyword table's match reads its index by the query's words
-// alone, which hold no negation, so the versions that hold the negated word are candidates too,
-// and only the full query, tested on the versions at the cut, leaves them out.
 func TestANegatedWordAtACutLeavesOutTheVersionsThenThatHoldIt(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "PHRASEN", "Mend the quay steps", "The mason's list.")
@@ -121,14 +100,6 @@ func TestANegatedWordAtACutLeavesOutTheVersionsThenThatHoldIt(t *testing.T) {
 	requirePhraseHits(t, w, query, &cut, cases)
 }
 
-// TestAQueryWithNoIndexablePartAtACutFindsTheVersionsThenWithoutTheWord: a search of a negated
-// word alone (`-harbor`, which websearch_to_tsquery reads as !'harbor' and whose querytree is T,
-// no part an index can answer) finds at a cut each comment whose version at the cut lacks the
-// word and no comment whose version at the cut holds it, whatever an edit after the cut did. The
-// keyword table's match reads such a query whole, as it reads every query whose querytree is T
-// (searchAsOfVersions): T is no query of the words, and read as one it is the lexeme T, which no
-// comment here holds, so a match by it would find none of them. The present answers the two
-// comments edited after the cut the other way, so the answer is the cut's.
 func TestAQueryWithNoIndexablePartAtACutFindsTheVersionsThenWithoutTheWord(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "PHRASET", "Mend the slipway", "The shipwright's list.")
@@ -206,28 +177,6 @@ func phraseBoundText(random *rand.Rand, chars int, holds phraseBoundHolds) strin
 
 const cutReadsBound = 1.5
 
-// TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent holds a phrase search's
-// keyword legs at a cut, less the leg of the documents whose present version is after the cut, to
-// reading at most cutReadsBound times the shared buffers the same search's keyword legs read at
-// the present, counted as TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent counts an arm's.
-//
-// The keyword table holds every version of every item. Of the versions that hold the phrase's
-// words (the corpus, phraseBoundChaff and the constants beside it), most started after the cut or
-// were replaced before it, and every vector is stored out of line, as an issue's or a comment's on
-// production is. A read of the table's GIN index cannot answer a phrase, so a match that tests the
-// phrase there reads again the vector of every version that holds the words, of every time; the
-// present tests it on the present rows alone. The keyword table's match reads the index by the
-// words alone (searchAsOfVersions), which needs no vector, keeps the versions at the cut, and
-// reads the vectors of those alone.
-//
-// It sends the phrase search, keywords only, through the server at the present and at the cut,
-// and records the statement each run sent (the keyword statement at the present, searchAsOfQuery
-// bound to the cut at the cut). At the cut it explains that statement; at the present, the
-// weighted statement over the same keyword legs with the arguments the present search sent (a
-// search of the present reads search_items by BM25 and runs no keyword legs). Each runs as
-// EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON), once to warm the buffers and then several
-// times to count them, and each keyword leg (phraseLegBlocks) is read, in the count whose plan
-// read the fewest, for the shared buffers its subtree hit and read.
 // If this test fails because it is brittle, delete it.
 func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *testing.T) {
 	t.Parallel()

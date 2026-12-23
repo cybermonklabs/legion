@@ -1,5 +1,6 @@
 // The named key-value writes of one key of a bucket, as methods of a Client on its connection, for a
-// caller that holds no bucket handle: UpdateKey, PutKey, PutKeyIfSubjectAt and PutKeyIfSubjectEmpty.
+// caller that holds no bucket handle: UpdateKey, UpdateKeyAck, PutKey, PutKeyIfSubjectAt and
+// PutKeyIfSubjectEmpty.
 // The catch-up service writes envoy_context_records through them: each write of a key that carries
 // no Nats-TTL is one of them, and a deletion marker that must carry one is
 // PublishIfLastSubjectSequence on the key's own subject.
@@ -68,14 +69,14 @@ func (c *Client) putKeyIfSubject(ctx context.Context, bucket, key string, value 
 	if err := checkSubject(subject); err != nil {
 		return 0, fmt.Errorf("bus: write %s of bucket %s %s: %w", key, bucket, what, err)
 	}
-	stored, err := c.writeKey(ctx, bucket, key, value, what, func(header nats.Header) {
+	ack, err := c.writeKey(ctx, bucket, key, value, what, func(header nats.Header) {
 		header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(last, 10))
 		header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, subject)
 	})
 	if refusal := (*jetstream.APIError)(nil); errors.As(err, &refusal) && refusal.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant {
 		return 0, fmt.Errorf("bus: write %s of bucket %s %s: %w: %w", key, bucket, what, ErrSubjectInFlight, refusal)
 	}
-	return stored, err
+	return ack.Sequence, err
 }
 
 // UpdateKey stores value under key of bucket only while the key's last revision, the last sequence
@@ -84,6 +85,14 @@ func (c *Client) putKeyIfSubject(ctx context.Context, bucket, key string, value 
 // outside nats.go's alphabet is ErrInvalidKey and a bucket name that would not stay one token is
 // ErrInvalidSubject, each refused before anything is sent; its other errors are storeOnce's.
 func (c *Client) UpdateKey(ctx context.Context, bucket, key string, value []byte, revision uint64) (uint64, error) {
+	ack, err := c.UpdateKeyAck(ctx, bucket, key, value, revision)
+	return ack.Sequence, err
+}
+
+// UpdateKeyAck is UpdateKey answering the stream's whole acknowledgement. A key write carries no
+// Nats-Msg-Id, so no stream has an earlier message to flag it a Duplicate of: a caller whose
+// decision rests on this send having been stored refuses an acknowledgement flagged Duplicate.
+func (c *Client) UpdateKeyAck(ctx context.Context, bucket, key string, value []byte, revision uint64) (StoredAck, error) {
 	return c.writeKey(ctx, bucket, key, value, fmt.Sprintf("at its revision %d", revision), func(header nats.Header) {
 		header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(revision, 10))
 	})
@@ -92,24 +101,26 @@ func (c *Client) UpdateKey(ctx context.Context, bucket, key string, value []byte
 // PutKey stores value under key of bucket whatever the key holds, and answers the revision it
 // stored. Its refusals are UpdateKey's.
 func (c *Client) PutKey(ctx context.Context, bucket, key string, value []byte) (uint64, error) {
-	return c.writeKey(ctx, bucket, key, value, "whatever it holds", nil)
+	ack, err := c.writeKey(ctx, bucket, key, value, "whatever it holds", nil)
+	return ack.Sequence, err
 }
 
 // writeKey sends value to key's subject of bucket's stream under the conditions condition sets on
-// its headers, none where condition is nil, and names each error by the key, the bucket and what.
-func (c *Client) writeKey(ctx context.Context, bucket, key string, value []byte, what string, condition func(nats.Header)) (uint64, error) {
+// its headers, none where condition is nil, answers the stream's acknowledgement, and names each
+// error by the key, the bucket and what.
+func (c *Client) writeKey(ctx context.Context, bucket, key string, value []byte, what string, condition func(nats.Header)) (StoredAck, error) {
 	named := func(err error) error {
 		return fmt.Errorf("bus: write %s of bucket %s %s: %w", key, bucket, what, err)
 	}
 	if err := checkName("bucket", bucket); err != nil {
-		return 0, named(err)
+		return StoredAck{}, named(err)
 	}
 	if !natsKeyValid(key) {
-		return 0, named(fmt.Errorf("%w: %q", ErrInvalidKey, key))
+		return StoredAck{}, named(fmt.Errorf("%w: %q", ErrInvalidKey, key))
 	}
 	subject := "$KV." + bucket + "." + key
 	if err := checkSubject(subject); err != nil {
-		return 0, named(err)
+		return StoredAck{}, named(err)
 	}
 	stream := "KV_" + bucket
 	header := nats.Header{}
@@ -117,6 +128,5 @@ func (c *Client) writeKey(ctx context.Context, bucket, key string, value []byte,
 	if condition != nil {
 		condition(header)
 	}
-	ack, err := c.storeOnce(ctx, stream, &nats.Msg{Subject: subject, Header: header, Data: value}, named)
-	return ack.Sequence, err
+	return c.storeOnce(ctx, stream, &nats.Msg{Subject: subject, Header: header, Data: value}, named)
 }

@@ -48,7 +48,6 @@ import {
   isAgentStreamTurnFrame,
   legacyDispatchIssueSubject,
   parseAgentStreamInterruptAnswer,
-  type SessionAnswer,
   SHELL_INPUT_CAPABILITY,
   uncapturedTopicWarning,
 } from "@legion/contracts";
@@ -64,10 +63,7 @@ import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings";
 import { machineID } from "@legion/envoy-client/machine";
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
-import {
-  renderSessionAnswers,
-  sessionAnswersFailureLine,
-} from "@legion/envoy-client/session-answers";
+import { sessionAnswersFailureLine } from "@legion/envoy-client/session-answers";
 import {
   type EnvoyStack,
   envoyStackEnabled,
@@ -135,10 +131,9 @@ import {
   writtenCardIdentity,
 } from "../src/missed-messages";
 import { HOST_SHUTDOWN_HANDLER_MS, SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
-import { STOP_WITHDRAWN_ENTRY, withdrawnMessages } from "../src/stop-withdrawn";
+import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
 import { RUNTIME_CONTEXT_ENTRY, transcriptEntryId } from "../src/transcript-messages";
 import { SHELL_COMMAND_LATE_REPLY } from "../src/typed-shell";
-import { sessionTakes } from "../src/untaken-messages";
 import { IDENTITY_FIELDS, type Reads, readsSince, storedSession } from "../test/cold-session";
 import { contextTimeout } from "../test/context-timer";
 import type { EnvoyModule } from "../test/envoy-module";
@@ -783,30 +778,13 @@ describe("the live view's stop", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("a real Stop's private record excludes the queued Send from fresh and cached automatic reference context", async () => {
-    const body = "Withdraw this queued reference-only input.";
-    const keep: SessionAnswer = {
-      kind: "message",
-      relation: "sent_you_a_message",
-      id: "unrelated-reference",
-      at: new Date().toISOString(),
-      author: { kind: "user", id: "bob" },
-      text: "Keep this unrelated person's message.",
-      owner: null,
-      ref: null,
-      href: "/agents/ses_delivery/live",
-    };
-    const queued = { ...keep, id: NEXT_MESSAGE_ID, text: body };
-    let failing = false;
+  test("a Stop's private record and withdrawn Send stay out of the model request", async () => {
+    const body = "Withdraw this queued input.";
     const host = createQueuedInputHost();
     const { agent, delivered, emit, fixture } = await bootStop("withdraw-reference-context", {
       ...host,
       idle: () => false,
       accept: () => ({ accepted: true, body }),
-      dispatch: (url) =>
-        url.pathname === "/api/v1/agents/ses_delivery/answers"
-          ? Response.json(failing ? {} : { session_id: session, total: 2, items: [queued, keep] })
-          : undefined,
     });
     await watch();
     await emit("agent_start");
@@ -826,13 +804,10 @@ describe("the live view's stop", () => {
       content: [{ type: "text", text: "Answer an unrelated question." }],
       timestamp: Date.now(),
     };
-    for (const cached of [false, true]) {
-      failing = cached;
-      const result = await emit("context", { messages: [prompt] });
-      expect(JSON.stringify(result)).not.toContain(body);
-      expect(JSON.stringify(result)).not.toContain(STOP_WITHDRAWN_ENTRY);
-      expect(JSON.stringify(result)).toContain(keep.text);
-    }
+    const result = JSON.stringify(await emit("context", { messages: [prompt] }));
+    expect(result).toContain("Answer an unrelated question.");
+    expect(result).not.toContain(body);
+    expect(result).not.toContain(STOP_WITHDRAWN_ENTRY);
   });
 
   test("withdrawn inputs remain reportable after the initial Stop deadline through the late-answer window", async () => {
@@ -8445,7 +8420,7 @@ describe("envoy OMP extension", () => {
       );
       process.env.ENVOY_CONFIG_FILE = handed;
       process.env.LEGION_ROLE_PROFILE = "rebuilt";
-      process.env.LEGION_BOOT_TOKEN = "boot-token"; // fixture-secret: a pane's boot token, which the daemon hands every role it launches
+      process.env.LEGION_BOOT_TOKEN = "boot-token";
       process.env.LEGION_ROLE = "tester";
       const request = async (query: string): Promise<string> => {
         const { default: extension }: EnvoyModule = await import(`./envoy.ts?${query}`);
@@ -18337,7 +18312,6 @@ describe("envoy OMP extension", () => {
       });
 
       test("trades once for the addressed session when the host leaves while its command runs", async () => {
-        useRowGuard(30_000);
         const broker = stubBroker("shell-left-while-running");
         const other = otherSessionDirectory();
         const gate = mkdtempSync(join(tmpdir(), "envoy-shell-gate-"));
@@ -19883,10 +19857,6 @@ describe("envoy OMP extension", () => {
           "e:omp:5eed0001",
           ["Oh My Pi plug-in or hook context:", "Migrated hook context entered the conversation."],
         ],
-        [
-          "e:omp:75936617",
-          ["Envoy Dispatch answers context:", sessionAnswersFailureLine("unavailable")],
-        ],
         ["a10", ["Acknowledged."]],
       ];
       const expectConversation = (frames: readonly AgentStreamFrame[]) => {
@@ -20582,8 +20552,6 @@ describe("envoy OMP extension", () => {
       const named = (key: string) => IDENTITY_FIELDS.has(key.split(" ")[1] ?? "");
 
       for (let request = 0; request < 2; request++) {
-        expect(sessionTakes(branch, session).taken.has("msg-6")).toBe(true);
-        expect([...withdrawnMessages(branch)]).toEqual(["typed-e400", "msg-x"]);
         for (const entry of branch) writtenCardIdentity(entry);
       }
 
@@ -23299,548 +23267,6 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  function answeringDispatch(text: string): {
-    readonly reads: string[];
-    readonly item: SessionAnswer;
-  } {
-    process.env.DISPATCH_URL = "http://dispatch.test";
-    process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
-    const item: SessionAnswer = {
-      kind: "answer",
-      relation: "answered_your_ask",
-      id: "ask_1",
-      at: new Date(Date.now() - 60_000).toISOString(),
-      author: { kind: "user", id: "alice" },
-      text,
-      ask: { id: "ask_1", question: "Which way?" },
-      owner: { issue: { key: "LEGION-1", title: "The work" } },
-      ref: "dispatch://LEGION-1/ask/ask_1",
-      href: "/issues/LEGION-1#ask-ask_1",
-    };
-    const reads: string[] = [];
-    globalThis.fetch = standInFetch(async (input, init) => {
-      const url = new URL(input.toString());
-      if (url.host !== "dispatch.test") return responseWithRegistration(input, init, {});
-      reads.push(url.pathname);
-      const session = url.pathname.split("/")[4] ?? "";
-      return Response.json({ session_id: session, since: item.at, total: 1, items: [item] });
-    });
-    return { reads, item };
-  }
-
-  function contextMessages(result: unknown): unknown[] {
-    if (typeof result !== "object" || result === null || !("messages" in result)) {
-      throw new Error(`the context handler returned ${JSON.stringify(result)}`);
-    }
-    return result.messages as unknown[];
-  }
-
-  const REPLACES =
-    "This list replaces every earlier list of people's answers in this conversation, and every earlier line saying the list could not be read: read only the newest one as current.";
-
-  const ANSWERS_SENT = "envoy-answers-sent";
-
-  function recordingContext(entries: readonly BranchEntry[], id: () => string): SessionContext {
-    const context = sessionContext();
-    return {
-      ...context,
-      sessionManager: { ...context.sessionManager, getSessionId: id, getBranch: () => entries },
-    };
-  }
-
-  const answersSent = (entries: readonly BranchEntry[]) =>
-    entries.filter((entry) => entry.customType === ANSWERS_SENT);
-
-  const toolRound = (n: number) => [
-    {
-      role: "assistant",
-      content: [{ type: "toolCall", id: `call-${n}`, name: "read", arguments: { path: "x.ts" } }],
-      timestamp: 2 * n,
-    },
-    {
-      role: "toolResult",
-      toolCallId: `call-${n}`,
-      toolName: "read",
-      content: [{ type: "text", text: "export {};" }],
-      isError: false,
-      timestamp: 2 * n + 1,
-    },
-  ];
-
-  // If this test fails because it is brittle, delete it.
-  test("the context handler appends what people wrote to the session after the request's last message", async () => {
-    const { reads, item } = answeringDispatch("Go the second way.");
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?session-answers-top");
-    const fixture = createPi();
-    await envoyExtension(fixture.pi);
-    const context = sessionContext("ses_answers_top");
-    await fixture.handlers.get("session_start")?.({}, context);
-    const conversation = [
-      { role: "user", content: [{ type: "text", text: "Fix the bug." }], timestamp: 1 },
-      {
-        role: "assistant",
-        content: [{ type: "toolCall", id: "call-1", name: "read", arguments: { path: "x.ts" } }],
-        timestamp: 2,
-      },
-      {
-        role: "toolResult",
-        toolCallId: "call-1",
-        toolName: "read",
-        content: [{ type: "text", text: "export {};" }],
-        isError: false,
-        timestamp: 3,
-      },
-    ];
-
-    const messages = contextMessages(
-      await fixture.handlers.get("context")?.({ messages: conversation }, context)
-    );
-
-    expect(reads).toEqual(["/api/v1/agents/ses_answers_top/answers"]);
-    expect(JSON.stringify(messages[0])).toContain("<dispatch-first-skill>");
-    expect(messages.slice(1, -1)).toEqual(conversation);
-    const list = renderSessionAnswers([item], { now: Date.now() }).text;
-    expect(messages.at(-1)).toEqual({
-      role: "user",
-      content: [
-        { type: "text", text: list },
-        { type: "text", text: REPLACES },
-      ],
-      timestamp: 0,
-    });
-    expect(answersSent(fixture.entries)).toHaveLength(1);
-    expect(structuredClone(answersSent(fixture.entries))).toMatchObject([
-      {
-        type: "custom",
-        customType: ANSWERS_SENT,
-        data: {
-          after: "toolResult@3#call-1",
-          blocks: [list, REPLACES],
-          words: [expect.any(String)],
-        },
-      },
-    ]);
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("a Dispatch answering 200 with no list keeps the dispatch-first skill and carries the failure line", async () => {
-    process.env.DISPATCH_URL = "http://dispatch.test";
-    process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
-    globalThis.fetch = standInFetch(async (input, init) =>
-      new URL(input.toString()).host === "dispatch.test"
-        ? Response.json({ unexpected: true })
-        : responseWithRegistration(input, init, {})
-    );
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?session-answers-malformed"
-    );
-    const fixture = createPi();
-    await envoyExtension(fixture.pi);
-    const context = sessionContext("ses_answers_malformed");
-    await fixture.handlers.get("session_start")?.({}, context);
-    const prompt = { role: "user", content: [{ type: "text", text: "Fix it." }], timestamp: 1 };
-
-    const messages = contextMessages(
-      await fixture.handlers.get("context")?.({ messages: [prompt] }, context)
-    );
-
-    expect(JSON.stringify(messages[0])).toContain("<dispatch-first-skill>");
-    expect(messages.slice(1, -1)).toEqual([prompt]);
-    const failure = sessionAnswersFailureLine(
-      "Dispatch answered with something that is not an answers list"
-    );
-    expect(failure).toStartWith(
-      "[Dispatch: people's answers from the last 72 hours could not be read ("
-    );
-    expect(messages.at(-1)).toEqual({
-      role: "user",
-      content: [{ type: "text", text: failure }],
-      timestamp: 0,
-    });
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("a Dispatch with no answers route adds no line to the model, and the log says so once for the session", async () => {
-    const base = "http://dispatch-no-route.test";
-    process.env.DISPATCH_URL = base;
-    process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
-    const reads: string[] = [];
-    globalThis.fetch = standInFetch(async (input, init) => {
-      const url = new URL(input.toString());
-      if (url.host !== "dispatch-no-route.test") return responseWithRegistration(input, init, {});
-      if (url.pathname.endsWith("/answers")) reads.push(url.pathname);
-      return Response.json(
-        { code: "NOT_FOUND", error: `no route for GET ${url.pathname}` },
-        { status: 404 }
-      );
-    });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?session-answers-no-route"
-    );
-    const fixture = createPi();
-    await envoyExtension(fixture.pi);
-    const context = sessionContext("ses_answers_no_route");
-    await fixture.handlers.get("session_start")?.({}, context);
-    const warnings: string[] = [];
-    const stopSink = logger.registerLogSink((entry) => {
-      if (entry.level === "warn") warnings.push(entry.message);
-    });
-    const requests: unknown[][] = [];
-    try {
-      for (const text of ["First question.", "Second question."]) {
-        const prompt = { role: "user", content: [{ type: "text", text }], timestamp: 1 };
-        const messages = contextMessages(
-          await fixture.handlers.get("context")?.({ messages: [prompt] }, context)
-        );
-        expect(messages.slice(1)).toEqual([prompt]);
-        requests.push(messages);
-      }
-    } finally {
-      stopSink();
-    }
-
-    for (const messages of requests) {
-      expect(JSON.stringify(messages[0])).toContain("<dispatch-first-skill>");
-      const added = JSON.stringify(messages).replace(
-        /<dispatch-first-skill>[\s\S]*?<\/dispatch-first-skill>/,
-        ""
-      );
-      expect(added).not.toContain("dispatch answers");
-      expect(added).not.toContain("could not be read");
-    }
-    expect(reads).toEqual(["/api/v1/agents/ses_answers_no_route/answers"]);
-    expect(warnings.filter((warning) => warning.includes("no answers route"))).toEqual([
-      `envoy: Dispatch at ${base} has no answers route (its build is older than the route), so people's answers cannot be read from it`,
-    ]);
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("a failed read whose cached answers list keeps the bytes sent logs why once per failure episode, and again only after a read has answered", async () => {
-    answeringDispatch("Go the second way.");
-    const answering = rowFetch();
-    let failing = false;
-    globalThis.fetch = standInFetch(async (input, init) =>
-      failing && new URL(input.toString()).host === "dispatch.test"
-        ? Response.json({ unexpected: true })
-        : answering(input, init)
-    );
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?session-answers-kept-failure"
-    );
-    const fixture = createPi();
-    await envoyExtension(fixture.pi);
-    const context = recordingContext(fixture.entries, () => "ses_answers_kept_failure");
-    await fixture.handlers.get("session_start")?.({}, context);
-    const prompt = {
-      role: "user",
-      content: [{ type: "text", text: "Fix the bug." }],
-      timestamp: 1,
-    };
-    const warnings: string[] = [];
-    const stopSink = logger.registerLogSink((entry) => {
-      if (entry.level === "warn") warnings.push(entry.message);
-    });
-    const unshown = () => warnings.filter((warning) => warning.includes("could not be read"));
-    const failure =
-      "envoy: people's answers could not be read (Dispatch answered with something that is not an answers list); the request keeps the answers messages sent, which do not name this read's failure";
-    try {
-      const first = contextMessages(
-        await fixture.handlers.get("context")?.({ messages: [prompt] }, context)
-      );
-      const [skill] = first;
-      const placed = first.at(-1);
-      expect(first).toEqual([skill, prompt, placed]);
-      expect(JSON.stringify(placed)).toContain("Go the second way.");
-      expect(answersSent(fixture.entries)).toHaveLength(1);
-      expect(unshown()).toEqual([]);
-      const rounds = [1, 2, 3, 4, 5].map(toolRound);
-      const keeps = async (n: number) => {
-        const conversation = [prompt, ...rounds.slice(0, n).flat()];
-        const messages = contextMessages(
-          await fixture.handlers.get("context")?.({ messages: conversation }, context)
-        );
-        expect(messages).toEqual([skill, prompt, placed, ...conversation.slice(1)]);
-      };
-
-      failing = true;
-      for (const n of [1, 2, 3]) {
-        await keeps(n);
-        expect(unshown()).toEqual([failure]);
-      }
-      failing = false;
-      await keeps(4);
-      expect(unshown()).toEqual([failure]);
-      failing = true;
-      await keeps(5);
-      expect(unshown()).toEqual([failure, failure]);
-      expect(answersSent(fixture.entries)).toHaveLength(1);
-    } finally {
-      stopSink();
-    }
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("a Dispatch answering 503 with nothing cached logs one line per failure episode, whether the request shows the failure or keeps the line sent", async () => {
-    const id = "ses_answers_503";
-    process.env.DISPATCH_URL = "http://dispatch-503.test";
-    process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
-    let answering = false;
-    const reads: string[] = [];
-    globalThis.fetch = standInFetch(async (input, init) => {
-      const url = new URL(input.toString());
-      if (url.host !== "dispatch-503.test") return responseWithRegistration(input, init, {});
-      if (url.pathname.endsWith("/answers")) reads.push(url.pathname);
-      return answering
-        ? Response.json({
-            session_id: id,
-            since: url.searchParams.get("since"),
-            total: 0,
-            items: [],
-          })
-        : Response.json(
-            { code: "UNAVAILABLE", error: "the database is unavailable" },
-            { status: 503 }
-          );
-    });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?session-answers-503");
-    const fixture = createPi();
-    await envoyExtension(fixture.pi);
-    const context = recordingContext(fixture.entries, () => id);
-    await fixture.handlers.get("session_start")?.({}, context);
-    const warnings: string[] = [];
-    const stopSink = logger.registerLogSink((entry) => {
-      if (entry.level === "warn" && entry.message.includes("people's answers")) {
-        warnings.push(entry.message);
-      }
-    });
-    const reason = "UNAVAILABLE: the database is unavailable";
-    const shown = `envoy: people's answers could not be read (${reason}); the request tells the model after its last message`;
-    const kept = `envoy: people's answers could not be read (${reason}); the request keeps the answers messages sent, which do not name this read's failure`;
-    const failureLine = {
-      role: "user",
-      content: [{ type: "text", text: sessionAnswersFailureLine(reason) }],
-      timestamp: 0,
-    };
-    const prompt = { role: "user", content: [{ type: "text", text: "Fix it." }], timestamp: 1 };
-    const [round1, round2, round3] = [1, 2, 3].map(toolRound);
-    const request = async (messages: readonly unknown[]) =>
-      contextMessages(await fixture.handlers.get("context")?.({ messages }, context));
-    try {
-      const first = await request([prompt]);
-      const [skill] = first;
-      expect(first).toEqual([skill, prompt, failureLine]);
-      expect(warnings).toEqual([shown]);
-      expect(answersSent(fixture.entries)).toEqual([
-        {
-          type: "custom",
-          customType: ANSWERS_SENT,
-          data: { after: "user@1", blocks: [sessionAnswersFailureLine(reason)], taken_rule: true },
-        },
-      ]);
-
-      expect(await request([prompt, ...round1])).toEqual([skill, prompt, failureLine, ...round1]);
-      expect(warnings).toEqual([shown]);
-      expect(answersSent(fixture.entries)).toHaveLength(1);
-
-      answering = true;
-      expect(await request([prompt, ...round1, ...round2])).toEqual([
-        skill,
-        prompt,
-        failureLine,
-        ...round1,
-        ...round2,
-      ]);
-      expect(warnings).toEqual([shown]);
-      expect(answersSent(fixture.entries)).toHaveLength(1);
-
-      answering = false;
-      expect(await request([prompt, ...round1, ...round2, ...round3])).toEqual([
-        skill,
-        prompt,
-        failureLine,
-        ...round1,
-        ...round2,
-        ...round3,
-      ]);
-      expect(warnings).toEqual([shown, kept]);
-      expect(answersSent(fixture.entries)).toHaveLength(1);
-    } finally {
-      stopSink();
-    }
-    expect(reads).toHaveLength(4);
-  });
-
-  test("the session records the answers list a request appends, the next request rebuilds it from that record, and a request whose host moved during the read records nothing", async () => {
-    const { item } = answeringDispatch("Go the second way.");
-    const answering = rowFetch();
-    let text = item.text;
-    let live = "ses_answers_recorded";
-    let moveTo: string | undefined;
-    globalThis.fetch = standInFetch(async (input, init) => {
-      if (new URL(input.toString()).host !== "dispatch.test") return answering(input, init);
-      if (moveTo !== undefined) live = moveTo;
-      return Response.json({
-        session_id: "ses_answers_recorded",
-        since: item.at,
-        total: 1,
-        items: [{ ...item, text }],
-      });
-    });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?session-answers-recorded"
-    );
-    const fixture = createPi();
-    await envoyExtension(fixture.pi);
-    const context = recordingContext(fixture.entries, () => live);
-    await fixture.handlers.get("session_start")?.({}, context);
-    const warnings: string[] = [];
-    const stopSink = logger.registerLogSink((entry) => {
-      if (entry.level === "warn" && entry.message.includes("people's answers")) {
-        warnings.push(entry.message);
-      }
-    });
-    const prompt = { role: "user", content: [{ type: "text", text: "Fix it." }], timestamp: 1 };
-    const [round1, round2] = [1, 2].map(toolRound);
-    const request = async (messages: readonly unknown[]) =>
-      contextMessages(await fixture.handlers.get("context")?.({ messages }, context));
-    try {
-      const first = await request([prompt]);
-      const [skill] = first;
-      const blocks = [renderSessionAnswers([item], { now: Date.now() }).text, REPLACES];
-      const placed = {
-        role: "user",
-        content: blocks.map((block) => ({ type: "text", text: block })),
-        timestamp: 0,
-      };
-      expect(first).toEqual([skill, prompt, placed]);
-      const recorded = answersSent(fixture.entries);
-      expect(recorded).toHaveLength(1);
-      expect(structuredClone(recorded)).toMatchObject([
-        {
-          type: "custom",
-          customType: ANSWERS_SENT,
-          data: { after: "user@1", blocks, words: [expect.any(String)] },
-        },
-      ]);
-
-      expect(await request([prompt, ...round1])).toEqual([skill, prompt, placed, ...round1]);
-      expect(answersSent(fixture.entries)).toEqual(recorded);
-
-      text = "Go the third way.";
-      moveTo = "ses_answers_moved";
-      const edited = renderSessionAnswers([{ ...item, text }], { now: Date.now() }).text;
-      expect(await request([prompt, ...round1, ...round2])).toEqual([
-        skill,
-        prompt,
-        placed,
-        ...round1,
-        ...round2,
-        {
-          role: "user",
-          content: [
-            { type: "text", text: edited },
-            { type: "text", text: expect.stringContaining("other earlier items remain current") },
-          ],
-          timestamp: 0,
-        },
-      ]);
-      expect(live).toBe("ses_answers_moved");
-      expect(answersSent(fixture.entries)).toEqual(recorded);
-      expect(warnings).toEqual([
-        "envoy: the message of people's answers this request sent was not recorded: the host moved to another session while the request waited on the read",
-      ]);
-    } finally {
-      stopSink();
-    }
-  });
-
-  test("a task subagent with a parent transcript neither reads nor carries the parent's list", async () => {
-    const fixture = transcriptFixture();
-    try {
-      const { reads } = answeringDispatch("Go the parent's way.");
-      const host = await subagentProcess(
-        "session-answers-subagent",
-        "ses_answers_parent",
-        fixture.transcript
-      );
-      const child = await host.boot(
-        "ses_answers_child",
-        fixture.transcript("2026-09-23T00-00-00-000Z_ses_answers_parent/Scout.jsonl")
-      );
-      const prompt = { role: "user", content: [{ type: "text", text: "Look." }], timestamp: 1 };
-
-      const messages = contextMessages(
-        await child.handlers.get("context")?.({ messages: [prompt] }, child.context)
-      );
-
-      expect(reads).toEqual([]);
-      expect(messages.slice(1)).toEqual([prompt]);
-    } finally {
-      fixture.remove();
-    }
-  });
-
-  test("a task subagent with a parent on the host roster neither reads nor carries the parent's list after Stop", async () => {
-    const fixture = transcriptFixture();
-    try {
-      const { item } = answeringDispatch("Keep the parent's unrelated answer.");
-      const queued: SessionAnswer = {
-        ...item,
-        kind: "message",
-        relation: "sent_you_a_message",
-        id: "parent-withdrawn-message",
-        text: "Never deliver this parent's queued Send.",
-        ask: undefined,
-      };
-      const reads: string[] = [];
-      const answering = rowFetch();
-      globalThis.fetch = standInFetch(async (input, init) => {
-        const url = new URL(input.toString());
-        if (url.host !== "dispatch.test" || !url.pathname.endsWith("/answers")) {
-          return answering(input, init);
-        }
-        reads.push(url.pathname);
-        return Response.json({
-          session_id: "ses_answers_parent_stop",
-          total: 2,
-          items: [queued, item],
-        });
-      });
-      const host = await subagentProcess(
-        "session-answers-parent-stop",
-        "ses_answers_parent_stop",
-        fixture.transcript
-      );
-      const manager = {
-        getSessionId: () => "ses_answers_parent_stop",
-        getBranch: () => host.parent.entries,
-      };
-      testAgentRoster().push({
-        id: "answers-parent",
-        kind: "main",
-        session: { sessionManager: manager },
-        sessionFile: host.parentFile,
-      });
-      const child = await host.boot(
-        "ses_answers_child_stop",
-        fixture.transcript("2026-09-23T00-00-00-000Z_ses_answers_parent_stop/Scout.jsonl")
-      );
-      const prompt = { role: "user", content: [{ type: "text", text: "Look." }], timestamp: 1 };
-      host.parent.entries.push({
-        type: "custom",
-        customType: STOP_WITHDRAWN_ENTRY,
-        data: { turnId: "parent-stop", messageIds: [queued.id], at: Date.now() },
-      });
-      const messages = contextMessages(
-        await child.handlers.get("context")?.({ messages: [prompt] }, child.context)
-      );
-      expect(reads).toEqual([]);
-      expect(messages.slice(1)).toEqual([prompt]);
-    } finally {
-      fixture.remove();
-    }
-  });
-
   test("a subagent of a subagent names the process's top-level session", async () => {
     const fixture = transcriptFixture();
     try {
@@ -26133,11 +25559,9 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
     const context = sessionContext(sessionID);
     try {
       await fixture.handlers.get("session_start")?.({}, context);
-      const started = Date.now();
-      await waitFor(
-        async () => (await fetch(`${envoyUrl}/v1/registry/${sessionID}`)).ok,
-        started + 30_000,
-        "the session's registration"
+      await until(
+        "the session's registration",
+        async () => (await fetch(`${envoyUrl}/v1/registry/${sessionID}`)).ok
       );
       const registration = {
         session_id: sessionID,

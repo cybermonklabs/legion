@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestConcurrentFactsKeepAdmissionPassStateSeparate bypasses the fact serializer
-// so admission applies independent transactions concurrently. Each transaction counts in facts on
-// the counted pool, as a fact's does, so an admission write that takes the fact lock is not refused.
 func TestConcurrentFactsKeepAdmissionPassStateSeparate(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

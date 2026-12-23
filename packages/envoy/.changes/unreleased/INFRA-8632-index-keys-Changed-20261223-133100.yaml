@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `envoy-catchup` stores a followed topic's text with its follower and pattern index keys in one
+  batch under the head fence. Step 2 and the collector store a key again from the value they read,
+  and a write of `envoy_context_records` whose header block passes its bound is refused before it
+  is sent. The collector keeps, restores and deletes index keys as it does texts, and deletes an
+  orphan index key only once the guard's reads find its head absent.
+time: 2026-12-23T13:31:00Z
+custom:
+    Issue: INFRA-8632

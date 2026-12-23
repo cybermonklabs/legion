@@ -37,8 +37,6 @@ import {
 import { NATS_MAX_CONTROL_LINE_BYTES, SUBJECT_MAX_BYTES } from "./subject";
 
 export const ENVOY_MAILBOXES_STREAM = "ENVOY_MAILBOXES";
-/** The control stream: the leading copies of fan-out's pass records, and catch-up's witnesses and
- *  confirmation records beside them. */
 export const ENVOY_CONTROL_STREAM = "ENVOY_CONTROL";
 
 export const NATS_STREAM_HEADER = "Nats-Stream";
@@ -55,15 +53,6 @@ export const NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_SUBJECT_HEADER =
 export const ORIGIN_SUBJECT_HEADER = "Envoy-Origin-Subject";
 export const ORIGIN_PROJECT_HEADER = "Envoy-Origin-Project";
 export const MAILBOX_STREAM_ID_HEADER = "Envoy-Mailbox-Stream-Id";
-/**
- * A session copy's or marker's predecessor on its mailbox subject, `<sequence> <unix
- * milliseconds>` (`formatMailboxPredecessor`, `parseMailboxPredecessor`): the sequence of the
- * message stored before it there and that message's write time, absent where the subject held
- * none; its header line is at most 63 bytes. The write time is fan-out's clock when the
- * predecessor's acknowledgement arrived, or when fan-out confirmed a duplicate answer as its own; a
- * term marker names the stored time of the message it follows. Fan-out writes it with no
- * condition, since a publish carries one subject condition.
- */
 export const MAILBOX_PREDECESSOR_HEADER = "Envoy-Mailbox-Predecessor";
 export const SOURCE_STREAM_ID_HEADER = "Envoy-Source-Stream-Id";
 export const SOURCE_SEQ_HEADER = "Envoy-Source-Seq";
@@ -185,25 +174,15 @@ export function parseSequence(value: string): bigint | undefined {
   return seq <= SEQUENCE_MAX ? seq : undefined;
 }
 
-/** The latest write time `Envoy-Mailbox-Predecessor` names, in milliseconds since the Unix epoch:
- *  the last whole millisecond of the largest stored time a stream keeps, a signed 64-bit count of
- *  nanoseconds. */
 export const MAILBOX_PREDECESSOR_TIME_MAX_MS = Number(INT64_MAX / 1_000_000n);
 
-/** The form of an `Envoy-Mailbox-Predecessor` value: a sequence above 0, one space, and a write
- *  time in milliseconds since the Unix epoch, each decimal with no sign and no leading zero. */
 export const MAILBOX_PREDECESSOR_PATTERN = /^([1-9][0-9]{0,19}) (0|[1-9][0-9]{0,12})$/;
 
-/** An `Envoy-Mailbox-Predecessor` value: the sequence of the message stored before a write on its
- *  mailbox subject, and that message's write time in milliseconds since the Unix epoch. */
 export interface MailboxPredecessor {
   readonly seq: bigint;
   readonly unixMs: bigint;
 }
 
-/** The `Envoy-Mailbox-Predecessor` value of `predecessor`, `<sequence> <unix milliseconds>`. It
- *  throws for a sequence of 0 or past SEQUENCE_MAX and for a write time below 0 or past
- *  MAILBOX_PREDECESSOR_TIME_MAX_MS. The Go twin is `native.FormatMailboxPredecessor`. */
 export function formatMailboxPredecessor(predecessor: MailboxPredecessor): string {
   const { seq, unixMs } = predecessor;
   if (seq < 1n || seq > SEQUENCE_MAX) throw new RangeError(`${seq} is no predecessor's sequence`);
@@ -213,10 +192,6 @@ export function formatMailboxPredecessor(predecessor: MailboxPredecessor): strin
   return `${seq} ${unixMs}`;
 }
 
-/** The predecessor an `Envoy-Mailbox-Predecessor` value names, or undefined for any text
- *  `formatMailboxPredecessor` does not write: another separator or more than one, a sign, a
- *  leading zero, a sequence of 0, or a number past its range. A reader answers `unavailable` for a
- *  value it refuses. The Go twin is `native.ParseMailboxPredecessor`. */
 export function parseMailboxPredecessor(value: string): MailboxPredecessor | undefined {
   const match = MAILBOX_PREDECESSOR_PATTERN.exec(value);
   if (match === null) return undefined;
@@ -623,8 +598,6 @@ export interface FanoutMarkerInput {
   readonly gapLoss?: string;
   readonly fencePartition: bigint;
   readonly fenceSeq: bigint;
-  /** A term marker's condition: the last sequence of its own mailbox subject that its writer
-   *  read, which the publish expects there, 0 for a subject that holds none. */
   readonly expectedSeq?: bigint;
   readonly nonce?: string;
 }
@@ -1221,9 +1194,6 @@ export type ServiceFrameInput =
       readonly lastSequence: bigint;
       readonly retentionGap?: boolean;
       readonly withheld?: boolean;
-      /** Whether this frame stands as a retention gap item in the place of `stored`, a copy of a
-       *  predecessor's mailbox in an inherited read that is not for the successor, before which
-       *  the predecessor check told a retention gap. */
       readonly retentionGapItem?: boolean;
     }
   | {
@@ -1306,10 +1276,6 @@ export function decodeCatchupGap(text: string): CatchupGap | null | undefined {
   return { kind: kind as CatchupGap["kind"], first_seq: BigInt(firstSeq) };
 }
 
-/** The JSON text of a catch-up answer's `gap` as a page and an answer carry it: null for none,
- *  else `{kind, first_seq}`. It throws for a kind outside CATCHUP_GAP_KINDS and a first sequence
- *  past JSON_SEQUENCE_MAX; `decodeCatchupGap` reads back what it writes. The Go twin is
- *  `native.AppendCatchupGap`. */
 export function encodeCatchupGap(gap: CatchupGap | null): string {
   if (gap === null) return "null";
   if (!CATCHUP_GAP_KINDS.includes(gap.kind))
@@ -1385,7 +1351,6 @@ export function encodeStoredReadPage(page: StoredReadPage): string {
   return `{"stream_id":${jsonString(page.stream_id)},"messages":[${page.messages.map(encodeItem).join(",")}],"next_seq":${wholeNumberText(page.next_seq, JSON_SEQUENCE_MAX)},"gap":${encodeCatchupGap(page.gap)},"bound_ended":${page.bound_ended},"max_wait_ms":${STORED_READ_MAX_WAIT_MS}}`;
 }
 
-/** A JSON value of a page read as an object of the fields named K, each possibly absent. */
 type PageFields<K extends string> = { readonly [P in K]?: unknown };
 
 function pageObject<K extends string>(what: string, value: unknown): PageFields<K> {
@@ -1395,7 +1360,6 @@ function pageObject<K extends string>(what: string, value: unknown): PageFields<
   return value as PageFields<K>;
 }
 
-/** The bytes of standard base64 with padding, refused unless `text` is their one encoding. */
 function canonicalBase64(what: string, text: string): Uint8Array {
   let bytes: Uint8Array;
   try {
@@ -1408,14 +1372,6 @@ function canonicalBase64(what: string, text: string): Uint8Array {
   return bytes;
 }
 
-/**
- * A stored-read page read from its JSON text as `encodeStoredReadPage` writes it, ignoring a field
- * it does not know: a `stream_id`, at most STORED_READ_PAGE_MAX_ITEMS messages, each with its
- * `seq`, a `subject` of 1 to SUBJECT_MAX_BYTES bytes, `stored_at` in `Nats-Time-Stamp`'s form and
- * its `envelope` in canonical standard base64, `next_seq`, `gap` (`decodeCatchupGap`),
- * `bound_ended` and `max_wait_ms: 30000`. It throws for anything else. The Go twin is
- * `native.DecodeStoredReadPage`.
- */
 export function decodeStoredReadPage(text: string): StoredReadPage {
   const page = pageObject<
     "stream_id" | "messages" | "next_seq" | "gap" | "bound_ended" | "max_wait_ms"

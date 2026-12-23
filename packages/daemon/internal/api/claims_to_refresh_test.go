@@ -10,10 +10,6 @@ func claimsToRefreshState() State {
 	return state
 }
 
-// The state route serves the count of claims the stale-plugin lane still has to relaunch onto
-// this daemon's plugin, and serves it as a number on every body: a lane with nothing left is 0,
-// never a missing key, since a reader that found the key absent would have been served the
-// stripped body of a caller below the contract and could tell neither case from the other.
 func TestTheCountOfClaimsLeftToRefreshIsServedAsANumber(t *testing.T) {
 	t.Parallel()
 	body := stateFrom(t, claimsToRefreshState(), "10.1.24.9:4100", podClaims(DaemonAPIVersion()))

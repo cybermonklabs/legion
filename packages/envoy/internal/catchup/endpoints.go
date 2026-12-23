@@ -32,17 +32,6 @@ type answering[Req, Ans listenerwire.CatchupWireType] struct {
 	refused   func(requestID string, refusal *listenerwire.CatchupRefusal) Ans
 }
 
-// endpoints is every endpoint of the service: one for each verb of listenerwire.AllCatchupVerbs but
-// read on envoy.catchup.v1.<verb>.session.<sid>.<ctx>, which the session account imports, the
-// operator's replay on envoy.catchup.v1.replay.operator.<identity>, and Dispatch's removal of a
-// session's follow on envoy.catchup.v1.unfollow.dispatch.<identity>, which the session account
-// does not import. The stored reads are no endpoint's: readSubscriptions serves them.
-//
-// The tail check (serveTail), the catch-up request's and the inherited read's store in the work
-// queue (serveCatchup, serveInherited), the contexts' registration, follow, unfollow and
-// retirement (contextEndpoint), the dead letter (serveDeadLetter), the sender budget's reserve and
-// settle (serveReserve, serveSettle), the operator's replay (serveReplay) and Dispatch's removal
-// (serveDispatchUnfollow) are served.
 func (s *Service) endpoints() []endpoint {
 	tail := answering[listenerwire.CatchupTailRequest, listenerwire.CatchupTailAnswer]{
 		requestID: func(r listenerwire.CatchupTailRequest) string { return r.RequestID },
@@ -93,6 +82,12 @@ func (s *Service) endpoints() []endpoint {
 			return listenerwire.CatchupDispatchUnfollowAnswer{RequestID: id, Refusal: refusal}
 		},
 	}
+	dispatchFollows := answering[listenerwire.CatchupDispatchFollowsRequest, listenerwire.CatchupDispatchFollowsAnswer]{
+		requestID: func(r listenerwire.CatchupDispatchFollowsRequest) string { return r.RequestID },
+		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupDispatchFollowsAnswer {
+			return listenerwire.CatchupDispatchFollowsAnswer{RequestID: id, Refusal: refusal}
+		},
+	}
 	session := func(verb listenerwire.CatchupVerb, handle func(context.Context, *bus.ServiceRequest) error) endpoint {
 		return endpoint{name: string(verb), subject: native.CatchupPrefix + string(verb) + ".session.*.*", handle: handle}
 	}
@@ -116,6 +111,11 @@ func (s *Service) endpoints() []endpoint {
 			name:    "dispatch-unfollow",
 			subject: listenerwire.CatchupDispatchUnfollowPattern,
 			handle:  handler(dispatchUnfollow, s.serveDispatchUnfollow),
+		},
+		{
+			name:    "dispatch-follows",
+			subject: listenerwire.CatchupDispatchFollowsPattern,
+			handle:  handler(dispatchFollows, s.serveDispatchFollows),
 		},
 	}
 }

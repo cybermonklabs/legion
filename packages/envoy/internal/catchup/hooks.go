@@ -91,6 +91,15 @@ type hooks struct {
 	// the last sourced revision, with the subject and the revision the wait is for, so a test makes
 	// the wait read once a record has landed.
 	landingReading func(ctx context.Context, subject string, revision uint64)
+	// headsListing answers each listing of a session's head keys that the enumeration of its
+	// contexts takes (sessionContexts), with the session, in the place of the leader's STREAM.INFO
+	// filtered on those keys, which list takes, so a test answers it as an older state of the
+	// stream does.
+	headsListing func(ctx context.Context, sid string, list func() (bus.StreamStatus, error)) (bus.StreamStatus, error)
+	// headsListed is called by the enumeration of a session's contexts once it has taken its listing
+	// of the session's head keys, before it reads the first of them, with the session: a head stored
+	// here is stored after the listing and before the reads.
+	headsListed func(ctx context.Context, sid string)
 	// evidenceStatus replaces each filtered stream-status answer that closes an evidence scan,
 	// proves that a mailbox read's filter holds nothing to read, or decides whether a key read's
 	// "no message" is unlisted (readKey), so a test supplies a stale or incomplete subject index
@@ -98,6 +107,7 @@ type hooks struct {
 	// whose ts the session rule of a missing predecessor reads after its re-read (explainMissing),
 	// so a test supplies a server's clock that only days of waiting reach.
 	evidenceStatus func(context.Context, string, bus.StreamStatus) (bus.StreamStatus, error)
+	followsListing func(context.Context, string, func() (bus.StreamStatus, error)) (bus.StreamStatus, error)
 	// evidenceFirstRecord replaces the server-stored time of the record that an evidence read's
 	// message get of ENVOY_NOTIFICATIONS's first sequence seq found, nil for none, so a test supplies
 	// a record older or younger than 72 hours less S, which only days of waiting make.
@@ -134,10 +144,6 @@ type hooks struct {
 	// retentionTTL takes the place of a session copy's TTL in the retention rule, so a test
 	// shortens the 72 hours to what the copies it writes carry; zero keeps native.FanoutCopyTTL.
 	retentionTTL time.Duration
-	// visibilityFreshness takes the place of visibilityFreshness in the origin-visibility rule, so
-	// a test sets the window to the stored times of the copies and the newest message it writes,
-	// which only waiting moves; zero keeps the 60 seconds.
-	visibilityFreshness time.Duration
 	// pinnedURLs and answerURLs are the URLs the pinned and the answering connections dial in
 	// place of Settings.NATSURLs, so a test puts each kind of connection behind a proxy of its own.
 	pinnedURLs []string
@@ -310,6 +316,20 @@ func (h hooks) noticeDue(ctx context.Context, subject string) {
 func (h hooks) landingReads(ctx context.Context, subject string, revision uint64) {
 	if h.landingReading != nil {
 		h.landingReading(ctx, subject, revision)
+	}
+}
+
+// headsLists is list's answer, or headsListing's in its place where it is set.
+func (h hooks) headsLists(ctx context.Context, sid string, list func() (bus.StreamStatus, error)) (bus.StreamStatus, error) {
+	if h.headsListing != nil {
+		return h.headsListing(ctx, sid, list)
+	}
+	return list()
+}
+
+func (h hooks) headsListTaken(ctx context.Context, sid string) {
+	if h.headsListed != nil {
+		h.headsListed(ctx, sid)
 	}
 }
 

@@ -20,16 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A child leaving the workflow ends only the child: the shipped daemon lingers the closed issue's
-// own tree and wakes the tree's architect for a child (reducers.ts reduceIssueClosed). Here the
-// root is mid-implementation when its child's pull request merges, or a human moves the child out
-// of the workflow. The child leaves the table: its phase is parked in done, so no transition or status
-// write follows. The root keeps its phase, its linger stays unarmed, none of its claims is stopped,
-// and the architect is told which child left and how. What the child's claims get is the
-// status's: a child closed as done by a human has every claim closed (issue_close), and one
-// parked in backlog, icebox or triage has every claim suspended, and its pod goes with the Sandbox
-// the one IssueSuspend its leave writes deletes. A merge no longer takes a child out of the
-// workflow: it waits in verifying for the checks of its goal (close_wait_test.go).
 func TestAChildLeavingTheWorkflowNeverClosesItsTree(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -102,8 +92,6 @@ func TestAChildLeavingTheWorkflowNeverClosesItsTree(t *testing.T) {
 	}
 }
 
-// Admission frees the slot of a root a human moves to triage, so the engine lingers its tree as it
-// does for backlog, icebox, and done: a tree without a slot must not keep running.
 func TestARootMovedToTriageLingersItsTree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -179,10 +167,6 @@ func issueSuspensions(t *testing.T, pool *pgxpool.Pool, issue string) []record.I
 	return suspensions
 }
 
-// An issue close is fenced as a suspend is: it acts unless a newer start has run against the claim
-// — a person set the done child todo again, whose run it must not end — and a row without an id is
-// never dropped. It names no linger, so no root is read for it; a tree close acts on its linger
-// alone.
 func TestStopActsFencesAnIssueCloseLikeASuspend(t *testing.T) {
 	t.Parallel()
 	until := time.Date(2026, 9, 23, 5, 0, 0, 0, time.UTC)
@@ -214,8 +198,6 @@ func TestStopActsFencesAnIssueCloseLikeASuspend(t *testing.T) {
 	}
 }
 
-// The record keeps whether its pull request merged or closed, whatever phase the issue is in, so a
-// re-admitted generation drops a finished pull request and keeps an open one.
 func TestTheRecordKeepsWhetherItsPullRequestMergedOrClosed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -249,13 +231,6 @@ func TestTheRecordKeepsWhetherItsPullRequestMergedOrClosed(t *testing.T) {
 	}
 }
 
-// The notice that tells the architect above a child that the child left the workflow names the
-// child and its status, then what the move leaves for that architect to act on
-// (dispatch://INFRA-3178/spec R4): the child's open pull requests, a linked one of a second
-// repository among them, since the daemon closes no pull request, and each recorded issue under
-// the child that is not done, with its status and in key order, since the move ends the child
-// alone. A pull request that merged or closed, an issue under the child that is done and an issue
-// outside the child's subtree are not named.
 func TestTheNoticeOfAChildsMoveNamesItsOpenPullRequestAndEachIssueUnderItNotDone(t *testing.T) {
 	t.Parallel()
 	member := func(key, parent string, at phase.Phase, status string) record.Issue {
@@ -337,15 +312,6 @@ func TestTheNoticeOfAChildsMoveNamesItsOpenPullRequestAndEachIssueUnderItNotDone
 	}
 }
 
-// A child its owning architect, or a person, closed done while its pull request was open leaves
-// that pull request open: the daemon changes no pull request. Here the child awaited its merge,
-// so its pull request may stand in the merge queue, and the queue merges it after the close. That
-// merge is recorded, with its merge commit, and the architect is told pr-merged naming that pull
-// request, as for the merge of any issue that does not await it (merged), and nothing else is
-// written: the child is not closed again, no status is written to Dispatch, so the child is not
-// reopened, no claim is stopped or started, and no production check opens
-// (dispatch://INFRA-3178/spec R4). The record is the same whoever wrote the done, so a person's
-// done stands in for the owner's here.
 func TestAMergeOfTheOpenPullRequestOfAClosedChildClosesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

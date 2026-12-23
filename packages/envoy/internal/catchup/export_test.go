@@ -67,6 +67,13 @@ type Hooks struct {
 	// the subject and the revision the wait is for.
 	LandingReading func(ctx context.Context, subject string, revision uint64)
 	EvidenceStatus func(context.Context, string, bus.StreamStatus) (bus.StreamStatus, error)
+	// HeadsListing answers each listing of a session's head keys that the enumeration of its
+	// contexts takes, with the session, in the place of the leader's STREAM.INFO filtered on those
+	// keys, which list takes.
+	HeadsListing func(ctx context.Context, sid string, list func() (bus.StreamStatus, error)) (bus.StreamStatus, error)
+	// HeadsListed is called once the enumeration of a session's contexts has taken its listing of
+	// the session's head keys, before it reads the first of them, with the session.
+	HeadsListed func(ctx context.Context, sid string)
 	// EvidenceFirstRecord replaces the stored time of the record that an evidence read's message get
 	// of ENVOY_NOTIFICATIONS's first sequence seq found, nil for none.
 	EvidenceFirstRecord func(ctx context.Context, seq uint64, at *time.Time) (*time.Time, error)
@@ -95,10 +102,6 @@ type Hooks struct {
 	PassExited  func(ctx context.Context)
 	// RetentionTTL is the session copy TTL the retention rule reads, zero for 72 hours.
 	RetentionTTL time.Duration
-	// VisibilityFreshness is how long before the newest message of ENVOY_NOTIFICATIONS a pass
-	// record may have been stored for the visibility it names to decide a scope, zero for 60
-	// seconds.
-	VisibilityFreshness time.Duration
 	// PinnedURLs are the URLs the pinned connection dials and AnswerURLs those the answering
 	// connection dials, each nil for Settings.NATSURLs.
 	PinnedURLs []string
@@ -164,6 +167,8 @@ func SetHooks(cfg *Config, h Hooks) {
 		guardReads:          h.GuardReads,
 		noticePublishing:    h.NoticePublishing,
 		landingReading:      h.LandingReading,
+		headsListing:        h.HeadsListing,
+		headsListed:         h.HeadsListed,
 		evidenceStatus:      h.EvidenceStatus,
 		evidenceFirstRecord: h.EvidenceFirstRecord,
 		evidenceSourceFirst: h.EvidenceSourceFirst,
@@ -175,7 +180,6 @@ func SetHooks(cfg *Config, h Hooks) {
 		passEntered:         h.PassEntered,
 		passExited:          h.PassExited,
 		retentionTTL:        h.RetentionTTL,
-		visibilityFreshness: h.VisibilityFreshness,
 		clockSkew:           h.ClockSkew,
 		requestTimeout:      h.RequestTimeout,
 		requestEnded:        h.RequestEnded,
@@ -291,15 +295,19 @@ func NewestPassForTest(ctx context.Context, s *Service) (newest, seq uint64, err
 // OriginVisibilityForTest is project's visibility as s reads it for a request of its own, on its
 // storage connection (originVisibility).
 func OriginVisibilityForTest(ctx context.Context, s *Service, project string) (native.ProjectVisibility, error) {
-	visibility, _, err := s.originVisibility(ctx, storeOf(s), &visibilities{}, project)
+	visibility, _, _, err := s.originVisibility(ctx, storeOf(s), &visibilities{}, project)
 	return visibility, err
 }
 
 // LastReadForTest is project's last successful authority read as s reads it for a request of its
-// own, on its storage connection (lastRead): when the stream stored the pass record that names it,
-// and false for none.
+// own, on its storage connection, once that request's read of the newest copy has applied it
+// (lastRead): the covered stored time of the copy or pass record that names it, and false for none.
 func LastReadForTest(ctx context.Context, s *Service, project string) (time.Time, bool, error) {
-	read, err := s.lastRead(ctx, storeOf(s), &visibilities{}, project)
+	v := &visibilities{}
+	if _, err := s.newestPass(ctx, storeOf(s), v); err != nil {
+		return time.Time{}, false, err
+	}
+	read, err := s.lastRead(ctx, storeOf(s), v, s.applied(), project)
 	if err != nil || read == nil {
 		return time.Time{}, false, err
 	}
@@ -311,6 +319,20 @@ func LastReadForTest(ctx context.Context, s *Service, project string) (time.Time
 // (visibleRepositories).
 func VisibleRepositoriesForTest(ctx context.Context, s *Service, scope string, projects []string, subject string) ([]string, error) {
 	return s.visibleRepositories(ctx, storeOf(s), contextScope{scope: scope, projects: projects}, &visibilities{}, subject)
+}
+
+// ErrHeadMoved is a write refused by the change of what it was conditional on, or not proved its own
+// (errHeadMoved): the caller reads again and decides again.
+var ErrHeadMoved = errHeadMoved
+
+// ValidateSlotForTest stores session sid's slot record body again at revision on s's pinned
+// connection, as Dispatch's removal validates the slot record it read (validateSlot).
+func ValidateSlotForTest(ctx context.Context, s *Service, sid string, revision uint64, body []byte) error {
+	conn, err := s.pinned()
+	if err != nil {
+		return err
+	}
+	return s.validateSlot(ctx, conn, sid, revision, body)
 }
 
 // storeOf is s's storage connection.
@@ -383,8 +405,37 @@ func (p PassState) Position() (string, uint64) { return p.state.identity, p.stat
 
 // Visibility is what p decides of project (passView.visibility).
 func (p PassState) Visibility(project string) (native.ProjectVisibility, PassVerdict) {
-	return p.state.view().visibility(project)
+	visibility, verdict, _ := p.state.view().visibility(project)
+	return visibility, verdict
 }
+
+// WaitCause is why a copy decides nothing (waitCause).
+type WaitCause = waitCause
+
+// The causes of a wait, in R9's order.
+const (
+	CauseControlEmpty = causeControlEmpty
+	CauseIdentity     = causeIdentity
+	CauseStale        = causeStale
+	CauseNoLine       = causeNoLine
+)
+
+// Decides is whether the copy p applied last decides for a read whose own leader read gives
+// ENVOY_NOTIFICATIONS's identity notificationsIdentity, at the time at, within freshness
+// (passView.decides).
+func (p PassState) Decides(notificationsIdentity string, at time.Time, freshness time.Duration) (bool, WaitCause) {
+	return p.state.view().decides(notificationsIdentity, at, freshness)
+}
+
+// Decide is what the copy p applied last decides of project for a read whose own leader read gives
+// ENVOY_NOTIFICATIONS's identity notificationsIdentity and its newest message's stored time newest
+// (passView.decide).
+func (p PassState) Decide(project, notificationsIdentity string, newest time.Time, freshness time.Duration) (native.ProjectVisibility, PassVerdict, WaitCause) {
+	return p.state.view().decide(project, notificationsIdentity, newest, freshness)
+}
+
+// FirstCause is the first of causes in R9's order (firstCause).
+func FirstCause(causes ...WaitCause) WaitCause { return firstCause(causes...) }
 
 // AppliedCopy is a replica's applied copy as its decisions read it (Service.applied): the identity
 // of ENVOY_CONTROL it was read under, its sequence, 0 for none, and the copy.
@@ -403,7 +454,8 @@ func AppliedForTest(s *Service) AppliedCopy {
 
 // Visibility is what a decides of project (passView.visibility).
 func (a AppliedCopy) Visibility(project string) (native.ProjectVisibility, PassVerdict) {
-	return a.view.visibility(project)
+	visibility, verdict, _ := a.view.visibility(project)
+	return visibility, verdict
 }
 
 // DeadLetterOperationWait is how long a permanent-refusal request waits for its dead letter and

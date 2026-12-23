@@ -4,7 +4,6 @@ import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { deliverSubject, type RelayReply } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
-import { SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers";
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import type { DeliveryAnswer } from "@legion/envoy-client/transport";
@@ -760,68 +759,8 @@ export function ownMessages(body: Record<string, unknown>): unknown[] {
   return messages.map(withoutDateCwdReminder).filter((message) => message !== undefined);
 }
 
-const ANSWERS_FAILURE_LINE =
-  /^\[Dispatch: people's answers from the last 72 hours could not be read \([^\n]*\); run `dispatch answers`\.\]$/;
-
-const ANSWERS_LIST_END =
-  "This list replaces every earlier list of people's answers in this conversation, and every earlier line saying the list could not be read: read only the newest one as current.";
-
-const ANSWERS_UPDATE_START =
-  "These items add to or update earlier lists. For each item, its latest version is current; other earlier items remain current unless withdrawn.";
-
-const ANSWERS_UPDATE_STATUS =
-  /^This read (succeeded; it replaces earlier read-failure lines|failed; the cached-read line above replaces earlier read-failure lines)\.$/;
-
-const ANSWERS_UPDATE_ITEMS =
-  /^(Items no longer in the latest read: .+\.|Items changed but not shown here: .+\. Do not use their earlier versions\.)$/;
-
-function endsWithUpdateNotice(text: string): boolean {
-  const start = `\n${ANSWERS_UPDATE_START}\n`;
-  const at = text.lastIndexOf(start);
-  if (at === -1) return false;
-  const [status, ...items] = text.slice(at + start.length).split("\n");
-  return (
-    status !== undefined &&
-    ANSWERS_UPDATE_STATUS.test(status) &&
-    items.every((line) => ANSWERS_UPDATE_ITEMS.test(line))
-  );
-}
-
-function isPeoplesAnswers(message: unknown): boolean {
-  if (typeof message !== "object" || message === null || !("role" in message)) return false;
-  if (message.role !== "user" || !("content" in message)) return false;
-  const { content } = message;
-  let text: string;
-  if (typeof content === "string") {
-    text = content;
-  } else if (
-    Array.isArray(content) &&
-    content.length > 0 &&
-    content.every(
-      (block) =>
-        typeof block === "object" &&
-        block !== null &&
-        "type" in block &&
-        block.type === "text" &&
-        "text" in block &&
-        typeof block.text === "string"
-    )
-  ) {
-    text = content.map((block: { text: string }) => block.text).join("\n");
-  } else {
-    return false;
-  }
-  return (
-    ANSWERS_FAILURE_LINE.test(text) ||
-    (text.startsWith(SESSION_ANSWERS_MARKER) &&
-      (text.endsWith(ANSWERS_LIST_END) || endsWithUpdateNotice(text)))
-  );
-}
-
 export function newestMessage(body: Record<string, unknown>): string {
-  return JSON.stringify(
-    ownMessages(body).findLast((message) => !isPeoplesAnswers(message)) ?? null
-  );
+  return JSON.stringify(ownMessages(body).at(-1) ?? null);
 }
 
 export function isSelfCheck(request: Request): boolean {

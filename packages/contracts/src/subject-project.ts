@@ -63,9 +63,7 @@ function roleLaneProject(rest: readonly string[]): string {
   return rest.length >= 2 ? projectOfToken(rest[0]) : roleProject(rest[0] ?? "");
 }
 
-/** The repository of the merge-state copy `subject` names, `owner/name` as it writes both, or
- * undefined for any other subject. It refuses what `parseMergeStateSubject` refuses, through the
- * constants that parser reads, since the barrel carries no function of native delivery. */
+// Use the parser's constants without importing native delivery functions into the barrel.
 function mergeStateRepository(subject: string): string | undefined {
   if (!subject.startsWith(GITHUB_MERGE_STATE_PREFIX)) return undefined;
   const [sid = "", owner = "", repo = "", pullRequest = "", ...extra] = subject
@@ -81,9 +79,6 @@ function mergeStateRepository(subject: string): string | undefined {
     : undefined;
 }
 
-/** A GitHub name's repository, `owner/name` as the name writes both: its owner and name tokens, or
- * for a merge-state copy, whose owner and name tokens are `_`, the ones after its session. A name
- * with fewer tokens, or with `_` for both and no merge-state copy, names none, never `_/_`. */
 function githubRepository(rest: readonly string[]): string {
   const copy = mergeStateRepository(`${GITHUB_TOPIC_PREFIX}${rest.join(".")}`);
   if (copy !== undefined) return copy;
@@ -157,14 +152,10 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
         : { project: NO_PROJECT };
     },
   },
-  // The listener's notice to a session (`ENVOY_NOTICE_PREFIX`), named under its project as the
-  // token after the prefix, `NO_PROJECT` for none; a name without the session after it names none.
   {
     family: `${ENVOY_NOTICE_PREFIX}>`,
     read: (rest) => ({ project: rest.length >= 2 ? projectOfToken(rest[0]) : NO_PROJECT }),
   },
-  // The secrets broker's wake of one session (`ENVOY_BROKER_WAKE_PREFIX`), which names a session
-  // and no project.
   { family: `${ENVOY_BROKER_WAKE_PREFIX}>`, read: none },
   { family: "notifications.envoy.resume.>", read: none },
   { family: "notifications.envoy.github_rate.>", read: none },

@@ -406,6 +406,7 @@ func TestANewReplicaServesItsContextRecordsSeriesBeforeItStarts(t *testing.T) {
 			NATSURLs: []string{"nats://127.0.0.1:4222"}, Identity: "catchup-test", NATSTokenFile: "token",
 			HealthPort: 8080, ContextCap: 2, ReadBound: time.Minute, MaxQueueAge: time.Minute,
 			ResponseThreshold: time.Hour, DrainLimit: time.Second, LandingWait: time.Second,
+			FollowsRate: 40,
 		},
 		ProfileHistory: catchuptest.NewHistories(),
 		HubGate:        catchuptest.HubGate(t),

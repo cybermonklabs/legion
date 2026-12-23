@@ -83,8 +83,6 @@ func StepDown(reader TokenReader) (nats.Option, Keeper) {
 	return ServiceAs(reader, StepDownUser)
 }
 
-// ServiceAs is the option and the Keeper of a service's credential that presents user and the
-// token reader answers at each CONNECT, as Service presents ServiceUser.
 func ServiceAs(reader TokenReader, user string) (nats.Option, Keeper) {
 	credential := &serviceCredential{user: user, reader: reader}
 	return allOf(nats.UserInfoHandler(credential.userInfo), nats.IgnoreAuthErrorAbort()), credential

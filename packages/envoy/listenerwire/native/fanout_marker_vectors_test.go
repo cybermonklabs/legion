@@ -128,15 +128,6 @@ func withoutSourceLines(pairs [][2]string) [][2]string {
 	})
 }
 
-// TestFanoutMarkerHeaderVectors runs the committed fan-out marker vectors. Each marker of every
-// kind fan-out writes is built byte for byte: its block opens with the lines BuildFanoutCopyHeader
-// opens a copy with (Nats-TTL 72h, Nats-Msg-Id envoy-fanout: and the marker's id, the mailbox
-// fence pair, or a term marker's condition on its own mailbox subject), keeps CopyHeaderMaxBytes(1),
-// and with the vector's republish lines decodes as the marker of its kind, a registration marker
-// naming its registration's resolved pair and a context_unknown marker its context and loss. Each
-// refused input is refused, and a marker's frame without a registration marker's source, or with a
-// source on a rebuild_complete marker, is refused for that source alone.
-// TestRegistrationMarkerIDVectors runs the marker ids.
 func TestFanoutMarkerHeaderVectors(t *testing.T) {
 	t.Parallel()
 	var vectors fanoutMarkerVectors
@@ -250,13 +241,6 @@ func TestFanoutMarkerHeaderVectors(t *testing.T) {
 	}
 }
 
-// TestRegistrationMarkerIDVectors runs the committed marker-id vectors: a registration marker
-// resolved under two ENVOY_NOTIFICATIONS identities and one at two revisions, each with an id of
-// its own, and the refused registration identities, a revision of 0 among them; the
-// stream_replaced marker of one restore in two mailboxes, named at restored_through + 1 in each; a
-// context_unknown marker of one loss in two mailboxes; and each other kind's id. Each id is the
-// vector's and the one BuildFanoutMarkerHeader stores the marker under, and two markers share an id
-// exactly when they differ only in fence, mailbox stream identity and nonce.
 func TestRegistrationMarkerIDVectors(t *testing.T) {
 	t.Parallel()
 	var vectors fanoutMarkerVectors
@@ -334,14 +318,6 @@ func TestRegistrationMarkerIDVectors(t *testing.T) {
 	}
 }
 
-// The largest legal context_unknown marker, built with the real builder: the longest session
-// mailbox subject, a fence partition and sequence at 20 digits, a re-store nonce, the longest
-// mailbox stream identity, and Envoy-Gap-Context and Envoy-Gap-Loss at their 64 characters, stored
-// with the Envoy-Mailbox-Predecessor line at its longest that fan-out writes beside the builder's
-// lines. Its header block keeps the copy header bound of the smallest context cap, so with any
-// body up to the least source limit it fits ENVOY_MAILBOXES' max_msg_size as MailboxMaxMsgSize
-// states it; republished, and in a catch-up frame that carries both of its headers, it keeps those
-// frames' bounds too.
 func TestTheLargestContextUnknownMarkerFitsTheMailboxLimit(t *testing.T) {
 	t.Parallel()
 	mailbox, err := native.SessionMailboxSubject(strings.Repeat("s", native.NativeSessionIDMaxBytes), strings.Repeat("f", 64))

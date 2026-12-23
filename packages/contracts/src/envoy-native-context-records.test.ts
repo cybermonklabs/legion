@@ -662,9 +662,6 @@ describe("TestContextChallengeVectors", () => {
   });
 });
 
-// A watermark and a retirement pair encode on their own to their vectors and decode back to their
-// records, and each refused vector is refused. The Go twin is
-// TestContextWatermarkAndRetirementPairVectors (context_records_vectors_test.go).
 test("each watermark and retirement pair encodes on its own to its vector", () => {
   const forms = [
     [records.watermarks, decodeEnvoyContextWatermark, encodeEnvoyContextWatermark],

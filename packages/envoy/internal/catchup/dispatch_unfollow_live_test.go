@@ -482,13 +482,7 @@ func TestDispatchsRemovalRefusesASessionAskerThatIsNotTheSession(t *testing.T) {
 	removedFrom(t, "the removal of the longest native session's follow", longestRemoval, answer, 1, unfollowedBy(t, l, derivedOf(t, longestRemoval.Change, l), []string{alphaTopic}, nil))
 }
 
-// The dispatch kind serves unfollow alone. The replica's $SRV.INFO answer lists one endpoint under
-// the dispatch kind, Dispatch's removal, and none under the read verb, whose subjects the replica
-// serves on its stored-read subscriptions. A valid follow, registration and retirement under
-// dispatch.<identity>, each with a reply under Dispatch's reply prefix, get no responder, a stored
-// read on read.dispatch.<identity> is refused bad_request by the subscription to read.> of the
-// replica, which covers its rate slots, and none writes.
-func TestTheDispatchKindServesUnfollowAlone(t *testing.T) {
+func TestTheDispatchKindServesUnfollowAndFollows(t *testing.T) {
 	d := newDispatchCase(t, rigConfig{}, replicaConfig{})
 	d.r.cover(d.a)
 	c := d.r.contextOf(1, rigSession, 0)
@@ -521,8 +515,8 @@ func TestTheDispatchKindServesUnfollowAlone(t *testing.T) {
 			readVerb = append(readVerb, endpoint.Subject)
 		}
 	}
-	if !slices.Equal(dispatchKind, []string{listenerwire.CatchupDispatchUnfollowPattern}) {
-		t.Errorf("the endpoints under the dispatch kind are %v, want %s alone", dispatchKind, listenerwire.CatchupDispatchUnfollowPattern)
+	if !slices.Equal(dispatchKind, []string{listenerwire.CatchupDispatchUnfollowPattern, listenerwire.CatchupDispatchFollowsPattern}) {
+		t.Errorf("the endpoints under the dispatch kind are %v, want unfollow and follows", dispatchKind)
 	}
 	if len(readVerb) > 0 {
 		t.Errorf("the replica lists the endpoints %v under the read verb, want none", readVerb)
@@ -829,29 +823,29 @@ func TestDispatchsRemovalMatchesEachFormOfANamedTopic(t *testing.T) {
 }
 
 // Dispatch's removal partly read answers unavailable. C1 and C2 follow T1. The proxy of the
-// replica's pinned connection holds back the part of the read of the session's head keys that would
-// return C2's key, after the part that returns C1's, until it times out, and in a second run the
-// first part: each removal answers unavailable with its retry, writes no commit and leaves the
-// bucket's last sequence. Once the hold ends, the retry under the same change id commits in both.
+// replica's pinned connection holds back the read of C2's head key, which the listing of the
+// session's head keys names, until it times out, and in a second run the listing itself: each
+// removal answers unavailable with its retry, writes no commit and leaves the bucket's last
+// sequence. Once the hold ends, the retry under the same change id commits in both.
 func TestDispatchsRemovalAnswersUnavailableWhenItsHeadReadIsPartial(t *testing.T) {
 	for _, run := range []struct {
 		name string
-		from func(first catchuptest.StoredHead) uint64
+		hold func(t *testing.T, second *contextClient) (subject, contains string)
 	}{
-		{"the part that returns the second context", func(first catchuptest.StoredHead) uint64 { return first.Revision + 1 }},
-		{"the first part", func(catchuptest.StoredHead) uint64 { return 1 }},
+		{"the read of the second context's head", func(t *testing.T, second *contextClient) (string, string) {
+			return "$JS.API.STREAM.MSG.GET." + catchuptest.ContextRecordsStream, fmt.Sprintf(`{"last_by_subj":%q}`, catchuptest.HeadKey(t, second.sid, second.ctx))
+		}},
+		{"the listing of the session's head keys", func(*testing.T, *contextClient) (string, string) {
+			filter := "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + "." + rigSession + ".*"
+			return "$JS.API.STREAM.INFO." + catchuptest.ContextRecordsStream, fmt.Sprintf(`"subjects_filter":%q`, filter)
+		}},
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			d := newDispatchCase(t, rigConfig{}, unlandedReplicaConfig())
 			c1, c2 := d.r.contextOf(1, rigSession, 0), d.r.contextOf(1, rigSession, 1)
 			c1.registered(alphaTopic)
 			c2.registered(alphaTopic)
-			first := d.r.writer.Head(c1.sid, c1.ctx)
-			if second := d.r.writer.Head(c2.sid, c2.ctx); second.Revision < first.Revision {
-				t.Fatalf("C2's head key is at %d, below C1's %d", second.Revision, first.Revision)
-			}
-			filter := "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + "." + rigSession + ".*"
-			held := d.a.pinned.Withhold("$JS.API.STREAM.MSG.GET."+catchuptest.ContextRecordsStream, fmt.Sprintf(`{"seq":%d,"next_by_subj":%q}`, run.from(first), filter))
+			held := d.a.pinned.Withhold(run.hold(t, c2))
 			last := d.bucketLast()
 			request := removal(rigSession, newChangeID(), alphaTopic)
 			refusedRemoval(t, "the removal whose head read is partial", request.RequestID, d.remove(request), listenerwire.CatchupRefusalUnavailable)

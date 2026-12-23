@@ -116,23 +116,6 @@ func waitingRootFor(t *testing.T, ownRequest bool) (*pgxpool.Pool, *Admission, s
 	return pool, admission, ""
 }
 
-// k11's awaiting-person runs (dispatch://INFRA-3320, R1), which the scratch Dispatch rig does not
-// build, since no rig act puts a root in awaiting_person with its architect's ask of its own. A
-// root that waits on a person keeps that wait beside its step's wait on an ancestor's open approval
-// request: the pending registration declares no hand-back, the person's approval of the ancestor's
-// version answers the wait as an approval does, and a changes request on it answers the wait as a
-// changes request does, with no notice beside either; the resume task names the ancestor's
-// document, its version and what happened. The changes request answers so a root waiting on a
-// question of its own and one waiting on its own approval request alike, and the latter's resume
-// names that request as still with the person.
-//
-// A root waiting on its own approval request whose architect makes the pending registration and
-// then resolves that request: the resolve, by a session of the root's own tree, answers the wait
-// as closed. With the resume first, the resume names the ancestor's request while the step is
-// pending and asks for no approval request of the root's own, and the opening that follows sends
-// design-approved naming the ancestor's version 4 as the basis. With the admission pass held
-// (Admission.HoldForCatchUp), so the person's approval comes before the resume, the opening sends
-// no notice, and the resume names the ancestor's version 4 as the basis.
 func TestAPendingBasisMeetsARootWaitingOnAPerson(t *testing.T) {
 	t.Parallel()
 	const ancestorDocument = "the primary document of LEGION-150 (dispatch://LEGION-150/spec)"

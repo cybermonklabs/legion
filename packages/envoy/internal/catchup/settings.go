@@ -56,6 +56,7 @@ const (
 	// DispatchHealthURLSetting is the /healthz address of the stack's Dispatch, whose report of the
 	// native removal step the start check reads (dispatchHealthStep).
 	DispatchHealthURLSetting = "ENVOY_CATCHUP_DISPATCH_HEALTH_URL"
+	FollowsRateSetting       = "ENVOY_CATCHUP_FOLLOWS_RATE"
 )
 
 // The defaults and bounds of the table's rows. Settings writes each row's default and rule from
@@ -81,6 +82,7 @@ const (
 	answerMinute       = time.Minute
 	defaultLandingWait = 10 * time.Second
 	minLandingWait     = time.Millisecond
+	defaultFollowsRate = 40
 )
 
 // Settings is envoy-catchup's settings table: every setting the program reads, each with its type,
@@ -105,6 +107,7 @@ func Settings() []serviceboot.Setting {
 		{Name: bus.SenderMessageBurstEnvVar, Type: "integer", Default: "the rate", RuleText: fmt.Sprintf("whole number from 1 to %d, and only beside a rate above 0; unset, the rate must be at most %d", senderbudget.MaxBurst, senderbudget.MaxBurst), Description: "the messages each sending session sends at once"},
 		{Name: LandingWaitSetting, Type: "duration", Default: defaultLandingWait.String(), RuleText: duration(minLandingWait), Description: "landing_wait, the longest a write waits for a head value's record to land in ENVOY_NOTIFICATIONS before it answers unavailable"},
 		{Name: DispatchHealthURLSetting, Type: "URL", Default: "unset, which the start check reads as the step off", RuleText: "http or https URL with a host and no user", Description: "the /healthz of the stack's Dispatch, whose native_removal.step the start check reads before the replica serves"},
+		{Name: FollowsRateSetting, Type: "integer", Default: strconv.Itoa(defaultFollowsRate), RuleText: "whole number of at least 1", Description: "followers page requests per second per replica, and the largest burst"},
 	}
 }
 
@@ -142,6 +145,7 @@ type Values struct {
 	// DispatchHealthURL is the /healthz address of the stack's Dispatch, "" where the setting is
 	// unset, which the start check reads as the step off.
 	DispatchHealthURL string
+	FollowsRate       int
 }
 
 // ReadSettings takes the program's settings from environ, the process environment as os.Environ
@@ -168,6 +172,7 @@ func ReadSettings(environ []string) (Values, error) {
 		ResponseThreshold: defaultResponseThreshold,
 		DrainLimit:        defaultDrainLimit,
 		LandingWait:       defaultLandingWait,
+		FollowsRate:       defaultFollowsRate,
 	}
 	var err error
 	if v.NATSURLs, err = readNATSURLs(set); err != nil {
@@ -195,6 +200,11 @@ func ReadSettings(environ []string) (Values, error) {
 	}
 	if v.ContextCap, err = readWhole(raw); err != nil || v.ContextCap < minContextCap || v.ContextCap > listenerwire.CatchupSlotsMax {
 		return Values{}, fmt.Errorf("invalid %s %q: want a whole number from %d to %d", ContextCapSetting, raw, minContextCap, listenerwire.CatchupSlotsMax)
+	}
+	if raw, ok := set[FollowsRateSetting]; ok {
+		if v.FollowsRate, err = readWhole(raw); err != nil || v.FollowsRate < 1 {
+			return Values{}, fmt.Errorf("invalid %s %q: want a whole number of at least 1", FollowsRateSetting, raw)
+		}
 	}
 	for _, d := range []struct {
 		name    string
@@ -252,6 +262,8 @@ func (v Values) check() error {
 		return fmt.Errorf("invalid %s %d: want at least %d", ContextCapSetting, v.ContextCap, minContextCap)
 	case v.ContextCap > listenerwire.CatchupSlotsMax:
 		return fmt.Errorf("invalid %s %d: want at most %d", ContextCapSetting, v.ContextCap, listenerwire.CatchupSlotsMax)
+	case v.FollowsRate < 1:
+		return fmt.Errorf("invalid %s %d: want at least 1", FollowsRateSetting, v.FollowsRate)
 	case v.PageBytes < 0:
 		return fmt.Errorf("invalid %s %d: want a positive whole number of bytes", PageBytesSetting, v.PageBytes)
 	case v.SenderMessagesPerMinute < 0 || v.SenderMessagesPerMinute > bus.MaxSenderMessagesPerMinute:

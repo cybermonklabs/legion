@@ -9,7 +9,6 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	fanoutready "github.com/sjawhar/envoy/internal/fanout/readiness"
@@ -24,8 +23,6 @@ const (
 	readiness = "$KV." + fanoutready.Bucket + "." + fanoutready.Key
 )
 
-// ownedBody is fan-out's readiness body of partitions partitions, each owner active, and the
-// router's slot active too where router is set.
 func ownedBody(partitions int, router bool) listenerwire.Health {
 	body := listenerwire.Health{Partitions: partitions, Service: listenerwire.FanoutReadinessService, Status: listenerwire.HealthHealthy}
 	for p := range partitions {
@@ -37,7 +34,6 @@ func ownedBody(partitions int, router bool) listenerwire.Health {
 	return body
 }
 
-// withSlot is body with slot's entry in phase.
 func withSlot(body listenerwire.Health, slot, phase string) listenerwire.Health {
 	body.OwnerPhases = append([]listenerwire.FanoutOwnerPhase(nil), body.OwnerPhases...)
 	for i := range body.OwnerPhases {
@@ -48,18 +44,11 @@ func withSlot(body listenerwire.Health, slot, phase string) listenerwire.Health 
 	return body
 }
 
-// The reader, connected as catch-up's storage identity on a three-member cluster, answers owned
-// only for a fresh entry whose body names fan-out, carries its partition count and lists every
-// partition's slot once, each listed slot, the router's included, active: in the scanning and the
-// read-once layout, and for an entry stored exactly Freshness before the read. It answers not
-// owned, with a reason, for no entry, an entry a second older, a body that does not decode, one
-// naming another service, one with no partition count or no slot list, a partition or the router
-// in any phase but active (fan-out's acquiring, damaged, and retiring, a phase fan-out does not
-// name), a partition missing from the list, a slot listed twice, a slot that is neither a partition
-// nor the router, an entry only a copy that is behind still holds as fan-out's, a refusal the
-// server answers and a bucket that is not found; a read its connection failed is an error.
 func TestTheReadinessReaderCountsOnlyAFreshOwnedEntryAsOwned(t *testing.T) {
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: time.Minute})
+	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
+		ResponseThreshold:  time.Minute,
+		DispatchIdentities: []string{"readiness-reader"},
+	})
 	store := testnats.CatchupFanoutStore()
 	config := store.Config()
 	operator := cluster.Connect(t, 0, cluster.Operator)
@@ -72,7 +61,6 @@ func TestTheReadinessReaderCountsOnlyAFreshOwnedEntryAsOwned(t *testing.T) {
 	}
 	cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, config.Name)
 	reader := &bus.Client{Conn: cluster.ConnectCatchup(t, 1, natscred.CatchupStoreUser)}
-	// put stores data as the readiness entry and answers the time its stream's leader stored it.
 	put := func(t *testing.T, data []byte) time.Time {
 		t.Helper()
 		ack, err := admin.Publish(readiness, data, natsgo.Context(testnats.Context(t)))
@@ -83,6 +71,7 @@ func TestTheReadinessReaderCountsOnlyAFreshOwnedEntryAsOwned(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the readiness entry at %d: %v", ack.Sequence, err)
 		}
+		testnats.AwaitSettledStream(t, admin, stream)
 		return stored.Time
 	}
 	encode := func(t *testing.T, body listenerwire.Health) []byte {
@@ -113,7 +102,6 @@ func TestTheReadinessReaderCountsOnlyAFreshOwnedEntryAsOwned(t *testing.T) {
 			t.Fatalf("the reader answered %+v, want not owned with its reason", ownership)
 		}
 	}
-	// freshly reads body, stored a second before the read.
 	freshly := func(t *testing.T, body listenerwire.Health) fanoutready.Ownership {
 		t.Helper()
 		return read(t, reader, put(t, encode(t, body)).Add(time.Second))
@@ -179,48 +167,91 @@ func TestTheReadinessReaderCountsOnlyAFreshOwnedEntryAsOwned(t *testing.T) {
 			notOwned(t, freshly(t, body))
 		})
 	}
-	// The stream allows no direct get (CatchupFanoutStore), so a direct get reaches only this
-	// stand-in for a copy that is behind, which still holds fan-out's entry of a second before
-	// the leader's, now another service's. The storage identity may make no direct get, so the
-	// reader reads as the operator here, whose grant would let a read at a copy through.
 	t.Run("follower_holds_an_older_entry", func(t *testing.T) {
+		stored := put(t, encode(t, ownedBody(4, false)))
+		config.AllowDirect = false
+		if _, err := admin.UpdateStream(&config, natsgo.Context(testnats.Context(t))); err != nil {
+			t.Fatalf("leave direct answers to the lagging replica: %v", err)
+		}
+		cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, stream)
+		t.Cleanup(func() {
+			config.AllowDirect = true
+			if _, err := admin.UpdateStream(&config, natsgo.Context(testnats.Context(t))); err != nil {
+				t.Errorf("restore direct gets: %v", err)
+			}
+			cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, stream)
+		})
 		other := ownedBody(4, false)
 		other.Service = "envoy-listener"
-		stored := put(t, encode(t, other))
-		older := encode(t, ownedBody(4, false))
-		copyConn := cluster.Connect(t, 2, cluster.Operator)
-		answer := func(msg *natsgo.Msg) {
-			reply := natsgo.NewMsg(msg.Reply)
-			reply.Header.Set("Nats-Stream", stream)
-			reply.Header.Set("Nats-Subject", readiness)
-			reply.Header.Set("Nats-Sequence", "1")
-			reply.Header.Set("Nats-Time-Stamp", stored.Add(-time.Second).UTC().Format(time.RFC3339Nano))
-			reply.Data = older
-			_ = msg.RespondMsg(reply)
+		for _, row := range []struct {
+			name string
+			data []byte
+			at   time.Time
+			edit func(natsgo.Header)
+		}{
+			{"foreign", encode(t, other), stored.Add(-time.Second), nil},
+			{"fresh_owned", encode(t, ownedBody(4, false)), stored.Add(-time.Second), nil},
+			{"stale", encode(t, ownedBody(4, false)), stored.Add(-fanoutready.Freshness - time.Second), nil},
+			{"missing_stream", encode(t, ownedBody(4, false)), stored, func(h natsgo.Header) { h.Del(natsgo.JSStream) }},
+			{"wrong_stream", encode(t, ownedBody(4, false)), stored, func(h natsgo.Header) { h.Set(natsgo.JSStream, "KV_other") }},
+			{"duplicate_stream", encode(t, ownedBody(4, false)), stored, func(h natsgo.Header) { h.Add(natsgo.JSStream, stream) }},
+			{"missing_subject", encode(t, ownedBody(4, false)), stored, func(h natsgo.Header) { h.Del(natsgo.JSSubject) }},
+			{"wrong_subject", encode(t, ownedBody(4, false)), stored, func(h natsgo.Header) { h.Set(natsgo.JSSubject, "$KV.envoy_fanout.wake-key") }},
+			{"duplicate_subject", encode(t, ownedBody(4, false)), stored, func(h natsgo.Header) { h.Add(natsgo.JSSubject, readiness) }},
+			{"missing_sequence", encode(t, ownedBody(4, false)), stored, func(h natsgo.Header) { h.Del(natsgo.JSSequence) }},
+			{"invalid_sequence", encode(t, ownedBody(4, false)), stored, func(h natsgo.Header) { h.Set(natsgo.JSSequence, "invalid") }},
+			{"zero_sequence", encode(t, ownedBody(4, false)), stored, func(h natsgo.Header) { h.Set(natsgo.JSSequence, "0") }},
+			{"duplicate_sequence", encode(t, ownedBody(4, false)), stored, func(h natsgo.Header) { h.Add(natsgo.JSSequence, "1") }},
+			{"missing_timestamp", encode(t, ownedBody(4, false)), stored, func(h natsgo.Header) { h.Del(natsgo.JSTimeStamp) }},
+			{"invalid_timestamp", encode(t, ownedBody(4, false)), stored, func(h natsgo.Header) { h.Set(natsgo.JSTimeStamp, "invalid") }},
+			{"duplicate_timestamp", encode(t, ownedBody(4, false)), stored, func(h natsgo.Header) { h.Add(natsgo.JSTimeStamp, stored.UTC().Format(time.RFC3339Nano)) }},
+			{"refused_answer", nil, stored, func(h natsgo.Header) {
+				clear(h)
+				h.Set("Status", "500")
+				h.Set("Description", "read refused")
+			}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				copyConn := cluster.Connect(t, 2, cluster.Operator)
+				sub, err := copyConn.Subscribe("$JS.API.DIRECT.GET."+stream+"."+readiness, func(msg *natsgo.Msg) {
+					reply := natsgo.NewMsg(msg.Reply)
+					reply.Header.Set(natsgo.JSStream, stream)
+					reply.Header.Set(natsgo.JSSubject, readiness)
+					reply.Header.Set(natsgo.JSSequence, "1")
+					reply.Header.Set(natsgo.JSTimeStamp, row.at.UTC().Format(time.RFC3339Nano))
+					if row.edit != nil {
+						row.edit(reply.Header)
+					}
+					reply.Data = row.data
+					_ = msg.RespondMsg(reply)
+				})
+				if err != nil {
+					t.Fatalf("subscribe the lagging replica: %v", err)
+				}
+				t.Cleanup(func() { _ = sub.Unsubscribe() })
+				if err := copyConn.FlushWithContext(testnats.Context(t)); err != nil {
+					t.Fatalf("flush the lagging replica's subscription: %v", err)
+				}
+				cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, "$JS.API.DIRECT.GET."+stream+"."+readiness)
+				ownership := read(t, reader, stored)
+				if row.name == "fresh_owned" {
+					owned(t, ownership)
+				} else {
+					notOwned(t, ownership)
+				}
+			})
 		}
-		for _, subject := range []string{"$JS.API.DIRECT.GET." + stream, "$JS.API.DIRECT.GET." + stream + ".>"} {
-			if _, err := copyConn.Subscribe(subject, answer); err != nil {
-				t.Fatalf("subscribe the copy that is behind to %s: %v", subject, err)
-			}
-		}
-		if err := copyConn.FlushWithContext(testnats.Context(t)); err != nil {
-			t.Fatalf("flush the copy's subscriptions: %v", err)
-		}
-		cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, "$JS.API.DIRECT.GET."+stream+"."+readiness)
-		notOwned(t, read(t, &bus.Client{Conn: cluster.Connect(t, 2, cluster.Operator)}, stored.Add(time.Second)))
 	})
 	t.Run("refused_read", func(t *testing.T) {
 		stored := put(t, encode(t, ownedBody(4, false)))
-		restore := reader.AnswerStreamReadsForTest(func(bus.StreamRead, func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
-			return bus.SubjectMessage{}, &jetstream.APIError{Code: 503, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"}
-		})
-		defer restore()
-		notOwned(t, read(t, reader, stored.Add(time.Second)))
+		denied := &bus.Client{Conn: cluster.Connect(t, 1, cluster.Dispatch(t, "readiness-reader"))}
+		notOwned(t, read(t, denied, stored.Add(time.Second)))
 	})
 	t.Run("not_found", func(t *testing.T) {
 		if err := admin.DeleteStream(stream, natsgo.Context(testnats.Context(t))); err != nil {
 			t.Fatalf("delete %s: %v", stream, err)
 		}
+		cluster.AwaitMetaApplied(t)
 		notOwned(t, read(t, reader, time.Now()))
 	})
 	t.Run("connection_failed", func(t *testing.T) {

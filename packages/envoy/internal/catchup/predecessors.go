@@ -407,7 +407,8 @@ func (s *Service) successorsGap(ctx context.Context, p *predecessor, msg bus.Sub
 // refuses (inheritedCopy) counts as such mail, so the inherited read is asked for and stops at it,
 // which counts and alerts, and so does a copy not for the successor before which the predecessor
 // check told a retention gap, so the inherited read tells the gap with an item in its place, until
-// the successor's progress names that copy.
+// the successor's progress names that copy. A gap told before a marker counts once the next copy
+// of the marker's mailbox is stored, never while the marker is that mailbox's last record.
 func (s *Service) predecessorMail(ctx context.Context, in *inheritance, chain []ChainRow) (bool, error) {
 	for _, row := range chain {
 		if row.State == PredecessorLive {
@@ -417,7 +418,7 @@ func (s *Service) predecessorMail(ctx context.Context, in *inheritance, chain []
 		if err != nil {
 			return false, err
 		}
-		owed := false
+		owed := map[string]bool{}
 		for from := p.progress.value.Progress + 1; ; {
 			records, err := s.nextCopies(ctx, in, p, from)
 			if err != nil {
@@ -427,9 +428,14 @@ func (s *Service) predecessorMail(ctx context.Context, in *inheritance, chain []
 				break
 			}
 			for _, record := range records {
-				owed = owed || record.gap
-				if record.eligible || record.refused != nil || owed && copyRecord(in, record.msg) {
+				if record.eligible || record.refused != nil {
 					return true, nil
+				}
+				if record.gap || owed[record.msg.Subject] {
+					if copyRecord(in, record.msg) {
+						return true, nil
+					}
+					owed[record.msg.Subject] = true
 				}
 			}
 			from = records[len(records)-1].msg.Sequence + 1

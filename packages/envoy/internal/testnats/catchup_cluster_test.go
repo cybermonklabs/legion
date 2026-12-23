@@ -799,12 +799,6 @@ func TestTheCatchupCalloutCapsTheAnswerUserAtItsIat(t *testing.T) {
 	}
 }
 
-// The storage identity reads fan-out's readiness entry by the stream message get of envoy_fanout's
-// stream, which its leader answers with the entry, and the server refuses every other way into the
-// bucket: a direct get of the readiness key or of another key, in either form, the stream's info, a
-// consumer of it, and a publish on either key. A stream message get names its key in its body,
-// which a grant does not read, so no grant tells the leader read of the readiness key from that of
-// another key.
 func TestTheCatchupStorageGrantReadsOnlyTheReadinessKeyOfEnvoyFanout(t *testing.T) {
 	cluster := StartCatchupCluster(t, CatchupClusterConfig{ResponseThreshold: catchupTestThreshold})
 	store := CatchupFanoutStore()
@@ -819,44 +813,38 @@ func TestTheCatchupStorageGrantReadsOnlyTheReadinessKeyOfEnvoyFanout(t *testing.
 	cluster.AwaitStreamApplied(t, CatchupStoreAccount, config.Name)
 	readiness := "$KV." + fanoutBucket + ".readiness"
 	other := "$KV." + fanoutBucket + ".owner.0"
-	for _, subject := range []string{readiness, other} {
+	wakeKey := "$KV." + fanoutBucket + ".wake-key"
+	for _, subject := range []string{readiness, other, wakeKey} {
 		if _, err := admin.Publish(subject, []byte(`{"google":null,"oidc":null,"service":"envoy-fanout","status":"healthy"}`), natsgo.Context(Context(t))); err != nil {
 			t.Fatalf("store %s: %v", subject, err)
 		}
 	}
 
+	AwaitSettledStream(t, admin, config.Name)
 	storage := cluster.ConnectCatchup(t, 1, natscred.CatchupStoreUser)
-	requireCatchupPublishTaken(t, storage, "$JS.API.STREAM.MSG.GET."+config.Name)
-	answer, err := storage.RequestWithContext(Context(t), "$JS.API.STREAM.MSG.GET."+config.Name, []byte(`{"last_by_subj":"`+readiness+`"}`))
+	direct := "$JS.API.DIRECT.GET." + config.Name + "." + readiness
+	requireCatchupPublishTaken(t, storage, direct)
+	answer, err := storage.RequestWithContext(Context(t), direct, nil)
 	if err != nil {
-		t.Fatalf("the storage identity's stream message get of %s: %v", readiness, err)
+		t.Fatalf("the storage identity's direct get of %s: %v", readiness, err)
 	}
-	var got struct {
-		Message *struct {
-			Subject string `json:"subject"`
-		} `json:"message"`
-		Error *struct {
-			Description string `json:"description"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(answer.Data, &got); err != nil {
-		t.Fatalf("decode the stream's answer %s: %v", answer.Data, err)
-	}
-	if got.Error != nil || got.Message == nil || got.Message.Subject != readiness {
-		t.Fatalf("the stream answered the storage identity's read of %s with %s, want the entry", readiness, answer.Data)
+	if answer.Header.Get(natsgo.JSSubject) != readiness || string(answer.Data) != `{"google":null,"oidc":null,"service":"envoy-fanout","status":"healthy"}` {
+		t.Fatalf("the direct get answered headers %v and body %s, want the readiness entry", answer.Header, answer.Data)
 	}
 	if err := storage.LastError(); err != nil {
 		t.Fatalf("the server refused the storage identity's read of %s: %v", readiness, err)
 	}
 	for _, subject := range []string{
 		"$JS.API.DIRECT.GET." + config.Name,
-		"$JS.API.DIRECT.GET." + config.Name + "." + readiness,
 		"$JS.API.DIRECT.GET." + config.Name + "." + other,
+		"$JS.API.DIRECT.GET." + config.Name + "." + wakeKey,
+		"$JS.API.STREAM.MSG.GET." + config.Name,
 		"$JS.API.STREAM.INFO." + config.Name,
 		"$JS.API.CONSUMER.CREATE." + config.Name + ".reader",
 		"$JS.API.CONSUMER.CREATE." + config.Name + ".reader." + readiness,
 		readiness,
 		other,
+		wakeKey,
 	} {
 		requireCatchupPublishRefused(t, storage, subject)
 	}

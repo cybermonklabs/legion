@@ -16,19 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// While the merged issue verifies, nothing re-attests or returns, as the core's guard of the rejoin
-// (rejoinAttester) holds for an attester: a passed task whose own head's read lacks an input stays
-// passed, and the issue stays in verifying. The control, m's pull request still open, shows the
-// same read returning a to its implementer's step.
-//
-// m walks through real moves into merging, where the retro opens beside the merge
-// (walkedMergeBesideTasks, as TestRetroMergedWithPassedInputAndStaleAttester walks it). Seeded
-// through the store after that walk: version 2 of the plan, adding b, done, and a, passed and needing
-// b, both implementing, and k, done, which attests a, with m needing k; their branches and runs at
-// step 1; a's open pull request #44 at head-a; k's join of a@head-a and its pass of a at head-a; and
-// a's base ancestry seeded empty. Every later step is a fact the engine applies: the merge of m's
-// own pull request, the retro's report, a settle, and the answer to the queued read of a's own head,
-// which compared b@head-b and found a's own head alone.
 func TestVerifyingKeepsAPassedTaskWhoseReadLacksAnInput(t *testing.T) {
 	t.Parallel()
 	for _, merged := range []bool{true, false} {

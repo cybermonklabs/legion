@@ -15,7 +15,6 @@ import (
 
 var cidrRuleName = strings.NewReplacer(".", "-", "/", "-")
 
-// TaskClientArgs names a client group with a stable key for its ingress rule.
 type TaskClientArgs struct {
 	Key             string             `pulumi:"key"`
 	SecurityGroupId pulumi.StringInput `pulumi:"securityGroupId"`

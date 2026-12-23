@@ -5356,3 +5356,60 @@ func TestARetryOnAnotherReplicaAfterAStopReachesOneCommittedState(t *testing.T) 
 		})
 	}
 }
+
+// Catch-up takes neither the delete marker nor the purge marker of a head key for a record (case
+// (14)). Read after the collection deletes a retired context's head key, and again after a test
+// identity purges the head key of a registered context, the context holds no head: a staged store
+// under it is refused with the unregistered refusal and stores nothing.
+func TestAHeadKeyDeletedOrPurgedHoldsNoHeadForAStore(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		empty func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient)
+	}{
+		{"collected", func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient) {
+			c.retired()
+			clock.advance(73 * time.Hour)
+			attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}), c.ctx)
+			if err := attempt.Collect(testnats.Context(t)); err != nil {
+				t.Fatal(err)
+			}
+			r.writer.Landed(rigSession, c.ctx, r.writer.Head(rigSession, c.ctx).Revision)
+			if err := attempt.DeleteHeads(testnats.Context(t)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"purged", func(t *testing.T, r *rig, _ *replica, _ *collectionClock, c *contextClient) {
+			kv, err := r.js.KeyValue(testnats.Context(t), native.ContextRecordsBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, _ := native.ContextHeadKey(rigSession, c.ctx)
+			if err := kv.Purge(testnats.Context(t), key); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRig(t, rigConfig{})
+			clock := &collectionClock{}
+			a := r.start("a", 0, replicaConfig{now: clock.now})
+			c := r.contextOf(1, rigSession, 0)
+			c.registered("notifications.test.collect.marker")
+			row.empty(t, r, a, clock, c)
+			if h := r.writer.Head(rigSession, c.ctx); !h.Marker {
+				t.Fatalf("the %s head key holds %+v, want its marker", row.name, h)
+			}
+			staged, err := native.ContextStagedKey(rigSession, c.ctx, newChangeID(), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = catchup.EnsureKeyForTest(testnats.Context(t), a.service, rigSession, c.ctx, staged, []byte("part"))
+			if refusal, ok := catchup.RefusalOf(err); !ok || refusal.Code != listenerwire.CatchupRefusalUnknown {
+				t.Errorf("a staged store under the %s head key answered %v, want the unregistered refusal %q", row.name, err, listenerwire.CatchupRefusalUnknown)
+			}
+			if msg, held := collectionKey(t, r, staged); held {
+				t.Errorf("a staged store under the %s head key stored %+v, want nothing stored", row.name, msg)
+			}
+		})
+	}
+}

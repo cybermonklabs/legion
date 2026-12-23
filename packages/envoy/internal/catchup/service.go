@@ -156,11 +156,6 @@ type Service struct {
 	// retentionTTL is a session copy's TTL as the retention rule reads it: native.FanoutCopyTTL,
 	// or a test's shorter one (hooks.retentionTTL).
 	retentionTTL time.Duration
-	// visibilityFreshness is how long before the newest message of ENVOY_NOTIFICATIONS the pass
-	// record naming a project's visibility may have been stored for that visibility to decide a
-	// scope (originVisibility): visibilityFreshness, or a test's window
-	// (hooks.visibilityFreshness).
-	visibilityFreshness time.Duration
 	// pinnedRenewBefore is how long before the expiry of the token the pinned connection
 	// presented the replica ends it and dials its replacement: natscred.ServiceRenewBefore, or a
 	// test's (hooks.pinnedRenewBefore).
@@ -242,6 +237,7 @@ type Service struct {
 	refused      *metrics.Counter
 	deadLettered *metrics.Counter
 	owed         owedAges
+	follows      followsAdmission
 
 	// Start sets budget before it serves the endpoints and starts the queue's consumption, and it
 	// does not change after: the sender budget the reserve and settle endpoints draw on, through the
@@ -306,27 +302,27 @@ func New(cfg Config) (*Service, error) {
 		retentionTTL = ttl
 	}
 	s := &Service{
-		settings:            cfg.Settings,
-		now:                 now,
-		logger:              logger,
-		registry:            metrics.New(),
-		stop:                make(chan struct{}),
-		startDone:           make(chan struct{}),
-		hooks:               cfg.hooks,
-		history:             cfg.ProfileHistory,
-		chain:               cfg.Chain,
-		sweepWatermarks:     cfg.SweepWatermarks,
-		step:                cfg.Step,
-		ownership:           cfg.Ownership,
-		retentionTTL:        retentionTTL,
-		visibilityFreshness: cmp.Or(cfg.hooks.visibilityFreshness, visibilityFreshness),
-		clockSkew:           clockSkew,
-		pinnedRenewBefore:   pinnedRenewBefore,
-		passEvery:           collectionEvery,
-		readers:             make(chan struct{}, topology.CatchupReadersPerReplica),
-		recordIndex:         newRecordIndex(),
-		health:              listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the catch-up service has not started"},
+		settings:          cfg.Settings,
+		now:               now,
+		logger:            logger,
+		registry:          metrics.New(),
+		stop:              make(chan struct{}),
+		startDone:         make(chan struct{}),
+		hooks:             cfg.hooks,
+		history:           cfg.ProfileHistory,
+		chain:             cfg.Chain,
+		sweepWatermarks:   cfg.SweepWatermarks,
+		step:              cfg.Step,
+		ownership:         cfg.Ownership,
+		retentionTTL:      retentionTTL,
+		clockSkew:         clockSkew,
+		pinnedRenewBefore: pinnedRenewBefore,
+		passEvery:         collectionEvery,
+		readers:           make(chan struct{}, topology.CatchupReadersPerReplica),
+		recordIndex:       newRecordIndex(),
+		health:            listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the catch-up service has not started"},
 	}
+	s.initFollows()
 	if s.step == nil {
 		s.step = newDispatchHealthStep(cfg.Settings.DispatchHealthURL)
 	}

@@ -334,8 +334,8 @@ const catchupPing = "$SRV.PING.envoy-catchup"
 // topology.CatchupRequestsStream with the acknowledgements of its durable, the
 // context and dead-letter records, the dead-letter notice on the notice lane, catch-up's
 // witness and confirmation record in ENVOY_CONTROL, the JetStream API calls catch-up makes on its
-// stores and the KV subjects it writes, and envoy_fanout's stream message get alone, through which
-// it reads fan-out's readiness entry, and subscribes to JetStream's answers and under
+// stores and the KV subjects it writes, and only the direct get of envoy_fanout's readiness key,
+// and subscribes to JetStream's answers and under
 // notifications.: a stored read's event-driven wait subscribes the one subject it reads, never a
 // wildcard, so a publish there tells it to read the store again.
 func CatchupStorageGrant() Grant {
@@ -403,22 +403,16 @@ func CatchupStorageGrant() Grant {
 			"$JS.API.STREAM.NAMES",
 			"$KV." + native.PositionsBucket + "." + native.PredecessorProgressKeyToken + ".*",
 			"$KV." + topology.SenderBudgetBucket + ".*",
-			// Fan-out's readiness entry, read at its stream's leader (fanoutready.Read). A stream
-			// message get names the key in its body, which no grant reads, so this row lets the
-			// identity read any key of the bucket that way; it holds no direct get, no other request
-			// of the bucket's stream and no publish on its keys.
-			"$JS.API.STREAM.MSG.GET.KV_" + fanoutBucket,
+			// A stream message get would also expose fan-out's secret wake-key.
+			"$JS.API.DIRECT.GET.KV_" + fanoutBucket + ".$KV." + fanoutBucket + ".readiness",
 			"$KV." + native.ContextRecordsBucket + ".>",
 		}},
 		Subscribe: GrantRules{Allow: []string{jetStreamInboxes, "notifications.>"}},
 	}
 }
 
-// CatchupFanoutStore is a test fixture of fan-out's bucket envoy_fanout, whose key readiness
-// fan-out's owner of partition 0 puts: one version for each key and no age limit, in the form
-// nats.go makes a bucket's stream, but with no direct get, so every read of it is a stream message
-// get, which the stream's leader alone answers, and a direct get reaches only a responder a test
-// puts in a copy's place.
+// CatchupFanoutStore is a fixture of fan-out's bucket: one version per key, no age limit and direct
+// gets enabled, as nats.go creates a bucket's stream.
 func CatchupFanoutStore() topology.Store {
 	return topology.Store{
 		Stream: &natsgo.StreamConfig{
@@ -431,13 +425,14 @@ func CatchupFanoutStore() topology.Store {
 			MaxMsgSize:        -1,
 			Discard:           natsgo.DiscardNew,
 			AllowRollup:       true,
+			AllowDirect:       true,
 			DenyDelete:        true,
 			Duplicates:        2 * time.Minute,
 			Storage:           natsgo.FileStorage,
 			Replicas:          3,
 		},
 		Owner:  "test fixture",
-		Source: "fan-out's envoy_fanout: one version for each key and no age limit, as nats.go makes a bucket's stream, with no direct get",
+		Source: "fan-out's envoy_fanout: one version for each key and no age limit, as nats.go makes a bucket's stream",
 	}
 }
 

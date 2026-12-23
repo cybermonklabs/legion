@@ -20,21 +20,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 )
 
-// The controller orphan sweep's live proof (scripts/e2e/controller-sweep-kind.sh, whose driver is
-// controller_sweep_live_test.go, built with -tags e2e) loads its legion.yaml and builds its Sandbox
-// runtime with the functions here.
-
-// controllerSweepKindProject is the proof's project. No record of it names a repository.
 const controllerSweepKindProject = "CSWEEP"
 
-// controllerSweepKindStub is the agent the controller's shim wraps: it sleeps, so the pod stays up
-// and nothing dials a model, Dispatch or NATS.
 var controllerSweepKindStub = []string{"/bin/sh", "-c", "exec sleep infinity", "controller-sweep-stub"}
 
-// writeControllerSweepKindConfig writes the proof's legion.yaml, and the token files it names,
-// under dir: `controller: daemon` on runtime.kubernetes, the store at dsn, the worker stream bound
-// at streamHost, the worker image, and the cluster as kubeconfig's kubeContext. The hosts no stub
-// dials are documentation placeholders.
 func writeControllerSweepKindConfig(t *testing.T, dir, dsn, streamHost, image, kubeconfig, kubeContext string) string {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -80,15 +69,6 @@ runtime:
 	return path
 }
 
-// controllerSweepKindRuntime builds the Sandbox runtime from cfg as boot does: its cluster client
-// (kubeClient), sandboxOptions over the loaded configuration under the proofs' leak check setting
-// (liveLeakCheckSetting), then boot's own factory (sandboxRuntime) on listener and st, which also
-// registers the runtime's launcher acceptor, and reads the shared public leak check with boot's own
-// reader under githubAPI, the stand-in GitHub serveLiveLeakCheck serves. What the proof stands in
-// for: the agent is a sleep stub, the App tokens are placeholders (outboxTokens), the leak check is
-// a stand-in, and no repository is served, so the controller's gh files name no owner.
-// leakCheckBuilt, when not nil, receives the leak-check reader the factory built and put into the
-// runtime's options; the live proof passes nil.
 func controllerSweepKindRuntime(ctx context.Context, cfg config.Config, listener *stream.Listener, st *store.Store, githubAPI string, log *slog.Logger,
 	leakCheckBuilt func(sandbox.LeakCheckReader)) (runtime.Runtime, error) {
 	k := *cfg.Runtime.Kubernetes
@@ -108,16 +88,10 @@ func controllerSweepKindRuntime(ctx context.Context, cfg config.Config, listener
 		return nil, fmt.Errorf("sandboxOptions: %w", err)
 	}
 	opts.Agent = controllerSweepKindStub
-	// The proof has prepared no repository and configures no rename, so the rename rule
-	// (repositories.serving) answers every provisioning token's repository as it is recorded.
 	repos := newRepositories(cfg.Project, ghrepo.Renames{})
 	return sandboxRuntime(rc, opts, repos.servesRepository, repos.serving, ghrepo.Renames{}, appauth.NewInstalled(), appauth.NewLeftOut(), githubAPI, &memoryGuardKills{}, &volumeTrimReports{}, leakCheckBuilt)(ctx, listener, listener.Addr(), outboxTokens{}, roleApps(planRoleOf(st)), nil, st, noRepositories, nil)
 }
 
-// controllerSweepKindSpec is the project controller's launch as the proof makes it: the
-// controller's token and role, no issue, tree or repository, the launch secret the file's
-// envoy_token_file names, prompt as its role prompt, and the answer the controller's machine gives
-// its launch, that it commits nothing in its phase (supervise.Machine.spawnSpec).
 func controllerSweepKindSpec(project, bootToken, prompt string) runtime.SpawnSpec {
 	return runtime.SpawnSpec{
 		Claim: claim.ControllerToken(project), Project: project, Role: claim.RoleController, Generation: 1, BootToken: bootToken,

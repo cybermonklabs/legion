@@ -8,10 +8,13 @@ body: |-
   encoded size of fan-out's largest readiness body of P partitions. A body that sets none of them
   encodes as before, and a reader of the previous release ignores them. The new package
   `internal/fanout/readiness` (`fanoutready`) reads fan-out's readiness entry, the key `readiness`
-  of `envoy_fanout`, at its stream's leader: `fanoutready.Read` answers owned only for an entry
-  stored at most 10 minutes plus `contracts.ClockSkewBound` before the read whose body names fan-out,
+  of `envoy_fanout`, by the literal direct get of that one key: `fanoutready.Read` answers owned
+  only for an entry stored at most 10 minutes plus `contracts.ClockSkewBound` before the read whose body names fan-out,
   carries `partitions`, at most 256, and lists every partition's slot once, each listed slot, the
   router's included, in phase `active`.
+  Any replica may answer; an older answer meets the same freshness and ownership checks.
+  Catch-up's storage grant allows only that direct get, not a read of another key or a stream
+  message get that could read fan-out's secret `wake-key`.
 time: 2026-12-22T07:30:00Z
 custom:
     Issue: INFRA-8632

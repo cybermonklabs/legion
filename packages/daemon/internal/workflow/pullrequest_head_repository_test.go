@@ -20,16 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestAPullRequestHeadRepositoryControlsIssueAttribution drives the durable consumer, the decoder
-// and the workflow together. A fork's pull request on a branch named as the issue's branch is not
-// the issue's: its opened and reopened record nothing, and its synchronize moves no head of the
-// pull request the issue already has. Those are the events the workflow finds the issue's record
-// by branch for; every other one finds it by number, which a fork's pull request is never recorded
-// under. A pull request whose head lives in the event's own repository records and moves as
-// before: in other capitals, and after a transfer under a configured rename, where GitHub names
-// the repository it moved to as both the event's repository and the head's while the issue's
-// record keeps the old name. After that transfer a head at the old name is another repository,
-// which only the old owner can create there, and counts for no issue either.
 func TestAPullRequestHeadRepositoryControlsIssueAttribution(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

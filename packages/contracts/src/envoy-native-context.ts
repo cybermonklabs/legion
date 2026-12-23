@@ -25,9 +25,6 @@ export function contextId(
   return sha256Hex(contextText(sid, scope, readOnly, unique));
 }
 
-/** The UTF-8 text `contextId` hashes, with `projects` in the order given, which a context's
- *  authority parts hold. Text that has no UTF-8 encoding is refused. The Go twin is
- *  `native.ContextText`. */
 export function contextText(
   sid: string,
   scope: string,

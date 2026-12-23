@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
+# gazelle:build_tags hubruletest
 # gazelle:build_tags natslive
+# gazelle:build_tags odatrace
 
 go_library(
     name = "catchup",
@@ -13,6 +15,7 @@ go_library(
         "collect.go",
         "context_endpoint.go",
         "contexts.go",
+        "controlwalk_odatrace.go",
         "deadletter.go",
         "dispatch_unfollow.go",
         "endpoints.go",
@@ -110,11 +113,14 @@ go_test(
         "commit_hold_live_test.go",
         "context_reply_live_test.go",
         "contexts_live_test.go",
+        "controlwalk_odatrace_test.go",
         "controlwalk_seam_test.go",
+        "copy_decides_live_test.go",
         "daemonread_live_test.go",
         "deadletter_live_test.go",
         "dispatch_unfollow_live_test.go",
         "endpoints_live_test.go",
+        "enumeration_live_test.go",
         "epochs_test.go",
         "evidence_cost_live_test.go",
         "export_coll_test.go",
@@ -129,6 +135,8 @@ go_test(
         "heads_live_test.go",
         "hub_export_test.go",
         "hub_gate_live_test.go",
+        "hub_rule_seam_internal_test.go",
+        "hub_rule_seam_test.go",
         "ids_live_test.go",
         "index_collect_live_test.go",
         "index_keys_live_test.go",
@@ -199,6 +207,7 @@ go_test(
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
     ],
     embed = [":catchup"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
@@ -229,17 +238,27 @@ go_test(
     ],
 )
 
-# The tests of catchup_test's //go:build natslive files, in its build with that tag. Each starts an
-# in-process NATS cluster and dials it. They run one after another for far longer than a 600 s
-# deadline; thirty-two shards keep the slowest shard, the one holding the thousand-cycle collection
-# test, under half of it, so a node twice as slow still finishes each shard.
+# The longest scaled collection case alone needs about 1,840 s because its request bounds keep
+# real time.
 # keep
 go_tagged_test(
     name = "catchup_natslive_test",
     of = "catchup_test",
-    deadline = 600,
+    deadline = 2400,
     shard_count = 32,
     tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "catchup_hubruletest_test",
+    of = "catchup_test",
+    deadline = 180,
+    tag = "hubruletest",
     tags = [
         "no-sandbox",
         "requires-network",

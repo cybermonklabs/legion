@@ -16,15 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A completion is of the run whose start raised the entry its claim serves (record.Store.RunOfEntry),
-// not of the claim's open run: entry numbers count per issue and role, so one claim's run of a later
-// entry can be another task's, whose task has not reached the claim yet. Here the tester's claim works
-// task e's testing step at entry 1, and task c's testing step has started on the same claim at entry 2.
-// The claim's completion is task e's, of e's step 1, at entry 1.
-//
-// Reading the claim's open run of the latest start instead (record.Store.RunOfClaim) names task c, and
-// the workflow core then takes the pass of entry 1 as c's, one entry behind c's run, at the head c's pull
-// request stands at.
 func TestACompletionIsOfTheRunOfTheEntryItsClaimServes(t *testing.T) {
 	t.Parallel()
 	h, facts, tester := twoTasksOfOneClaim(t, claim.RoleTester, false)
@@ -36,10 +27,6 @@ func TestACompletionIsOfTheRunOfTheEntryItsClaimServes(t *testing.T) {
 	}
 }
 
-// The run of the entry a claim serves need not be the latest run of its place: task e's testing step
-// was entered again at entry 3, whose run ended, while the claim still serves entry 1, and c's run of
-// entry 2 is the claim's one open run. The completion is still task e's, of its step 1, at entry 1: the
-// route resolves the entry's run from the store, not from the latest run of each place.
 func TestACompletionIsOfTheRunOfItsEntryAfterThatStepIsEnteredAgain(t *testing.T) {
 	t.Parallel()
 	h, facts, tester := twoTasksOfOneClaim(t, claim.RoleTester, true)
@@ -51,10 +38,6 @@ func TestACompletionIsOfTheRunOfItsEntryAfterThatStepIsEnteredAgain(t *testing.T
 	}
 }
 
-// A review submission is of the run whose start raised the entry its claim serves, as a completion
-// is (handoffPosition): with no pull request named, it is posted to the own pull request of that run's
-// task (reviewTarget), task e's #51 here, and not to task c's #52, whose run on the same claim is the
-// open run of the latest start.
 func TestAReviewSubmissionTargetsThePullRequestOfTheEntryItsClaimServes(t *testing.T) {
 	t.Parallel()
 	h, _, reviewer := twoTasksOfOneClaim(t, claim.RoleReviewer, false)
@@ -66,7 +49,7 @@ func TestAReviewSubmissionTargetsThePullRequestOfTheEntryItsClaimServes(t *testi
 		t.Fatalf("the review submission's position is task %q, step %d (%v); want task e's step 1, the run its claim serves",
 			position.task, position.runStep(), err)
 	}
-	target, refusal, err := s.reviewTarget(h.ctx, position, nil)
+	target, refusal, err := s.reviewTarget(h.ctx, position, claim.RoleReviewer, nil)
 	if err != nil || refusal != nil || target.Number != 51 {
 		t.Fatalf("the review is posted to %s#%d on %s (%+v, %v); want task e's own pull request #51", target.Repo, target.Number,
 			target.Branch, refusal, err)

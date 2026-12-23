@@ -41,6 +41,12 @@ func TestTheProgramsSweepWatermarkBindingAnswersEveryRolePredecessorUnavailable(
 	program := catchuptest.StartWith(t, cluster, func(c *catchup.Config) {
 		*c = serviceConfig(c.Settings, slog.New(&chainLines{}))
 	})
+	// The daemon read reaches the program only on the subscriptions its rate slots give it, which
+	// its monotonic clock lets it take some 40 seconds after it serves.
+	interest := strings.NewReplacer("*", "interest", ">", "interest")
+	for _, subject := range catchuptest.StoredReadSubjects() {
+		cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, interest.Replace(subject))
+	}
 	writer := catchuptest.NewWriter(t, cluster)
 	first := writer.RoleCopy(catchuptest.CopyProject, role, 0)
 	swept := writer.RoleCopy(catchuptest.CopyProject, role, first)

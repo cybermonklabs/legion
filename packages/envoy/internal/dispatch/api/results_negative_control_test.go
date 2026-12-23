@@ -53,16 +53,6 @@ func checkResultRowsOf(t *testing.T, database *store.Store, blockID string) int 
 	return int(countRows(t, database, `select count(*) from check_results where check_block_id = $1`, blockID))
 }
 
-// A passing before_merge result states the negative control that would have caught its failure.
-// A pass of a before_merge check whose input carries an empty negative_control is refused 400
-// NEGATIVE_CONTROL_REQUIRED, and so is one that is whitespace alone or absent; the error states the
-// field and the check's block id, and nothing is stored. The same call with a non-empty negative
-// control is recorded, status 201. A pass on an after_merge or default_branch check, and a fail of
-// any check, are each recorded with the field empty. The dry run (POST .../results/dry-run) refuses
-// and takes the same inputs, answering 200 and storing nothing:
-// requireTheRouteJudgesTheNegativeControl runs both routes. A row stored before this rule, whose
-// negative_control is the empty string the column defaults to, still reads back with its verdict,
-// its commit and its role, and its check still lists it.
 func TestResultRefusesABeforeMergePassWithNoNegativeControl(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -110,11 +100,6 @@ func TestResultRefusesABeforeMergePassWithNoNegativeControl(t *testing.T) {
 	}
 }
 
-// A closed issue answers 409 ISSUE_CLOSED first: the refusal of a pass that states no negative
-// control sits after the closed-issue refusal in recordCheckResult, so a pass of a before_merge
-// check on a closed issue is refused ISSUE_CLOSED whatever its negative_control holds, and
-// nothing is stored. The closed issue still takes a pass of its after_merge and default_branch
-// checks with the field empty.
 func TestAClosedIssueRefusesABeforeMergeResultFirst(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

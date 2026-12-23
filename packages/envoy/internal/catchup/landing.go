@@ -36,10 +36,10 @@ const (
 	landingTailCheck  landingPath = "tail_check"
 	landingRetirement landingPath = "retirement"
 	landingCollector  landingPath = "collector"
+	landingFollows    landingPath = "follows"
 )
 
-// landingPaths are the four paths, whose series the service declares at its start.
-var landingPaths = []landingPath{landingStep2, landingTailCheck, landingRetirement, landingCollector}
+var landingPaths = []landingPath{landingStep2, landingTailCheck, landingRetirement, landingCollector, landingFollows}
 
 // writeClass is how a write of envoy_context_records answers the full bucket's refusal: an
 // ordinary write, which a request makes, answers unavailable with the one-second retry

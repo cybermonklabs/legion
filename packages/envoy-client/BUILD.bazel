@@ -348,6 +348,7 @@ bun_script_test(
         "test/session-stall.ts",
         "//packages/contracts:api_documents",
     ],
+    tools = ["node"],
 )
 
 bun_script_test(

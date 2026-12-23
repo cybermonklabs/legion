@@ -60,6 +60,7 @@ var malformed = map[string][]string{
 	bus.SenderMessageBurstEnvVar:      {"0", "-3", "burst"},
 	catchup.LandingWaitSetting:        {"", "0s", "-1s", "soon", pastEveryWindow},
 	catchup.DispatchHealthURLSetting:  {"", "dispatch.internal.example:8766/healthz", "ftp://dispatch.internal.example/healthz", "http:///healthz", credentialHealthURL},
+	catchup.FollowsRateSetting:        {"0", "-1", "two"},
 }
 
 // Every row of the table has a malformed case, and each case stops the start before it listens or

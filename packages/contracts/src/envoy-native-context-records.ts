@@ -270,25 +270,18 @@ const COMMIT_ANSWER_FIELDS = [
 const WATERMARK = "context watermark";
 const WATERMARK_FIELDS = ["seq", "at"] as const;
 
-/** Decodes a watermark on its own: `seq`, a mailbox tail, a whole number from 0 to
- *  JSON_SEQUENCE_MAX, and `at`, a time's canonical text other than Go's zero time. The form that
- *  holds it bounds its encoding. */
 export function decodeEnvoyContextWatermark(body: string | Uint8Array): EnvoyContextWatermark {
   const reader = RecordReader.parse(WATERMARK, body).keys(WATERMARK_FIELDS);
   return { seq: reader.integer("seq"), at: reader.time("at") };
 }
 
-/** Writes a watermark on its own, the text a commit answer holds and
- *  `native.EncodeContextWatermark` writes, refusing what decodeEnvoyContextWatermark refuses. */
 export function encodeEnvoyContextWatermark(watermark: EnvoyContextWatermark): string {
   const text = `{"seq":${jsonNumber(watermark.seq)},"at":${jsonText(watermark.at)}}`;
   decodeEnvoyContextWatermark(text);
   return text;
 }
 
-/** The piece the member `name` of the record `text` holds, which `decode` reads from the member's
- *  own text, so the piece keeps every refusal it has on its own: the last member of that name, as
- *  the reader keeps it. */
+// Decode the member's original text so nesting does not bypass its decoder's checks.
 function nestedPiece<Piece>(
   reader: RecordReader,
   text: string,
@@ -568,8 +561,6 @@ const BINDING_FIELDS = [
 const RETIREMENT = "context retirement pair";
 const RETIREMENT_FIELDS = ["seq", "stream"] as const;
 
-/** Decodes a retirement pair on its own: `seq`, a whole number from 0 to JSON_SEQUENCE_MAX, and
- *  `stream`, a stream identity (`isStreamId`). The form that holds it bounds its encoding. */
 export function decodeEnvoyContextRetirementPair(
   body: string | Uint8Array
 ): EnvoyContextRetirementPair {
@@ -577,9 +568,6 @@ export function decodeEnvoyContextRetirementPair(
   return { seq: reader.integer("seq"), stream: reader.streamIdentity("stream") };
 }
 
-/** Writes a retirement pair on its own, the text a `retired` binding holds and
- *  `native.EncodeContextRetirementPair` writes, refusing what decodeEnvoyContextRetirementPair
- *  refuses. */
 export function encodeEnvoyContextRetirementPair(pair: EnvoyContextRetirementPair): string {
   const text = `{"seq":${jsonNumber(pair.seq)},"stream":${jsonText(pair.stream)}}`;
   decodeEnvoyContextRetirementPair(text);

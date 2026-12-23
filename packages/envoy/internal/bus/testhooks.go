@@ -14,29 +14,15 @@ import (
 
 var firstConnectGate atomic.Pointer[<-chan struct{}]
 
-// HoldFirstConnectForTest makes the first-connect callback of every client that connects in the
-// background from here on wait until gate is closed, until the function it answers puts the gate
-// it found back. It is for tests alone: it holds the moment nats.go reports the connection
-// CONNECTED, which the client's connected flag takes, and the moment the client hears of it
-// (onConnect) apart, so a test can land that callback inside work it chooses.
 func HoldFirstConnectForTest(gate <-chan struct{}) (restore func()) {
 	previous := firstConnectGate.Swap(&gate)
 	return func() { firstConnectGate.Store(previous) }
 }
 
-// AwaitingConnectionForTest reports whether c connects in the background and has yet to run its
-// first-connect callback (onConnect). It is for tests alone, which read it beside
-// HoldFirstConnectForTest.
 func (c *Client) AwaitingConnectionForTest() bool { return c.awaitingFirstConnection() }
 
 var severResetHook atomic.Pointer[func()]
 
-// AfterSeverResetForTest makes every Sever from here on call reset once it has reset every socket
-// of the connection (severableDialer.sever) and before it closes the connection, until the
-// function it answers puts the hook it found back. reset runs on the caller of Sever, so it must
-// not wait. It is for tests alone: a test that holds nats.go's connection lock itself, so the close
-// that follows the reset waits for that lock and no state of the connection can be read without
-// it, reads the hook as the one fact that the sever has reset the sockets.
 func AfterSeverResetForTest(reset func()) (restore func()) {
 	previous := severResetHook.Swap(&reset)
 	return func() { severResetHook.Store(previous) }
@@ -84,6 +70,26 @@ type ReaderReadAnswer func(read ReaderRead, consumer func() ([]SubjectMessage, u
 func (c *Client) AnswerReaderReadsForTest(answer ReaderReadAnswer) (restore func()) {
 	previous := c.readerReads.Swap(&answer)
 	return func() { c.readerReads.Store(previous) }
+}
+
+// StoredWrite is one store a Client sends once (storeOnce) as a StoreAnswer sees it: the stream it
+// stores in, the subject it stores on and the headers that carry its conditions.
+type StoredWrite struct {
+	Stream, Subject string
+	Header          map[string][]string
+}
+
+// StoreAnswer answers write in the place of the stream: with the stream's answer, which it gets by
+// calling stream, or with one of its own.
+type StoreAnswer func(write StoredWrite, stream func() (StoredAck, error)) (StoredAck, error)
+
+// AnswerStoresForTest makes answer answer each store c sends once (storeOnce: the named key writes,
+// PublishIfLastSubjectSequence and PublishIfLastSubjectSequenceWithID) from here on, until the
+// function it returns puts back the answer it found. It is for tests alone: a test answers a chosen
+// write as a stream that flags it a duplicate would, and reads what a caller decides on that answer.
+func (c *Client) AnswerStoresForTest(answer StoreAnswer) (restore func()) {
+	previous := c.storeAnswers.Swap(&answer)
+	return func() { c.storeAnswers.Store(previous) }
 }
 
 // RecordedRead is one read a recording client made (RecordConditionalSendsForTest): the stream it

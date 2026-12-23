@@ -5,13 +5,6 @@ import (
 	"testing"
 )
 
-// Three stored texts a writer types in a box that carries the reference picker, and that a
-// route answers as an attribute of something else: an issue's reason for touching no component,
-// on the issue read and on the architecture tree's Not architectural row, and a priority's
-// description, on the priorities listing. Each carries its display tree beside it when, and only
-// when, the request holds `Dispatch-Trees: 1`, the tree is the one pmdoc.ReadForDisplay makes of
-// exactly that text, and the emitted document declares it where the answer carries it - so the
-// dashboard draws each of them from the server's reading and parses none of them in the page.
 func TestAReasonAndADescriptionCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	handler, _ := newComponentTreeServer(t)

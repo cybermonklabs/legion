@@ -65,7 +65,7 @@ func TestAReplicaWhoseEndpointRegistrationFailsServesNothing(t *testing.T) {
 	replaced(h.pinned, unread)
 	requireUnread(t, h.afterEvent(t, r, after, "pinned", unreadOn("pinned"), nil), "pinned")
 	skipped := strings.Count(h.logs.String(), catchup.PassSkippedLine)
-	wait.fire <- time.Now()
+	wait.fired(t, "the collection's first timer")
 	next := timers.next(t, "the collection's timer after the pass due once the hub check refused")
 	close(next.resume)
 	if strings.Count(h.logs.String(), catchup.PassSkippedLine) == skipped {

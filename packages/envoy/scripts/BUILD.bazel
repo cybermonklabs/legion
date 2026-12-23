@@ -10,7 +10,10 @@ load(":defs.bzl", "dispatch_release_build", "dispatch_release_source")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
 
 exports_files(
-    ["database-skips.sh"],
+    [
+        "code-rules-vet.sh",
+        "database-skips.sh",
+    ],
     visibility = ["//.github/scripts:__pkg__"],
 )
 
@@ -255,6 +258,15 @@ _FORCED_ORDER_V2_10_29_SOURCES = [
     "//packages/envoy/internal/testnats:all_files",
 ]
 
+_FORCED_ORDER_CONTROLWALK = ["./internal/catchup"]
+
+_FORCED_ORDER_CONTROLWALK_SOURCES = [
+    ":forced_order_controlwalk_go_srcs",
+    "//:go_work",
+    "//packages/envoy/internal/catchup:all_files",
+    "//packages/envoy/internal/testnats:all_files",
+]
+
 # keep
 go_source_tree(
     name = "forced_order_intake_tree",
@@ -274,6 +286,13 @@ go_source_tree(
     name = "forced_order_v2_10_29_tree",
     testonly = True,
     srcs = ["forced-order.sh"] + _FORCED_ORDER_V2_10_29_SOURCES,
+)
+
+# keep
+go_source_tree(
+    name = "forced_order_controlwalk_tree",
+    testonly = True,
+    srcs = ["forced-order.sh"] + _FORCED_ORDER_CONTROLWALK_SOURCES,
 )
 
 # keep
@@ -302,6 +321,15 @@ forced_order_binaries(
     packages = _FORCED_ORDER_V2_10_29,
     server = "2.10.29",
     tree = ":forced_order_v2_10_29_tree",
+)
+
+# keep
+forced_order_binaries(
+    name = "forced_order_controlwalk_binaries",
+    testonly = True,
+    module = "packages/envoy",
+    packages = _FORCED_ORDER_CONTROLWALK,
+    tree = ":forced_order_controlwalk_tree",
 )
 
 # keep
@@ -379,6 +407,34 @@ with_tools_test(
 )
 
 # keep
+with_tools_test(
+    name = "controlwalk_seam_test",
+    size = "small",
+    args = [
+        "packages/envoy",
+        "github.com/sjawhar/envoy",
+        "$(rootpath :forced_order_controlwalk_binaries)",
+        "$(rootpath //bazel/go:test2json)",
+        "-",
+    ] + _FORCED_ORDER_CONTROLWALK,
+    data = _FORCED_ORDER_CONTROLWALK_SOURCES + [
+        ":forced_order_controlwalk_binaries",
+        "//bazel/go:test2json",
+    ],
+    env = {
+        "FORCED_ORDER_PREFIX": "TestForcedOrderControlWalk",
+        "GO_TEST_TIMEOUT": "10m",
+    },
+    tags = [
+        "cpu:2",
+        "no-sandbox",
+        "requires-network",
+    ],
+    test = ":forced-order-run.sh",
+    tools = ["jq"],
+)
+
+# keep
 go_srcs(
     name = "forced_order_go_srcs",
     testonly = True,
@@ -402,6 +458,13 @@ go_srcs(
     name = "forced_order_intake_go_srcs",
     testonly = True,
     deps = ["//packages/daemon/internal/intake:intake_test"],
+)
+
+# keep
+go_srcs(
+    name = "forced_order_controlwalk_go_srcs",
+    testonly = True,
+    deps = ["//packages/envoy/internal/catchup:catchup_test"],
 )
 
 # keep
@@ -469,6 +532,7 @@ bun_script_test(
     data = _COUNT_FILTERS_DATA,
     directory = "",
     overlay = API_GENERATED,
+    tools = ["node"],
 )
 
 bun_script_test(

@@ -238,40 +238,6 @@ func capFiller(t *testing.T, pool *pgxpool.Pool, root, key string) {
 	putWorkerClaim(t, pool, root, key, claim.RoleTester, 1, supervise.StateWorking, "")
 }
 
-// An operator's `legion claims stop` of a phase worker holds against both repairs admission runs
-// on every pass, and neither repair is narrowed any further than the stop.
-//
-// The repair of a slot whose worker has no task (resumeSlottedWorkers) starts the phase of a
-// slotted member again whenever nothing else will, and the skip of a worker an operator stopped
-// takes nothing else with it. The first group is the whole of that rule: four slots it still
-// repairs, each sent the work its phase entry names, at the entry its phases row already holds,
-// and four it passes over. The four it repairs are what hold the new skip to the retired state
-// alone — a claim suspended by the daemon, a failed one, a queued one and one holding a task of
-// an older run are every other claim that holds no task it still works — and the row of the
-// released pod is what holds the new skip beside the idle rule's rather than in place of it. The
-// retired claim's own slot is read by TestARetiredWorkersSlotIsNotRepaired, beside what the stop
-// costs.
-//
-// Each row reads its slot as well, because two of the four it passes over are answered by the
-// pass before the repair ever reads them: no slot of a member of a lingering tree survives the
-// pass's own release of the slots an issue no longer needs (record.NeedsSlot), and the member
-// in accepting loses its slot because it has no live binding (record.KeepsSlot). Each row's
-// guard stands behind the release, so those two read the pass's answer rather than the guard.
-// The repair skips the architect's row because of its role, whatever its slot says.
-//
-// The repair of a start that can no longer act (finishFencedStarts) ends an owed start row
-// written before its worker was stopped, because the row's only effect when a slot came would be
-// to start that stopped worker. It is held to exactly that: the second group varies the stop
-// rule's first term, the claim's state, over a worker at work and the two suspends, and reads
-// that every row the fences keep is still owed after the pass; and the third reads the three
-// terms of the rule itself — the claim is retired, the owed row's write mark is at or below the
-// mark its retirement took, and the claim works no task of that row — with, beside them, the row
-// the repair must never end: one written after the stop, which is the workflow's next start of
-// this worker and keeps its issue in the waiting line.
-//
-// Each group is one pool, one table of rows of one fixture shape, and one pass, the controller
-// tick. A row that is passed over is the same fixture as a row that is repaired but for the one
-// field its why names, so no row reads a fixture the repair would never have acted on at all.
 func TestASlotWhoseWorkerHasNoTaskIsStartedAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("the repair of a slot whose worker has no task", func(t *testing.T) {
@@ -397,11 +363,11 @@ func TestASlotWhoseWorkerHasNoTaskIsStartedAgain(t *testing.T) {
 				stands: phase.Implementing, state: supervise.StateRetired, kept: true,
 				why: "this row changes the claim's mark alone, leaving it below the owed row: a row written after the stop is the workflow's next start of this worker — the re-admission's, the held phase's retry — and ending it would take the issue out of the waiting line with nothing left to start its phase"},
 			{name: "a retired claim holding an unconfirmed task of the row's own run", root: "LEGION-720", key: "LEGION-721",
-				stands: phase.Implementing, state: supervise.StateRetired, stoppedAfterTheRow: true, holdsTask: true, kept: true,
-				why: "this row changes the task the claim holds alone, giving it this row's own generation and phase unconfirmed: the claim kept the work of this very row, so the row is not a start the stop outlived"},
+				stands: phase.Implementing, state: supervise.StateRetired, stoppedAfterTheRow: true, holdsTask: true,
+				why: "a stored, unconfirmed task does not keep a start that predates the stop"},
 			{name: "a retired claim whose owed row stood in the outbox when it was stopped", root: "LEGION-730", key: "LEGION-731",
 				stands: phase.Implementing, state: supervise.StateRetired, stoppedAfterTheRow: true,
-				why: "all three terms hold: the operator stopped the worker, the row was already in the outbox when they did, and the claim works no task of this row, so the row's only effect when a slot came would be to start the stopped worker"},
+				why: "the stop overtook the start, so the row would only revive the stopped worker"},
 		}
 		pool := migratedPool(t)
 		capFiller(t, pool, "LEGION-700", "LEGION-701")
@@ -461,23 +427,6 @@ func theOwedStart(t *testing.T, pool *pgxpool.Pool, key string) record.OwedStart
 	return found[0]
 }
 
-// An operator's retry of a worker they stopped, written before any admission pass has run,
-// leaves the issue owing the start the retry wrote, and the pass keeps that row.
-//
-// It is the case the stop rule must tell apart by the write and never by the row's place. `legion
-// claims stop` hands the machine RequestStop and applies no fact, so no pass runs between the stop
-// and what follows and the mark the retirement takes is above the row the issue already owes. The
-// retry then reaches the workflow (api's retryStart, restartWorkedPhase, intake.RestartPhase,
-// workflow's restart and started), whose one write is StartOrOwe's, and that takes out the row the
-// issue already owes and writes its own in its place (record.Store.EnqueueStart): the row written
-// keeps the created_at that holds the issue's place in the waiting line, and takes a write mark of
-// its own. Weighed by that created_at, the retry's start would read as a row from before the
-// stop and the pass would end it — which costs the issue the line with nothing left to start
-// its phase, the repair of a slot passing over a retired claim on purpose
-// (resumeSlottedWorkers) and the retry having already answered its 202.
-//
-// The fixture is the third group's own stopped worker, with the retry's write between the stop
-// and the pass.
 func TestTheRetryOfAStoppedWorkerKeepsTheStartItWrote(t *testing.T) {
 	t.Parallel()
 	row := owedRepairRow{root: "LEGION-810", key: "LEGION-811", stands: phase.Implementing,

@@ -262,22 +262,38 @@ func (cc *closingCase) restoreFromTheArchive(archive testnats.StreamSnapshot) st
 	return cc.r.writer.NotificationsIdentity()
 }
 
-// Case (h) at what a replica hands to NATS, for the walk of the copies: a restore of
-// ENVOY_NOTIFICATIONS from a snapshot taken before P closed, with its recovery record, in which the
-// newest pass record names P public. The restore leaves ENVOY_CONTROL and its identity as they
-// were, so the walk of the copies does not start again on it.
+// namesNotifications fails t unless replica p's applied copy is the copy at seq of ENVOY_CONTROL's
+// identity control and names identity as ENVOY_NOTIFICATIONS's, which the stream no longer holds.
+func (cc *closingCase) namesNotifications(t *testing.T, p *replica, control string, seq uint64, identity string) {
+	t.Helper()
+	requireApplied(t, p, control, seq)
+	if named, now := catchup.AppliedForTest(p.service).Record.NotificationsStreamID, cc.r.writer.NotificationsIdentity(); named != identity || named == now {
+		t.Fatalf("replica %s's applied copy names %s's identity %s, with the stream now under %s; want the earlier identity %s", p.name, bus.Stream, named, now, identity)
+	}
+}
+
+// Case (h) at what a replica hands to NATS: a restore of ENVOY_NOTIFICATIONS from a snapshot taken
+// before P closed, with its recovery record, in which the newest pass record names P public. The
+// restore leaves ENVOY_CONTROL and its identity as they were, so the walk of the copies does not
+// start again on it. Fan-out writes no repair copy after it, so until the first pass computed under
+// the new identity is written, copy first, the newest copy names the old identity of
+// ENVOY_NOTIFICATIONS and decides nothing: each project's visibility is unknown, so N's merged read
+// withholds the copy of Q, public in that copy, and sends nothing of P.
 //
 // In the first run two replicas run across the restore. Before it, the newest copy names P private
 // at r and Q public, so N's read sends A's and Q's copies. Across the restore each replica keeps
 // its applied position under ENVOY_CONTROL's identity, counting and logging no start under cause
-// identity, and applies the copies after it in order: the first names P public below r, and N's
-// read waits before P's copy, sending none of P; the next names P private at r again, and N's read
-// completes with A's copy alone; then one turns Q private, and N's read completes with A's copy
-// alone.
+// identity. While the copy of the old identity is the newest, N's read sends A's copy alone. The
+// replicas apply the copies after the restore in order: the first, computed under the new identity,
+// names Q public and P public below r, and N's read sends A's and Q's copies and waits before P's
+// copy, sending none of P; the next names P private at r again, and N's read completes with A's copy
+// alone; then one turns Q private, and N's read completes with A's copy alone.
 //
 // In the second run a replica runs across the restore, counting no start under cause identity, and
 // stops; replica C's process starts after the restore, from the newest copy, counted under cause
-// start alone, and once a copy names P private at r, C sends N nothing of P.
+// start alone. That copy names P private at r and Q public under the old identity of
+// ENVOY_NOTIFICATIONS and decides nothing, so C's read of N's view sends A's copy alone, nothing of
+// P or Q; once a copy names P private at r, C sends N nothing of P.
 func TestARestoreFromBeforeTheClosingDecidesNothing(t *testing.T) {
 	t.Run("replicas running across the restore", func(t *testing.T) {
 		cc := newClosingCase(t)
@@ -296,12 +312,18 @@ func TestARestoreFromBeforeTheClosingDecidesNothing(t *testing.T) {
 		}
 		cc.completes("before the restore, N's read", cc.n, cc.a, cc.q)
 
+		before := cc.r.writer.NotificationsIdentity()
 		cc.restoreFromTheArchive(archive)
-		lower := cc.pass(line(closingP, native.ProjectVisibilityPublic, 19))
+		for _, p := range []*replica{a, b} {
+			cc.namesNotifications(t, p, control, closed, before)
+		}
+		cc.completes("with the copy of the old identity of ENVOY_NOTIFICATIONS the newest, N's read", cc.n, cc.a)
+
+		lower := cc.pass(line(closingP, native.ProjectVisibilityPublic, 19), line(closingQ, native.ProjectVisibilityPublic, 15))
 		for _, name := range []string{"a", "b"} {
 			cc.passes.await(t, name, control, lower)
 		}
-		cc.waits("with the first copy after the restore naming P public below r, N's read", cc.n, cc.a)
+		cc.waits("with the first copy under the new identity naming Q public and P public below r, N's read", cc.n, cc.a, cc.q)
 
 		again := cc.pass(line(closingP, native.ProjectVisibilityPrivate, 20))
 		for _, name := range []string{"a", "b"} {
@@ -325,9 +347,10 @@ func TestARestoreFromBeforeTheClosingDecidesNothing(t *testing.T) {
 		a := cc.r.start("a", 0, cc.passes.config("a", logsA))
 		cc.pass(line(closingP, native.ProjectVisibilityPublic, 10))
 		archive := notificationsArchive(t, cc.r)
-		closed := cc.pass(line(closingP, native.ProjectVisibilityPrivate, 20))
+		closed := cc.pass(line(closingP, native.ProjectVisibilityPrivate, 20), line(closingQ, native.ProjectVisibilityPublic, 15))
 		cc.passes.await(t, "a", control, closed)
 
+		before := cc.r.writer.NotificationsIdentity()
 		cc.restoreFromTheArchive(archive)
 		requireApplied(t, a, control, closed)
 		startsCounted(t, a, logsA, "identity", 0)
@@ -337,6 +360,8 @@ func TestARestoreFromBeforeTheClosingDecidesNothing(t *testing.T) {
 		cc.passes.await(t, "c", control, closed)
 		startsCounted(t, c, logsC, "start", 1)
 		startsCounted(t, c, logsC, "identity", 0)
+		cc.namesNotifications(t, c, control, closed, before)
+		cc.completes("on C, with the copy of the old identity of ENVOY_NOTIFICATIONS the newest, N's read", cc.n, cc.a)
 
 		cc.passes.await(t, "c", control, cc.pass(line(closingP, native.ProjectVisibilityPrivate, 20)))
 		cc.completes("on C, with P private at r, N's read", cc.n, cc.a)
@@ -365,40 +390,50 @@ func controlArchive(t *testing.T, r *rig) testnats.StreamSnapshot {
 	return archive
 }
 
+// restoredControl is the identity restoreControlFrom gives ENVOY_CONTROL.
+const restoredControl = "control-restored"
+
 // restoreControlFrom restores ENVOY_CONTROL in place from archive while the replicas run, so the
 // stream reuses each sequence above the archive's last, then stores the restore's recovery record,
-// which names that last sequence as restored_through and gives the stream a new identity, and
-// answers that identity.
+// which names that last sequence as restored_through and gives the stream the identity
+// restoredControl, and answers that identity.
 func (cc *closingCase) restoreControlFrom(archive testnats.StreamSnapshot) string {
 	cc.t.Helper()
 	previous := cc.r.writer.ControlIdentity()
 	restoreStreamFrom(cc.t, cc.r, native.ControlStream, archive)
 	cc.r.writer.RestoreControl(listenerwire.CatchupRecoveryRecord{
 		RecoveryID: "test-written-control-restore", PreviousStreamID: previous,
-		StreamID: "control-restored", RestoredThrough: cc.r.streamInfo(native.ControlStream).State.LastSeq,
+		StreamID: restoredControl, RestoredThrough: cc.r.streamInfo(native.ControlStream).State.LastSeq,
 	})
 	return cc.r.writer.ControlIdentity()
 }
 
 // Case (h)'s run on ENVOY_CONTROL, for the walk of the copies: an in-place restore of ENVOY_CONTROL
 // from a snapshot taken before P closed, with its recovery record, which gives the stream a new
-// identity and reuses its pass subject's sequences above restored_through.
+// identity and reuses its pass subject's sequences above restored_through. A copy at or below
+// restored_through decides no visibility: each project's visibility is unknown, so N's merged read
+// withholds the copies of projects its token does not list.
 //
 // In the first run two replicas run across the restore. Before it, the old identity's newest copy
 // names P private at r and Q public, so N's read sends A's and Q's copies. At the restore each
 // replica starts its applied position again under the new identity, from the newest copy, the
 // restored one, logged and counted under cause identity; that copy, at or below restored_through,
-// decides nothing, so N's read waits before Q's copy, sending none of Q or P. The next copy names
-// its predecessor in the restored stream and decodes, and each replica's walk reaches and applies
-// it: it names P public below r, at a sequence below the replicas' old position, and N's read
-// waits before P's copy, sending none of P. The next names P private at r again: N's read completes
-// with A's copy alone. Then one, still below the old position, turns Q private: N's read completes
-// with A's copy alone.
+// decides nothing, so N's read sends A's copy alone, none of Q or P. The next copy names its
+// predecessor in the restored stream and decodes, and each replica's walk reaches and applies it: it
+// names P public below r, at a sequence below the replicas' old position, and N's read waits before
+// P's copy, sending none of P. The next names P private at r again: N's read completes with A's copy
+// alone. Then one, still below the old position, turns Q private: N's read completes with A's copy
+// alone.
 //
 // In the second run a replica runs across the restore, counted under cause identity, and stops;
 // replica C's process starts after the restore and before any copy above restored_through, counted
-// under cause start: C's reads of P's copies wait, sending none of P, until a copy names P private
-// at r, after which C sends N nothing of P.
+// under cause start: C's read of N's view sends A's copy alone, none of P, and once a copy names P
+// private at r, C sends N nothing of P.
+//
+// In the third run the copy that the restore keeps at or below restored_through names P public and,
+// as its ENVOY_CONTROL identity, the one the restore gives: replica C, whose process starts after
+// the restore, applies it under that identity, and still N's read on C sends A's copy alone, none of
+// P.
 func TestTheCopyWalkStartsAgainUnderARestoredControlStream(t *testing.T) {
 	t.Run("replicas running across the restore", func(t *testing.T) {
 		cc := newClosingCase(t)
@@ -423,7 +458,7 @@ func TestTheCopyWalkStartsAgainUnderARestoredControlStream(t *testing.T) {
 		}
 		startsCounted(t, a, logsA, "identity", 1)
 		startsCounted(t, b, logsB, "identity", 1)
-		cc.waits("after the restore, before any copy above restored_through, N's read", cc.n, cc.a)
+		cc.completes("after the restore, before any copy above restored_through, N's read", cc.n, cc.a)
 
 		lower := cc.pass(line(closingP, native.ProjectVisibilityPublic, 19))
 		if lower >= closed {
@@ -468,11 +503,24 @@ func TestTheCopyWalkStartsAgainUnderARestoredControlStream(t *testing.T) {
 		requireApplied(t, c, after, restored)
 		startsCounted(t, c, logsC, "start", 1)
 		startsCounted(t, c, logsC, "identity", 0)
-		cc.waits("on C, before any copy above restored_through, N's read", cc.n, cc.a)
+		cc.completes("on C, before any copy above restored_through, N's read", cc.n, cc.a)
 
 		next := cc.pass(line(closingP, native.ProjectVisibilityPrivate, 20))
 		requireApplied(t, c, after, next)
 		cc.completes("on C, with P private at r, N's read", cc.n, cc.a)
+	})
+
+	t.Run("a restored copy that names the restored identity", func(t *testing.T) {
+		cc := newClosingCase(t)
+		named := cc.r.writer.PassCopy(listenerwire.CatchupPassRecord{ControlStreamID: restoredControl, Projects: []listenerwire.CatchupPassProject{
+			line(closingP, native.ProjectVisibilityPublic, 10),
+		}})
+		archive := controlArchive(t, cc.r)
+		cc.pass(line(closingP, native.ProjectVisibilityPrivate, 20))
+		after := cc.restoreControlFrom(archive)
+		c := cc.r.start("c", 0, cc.passes.config("c", &logLines{}))
+		requireApplied(t, c, after, named)
+		cc.completes("on C, under a restored copy that names the restored identity, N's read", cc.n, cc.a)
 	})
 }
 

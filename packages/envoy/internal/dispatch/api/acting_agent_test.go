@@ -1,10 +1,3 @@
-// acting_agent_test.go proves what Dispatch records when an agent acts on a person's own routes
-// with that person's credential: the act is the person's, and the agent that made it is named
-// beside them in the actor's act. The routes a session has always called are unchanged - a
-// comment is still the session's own write - and the two places an act cannot simply ride along
-// on a stored actor have their own records: a credential decision's access-log line, and the
-// accept, which refuses a message an agent wrote for its person rather than making it the words
-// the person typed.
 package api
 
 import (
@@ -85,11 +78,6 @@ func requirePersonActor(t *testing.T, what string, actor model.Actor, login stri
 	}
 }
 
-// An answer, a review and a snooze an agent makes with its person's own token are each recorded
-// as the person - the actor every reader of them matches on - with an act naming the agent: the
-// session the caller named through ?session=, the token's id and name, and the scopes that token
-// held at the act. A caller that names no session leaves the act naming the token alone, and a
-// broker-issued token's act names the session the broker itself proved, which no caller chooses.
 func TestAnAgentsAnswerReviewAndSnoozeAreRecordedAsThePersonWithItsActBesideThem(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -141,8 +129,6 @@ func TestAnAgentsAnswerReviewAndSnoozeAreRecordedAsThePersonWithItsActBesideThem
 	requireActingToken(t, "the snooze's", snooze.Act, actingSession, token, model.ScopePerson, model.ScopeApprove)
 }
 
-// A broker-issued token proves its own session, so the act names that session and no token row;
-// a ?session= naming another session is the disagreement actingPerson refuses.
 func TestABrokerTokensAnswerActsAsTheSessionTheBrokerProved(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -184,12 +170,6 @@ func TestABrokerTokensAnswerActsAsTheSessionTheBrokerProved(t *testing.T) {
 	}
 }
 
-// An act's session is proven only where the credential proved it. A personal token proves its
-// person and no session, so the session its caller names, through ?session= or the body, is
-// recorded without session_proven; a broker-issued token proved its own session, so its act
-// carries session_proven whether the caller names that session again or not. The answer's actor
-// is the person either way, and proven either way: every credential that holds the person scope
-// proves whom it acts for.
 func TestAnActsSessionIsProvenOnlyWhereTheCredentialProvedIt(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -257,11 +237,6 @@ func TestAnActsSessionIsProvenOnlyWhereTheCredentialProvedIt(t *testing.T) {
 	}
 }
 
-// The two handlers that already decode a body actor - the answer and a person's issue state -
-// take the session it names for the act, where the caller's credential proved none of its own:
-// a personal token names its agent nowhere else on a route whose body is read anyway. A
-// credential that did prove a session decides it, and a body naming another is refused the way
-// every other disagreement about the writer is.
 func TestTheBodysActorNamesTheActingSessionWhereTheCredentialProvedNone(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -290,8 +265,6 @@ func TestTheBodysActorNamesTheActingSessionWhereTheCredentialProvedNone(t *testi
 	requireActingToken(t, "the pin's", pinned.Act, actingSession, token, model.ScopePerson, model.ScopeApprove)
 }
 
-// A broker-issued token proves the session it acts for, so a body naming another session is 403
-// ACTOR_SESSION_MISMATCH, and one naming that same session is taken.
 func TestABodyActorNamingAnotherSessionThanTheCredentialProvedIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -339,11 +312,6 @@ func TestABodyActorNamingAnotherSessionThanTheCredentialProvedIsRefused(t *testi
 	}
 }
 
-// The answer an agent made is the person's own, so the person changes it from their browser
-// rather than being refused as somebody else (NOT_ANSWERER), and the three reads that match an
-// answer against the actor who wrote it - the ask's answer history, the person's own answers
-// list and the event the broker notifies on - read it exactly as they read an answer typed in a
-// browser, the act riding along on each.
 func TestThePersonChangesTheAnswerTheirAgentMadeAndEveryReaderStillSeesThem(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -417,8 +385,6 @@ func TestThePersonChangesTheAnswerTheirAgentMadeAndEveryReaderStillSeesThem(t *t
 	}
 }
 
-// The list of what people wrote to a session carries the act of an answer an agent made for its
-// person, so a session reading its own answers sees which agent answered as well as who for.
 func TestTheSessionsAnswersListCarriesTheActOfAnAnswerMadeForThePerson(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -436,10 +402,6 @@ func TestTheSessionsAnswersListCarriesTheActOfAnAnswerMadeForThePerson(t *testin
 	requireActingToken(t, "the listed answer's author", item.Author.Act, actingSession, token, model.ScopePerson, model.ScopeApprove)
 }
 
-// A message an agent sent for its person is recorded as the person with its act, and the accept
-// refuses it: it is never taken as the session's own user turn, because the person did not type
-// it. The same message the person sends in a browser is accepted, so the act alone is what
-// refuses.
 func TestAMessageAnAgentSentForItsPersonIsRecordedWithItsActAndRefusedByTheAccept(t *testing.T) {
 	t.Parallel()
 	live := true
@@ -482,9 +444,6 @@ func TestAMessageAnAgentSentForItsPersonIsRecordedWithItsActAndRefusedByTheAccep
 	}
 }
 
-// A comment is recorded as it always was: the route was never one only a browser could call, so
-// an agent presenting its person's token writes as the session it names, with that person as the
-// owner behind it and no act at all.
 func TestACommentUnderAPersonalTokenIsStillTheSessionsOwnWrite(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -513,11 +472,6 @@ func TestACommentUnderAPersonalTokenIsStillTheSessionsOwnWrite(t *testing.T) {
 	}
 }
 
-// A machine login's decision writes no Dispatch event - the broker records it - so the agent that
-// decided for its person is named on Dispatch's own access-log line: the session the caller named,
-// and otherwise the token, by its owner, with the credential beside it either way. The decision
-// Dispatch relays names the token's owner as the approver, which the broker takes on Dispatch's
-// word (credential_requests.go).
 func TestAMachineLoginDecisionNamesTheActingAgentOnItsAccessLogLine(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -563,14 +517,6 @@ func TestAMachineLoginDecisionNamesTheActingAgentOnItsAccessLogLine(t *testing.T
 	}
 }
 
-// Answering an approval request approves the document it names, so it needs the approve scope
-// beside the person scope the route's own row declares. Two credentials hold person alone: a
-// personal token its person narrowed, and a person-scoped broker-issued token acting for that
-// person, which holds person and never approve (brokerPersonScopes). Each passes the row's gate
-// and is refused inside the answer (answerAsk) exactly as the gate refuses it - the code, the
-// scope named and the challenge header - with the request left open. Each answers any other kind
-// of ask, so it is the ask's kind alone that refuses. The broker-issued token is held to the same
-// on PUT /api/v2/asks/{id}/state, the /api/v2 route that answers an ask.
 func TestAnsweringAnApprovalAskNeedsTheApproveScope(t *testing.T) {
 	t.Parallel()
 	for _, credential := range []struct {
@@ -673,13 +619,6 @@ func TestAnsweringAnApprovalAskNeedsTheApproveScope(t *testing.T) {
 	}
 }
 
-// An approval request its person answered with a credential that holds approve is answered as it
-// stands, writing nothing, to that credential sending the same answer again on PUT
-// /api/v2/asks/{id}/state (the no-op rule, putChangesNothing).
-// A token of the same person narrowed to person, and a person-scoped broker-issued token
-// acting for that person, which holds person and never approve (brokerPersonScopes), are each
-// refused 403 OAUTH_SCOPE_REQUIRED naming approve, with its challenge,
-// rather than told its approval stands.
 func TestTheV2NoOpAnswerOfAnApprovalAskNeedsTheApproveScope(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -753,13 +692,6 @@ func newestEventActor(t *testing.T, handler http.Handler, issueKey, eventType st
 	return model.Actor{}
 }
 
-// An agent acting on its own ask and its own following is doing its own work, not its person's,
-// so it is recorded as the session acting for its owner, exactly as it was before the person
-// scope existed. That matters beyond the record: events.Broker.Notify reads an actor of kind
-// user as a person's act and sends it on, so a session recorded as its person would be handed
-// back its own reword and its own follow as deliveries. The person's scope opens the other
-// half - another session's ask, another session's following - which the test after this one
-// holds.
 func TestAnAgentsOwnRewordAndFollowAreStillTheSessionsOwnAct(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -790,8 +722,6 @@ func TestAnAgentsOwnRewordAndFollowAreStillTheSessionsOwnAct(t *testing.T) {
 	}
 }
 
-// The other half: acting on another session's ask, or putting another session on one, is the
-// person's act, so it is recorded as the person with the agent named beside them.
 func TestAnAgentsActOnAnotherSessionIsRecordedAsThePerson(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)

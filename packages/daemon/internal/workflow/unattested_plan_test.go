@@ -39,17 +39,6 @@ func seedInForce(t *testing.T, pool *pgxpool.Pool, words ...string) {
 	})
 }
 
-// The workflow holds each version of an owner's plan to R24, each implementation task with a step
-// that attests its work, in the three cases compareVersion sorts a give into. New input is refused,
-// unspent, writing nothing, with one Info line, event plan_refused_unattested, naming the version,
-// each refused task and its reason: a first plan with such a task, and a later version that adds
-// one, changes one (its steps, only its text or only its needs), or takes off the step that
-// attested it. Stored input is taken with one Warn line, event plan_would_refuse, naming each such
-// task and its reason: the version in force given again, and a later version that leaves such a
-// task as the plan in force held it (plan.CompareTasks does not list it). The controls are a later
-// version that attests the task, and a first plan that attests it, each taken with no line of
-// either. LEGION-208 stands admitted, before its work, and the plan in force, where a row has one,
-// is version 1, which the architect of LEGION-208 gave before this check.
 func TestTheWorkflowRefusesNewInputNoStepAttestsAndWarnsOfAStoredTask(t *testing.T) {
 	t.Parallel()
 	task := func(t *testing.T, id string, words ...string) plan.Task {
@@ -155,16 +144,6 @@ func TestTheWorkflowRefusesNewInputNoStepAttestsAndWarnsOfAStoredTask(t *testing
 	}
 }
 
-// The workflow judges a version's attestation at the steps it will run (compareVersion): a step the
-// version keeps keeps the type stored with it, the type the engine judges it at
-// (record.AttestingStep), and only a step the version writes takes the type its role has now.
-// Version 1 of LEGION-208's plan was stored before the deployment changed the type of the role
-// checker: task a, and task b, `checker`, needing a, b's step stored at the type planning. The
-// engine's deployment now gives checker the type review. A later version that takes a's reviewer
-// off and leaves b as it was is refused naming a, since b's stored planning step attests nothing,
-// and stores nothing; a give again of version 1, a with the one step implementer, is taken with one
-// warning naming a. The controls are the same gives over a version 1 whose b was stored at the type
-// review, where b attests a: the later version and the give again are each taken with no line.
 func TestTheWorkflowJudgesTheStepsAVersionKeepsAtTheirStoredTypes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -244,16 +223,6 @@ func TestTheWorkflowJudgesTheStepsAVersionKeepsAtTheirStoredTypes(t *testing.T) 
 	}
 }
 
-// A give whose plan in force the issue's first step passes over, one only earlier owners gave, is
-// judged as the run's first plan (compareVersion), whatever the route read before the fact: a task
-// no step attests in it is refused with the reason of attestation, stores nothing and logs no
-// warning. Version 2, given by the architect of the tree LEGION-209 stood in, holds the lone
-// implementer, and LEGION-209 moves to a tree of its own before the fact. Its new architect gives
-// a version that leaves the task as it was, read by the route as a version it compares with: read
-// against version 2 itself, a later version or an older one; or read against version 1, an earlier
-// version of the same architect, which version 2 followed between the route's read and the fact.
-// The control is a later version given by the architect of the tree version 2 was given in, which
-// compares it with version 2 and takes it with a warning.
 func TestAGiveOverAPlanAnEarlierOwnerGaveIsJudgedAsAFirstPlan(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -306,10 +275,6 @@ func TestAGiveOverAPlanAnEarlierOwnerGaveIsJudgedAsAFirstPlan(t *testing.T) {
 	}
 }
 
-// A line of either event names the tasks a version leaves unattested and their reasons, the first
-// plan.MostReasons of them, and gives the reason that counts the rest as left_out, never as a
-// task's reason (unattestedArgs). The plan is a chain of 25 tasks with the one step implementer,
-// each needing the next.
 func TestALineOfAnUnattestedPlanNamesTheFirstTasksAndGivesTheCountOfTheRestApart(t *testing.T) {
 	t.Parallel()
 	var chain plan.Plan

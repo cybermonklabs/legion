@@ -957,13 +957,6 @@ describe("TestWithheldGapItemVectors", () => {
   });
 });
 
-// The retention gap item an inherited read's catch-up frame stands as, in the place of a
-// predecessor's copy not for the successor before which the predecessor check told a retention
-// gap, which the Go twin runs in TestRetentionGapItemVectors (frames_vectors_test.go): it is built
-// byte for byte as Envoy-Marker: gap with Envoy-Gap-Kind: retention and none of the copy's own
-// Envoy- headers, decodes as a retention gap with nothing a reader could take for a handled
-// message, and keeps the service-frame header bound; one in the place of a marker or a role copy,
-// or beside the read's retention gap or a withheld gap, is refused.
 describe("TestRetentionGapItemVectors", () => {
   for (const vector of frames.retention_gap_item_builds) {
     test(`${vector.name}: ${vector.refused ? "refused" : "built byte for byte"}`, () => {
