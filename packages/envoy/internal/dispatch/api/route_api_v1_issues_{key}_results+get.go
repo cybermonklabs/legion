@@ -130,7 +130,10 @@ var _ = declareRoute(routeDecl{
 		"repository is the one Dispatch took its commit to be of when the result was recorded, where that was " +
 		"a repository of the issue's pull requests other than the issue's own, even once the issue has no pull " +
 		"request there, as after its link is removed. Every other result's own repository is the issue's own, " +
-		"as is a result whose recorded repository is the one Dispatch now resolves the issue to. " +
+		"as is a result whose recorded repository is the one Dispatch now resolves the issue to, or a fork's " +
+		"parent whose pull request the issue holds through its own repository, where the issue links no open or " +
+		"merged pull request that Dispatch stores under that parent itself, the name an earlier release gave the " +
+		"fork's commit at that pull request's head. " +
 		"Without ?at=, where Dispatch resolves the issue to a repository, each result, before_merge results " +
 		"included, uses only the bases of its own repository.\n\n" +
 		"compared_nothing gives the reason a check has no bases. no_pull_request_or_branch means there is no " +

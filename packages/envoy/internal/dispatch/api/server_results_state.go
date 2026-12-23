@@ -58,11 +58,14 @@ type serverResultsState struct {
 	// (prefetchCommitPulls), at the fetch's start and before the pool guard, with the repository and
 	// the commit: true refuses the fetch as the pool guard refuses one, so it lands unfetched.
 	// resultsFetched is called by each such fetch that asked GitHub itself once its read has
-	// returned, whatever it answered, before the walk, or a read that joined it, can apply it. Each
-	// is nil, which refuses nothing and calls nothing, in every server the deployment builds. Only a
-	// test sets them, to refuse a fetch, to see one start or land, or to hold one that landed.
+	// returned, whatever it answered, before the walk, or a read that joined it, can apply it.
+	// resultsJoined is called by each such fetch that joins another read's flight of its pair, before
+	// it waits on it (comparisonReader.fetchPair). Each is nil, which refuses nothing and calls
+	// nothing, in every server the deployment builds. Only a test sets them, to refuse a fetch, to see
+	// one start, join or land, or to hold one that landed.
 	resultsFetchRefused func(repo, sha string) bool
 	resultsFetched      func(repo, sha string)
+	resultsJoined       func(repo, sha string)
 	// resultsReadingThrough, resultsClaiming and resultsClaimed are called by a results read at
 	// three points of its read-through of one commit's pull requests (comparisonReader.readThroughHead),
 	// each given the read's own context, the repository and the commit: before the read asks whether

@@ -542,7 +542,7 @@ for (const [key, name, defaultRepo] of [
   await asPerson("POST", "/api/v1/projects", { key, name }).catch((error: unknown) =>
     setupFailed(`project ${key}`, error)
   );
-  await asSession("PUT", `/api/v1/projects/${key}/default-repository`, {
+  await asPerson("PUT", `/api/v1/projects/${key}/default-repository`, {
     repo: defaultRepo,
   }).catch((error: unknown) => setupFailed(`default repository ${defaultRepo} of ${key}`, error));
 }
@@ -2072,7 +2072,7 @@ async function recordProof(key: string, check: string, sha: string): Promise<voi
 let deliveryConfigured = false;
 async function enableProofDelivery(): Promise<void> {
   if (deliveryConfigured) return;
-  await asSession("PUT", "/api/v2/settings/delivery", {
+  await asPerson("PUT", "/api/v2/settings/delivery", {
     deploy_repo: sweepRepo,
     deploy_workflow_path: ".github/workflows/deploy.yml",
     production_job_names: ["release"],

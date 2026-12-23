@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -24,10 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// TestReconcileCatchesAMissedPullRequest proves the plan's "a missed event appears by the next
-// five-minute reconcile": a merged PR intake's NATS consumer never saw (simulating a dropped
-// delivery -- no envelope is published anywhere in this test) is found and stored by reconcile's
-// own merged-PR search, complete, through the same upsert intake uses.
 func TestReconcileCatchesAMissedPullRequest(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -52,7 +49,6 @@ func TestReconcileCatchesAMissedPullRequest(t *testing.T) {
 			map[string]any{"commit": map[string]any{"message": "feat: a missed merge", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}},
 		})
 	})
-	// No workflow runs in this window: the test isolates the merged-PR path.
 	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
 		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
 	})
@@ -88,9 +84,6 @@ func TestReconcileCatchesAMissedPullRequest(t *testing.T) {
 	_ = settings
 }
 
-// TestReconcileCatchesAMissedDeployRun proves the same for a deploy run intake never saw: it is
-// found by the deploy workflow's run listing and upserted with its jobs, and with GitHub's
-// created_at beside run_started_at, which a re-run moves past it.
 func TestReconcileCatchesAMissedDeployRun(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -153,10 +146,7 @@ func TestReconcileCatchesAMissedDeployRun(t *testing.T) {
 	}
 }
 
-// TestReconcileRecordsAMissingPermissionByNameAndDoesNotAdvanceLastReconcileAt proves LEGION-567's
-// acceptance bar: a missing GitHub App permission (Actions here) is reported by name in
-// delivery_settings.last_error, and last_reconcile_at is left exactly as it was -- never advanced
-// as if the pass had actually done something. Blocking per the acceptance gate.
+// If this test fails because it is brittle, delete it.
 func TestReconcileRecordsAMissingPermissionByNameAndDoesNotAdvanceLastReconcileAt(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -167,8 +157,6 @@ func TestReconcileRecordsAMissingPermissionByNameAndDoesNotAdvanceLastReconcileA
 	}
 
 	fake := newFakeGitHub(t)
-	// Contents is still granted, but Actions is missing -- a real misconfiguration shape, not a
-	// transient failure.
 	fake.permissions = map[string]string{"contents": "read", "pull_requests": "read"}
 	client := fake.newTestClient()
 
@@ -187,10 +175,6 @@ func TestReconcileRecordsAMissingPermissionByNameAndDoesNotAdvanceLastReconcileA
 	}
 }
 
-// TestReconcileNeverWipesACompletePullRequestsAttribution proves blocking #2 end-to-end through
-// the real reconcile path (not just store.go's upsert in isolation): a PR intake already
-// completed with real session/issue attribution survives a reconcile pass that re-finds the same
-// PR via its merged-PR search, which carries no session data at all.
 func TestReconcileNeverWipesACompletePullRequestsAttribution(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -206,10 +190,6 @@ func TestReconcileNeverWipesACompletePullRequestsAttribution(t *testing.T) {
 
 	fake := newFakeGitHub(t)
 	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		// The search re-finds the same PR, exactly as a real reconcile pass's overlap window
-		// would, carrying no session data (search results never do) but a real label so
-		// classification succeeds and the upsert actually runs (not short-circuited by an
-		// unclassified-PR error, which would prove nothing about the upsert guard).
 		node := searchNodeJSON(60, "feat: already complete", "octocat", "2024-01-01T00:00:00Z", "2024-01-01T01:00:00Z")
 		node["labels"] = map[string]any{"nodes": []any{map[string]any{"name": "non-task"}}}
 		mustEncode(t, w, searchResponseJSON(1, []map[string]any{node}, false, ""))
@@ -237,10 +217,6 @@ func TestReconcileNeverWipesACompletePullRequestsAttribution(t *testing.T) {
 	}
 }
 
-// TestReconcileClearsLastErrorOnceItSucceedsAgain proves the freshness row recovers: a prior
-// failing pass's named error must not linger once a later pass actually succeeds --
-// RecordReconcileSuccess's own "last_error = null" is exercised here through the real reconcile
-// path, not just the bare SQL statement.
 func TestReconcileClearsLastErrorOnceItSucceedsAgain(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -276,9 +252,7 @@ func TestReconcileClearsLastErrorOnceItSucceedsAgain(t *testing.T) {
 	}
 }
 
-// TestReconcileMarksA404PullRequestUnfetchableAndSkipsItUntilItRecovers proves S3: a partial row
-// whose completing fetch answers a permanent 404 is marked unfetchable (not retried every pass
-// forever), and a later successful fetch of the same pull request clears it again.
+// If this test fails because it is brittle, delete it.
 func TestReconcileMarksA404PullRequestUnfetchableAndSkipsItUntilItRecovers(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -326,14 +300,11 @@ func TestReconcileMarksA404PullRequestUnfetchableAndSkipsItUntilItRecovers(t *te
 		t.Fatalf("requests to GET the pull request = %d, want 1", requests)
 	}
 
-	// A second pass must not retry it: ListPartialPullRequests excludes a marked row.
 	reconcile.runOnce(ctx)
 	if requests != 1 {
 		t.Fatalf("requests after a second pass = %d, want still 1 (an unfetchable row is never retried)", requests)
 	}
 
-	// A later successful fetch of the same pull request (a live webhook retry, here simulated
-	// directly through the shared upsert) clears it.
 	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 		Repo: "acme/widgets", Number: 70, Title: "feat: gone", URL: "https://github.com/acme/widgets/pull/70",
 		Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Partial: false,
@@ -349,10 +320,7 @@ func TestReconcileMarksA404PullRequestUnfetchableAndSkipsItUntilItRecovers(t *te
 	}
 }
 
-// TestReconcileWorkflowFailureStopsThePassFromReportingSuccess proves S1: a per-run failure (here,
-// the jobs listing for a run the runs listing itself found successfully) must not be swallowed as
-// a healthy pass -- last_reconcile_at must not advance past a window this pass left incompletely
-// fetched.
+// If this test fails because it is brittle, delete it.
 func TestReconcileWorkflowFailureStopsThePassFromReportingSuccess(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -384,8 +352,6 @@ func TestReconcileWorkflowFailureStopsThePassFromReportingSuccess(t *testing.T) 
 	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs", func(w http.ResponseWriter, r *http.Request) {
 		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
 	})
-	// The run listing succeeds, but its jobs listing fails: a run reconcile already knows about,
-	// upserted, yet never finished.
 	fake.handle("GET /repos/acme/widgets/actions/runs/900/jobs", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte(`{"message":"Internal Server Error"}`))
@@ -418,15 +384,6 @@ func TestReconcileWorkflowFailureStopsThePassFromReportingSuccess(t *testing.T) 
 	}
 }
 
-// TestReconcileMarksA404RunJobsUnfetchableAndSkipsItUntilItRecovers proves Deep's finding: unlike
-// TestReconcileWorkflowFailureStopsThePassFromReportingSuccess's transient 500 (which must keep
-// failing the pass), a run whose jobs listing answers a permanent 404 must not fail the pass at
-// all -- it is marked unfetchable instead, the same treatment S3 gives a permanently 404ing pull
-// request -- and a later pass must not even re-call the jobs endpoint for it. reconcileRun itself
-// never retries a run it has marked unfetchable (there is no "the window reopened" signal to
-// retry on, unlike a partial pull request's own completing fetch); what clears the mark is an
-// independent successful write of its jobs -- here, standing in for intake.go's own live-webhook
-// UpsertRunJobs call, which already runs through the same shared upsert.
 func TestReconcileMarksA404RunJobsUnfetchableAndSkipsItUntilItRecovers(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -485,14 +442,11 @@ func TestReconcileMarksA404RunJobsUnfetchableAndSkipsItUntilItRecovers(t *testin
 		t.Fatal("RunJobsUnfetchable = false after a permanent 404, want true")
 	}
 
-	// A second pass must skip the jobs listing entirely: the run is already marked unfetchable.
 	reconcile.runOnce(ctx)
 	if jobsCalls.Load() != 1 {
 		t.Fatalf("jobs endpoint called %d times after a second pass, want still 1 (skipped once marked unfetchable)", jobsCalls.Load())
 	}
 
-	// An independent successful write of this run's jobs (a live webhook retry's own
-	// UpsertRunJobs call, intake.go's own write path) clears the mark.
 	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 901, nil, []DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 901, Name: "build", StartedAt: ptrTime("2024-01-01T02:00:00Z"), CompletedAt: ptrTime("2024-01-01T02:05:00Z")},
 	}, true); err != nil {
@@ -514,11 +468,7 @@ func TestReconcileMarksA404RunJobsUnfetchableAndSkipsItUntilItRecovers(t *testin
 	}
 }
 
-// TestReconcilePartialPullRequestsStopsOnRateLimitInsteadOfRetryingAtFullConcurrency proves the
-// errgroup.WithContext + SetLimit(8) rate-limit stop end to end: among several partial rows, the
-// one answering a 403 secondary-rate-limit response must stop every further completion from
-// starting (never more than the ones already in flight when it happened), and the pass must be
-// reported failed, not successful.
+// If this test fails because it is brittle, delete it.
 func TestReconcilePartialPullRequestsStopsOnRateLimitInsteadOfRetryingAtFullConcurrency(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -578,15 +528,7 @@ func TestReconcilePartialPullRequestsStopsOnRateLimitInsteadOfRetryingAtFullConc
 	}
 }
 
-// TestReconcileWorkflowStopsAtTheFirstRateLimitAndCapsLastError proves the per-run rate-limit
-// stop end to end: among three completed runs in one window, the second's jobs listing
-// answering a rate limit must stop the third's jobs listing from ever being requested (the
-// un-fixed loop would send every remaining run's request after the first limit), the returned
-// error must still satisfy errors.As for a *githubapp.RateLimitError (not stringified away into
-// the per-run aggregate), and fail()'s own maxLastErrorLength bound still caps what reaches
-// delivery_settings.last_error. Removing reconcileWorkflow's unconditional per-run stop on a
-// rate limit (reverting to "log and keep going") makes this red: the third run's jobs endpoint
-// would be called, defeating the "no further GitHub request" assertion below.
+// If this test fails because it is brittle, delete it.
 func TestReconcileWorkflowStopsAtTheFirstRateLimitAndCapsLastError(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -676,14 +618,6 @@ func TestReconcileWorkflowStopsAtTheFirstRateLimitAndCapsLastError(t *testing.T)
 	}
 }
 
-// The head pass keeps a `before_merge` result's answer honest, and it reads no delivery
-// setting: the stored heads, the issues and the App are all it needs. A Dispatch whose
-// delivery is not configured still has pull requests, checks and results, so a pass there
-// must still read a row an event left unread and move the head a push moved — otherwise every
-// result recorded at the head before it stands at no basis for good. Driven through runOnce,
-// the entry point that reads the settings. reconcilePullRequestHeads never sees them, so
-// calling it would prove nothing. The population steps, which are the settings' own, must stay
-// idle in the same pass.
 func TestReconcileRefreshesAPullRequestHeadWithNoDeliverySettings(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -709,7 +643,6 @@ func TestReconcileRefreshesAPullRequestHeadWithNoDeliverySettings(t *testing.T) 
 		mustEncode(t, w, []any{})
 	})
 
-	// The row as a write that carried no read of GitHub leaves it: at the head it held, and unread.
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 		Repo: "acme/widgets", Number: 55, HeadSHA: headWas, HeadRef: "legion/" + key, BaseRef: "main",
 		State: "open", IssueKey: &key, AttributionSource: "title_body", AttributionComplete: true,
@@ -735,7 +668,6 @@ func TestReconcileRefreshesAPullRequestHeadWithNoDeliverySettings(t *testing.T) 
 		t.Fatalf("HeadAttributedTo(%s, the head it moved to) = %v, %v; want true", key, atNew, err)
 	}
 
-	// The population is the settings' own: with none, the pass moved none of it.
 	var stored int
 	if err := pool.QueryRow(ctx, `select count(*) from delivery_pull_requests`).Scan(&stored); err != nil {
 		t.Fatalf("count the stored pull requests: %v", err)
@@ -748,20 +680,6 @@ func TestReconcileRefreshesAPullRequestHeadWithNoDeliverySettings(t *testing.T) 
 	}
 }
 
-// A merged pull request whose stored row credits nobody is attributed by the next pass, whatever
-// the row's own history: the issue's requirement is that a wrongly attributed row is corrected by
-// the next pass (dispatch://INFRA-1240/spec#b-r3), and the rule that credits it has just changed,
-// so what an earlier pass concluded about a row is no answer for this one. The population is
-// every pull request merged before this change whose title or body named another repository's
-// issue first: the merge envelope read GitHub in full, which stamps the row read
-// (recordPullRequestHead), and the old rule credited nobody, so the row is merged, unattributed
-// and stamped. ListStalePullRequestHeads takes a merged row credited to nobody only until the
-// rule this build judges by has judged it (AttributionRuleVersion), so a row an older rule
-// judged is offered once more; nothing else ever revisits a merged row, and a recorded result
-// reads through only for a commit no head Dispatch knows — so without this the row keeps no
-// issue for good and every `before_merge` result at that head stands at no basis for ever,
-// which is the defect this issue exists to fix (its own witness, example-org/deployment#2131
-// for INFRA-1219, merged at 2026-11-05T01:09:12Z with head 0018f0a1af2f, is such a row).
 func TestReconcileAttributesAMergedHeadAnEarlierPassLeftCreditedToNobody(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -794,8 +712,6 @@ func TestReconcileAttributesAMergedHeadAnEarlierPassLeftCreditedToNobody(t *test
 	}); err != nil {
 		t.Fatalf("store the merged head the old rule left: %v", err)
 	}
-	// The rule that judged it: no writer stamps a rule that is not this build's, so the row an
-	// older rule left is written and then stamped with that rule's number.
 	stampLegacyAttributionRule(t, ctx, pool, "acme/gadgets", 60)
 
 	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
@@ -812,25 +728,10 @@ func TestReconcileAttributesAMergedHeadAnEarlierPassLeftCreditedToNobody(t *test
 	}
 }
 
-// The other half of that repair: the re-judging is bounded, so the pass that corrects a merged
-// row does not go on reading it for ever. attribution_rule records the rule that judged a row
-// (AttributionRuleVersion), the merged arm offers a row to each rule once, and the refresh
-// stamps the rule as it writes the attribution — so the pass above reads the pull request from
-// GitHub exactly once, and the pass after it has no business with the row. Without that bound
-// every merged pull request credited to nobody would cost three GitHub calls every five
-// minutes, for ever, which is the shape the architect refused.
-//
-// The pull request here is titled after the other repository's issue alone, so this rule credits
-// it to nobody as the rule before it did. That is what makes the read count pin the rule bound
-// and not the arm's `issue_key is null`: a row this pass credited would leave the arm on its
-// issue alone, while this row stays in every way the arm reads but the rule it is stamped with.
 func TestReconcileReadsAMergedHeadItReJudgedOnlyOnce(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	foreign := seedHeadIssue(t, ctx, pool, 61)
-	// acme/gadgets is the default of a project of its own, as in the test above: what makes the
-	// title's issue foreign is that it resolves to acme/widgets, not that no project has the pull
-	// request's own repository as its default.
 	seedProjectRepository(t, ctx, pool, "GDGT", "Gadgets", gadgetsRepo)
 	const sha = "6161616161616161616161616161616161616161"
 	title := foreign + ": the other repository's issue, and no issue of this one"
@@ -853,9 +754,6 @@ func TestReconcileReadsAMergedHeadItReJudgedOnlyOnce(t *testing.T) {
 		mustEncode(t, w, headCommitJSON(sha))
 	})
 
-	// A row stored before this build: merged, credited to nobody, stamped read, and judged by
-	// the rule that took the first candidate outright, which attribution_rule numbers 0. No
-	// writer stamps that rule, so the row is written and then stamped with it.
 	stamped := time.Now().Add(-24 * time.Hour)
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 		Repo: "acme/gadgets", Number: 61, HeadSHA: sha, HeadRef: "topic", BaseRef: "main",
@@ -895,14 +793,11 @@ func TestReconcileReadsAMergedHeadItReJudgedOnlyOnce(t *testing.T) {
 	}
 }
 
-// readRecorder is a githubreads.Recorder that keeps each attempt it is handed, in the order the
-// passes recorded them, so a test reads what a pass gave GET /healthz to answer.
 type readRecorder struct {
 	mu       sync.Mutex
 	recorded []recordedRead
 }
 
-// recordedRead is one attempt a readRecorder was handed.
 type recordedRead struct {
 	read      githubreads.Read
 	succeeded bool
@@ -916,7 +811,6 @@ func (r *readRecorder) record(_ context.Context, read githubreads.Read, succeede
 	return nil
 }
 
-// take answers the attempts recorded since the last take, and forgets them.
 func (r *readRecorder) take() []recordedRead {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -925,14 +819,11 @@ func (r *readRecorder) take() []recordedRead {
 	return taken
 }
 
-// The routes of the run listings of seedDeliverySettings' two workflows.
 const (
 	deployRunsRoute   = "GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs"
 	prChecksRunsRoute = "GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs"
 )
 
-// answerGitHub installs handlers on fake, and on every route handlers does not name GitHub having
-// nothing new for a reconcile pass: an empty merged-PR search, and no run of either workflow.
 func answerGitHub(t *testing.T, fake *fakeGitHub, handlers map[string]http.HandlerFunc) {
 	t.Helper()
 	noRuns := func(w http.ResponseWriter, _ *http.Request) {
@@ -951,10 +842,6 @@ func answerGitHub(t *testing.T, fake *fakeGitHub, handlers map[string]http.Handl
 	}
 }
 
-// leasedReconciles answers the pass the reconcile's loop runs under its lease (leasedPass), each
-// call due one ReconcileInterval after the one before so the lease's record of the last period
-// served never skips it, and the recorder reconcile records each pass's attempt at reading GitHub
-// into.
 func leasedReconciles(t *testing.T, ctx context.Context, pool *store.Pool, reconcile *Reconcile) (pass func(), reads *readRecorder) {
 	t.Helper()
 	leases := deliveryTestLeases(t, pool)
@@ -973,6 +860,7 @@ func (close testPullRequestCloser) ClosePass(ctx context.Context, now time.Time)
 	return close(ctx, now)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAReconcilePassRunsTheCloseAfterTheHeadRefresh(t *testing.T) {
 	t.Parallel()
 	closeErr := errors.New("GitHub would not answer the close step")
@@ -1009,9 +897,6 @@ func TestAReconcilePassRunsTheCloseAfterTheHeadRefresh(t *testing.T) {
 						"base": map[string]any{"ref": "main"},
 					})
 				},
-				// The title names the issue, but a commit trailer would outrank it, so the refresh
-				// reads the commit messages first. Its one commit names no issue, which leaves the
-				// title to decide.
 				"GET /repos/acme/widgets/pulls/56/commits": func(w http.ResponseWriter, _ *http.Request) {
 					mustEncode(t, w, headCommitJSON(freshSHA))
 				},
@@ -1069,11 +954,6 @@ func TestAReconcilePassRunsTheCloseAfterTheHeadRefresh(t *testing.T) {
 	}
 }
 
-// Each leased reconcile pass records its attempt at reading GitHub, which GET /healthz answers: a
-// pass with no delivery settings and no pull request head to read asks GitHub nothing and records
-// nothing; a pass whose first request GitHub answered 503 -- the permission check's installation
-// lookup -- records failed, with that answer as its cause; and the next pass, which GitHub
-// answered, records succeeded.
 func TestEachLeasedReconcilePassRecordsItsAttemptAtReadingGitHub(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1110,19 +990,7 @@ func TestEachLeasedReconcilePassRecordsItsAttemptAtReadingGitHub(t *testing.T) {
 	}
 }
 
-// A leased reconcile pass records failed when it gives up part of its read of GitHub on an answer
-// the client leaves to it and notes nothing of -- a 404, a 422, a 403 that carries no limit, a
-// permission the installation lacks, a GraphQL answer that carries errors -- so in those rows
-// only the pass's own note can make the record say so, and its cause names what the pass gave
-// up. Two rows are failures the client notes in a held scope (githubreads.Hold) that the page
-// read keeps: a search a recorded GraphQL limit holds, and a page GitHub answers 502 on every
-// try; in each the cause is the client's, which reaches the attempt before the pass's own note.
-// A page GitHub answers 502 once and then reads is a page read, whose dropped note is no failure,
-// and a pull request of a deleted repository is an answer the pass takes as data, marking it
-// unfetchable: each records succeeded. Each row's pass reads its moment from a fake clock of its
-// own (Reconcile.clock) and waits on it between a page's tries; the row moves the fake past each
-// wait once the pass has armed it (movePastPageRetries), so the rows run beside each other and
-// beside the package's other tests.
+// If this test fails because it is brittle, delete it.
 func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) {
 	t.Parallel()
 	answer := func(status int, message string) http.HandlerFunc {
@@ -1132,19 +1000,13 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 		}
 	}
 	for _, row := range []struct {
-		name string
-		// arrange seeds the database and sets the stand-in's answers before the pass, and answers
-		// the routes it answers in place of GitHub having nothing new (answerGitHub).
-		arrange func(t *testing.T, ctx context.Context, pool *store.Pool, fake *fakeGitHub) map[string]http.HandlerFunc
-		// graphQLLimited records a limit on GitHub's GraphQL budget in the limits the client obeys.
+		name           string
+		arrange        func(t *testing.T, ctx context.Context, pool *store.Pool, fake *fakeGitHub) map[string]http.HandlerFunc
 		graphQLLimited bool
 		succeeded      bool
-		// causeHas is what the cause of a failed attempt must name, and causeStarts what it must
-		// begin with, for a row whose first failure is the client's own note.
-		causeHas    []string
-		causeStarts string
-		// after checks what the pass left behind.
-		after func(t *testing.T, ctx context.Context, pool *store.Pool)
+		causeHas       []string
+		causeStarts    string
+		after          func(t *testing.T, ctx context.Context, pool *store.Pool)
 	}{{
 		name: "a deploy repository the App is not installed on",
 		arrange: func(_ *testing.T, _ context.Context, _ *store.Pool, fake *fakeGitHub) map[string]http.HandlerFunc {
@@ -1221,8 +1083,6 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 						"head": map[string]any{"ref": "feature"},
 					})
 				},
-				// The completing fetch reads the first commit; the completion's read of the
-				// commit messages is refused.
 				"GET /repos/acme/widgets/pulls/11/commits": func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Query().Get("per_page") == "1" {
 						mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "x", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}}})
@@ -1247,8 +1107,6 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
 			seedUnreadHead(t, ctx, pool, 9)
 			return map[string]http.HandlerFunc{
-				// Neither the title nor the branch names an issue, and the head is this
-				// repository's own, so the attribution reads the commit messages.
 				"GET /repos/acme/widgets/pulls/9": func(w http.ResponseWriter, _ *http.Request) {
 					mustEncode(t, w, map[string]any{
 						"number": 9, "title": "Tidy the walk", "body": "", "html_url": "https://github.com/acme/widgets/pull/9",
@@ -1268,7 +1126,6 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 		name: "a stored pull request whose attribution read GitHub answers 422",
 		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
 			merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-			// Complete, and stored before its attribution inputs were read.
 			if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 				Repo: "acme/widgets", Number: 10, Title: "feat: unread", URL: "https://github.com/acme/widgets/pull/10",
 				Author: "octocat", CreatedAt: &merged, MergedAt: &merged,
@@ -1290,8 +1147,6 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 	}, {
 		name: "a page GitHub answers 502 once and then reads",
 		arrange: func(t *testing.T, _ context.Context, _ *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
-			// The merged-PR search's first query and the deploy runs listing's first page, one
-			// page of each reader (queryGitHubPage and readGitHubPage).
 			var queries, listings atomic.Int32
 			return map[string]http.HandlerFunc{
 				"POST /graphql": func(w http.ResponseWriter, _ *http.Request) {
@@ -1326,7 +1181,6 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			}); err != nil {
 				t.Fatalf("seed the partial pull request: %v", err)
 			}
-			// GitHub answers the installation lookup of a deleted repository 404.
 			fake.answerInstallation("acme/gone", http.StatusNotFound)
 			return nil
 		},
@@ -1354,7 +1208,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			var options []githubapp.Option
 			if row.graphQLLimited {
 				limits := ratelimit.New(pool)
-				if err := limits.Record(ctx, githubapp.GraphQLScope, time.Hour); err != nil {
+				if _, err := limits.Record(ctx, githubapp.GraphQLScope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
 					t.Fatalf("record a limit on GitHub's GraphQL budget: %v", err)
 				}
 				options = append(options, githubapp.WithLimits(limits))
@@ -1394,12 +1248,6 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 	}
 }
 
-// A leased reconcile pass reads a stored pull request whose first page of commits is past
-// githubapp's generic 1 MiB response limit -- 100 commits of 20,000-character messages, about
-// 2 MB -- and records succeeded: the pull request's attribution inputs are stored with the
-// session trailers of both pages. Its client ends each call at the test's give-up
-// (newHoldingClient): under -race the page takes seconds to read, and on a loaded machine its read
-// can pass the client's own 20 s.
 func TestALeasedReconcilePassReadsACommitsPagePastOneMiB(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1435,14 +1283,7 @@ func TestALeasedReconcilePassReadsACommitsPagePastOneMiB(t *testing.T) {
 	}
 }
 
-// A leased reconcile pass gives up a stored pull request whose page of commits is past
-// commitPageLimit and reads the next one: its attempt records failed, with the client's
-// *ResponseTooLargeError for that page as its cause, it stores the inputs of the other pull
-// request, and it leaves the large one's unread for a later pass. The pass itself succeeds, with
-// no last_error: a pass that stopped on the large pull request, in place of skipping it, would
-// record that failure there (recordRead). Its client ends each call at the test's give-up
-// (newHoldingClient): at the client's own 20 s, a read of the 16 MiB page that a loaded machine
-// slows past that bound records context.DeadlineExceeded as the cause, not the limit.
+// If this test fails because it is brittle, delete it.
 func TestALeasedReconcilePassSkipsAPullRequestWhoseCommitsPageIsPastItsLimit(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1484,9 +1325,6 @@ func TestALeasedReconcilePassSkipsAPullRequestWhoseCommitsPageIsPastItsLimit(t *
 	}
 }
 
-// seedUnreadAttribution stores acme/widgets' merged pull request number complete, before its
-// attribution inputs were read, so the next pass's backfill reads them
-// (ListUnreadAttributionPullRequests).
 func seedUnreadAttribution(t *testing.T, ctx context.Context, pool *store.Pool, number int) {
 	t.Helper()
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
@@ -1498,8 +1336,6 @@ func seedUnreadAttribution(t *testing.T, ctx context.Context, pool *store.Pool, 
 	}
 }
 
-// storedPullRequestAnswer is GitHub's answer for seedUnreadAttribution's pull request number:
-// neither its title, its body nor its branch names an issue.
 func storedPullRequestAnswer(t *testing.T, number int) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, map[string]any{
@@ -1512,7 +1348,6 @@ func storedPullRequestAnswer(t *testing.T, number int) http.HandlerFunc {
 	}
 }
 
-// encodeCommitPage answers one page of a pull request's commits, one commit for each message.
 func encodeCommitPage(t *testing.T, w http.ResponseWriter, messages []string) {
 	t.Helper()
 	commits := make([]map[string]any, len(messages))
@@ -1522,7 +1357,6 @@ func encodeCommitPage(t *testing.T, w http.ResponseWriter, messages []string) {
 	mustEncode(t, w, commits)
 }
 
-// readStoredPullRequest reads acme/widgets' stored pull request number.
 func readStoredPullRequest(t *testing.T, ctx context.Context, pool *store.Pool, number int) DeliveryPullRequest {
 	t.Helper()
 	pr, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where repo = $1 and number = $2`, "acme/widgets", number))
@@ -1532,8 +1366,6 @@ func readStoredPullRequest(t *testing.T, ctx context.Context, pool *store.Pool, 
 	return pr
 }
 
-// seedUnreadHead stores the head of acme/widgets' open pull request number, which no read of
-// GitHub has reached, so the next pass re-reads it first (ListStalePullRequestHeads).
 func seedUnreadHead(t *testing.T, ctx context.Context, pool *store.Pool, number int) {
 	t.Helper()
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{

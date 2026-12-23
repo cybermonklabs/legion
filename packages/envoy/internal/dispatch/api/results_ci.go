@@ -110,9 +110,9 @@ const (
 // ciRunCompleted is the status of a check run that has concluded.
 const ciRunCompleted = "completed"
 
-// resultsCaller separates an API route's CI results reads from its other GitHub calls. A caller
+// ResultsCaller separates an API route's CI results reads from its other GitHub calls. A caller
 // that already has a narrower kind, such as the merge bot, keeps that kind.
-const resultsCaller = "results"
+const ResultsCaller = "results"
 
 // ciOKEvidenceEndText is contracts.CIOKEvidenceEnd, from which a ci-ok run proves no check, as the
 // route descriptions write it: 2026-12-19T02:00:00Z.
@@ -152,7 +152,7 @@ type ciRun struct {
 // issue at all.
 func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock, snapshot *ciSnapshotEvidence) (map[string]map[ciHeadKey]*model.CheckCI, int, error) {
 	if githubrate.CallerOf(ctx) == GitHubCaller {
-		ctx = githubrate.WithCaller(ctx, resultsCaller)
+		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
 	var proved []provedCI
 	for index := range checks {

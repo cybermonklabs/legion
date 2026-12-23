@@ -13,22 +13,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// merges.go owns what Dispatch knows of the merge of an issue's work: which merged pull
-// requests are an issue's, in its own repository and in a repository it links one in, newest
-// merge first (MergeOfIssue, MergeIn); which merged pull requests landed a branch on the base it
-// merged into (LandingOf); one merged pull request by its number (MergedPullRequestOf); and
-// whether a commit's history holds a merge commit (CommitHolds).
-// The results read (api/results_merge.go) chooses from these the merge each branch a check is
-// compared with must hold, and holds no store or GitHub read of its own.
-
 // MergedPullRequest is one merged pull request as pull_request_heads stores it: what a reader
 // needs to name the merge it made and to order it among others. HeadSHA is its final head, the
 // commit the merge commit merged. MergeCommitSHA is "" where no write has carried it yet, and
-// MergedAt nil where no write has carried the time. AttributionRule is the row's attribution_rule.
-// Proven is whether its credit is proven (headProven); MergeIn answers every row it finds by a
-// link proven (mergeInQuery). Incomplete is the stamp of the read that left the row's attribution
-// incomplete, or that stamped such a row read (MarkPullRequestHeadChecked), zero where the row
-// holds none.
+// MergedAt nil where no write has carried the time, which a reader that orders two or more such
+// rows refreshes first (api's fillMergeTimes). AttributionRule is the rule that last judged the
+// row: the reconcile offers a row an older rule judged once more, and also, whatever its rule, one
+// that a write left unread (UpsertPullRequestHead, ListStalePullRequestHeads). Proven is whether
+// its credit is proven (headProven); MergeIn answers every row it finds by a link proven
+// (mergeInQuery). Incomplete is the stamp of the read that left the row's attribution incomplete,
+// or that stamped such a row read (MarkPullRequestHeadChecked), zero where the row holds none.
 type MergedPullRequest struct {
 	Repo            string
 	Number          int
@@ -47,14 +41,12 @@ func (pull MergedPullRequest) MergeTime() MergeTime {
 	return MergeTime{Repo: pull.Repo, Number: pull.Number, MergedAt: pull.MergedAt, AttributionRule: pull.AttributionRule}
 }
 
-// mergedColumns are the columns every read of merged rows here takes, in readMerged's order, but
-// the last, whether the row is proven, which mergedRow adds over the relation itself and a read
-// that finds rows by a link answers true (mergeInQuery).
+// mergedColumns are every column readMerged reads but the last, whether the row is proven, which
+// mergedRow adds over the relation itself and a read that finds rows by a link answers true
+// (mergeInQuery).
 const mergedColumns = `repo, number, base_ref, head_sha, merge_commit_sha, merged_at, attribution_rule, ` +
 	`attribution_incomplete_by, attribution_incomplete_cause, attribution_incomplete_at`
 
-// mergedRow is mergedColumns and the row's proven flag (headProven), over the relation
-// pull_request_heads.
 var mergedRow = mergedColumns + `, ` + headProven("pull_request_heads")
 
 // NewestMergeFirst orders merged rows by merge time, latest first, with missing times last.
@@ -63,8 +55,6 @@ var mergedRow = mergedColumns + `, ` + headProven("pull_request_heads")
 // event's updated_at, which an edit of a pull request that merged earlier moves past a later merge.
 const NewestMergeFirst = `merged_at desc nulls last, number desc, repo`
 
-// readMerged runs query, which selects mergedColumns, and reads its rows; what names them in an
-// error.
 func readMerged(ctx context.Context, q store.Queryer, answers HeadAnswers, what string, statement headsStatement, parameters ...any) ([]MergedPullRequest, error) {
 	query, args := statement.query(answers, parameters...)
 	rows, err := q.Query(ctx, query, args...)
@@ -150,11 +140,6 @@ var mergedPullRequestOfQuery = `
 
 var mergedPullRequestRead = newHeadsStatement("", mergedPullRequestOfQuery, 2, "")
 
-// headForRefresh is the current request's row that a writer's unreadable refresh would stamp.
-// It uses the same head relation as every comparison, including earlier local learning. The row
-// carries its attribution, its completeness, its proof (attribution_complete, stampedProof),
-// whether the whole-read trigger judges it (stampedProof.judged) and the stamp of the read that
-// left it incomplete.
 func headForRefresh(ctx context.Context, q store.Queryer, repo string, number int, answers HeadAnswers) (PullRequestHead, bool, error) {
 	query, args := headForRefreshRead.query(answers, repo, number)
 	var head PullRequestHead
@@ -212,19 +197,18 @@ func (a HoldAnswer) String() string {
 // CommitHolds answers whether commit's history holds merge, in repoFull, the repository of the
 // commit. A stored answer answers first; else GitHub's compare of commit with merge
 // (githubapp.Client.CommitOnBranch with commit as its base side: `behind` and `identical` say the
-// commit holds the merge) is asked, and a writer's read stores its answer in commit_holds, kept for
-// good, a no as a yes is, since two commits never change; a read-only caller's answer is stored
-// nowhere (readOnly), and a store that fails is logged and stores nothing (storeCommitHolds).
-// GitHub's 422 `not_available`, a diff it cannot build, is such a no, which CommitOnBranch answers
-// as it answers `ahead`. A read that fails is stored nowhere and answers HoldUnknown, so the next
-// read asks GitHub again: a 403 or a 404 (the App cannot read the repository, or the repository
-// does not hold one of the commits) as a rate limit, a 5xx or a timeout does. The repository is
-// lowercased in the key, as branch_commits keys its own (readBranchCommit), since one repository
-// reaches here under GitHub's spelling and under the lowercased one an issue's repository is stored
-// under. The error is why the answer is HoldUnknown: GitHub's failure, the token mint's, a name
-// GitHub's names do not allow, the GitHub deadline's or the caller's end. It is nil beside every
-// other answer; pairFailure reads from it whether the failure is the pair's. The compare is one
-// call (askCommitHolds), after the token mint, which takes no call slot.
+// commit holds the merge) is asked, and its answer stored in commit_holds and kept for good, a no
+// as a yes is, since two commits never change. GitHub's 422 `not_available`, a diff it cannot
+// build, is such a no, which CommitOnBranch answers as it answers `ahead`. A read that fails is
+// stored nowhere and answers HoldUnknown, so the next read asks GitHub again: a 403 or a 404 (the
+// App cannot read the repository, or the repository does not hold one of the commits) as a rate
+// limit, a 5xx or a timeout does. The repository is lowercased in the key, as branch_commits keys
+// its own (readBranchCommit), since one repository reaches here under GitHub's spelling and under
+// the lowercased one an issue's repository is stored under. The error is why the answer is
+// HoldUnknown: GitHub's failure, the token mint's, a name GitHub's names do not allow, the GitHub
+// deadline's or the caller's end. It is nil beside every other answer; pairFailure reads from it
+// whether the failure is the pair's. The compare is one call (askCommitHolds), after the token
+// mint, which takes no call slot.
 func (c *Branches) CommitHolds(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
 ) (HoldAnswer, error) {
@@ -255,31 +239,16 @@ func (c *Branches) CommitHolds(
 	return holdAnswerOf(holds), nil
 }
 
-// askCommitHolds is GitHub's compare of commit with merge in owner/repo (CommitHolds), one call
-// (askGitHub).
 func askCommitHolds(ctx context.Context, client *githubapp.Client, token, owner, repo, commit, merge string) (bool, error) {
 	return askGitHub(ctx, func(call context.Context) (bool, error) {
 		return client.CommitOnBranch(call, token, owner, repo, commit, merge)
 	})
 }
 
-// pairFailure reports whether err, the failure CommitHolds answers beside HoldUnknown, is the
-// pair's, so that only the read of the deploy's commit can say whose failure it is
-// (firstHoldingDeploy). It reads the tag githubapp.Client.CommitOnBranch puts on the pair's
-// failures, githubapp.ErrCompareNotFound, and classes nothing itself: CommitOnBranch decides how
-// GitHub's answer to the compare is classed. Every failure without that tag is the repository's,
-// the compare's and those of the reads before it (repositoryRead's) alike. GitHub's 422
-// `not_available` is no failure but an answer, "does not hold", so it never reaches here.
 func pairFailure(err error) bool {
 	return errors.Is(err, githubapp.ErrCompareNotFound)
 }
 
-// storeCommitHolds stores GitHub's answer for one pair, whether commit's history holds merge in
-// repoFull, in commit_holds under the repository in lower case, checked at now, and keeps it for
-// good: a pair that already has an answer keeps it. It is the one write of commit_holds, for the
-// compare's answer (CommitHolds) and for the attribution step's proof that the repository does not
-// hold commit (firstHoldingDeploy, from readDeployCommit's deployCommitAbsent). A write that fails
-// is logged and stores nothing, so the next read of the pair asks GitHub again.
 func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, merge string, holds bool, now time.Time) {
 	if _, err := pool.Exec(ctx, `
 		insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
@@ -290,7 +259,6 @@ func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, m
 	}
 }
 
-// holdAnswerOf is GitHub's yes or no as a HoldAnswer.
 func holdAnswerOf(holds bool) HoldAnswer {
 	if holds {
 		return Holds

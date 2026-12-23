@@ -24,7 +24,7 @@ A merge bot gate read, which has no request, makes an id of its own where a requ
 Where Dispatch reads results through the secrets broker, a request whose work takes a broker token for GitHub writes one too.
 
 `log_id` is on the request line, on the lines a results read writes through its own logger, and on the `dispatch: broker-backed GitHub token used` and `dispatch: broker-backed GitHub comparison answered` lines (`packages/envoy/cmd/dispatch/README.md`), and on no other line.
-A result's record writes its lines through slog's default logger, so none of them carries it.
+A result's record writes its own lines through slog's default logger, so none of them carries it, except, where Dispatch reads results through the secrets broker, its broker-backed lines: those of its check that the repository holds the commit, before the write, and those of its read-through.
 A results read's own lines include `dispatch: a results read's history read stopped at the results history deadline`, at INFO, which names a history read the read's GitHub deadline stopped: its `dependency`, `issue`, `repo`, `number` and `head`, `calls`, the pages it held a repository token for, each counted once however many tries it took, `pages_left`, its comparison's pages it had not read (`-1` where the comparison's first page had not answered), `github_wait_ms`, the time its calls waited on GitHub, `results_slot_wait_ms`, the time the read waited for its results slot, `error`, and `load_id` where the read was waiting on the process's load of a history at GitHub's cap, which goes on reading it.
 Delivery's lines of the attributions a results read makes go through the read's logger too, the first three `read_id` lines below among them.
 

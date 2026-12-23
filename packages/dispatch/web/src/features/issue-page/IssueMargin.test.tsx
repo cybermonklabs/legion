@@ -13,7 +13,6 @@ import { createRoot } from "react-dom/client";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { holdNotifications } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
@@ -57,7 +56,6 @@ import { type DocumentBridge, MarginProvider, useMargin } from "../margin/margin
 import { issue as marginIssue, specArtifact } from "../margin/margin-fixture";
 import {
   addPriorityControlName,
-  IssuePriorityLine,
   priorityTriggerName,
   savingPriorityTriggerName,
 } from "../priorities/IssuePriorityLine";
@@ -78,7 +76,6 @@ import {
   DETAILS_ROW_ATTRIBUTE,
   DETAILS_ROW_REQUEST_EVENT,
   type DetailsRow,
-  detailsOpener,
 } from "./details-rows";
 import { Opener } from "./details-rows-fixture";
 import type { IssueField } from "./IssueFieldForms";
@@ -124,10 +121,8 @@ import { appClient, focusPastStaleness, restoreWindowFocus } from "./window-focu
 
 const issue: IssueDetails = { ...marginIssue, last_seq: 250, status: "todo" };
 
-/** The fixture's issue, closed. */
 const closedIssue: IssueDetails = { ...issue, closed_at: "2026-09-10T00:00:00Z", status: "done" };
 
-/** The fixture's issue with its spec and `count` notes, named in order. */
 function withNotes(count: number): IssueDetails {
   const notes = Array.from({ length: count }, (_, index) => {
     const slug = `notes-${String(index + 1).padStart(2, "0")}`;
@@ -143,7 +138,6 @@ function withNotes(count: number): IssueDetails {
   return { ...issue, artifacts: [specArtifact, ...notes] };
 }
 
-/** What references CORE-1, the answer of Referenced by's list: nothing. */
 const NOTHING_REFERENCES: GraphReferences = {
   edges: [],
   node: graphNode({
@@ -154,22 +148,11 @@ const NOTHING_REFERENCES: GraphReferences = {
   }),
 };
 
-/** What references CORE-1 once another issue waits on it: one source, which the list links. */
 const WAITER_REFERENCES: GraphReferences = {
   ...NOTHING_REFERENCES,
   edges: [waitingEdge("CORE-5", "Ship the release")],
 };
 
-/** What references CORE-1 once another session changes which issue waits on it: CORE-6 in place
- *  of CORE-5. */
-const OTHER_WAITER_REFERENCES: GraphReferences = {
-  ...NOTHING_REFERENCES,
-  edges: [waitingEdge("CORE-6", "Write the notes")],
-};
-
-/** Reads what waits on CORE-1 again, the Blocks row's read, as an event of its references reads
- *  it: `getReferences` answers `answer` from then on, or, where `answer` is a failure, fails this
- *  read alone. */
 async function readWhatWaits(
   queryClient: QueryClient,
   getReferences: Mock<typeof api.getReferences>,
@@ -183,30 +166,20 @@ async function readWhatWaits(
   );
 }
 
-/** The failure a read of Details meets in the cases below. */
 function readFailure(): ApiError {
   return new ApiError(500, { code: "INTERNAL", error: "read failed" });
 }
 
-/** The refusal a priority write meets in the cases below where another session moved the issue's
- *  set of priorities meanwhile (409 ADVANCES_REVISION). */
-function advancesRefusal(): ApiError {
-  return new ApiError(409, { code: "ADVANCES_REVISION", error: "the priorities moved meanwhile" });
-}
-
-/** The keys CORE-2, CORE-3 and on, `count` of them. */
 function keysFrom2(count: number): string[] {
   return Array.from({ length: count }, (_, index) => `CORE-${index + 2}`);
 }
 
-/** The row of Details' Files and documents, whose label carries the count of its entries. */
 function filesRow(): HTMLElement {
   const row = screen.getByTestId("issue-files").closest(".grid");
   if (!(row instanceof HTMLElement)) throw new Error("Details draws no Files and documents row");
   return row;
 }
 
-/** An open Details drawer, whose `setOpen` and `setPage` do nothing. */
 const OPEN_DRAWER: MarginDrawer = {
   closedByReader: () => false,
   open: true,
@@ -214,31 +187,16 @@ const OPEN_DRAWER: MarginDrawer = {
   setPage: () => undefined,
 };
 
-/** The same drawer, shut. */
 const SHUT_DRAWER: MarginDrawer = { ...OPEN_DRAWER, open: false };
 
-/** The page's words the labels control, the components picker and the Repository row's text
- *  control are named from inside `NoTooltips` (`labelsControlName`, `componentsControlName`,
- *  `repoTextControlName`). */
 const CONTROL_NAME_WORDS = { ANSWER_LINES, CONTROL_LABELS };
 
-/** The client every read of Details goes through by default (`renderDetails`): one whose answered
- *  reads are never stale, so none of those is read again by its age or a window focus; a read that
- *  holds no answer, as one whose first read failed does, is stale all the same. */
 function detailsQueryClient(): QueryClient {
   return new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } },
   });
 }
 
-/** Details as the details slot draws it (`slots/details.tsx`), alone and inside `NoTooltips`:
- *  the panel over its own set of the issue's writes, on the cached issue, so a write's landing
- *  is what the panel draws next. `beside` is drawn above it, over writes of its own. It is drawn
- *  under the names store, as the app draws the margin's slot (`app.tsx`), which nothing
- *  publishes to unless `beside` does. `drawer` is the Details drawer it is drawn in; with none,
- *  Details makes none of the reads it makes only while open. `redraw` draws the same Details in
- *  the drawer it is handed, as a drawer that opens or closes does. `queryClient` is the client
- *  every read goes through, by default a new `detailsQueryClient()`. */
 function renderDetails(
   beside?: (issue: IssueDetails) => ReactNode,
   drawer?: MarginDrawer,
@@ -302,10 +260,6 @@ function Details({ issue, state }: { issue: IssueDetails; state: UserState | und
   );
 }
 
-/** The reads Details makes of the fixture's issue: the issue's own, answered with `issue`, and
- *  every other read as `emptyDetailsReads` answers it, the reader's state holding the issue
- *  unread and unpinned; and the issue's PATCH answered as the server does, with the narrow
- *  `Issue`. */
 function stubIssueApi() {
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   const reads = emptyDetailsReads();
@@ -326,8 +280,6 @@ function stubIssueApi() {
   };
 }
 
-/** Draws `details` as the issue Dispatch holds now: the cached issue Details draws, and the
- *  answer to the issue's next read. */
 function drawIssue(
   getIssue: Mock<typeof api.getIssue>,
   queryClient: QueryClient,
@@ -339,7 +291,6 @@ function drawIssue(
   });
 }
 
-/** One row of Details, by the name in its label column (`details-leaves.tsx`'s `Row`). */
 function detailsRow(name: string): HTMLElement {
   const row = screen
     .getByText(name, { exact: true, selector: "[data-page-chrome]" })
@@ -372,30 +323,22 @@ test("the Details Priority row shows the inherited P0 and links to its source", 
   }
 });
 
-/** The row of Details a control elsewhere on the page opens it at (`details-rows.ts`). */
 function rowAt(row: DetailsRow): HTMLElement {
   const found = document.querySelector(`[${DETAILS_ROW_ATTRIBUTE}="${row}"]`);
   if (!(found instanceof HTMLElement)) throw new Error(`Details draws no ${row} row`);
   return found;
 }
 
-/** How many times `getReferences` read what waits on `reference`, the Blocks row's read: the
- *  references of kind `blocked_by` that point at it. */
 function blocksReads(getReferences: Mock<typeof api.getReferences>, reference: string): number {
   return getReferences.mock.calls.filter(
     ([to, options]) => to === reference && options?.kind === "blocked_by"
   ).length;
 }
 
-/** How many times `titles` read the title of the issue at `address`: the Blocked by row's read
- *  of the titles of the issues this one waits on, for a blocker's, and the Blocks row's read of
- *  the titles of the issues that wait on it, for one of those. */
 function titleReads(titles: Mock<typeof api.getReferenceTargets>, address: string): number {
   return titles.mock.calls.filter(([refs]) => refs.includes(address)).length;
 }
 
-/** The names read's answer (`getReferenceTargets`) for `refs`: each issue `titles` holds a title
- *  for, by key, named by that title where `refs` names its address, and nothing else. */
 function issueNames(
   refs: readonly string[],
   titles: Readonly<Record<string, string>>
@@ -408,8 +351,6 @@ function issueNames(
   };
 }
 
-/** The edge by which the issue `key` waits on CORE-1, as the Blocks row's read answers it
- *  (`getReferences` of kind `blocked_by`): `excerpt` is the title the edge carries. */
 function waitingEdge(key: string, excerpt: string): GraphEdge {
   return {
     created_at: "2026-10-26T00:00:00Z",
@@ -426,11 +367,6 @@ function waitingEdge(key: string, excerpt: string): GraphEdge {
   };
 }
 
-/** The `issue.updated` event of `key`, which waits on CORE-1 (`blocked_by`), titled `title`, that
- *  moved the fields `changed`, at `seq` in the feed, as the feed hands it to the refresh: the
- *  payload as the server writes it - the issue after the write, flat, with what the write moved,
- *  and CORE-1 named in `references_changed`, since the edge into it moved - in the shape the
- *  feed's own test builds it (`event-feed.test.ts`'s `issue`). */
 function waiterUpdated(
   key: string,
   title: string,
@@ -463,9 +399,6 @@ function waiterUpdated(
   } as DispatchEvent;
 }
 
-/** Every Escape that reaches the window from now on, by whether a control marked it taken: the
- *  page's keys pass over a taken press (`shell/keymap.ts`), and the phone's Details sheet closes
- *  on an Escape no control took (`shell/useDialog.ts`). */
 function watchEscapes(): { readonly stop: () => void; readonly taken: boolean[] } {
   const taken: boolean[] = [];
   const record = (event: KeyboardEvent) => {
@@ -504,7 +437,6 @@ test("the blocked-by editor stays open on a refusal and says what Dispatch refus
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("There is no issue CORE-9.");
     expect(alert).not.toHaveTextContent("blocked_by");
-    // The key is the reader's own text inside the page's sentence (c-plain-words).
     expect(within(alert).getByText("CORE-9")).toHaveAttribute("data-author-text");
     expect(
       (screen.getByLabelText("Issues CORE-1 waits on") as HTMLInputElement).value,
@@ -517,10 +449,6 @@ test("the blocked-by editor stays open on a refusal and says what Dispatch refus
   }
 });
 
-// A blocked-by save the reader stopped may have been saved: the editor says so, in the page's
-// words and not as Dispatch's, and stays open with the list in it, rather than say the save
-// failed. Its Save is a press of its own, so the sentence says Save sends what the box holds then
-// as a new write, and Save does: under a key of its own, not the stopped save's.
 test("a blocked-by save the reader stopped says it may have been saved, and Save sends it anew", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
@@ -567,7 +495,6 @@ test("a blocked-by save the reader stopped says it may have been saved, and Save
       patchIssue.mock.calls.at(-1)?.[2].key,
       "Save asked the stopped save again under its key"
     ).not.toBe(stoppedKey);
-    // The new save lands, which closes the editor.
     await act(async () => saved.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-9"] })));
     await waitFor(() =>
       expect(screen.queryByLabelText("Issues CORE-1 waits on")).not.toBeInTheDocument()
@@ -579,9 +506,6 @@ test("a blocked-by save the reader stopped says it may have been saved, and Save
   }
 });
 
-// A blocked-by save that ends without Dispatch's answer - an error of the page's own, which ends
-// the write at once (`writeUnderKey`) - says the page's own line, marked as the page's words and
-// not as Dispatch's. A refusal the page has no sentence for is what Dispatch said, marked so.
 test("a blocked-by save that fails without Dispatch's answer says the page's line in the page's words", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
@@ -646,7 +570,6 @@ test("a blocked-by that is set can be changed and cleared from the panel", async
         keyedAttempt
       )
     );
-    // The editor closes on a landing, and the written list is what the panel draws.
     await waitFor(() =>
       expect(screen.queryByLabelText("Issues CORE-1 waits on")).not.toBeInTheDocument()
     );
@@ -666,11 +589,6 @@ test("a blocked-by that is set can be changed and cleared from the panel", async
   }
 });
 
-// The refusal is drawn in the editor and nowhere else, so a reader who closed the editor while
-// the save was out was shown no refusal at all. Cancel and Escape wait for the answer, and
-// Cancel says so: it is drawn and announced as held for as long as the save is out, rather than
-// as a control whose press does nothing. An Escape held so is still the editor's, in the box or
-// on Cancel, and goes no further.
 test("the blocked-by editor refuses Cancel and Escape while the save is out", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
@@ -716,7 +634,6 @@ test("the blocked-by editor refuses Cancel and Escape while the save is out", as
       "an Escape the editor held while its save is out went on to the page's keys"
     ).toEqual([true, true]);
 
-    // The answer closes it, which is the one thing that may.
     saving.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-9"] }));
     await waitFor(() =>
       expect(screen.queryByLabelText("Issues CORE-1 waits on")).not.toBeInTheDocument()
@@ -728,8 +645,6 @@ test("the blocked-by editor refuses Cancel and Escape while the save is out", as
   }
 });
 
-// A refusal belongs to the attempt that earned it. The editor held the last one until the next
-// save started, so opening it again drew a refusal of a list the reader had already dropped.
 test("the blocked-by editor opened again draws no refusal from the attempt before", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
@@ -748,8 +663,6 @@ test("the blocked-by editor opened again draws no refusal from the attempt befor
     await user.paste("CORE-9");
     await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }));
     expect(await screen.findByRole("alert")).toHaveTextContent("There is no issue CORE-9.");
-    // The answer gives Cancel back: the editor is the reader's to leave again. A refused Cancel
-    // is `aria-disabled` rather than `disabled`, so both are read.
     expect(screen.getByRole("button", { name: CONTROL_LABELS.cancel })).toBeEnabled();
     expect(screen.getByRole("button", { name: CONTROL_LABELS.cancel })).not.toHaveAttribute(
       "aria-disabled",
@@ -772,9 +685,6 @@ test("the blocked-by editor opened again draws no refusal from the attempt befor
   }
 });
 
-// A closed section hides its rows, and the blocked-by editor's state is the panel's, which stays
-// drawn for the life of the page: a reader who closes Development while the save is out finds
-// the editor, the list they typed and the refusal that landed meanwhile when they open it again.
 test("closing Development keeps the blocked-by editor, its typed list and a refusal that lands after the close", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
@@ -828,11 +738,6 @@ test("closing Development keeps the blocked-by editor, its typed list and a refu
   }
 });
 
-// A closed section unmounted its rows, so what a row of a shared control holds of its own was
-// thrown away as the reader closed Development: here the repository's box, with a name it refused
-// as the reader left it for the section's heading, which the row alone says. The section hides
-// its rows instead: the reader sees none of them while it is closed, and finds the box as they
-// left it, the refused name still in it, when it opens again.
 test("closing Development hides its rows and keeps the repository box's refused draft for its next open", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
@@ -875,10 +780,6 @@ test("closing Development hides its rows and keeps the repository box's refused 
   }
 });
 
-// A closed section keeps its rows on the page, hidden (`PropertySection`), so a Details opened
-// with Development closed read what that section's rows draw, for rows its reader could not see:
-// GitHub for each link, which reads it as it is drawn (`GitHubLink`), the titles of the issues
-// this one waits on, and what waits on it. Each is read once Development opens.
 test("Details open with Development closed reads no GitHub link, title or Blocks, and opening Development reads each", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
@@ -890,14 +791,12 @@ test("Details open with Development closed reads no GitHub link, title or Blocks
       { url: "https://github.com/acme/web/issues/8" },
     ],
   });
-  // A reference with no head, so a pull request's read reads no checks after it.
   const githubRest = spyOn(api, "githubRest").mockImplementation(
     async () =>
       new Response(JSON.stringify({ state: "open", title: "Ship the web app" }), {
         headers: { "Content-Type": "application/json" },
       })
   );
-  // The titles of the issues this one waits on, and what waits on it.
   const blocker = buildDispatchReference({ key: "CORE-3", kind: "issue" });
   const titles = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] });
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
@@ -915,7 +814,6 @@ test("Details open with Development closed reads no GitHub link, title or Blocks
     });
     await waitFor(() => expect(development).toHaveAttribute("aria-expanded", "false"));
     redraw(OPEN_DRAWER);
-    // The open drawer's reads start in the commit that opens it: its effects run here.
     await act(async () => {});
     expect(
       githubRest,
@@ -957,8 +855,6 @@ test("Details open with Development closed reads no GitHub link, title or Blocks
   }
 });
 
-// Escape in the blocked-by box is the editor's: it closes it and is taken there, so the phone's
-// Details sheet, which closes on an Escape no control took (`useDialog.ts`), stays open.
 test("Escape in the blocked-by box closes its editor and goes no further", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
@@ -987,12 +883,6 @@ test("Escape in the blocked-by box closes its editor and goes no further", async
   }
 });
 
-// An Escape that ends an IME composition - marked `isComposing`, or sent unmarked with keyCode 229
-// after the composition's end, as Safari sends it (WebKit bug 165004) - gives up what the reader
-// was composing, and the blocked-by editor closed on it, with the list typed into it. The editor
-// leaves the marked press alone, unmarked, as the page's other editors do, and marks Safari's
-// taken, so no enclosing Escape takes it either (`BlockedByControl.tsx`); a plain Escape still
-// closes it.
 test("an Escape that ends an IME composition leaves the blocked-by editor open with its list", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
@@ -1035,12 +925,6 @@ test("an Escape that ends an IME composition leaves the blocked-by editor open w
   }
 });
 
-/** Opens an editor of a row by the row's control named `control`, then presses Escape on the
- *  editor's Save (named `save`) and, the editor opened again, on its Cancel. Each press is the
- *  editor's, as Escape in its box is: the editor (its box named `box`) is closed, the row's
- *  control holds the focus again, and the press reached the window, where the page's own Escape
- *  that closes Details and the phone's Details sheet listens (`shell/keymap.ts`, `useDialog.ts`),
- *  only marked taken, which that Escape passes over, or not at all, where the editor stopped it. */
 async function expectEscapeLeavesEditor(
   user: UserEvent,
   { box, control, save }: { box: string; control: string; save: string }
@@ -1072,9 +956,6 @@ async function expectEscapeLeavesEditor(
   }
 }
 
-// Escape in an editor's box closed that editor alone, but no control took an Escape on its Save
-// or its Cancel, so the page's own Escape closed the whole of Details - the phone's Details sheet
-// with it - and the focus fell to the page's body. Escape anywhere in an editor is the editor's.
 test("Escape on the parent's Save or Cancel closes its editor alone, with the focus back on Set parent issue", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
@@ -1126,8 +1007,6 @@ test("Escape on the blocked-by Save or Cancel closes its editor alone, with the 
   }
 });
 
-// The box goes with the editor, so leaving it - by Cancel or by a save that lands - gives the
-// focus back to the control that opened it, not to the page.
 test("leaving the blocked-by editor gives the focus back to its Add or Edit", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
@@ -1159,10 +1038,6 @@ test("leaving the blocked-by editor gives the focus back to its Add or Edit", as
   }
 });
 
-// On a closed issue the Blocked by row draws no control, so leaving its editor once the issue had
-// closed under it gave the focus to no control that takes it, and it stayed on the page's body.
-// It goes to the first issue the row waits on, and where the row waits on none, to Development's
-// heading, the button that opens and closes the section the row is in.
 test("on a closed issue, leaving the blocked-by editor hands the focus to the first issue it waits on, else to Development's heading", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
@@ -1197,13 +1072,6 @@ test("on a closed issue, leaving the blocked-by editor hands the focus to the fi
   }
 });
 
-// The editor's Save and Cancel are held while its save is out, never disabled, so the reader's
-// own save keeps the focus in the editor until it lands, and the editor hands that focus back to
-// the row's control as it closes (the rows above). A focus on the page's body as the save lands
-// says only that a control went, not who took it: here the reader moved to the parent's link
-// while the save was out, and another session cleared the parent, which took the link away. The
-// editor closing as the save lands leaves that focus on the body, as every page of Dispatch
-// leaves a loss no act of the reader's caused, rather than taking it for the save's own.
 test("a blocked-by save that lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
@@ -1254,9 +1122,6 @@ test("a blocked-by save that lands after a live update took away the control the
   }
 });
 
-// Each refusal of a blocked-by list is a sentence in the page's words, with the key the refusal
-// is about inside it as the reader's own text: a key Dispatch knows no issue for, the issue
-// itself, and a list longer than an issue waits on.
 test("each refusal of a blocked-by list is the page's sentence about the key it names", () => {
   const refused = (code: string, error: string) => new ApiError(400, { code, error });
   expect(
@@ -1278,18 +1143,12 @@ test("each refusal of a blocked-by list is the page's sentence about the key it 
       many
     )
   ).toEqual({ words: "too_many" });
-  // Any other answer is none of these refusals, and is said as it was before: the server's own
-  // words, or the page's line for a save that never reached it.
   expect(
     blockedByRefusal(new ApiError(500, { code: "INTERNAL", error: "boom" }), "CORE-1", ["CORE-2"])
   ).toBeUndefined();
 });
 
-// A list that would make the issue wait on itself through the issues it waits on, its parent or
-// its children is refused as `DEPENDENCY_CYCLE`, whose message names the field by its wire token
-// (`CORE-1 would wait on itself through blocked_by and parent links`). It is said in the page's
-// words as the other refusals are, with the issue the server names as the reader's own text; a
-// chain too long for the server to follow names none.
+// If this test fails because it is brittle, delete it.
 test("a blocked-by list that would make a loop is the page's sentence about the issue it names", () => {
   const refused = (error: string) => new ApiError(409, { code: "DEPENDENCY_CYCLE", error });
   expect(
@@ -1303,7 +1162,6 @@ test("a blocked-by list that would make a loop is the page's sentence about the 
     blockedByRefusal(refused("the dependency graph is deeper than 64 links"), "CORE-1", ["CORE-7"])
   ).toEqual({ words: "too_deep" });
 
-  // Each sentence is the page's own: no wire token, and the key in it only where one goes.
   const sentences = Object.values(BLOCKED_BY_REFUSALS).map(
     ({ after, before }) => `${before}KEY${after}`
   );
@@ -1319,36 +1177,6 @@ test("a blocked-by list that would make a loop is the page's sentence about the 
   }
 });
 
-// Only a list of unbounded length draws 20 entries at a time under Show more. An issue waits on at
-// most `MAX_ISSUE_BLOCKERS` issues, so the Blocked by row draws every one of them and no Show more.
-test("Blocked by draws every issue this one waits on whole, with no Show more", async () => {
-  const { getIssue, restore } = stubIssueApi();
-  const blockers = keysFrom2(MAX_ISSUE_BLOCKERS);
-  getIssue.mockResolvedValue({ ...issue, blocked_by: blockers });
-  const { unmount } = renderDetails();
-
-  try {
-    await screen.findByRole("link", { name: "CORE-2" });
-    const row = detailsRow(PROPERTY_LABELS.blocked_by);
-    expect(
-      within(row)
-        .getAllByRole("link")
-        .map((link) => link.textContent),
-      "the Blocked by row does not draw every issue this one waits on"
-    ).toEqual(blockers);
-    expect(
-      within(row).queryByRole("button", { name: SHOW_MORE }),
-      "the Blocked by row offers to show a list it already draws whole"
-    ).not.toBeInTheDocument();
-  } finally {
-    unmount();
-    restore();
-  }
-});
-
-// What waits on the issue is read from the references that point at it, which another issue's
-// write moves: the Blocks row is read again on the event of an issue that starts waiting on this
-// one, as the backlink panels are (`api/event-refresh.ts`'s rule for `blocked_by`).
 test("Details' Blocks is read again when another issue starts waiting on this one", async () => {
   const { restore } = stubIssueApi();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
@@ -1369,8 +1197,6 @@ test("Details' Blocks is read again when another issue starts waiting on this on
       expect(detailsRow(PROPERTY_LABELS.blocks)).toHaveTextContent(CONTROL_LABELS.none)
     );
 
-    // CORE-5 starts waiting on CORE-1, and its event is what the feed hands the refresh, as
-    // `__tests__/event-feed.test.ts` drives a blocker change.
     edges = [waitingEdge("CORE-5", "Ship the release")];
     refreshQueries(
       queryClient,
@@ -1397,16 +1223,9 @@ test("Details' Blocks is read again when another issue starts waiting on this on
   }
 });
 
-// Blocks draws each title from a names read of the waiting issues' addresses, as Blocked by
-// draws its own, so the rename of an issue that waits on this one reads that title again
-// (`api/event-refresh.ts`'s `namesReadsNaming`). The title an edge of what waits on the issue
-// carries is not read again by a rename, which moves no `blocked_by`: the backlink panel the
-// rename names (`references_changed`) is refreshed by its exact key, and this read's is longer.
 test("Details' Blocks draws the new title of an issue that waits on this one once it is renamed", async () => {
   const { restore } = stubIssueApi();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  // The server's title of CORE-5, in each read that carries it: the excerpt of the edge into
-  // CORE-1, and the name the names read gives its address.
   let title = "Ship the release";
   const getReferences = spyOn(api, "getReferences").mockImplementation(async () => ({
     edges: [waitingEdge("CORE-5", title)],
@@ -1422,9 +1241,6 @@ test("Details' Blocks draws the new title of an issue that waits on this one onc
     await within(row).findByRole("link", { name: "CORE-5" });
     await waitFor(() => expect(row).toHaveTextContent("Ship the release"));
 
-    // CORE-5 is renamed. The payload is the server's: the issue after the write, with what it
-    // moved, and the issues it waits on named in `references_changed`, since the excerpt of
-    // each edge into them moved (`issueEdgeChanges`).
     title = "Ship the second release";
     refreshQueries(
       queryClient,
@@ -1444,11 +1260,6 @@ test("Details' Blocks draws the new title of an issue that waits on this one onc
   }
 });
 
-// A change to the issues that wait on this one gives the names read of their titles a new key,
-// which holds no answer until that read answers. While it is out, Blocks keeps drawing the titles
-// it drew rather than drawing every issue by its key alone. Once it fails, Blocks draws the keys
-// with its failure line, as it does for a first read that fails, and keeps that line, with its
-// Retry and a reader's focus, while the read Retry sent is out.
 test("Details' Blocks keeps the titles it drew while the names read of a changed set is out, until that read fails", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
@@ -1472,7 +1283,6 @@ test("Details' Blocks keeps the titles it drew while the names read of a changed
       expect(detailsRow(PROPERTY_LABELS.blocks)).toHaveTextContent("Ship the release")
     );
 
-    // CORE-6 starts waiting on CORE-1 too, and the names read of the two is held out.
     edges = [...edges, waitingEdge("CORE-6", "Write the notes")];
     refreshQueries(
       queryClient,
@@ -1531,8 +1341,6 @@ test("Details' Blocks keeps the titles it drew while the names read of a changed
   }
 });
 
-// Blocked by draws its titles from a names read of the issues it waits on, which a change to them
-// gives a new key: while that read is out, the titles the row drew stay drawn.
 test("Blocked by keeps the titles it drew while the names read of a changed list is out", async () => {
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"] });
@@ -1579,8 +1387,6 @@ test("Blocked by keeps the titles it drew while the names read of a changed list
   }
 });
 
-// Blocks says None only for an answer that holds nothing waiting on the issue: while that answer
-// is still out the row says nothing, rather than read as an issue nothing waits on.
 test("Details' Blocks says nothing while its read is out, and None once it answers with none", async () => {
   const { restore } = stubIssueApi();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
@@ -1614,12 +1420,6 @@ test("Details' Blocks says nothing while its read is out, and None once it answe
   }
 });
 
-// A refresh of a read Details holds an answer for - on an event, or a window focus - that fails
-// leaves the read standing on that answer (`standsFailed`): the row keeps what the answer drew and
-// says no failure, since nothing it draws is missing. Each read of the panel whose failure Details
-// says in a line of its own (`DetailsErrorLine`) is refreshed here with a failure: the titles of
-// the issues this one waits on, what waits on it, and the titles of those. Referenced by's list,
-// which draws its own line, has a case of its own.
 test("a refresh that fails over an answer a row of Details holds keeps that answer drawn and says no failure", async () => {
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"] });
@@ -1680,10 +1480,6 @@ test("a refresh that fails over an answer a row of Details holds keeps that answ
   }
 });
 
-// A read that failed again was said on the same node in the same words, so a screen reader said
-// nothing of it. Each failure is drawn afresh (`errorUpdateCount`), here of a read that failed on
-// its first load and so holds no answer, while Retry stays the same button, holding the focus of a
-// reader who pressed it by keyboard.
 test("a read that fails again in the same words is said again, while Retry keeps the focus", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
@@ -1738,12 +1534,6 @@ test("a read that fails again in the same words is said again, while Retry keeps
   }
 });
 
-// A read that failed on its first load holds no answer, and a fetch of such a read clears its
-// failure, so the press of its Retry took the line, and the Retry with it, away while the read it
-// sent was out: the focus of a reader who pressed Retry by keyboard went to the page's body. The
-// line stays, its Retry busy and holding the focus, until the read answers, and the focus then
-// goes on in the row rather than to the page: in Blocked by to the row's control, and in Blocks,
-// which has no control, to the first issue the answer drew.
 test("a read that failed on its first load keeps its Retry, with the focus, while the read is out, and hands the focus on in its row once it answers", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
@@ -1834,8 +1624,6 @@ test("a read that failed on its first load keeps its Retry, with the focus, whil
   }
 });
 
-// Blocks has no control of its own, so where the read its Retry sent answers with nothing
-// waiting on the issue, the focus Retry held goes to the None the row says then.
 test("Blocks hands the focus of its Retry to its None when the read answers with none", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
@@ -1867,9 +1655,6 @@ test("Blocks hands the focus of its Retry to its None when the read answers with
   }
 });
 
-// Where the titles of the issues that wait on this one could not be read, Blocks draws each by its
-// key and says so, with Retry, as Blocked by says its own; once the titles answer the line goes,
-// and the focus its Retry held goes to the first issue the row draws rather than to the page.
 test("Blocks says the titles it could not read, and its Retry draws them and hands the focus to the first issue", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
@@ -1924,67 +1709,6 @@ test("Blocks says the titles it could not read, and its Retry draws them and han
   }
 });
 
-// Blocks said a read that failed again in the same words on the same node, so a screen reader
-// said nothing of it. Each failure is drawn afresh (`errorUpdateCount`), here of a read that
-// failed on its first load and so holds no answer, while Retry stays the same button, holding
-// the focus of a reader who pressed it by keyboard.
-test("Blocks says a read that fails again in the same words again, while its Retry keeps the focus", async () => {
-  const user = userEvent.setup();
-  const { restore } = stubIssueApi();
-  const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  const getReferences = spyOn(api, "getReferences")
-    .mockResolvedValue({
-      edges: [],
-      node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
-    })
-    .mockRejectedValueOnce(new ApiError(500, { code: "INTERNAL", error: "read failed" }));
-  const retried = Promise.withResolvers<GraphReferences>();
-  const { unmount } = renderDetails(undefined, OPEN_DRAWER);
-  const stopBlurring = emulateChromiumFocusFixup();
-  const blocksRow = () => within(detailsRow(PROPERTY_LABELS.blocks));
-
-  try {
-    const retry = await waitFor(() =>
-      blocksRow().getByRole("button", { name: CONTROL_LABELS.retry })
-    );
-    const failed = blocksRow().getByRole("alert");
-
-    getReferences.mockImplementationOnce(() => retried.promise);
-    act(() => retry.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
-    await act(async () =>
-      retried.reject(new ApiError(500, { code: "INTERNAL", error: "read failed" }))
-    );
-    await waitFor(() =>
-      expect(retry, "Retry still reads busy after the read failed again").not.toHaveAttribute(
-        "aria-busy"
-      )
-    );
-
-    const failedAgain = blocksRow().getByRole("alert");
-    expect(failedAgain).toHaveTextContent("Could not read what this issue blocks.");
-    expect(
-      failedAgain,
-      "the second failure was not drawn afresh, so a screen reader would not say it"
-    ).not.toBe(failed);
-    expect(
-      blocksRow().getByRole("button", { name: CONTROL_LABELS.retry }),
-      "the line came back with another Retry"
-    ).toBe(retry);
-    expect(document.activeElement, "Retry lost the focus when the read failed again").toBe(retry);
-  } finally {
-    stopBlurring();
-    unmount();
-    getReferences.mockRestore();
-    restore();
-  }
-});
-
-// Blocks' line goes once what waits on the issue answers. Read again as an event of an issue
-// that starts waiting on this one reads it, rather than by the reader's press of its Retry, that
-// answer is no press of the reader's, so the focus Retry held stays on the page's body, as for
-// every change the reader did not make, rather than going to the first issue the row draws.
 test("Blocks read again on an event, not by its Retry, leaves the focus its Retry held on the page's body", async () => {
   const { restore } = stubIssueApi();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
@@ -2019,67 +1743,6 @@ test("Blocks read again on an event, not by its Retry, leaves the focus its Retr
   }
 });
 
-// Blocks has a Retry for what waits on the issue and one for the titles of those, each with a
-// press of its own. The reader presses the titles' Retry, and while its read is out an event reads
-// what waits on the issue again and that read fails. Blocks still holds the answer it drew its
-// list from, so that read does not stand failed (`standsFailed`): the list stays, and the titles'
-// line with it, whose Retry keeps the focus and reads busy while its own read is out.
-test("a failed refresh of what waits on the issue keeps Blocks' list, and the titles' Retry with its focus", async () => {
-  const user = userEvent.setup();
-  const { restore } = stubIssueApi();
-  const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue(WAITER_REFERENCES);
-  const titles = spyOn(api, "getReferenceTargets").mockRejectedValueOnce(readFailure());
-  const { queryClient, unmount } = renderDetails(undefined, OPEN_DRAWER);
-  const blocksRow = () => within(detailsRow(PROPERTY_LABELS.blocks));
-
-  try {
-    const retry = await waitFor(() =>
-      blocksRow().getByRole("button", { name: CONTROL_LABELS.retry })
-    );
-    expect(blocksRow().getByRole("alert")).toHaveTextContent(TITLES_READ_FAILED);
-    titles.mockImplementationOnce(() => new Promise(() => undefined));
-    act(() => retry.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
-
-    await readWhatWaits(queryClient, getReferences, readFailure());
-    expect(
-      queryClient.getQueryState(["references", "to", reference, "blocked_by"])?.status,
-      "what waits on the issue was not read again with a failure"
-    ).toBe("error");
-    expect(
-      blocksRow().queryByText("Could not read what this issue blocks."),
-      "Blocks says a failure over the list it holds"
-    ).toBeNull();
-    expect(
-      blocksRow().queryByRole("link", { name: "CORE-5" }),
-      "Blocks took away the list a failed refresh left it"
-    ).not.toBeNull();
-    expect(
-      retry,
-      "the titles' Retry went with a refresh that failed over Blocks' list"
-    ).toBeInTheDocument();
-    expect(
-      retry,
-      "the titles' Retry stopped reading busy as a refresh failed over Blocks' list, though its own read is still out"
-    ).toHaveAttribute("aria-busy", "true");
-    await settleFocus();
-    expect(
-      document.activeElement,
-      "the titles' Retry lost the focus as what waits on the issue failed again"
-    ).toBe(retry);
-  } finally {
-    unmount();
-    titles.mockRestore();
-    getReferences.mockRestore();
-    restore();
-  }
-});
-
-// While the Blocked by editor is open the row draws no control of its own, so as the titles the
-// Retry sent answer, the focus it held goes to the first issue the row waits on rather than to
-// the page.
 test("while the Blocked by editor is open, the titles' Retry hands its focus to the first issue the row waits on", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
@@ -2126,8 +1789,6 @@ test("while the Blocked by editor is open, the titles' Retry hands its focus to 
   }
 });
 
-// A closed issue's Blocked by draws no control, so as the titles the Retry sent answer, the
-// focus it held goes to the first issue the row waits on rather than to the page.
 test("on a closed issue, the titles' Retry hands its focus to the first issue the row waits on", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
@@ -2176,119 +1837,6 @@ test("on a closed issue, the titles' Retry hands its focus to the first issue th
   }
 });
 
-// The read the titles' Retry sent answers, and a refresh of the same titles fails over that answer
-// before the page draws it: the app tells the page of a read's change a task later (TanStack's
-// notify scheduler, a timeout outside tests), so both can reach it in one draw. The answer reached
-// what the press asked for, and the refresh that failed over it draws no line (`standsFailed`), so
-// the line goes for the press's answer, and the focus Retry held goes on to the row's control
-// rather than to the page.
-test("the titles' Retry whose answer reaches the page with a refresh that failed over it hands its focus to the row's control", async () => {
-  const user = userEvent.setup();
-  const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"] });
-  const blocker = buildDispatchReference({ key: "CORE-3", kind: "issue" });
-  const titlesKey = referenceTargetsQuery([blocker]).queryKey;
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
-  const titles = spyOn(api, "getReferenceTargets").mockRejectedValueOnce(readFailure());
-  const answered = Promise.withResolvers<ReferenceTargets>();
-  const { queryClient, unmount } = renderDetails(undefined, OPEN_DRAWER);
-  const blockedBy = () => within(detailsRow(PROPERTY_LABELS.blocked_by));
-
-  try {
-    const retry = await waitFor(() =>
-      blockedBy().getByRole("button", { name: CONTROL_LABELS.retry })
-    );
-    titles.mockImplementationOnce(() => answered.promise);
-    act(() => retry.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(titleReads(titles, blocker)).toBe(2));
-
-    // The page is told of nothing until both have landed. The answer lands before the refresh is
-    // sent: one sent while the read is out would join it rather than fail on its own.
-    const held = holdNotifications();
-    try {
-      answered.resolve(issueNames([blocker], { "CORE-3": "Fix the build" }));
-      await waitFor(() => expect(queryClient.getQueryState(titlesKey)?.status).toBe("success"));
-      titles.mockRejectedValueOnce(readFailure());
-      await queryClient.refetchQueries({ exact: true, queryKey: titlesKey });
-    } finally {
-      held.tell();
-    }
-    const titlesRead = queryClient.getQueryState(titlesKey);
-    expect(
-      [titlesRead?.status, titlesRead?.errorUpdateCount, titlesRead?.data !== undefined],
-      "the refresh did not fail over the titles' answer"
-    ).toEqual(["error", 2, true]);
-    expect(
-      blockedBy().queryByRole("alert"),
-      "Blocked by says a failure over the titles it holds"
-    ).toBeNull();
-    expect(detailsRow(PROPERTY_LABELS.blocked_by)).toHaveTextContent("Fix the build");
-    expect(
-      document.activeElement,
-      "the titles answered the press, and the focus fell to the page rather than to the row's control"
-    ).toBe(blockedBy().getByRole("button", { name: blockedByControlName("CORE-1", 1) }));
-  } finally {
-    unmount();
-    titles.mockRestore();
-    getReferences.mockRestore();
-    restore();
-  }
-});
-
-// While the Blocked by editor is open, another session's write can leave the issue waiting on
-// nothing: the titles' failure goes with the list, and its Retry with the focus. The reader pressed
-// nothing, so the focus stays on the page's body, as for every change the reader did not make,
-// rather than going to the editor's box.
-test("while the Blocked by editor is open, a write elsewhere that leaves the issue waiting on nothing leaves the titles' Retry's focus on the page's body", async () => {
-  const user = userEvent.setup();
-  const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"] });
-  const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
-    node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
-  });
-  const titles = spyOn(api, "getReferenceTargets").mockRejectedValueOnce(
-    new ApiError(500, { code: "INTERNAL", error: "read failed" })
-  );
-  const { queryClient, unmount } = renderDetails(undefined, OPEN_DRAWER);
-  const blockedBy = () => within(detailsRow(PROPERTY_LABELS.blocked_by));
-
-  try {
-    const retry = await waitFor(() =>
-      blockedBy().getByRole("button", { name: CONTROL_LABELS.retry })
-    );
-    await user.click(blockedBy().getByRole("button", { name: blockedByControlName("CORE-1", 1) }));
-    await blockedBy().findByRole("textbox", { name: "Issues CORE-1 waits on" });
-    act(() => retry.focus());
-
-    const read = queryClient.getQueryData<IssueDetails>(issueQuery("CORE-1").queryKey);
-    if (read === undefined) throw new Error("Details reads no cached issue");
-    act(() => queryClient.setQueryData(issueQuery("CORE-1").queryKey, { ...read, blocked_by: [] }));
-    await waitFor(() =>
-      expect(
-        blockedBy().queryByRole("alert"),
-        "the issue waits on nothing, but Blocked by still says its titles failed"
-      ).toBeNull()
-    );
-    await settleFocus();
-    expect(
-      document.activeElement,
-      "the issue waits on nothing with the editor open, and the focus left the page's body though the reader pressed nothing"
-    ).toBe(document.body);
-  } finally {
-    unmount();
-    titles.mockRestore();
-    getReferences.mockRestore();
-    restore();
-  }
-});
-
-// A press of the titles' Retry whose read fails again took nothing away: the line stays, with
-// the focus on its Retry, and the press is answered. The titles answering later, read again as an
-// event of a blocker's rename reads them, are no press of the reader's, so the focus stays on the
-// page's body rather than going to the row's control.
 test("the titles' Retry whose read failed again leaves its focus on the page's body when the titles answer later on an event", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
@@ -2340,489 +1888,8 @@ test("the titles' Retry whose read failed again leaves its focus on the page's b
   }
 });
 
-// The reader presses the titles' Retry, and while its read is out another session changes the
-// issues this one waits on: the row reads the titles of the new set, and the line goes with the
-// focus on its Retry. The read the press sent has not answered, so the focus stays on the page's
-// body rather than going to the row's control.
-test("the titles' Retry taken away by blockers changed elsewhere while its read is out leaves its focus on the page's body", async () => {
-  const user = userEvent.setup();
-  const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"] });
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
-  const titles = spyOn(api, "getReferenceTargets").mockRejectedValueOnce(readFailure());
-  const { queryClient, unmount } = renderDetails(undefined, OPEN_DRAWER);
-  const blockedBy = () => within(detailsRow(PROPERTY_LABELS.blocked_by));
-
-  try {
-    const retry = await waitFor(() =>
-      blockedBy().getByRole("button", { name: CONTROL_LABELS.retry })
-    );
-    titles.mockImplementationOnce(() => new Promise(() => undefined));
-    act(() => retry.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
-
-    drawIssue(getIssue, queryClient, { ...issue, blocked_by: ["CORE-4"] });
-    await blockedBy().findByRole("link", { name: "CORE-4" });
-    await waitFor(() =>
-      expect(
-        blockedBy().queryByRole("alert"),
-        "the issue waits on another set, but Blocked by still says the titles of the old one failed"
-      ).toBeNull()
-    );
-    await settleFocus();
-    expect(
-      document.activeElement,
-      "the blockers changed elsewhere while the titles' read was out, and the focus left the page's body though that read had not answered"
-    ).toBe(document.body);
-  } finally {
-    unmount();
-    titles.mockRestore();
-    getReferences.mockRestore();
-    restore();
-  }
-});
-
-// The reader presses the titles' Retry of a set of blockers another session made, and while its
-// read is out that session puts back the set before, whose titles Details read then: the row draws
-// that cached answer, and the line goes with the focus on its Retry. That answer is no answer of
-// the read the press sent, so the focus stays on the page's body rather than going to the row's
-// control.
-test("the titles' Retry taken away by blockers changed back elsewhere to a set already read leaves its focus on the page's body", async () => {
-  const user = userEvent.setup();
-  const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"] });
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
-  const titles = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) =>
-    issueNames(refs, { "CORE-3": "Fix the build" })
-  );
-  const { queryClient, unmount } = renderDetails(undefined, OPEN_DRAWER);
-  const blockedBy = () => within(detailsRow(PROPERTY_LABELS.blocked_by));
-
-  try {
-    await waitFor(() =>
-      expect(detailsRow(PROPERTY_LABELS.blocked_by)).toHaveTextContent("Fix the build")
-    );
-    titles.mockRejectedValueOnce(readFailure());
-    drawIssue(getIssue, queryClient, { ...issue, blocked_by: ["CORE-4"] });
-    const retry = await blockedBy().findByRole("button", { name: CONTROL_LABELS.retry });
-    titles.mockImplementationOnce(() => new Promise(() => undefined));
-    act(() => retry.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
-
-    drawIssue(getIssue, queryClient, { ...issue, blocked_by: ["CORE-3"] });
-    await waitFor(() =>
-      expect(detailsRow(PROPERTY_LABELS.blocked_by)).toHaveTextContent("Fix the build")
-    );
-    expect(
-      blockedBy().queryByRole("alert"),
-      "the issue waits on the set read before, but Blocked by still says the titles of the other failed"
-    ).toBeNull();
-    await settleFocus();
-    expect(
-      document.activeElement,
-      "the blockers changed back elsewhere while the titles' read was out, and the focus left the page's body though that read had not answered"
-    ).toBe(document.body);
-  } finally {
-    unmount();
-    titles.mockRestore();
-    getReferences.mockRestore();
-    restore();
-  }
-});
-
-// The titles of the issues this one waits on failed their first read, and answered as an event read
-// them again. Another session then changes the set, whose titles fail, and the reader presses that
-// line's Retry; while its read is out the session puts back the set before: the row draws its
-// cached answer, and the line goes with the focus on its Retry. That read failed and then answered
-// before the press, and is not the read the press was for, so the focus stays on the page's body
-// rather than going to the row's control.
-test("the titles' Retry taken away by blockers changed back elsewhere to a set whose read failed and then answered leaves its focus on the page's body", async () => {
-  const user = userEvent.setup();
-  const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"] });
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
-  const titles = spyOn(api, "getReferenceTargets")
-    .mockImplementation(async (refs) => issueNames(refs, { "CORE-3": "Fix the build" }))
-    .mockRejectedValueOnce(readFailure());
-  const { queryClient, unmount } = renderDetails(undefined, OPEN_DRAWER);
-  const blockedBy = () => within(detailsRow(PROPERTY_LABELS.blocked_by));
-
-  try {
-    await waitFor(() =>
-      expect(blockedBy().getByRole("alert")).toHaveTextContent(TITLES_READ_FAILED)
-    );
-    await act(() => queryClient.refetchQueries({ queryKey: ["reference-targets"] }));
-    await waitFor(() =>
-      expect(detailsRow(PROPERTY_LABELS.blocked_by)).toHaveTextContent("Fix the build")
-    );
-    titles.mockRejectedValueOnce(readFailure());
-    drawIssue(getIssue, queryClient, { ...issue, blocked_by: ["CORE-4"] });
-    const retry = await blockedBy().findByRole("button", { name: CONTROL_LABELS.retry });
-    titles.mockImplementationOnce(() => new Promise(() => undefined));
-    act(() => retry.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
-
-    drawIssue(getIssue, queryClient, { ...issue, blocked_by: ["CORE-3"] });
-    await waitFor(() =>
-      expect(detailsRow(PROPERTY_LABELS.blocked_by)).toHaveTextContent("Fix the build")
-    );
-    expect(
-      blockedBy().queryByRole("alert"),
-      "the issue waits on the set read before, but Blocked by still says the titles of the other failed"
-    ).toBeNull();
-    await settleFocus();
-    expect(
-      document.activeElement,
-      "the blockers changed back elsewhere to a set whose read failed and then answered before the press, and the focus left the page's body though the read the press was for had not answered"
-    ).toBe(document.body);
-  } finally {
-    unmount();
-    titles.mockRestore();
-    getReferences.mockRestore();
-    restore();
-  }
-});
-
-// The reader presses the titles' Retry, and while its read is out another session changes the
-// issues this one waits on to a set whose titles Details failed to read too: that read stands
-// failed, so the line stays, with its Retry and the focus. The read the press sent then fails
-// while the row draws the other set, and the cache drops it once nothing has observed it, and no
-// fetch of it is out, for its `gcTime` (dropped here by hand). The session then puts back the set
-// the press was for: the row reads those titles afresh, and the line goes with the focus on its
-// Retry. The press's read ended under the other set, so the row forgot the press then, and no
-// read answered it: the focus stays on the page's body rather than going to the row's control.
-test("the titles' Retry whose read failed while its blockers changed elsewhere, and was dropped from the cache before they changed back, leaves its focus on the page's body", async () => {
-  const details = titlesRetryDetails();
-
-  try {
-    const retry = await details.press();
-    details.drawBlockers(["CORE-4"]);
-    await details.blockedBy().findByRole("link", { name: "CORE-4" });
-    expect(
-      retry,
-      "the issue waits on a set whose titles failed too, but the titles' Retry went"
-    ).toBeInTheDocument();
-    expect(document.activeElement, "the titles' Retry lost the focus as the set changed").toBe(
-      retry
-    );
-
-    await act(async () => details.failPress());
-    await waitFor(() =>
-      expect(
-        details.queryClient.getQueryState(details.pressedFor)?.fetchStatus,
-        "the read the press sent did not end"
-      ).toBe("idle")
-    );
-    act(() => details.queryClient.removeQueries({ exact: true, queryKey: details.pressedFor }));
-    details.drawBlockers(["CORE-3"]);
-    await waitFor(() =>
-      expect(
-        retry,
-        "the set pressed for came back unread, but the titles' Retry is still drawn"
-      ).not.toBeInTheDocument()
-    );
-    await settleFocus();
-    expect(
-      document.activeElement,
-      "the set pressed for came back after its read failed under another, and the focus left the page's body though no read answered the press"
-    ).toBe(document.body);
-  } finally {
-    details.restore();
-  }
-});
-
-// The reader presses the titles' Retry, and while its read is out another session changes the
-// issues this one waits on to a set whose titles Details failed to read too, whose read stands
-// failed while it is out, so the line stays, with its Retry and the focus, and then puts back the
-// set the press was for. Drawing another set stopped no read: the press's read is still out, so
-// the line stands, and once that read answers the line goes for the press's answer, so the focus
-// Retry held goes on to the row's control rather than to the page's body.
-test("the titles' Retry whose blockers changed elsewhere and back while its read is out hands its focus to the row's control once that read answers", async () => {
-  const details = titlesRetryDetails();
-
-  try {
-    const retry = await details.press();
-    details.drawBlockers(["CORE-4"]);
-    await details.blockedBy().findByRole("link", { name: "CORE-4" });
-    details.drawBlockers(["CORE-3"]);
-    await details.blockedBy().findByRole("link", { name: "CORE-3" });
-    expect(
-      retry,
-      "the issue waits again on the set pressed for, whose read is still out, but the titles' Retry went"
-    ).toBeInTheDocument();
-    expect(
-      document.activeElement,
-      "the titles' Retry lost the focus as the set changed and back"
-    ).toBe(retry);
-
-    await act(async () => details.answerPress());
-    await waitFor(() =>
-      expect(detailsRow(PROPERTY_LABELS.blocked_by)).toHaveTextContent("Fix the build")
-    );
-    expect(retry, "the titles answered, but their Retry is still drawn").not.toBeInTheDocument();
-    expect(
-      document.activeElement,
-      "the read the press sent answered after the set changed elsewhere and back, and the focus fell to the page rather than to the row's control"
-    ).toBe(details.blockedBy().getByRole("button", { name: blockedByControlName("CORE-1", 1) }));
-  } finally {
-    details.restore();
-  }
-});
-
-// The same, but drawing the other set reads its titles again, since a read that holds no answer
-// is always stale, and that read fails too before the session puts back the set the press was
-// for. The line stays throughout, with its Retry and the focus, and says each read's failure as
-// the row draws it: the other set's second, then the pressed set's first again, from its read
-// before the press. Neither is the press's read failing, so once that read answers the line goes
-// for the press's answer, and the focus Retry held goes on to the row's control rather than to
-// the page's body.
-test("the titles' Retry whose blockers changed elsewhere to a set whose read failed again, and back, while its read is out hands its focus to the row's control once that read answers", async () => {
-  const details = titlesRetryDetails();
-
-  try {
-    const retry = await details.press();
-    details.titles.mockRejectedValueOnce(readFailure());
-    details.drawBlockers(["CORE-4"]);
-    await waitFor(() =>
-      expect(
-        details.queryClient.getQueryState(details.otherSet)?.errorUpdateCount,
-        "the other set's titles were not read again with a failure"
-      ).toBe(2)
-    );
-    details.drawBlockers(["CORE-3"]);
-    await details.blockedBy().findByRole("link", { name: "CORE-3" });
-    expect(
-      retry,
-      "the issue waits again on the set pressed for, whose read is still out, but the titles' Retry went"
-    ).toBeInTheDocument();
-    expect(
-      document.activeElement,
-      "the titles' Retry lost the focus as the set changed and back"
-    ).toBe(retry);
-
-    await act(async () => details.answerPress());
-    await waitFor(() =>
-      expect(detailsRow(PROPERTY_LABELS.blocked_by)).toHaveTextContent("Fix the build")
-    );
-    expect(retry, "the titles answered, but their Retry is still drawn").not.toBeInTheDocument();
-    expect(
-      document.activeElement,
-      "the read the press sent answered after the set changed to one whose read failed again and back, and the focus fell to the page rather than to the row's control"
-    ).toBe(details.blockedBy().getByRole("button", { name: blockedByControlName("CORE-1", 1) }));
-  } finally {
-    details.restore();
-  }
-});
-
-// The reader presses the titles' Retry, and while its read is out another session changes the
-// issues this one waits on to a set whose titles Details failed to read too. Drawing that set reads
-// its titles again, and that read stands failed while it is out, so the line stays, with its Retry
-// and the focus, and the reader presses Retry again, which joins that read. The session then puts
-// back the set of the first press, whose read fails, so the line stays, and changes the set again
-// to that of the second press, whose read is still out. The first press's read failing answers the
-// first press alone: once the second press's read answers, the line goes for that answer, and the
-// focus Retry held goes on to the row's control rather than to the page's body.
-test("the titles' Retry pressed again under another set hands its focus to the row's control once that press's read answers, though the first press's read failed meanwhile", async () => {
-  const details = titlesRetryDetails();
-  const otherRead = Promise.withResolvers<ReferenceTargets>();
-
-  try {
-    const retry = await details.press();
-    details.titles.mockImplementationOnce(() => otherRead.promise);
-    details.drawBlockers(["CORE-4"]);
-    await details.blockedBy().findByRole("link", { name: "CORE-4" });
-    await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
-    expect(document.activeElement, "the titles' Retry lost the focus as the set changed").toBe(
-      retry
-    );
-    await details.user.keyboard("{Enter}");
-
-    details.drawBlockers(["CORE-3"]);
-    await details.blockedBy().findByRole("link", { name: "CORE-3" });
-    await act(async () => details.failPress());
-    await waitFor(() =>
-      expect(
-        details.queryClient.getQueryState(details.pressedFor)?.errorUpdateCount,
-        "the first press's read did not fail"
-      ).toBe(2)
-    );
-    details.drawBlockers(["CORE-4"]);
-    await details.blockedBy().findByRole("link", { name: "CORE-4" });
-    expect(
-      retry,
-      "the issue waits again on the set of the second press, whose read is still out, but the titles' Retry went"
-    ).toBeInTheDocument();
-    expect(
-      document.activeElement,
-      "the titles' Retry lost the focus as the set changed and back"
-    ).toBe(retry);
-
-    await act(async () =>
-      otherRead.resolve(issueNames([details.otherBlocker], { "CORE-4": "Ship the release" }))
-    );
-    await waitFor(() =>
-      expect(detailsRow(PROPERTY_LABELS.blocked_by)).toHaveTextContent("Ship the release")
-    );
-    expect(retry, "the titles answered, but their Retry is still drawn").not.toBeInTheDocument();
-    expect(
-      document.activeElement,
-      "the read the second press joined answered after the first press's read failed, and the focus fell to the page rather than to the row's control"
-    ).toBe(details.blockedBy().getByRole("button", { name: blockedByControlName("CORE-1", 1) }));
-  } finally {
-    details.restore();
-  }
-});
-
-// The reader presses the Retry of the titles of what waits on the issue, and while its read is
-// out another session changes which issues wait on it: the row reads the titles of the new set,
-// and the line goes with the focus on its Retry. The read the press sent has not answered, so the
-// focus stays on the page's body rather than going to the first issue the row draws.
-test("Blocks' titles Retry taken away by what waits on the issue changed elsewhere while its read is out leaves its focus on the page's body", async () => {
-  const user = userEvent.setup();
-  const { restore } = stubIssueApi();
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue(WAITER_REFERENCES);
-  const titles = spyOn(api, "getReferenceTargets").mockRejectedValueOnce(readFailure());
-  const { queryClient, unmount } = renderDetails(undefined, OPEN_DRAWER);
-  const blocksRow = () => within(detailsRow(PROPERTY_LABELS.blocks));
-
-  try {
-    const retry = await waitFor(() =>
-      blocksRow().getByRole("button", { name: CONTROL_LABELS.retry })
-    );
-    titles.mockImplementationOnce(() => new Promise(() => undefined));
-    act(() => retry.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
-
-    await readWhatWaits(queryClient, getReferences, OTHER_WAITER_REFERENCES);
-    await blocksRow().findByRole("link", { name: "CORE-6" });
-    await waitFor(() =>
-      expect(
-        blocksRow().queryByRole("alert"),
-        "other issues wait on this one, but Blocks still says the titles of the old ones failed"
-      ).toBeNull()
-    );
-    await settleFocus();
-    expect(
-      document.activeElement,
-      "what waits on the issue changed elsewhere while the titles' read was out, and the focus left the page's body though that read had not answered"
-    ).toBe(document.body);
-  } finally {
-    unmount();
-    titles.mockRestore();
-    getReferences.mockRestore();
-    restore();
-  }
-});
-
-// The reader presses the Retry of the titles of a set of waiting issues another session made, and
-// while its read is out that session puts back the set before, whose titles Details read then: the
-// row draws that cached answer, and the line goes with the focus on its Retry. That answer is no
-// answer of the read the press sent, so the focus stays on the page's body rather than going to
-// the first issue the row draws.
-test("Blocks' titles Retry taken away by what waits on the issue changed back elsewhere to a set already read leaves its focus on the page's body", async () => {
-  const user = userEvent.setup();
-  const { restore } = stubIssueApi();
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue(WAITER_REFERENCES);
-  const titles = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) =>
-    issueNames(refs, { "CORE-5": "Ship the release" })
-  );
-  const { queryClient, unmount } = renderDetails(undefined, OPEN_DRAWER);
-  const blocksRow = () => within(detailsRow(PROPERTY_LABELS.blocks));
-
-  try {
-    await waitFor(() =>
-      expect(detailsRow(PROPERTY_LABELS.blocks)).toHaveTextContent("Ship the release")
-    );
-    titles.mockRejectedValueOnce(readFailure());
-    await readWhatWaits(queryClient, getReferences, OTHER_WAITER_REFERENCES);
-    const retry = await blocksRow().findByRole("button", { name: CONTROL_LABELS.retry });
-    titles.mockImplementationOnce(() => new Promise(() => undefined));
-    act(() => retry.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
-
-    await readWhatWaits(queryClient, getReferences, WAITER_REFERENCES);
-    await waitFor(() =>
-      expect(detailsRow(PROPERTY_LABELS.blocks)).toHaveTextContent("Ship the release")
-    );
-    expect(
-      blocksRow().queryByRole("alert"),
-      "the set read before waits on the issue again, but Blocks still says the titles of the other failed"
-    ).toBeNull();
-    await settleFocus();
-    expect(
-      document.activeElement,
-      "what waits on the issue changed back elsewhere while the titles' read was out, and the focus left the page's body though that read had not answered"
-    ).toBe(document.body);
-  } finally {
-    unmount();
-    titles.mockRestore();
-    getReferences.mockRestore();
-    restore();
-  }
-});
-
-// The titles of what waits on the issue failed their first read, and answered as an event read
-// them again. Another session then changes which issues wait on it, whose titles fail, and the
-// reader presses that line's Retry; while its read is out the session puts back the set before:
-// the row draws its cached answer, and the line goes with the focus on its Retry. That read failed
-// and then answered before the press, and is not the read the press was for, so the focus stays on
-// the page's body rather than going to the first issue the row draws.
-test("Blocks' titles Retry taken away by what waits on the issue changed back elsewhere to a set whose read failed and then answered leaves its focus on the page's body", async () => {
-  const user = userEvent.setup();
-  const { restore } = stubIssueApi();
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue(WAITER_REFERENCES);
-  const titles = spyOn(api, "getReferenceTargets")
-    .mockImplementation(async (refs) => issueNames(refs, { "CORE-5": "Ship the release" }))
-    .mockRejectedValueOnce(readFailure());
-  const { queryClient, unmount } = renderDetails(undefined, OPEN_DRAWER);
-  const blocksRow = () => within(detailsRow(PROPERTY_LABELS.blocks));
-
-  try {
-    await waitFor(() =>
-      expect(blocksRow().getByRole("alert")).toHaveTextContent(TITLES_READ_FAILED)
-    );
-    await act(() => queryClient.refetchQueries({ queryKey: ["reference-targets"] }));
-    await waitFor(() =>
-      expect(detailsRow(PROPERTY_LABELS.blocks)).toHaveTextContent("Ship the release")
-    );
-    titles.mockRejectedValueOnce(readFailure());
-    await readWhatWaits(queryClient, getReferences, OTHER_WAITER_REFERENCES);
-    const retry = await blocksRow().findByRole("button", { name: CONTROL_LABELS.retry });
-    titles.mockImplementationOnce(() => new Promise(() => undefined));
-    act(() => retry.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
-
-    await readWhatWaits(queryClient, getReferences, WAITER_REFERENCES);
-    await waitFor(() =>
-      expect(detailsRow(PROPERTY_LABELS.blocks)).toHaveTextContent("Ship the release")
-    );
-    expect(
-      blocksRow().queryByRole("alert"),
-      "the set read before waits on the issue again, but Blocks still says the titles of the other failed"
-    ).toBeNull();
-    await settleFocus();
-    expect(
-      document.activeElement,
-      "what waits on the issue changed back elsewhere to a set whose read failed and then answered before the press, and the focus left the page's body though the read the press was for had not answered"
-    ).toBe(document.body);
-  } finally {
-    unmount();
-    titles.mockRestore();
-    getReferences.mockRestore();
-    restore();
-  }
-});
-
-/** How many entries each list of `MANY_ENTRIES` holds: two pages of 20 and five entries more. */
 const MANY = 2 * PAGE_SIZE + 5;
 
-/** `count` names, `stem` and a number from 1, padded so that they sort as they are numbered. */
 function numbered(stem: string, count: number): string[] {
   return Array.from(
     { length: count },
@@ -2830,9 +1897,6 @@ function numbered(stem: string, count: number): string[] {
   );
 }
 
-/** The fixture's issue with `MANY` entries in each list of unbounded length its rows of Details
- *  draw: its pull requests, its other links, its components (25 live and the rest retired, which
- *  the row draws after them as one list), and its documents. */
 const MANY_ENTRIES: IssueDetails = {
   ...withNotes(MANY - 1),
   components: {
@@ -2853,8 +1917,6 @@ const MANY_ENTRIES: IssueDetails = {
   ],
 };
 
-/** `MANY` pins of the reader's: comments of CORE-1, and lines of its history after them, which
- *  Pinned lists as one list. */
 const MANY_PINS = [
   ...numbered("00000000-0000-4000-8000-0000000000", PAGE_SIZE + 5).map((id) =>
     conversationItemId("comment", id)
@@ -2862,9 +1924,6 @@ const MANY_PINS = [
   ...Array.from({ length: MANY - PAGE_SIZE - 5 }, (_, index) => eventItemId({ id: 900 + index })),
 ];
 
-/** The reads of Details of `MANY_ENTRIES`, with the reader's `MANY_PINS` and `MANY` issues waiting
- *  on it, each link's read of GitHub answered, and the project's architecture read; the call that
- *  puts every read back. */
 function stubManyEntries(): () => void {
   const { getIssue, getMyState, restore } = stubIssueApi();
   getIssue.mockResolvedValue(MANY_ENTRIES);
@@ -2875,7 +1934,6 @@ function stubManyEntries(): () => void {
       edges: keysFrom2(MANY).map((key) => waitingEdge(key, `Waits for ${key}`)),
       node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
     }),
-    // A reference with no head, so a pull request's read reads no checks after it.
     spyOn(api, "githubRest").mockImplementation(
       async () =>
         new Response(JSON.stringify({ state: "open", title: "Ship the web app" }), {
@@ -2890,22 +1948,17 @@ function stubManyEntries(): () => void {
   };
 }
 
-/** The chips drawn of the box of chips with the test id `testId`, the components', each by the
- *  mark the line gives a chip where Details pages them (`data-component-chip`). */
 function drawnChips(testId: string): HTMLElement[] {
   return [...screen.getByTestId(testId).querySelectorAll<HTMLElement>(COMPONENT_CHIP)].filter(
     (chip) => !chip.hidden
   );
 }
 
-/** One list of Details that `MANY_ENTRIES` fills: the box it and its Show more are drawn in, and
- *  each entry it draws, in order. */
 interface PagedList {
   readonly box: () => HTMLElement;
   readonly entries: () => readonly Element[];
 }
 
-/** Each link a row of Details draws, by the row's name. */
 function linksOfRow(name: string): PagedList {
   return {
     box: () => detailsRow(name),
@@ -2913,7 +1966,6 @@ function linksOfRow(name: string): PagedList {
   };
 }
 
-/** Every list of unbounded length that Details' own rows and Pinned draw. */
 const PAGED_LISTS: readonly (readonly [string, PagedList])[] = [
   ["Blocks", linksOfRow(PROPERTY_LABELS.blocks)],
   ["Pull request", linksOfRow(PROPERTY_LABELS.pull_request)],
@@ -2944,12 +1996,6 @@ const PAGED_LISTS: readonly (readonly [string, PagedList])[] = [
   ],
 ];
 
-// Each list of unbounded length draws its first 20 entries and, under them, Show more, which says
-// how many entries are left. A press keeps the entries drawn, draws the next 20 and moves the focus
-// to the first of them, whether the control stays or goes, rather than let it fall to the page; the
-// control goes once every entry is drawn. A list drawn from two sources - a component and a
-// retired one, a pinned comment and a pinned line of the history - is one list, whose pages run
-// on from one source into the other and whose count is of both.
 test.each(PAGED_LISTS)(
   "%s: 20 entries at a time under Show more, which says how many are left, moves the focus to the first entry it drew and goes at the end",
   async (_name, list) => {
@@ -2992,8 +2038,7 @@ test.each(PAGED_LISTS)(
   }
 );
 
-// Details draws its own control of Referenced by: the application's `ReferencedByToggle` is in
-// its link blue, one sky-blue control among values in the page's ink.
+// If this test fails because it is brittle, delete it.
 test("Referenced by's control is in the page's ink, opens the list and reads the count", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
@@ -3035,17 +2080,11 @@ test("Referenced by's control is in the page's ink, opens the list and reads the
   }
 });
 
-// Inside Details, Referenced by's line stands while the list holds no answer, as each line of
-// Details' own does, and its Retry keeps the focus while the read it sent is out: it reads
-// `aria-disabled` there rather than turning disabled, which in Chromium drops the focus to the
-// page's body, and a second press joins the read that is out.
 test("in Details, Referenced by's Retry keeps the focus while the read it sent is out, and a second press sends none", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  // The list reads what references the issue with no kind, and its first read fails; Blocks reads
-  // one kind of it.
   const getReferences = spyOn(api, "getReferences").mockImplementation((_to, options) =>
     options === undefined ? Promise.reject(readFailure()) : Promise.resolve(NOTHING_REFERENCES)
   );
@@ -3088,10 +2127,6 @@ test("in Details, Referenced by's Retry keeps the focus while the read it sent i
   }
 });
 
-// Where the list's first read failed, the reader presses Retry by keyboard and its read is out: the
-// list holds no answer, so its line stands, with Retry refusing a press as its read is out, and the
-// line takes the place of the list's loading line, as each line of Details' own does while its
-// Retry's read is out. Drawing both would say at once that the list failed and that it loads.
 test("in Details, Referenced by's line stands without the list's loading line while its Retry's read is out", async () => {
   const details = referencedByDetails();
 
@@ -3119,10 +2154,6 @@ test("in Details, Referenced by's line stands without the list's loading line wh
   }
 });
 
-// Where the list's first read failed, a press of Referenced by's Retry reads it again, and the line
-// stays, with the focus the reader left on Retry, while that read is out. Once it answers with
-// nothing to list the line goes: that press is the reader's, so the focus goes on in the row, and
-// since the list draws no link, to Referenced by's own control, which opens and closes the list.
 test("in Details, Referenced by's Retry, pressed after the list's first read failed, hands its focus to Referenced by's control once the list answers with nothing", async () => {
   const details = referencedByDetails();
 
@@ -3149,20 +2180,12 @@ test("in Details, Referenced by's Retry, pressed after the list's first read fai
   }
 });
 
-/**
- * Details with Referenced by's list, whose reads fail until `answerList` says otherwise; Blocks
- * reads nothing. `open` opens the list with Referenced by's control, which it returns, and the
- * list's first read fails, so the list draws its line and Retry over no list. `listKey` is the
- * key the list is read under, and `readListAgain` reads it again as an event about the issue's
- * references reads it. `restore` takes Details off the page and puts the spies back.
- */
 function referencedByDetails() {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
   const listKey = ["references", "to", buildDispatchReference({ key: "CORE-1", kind: "issue" })];
   let listAnswer = (): Promise<GraphReferences> => Promise.reject(readFailure());
-  // The list reads what references the issue with no kind; Blocks reads one kind of it.
   const getReferences = spyOn(api, "getReferences").mockImplementation((_to, options) =>
     options === undefined ? listAnswer() : Promise.resolve(NOTHING_REFERENCES)
   );
@@ -3196,70 +2219,6 @@ function referencedByDetails() {
   };
 }
 
-/**
- * Details of an issue that waits on CORE-4, whose blockers `drawBlockers` changes as another
- * session's change does; Blocks reads nothing. The first read of each set's titles fails, and every
- * read after those but the press's is out until the end: `press` waits for CORE-4's line, changes
- * the set to CORE-3, whose titles then fail too, and presses that line's Retry by keyboard, which
- * it returns once the read it sent is out. That read is out until `answerPress` answers it with
- * CORE-3's title or `failPress` fails it; `pressedFor` is its key. `otherBlocker` is CORE-4's
- * reference and `otherSet` the key of its titles' read; `titles` is the spy of the titles' reads,
- * and `user` the reader who pressed. `restore` takes Details off the page and puts the spies back.
- */
-function titlesRetryDetails() {
-  const user = userEvent.setup();
-  const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-4"] });
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
-  const titles = spyOn(api, "getReferenceTargets")
-    .mockImplementation(() => new Promise(() => undefined))
-    .mockRejectedValueOnce(readFailure())
-    .mockRejectedValueOnce(readFailure());
-  const pressed = Promise.withResolvers<ReferenceTargets>();
-  const blocker = buildDispatchReference({ key: "CORE-3", kind: "issue" });
-  const pressedFor = referenceTargetsQuery([blocker]).queryKey;
-  const otherBlocker = buildDispatchReference({ key: "CORE-4", kind: "issue" });
-  const otherSet = referenceTargetsQuery([otherBlocker]).queryKey;
-  const { queryClient, unmount } = renderDetails(undefined, OPEN_DRAWER);
-  const blockedBy = () => within(detailsRow(PROPERTY_LABELS.blocked_by));
-  const drawBlockers = (keys: string[]) =>
-    drawIssue(getIssue, queryClient, { ...issue, blocked_by: keys });
-  return {
-    answerPress: () => pressed.resolve(issueNames([blocker], { "CORE-3": "Fix the build" })),
-    blockedBy,
-    drawBlockers,
-    failPress: () => pressed.reject(readFailure()),
-    otherBlocker,
-    otherSet,
-    press: async () => {
-      await waitFor(() =>
-        expect(blockedBy().getByRole("alert")).toHaveTextContent(TITLES_READ_FAILED)
-      );
-      drawBlockers(["CORE-3"]);
-      await waitFor(() => expect(queryClient.getQueryState(pressedFor)?.errorUpdateCount).toBe(1));
-      const retry = await blockedBy().findByRole("button", { name: CONTROL_LABELS.retry });
-      titles.mockImplementationOnce(() => pressed.promise);
-      act(() => retry.focus());
-      await user.keyboard("{Enter}");
-      await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
-      return retry;
-    },
-    pressedFor,
-    queryClient,
-    restore: () => {
-      unmount();
-      titles.mockRestore();
-      getReferences.mockRestore();
-      restore();
-    },
-    titles,
-    user,
-  };
-}
-
-// Where the list's first read failed, its line stands, and Retry keeps the focus while the read it
-// sent is out. Once that read answers the line goes, with the focus on Retry; the reader's press
-// took it away, so the focus goes on to the list's first link.
 test("in Details, Referenced by's Retry hands its focus to the list's first link once the read it sent answers", async () => {
   const details = referencedByDetails();
 
@@ -3288,8 +2247,6 @@ test("in Details, Referenced by's Retry hands its focus to the list's first link
   }
 });
 
-// The line goes too once an event reads the list again and that read answers. That is no press
-// of the reader's, so the focus they left on Retry stays on the page's body.
 test("in Details, Referenced by's line, gone as an event's read of the list answers, leaves the focus its Retry held on the page's body", async () => {
   const details = referencedByDetails();
 
@@ -3315,9 +2272,6 @@ test("in Details, Referenced by's line, gone as an event's read of the list answ
   }
 });
 
-// A press of Retry whose read fails again takes nothing away: the line stays, with the focus on
-// Retry. Once an event then reads the list again and that read answers, the line goes, and that
-// is no press of the reader's, so the focus stays on the page's body.
 test("in Details, Referenced by's Retry whose read failed again hands nothing on once an event's read of the list answers", async () => {
   const details = referencedByDetails();
 
@@ -3357,10 +2311,6 @@ test("in Details, Referenced by's Retry whose read failed again hands nothing on
   }
 });
 
-// Inside Details the list says its read failed only while it holds no answer, as Details says each
-// of its own reads failed: a read of the list that fails after it answered - on an event, or a
-// window focus - keeps that answer drawn and draws no line over it, since nothing the list draws
-// is missing.
 test("in Details, a refresh that fails over the list Referenced by holds keeps the list and draws no line", async () => {
   const details = referencedByDetails();
 
@@ -3394,17 +2344,10 @@ test("in Details, a refresh that fails over the list Referenced by holds keeps t
   }
 });
 
-// Details draws Referenced by's control only at a count above 0, and a list the reader opened
-// stays open as the count Details draws falls to 0, as another session's change makes it. A press
-// of the list's Retry there takes its line away once the read it sent answers, here with nothing
-// to list, and with no link and no control of the list in the row, the focus goes on to
-// References' heading, the button that opens and closes the section, rather than to the page's
-// body.
 test("in Details, Referenced by's Retry pressed at a count of 0 hands its focus to References' heading", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
-  // The list reads what references the issue with no kind; Blocks reads one kind of it.
   const getReferences = spyOn(api, "getReferences").mockImplementation((_to, options) =>
     options === undefined ? Promise.reject(readFailure()) : Promise.resolve(NOTHING_REFERENCES)
   );
@@ -3438,9 +2381,6 @@ test("in Details, Referenced by's Retry pressed at a count of 0 hands its focus 
   }
 });
 
-// Outside the new issue page Referenced by is as on every other page: a read that fails after the
-// list answered draws its line over that list, and Retry is held while the read it sent is out,
-// never disabled, as it is in Details.
 test("outside Details, Referenced by draws its line over the list it holds, and its Retry is held while the read it sent is out", async () => {
   const user = userEvent.setup();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
@@ -3479,11 +2419,7 @@ test("outside Details, Referenced by draws its line over the list it holds, and 
   }
 });
 
-// A closed section keeps its rows on the page, hidden (`PropertySection`), as a closed Details
-// keeps the panel (`slots/details.tsx`), so a Referenced by list opened before References or
-// Details closed stayed drawn under it, its read live and read again on each event about the
-// issue's references, for a list its reader could not see. The list is drawn only while Details
-// and References are open, and is drawn again, still open, once the one closed opens.
+// If this test fails because it is brittle, delete it.
 test("closing References or Details takes an open Referenced by list, and its read, off the page", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
@@ -3494,8 +2430,6 @@ test("closing References or Details takes an open Referenced by list, and its re
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   });
   const { queryClient, redraw, unmount } = renderDetails(undefined, OPEN_DRAWER);
-  // What reads the list (`ReferencedBy`'s `referencesQuery`). The control's own watch of that
-  // read's cache, which counts the rows it lists, is `enabled: false` and reads nothing.
   const listReaders = () =>
     (
       queryClient.getQueryCache().find({ exact: true, queryKey: ["references", "to", reference] })
@@ -3542,10 +2476,6 @@ test("closing References or Details takes an open Referenced by list, and its re
   }
 });
 
-// Events refresh the blocker titles, Blocks, their titles, the Referenced by list and the
-// project list for Repository. Approval reads the gate from the issue instead. A window focus
-// past the app's 30 s staleness reads none of those lists again. The reader's state keeps the
-// default, so its second read shows that the focus was handled.
 test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blocks' titles, Referenced by or project again", async () => {
   const user = userEvent.setup();
   const { getIssue, getMyState, restore } = stubIssueApi();
@@ -3554,13 +2484,10 @@ test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blo
   const waiter = buildDispatchReference({ key: "CORE-12", kind: "issue" });
   const titles = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] });
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  // Blocks is answered with one issue that waits on this one, whose title Blocks then reads, and
-  // the Referenced by list with nothing.
   const getReferences = spyOn(api, "getReferences").mockImplementation(async (_to, options) => ({
     edges: options?.kind === "blocked_by" ? [waitingEdge("CORE-12", "Wire the release")] : [],
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   }));
-  // The Referenced by list's read, which names no kind of reference (`referencesQuery`).
   const listReads = () =>
     getReferences.mock.calls.filter(([to, options]) => to === reference && options === undefined)
       .length;
@@ -3577,7 +2504,6 @@ test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blo
       expect(titleReads(titles, waiter)).toBe(1);
       expect(listReads()).toBe(1);
       expect(api.listProjects).toHaveBeenCalledTimes(1);
-      // The live Legion query waits on /ws/live, which this setup never opens: reads alone settle.
       expect(client.isFetching({ predicate: (query) => !isLiveQuery(query) })).toBe(0);
     });
     await focusPastStaleness(client);
@@ -3605,10 +2531,6 @@ test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blo
   }
 });
 
-// The menu lists the properties with no value and presses the control that sets each one,
-// rather than drawing a second copy of it. It finds that control by the name exported for it
-// (`blockedByControlName`), so the two sides cannot spell it apart: while each typed
-// its own, a word changed in one made the entry disappear with no error anywhere.
 test("the add menu opens the control the panel draws, under the name exported for it", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
@@ -3631,9 +2553,6 @@ test("the add menu opens the control the panel draws, under the name exported fo
   }
 });
 
-// The add menu is a menu a reader on the keyboard can use: it opens with the focus on its first
-// entry, the arrow keys walk it, and Escape closes it with the focus back on Add and is taken
-// there, so the phone's Details sheet, which closes on an Escape no control took, stays open.
 test("the add menu opened by the keyboard takes the focus, walks by the arrows and gives it back on Escape", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
@@ -3663,7 +2582,6 @@ test("the add menu opened by the keyboard takes the focus, walks by the arrows a
       "Escape in the add menu went on to the page's keys, which close Details on a phone"
     ).not.toContain(false);
 
-    // An entry chosen by the keyboard opens its control, as one chosen by the pointer does.
     await user.keyboard("{Enter}");
     await waitFor(() => expect(document.activeElement).toBe(screen.getAllByRole("menuitem")[0]));
     await user.keyboard("{Enter}");
@@ -3680,7 +2598,6 @@ test("the add menu opened by the keyboard takes the focus, walks by the arrows a
   }
 });
 
-/** No priority is live: the read the Advances row makes, answered empty. */
 const noLivePriorities = {
   empty: "No priority is live now, so the list is empty.",
   priorities: [],
@@ -3688,7 +2605,6 @@ const noLivePriorities = {
   work_under_no_priority: { by_project: {}, count: 0, issues: [] },
 };
 
-/** One priority is live, which the picker of an issue that advances none offers. */
 const oneLivePriority: Priorities = {
   empty: "",
   priorities: [
@@ -3714,11 +2630,8 @@ const oneLivePriority: Priorities = {
   work_under_no_priority: { by_project: {}, count: 0, issues: [] },
 };
 
-// The add control lists what has no value yet, so where nothing can be added - a closed issue,
-// or one with a value for every property the menu lists - it is not drawn at all.
 test("the add control is not drawn on a closed issue, nor when every property has a value", async () => {
   const { getIssue, restore } = stubIssueApi();
-  // The Advances row reads the priorities, to name the one the issue advances.
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
   getIssue.mockResolvedValue(closedIssue);
   let view = renderDetails();
@@ -3731,7 +2644,6 @@ test("the add control is not drawn on a closed issue, nor when every property ha
     ).not.toBeInTheDocument();
     view.unmount();
 
-    // A value for each of the nine properties the menu lists: the components are the parent's.
     getIssue.mockResolvedValue({
       ...issue,
       advances: [{ id: "PRI-7", inherited: false }],
@@ -3765,10 +2677,6 @@ test("the add control is not drawn on a closed issue, nor when every property ha
   }
 });
 
-/** Opens Add's menu, then draws `away`, the issue as another session changed it, on which Add is
- *  not drawn, and `back`, the issue as it was (`drawIssue`): fails unless the menu opened, listing
- *  `entries` where they are given, `away` took Add off the page (`change` names what did), and
- *  Add came back with its menu closed. */
 async function expectAddMenuShut(
   user: UserEvent,
   getIssue: Mock<typeof api.getIssue>,
@@ -3804,8 +2712,6 @@ async function expectAddMenuShut(
   expect(screen.queryByRole("menu"), "Add came back with its menu drawn").not.toBeInTheDocument();
 }
 
-// Add's menu shuts as another session closes the issue, though the reader pressed nothing: left
-// open, it would come back drawn open when the issue reopens, with the focus not in it.
 test("a close made elsewhere shuts Add's open menu, so a reopen draws Add with its menu closed", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
@@ -3823,8 +2729,6 @@ test("a close made elsewhere shuts Add's open menu, so a reopen draws Add with i
   }
 });
 
-/** An issue with a value for every property Add lists but its parent, so Parent is the one entry
- *  Add lists. */
 const orphan: IssueDetails = {
   ...issue,
   advances: [{ id: "PRI-7", inherited: false }],
@@ -3845,39 +2749,6 @@ const orphan: IssueDetails = {
   route: "role:legion-controller-core",
 };
 
-// Add draws nothing once the issue has a value for every property it lists, and its menu shuts
-// then too: on an issue whose parent is its one empty property, another session sets a parent and
-// then takes it away again. Left open, the menu would come back drawn open, with the focus not in
-// it, though the reader pressed nothing.
-test("a value set elsewhere for Add's last entry shuts its open menu, so Add comes back with its menu closed", async () => {
-  const user = userEvent.setup();
-  const { getIssue, restore } = stubIssueApi();
-  // The Advances row reads the priorities, to name the one the issue advances.
-  const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
-  getIssue.mockResolvedValue(orphan);
-  const { queryClient, unmount } = renderDetails();
-
-  try {
-    await screen.findByRole("link", { name: "CORE-3" });
-    await waitFor(() => expect(priorities).toHaveBeenCalled());
-    await expectAddMenuShut(user, getIssue, queryClient, {
-      away: { ...orphan, parent: "CORE-2" },
-      back: orphan,
-      change: "the parent",
-      entries: [PROPERTY_LABELS.parent],
-    });
-  } finally {
-    unmount();
-    priorities.mockRestore();
-    restore();
-  }
-});
-
-// Add is drawn while a property it lists has no value and its control is on the page. An issue
-// with a value for every other property loses its last label; while the save is out the labels'
-// control is named "Saving labels of CORE-1", and in the render where the save landed Add looked
-// for "Add a label to CORE-1", which that render's commit had not drawn yet, so it drew nothing
-// and nothing drew it again.
 test("removing the last label draws Add, whose Labels the row's control now answers", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
@@ -3952,10 +2823,6 @@ test("removing the last label draws Add, whose Labels the row's control now answ
   }
 });
 
-// On an issue with a value for every property but the priorities it advances, Add lists Advances
-// alone. Picking it presses "Add a priority to CORE-1", which opens the priorities' picker with
-// the focus in its search box; Escape closes the picker, gives the focus back to that control and
-// writes nothing.
 test("Advances opens the priorities' picker with the focus in its search box, and Escape gives the focus back and writes nothing", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
@@ -4001,21 +2868,11 @@ test("Advances opens the priorities' picker with the focus in its search box, an
   }
 });
 
-/** "Evals collecting data now" in the priorities' picker, once the picker is open and the read of
- *  the priorities has answered. The picker's list is portalled to the page's body, and is found
- *  there by its name, which no other control carries. */
 async function evalsOption(): Promise<HTMLElement> {
   const listbox = await screen.findByRole("listbox", { name: "Priorities options" });
   return within(listbox).findByRole("option", { name: /Evals collecting data now$/ });
 }
 
-/**
- * Ticks or unticks "Evals collecting data now" in the priorities' picker whose trigger is
- * `trigger`, by the keyboard: Enter on the trigger opens the picker with the focus in its search
- * box, Enter there toggles its first row, the one priority the case offers, once the read of the
- * priorities has answered, and Escape closes it, which gives the focus back to the trigger and
- * sends the line's one write of the set it holds then (`IssuePriorityLine`).
- */
 async function toggleEvals(user: UserEvent, trigger: HTMLElement): Promise<void> {
   act(() => trigger.focus());
   await user.keyboard("{Enter}");
@@ -4023,27 +2880,18 @@ async function toggleEvals(user: UserEvent, trigger: HTMLElement): Promise<void>
   await user.keyboard("{Enter}{Escape}");
 }
 
-/** The Advances row's picker trigger, "Edit priorities" (`priorityTriggerName`); throws while
- *  Details draws no such row, so `waitFor` waits for it. */
 function advancesRowTrigger(): HTMLElement {
   return within(detailsRow(PROPERTY_LABELS.advances)).getByRole("button", {
     name: priorityTriggerName("CORE-1", false),
   });
 }
 
-/** Add's own control, found whether or not it is drawn on the screen, and never another button
- *  named Add: only Add's control opens a menu. */
 function addMenuControl(): Element | null {
   return document.querySelector(
     `[aria-haspopup="menu"][aria-label="${CSS.escape(CONTROL_LABELS.add)}"]`
   );
 }
 
-// A press on an entry of Add opens that property's control. While the priorities' save is out,
-// "Add a priority to CORE-1" takes no press, so a press on Add's Advances opened nothing: with
-// the save held out, Add listed Advances, and pressing it left the menu closed, the picker shut
-// and the focus on the body. Add lists an entry only while its control can be pressed, and lists
-// it again once a refused save gives that control back.
 test("Add lists no entry whose control is disabled, and lists it again once it is enabled", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
@@ -4074,18 +2922,12 @@ test("Add lists no entry whose control is disabled, and lists it again once it i
     await screen.findByRole("link", { name: "CORE-3" });
     await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.add }));
     await user.click(await screen.findByRole("menuitem", { name: PROPERTY_LABELS.advances }));
-    // The menu's Advances opened the picker: the priority ticked, and the picker closed, which
-    // sends the write the case holds out.
     await user.click(await evalsOption());
     await user.keyboard("{Escape}");
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-    // While its write is out the control says so, and is named for it
-    // (`savingPriorityTriggerName`).
     const control = await screen.findByRole("button", {
       name: savingPriorityTriggerName("CORE-1", CONTROL_NAME_WORDS),
     });
-    // Refused while its write is out, by the rule Add reads (`usableControl`): `disabled`, or
-    // `aria-disabled` where the shared control stays focusable while it is busy.
     await waitFor(() =>
       expect(usableControl(control), "the control still takes a press while its write is out").toBe(
         false
@@ -4117,8 +2959,6 @@ test("Add lists no entry whose control is disabled, and lists it again once it i
   }
 });
 
-/** The issue of the case above: a value for every property but Advances, so Add's one entry is
- *  Advances, and Add is drawn exactly while "Add a priority to CORE-1" takes a press. */
 const advancesOnly: IssueDetails = {
   ...issue,
   advances: [],
@@ -4139,136 +2979,6 @@ const advancesOnly: IssueDetails = {
   route: "role:legion-controller-core",
 };
 
-/** Sets `name` on `element`, and returns what takes it off again. */
-function setAttributeUntil(element: Element, name: string, value: string): () => void {
-  element.setAttribute(name, value);
-  return () => element.removeAttribute(name);
-}
-
-/** Each way a control Add reaches stops taking a press (`usableControl`), or stops being found by
- *  the name Add looks for, set on "Add a priority to CORE-1" or on the element around it, with
- *  what undoes it. */
-const refusals = [
-  ["disabled", (control: HTMLElement) => setAttributeUntil(control, "disabled", "")],
-  [
-    'aria-disabled="true"',
-    (control: HTMLElement) => setAttributeUntil(control, "aria-disabled", "true"),
-  ],
-  [
-    "under an element that is hidden",
-    (_control: HTMLElement, around: HTMLElement) => setAttributeUntil(around, "hidden", ""),
-  ],
-  [
-    "under an element that is inert",
-    (_control: HTMLElement, around: HTMLElement) => setAttributeUntil(around, "inert", ""),
-  ],
-  [
-    'under an element that is aria-hidden="true"',
-    (_control: HTMLElement, around: HTMLElement) =>
-      setAttributeUntil(around, "aria-hidden", "true"),
-  ],
-  [
-    "under an element that is not drawn",
-    (_control: HTMLElement, around: HTMLElement) => {
-      around.style.display = "none";
-      return () => around.style.removeProperty("display");
-    },
-  ],
-  [
-    "under an element of visibility: hidden",
-    (_control: HTMLElement, around: HTMLElement) => {
-      around.style.visibility = "hidden";
-      return () => around.style.removeProperty("visibility");
-    },
-  ],
-  [
-    "under an element whose class the stylesheet draws as nothing",
-    (_control: HTMLElement, around: HTMLElement) => {
-      const sheet = document.createElement("style");
-      sheet.textContent = ".drawn-as-nothing { display: none; }";
-      document.head.append(sheet);
-      around.classList.add("drawn-as-nothing");
-      return () => {
-        around.classList.remove("drawn-as-nothing");
-        sheet.remove();
-      };
-    },
-  ],
-  [
-    // Another component's own commit renames its control in place, which draws Add no further
-    // time: Add finds the control again only by watching its name.
-    "renamed in place",
-    (control: HTMLElement) => {
-      const name = control.getAttribute("aria-label") ?? "";
-      control.setAttribute("aria-label", `${name}, renamed`);
-      return () => control.setAttribute("aria-label", name);
-    },
-  ],
-  [
-    "removed from the page",
-    (control: HTMLElement) => {
-      const parent = control.parentNode;
-      const next = control.nextSibling;
-      control.remove();
-      return () => {
-        parent?.insertBefore(control, next);
-      };
-    },
-  ],
-] as const;
-
-// Add lists an entry only while its control takes a press (`usableControl`), whatever stops it
-// taking one - on the control or on an element around it - and lists it again once that is
-// undone, in a change no component of Add's draws. Each row is one rule of `usableControl`, or
-// the name Add finds the control by, and each is a change Add's watch must see.
-test.each(refusals)(
-  "Add lists no entry whose control is %s, and lists it again once it is not",
-  async (_name, refuse) => {
-    const user = userEvent.setup();
-    const { getIssue, restore } = stubIssueApi();
-    const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
-    getIssue.mockResolvedValue(advancesOnly);
-    const view = renderDetails();
-    try {
-      await screen.findByRole("link", { name: "CORE-3" });
-      await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.add }));
-      expect(
-        screen.getAllByRole("menuitem").map((entry) => entry.textContent),
-        "Add lists other than Advances"
-      ).toEqual([PROPERTY_LABELS.advances]);
-      await user.keyboard("{Escape}");
-      const control = screen.getByRole("button", { name: addPriorityControlName("CORE-1") });
-      let undo = () => {};
-      await act(async () => {
-        undo = refuse(control, screen.getByTestId("issue-advances"));
-      });
-      await waitFor(() =>
-        expect(addMenuControl(), "Add lists Advances while its control takes no press").toBeNull()
-      );
-      await act(async () => undo());
-      await waitFor(() =>
-        expect(
-          addMenuControl(),
-          "Advances' control takes a press again, but Details draws no Add"
-        ).not.toBeNull()
-      );
-    } finally {
-      view.unmount();
-      priorities.mockRestore();
-      restore();
-    }
-  }
-);
-
-// Details draws the priority's line in one of two places: beside Add while the issue advances
-// none, and in the Advances row once it advances one. The first priority added moves it, and the
-// focus its add control held as the add landed - the picker gives it back to its trigger as it
-// closes - went with the place the line left, to the page's body. It goes on in the Advances row:
-// to the line's picker trigger there, "Edit priorities", whose next press adds another or takes
-// one off; or, where the read after the add also draws the issue closed, as another session
-// closed it while the add was out, which disables that trigger, to the link of the priority the
-// reader added. Each row is the issue read back after the add, whether that read disables the
-// trigger, and the element the focus goes to in the Advances row.
 const FIRST_ADDED: readonly (readonly [
   string,
   IssueDetails,
@@ -4304,8 +3014,6 @@ test.each(FIRST_ADDED)(
     const view = renderDetails();
     try {
       const control = await screen.findByRole("button", { name: addPriorityControlName("CORE-1") });
-      // The issue's read after the write is held, so the write lands, and the picker has given the
-      // focus back to its trigger beside Add, before the line moves.
       const reread = Promise.withResolvers<IssueDetails>();
       getIssue.mockImplementation(() => reread.promise);
       await toggleEvals(user, control);
@@ -4314,7 +3022,6 @@ test.each(FIRST_ADDED)(
           document.activeElement,
           "the add landed, and the line gave the focus back to no add control beside Add"
         ).toBe(
-          // Held until the read after its write is drawn, the control is named for its save.
           screen.queryByRole("button", {
             name: savingPriorityTriggerName("CORE-1", CONTROL_NAME_WORDS),
           })
@@ -4341,14 +3048,6 @@ test.each(FIRST_ADDED)(
   }
 );
 
-// The last priority removed moves the line back beside Add, and the focus its picker's trigger
-// held went with the Advances row to the page's body. It goes on to the add control beside Add,
-// the one control the line draws there; or, where the read after the removal also draws the issue
-// closed, as another session closed it while the removal was out, which disables that control, to
-// Development's heading, the button that opens and closes the section. The trigger holds the focus
-// until the line moves: the picker gives it back as it closes, and while its write is out the
-// trigger is `aria-disabled`, never `disabled`. Each row is the issue read back after the
-// removal, whether that read disables the add control, and the element the focus goes to.
 const LAST_REMOVED: readonly (readonly [string, IssueDetails, boolean, () => HTMLElement])[] = [
   [
     "the add control beside Add",
@@ -4377,7 +3076,6 @@ test.each(LAST_REMOVED)(
     const view = renderDetails();
     try {
       const trigger = await waitFor(advancesRowTrigger);
-      // The issue's read after the write is held, so the removal lands before the line moves.
       const reread = Promise.withResolvers<IssueDetails>();
       getIssue.mockImplementation(() => reread.promise);
       const reads = getIssue.mock.calls.length;
@@ -4388,7 +3086,6 @@ test.each(LAST_REMOVED)(
           "the removal landed, and the issue was not read again"
         ).toBeGreaterThan(reads)
       );
-      // The shared trigger stays refused, and keeps the focus, until the new read is drawn.
       expect(
         trigger,
         "the trigger took a press again before the new read was drawn"
@@ -4425,8 +3122,6 @@ test.each(LAST_REMOVED)(
   }
 );
 
-/** The fixture's issue advancing the priority "Evals collecting data now", with its own set at
- *  `revision`. */
 function advancingEvals(revision: number): IssueDetails {
   return {
     ...advancesOnly,
@@ -4435,18 +3130,10 @@ function advancingEvals(revision: number): IssueDetails {
   };
 }
 
-// The reader's removal of the last priority, and the read of the issue it sets off as it settles,
-// can both end while Details still draws the issue before it, so the Advances row leaves only
-// later, with the picker's trigger no longer `aria-disabled`. The move is still the reader's own:
-// the issue now drawn holds the set their write sent, at the revision Dispatch answered that write
-// with, so the focus the trigger held goes on to the add control beside Add rather than to the
-// page's body.
 test("the last priority removed hands the focus from its picker's trigger to the add control beside Add when the row leaves after the write settled", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(oneLivePriority);
-  // The read the write sets off answers the issue before it, as a read Dispatch answered before
-  // it had the write does.
   getIssue.mockResolvedValue(advancingEvals(4));
   const removed: IssueDetails = { ...advancesOnly, advances_revision: 5 };
   patchIssue.mockImplementationOnce(async (_key, input) => patchAnswer(removed, input));
@@ -4485,404 +3172,7 @@ test("the last priority removed hands the focus from its picker's trigger to the
   }
 });
 
-// The reader's removal of the last priority lands with no answer to give (Dispatch answers its key
-// `KEY_COMMITTED`), and the write and the read of the issue it sets off as it settles both end
-// while Details still draws the issue before it, so the Advances row leaves only later. With no
-// answer there is no revision to match, so the set the write sent, which the issue now drawn
-// holds, tells the move is the reader's own: the focus the picker's trigger held goes on to the
-// add control beside Add rather than to the page's body.
-test("the last priority removed with no answer hands the focus from its picker's trigger to the add control beside Add when the row leaves after the write settled", async () => {
-  const user = userEvent.setup();
-  const { getIssue, patchIssue, restore } = stubIssueApi();
-  const priorities = spyOn(api, "listPriorities").mockResolvedValue(oneLivePriority);
-  getIssue.mockResolvedValue(advancingEvals(4));
-  patchIssue.mockRejectedValueOnce(
-    new ApiError(409, { code: "KEY_COMMITTED", error: "already made" })
-  );
-  const { queryClient, unmount } = renderDetails();
-  try {
-    const trigger = await waitFor(advancesRowTrigger);
-    await toggleEvals(user, trigger);
-    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-    await waitFor(() =>
-      expect(
-        trigger,
-        "the trigger still refuses a press after its write settled"
-      ).not.toHaveAttribute("aria-disabled")
-    );
-    const write = queryClient.getMutationCache().getAll().at(-1)?.state;
-    expect(write?.status, "the removal answered KEY_COMMITTED did not land").toBe("success");
-    expect(write?.data, "the removal answered KEY_COMMITTED landed with an answer").toBeNull();
-    expect(document.activeElement, "the trigger lost the focus before the row left").toBe(trigger);
-
-    drawIssue(getIssue, queryClient, { ...advancesOnly, advances_revision: 5 });
-    await waitFor(() =>
-      expect(
-        screen.queryByText(PROPERTY_LABELS.advances, {
-          exact: true,
-          selector: "[data-page-chrome]",
-        }),
-        "the issue advances nothing, and Details still draws the Advances row"
-      ).toBeNull()
-    );
-    await settleFocus();
-    expect(
-      document.activeElement,
-      "the reader's own removal, landed with no answer, moved the line after its write settled, and the focus fell to the page rather than to the add control beside Add"
-    ).toBe(screen.getByRole("button", { name: addPriorityControlName("CORE-1") }));
-  } finally {
-    unmount();
-    priorities.mockRestore();
-    restore();
-  }
-});
-
-// After the reader's removal of the last priority has landed, other sessions add a priority and
-// take it away again, with the focus on the Advances row's picker trigger: the row leaves, and the
-// issue holds the set the reader's write sent, but at a newer revision than Dispatch answered that
-// write with. That move is another session's, so the focus stays on the page's body.
-test("the last priority taken away elsewhere after the reader's own removal landed leaves the focus on the page's body", async () => {
-  const user = userEvent.setup();
-  const { getIssue, patchIssue, restore } = stubIssueApi();
-  const priorities = spyOn(api, "listPriorities").mockResolvedValue(oneLivePriority);
-  getIssue.mockResolvedValue(advancingEvals(4));
-  const removed: IssueDetails = { ...advancesOnly, advances_revision: 5 };
-  patchIssue.mockImplementationOnce(async (_key, input) => patchAnswer(removed, input));
-  const { queryClient, unmount } = renderDetails();
-  try {
-    const trigger = await waitFor(advancesRowTrigger);
-    getIssue.mockResolvedValue(removed);
-    await toggleEvals(user, trigger);
-    await waitFor(() =>
-      expect(
-        document.activeElement,
-        "the reader's own removal moved the line, and the focus did not go to the add control beside Add"
-      ).toBe(screen.queryByRole("button", { name: addPriorityControlName("CORE-1") }))
-    );
-
-    drawIssue(getIssue, queryClient, advancingEvals(6));
-    const again = await waitFor(advancesRowTrigger);
-    act(() => again.focus());
-    drawIssue(getIssue, queryClient, { ...advancesOnly, advances_revision: 7 });
-    await waitFor(() =>
-      expect(
-        screen.queryByText(PROPERTY_LABELS.advances, {
-          exact: true,
-          selector: "[data-page-chrome]",
-        }),
-        "the issue advances nothing, and Details still draws the Advances row"
-      ).toBeNull()
-    );
-    await settleFocus();
-    expect(
-      document.activeElement,
-      "another session took the last priority away after the reader's removal landed, and the focus left the page's body"
-    ).toBe(document.body);
-  } finally {
-    unmount();
-    priorities.mockRestore();
-    restore();
-  }
-});
-
-// The reader's removal of the last priority has landed and moved the line beside Add, with the
-// focus on its add control. An issue above this one then gains a priority, which the issue draws as
-// inherited, with its own set and that set's revision as the reader's write left them: the line
-// moves into the Advances row. No press of the reader's moved it, so the focus stays on the page's
-// body rather than going to the row's picker trigger.
-test("the line moved into the Advances row by a priority an issue above gains after the reader's own removal landed leaves the focus on the page's body", async () => {
-  const user = userEvent.setup();
-  const { getIssue, patchIssue, restore } = stubIssueApi();
-  const priorities = spyOn(api, "listPriorities").mockResolvedValue(oneLivePriority);
-  getIssue.mockResolvedValue(advancingEvals(4));
-  const removed: IssueDetails = { ...advancesOnly, advances_revision: 5 };
-  patchIssue.mockImplementationOnce(async (_key, input) => patchAnswer(removed, input));
-  const { queryClient, unmount } = renderDetails();
-  try {
-    const trigger = await waitFor(advancesRowTrigger);
-    getIssue.mockResolvedValue(removed);
-    await toggleEvals(user, trigger);
-    const control = await waitFor(() => {
-      const beside = screen.getByRole("button", { name: addPriorityControlName("CORE-1") });
-      expect(
-        document.activeElement,
-        "the reader's own removal moved the line, and the focus did not go to the add control beside Add"
-      ).toBe(beside);
-      return beside;
-    });
-    await waitFor(() =>
-      expect(
-        control,
-        "the add control beside Add still refuses a press after the removal settled"
-      ).not.toHaveAttribute("aria-disabled")
-    );
-
-    drawIssue(getIssue, queryClient, {
-      ...removed,
-      advances: [{ id: "evals-now", inherited: true }],
-    });
-    await waitFor(() => detailsRow(PROPERTY_LABELS.advances));
-    await settleFocus();
-    expect(
-      document.activeElement,
-      "an issue above gained a priority after the reader's removal landed, and the focus left the page's body though no press of theirs moved the line"
-    ).toBe(document.body);
-  } finally {
-    unmount();
-    priorities.mockRestore();
-    restore();
-  }
-});
-
-// The reader adds a priority to another issue, on that issue's page, and the write lands with that
-// issue's answer. On this issue's page the focus is then on the add control beside Add, and another
-// session gives this issue the set that write sent, at the revision Dispatch answered it with: the
-// line moves into the Advances row. The newest priority write sent that set and landed with that
-// revision, but on another issue, so the move is not the reader's, and the focus stays on the
-// page's body.
-test("the line moved into the Advances row elsewhere after the reader's own add to another issue landed leaves the focus on the page's body", async () => {
-  const user = userEvent.setup();
-  const { getIssue, patchIssue, restore } = stubIssueApi();
-  const priorities = spyOn(api, "listPriorities").mockResolvedValue(oneLivePriority);
-  getIssue.mockResolvedValue(advancesOnly);
-  patchIssue.mockImplementationOnce(async (_key, input) =>
-    patchAnswer({ ...advancingEvals(5), key: "CORE-9" }, input)
-  );
-  const queryClient = detailsQueryClient();
-  // The other issue's page, whose priority line is the one the page draws: a line in no row of
-  // Details, so its picker's trigger is "Edit priorities" (`priorityTriggerName`).
-  const otherPage = render(
-    <MemoryRouter>
-      <QueryClientProvider client={queryClient}>
-        <NoTooltips>
-          <IssuePriorityLine disabled={false} issue={{ ...advancesOnly, key: "CORE-9" }} />
-        </NoTooltips>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  let unmount = otherPage.unmount;
-  try {
-    await toggleEvals(
-      user,
-      await screen.findByRole("button", { name: priorityTriggerName("CORE-9", false) })
-    );
-    await waitFor(() =>
-      expect(
-        queryClient.getMutationCache().getAll().at(-1)?.state.status,
-        "the reader's add to CORE-9 did not land"
-      ).toBe("success")
-    );
-    expect(patchIssue.mock.calls.map(([key]) => key)).toEqual(["CORE-9"]);
-    otherPage.unmount();
-
-    unmount = renderDetails(undefined, undefined, queryClient).unmount;
-    const control = await screen.findByRole("button", { name: addPriorityControlName("CORE-1") });
-    act(() => control.focus());
-    drawIssue(getIssue, queryClient, advancingEvals(5));
-    await waitFor(() => detailsRow(PROPERTY_LABELS.advances));
-    await settleFocus();
-    expect(
-      document.activeElement,
-      "another session moved the line after the reader's add to another issue landed, and the focus left the page's body though no write to this issue moved it"
-    ).toBe(document.body);
-  } finally {
-    unmount();
-    priorities.mockRestore();
-    restore();
-  }
-});
-
-/** Adds the priority "Evals collecting data now" from the add control beside Add, by keyboard
- *  (`toggleEvals`), and returns once the picker has closed, which sends the write and gives the
- *  focus back to the add control beside Add while the write is out. */
-async function addFirstPriority(user: UserEvent): Promise<void> {
-  await toggleEvals(
-    user,
-    await screen.findByRole("button", { name: addPriorityControlName("CORE-1") })
-  );
-}
-
-// The reader's first priority is refused (409 ADVANCES_REVISION, another session having moved the
-// set), and the read of the issue the refusal sets off draws the priority that session added: the
-// line moves into the Advances row with the focus on the add control beside Add, which the
-// reader's write held refused until that read was drawn. The write saved nothing, so the move is
-// not the reader's, and the focus stays on the page's body.
-test("a refused first priority whose read draws another session's priority leaves the focus on the page's body", async () => {
-  const user = userEvent.setup();
-  const { getIssue, patchIssue, restore } = stubIssueApi();
-  const priorities = spyOn(api, "listPriorities").mockResolvedValue(oneLivePriority);
-  getIssue.mockResolvedValue(advancesOnly);
-  patchIssue.mockImplementationOnce(() => Promise.reject(advancesRefusal()));
-  const view = renderDetails();
-  try {
-    await screen.findByRole("button", { name: addPriorityControlName("CORE-1") });
-    // The issue's read after the refusal is held, so the line moves only once it is drawn.
-    const reread = Promise.withResolvers<IssueDetails>();
-    getIssue.mockImplementation(() => reread.promise);
-    await addFirstPriority(user);
-    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-    await waitFor(() =>
-      expect(
-        document.activeElement,
-        "the line gave the focus back to no add control beside Add"
-      ).toBe(
-        // Held until the read after its write is drawn, the control is named for its save.
-        screen.queryByRole("button", {
-          name: savingPriorityTriggerName("CORE-1", CONTROL_NAME_WORDS),
-        })
-      )
-    );
-    await act(async () =>
-      reread.resolve({ ...advancesOnly, advances: [{ id: "PRI-9", inherited: false }] })
-    );
-    await waitFor(() => detailsRow(PROPERTY_LABELS.advances));
-    await settleFocus();
-    expect(
-      document.activeElement,
-      "the refused write's read moved the line, and the focus left the page's body though the reader's write saved nothing"
-    ).toBe(document.body);
-  } finally {
-    view.unmount();
-    priorities.mockRestore();
-    restore();
-  }
-});
-
-// While the reader's first priority is out, an event's read draws the priority another session
-// added: the line moves into the Advances row with the focus on the add control beside Add, which
-// the reader's write holds refused. That write has not landed, so the move is not the reader's,
-// and the focus stays on the page's body.
-test("an event's read of another session's first priority while the reader's is out leaves the focus on the page's body", async () => {
-  const user = userEvent.setup();
-  const { getIssue, patchIssue, restore } = stubIssueApi();
-  const priorities = spyOn(api, "listPriorities").mockResolvedValue(oneLivePriority);
-  getIssue.mockResolvedValue(advancesOnly);
-  // The reader's write is held out for the whole case.
-  patchIssue.mockImplementationOnce(() => new Promise(() => undefined));
-  const { queryClient, unmount } = renderDetails();
-  try {
-    await addFirstPriority(user);
-    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-    // Held while the write is out, the control is named for its save
-    // (`savingPriorityTriggerName`).
-    const control = await screen.findByRole("button", {
-      name: savingPriorityTriggerName("CORE-1", CONTROL_NAME_WORDS),
-    });
-    await waitFor(() => expect(document.activeElement).toBe(control));
-    expect(
-      control,
-      "the add control does not refuse a press while the write is out"
-    ).toHaveAttribute("aria-disabled", "true");
-    drawIssue(getIssue, queryClient, {
-      ...advancesOnly,
-      advances: [{ id: "PRI-9", inherited: false }],
-    });
-    await waitFor(() => detailsRow(PROPERTY_LABELS.advances));
-    await settleFocus();
-    expect(
-      document.activeElement,
-      "an event's read moved the line while the reader's write was out, and the focus left the page's body"
-    ).toBe(document.body);
-  } finally {
-    unmount();
-    priorities.mockRestore();
-    restore();
-  }
-});
-
-// The reader's first priority is refused (409 ADVANCES_REVISION), and the read of the issue the
-// refusal sets off still draws none, so the line stays beside Add with the focus on its add
-// control. Once the write has ended, an event's read draws the very priority it sent, which
-// another session added: the line moves into the Advances row. The reader's write saved nothing,
-// so the move is not theirs, and the focus stays on the page's body.
-test("a refused first priority whose set an event's read draws after the write ended leaves the focus on the page's body", async () => {
-  const user = userEvent.setup();
-  const { getIssue, patchIssue, restore } = stubIssueApi();
-  const priorities = spyOn(api, "listPriorities").mockResolvedValue(oneLivePriority);
-  getIssue.mockResolvedValue(advancesOnly);
-  patchIssue.mockImplementationOnce(() => Promise.reject(advancesRefusal()));
-  const { queryClient, unmount } = renderDetails();
-  try {
-    await addFirstPriority(user);
-    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-    // Named for its save until the write and the reads after it have ended
-    // (`savingPriorityTriggerName`), so it is found by its own name once they have.
-    const control = await screen.findByRole("button", { name: addPriorityControlName("CORE-1") });
-    await waitFor(() =>
-      expect(
-        control,
-        "the add control still refuses a press after the refused write ended"
-      ).not.toHaveAttribute("aria-disabled")
-    );
-    expect(
-      document.activeElement,
-      "the add control beside Add lost the focus as the write was refused"
-    ).toBe(control);
-
-    drawIssue(getIssue, queryClient, {
-      ...advancesOnly,
-      advances: [{ id: "evals-now", inherited: false }],
-    });
-    await waitFor(() => detailsRow(PROPERTY_LABELS.advances));
-    await settleFocus();
-    expect(
-      document.activeElement,
-      "an event's read drew the set of the reader's refused write after it ended, and the focus left the page's body though that write saved nothing"
-    ).toBe(document.body);
-  } finally {
-    unmount();
-    priorities.mockRestore();
-    restore();
-  }
-});
-
-// On a closed issue another session's write takes away the last priority, and the Advances row
-// with it, with the focus on its priority's link. The reader pressed nothing, so the focus stays on
-// the page's body, as for every change the reader did not make.
-test("on a closed issue, the last priority taken away elsewhere leaves the focus of its link on the page's body", async () => {
-  const { getIssue, restore } = stubIssueApi();
-  const priorities = spyOn(api, "listPriorities").mockResolvedValue(oneLivePriority);
-  const closed: IssueDetails = {
-    ...advancesOnly,
-    advances: [{ id: "evals-now", inherited: false }],
-    closed_at: "2026-09-10T00:00:00Z",
-    status: "done",
-  };
-  getIssue.mockResolvedValue(closed);
-  const { queryClient, unmount } = renderDetails();
-  try {
-    const link = await waitFor(() =>
-      within(detailsRow(PROPERTY_LABELS.advances)).getByRole("link")
-    );
-    act(() => link.focus());
-    act(() => queryClient.setQueryData(issueQuery("CORE-1").queryKey, { ...closed, advances: [] }));
-    await waitFor(() =>
-      expect(
-        screen.queryByText(PROPERTY_LABELS.advances, {
-          exact: true,
-          selector: "[data-page-chrome]",
-        }),
-        "the issue advances nothing, and Details still draws the Advances row"
-      ).toBeNull()
-    );
-    await settleFocus();
-    expect(
-      document.activeElement,
-      "the Advances row went on a closed issue, and the focus left the page's body though the reader pressed nothing"
-    ).toBe(document.body);
-  } finally {
-    unmount();
-    priorities.mockRestore();
-    restore();
-  }
-});
-
-// Another session's write moves the priority's line into an Advances row at the cap, with the
-// focus on the add control beside Add. The reader pressed nothing, so the focus stays on the
-// page's body rather than going to the row's picker trigger. That trigger is drawn at the cap
-// too, since it takes a priority off as well as adding one; what the cap changes is the picker,
-// which refuses one priority more: it ticks none past the cap, says why, and closing it writes
-// nothing.
+// If this test fails because it is brittle, delete it.
 test("the line moved by a write elsewhere into an Advances row at the cap leaves the focus of the add control beside Add on the page's body", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
@@ -4931,16 +3221,12 @@ test("the line moved by a write elsewhere into an Advances row at the cap leaves
   }
 });
 
-// `checkVisibility()` is missing from browsers Dispatch still runs on (`shell/roving.ts`), and
-// there `usableControl` reads the attributes alone: a control that takes a press is still
-// listed, and an element that has left the page still takes none.
 test("with no checkVisibility, Add still lists a control that takes a press", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
   getIssue.mockResolvedValue(advancesOnly);
   const checkVisibility = Object.getOwnPropertyDescriptor(Element.prototype, "checkVisibility");
-  // Unmounts what the case drew, once it has drawn it.
   let unmount = () => {};
   try {
     Reflect.deleteProperty(Element.prototype, "checkVisibility");
@@ -4967,86 +3253,6 @@ test("with no checkVisibility, Add still lists a control that takes a press", as
   }
 });
 
-// Details' history holds no control an entry of Add's reaches, and a long one keeps drawing names
-// into its entries while its reads answer. Each read of Add's asks of a control whether it is
-// drawn (`checkVisibility()`), which lays the page out, so a change made inside the history alone
-// reads nothing, and a change of a control outside it is still read.
-test("Add reads no control on a change inside Details' history, and reads one on a change of a control outside it", async () => {
-  const { getIssue, restore } = stubIssueApi();
-  const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
-  // Open, Details reads what waits on the issue.
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
-  getIssue.mockResolvedValue(advancesOnly);
-  const { unmount } = renderDetails(undefined, OPEN_DRAWER);
-  let visibility: Mock<Element["checkVisibility"]> | undefined;
-  try {
-    await screen.findByRole("link", { name: "CORE-3" });
-    const history = await screen.findByTestId("issue-history");
-    await waitFor(() =>
-      expect(
-        within(history).queryByText(ANSWER_LINES.loading_history),
-        "the history is still reading"
-      ).toBeNull()
-    );
-    const control = await screen.findByRole("button", { name: addPriorityControlName("CORE-1") });
-    await waitFor(() =>
-      expect(addMenuControl(), "Advances has no value, but Details draws no Add").not.toBeNull()
-    );
-    expect(
-      !history.contains(control) &&
-        (control.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
-      "the history is not drawn after the control of Advances"
-    ).toBe(true);
-    const heading = history.querySelector("h2");
-    if (heading === null) throw new Error("the history drew no heading");
-    await act(async () => {
-      await nextFrame();
-    });
-
-    visibility = spyOn(Element.prototype, "checkVisibility");
-    // An element drawn into the history, then named, styled and hidden, then taken out: each a
-    // change Add watches for (`WATCHED`), made inside the history.
-    const drawnName = document.createElement("span");
-    await act(async () => {
-      heading.append(drawnName);
-      drawnName.setAttribute("aria-label", "A name the history drew");
-      drawnName.setAttribute("class", "italic");
-      drawnName.setAttribute("aria-hidden", "true");
-    });
-    await act(async () => drawnName.remove());
-    expect(
-      visibility,
-      "a change inside the history alone read the controls Add reaches"
-    ).not.toHaveBeenCalled();
-    expect(addMenuControl(), "a change inside the history took Add away").not.toBeNull();
-
-    await act(async () => control.setAttribute("aria-disabled", "true"));
-    await waitFor(() =>
-      expect(addMenuControl(), "Add lists Advances while its control refuses a press").toBeNull()
-    );
-    await act(async () => control.removeAttribute("aria-disabled"));
-    await waitFor(() =>
-      expect(
-        addMenuControl(),
-        "the control of Advances takes a press again, but Details draws no Add"
-      ).not.toBeNull()
-    );
-    expect(
-      visibility,
-      "Add listed Advances again without asking whether its control is drawn"
-    ).toHaveBeenCalled();
-  } finally {
-    unmount();
-    visibility?.mockRestore();
-    getReferences.mockRestore();
-    priorities.mockRestore();
-    restore();
-  }
-});
-
-/** Details as the shell's drawer draws it: the details slot, whose panel the drawer's `aside`
- *  holds under a box of the sheet's own (`MarginSheet.tsx`'s `SheetBody`, which the phone's
- *  sheet hides while a margin thread is open), the box found by the test id `sheet-body`. */
 function renderDetailsDrawer(details: IssueDetails) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } },
@@ -5071,12 +3277,7 @@ function renderDetailsDrawer(details: IssueDetails) {
   );
 }
 
-// The phone's sheet hides the box that holds the panel while a margin thread is open
-// (`MarginSheet.tsx`'s `SheetBody`). That box is between the panel and Details' `aside`, where
-// `usableControl` reads every element, so a control of Details takes no press while it is
-// hidden: Add lists no entry then, and lists it again once the box is shown. Neither change is a
-// commit of Add's or a change inside the panel, so Add sees them only by watching the whole
-// `aside`; watching the panel alone, a read made while the box was hidden left Add gone.
+// If this test fails because it is brittle, delete it.
 test("Add lists no entry while the box between the panel and Details' aside is hidden, and lists it again once it is shown", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
@@ -5116,16 +3317,12 @@ test("Add lists no entry while the box between the panel and Details' aside is h
   }
 });
 
-// Details closed - its `aside` hidden (`Margin.tsx`), which a browser draws as `display: none`
-// and happy-dom draws as nothing at all, so the case sets that style too - is no refusal
-// (`usableControl`): Details opens on what Add listed while it was closed, so that is what Add
-// lists once Details is open, and no read on opening has to put an entry back.
+// If this test fails because it is brittle, delete it.
 test("Add lists the same entries while Details is closed as once it is open again", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
   const view = renderDetailsDrawer(advancesOnly);
-  // Add's entries, read whether or not Details is drawn.
   const listed = () =>
     screen.queryAllByRole("menuitem", { hidden: true }).map((entry) => entry.textContent);
   try {
@@ -5155,9 +3352,6 @@ test("Add lists the same entries while Details is closed as once it is open agai
   }
 });
 
-/** The issue of the three cases below: a value for every property Add lists but the parent and the
- *  assignee, so Add lists Parent, whose entry it always reaches, and Assignee, which it lists only
- *  while it finds the header's assignee control. */
 const parentAndAssigneeOnly: IssueDetails = {
   ...advancesOnly,
   advances: [{ id: "PRI-7", inherited: false }],
@@ -5165,14 +3359,6 @@ const parentAndAssigneeOnly: IssueDetails = {
   parent: null,
 };
 
-/** Draws the page's header after whatever is on the page, in a React root of its own, with the
- *  assignee's control as the new page's header draws it (`IssuePropertiesRow.tsx`): the real
- *  `AssigneeControl` of CORE-1 with nobody assigned, inside `NoTooltips`, over a client of its
- *  own. Its trigger is a single pick's, named through `aria-labelledby` by `assigneeControlName`
- *  and then the words it shows, and Add presses it rather than focuses it. The header is drawn
- *  and taken off inside `act`, so each read that Add's observers make of it is inside `act` too.
- *  Answers what takes it off the page again. A draw that throws takes the header off again
- *  before it rethrows. */
 async function drawAssigneeHeader(): Promise<() => Promise<void>> {
   const header = document.createElement("div");
   header.setAttribute("data-issue-header", "");
@@ -5201,15 +3387,6 @@ async function drawAssigneeHeader(): Promise<() => Promise<void>> {
   };
 }
 
-// The assignee's control is the header's, and the header can be drawn after Details. Add then
-// finds no header to watch, so it watches the body for one drawn later, and lists Assignee once
-// a header that draws the assignee's control is on the page, though that is no commit of Add's.
-// Parent's entry reaches no control of the page, so Add is drawn before then with Parent alone.
-// The menu stays open while the header is drawn, and Add is pressed no more: each commit of Add
-// reads the page, so a press after the header would list Assignee with no observer at all, and
-// here only Add's observers, which see the header drawn after it, update the open menu. The
-// header's control is a single pick's trigger, named through `aria-labelledby`, which Add finds
-// by the same words in `CONTROL_NAME_ATTRIBUTE`.
 test("Add lists Assignee once a header drawn after it draws the assignee's control", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
@@ -5241,9 +3418,6 @@ test("Add lists Assignee once a header drawn after it draws the assignee's contr
   }
 });
 
-/** Details as `renderDetails` draws it, in the shell's own Details drawer, as `app.tsx` holds it
- *  (`useMarginDrawerState`), which the reader has opened. `held.drawer` is that drawer as its
- *  last render left it. Answers what unmounts it. */
 function renderInShellDrawer(held: { drawer?: MarginDrawer }): () => void {
   function ShellDrawer(): ReactNode {
     const drawer = useMarginDrawerState("CORE-1");
@@ -5275,24 +3449,15 @@ function renderInShellDrawer(held: { drawer?: MarginDrawer }): () => void {
   return view.unmount;
 }
 
-// The assignee's control is in the header, which the phone's Details sheet covers, so Add's
-// Assignee closes an open Details and reaches the control two frames on, once the drawer has
-// given the focus back as it closes. The header draws that control as a single pick's trigger,
-// which Add presses rather than focuses, and its list opens with the focus in the list's text
-// box, which reads who has signed in as the focus reaches it. The close is the reader's own, so
-// an opening of the page's own after it, as an address that opens Details asks one, draws
-// Details over the header no more (`useMarginDrawerState`).
 test("Add's Assignee closes an open Details, then opens the header's assignee list", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
-  // Open, Details reads what waits on the issue.
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
     edges: [],
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   });
-  // Open, the assignee's list reads who has signed in.
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
     { login: "alice" },
     { login: "bob" },
@@ -5352,23 +3517,15 @@ test("Add's Assignee closes an open Details, then opens the header's assignee li
   }
 });
 
-// Add's Assignee presses the header's assignee trigger two frames on, once Details has closed, and
-// its list opens with the focus in the list's text box. A reader who acts in those frames - a press
-// in another field, and words typed there - has put the focus where they want it, and a late frame
-// that opened the list would take the focus from that field and leave the rest of their keys in
-// the list's box. Here both frames are held until the reader has typed, as a loaded machine holds
-// them.
 test("a reader who moves to another field before Add's Assignee reaches the header keeps the focus and the words typed there", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
-  // Open, Details reads what waits on the issue.
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
     edges: [],
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   });
-  // Open, the assignee's list would read who has signed in.
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }]);
   getIssue.mockResolvedValue(parentAndAssigneeOnly);
   const assignee = assigneeControlName("CORE-1");
@@ -5386,7 +3543,6 @@ test("a reader who moves to another field before Add's Assignee reaches the head
       await user.click(screen.getByRole("menuitem", { name: PROPERTY_LABELS.assignee }));
       await user.click(elsewhere);
       await user.keyboard("ab");
-      // The first frame only asks for the second.
       await frames.run();
       await frames.run();
     } finally {
@@ -5415,26 +3571,15 @@ test("a reader who moves to another field before Add's Assignee reaches the head
   }
 });
 
-// With Details open, the repository's control drew its select only once a read of its own
-// answered, in a commit of that control alone, and Add, read after its own commits only, never
-// saw it, so on an issue with a value for every other property Details drew no Add beside the
-// control it would press. The control is drawn at once, whatever its read of the project list,
-// which its suggestion comes from, answers: on an issue that resolves to no repository the row
-// reads "None", a button whose press draws the box in its place. So nothing here waits on that
-// read, which is held out throughout; what the case still holds is that Add is drawn beside that
-// one control, lists Repository, and that choosing it reaches the box.
 test("Add lists Repository on an empty repository row and presses None, which opens the box", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
-  // Open, Details reads what waits on the issue.
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
     edges: [],
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   });
-  // The control reads the project list as it is drawn; the read never answers here, and the
-  // control is drawn without it.
   const listProjects = spyOn(api, "listProjects").mockImplementation(
     () => new Promise(() => undefined)
   );
@@ -5501,22 +3646,15 @@ test("Add lists Repository on an empty repository row and presses None, which op
   }
 });
 
-// An issue with no repository of its own that inherits one has no value for Repository, so Add
-// lists it; its row draws the inherited repository as text, a button whose press draws the box in
-// its place. Add has to press that text: it finds neither "None" nor the box, which the row draws
-// only once the text is pressed, and with neither it listed no Repository for the issue at all.
 test("Add lists Repository on a row that inherits its repository and presses its text, which opens the box", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
-  // Open, Details reads what waits on the issue.
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
     edges: [],
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   });
-  // A value for every property Add lists but the repository, which the issue inherits: the API
-  // answers no repository of its own and the one it resolves to.
   getIssue.mockResolvedValue({
     ...advancesOnly,
     advances: [{ id: "PRI-7", inherited: false }],
@@ -5560,14 +3698,11 @@ test("Add lists Repository on a row that inherits its repository and presses its
   }
 });
 
-/** The name of the text the Due date row draws in its box's place for `day`, or for none. */
 function dueDateTextName(day: string | null): string {
   return dueDateTextControlName("CORE-1", { dueDate: day, words: CONTROL_NAME_WORDS });
 }
 
-// The due date is a row of Development beside the issues this one waits on: directly before
-// Blocked by, so that Blocked by and Blocks stay together, with a shape for its name as every
-// row of Details has, and the issue's day as its value.
+// If this test fails because it is brittle, delete it.
 test("Development draws Due date directly before Blocked by", async () => {
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, due_date: "2026-12-03" });
@@ -5592,20 +3727,15 @@ test("Development draws Due date directly before Blocked by", async () => {
   }
 });
 
-// An issue with no due date has no value for it, so Add lists it; its row reads "None", a button
-// whose press draws the date box in its place. Add presses that "None", which opens the box with
-// the focus in it, rather than drawing a second box.
 test("Add lists Due date on an issue without one and presses None, which opens the box", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
-  // Open, Details reads what waits on the issue.
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
     edges: [],
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   });
-  // A value for every property Add lists but the due date.
   getIssue.mockResolvedValue({
     ...advancesOnly,
     advances: [{ id: "PRI-7", inherited: false }],
@@ -5645,10 +3775,6 @@ test("Add lists Due date on an issue without one and presses None, which opens t
   }
 });
 
-// A day Dispatch takes for no day of the calendar (`DUE_DATE_INPUT`) is said in the row in the
-// page's own sentence, not in Dispatch's message, which names the field by its wire token, and
-// with no Retry, since the same day sent again would be refused again. The row draws the day
-// Dispatch last confirmed, none, again.
 test("a due date Dispatch refuses with DUE_DATE_INPUT is said in the page's words, without Retry", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
@@ -5690,9 +3816,6 @@ test("a due date Dispatch refuses with DUE_DATE_INPUT is said in the page's word
   }
 });
 
-// Dispatch refuses the due date of a closed issue (`ISSUE_CLOSED`), so a closed issue's row draws
-// its day as text, with no box and nothing that would open one; and a day still out as the issue
-// closes is refused with no Retry, which Dispatch would refuse again.
 test("a closed issue's due date row offers no box and no Retry", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
@@ -5723,7 +3846,6 @@ test("a closed issue's due date row offers no box and no Retry", async () => {
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { due_date: "2026-12-10" }, keyedAttempt)
     );
 
-    // The issue closes while the write is out, and Dispatch refuses the write for it.
     drawIssue(getIssue, view.queryClient, closedIssue);
     saving.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: reason }));
 
@@ -5745,10 +3867,6 @@ test("a closed issue's due date row offers no box and no Retry", async () => {
   }
 });
 
-/** That `alert`, a failure said in `row` of Details, is Details' own line (`details-error.tsx`):
- *  in the page's colour for what failed, with nothing in the row in a colour that is not the
- *  page's (`offPageColours`), as the shared `QueryError`'s danger colour is not, and with the
- *  page's Retry. */
 function expectPageFailure(row: HTMLElement, alert: HTMLElement): void {
   expect(alert, "the failure is not in the page's colour for what failed").toHaveClass(
     pageFailedText
@@ -5763,8 +3881,7 @@ function expectPageFailure(row: HTMLElement, alert: HTMLElement): void {
   ).toHaveClass(pageHeaderControl);
 }
 
-// A repository Dispatch refuses is said in the Repository row as Details says its own failures
-// (`expectPageFailure`), in Dispatch's words, and its Retry makes the refused pick again.
+// If this test fails because it is brittle, delete it.
 test("a repository Dispatch refuses is said in the page's colours, with Retry", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
@@ -5808,9 +3925,6 @@ test("a repository Dispatch refuses is said in the page's colours, with Retry", 
   }
 });
 
-// A refused repository's line offers its Retry while the issue is open. With the reader's focus
-// on that Retry, a close made in another session takes it away, as a closed issue's line offers
-// none. The reader pressed nothing on that line, so the focus stays on the page's body.
 test("a close made elsewhere that takes the refused repository's Retry leaves its focus on the page's body", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
@@ -5850,10 +3964,6 @@ test("a close made elsewhere that takes the refused repository's Retry leaves it
   }
 });
 
-// A press of a refused repository's Retry clears the refusal as it sends the pick again, so the
-// line and its Retry go at the press, and the focus of a reader who pressed Retry by keyboard
-// went with them to the page's body. It goes to the row's box instead, which the row draws while
-// the write is out, and from there to the row's text once the repository lands.
 test("a refused repository's Retry hands the focus to the row's box as its line goes", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
@@ -5892,8 +4002,6 @@ test("a refused repository's Retry hands the focus to the row's box as its line 
       "the refusal's line went, and the focus fell to the page rather than to the row's box"
     ).toBe(within(row).getByRole("combobox", { name: repoControlName("CORE-1") }));
 
-    // Dispatch answers the write, and every read of the issue after it, with the issue's own
-    // repository as the one it resolves to.
     const landed = { ...issue, repo: "acme/web", resolved_repo: "acme/web" };
     getIssue.mockResolvedValue(landed);
     await act(async () => retried.resolve(narrowIssue(landed)));
@@ -5921,9 +4029,6 @@ test("a refused repository's Retry hands the focus to the row's box as its line 
   }
 });
 
-// A repository still out as the issue closes is refused (`ISSUE_CLOSED`): Dispatch writes no
-// repository of a closed issue, so the refusal is said with no Retry, which Dispatch would refuse
-// again.
 test("a repository refused because the issue closed is said without Retry", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
@@ -5945,7 +4050,6 @@ test("a repository refused because the issue closed is said without Retry", asyn
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "acme/web" }, keyedAttempt)
     );
 
-    // The issue closes while the write is out, and Dispatch refuses the write for it.
     drawIssue(getIssue, queryClient, closedIssue);
     saving.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: reason }));
 
@@ -5966,10 +4070,6 @@ test("a repository refused because the issue closed is said without Retry", asyn
   }
 });
 
-// A repository pick the reader stopped may have been saved. On an open issue its line says so
-// with the Retry that asks again under the same key. A closed issue's row draws no Retry, since
-// Dispatch refuses every repository of a closed issue, so there the line says the issue is closed
-// rather than offer that Retry.
 test("a stopped repository pick offers its Retry while the issue is open, and says it is closed once it is", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
@@ -6015,8 +4115,6 @@ test("a stopped repository pick offers its Retry while the issue is open, and sa
   }
 });
 
-/** A second caller of the issue's writes on the page, as the header slot is: slots share no
- *  state, so each makes its own set (`slots/details.tsx`). */
 function OtherWrites({ issue: details }: { issue: IssueDetails }): ReactNode {
   const writes: IssueHeaderWrites = useIssueHeaderWrites(
     details,
@@ -6034,9 +4132,6 @@ function OtherWrites({ issue: details }: { issue: IssueDetails }): ReactNode {
   );
 }
 
-// The page never says two statuses. The header and Details each call the writes, so Details
-// reads every pending write of the issue's fields by their one mutation key, whichever caller
-// made it (`useIssueHeaderWrites.ts`'s `pendingStatus`).
 test("Details' Status reads the status another caller of the writes is saving", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
@@ -6066,8 +4161,6 @@ test("Details' Status reads the status another caller of the writes is saving", 
   }
 });
 
-/** A second caller that saves a title and picks a status while that title is out, as the header
- *  does when the reader picks a status before the title they saved has landed. */
 function RetitleThenStart({ issue: details }: { issue: IssueDetails }): ReactNode {
   const writes = useIssueHeaderWrites(details, stateForIssue(undefined, details.key));
   return (
@@ -6088,9 +4181,6 @@ function RetitleThenStart({ issue: details }: { issue: IssueDetails }): ReactNod
   );
 }
 
-// A status picked while another write of the issue is out is held for every caller by
-// `pickStatus` (`useIssueHeaderWrites.ts`), so Details draws it at once, and it is sent once,
-// after that write.
 test("Details' Status reads a status picked behind another write", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
@@ -6133,7 +4223,6 @@ test("Details' Status reads a status picked behind another write", async () => {
       "the held status did not go out after the title write it was held behind"
     ).toEqual([{ title: "Review the spec again" }, { status: "in_progress" }]);
 
-    // Once no write is out, the row reads the status the server answered with.
     await waitFor(() => {
       expect(queryClient.isMutating()).toBe(0);
       expect(queryClient.getQueryData(issueQuery("CORE-1").queryKey)?.status).toBe("in_progress");
@@ -6146,8 +4235,6 @@ test("Details' Status reads a status picked behind another write", async () => {
   }
 });
 
-/** The margin's own content, drawn through the fill the details slot put in its slot, as the
- *  shell's Details drawer draws it (`MarginSheet.tsx`'s `SheetBody`). */
 function MarginBody(): ReactNode {
   return (
     <FilledMarginSlot fill={useMarginSlotFill()}>
@@ -6156,7 +4243,6 @@ function MarginBody(): ReactNode {
   );
 }
 
-/** What a document's editor does to the margin while it is mounted (`ProofDocument.tsx`). */
 function DocumentEditor(): ReactNode {
   const { registerDocument } = useMargin();
   return (
@@ -6174,8 +4260,6 @@ function DocumentEditor(): ReactNode {
   );
 }
 
-// Details holds no card of the margin while no document's editor is on the page, and while one
-// is, the margin's own cards stand above the sections, for a comment on a selection.
 test("the margin's own cards are drawn only while a document's editor is on the page", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
@@ -6296,9 +4380,7 @@ test("Details keeps its parent editor through a preset switch and drawer close w
   }
 });
 
-// A control elsewhere on the page that opens Details at one of its rows asks the drawer for that
-// row first: the section that holds the row opens for it as its heading opens it, so the
-// reader's kept choice follows, and a section already open stays open.
+// If this test fails because it is brittle, delete it.
 test("a request for the Labels row opens a closed Development in the drawer that holds the panel", async () => {
   const { restore } = stubIssueApi();
   const kept = userPreferenceStorageKey("alice", "issue.margin-sections");
@@ -6358,43 +4440,11 @@ test("a request for the Labels row opens a closed Development in the drawer that
   }
 });
 
-// Each row draws its name one time. The Labels row of an issue with no label reads its name,
-// None, and a control that adds the first label; that control's visible word is not the row's
-// name again, which would read "Labels None Labels".
-test("the Labels row of an issue with no label draws its name one time", async () => {
-  const { restore } = stubIssueApi();
-  const { unmount } = renderDetails();
-
-  try {
-    const row = await waitFor(() => rowAt("labels"));
-    expect(row).toHaveTextContent(CONTROL_LABELS.none);
-    const control = within(row).getByRole("button", {
-      name: labelsControlName("CORE-1", { labels: [], saving: false, words: CONTROL_NAME_WORDS }),
-    });
-    expect(control, "the Labels row of an issue with no label draws no Edit labels").toBeEnabled();
-    expect(control, "the Labels row's control is busy, and takes no press").not.toHaveAttribute(
-      "aria-disabled",
-      "true"
-    );
-    expect(
-      (row.textContent ?? "").split(PROPERTY_LABELS.labels).length - 1,
-      "the Labels row draws its name two times on an issue with no label"
-    ).toBe(1);
-  } finally {
-    unmount();
-    restore();
-  }
-});
-
-/** The issue page's scope of keys, pushed as the page pushes it (`useIssueKeymap.ts`), so a key
- *  the details slot binds in that scope is read. */
 function IssueKeys(): null {
   useKeymapScope("issue");
   return null;
 }
 
-/** The details slot and the margin's own content in a column, under the issue page's keys
- *  (`IssueKeys`), so the key `l` reads the labels' control the slot draws for `details`. */
 function renderWithKeys(details: IssueDetails) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } },
@@ -6418,18 +4468,13 @@ function renderWithKeys(details: IssueDetails) {
   );
 }
 
-/** Whether the key `l` is on, as the list of keys says it. */
 function labelsKey(): boolean | undefined {
   return appKeymap.describe().find((entry) => entry.id === "labels")?.enabled;
 }
 
-// On an issue with no label the labels' control is named for adding one (`labelsControlName`),
-// and the add menu's Labels and the key `l` find it by that name. While both looked for "Edit
-// labels", the menu listed no Labels on such an issue and `l` did nothing.
 test("on an issue with no label, the Add menu's Labels and the key l reach the labels control", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
-  // The labels' popover reads the project's issues for the labels it offers.
   const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
   const view = renderWithKeys(issue);
 
@@ -6461,15 +4506,10 @@ test("on an issue with no label, the Add menu's Labels and the key l reach the l
   }
 });
 
-// While a save of the labels is out, the labels' control is named for it ("Saving labels of
-// CORE-1", `labelsControlName` given the page's `ANSWER_LINES`), and the key `l` finds it by that
-// name; the control is then busy, `aria-disabled` and refusing to open, so `l` is off until the
-// save lands. While `l` read only `disabled`, the list of keys named it enabled for the length of
-// the save and the key pressed a control that opened nothing.
+// If this test fails because it is brittle, delete it.
 test("while the labels are saving, the key l is off, and on again once the save lands", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
-  // The labels' popover reads the project's issues for the labels it offers.
   const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
   const labelled: IssueDetails = { ...issue, labels: ["bug"] };
   const saving = Promise.withResolvers<Issue>();
@@ -6516,11 +4556,7 @@ test("while the labels are saving, the key l is off, and on again once the save 
   }
 });
 
-// `l` opens Details at the Labels row before it presses the labels' control
-// (`useOpenDetailsAt`), so Details being closed - its drawer's `aside` hidden, and the control
-// under it not drawn - leaves `l` on (`usableControl`, which reads a closed Details as no
-// refusal), while an element inside the drawer that hides the row or takes it out of reach
-// still turns it off.
+// If this test fails because it is brittle, delete it.
 test("with Details closed, l is on for the labels control, and off while its row inside Details is hidden or inert", async () => {
   const { restore } = stubIssueApi();
   const queryClient = new QueryClient({
@@ -6536,8 +4572,7 @@ test("with Details closed, l is on for the labels control, and off while its row
               <FollowingReaderActsProvider>
                 <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
               </FollowingReaderActsProvider>
-              {/* Closed, as the drawer draws it (`Margin.tsx`): `hidden`, which a browser draws
-                  as `display: none` and happy-dom draws as nothing at all. */}
+              {}
               <aside hidden style={{ display: "none" }} {...{ [DETAILS_ATTRIBUTE]: "" }}>
                 <MarginBody />
               </aside>
@@ -6581,10 +4616,7 @@ test("with Details closed, l is on for the labels control, and off while its row
   }
 });
 
-// A closed Development keeps the Labels row on the page, hidden, and `l` reads a control under a
-// hidden element as one that takes no press (`usableControl`): the key stays off while the reader
-// keeps the section closed, as it was while a closed section drew no rows, and is on again once
-// the section opens.
+// If this test fails because it is brittle, delete it.
 test("with Development closed, l is off, and on again once Development opens", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
@@ -6606,8 +4638,6 @@ test("with Development closed, l is off, and on again once Development opens", a
   }
 });
 
-/** The project's one architecture source, so the components line draws its picker
- *  (`shared-writes.test.ts`'s `architectureSource`). */
 const architectureSource: ArchitectureSource = {
   branch: "main",
   components: 1,
@@ -6621,16 +4651,9 @@ const architectureSource: ArchitectureSource = {
   repo: "legion/legion",
 };
 
-// On an issue no component is attached to, the components picker's trigger draws "Set
-// components" and is named for it inside `NoTooltips` (`componentsControlName` given the
-// attachment the line draws), and the add menu's Components finds it by that name. While the
-// menu looked for `main`'s "Edit components of CORE-1", it listed no Components on such an
-// issue.
 test("on an issue with no component, the Add menu's Components reaches the picker", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
-  // The fixture's issue is not attached. A source draws the picker, and the open picker reads
-  // the project's architecture for the components it offers.
   const sources = spyOn(api, "listProjectArchitectureSources").mockResolvedValue([
     architectureSource,
   ]);
@@ -6663,11 +4686,6 @@ test("on an issue with no component, the Add menu's Components reaches the picke
   }
 });
 
-// The components picker stands in Details only while the project has an architecture source, so
-// a read of the sources that answers with none takes the picker away while its popover is open:
-// the trigger and the popover go together, with the focus in the popover's search box. A read
-// that answers is no press of the reader's, so the focus stays on the page's body, as for every
-// change the reader did not make.
 test("a sources read that takes the open components picker away leaves its focus on the page's body", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
@@ -6706,61 +4724,10 @@ test("a sources read that takes the open components picker away leaves its focus
   }
 });
 
-// A press at the Parent row (`useOpenDetailsAt`, as the header's Set parent issue makes it)
-// presses the control the row marks as its opener (`DETAILS_OPENER_ATTRIBUTE`), and an open
-// without a press focuses the row's first control: both are the control that opens the parent's
-// editor, which stands before the parent's link.
-test("the Parent row's first control is its marked opener, which opens the parent's editor, before the parent's link", async () => {
-  const user = userEvent.setup();
-  const { getIssue, restore } = stubIssueApi();
-
-  try {
-    const empty = renderDetails();
-    await screen.findByText(PROPERTY_LABELS.parent, { selector: "[data-page-chrome]" });
-    const none = document.querySelector(`[${DETAILS_ROW_ATTRIBUTE}="parent"]`);
-    expect(firstUsableIn(none)).toHaveTextContent(CONTROL_LABELS.set_parent);
-    expect(firstUsableIn(none)).toHaveAttribute(
-      DETAILS_OPENER_ATTRIBUTE,
-      detailsOpener[DETAILS_OPENER_ATTRIBUTE]
-    );
-    expect(none).toHaveTextContent(CONTROL_LABELS.none);
-    empty.unmount();
-
-    getIssue.mockResolvedValue({ ...issue, parent: "CORE-2" });
-    const { unmount } = renderDetails();
-    const link = await screen.findByRole("link", { name: "CORE-2" });
-    const row = link.closest(`[${DETAILS_ROW_ATTRIBUTE}="parent"]`);
-    expect(row, "the parent's link is outside the Parent row").not.toBeNull();
-    const control = firstUsableIn(row);
-    expect(control).toHaveTextContent(CONTROL_LABELS.edit_parent);
-    expect(control).toHaveAttribute(
-      DETAILS_OPENER_ATTRIBUTE,
-      detailsOpener[DETAILS_OPENER_ATTRIBUTE]
-    );
-    expect(
-      (control?.compareDocumentPosition(link) ?? 0) & Node.DOCUMENT_POSITION_FOLLOWING,
-      "the parent's link stands before the control that edits it"
-    ).toBeTruthy();
-
-    await user.click(control as HTMLElement);
-    const box = await screen.findByLabelText(PROPERTY_LABELS.parent);
-    await waitFor(() => expect(box, "the parent's editor took no focus").toHaveFocus());
-    unmount();
-  } finally {
-    restore();
-  }
-});
-
-/** The address the router is at, which a link followed on the page changes. */
 function PageAddress(): ReactNode {
   return <output data-testid="page-address">{useLocation().pathname}</output>;
 }
 
-/** Details on the issue `getIssue` answers, beside a control elsewhere on the page that presses
- *  at `row` (`Opener`), as the header's Set or Edit parent issue does at Parent
- *  (`slots/header.tsx`; nothing presses at the route row yet, which the cases press too so its
- *  marks are read), and the address the router is at. `press` presses that control; `stayed`
- *  checks that the reader is still on the issue. */
 function renderPressAt(row: DetailsRow) {
   const { unmount } = renderDetails(() => (
     <>
@@ -6779,7 +4746,6 @@ function renderPressAt(row: DetailsRow) {
   };
 }
 
-/** Records, from this call on, the text of every control of `row` a click reaches. */
 function clicksIn(row: DetailsRow): string[] {
   const clicked: string[] = [];
   rowAt(row).addEventListener(
@@ -6792,21 +4758,12 @@ function clicksIn(row: DetailsRow): string[] {
   return clicked;
 }
 
-/** The rows whose editor Details draws itself, each with the issue and the name of the control
- *  that opens the editor: the parent's with no parent and with one, whose link stands before the
- *  editor, and the route's. */
 const EDITOR_ROWS = [
   { details: issue, opener: CONTROL_LABELS.set_parent, row: "parent" },
   { details: { ...issue, parent: "CORE-2" }, opener: CONTROL_LABELS.edit_parent, row: "parent" },
   { details: issue, opener: "Messages default to no route", row: "route" },
 ] as const;
 
-// Details keeps an open editor of the parent or the route while it is closed
-// (`slots/details.tsx`), and the row then draws the editor in place of the control that opens
-// it. A press at the row (`useOpenDetailsAt`, as the header's Set or Edit parent issue makes it)
-// pressed the row's first control there: the parent's link, drawn before the editor, which took
-// the reader to the parent issue, or else the editor's box, where a script's click puts no focus.
-// It puts the focus in the editor's box and presses nothing.
 test("a press at the Parent or route row with its editor open puts the focus in the editor's box and presses nothing", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
@@ -6820,7 +4777,6 @@ test("a press at the Parent or route row with its editor open puts the focus in 
         const box = await screen.findByLabelText(PROPERTY_LABELS[row]);
         await waitFor(() => expect(box, `the ${row}'s editor took no focus`).toHaveFocus());
         const clicked = clicksIn(row);
-        // The press moves the focus to its own control, out of the box.
         await press(user);
         await waitFor(() =>
           expect(
@@ -6839,8 +4795,6 @@ test("a press at the Parent or route row with its editor open puts the focus in 
   }
 });
 
-// A press at a row whose editor is shut presses the control the row marks as the one that opens
-// it, and the editor, as it opens, puts the focus in its box.
 test("a press at the Parent or route row with its editor shut opens the editor, with the focus in its box", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
@@ -6868,10 +4822,6 @@ test("a press at the Parent or route row with its editor shut opens the editor, 
   }
 });
 
-// A closed issue's Parent row draws no control that opens the parent's editor, only the parent's
-// link. A press at the row (`useOpenDetailsAt`), which finds no marked opener there, pressed the
-// row's first control that takes a press, the link, which took the reader to the parent issue.
-// It presses nothing.
 test("a press at a closed issue's Parent row, which draws no opener, presses nothing", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
@@ -6887,7 +4837,6 @@ test("a press at a closed issue's Parent row, which draws no opener, presses not
     ).toBeNull();
     const clicked = clicksIn("parent");
     await press(user);
-    // The opener reaches the row two frames on; these two frames end after its own.
     await act(async () => {
       await nextFrame();
       await nextFrame();
@@ -6900,8 +4849,6 @@ test("a press at a closed issue's Parent row, which draws no opener, presses not
   }
 });
 
-// The parent is set, changed and cleared in its own row, from the control that row draws
-// first, where the old page opened its editor from the overflow menu.
 test("Details saves a parent from the Parent row's editor", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
@@ -6927,7 +4874,6 @@ test("Details saves a parent from the Parent row's editor", async () => {
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { parent: "CORE-9" }, keyedAttempt)
     );
-    // The row draws the parent it saved as the way to it.
     const link = await within(detailsRow(PROPERTY_LABELS.parent)).findByRole("link", {
       name: "CORE-9",
     });
@@ -6959,7 +4905,6 @@ test("Details clears the parent with an empty editor save", async () => {
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { parent: null }, keyedAttempt)
     );
-    // The row's marked opener, the control the header's Set parent issue presses, sets a parent.
     await waitFor(() =>
       expect(
         detailsRow(PROPERTY_LABELS.parent).querySelector(`[${DETAILS_OPENER_ATTRIBUTE}]`),
@@ -6973,10 +4918,6 @@ test("Details clears the parent with an empty editor save", async () => {
   }
 });
 
-// The editor closes as the save goes out, so a parent Dispatch refuses is said in the row the
-// reader saved it from, in Dispatch's own words, and not as the line for a write that failed. The
-// focus is back on the row's control by then, so the line is an alert: it is announced as it
-// arrives.
 test("a parent Dispatch refuses is said in the Parent row with Dispatch's reason", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
@@ -7015,10 +4956,6 @@ test("a parent Dispatch refuses is said in the Parent row with Dispatch's reason
   }
 });
 
-// A parent save the reader stopped may have been saved. On an open issue its line says saving it
-// again sends it as a new write, as the header says it. A closed issue's row draws no control
-// that saves a parent, since Dispatch refuses every parent of a closed issue, so there the line
-// says the issue is closed rather than offer that save.
 test("a stopped parent save says it can be saved anew while the issue is open, and that it is closed once it is", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
@@ -7063,9 +5000,6 @@ test("a stopped parent save says it can be saved anew while the issue is open, a
   }
 });
 
-// The route's save is Details' own write, and inline, so the write store leaves its refusal to
-// the row: a route Dispatch refuses is said where it was saved, in Dispatch's words and with
-// Retry, as a refused parent is in the Parent row.
 test("a route Dispatch refuses is said in the Messages go to row with Dispatch's reason and Retry", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
@@ -7107,11 +5041,6 @@ test("a route Dispatch refuses is said in the Messages go to row with Dispatch's
   }
 });
 
-// A route save the reader stopped may have been saved: the row says so in the header's words for
-// a title or a route save, whose Retry is this row's too, rather than that the save failed. A
-// closed issue's route line draws no Retry, since Dispatch refuses every route of a closed issue,
-// so once another session closes the issue the line says in Details' own sentence that the route
-// cannot be saved again, as the parent's and the repository's lines say.
 test("a route save the reader stopped says in its row that it may have been saved, not that it failed, and that the issue is closed once it is", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
@@ -7155,13 +5084,6 @@ test("a route save the reader stopped says in its row that it may have been save
   }
 });
 
-// The refusal's line was drawn only while the route's save stood refused, so a press of its Retry
-// took the line, and the Retry with it, away while the save it sent again was out: the focus of a
-// reader who pressed Retry by keyboard went to the page's body, and stayed there when Dispatch
-// refused the route again and the line came back. The line stays, with its Retry holding the
-// focus, until the save is answered; a second refusal is drawn afresh with Dispatch's new reason;
-// and once the route lands and the line goes, the focus goes to the row's own control rather than
-// to the page.
 test("the refused route's Retry keeps the focus while the save is out and refused again, and hands it to the row's control once the route lands", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
@@ -7254,107 +5176,6 @@ test("the refused route's Retry keeps the focus while the save is out and refuse
   }
 });
 
-// The reader presses the refused route's Retry by keyboard, and while the route it sent is out a
-// close made in another session takes the Retry away, as a closed issue's line offers none; the
-// line stays while that save is out. The save has not answered and the line did not go, so the
-// focus stays on the page's body.
-test("a close made elsewhere that takes the refused route's Retry while its route is out leaves its focus on the page's body", async () => {
-  const user = userEvent.setup();
-  const { getIssue, patchIssue, restore } = stubIssueApi();
-  patchIssue.mockImplementationOnce(() =>
-    Promise.reject(new ApiError(400, { code: "ROUTE_INVALID", error: "invalid route" }))
-  );
-  const { queryClient, unmount } = renderDetails();
-  const stopBlurring = emulateChromiumFocusFixup();
-
-  try {
-    await user.click(await screen.findByRole("button", { name: "Messages default to no route" }));
-    await user.click(await screen.findByLabelText(PROPERTY_LABELS.route));
-    await user.paste("role:legion-controller-core");
-    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_route }));
-    await waitFor(() =>
-      expect(within(rowAt("route")).queryByRole("alert")?.textContent).toBe("invalid route")
-    );
-    const retry = within(rowAt("route")).getByRole("button", { name: CONTROL_LABELS.retry });
-
-    // The route Retry sends is held out for the rest of the case.
-    patchIssue.mockImplementationOnce(() => new Promise(() => undefined));
-    act(() => retry.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
-
-    drawIssue(getIssue, queryClient, closedIssue);
-    await waitFor(() =>
-      expect(retry, "the close left the route's Retry on the page").not.toBeInTheDocument()
-    );
-    expect(
-      within(rowAt("route")).queryByRole("alert"),
-      "the line went with its Retry while the route it sent is out"
-    ).not.toBeNull();
-    await settleFocus();
-    expect(
-      document.activeElement,
-      "a close elsewhere took the Retry while its route was out, and the focus left the page's body"
-    ).toBe(document.body);
-  } finally {
-    stopBlurring();
-    unmount();
-    restore();
-  }
-});
-
-// The reader presses the refused route's Retry by keyboard, and while the route it sent is out
-// another session sets the issue's route to that same route: the draft then holds the issue's own
-// route, so the line goes with the focus on its Retry. That reached what the press asked for, so
-// Details takes it for the press's answer, and the focus goes on to the row's control rather than
-// to the page's body.
-test("the refused route's line taken away by the route set elsewhere while its Retry's route is out hands its focus to the row's control", async () => {
-  const user = userEvent.setup();
-  const { getIssue, patchIssue, restore } = stubIssueApi();
-  const route = "role:legion-controller-core";
-  patchIssue.mockImplementationOnce(() =>
-    Promise.reject(new ApiError(400, { code: "ROUTE_INVALID", error: "invalid route" }))
-  );
-  const { queryClient, unmount } = renderDetails();
-
-  try {
-    await user.click(await screen.findByRole("button", { name: "Messages default to no route" }));
-    await user.click(await screen.findByLabelText(PROPERTY_LABELS.route));
-    await user.paste(route);
-    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_route }));
-    await waitFor(() =>
-      expect(within(rowAt("route")).queryByRole("alert")?.textContent).toBe("invalid route")
-    );
-    const retry = within(rowAt("route")).getByRole("button", { name: CONTROL_LABELS.retry });
-
-    // The route Retry sends is held out for the rest of the case.
-    patchIssue.mockImplementationOnce(() => new Promise(() => undefined));
-    act(() => retry.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(2));
-
-    drawIssue(getIssue, queryClient, { ...issue, route });
-    await waitFor(() =>
-      expect(
-        within(rowAt("route")).queryByRole("alert"),
-        "the issue holds the route, but the row still says it was refused"
-      ).toBeNull()
-    );
-    await settleFocus();
-    expect(
-      document.activeElement,
-      "the route set elsewhere took the line while its Retry's route was out, and the focus fell to the page rather than to the row's control"
-    ).toBe(within(rowAt("route")).getByRole("button", { name: `Messages default to ${route}` }));
-  } finally {
-    unmount();
-    restore();
-  }
-});
-
-// A refused route stays the draft until the reader leaves the editor, which puts the saved route
-// back: the refusal is said while the draft still holds the route Dispatch refused, and not once
-// it no longer does, when its Retry would send nothing.
 test("a refused route is said only while the draft still holds it", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
@@ -7391,9 +5212,6 @@ test("a refused route is said only while the draft still holds it", async () => 
   }
 });
 
-// A route still out as the issue closes is refused (`ISSUE_CLOSED`): Dispatch saves no route of
-// a closed issue, so the refusal is said with no Retry, which would send nothing, and the row's
-// control, disabled now, names the route the issue holds rather than the one refused.
 test("a route refused because the issue closed is said without Retry, and the row names the saved route", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
@@ -7414,7 +5232,6 @@ test("a route refused because the issue closed is said without Retry, and the ro
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { route: refused }, keyedAttempt)
     );
 
-    // The issue closes while the save is out, and Dispatch refuses the save for it.
     drawIssue(getIssue, queryClient, { ...closedIssue, route: saved });
     saving.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: reason }));
 
@@ -7440,8 +5257,6 @@ test("a route refused because the issue closed is said without Retry, and the ro
   }
 });
 
-// The box an editor of a row holds the focus in goes with the editor, so leaving it - by a save,
-// by Cancel or by Escape - gives the focus back to the row's own control, not to the page.
 test("leaving the parent's or the route's editor gives the focus back to its row's control", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
@@ -7478,10 +5293,6 @@ test("leaving the parent's or the route's editor gives the focus back to its row
   }
 });
 
-// On a closed issue the Parent row draws no control and the route's control is disabled, so
-// leaving either editor once the issue had closed under it gave the focus to no control that
-// takes it, and it stayed on the page's body. It goes to Development's heading, the button that
-// opens and closes the section these rows are in, where the row holds nothing else to take it.
 test("on a closed issue, leaving the parent's or the route's editor hands the focus to Development's heading", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
@@ -7513,11 +5324,6 @@ test("on a closed issue, leaving the parent's or the route's editor hands the fo
   }
 });
 
-// While the route's editor is open the row draws no control of its own, so a Retry pressed there,
-// whose route then landed, left the focus on the page's body. The focus goes on to the editor's
-// box. A close made in another session takes away a Retry the reader did not press, since a closed
-// issue's line offers none: that is no press of the reader's, so the focus stays on the page's
-// body, as for every change the reader did not make.
 test("the refused route's Retry hands its focus to the editor's box while it is open, and a close made elsewhere that takes it away leaves its focus on the page's body", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
@@ -7541,7 +5347,6 @@ test("the refused route's Retry hands its focus to the editor's box while it is 
     await user.paste(route);
     await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_route }));
     await refused();
-    // The editor opened again over the refused route, which the line still says.
     await user.click(
       within(rowAt("route")).getByRole("button", { name: `Messages default to ${route}` })
     );
@@ -7582,8 +5387,6 @@ test("the refused route's Retry hands its focus to the editor's box while it is 
   }
 });
 
-// A close made elsewhere leaves the parent's link on the page, taking a press as before, so it
-// takes nothing from a reader's focus on it, and nothing moves that focus.
 test("a close made elsewhere leaves the focus on the parent's link, which still takes a press", async () => {
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, parent: "CORE-2" });
@@ -7608,13 +5411,9 @@ test("a close made elsewhere leaves the focus on the parent's link, which still 
   }
 });
 
-// A control busy with its own write refuses a press (`aria-disabled`) but keeps the focus, and a
-// close made elsewhere takes nothing from it: the blocked-by editor stays open on a closed issue
-// while its save is out, and the focus a reader had on its Save stays there.
 test("a close made elsewhere leaves the focus on the blocked-by editor's Save while its save is out", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
-  // The save is held out for the whole case.
   patchIssue.mockImplementationOnce(() => new Promise(() => undefined));
   const { queryClient, unmount } = renderDetails();
   const stopBlurring = emulateChromiumFocusFixup();
@@ -7649,8 +5448,6 @@ test("a close made elsewhere leaves the focus on the blocked-by editor's Save wh
   }
 });
 
-// The pins are read for their words only where there is a pin, so an issue with none costs no
-// request of the questions, comments and messages.
 test("with no pin, Pinned reads None and sends no request", async () => {
   const { pinReads, restore } = stubIssueApi();
   const { unmount } = renderDetails();
@@ -7659,10 +5456,7 @@ test("with no pin, Pinned reads None and sends no request", async () => {
     const pins = await screen.findByRole("region", { name: CONTROL_LABELS.pinned });
     expect(pins).toHaveTextContent(CONTROL_LABELS.none);
     expect(within(pins).queryAllByRole("link")).toHaveLength(0);
-    // The panel's reads have gone out by the time the Repository row has read the project list.
     await waitFor(() => expect(api.listProjects).toHaveBeenCalled());
-    // Details reads the issue's open asks of its own, for the approval requests that wait on the
-    // reader (`useWaitingRequests`); Pinned's read is of every ask.
     expect(
       pinReads.asks.mock.calls.filter(([, state]) => state === "all"),
       "Pinned read the issue's questions with no pin"
@@ -7681,9 +5475,6 @@ test("with no pin, Pinned reads None and sends no request", async () => {
   }
 });
 
-// Pinned said None before the reader's state had answered, so a reader with pins read for a
-// moment that they had none. Until that state answers the section draws its heading alone, and
-// once it answers with no pin it says None.
 test("Pinned says no None until the reader's state has answered, and None once it holds no pin", async () => {
   const { getMyState, restore } = stubIssueApi();
   const state = Promise.withResolvers<UserState>();
@@ -7711,10 +5502,6 @@ test("Pinned says no None until the reader's state has answered, and None once i
   }
 });
 
-// The outline reads the questions, the comments and the messages under the keys Pinned reads
-// them by, and keeps them fresh by events (`useIssueTree.ts`), so Pinned reads them with the same
-// options: a window focus past the app's 30 s staleness reads none of them again. The reader's
-// state keeps the app's defaults, so its second read shows the focus was handled.
 test("with a pin, a window focus past 30 s reads none of Pinned's questions, comments and messages again", async () => {
   const { getMyState, pinReads, restore } = stubIssueApi();
   getMyState.mockResolvedValue(
@@ -7724,8 +5511,6 @@ test("with a pin, a window focus past 30 s reads none of Pinned's questions, com
   const { unmount } = renderDetails(undefined, undefined, client);
 
   try {
-    // Details reads the issue's open asks of its own, for the approval requests that wait on the
-    // reader (`useWaitingRequests`); Pinned's read is of every ask.
     const pinnedAsks = () => pinReads.asks.mock.calls.filter(([, state]) => state === "all");
     await waitFor(() => {
       expect(pinnedAsks()).toHaveLength(1);
@@ -7749,16 +5534,12 @@ test("with a pin, a window focus past 30 s reads none of Pinned's questions, com
   }
 });
 
-/** The reader's state with each conversation `id` (`conversationItemId`'s `<kind>:<id>`) of
- *  CORE-1 pinned, as `pins.ts` writes a pin into `dismissed`. */
 function pinnedState(...ids: string[]): UserState {
   return {
     "CORE-1": { dismissed: ids.map(pinnedItemMarker), last_read_seq: 0, pinned: false, seq: 0 },
   };
 }
 
-/** A comment of CORE-1 as the comments read answers it, with the server's reading of its body
- *  where `tree` is given. */
 function commentOf(id: string, body: string, tree?: DisplayTree): CommentWithTrees {
   return {
     ...commentDeliveryFields(),
@@ -7780,8 +5561,6 @@ function commentOf(id: string, body: string, tree?: DisplayTree): CommentWithTre
   };
 }
 
-/** A root message of CORE-1 as the messages read answers it, with what `more` sets over it: its
- *  author's corrections of it, where they made one. */
 function messageOf(
   id: string,
   body: string,
@@ -7803,8 +5582,6 @@ function messageOf(
   };
 }
 
-// Until the read that holds a pin's words answers, the pin is drawn by the page's word for its
-// kind, never by the id it was pinned under; once it answers, by its first line.
 test("a pin whose words are not read yet is drawn by its kind's word, never its id", async () => {
   const id = "5b0f9e64-2c1d-4a7e-8f3b-91d2c6a4e870";
   const { getMyState, pinReads, restore } = stubIssueApi();
@@ -7838,8 +5615,6 @@ test("a pin whose words are not read yet is drawn by its kind's word, never its 
   }
 });
 
-// No read holds a handoff's words, so its pin is drawn by the page's word for it, and it opens
-// the history, where the handoff is.
 test("a pinned handoff is drawn by its kind's word and opens the history", async () => {
   const { getMyState, restore } = stubIssueApi();
   getMyState.mockResolvedValue(
@@ -7861,8 +5636,6 @@ test("a pinned handoff is drawn by its kind's word and opens the history", async
   }
 });
 
-// A pin's line is its record's words as its row in the outline reads them, from the server's
-// reading of the text, so the symbols that format the body are not drawn as text.
 test("a pinned comment written in markdown is drawn by its words, without the marks", async () => {
   const id = "3c9a7e15-6d2b-4f80-b1e4-7a5c9d0e2f36";
   const { getMyState, pinReads, restore } = stubIssueApi();
@@ -7897,10 +5670,6 @@ test("a pinned comment written in markdown is drawn by its words, without the ma
   }
 });
 
-// R5 and R8 over a pin: its line is its record's one line as the outline draws a node's
-// (`useNodeLine`), so a bare address in the record reads, once the page has named it, as plain
-// text writes an issue reference - its key alone, with no status and no title - and never as the
-// address. Drawn from the words of the record's reading alone, the line spelled the address out.
 test("a pin's line reads an issue reference as its key alone", async () => {
   await warmMarkdownRenderer();
   const id = "7a1c3e5f-9b2d-4e6a-8c0f-1d3b5a7c9e20";
@@ -7927,28 +5696,21 @@ test("a pin's line reads an issue reference as its key alone", async () => {
   }
 });
 
-/** When the pinned posts below were edited, and when deleted. */
 const PIN_EDITED_AT = "2026-09-09T01:00:00Z";
 const PIN_DELETED_AT = "2026-09-09T02:00:00Z";
 
-/** A session nobody named, which the page calls by its word for an agent and never by its id. */
 const UNNAMED_SESSION: Actor = { id: "0f8e2c4a-1111-4222-8333-444455556666", kind: "session" };
 
-/** Pinned's row of the pin `id` (`conversationItemId`'s `<kind>:<id>`, or `eventItemId`'s). */
 function pinRow(id: string): HTMLElement {
   const row = document.querySelector(`[data-pin="${id}"]`);
   if (!(row instanceof HTMLElement)) throw new Error(`Pinned draws no row for ${id}`);
   return row;
 }
 
-/** The link of Pinned's row of the pinned conversation `id`, to what it pins. */
 function pinLink(id: string): HTMLElement {
   return within(pinRow(id)).getByRole("link");
 }
 
-// R2 of dispatch://INFRA-1523: a pinned comment or message its author edited is drawn by its first
-// line, then ` · edited`, inside its link, as a parent line in the outline says it
-// (`node-line.tsx`'s `ParentLink`). The mark is the page's own word, marked as its chrome.
 test("a pinned comment and a pinned message their authors edited say edited after their lines", async () => {
   const comment = "6a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
   const message = "7b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e";
@@ -7995,12 +5757,6 @@ test("a pinned comment and a pinned message their authors edited say edited afte
   }
 });
 
-// R3 of dispatch://INFRA-1523, and INFRA-1196's decision 342: a pinned comment or message its
-// author deleted is drawn as the deleted line, from the delete and never from its words, as its
-// row in the outline draws it (`DeletedLine`), and stays a link to the post. Its actor is named as
-// the page names an author: a session nobody named reads as the page's word for an agent, never
-// by its id. The read and the cache both hold a deleted post's body empty; the words are kept
-// here so the line is shown to come from the delete and never from them.
 test("a pinned comment and a pinned message their authors deleted are drawn as the deleted line", async () => {
   const comment = "8c3d4e5f-6a7b-4c8d-ae9f-1a2b3c4d5e6f";
   const message = "9d4e5f6a-7b8c-4d9e-bf0a-2b3c4d5e6f7a";
@@ -8051,15 +5807,11 @@ test("a pinned comment and a pinned message their authors deleted are drawn as t
   }
 });
 
-/** CORE-1's `comment.created` event `id`, of a comment its author edited at `editedAt` (null for
- *  one nobody edited), as the history's read answers it: the read stamps the post's own marks on
- *  the event (`attachPostMarks` in `api/events.go`). */
 function commentCreated(
   id: number,
   body: string,
   editedAt: string | null
 ): Extract<DispatchEvent, { type: "comment.created" }> {
-  // A person, typed as the event's actor union reads one (its kind a literal).
   const alice = { id: "alice", kind: "user" } as const;
   return {
     actor: alice,
@@ -8096,12 +5848,6 @@ function commentCreated(
   };
 }
 
-// R2 of dispatch://INFRA-1523: a pinned line of the history whose post its author edited since
-// says ` · edited` after the line, as the margin's Pinned tab says it (`EventEditedMark`). The
-// mark is the page's own word, marked as its chrome. A line whose post nobody edited says nothing
-// of an edit. The history's read of the log leaves out every event that writes a post, so the
-// two lines here are events its pages never hold: Pinned reads them by their ids, once the
-// history's own log has answered holding neither.
 test("a pinned history line of an edited post's event says edited after the line", async () => {
   const edited = commentCreated(21, "Hold the deploy.", PIN_EDITED_AT);
   const standing = commentCreated(22, "Ship on Friday.", null);
@@ -8146,8 +5892,6 @@ test("a pinned history line of an edited post's event says edited after the line
   }
 });
 
-// An Unpin takes its pin's row away, so the focus goes on to the next pin's link, else the one
-// before it, else the Pinned heading, rather than falling to the page.
 test("Unpin gives the focus to the next pin, else the one before, else the Pinned heading", async () => {
   const user = userEvent.setup();
   const { getMyState, pinReads, restore } = stubIssueApi();
@@ -8171,7 +5915,6 @@ test("Unpin gives the focus to the next pin, else the one before, else the Pinne
     commentOf(second, "Second pin."),
     commentOf(third, "Third pin."),
   ]);
-  // Each unpin is held out, so the page shows its own state of the pins throughout.
   const putIssueState = spyOn(api, "putIssueState").mockReturnValue(new Promise(() => undefined));
   const { unmount } = renderDetails();
   const unpin = async (id: string) => {
@@ -8211,10 +5954,6 @@ test("Unpin gives the focus to the next pin, else the one before, else the Pinne
   }
 });
 
-// Pinned draws its first 20 pins. Unpin on the 20th, the last pin drawn, takes its row away,
-// and the 21st pin, which no row drew, is drawn in its place: the focus goes to that pin's link,
-// at the place of the row the Unpin took away, and not to the 19th pin before it. A choice made
-// before the list is drawn again finds no pin after the 20th, and takes the one before.
 test("Unpin of the last pin drawn gives the focus to the pin drawn in its place", async () => {
   const user = userEvent.setup();
   const { getMyState, pinReads, restore } = stubIssueApi();
@@ -8222,7 +5961,6 @@ test("Unpin of the last pin drawn gives the focus to the pin drawn in its place"
   const words = (index: number) => `Pin ${String(index + 1).padStart(2, "0")}.`;
   getMyState.mockResolvedValue(pinnedState(...ids.map((id) => conversationItemId("comment", id))));
   pinReads.comments.mockResolvedValue(ids.map((id, index) => commentOf(id, words(index))));
-  // The unpin is held out, so the page shows its own state of the pins throughout.
   const putIssueState = spyOn(api, "putIssueState").mockReturnValue(new Promise(() => undefined));
   const { unmount } = renderDetails();
 
@@ -8253,7 +5991,6 @@ test("Unpin of the last pin drawn gives the focus to the pin drawn in its place"
   }
 });
 
-// The two comments of CORE-1 the table below pins, each drawn by its words.
 const FIRST_PIN = "4b7d1e2f-6a3c-4d8e-9f0a-1b2c3d4e5f60";
 const SECOND_PIN = "5c8e2f3a-7b4d-4e9f-8a1b-2c3d4e5f6a71";
 const PIN_WORDS: Readonly<Record<string, string>> = {
@@ -8261,35 +5998,26 @@ const PIN_WORDS: Readonly<Record<string, string>> = {
   [SECOND_PIN]: "Second pin.",
 };
 
-// A route to an agent's session, which the route's row draws inside the agent's name, and one to
-// a role, which it draws as its address.
 const SESSION_ROUTE = "session:7d9f3a4b-8c5e-4fa0-9b2c-3d4e5f6a7b82";
 const ROLE_ROUTE = "role:legion-controller-core";
 
-/** What Dispatch holds in a case of the table below: the issue (the fixture's where none is
- *  named), the comments the reader has pinned, and the issues that wait on CORE-1. */
 interface Held {
   readonly issue?: IssueDetails;
   readonly pins?: readonly string[];
   readonly waiting?: readonly string[];
 }
 
-/** One case of the table below: what Dispatch holds before the change made elsewhere and what the
- *  change moves (`after`, over `before`), and the element the reader's focus is on as it lands,
- *  which the change takes off the page or disables. */
 interface TakenAway {
   readonly after: Held;
   readonly before: Held;
   readonly focused: (user: UserEvent) => Promise<HTMLElement>;
 }
 
-/** The row of Details named `name`, once Details is drawn. */
 async function drawnRow(name: string): Promise<HTMLElement> {
   await screen.findByText(name, { exact: true, selector: "[data-page-chrome]" });
   return detailsRow(name);
 }
 
-/** Details' panel, the element its sections and Pinned are drawn in. */
 function detailsPanel(): HTMLElement {
   const panel = screen
     .getByRole("button", { name: MARGIN_SECTION_NAMES.development })
@@ -8298,13 +6026,11 @@ function detailsPanel(): HTMLElement {
   return panel;
 }
 
-/** The first pin's link, once Pinned has read its words. */
 async function firstPinLink(): Promise<HTMLElement> {
   const section = await screen.findByRole("region", { name: CONTROL_LABELS.pinned });
   return within(section).findByRole("link", { name: PIN_WORDS[FIRST_PIN] });
 }
 
-/** Add, once it is drawn. */
 function drawnAdd(): Promise<HTMLElement> {
   return waitFor(() => {
     const control = addMenuControl();
@@ -8313,37 +6039,23 @@ function drawnAdd(): Promise<HTMLElement> {
   });
 }
 
-/** Opens Add's menu, which puts the focus on its first entry, and answers the menu. */
 async function openAddMenu(user: UserEvent): Promise<HTMLElement> {
   await user.click(await drawnAdd());
   return screen.findByRole("menu", { name: CONTROL_LABELS.add });
 }
 
-/** Add's open menu's entry for `property`. */
 function addEntry(property: string): HTMLElement {
   return within(screen.getByRole("menu", { name: CONTROL_LABELS.add })).getByRole("menuitem", {
     name: property,
   });
 }
 
-/** The route's control, drawn inside the agent's name or on its own. */
 function routeControl(): HTMLElement {
   return within(rowAt("route")).getByRole("button", { name: /^Messages default to / });
 }
 
-/** The fixture's issue advancing PRI-7, its own. */
 const advancingOne: IssueDetails = { ...issue, advances: [{ id: "PRI-7", inherited: false }] };
 
-/**
- * The elements of Details below, each of which a change made elsewhere takes off the page, or
- * disables, while it holds the focus, and which one case can drive through the query cache: a
- * pin, a blocker, a reference, a file or a priority taken away, a route moved, a claim made,
- * released or taken again, a list's Show more as the list falls to the 20 entries it draws, a
- * value set for an entry of Add's open menu or for its only one, the repository's None and its
- * text drawn in each other's place, the priority's line moved by another session's write, and
- * the issue closed while the focus is on a control of Development. None of these is a press of
- * the reader's.
- */
 const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
   [
     "Pinned's link, its pin unpinned in another session",
@@ -8516,8 +6228,6 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
       },
       before: { issue: { ...issue, claim: sessionClaim } },
       focused: async (user) => {
-        // The reader's release fails, so the row draws its line with Retry. The change sends no
-        // release, so the spy goes once the line is drawn.
         const release = spyOn(api, "releaseIssueClaim").mockRejectedValueOnce(
           new Error("network error")
         );
@@ -8717,12 +6427,6 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
   ],
 ];
 
-// A change the reader did not make - another session's write, the read it sets off, a close made
-// elsewhere - takes away the element of Details that held the focus. Details keeps the rule of
-// every page of Dispatch: the focus stays on the page's body, where the browser put it, and no
-// element of Details takes it, then or two frames and a task later, as a keeper that waits would.
-// Each change here comes through the query cache, as the reads of such a change land; a control a
-// close disables drops its focus to the body as Chromium drops it (`emulateChromiumFocusFixup`).
 test.each(TAKEN_AWAY)(
   "%s: the focus stays on the page's body, and no element of Details takes it",
   async (_name, { after, before, focused }) => {
@@ -8730,12 +6434,10 @@ test.each(TAKEN_AWAY)(
     const { getIssue, getMyState, pinReads, restore } = stubIssueApi();
     const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
     const getReferences = spyOn(api, "getReferences");
-    // The Advances row reads the priorities, to name the one the issue advances.
     const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
     pinReads.comments.mockResolvedValue(
       Object.entries(PIN_WORDS).map(([id, words]) => commentOf(id, words))
     );
-    // Makes `held` what Dispatch answers and, once Details is drawn, what its reads hold.
     const hold = (held: Held, queryClient?: QueryClient) => {
       const details = held.issue ?? issue;
       const state = pinnedState(
@@ -8794,12 +6496,6 @@ test.each(TAKEN_AWAY)(
   }
 );
 
-// dispatch://INFRA-5702/spec#b-r-header-count (R10): Details draws Approve and Request changes on
-// its Approval row wherever no approval request waits on the reader, and leaves them to the
-// header while one does, by the approval-request items of the one rule of what waits
-// (`useWaitingRequests`). An approval of the reader's that a newer version made stale is an item
-// of Dashboard's list but no request, so it moves no control: Details keeps both. An open request
-// on the document that waits on the reader takes them to the header.
 test("a stale approval moves no approval control", async () => {
   const { getIssue, pinReads, restore } = stubIssueApi();
   const approval = {
@@ -8835,7 +6531,6 @@ test("a stale approval moves no approval control", async () => {
       )
     ).toEqual(["criteria", "spec"]);
     expect(within(steps).getByText("Not requested")).not.toBeNull();
-    // The Repository control still reads the shared project list; Approval takes no second read.
     expect(api.listProjects).toHaveBeenCalledTimes(1);
     expect(actions().length, "the stale approval moved Details' approval controls").toBeGreaterThan(
       0

@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The repositories and issues of the settlement rows: acme/tools, and other/repo, an unrelated
-// repository that holds pull requests of the same numbers. ACME-1 resolves to acme/tools and is
-// attributed its pull requests; ACME-2 resolves to acme/docs and holds a pull request of acme/tools
-// through a link alone; ACME-OTHER resolves to other/repo.
 const (
 	marksRepo      = "acme/tools"
 	marksOtherRepo = "other/repo"
@@ -24,7 +20,6 @@ const (
 	marksOther     = "ACME-OTHER"
 )
 
-// seedMarksIssues writes the projects and issues of the settlement rows.
 func seedMarksIssues(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	seedProjectRepository(t, ctx, pool, "ACME", "Acme", marksRepo)
@@ -47,9 +42,6 @@ func seedMarksIssues(t *testing.T, ctx context.Context, pool *store.Pool) {
 	}
 }
 
-// storeMarksHead writes the head row of repo's pull request number at sha in state, attributed
-// to issue ("" for none), as plain SQL: what the row holds is the row's subject here, not how a
-// writer arrives at it.
 func storeMarksHead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, sha, state, issue string) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `
@@ -61,7 +53,6 @@ func storeMarksHead(t *testing.T, ctx context.Context, pool *store.Pool, repo st
 	}
 }
 
-// linkPullRequest records that issue links repo's pull request number.
 func linkPullRequest(t *testing.T, ctx context.Context, pool *store.Pool, issue, repo string, number int) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
@@ -70,7 +61,6 @@ func linkPullRequest(t *testing.T, ctx context.Context, pool *store.Pool, issue,
 	}
 }
 
-// clearMarks deletes every mark, so a row reads only the marks its own write left.
 func clearMarks(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `delete from check_states_owed`); err != nil {
@@ -78,7 +68,6 @@ func clearMarks(t *testing.T, ctx context.Context, pool *store.Pool) {
 	}
 }
 
-// marksByIssue is how many marks each issue holds.
 func marksByIssue(t *testing.T, ctx context.Context, pool *store.Pool) map[string]int {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select issue_key, count(*)::int from check_states_owed group by issue_key`)
@@ -101,8 +90,6 @@ func marksByIssue(t *testing.T, ctx context.Context, pool *store.Pool) map[strin
 	return marks
 }
 
-// settlementPayload is the listener's settlement of repo's pull request number at sha, with one
-// green run (cistore.Summary), as the summary loop publishes it.
 func settlementPayload(repo string, number int, sha string) string {
 	return fmt.Sprintf(`{"kind":"checks","repo":%q,"number":"%d","sha":%q,`+
 		`"check_runs":[{"name":"acme-unit","id":901,"conclusion":"success"}],"generation":2,`+
@@ -111,16 +98,6 @@ func settlementPayload(repo string, number int, sha string) string {
 		repo, number, sha)
 }
 
-// TestASettlementOfAPullRequestsChecksMarksItsIssue: the listener's settlement of a pull request's
-// checks (notifications.github.<owner>.<repo>.pr.<n>.checks), delivered to the intake with the
-// merge window holding acme/tools alone, marks the check states of every issue that holds the
-// open pull request: the issue its row is attributed to and the issue whose link names it, one
-// mark each; a settlement of acme/tools also records the window's facts, and one of a repository
-// outside the window marks alone. A settlement of a pull request that is closed, or that no issue
-// holds, marks nothing; nor does one of an unheld acme/tools#73 mark ACME-OTHER, which holds
-// other/repo#73 (and neither does a write of acme/tools#73's head row): the mark binds the
-// repository the settlement names, not the number alone. It fails at main, where the intake drops
-// a settlement of a repository outside the window and marks nothing for one inside it.
 func TestASettlementOfAPullRequestsChecksMarksItsIssue(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -183,8 +160,6 @@ func TestASettlementOfAPullRequestsChecksMarksItsIssue(t *testing.T) {
 	want("a write of acme/tools#73's head row, beside other/repo#73 of ACME-OTHER", marksByIssue(t, ctx, pool), map[string]int{})
 }
 
-// windowCheckRows is how many rows of the merge window's checks repo's pull request number holds
-// at head (pull_request_window_checks, recordWindowObservation).
 func windowCheckRows(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, head string) int {
 	t.Helper()
 	var rows int

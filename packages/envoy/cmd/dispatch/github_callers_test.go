@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -121,6 +124,10 @@ const historyKind = accesslog.HistoryCaller
 //     request and to a read request.
 //   - webhook_redelivery: redeliver/listing.go and sweep.go.
 //   - rate_reading: cmd/dispatch/ratereading.go.
+//   - merge_state: cmd/dispatch/merge_state.go, from the merge-state reader's pass as main builds
+//     it (mergeStateLoop), over one record that owes a read: its repository token's mint and its
+//     merge-state query, on the context the loop's pass tags. Its catalog reads (ReadInstallations
+//     and ReadInstallationRepositoriesByID) run on the same context, for a topic record.
 //   - merge_group_cancel: mergewindow/cancel/github.go and modes.go, from the cancel worker's pass
 //     (mergecancel.Worker.Pass), its event's asking run recorded (mergecancel.RecordRun) so the
 //     pass reads it. Its first call, the installation lookup of the read token's mint (readToken,
@@ -221,7 +228,16 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		paths[r.URL.Path]++
 		pathsMu.Unlock()
 	}})
-	kinds := &gitHubCallKinds{row: map[string]int{}}
+	kinds := &gitHubCallKinds{row: map[string]int{}, seen: map[string]bool{}}
+	// Every kind a row records is one Dispatch's github_rate messages list (dispatchGitHubCallers),
+	// so no caller's calls ride under a kind the messages do not name.
+	t.Cleanup(func() {
+		for kind := range kinds.seen {
+			if !slices.Contains(dispatchGitHubCallers, kind) {
+				t.Errorf("a call counted under caller kind %q, which dispatchGitHubCallers does not list", kind)
+			}
+		}
+	})
 	counter := githubrate.NewCounter()
 	counter.SetRecorder(kinds.record)
 	// settle waits until the Counter has recorded every call the fake was sent, so no call of one
@@ -488,6 +504,25 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		{"rate_reading", "the rate reading's pass", "rate_reading", func(t *testing.T) {
 			readPasses(t, appCtx.GitHub(), &logtest.Buffer{}, &steppedClock{at: time.Now(), passes: 1})
 		}},
+		{"merge_state", "the merge-state reader's pass over a record that owes a read (mergeStateLoop)", "merge_state", func(t *testing.T) {
+			if err := mergestate.Open(t.Context(), natsClient, 1); err != nil {
+				t.Fatalf("open the merge-state bucket: %v", err)
+			}
+			owed := mergestate.Record{PullRequest: mergestate.PullRequest{Owner: "acme", Repo: "merge-state", Number: "7"}, Owed: true, OwedSeq: 1}
+			value, err := json.Marshal(owed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bucket := &mergestate.Bound{Client: natsClient, Log: slog.New(slog.DiscardHandler)}
+			if _, err := bucket.Create(mergestate.Key(owed.PullRequest), value); err != nil {
+				t.Fatalf("store the record that owes a read: %v", err)
+			}
+			loop, err := mergeStateLoop(natsClient, database, app, server.URL, counter)
+			if err != nil || loop == nil {
+				t.Fatalf("build the merge-state loop: %v, %v", loop, err)
+			}
+			loop.Pass(t.Context())
+		}},
 		{"merge_window_pass", "the merge window reconcile's complete pass (delivery.WindowReconcile.Pass)", "merge_window", func(t *testing.T) {
 			_ = window.Pass(t.Context())
 		}},
@@ -749,7 +784,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			id := uuid.MustParse(stagingID)
 			stagings := mergebotstore.New(database.Pool)
 			if ok, err := stagings.StartStaging(t.Context(), mergebot.Staging{Repo: stagingRepo, ID: id, Group: id, BaseSHA: strings.Repeat("c", 40),
-				Members: []mergebot.Member{{Number: 4, Head: botHead}}}); err != nil || !ok {
+				Members: []mergebot.Member{{Number: 4, Head: botHead}}}, nil); err != nil || !ok {
 				t.Fatalf("seed the staging: %t, %v", ok, err)
 			}
 			if ok, err := stagings.RecordStagingBuild(t.Context(), stagingRepo, id, stagingSHA, strings.Repeat("b", 40), []string{stagingSHA}); err != nil || !ok {
@@ -794,6 +829,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 type gitHubCallKinds struct {
 	mu       sync.Mutex
 	row      map[string]int
+	seen     map[string]bool
 	recorded int
 }
 
@@ -801,6 +837,7 @@ func (k *gitHubCallKinds) record(call githubrate.Call) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.row[call.Caller]++
+	k.seen[call.Caller] = true
 	k.recorded++
 }
 
