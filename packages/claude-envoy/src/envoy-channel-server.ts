@@ -238,7 +238,9 @@ import {
 } from "./user-turn-state"
 
 const CHANNEL_INSTRUCTIONS =
-  "Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through the `dispatch` command in Bash (`dispatch --help` lists its commands; the `using-dispatch` skill teaches them). Dispatch asks stay on Dispatch."
+  "Use Envoy tools to message sessions, subscribe to events or manage role claims. " +
+  "For Dispatch work, including asks, run `dispatch` in Bash. Run `dispatch --help` to find a command. " +
+  "Load the `using-dispatch` skill for the workflow."
 const CHANNEL_INBOX_LIMIT = 50
 const encoder = new TextEncoder()
 const HANDOFF_POLL_MS = 250
@@ -3410,11 +3412,8 @@ export async function executeEnvoyTool(
         message: args.message,
         ...toMessageMetadata(args),
       })
-      // The answer the model reads, its line first: the counts of a stored topic's answer, a role
-      // holder, or a kept answer, which is a success of its own, all in the words the Oh My Pi
-      // plugin uses (`publishConfirmationText`). This server always names its own session as the
-      // source, so the listener sends that session a message for a kept copy no session took,
-      // unless it drops the copy more than an hour late, and the line says so.
+      // The result uses the same text as Oh My Pi. This host always names the source session,
+      // so an expired role message gets a notice there.
       if (result.keyTaken !== undefined) {
         return { message: keyTakenText(result, "envoy_publish"), ...keyTakenDetails(result) }
       }

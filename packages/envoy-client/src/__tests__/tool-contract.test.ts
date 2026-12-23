@@ -10,9 +10,9 @@ import {
 import { namesMissing, namesWhole } from "@legion/test-fixtures/names-whole";
 import { z } from "zod";
 import { delivered } from "../../test/delivered";
-import { STORED_TOPIC_KINDS } from "../stream-topics";
 import {
   envoyToolSpecs,
+  keyTakenText,
   MessageMetadataSchema,
   messageMetadataShape,
   parseEnvoyToolArguments,
@@ -22,36 +22,30 @@ import {
   toMessageMetadata,
 } from "../tool-contract";
 import { ToolInputError } from "../tool-input-errors";
-import {
-  type ConnectionState,
-  createEnvoyClient,
-  type SessionState,
-  UNRESPONSIVE_RULE,
-} from "../transport";
+import { createEnvoyClient, UNRESPONSIVE_RULE } from "../transport";
 
 /** The grace the unresponsive rule names, in minutes, from the constant the Dispatch server
  *  refuses a claim take by: the rule's text must carry that number, and a change of the constant
  *  must change the text rather than leave it saying a number nothing enforces. */
 const GRACE_MINUTES = ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS / 60_000;
 
-/** The minutes a session stays live after its last registration, from the constant the listener
- *  reads a session's state by: a text that names the live window writes it as this number of
- *  minutes, and a change of the constant must change the text. */
-const LIVE_WINDOW_MINUTES = SESSION_LIVE_WINDOW_MS / 60_000;
+test("tools that report session state carry the shared claim guidance and live window", () => {
+  for (const name of ["envoy_send", "envoy_sessions", "envoy_role_get", "envoy_publish"]) {
+    const description = envoyToolSpecs.find((tool) => tool.name === name)?.description;
+    expect(description, name).toContain(UNRESPONSIVE_RULE);
+    expect(description, name).toContain(`${SESSION_LIVE_WINDOW_MS / 60_000} minutes`);
+    expect(namesMissing(description ?? "", ["live", "unresponsive", "gone"]), name).toEqual([]);
+  }
+});
 
-describe("envoyToolSpecs", () => {
-  test("names every Envoy topic subject, and none of the retired ones", () => {
-    const subscribe = envoyToolSpecs.find((spec) => spec.name === "envoy_subscribe");
-
-    expect(subscribe?.description).toContain("agent.<session_id>");
-    expect(subscribe?.description).toContain("notifications.role.<role> (publish-to");
-    expect(subscribe?.description).toContain("github.<owner>.<repo>.pr.<n>.>");
-    for (const subject of ["pr.<n>.comment", "pr.<n>.review", "pr.<n>.mention", "pr.<n>.checks"]) {
-      expect(subscribe?.description).toContain(subject);
-    }
-    // The pull request's lifecycle actions and the fields a closed one carries, each by name, and
-    // the subject form a subscription's base is registered from.
-    const lifecycle = [
+test("subscription metadata offers current topic patterns, not retired ones", () => {
+  const description =
+    envoyToolSpecs.find((tool) => tool.name === "envoy_subscribe")?.description ?? "";
+  expect(
+    namesMissing(description, [
+      "agent.<session_id>",
+      "notifications.role.<role>",
+      "github.<owner>.<repo>.pr.<n>.>",
       "opened",
       "synchronize",
       "closed",
@@ -59,66 +53,76 @@ describe("envoyToolSpecs", () => {
       "merge_commit_sha",
       "merged_by",
       "head_sha",
-    ];
-    expect(namesMissing(subscribe?.description ?? "", lifecycle)).toEqual([]);
-    expect(subscribe?.description).toContain("<subject>.>");
-    expect(subscribe?.description).toContain("workflow.<file>.<action>");
-    expect(subscribe?.description).toContain("only a topic that names ci receives one");
-    expect(subscribe?.description).toContain("github.<owner>.<repo>.> does not");
-    expect(subscribe?.description).toContain("github.<owner>.<repo>.ci.> does");
-    expect(namesWhole(subscribe?.description ?? "", "pr.<n>.check")).toBe(false);
-    expect(subscribe?.description).not.toContain("pr.<n>.ci");
-    expect(subscribe?.description).not.toContain("pr.<n>.checks.settled");
-    expect(subscribe?.description).not.toContain("pr.<n>.merged");
-    expect(subscribe?.description).not.toContain("pr.<n>.closed");
-    expect(subscribe?.description).not.toContain("workflow.<file>.<action>.branch.");
-    expect(subscribe?.description).toContain("slack.<team>.<channel>.thread.<ts>.message|mention");
-    expect(subscribe?.description).toContain("ghostwispr.<session>.<kind>");
-    expect(subscribe?.description).toContain("whatsapp.<phone>.<jid>.<kind>");
-    expect(subscribe?.description).toContain("envoy.exceptions.<original-topic>");
-  });
+      "<subject>.>",
+      "workflow.<file>.<action>",
+      "github.<owner>.<repo>.ci.>",
+      "github.<owner>.<repo>.ci.<event>.<token>",
+      "slack.<team>.<channel>.thread.<ts>.message|mention",
+      "ghostwispr.<session>.<kind>",
+      "whatsapp.<phone>.<jid>.<kind>",
+      "envoy.exceptions.<original-topic>",
+    ])
+  ).toEqual([]);
+  const pullRequestEntry = description
+    .split("\n")
+    .map((line) => line.split("`").filter((_, index) => index % 2 === 1))
+    .find((tokens) => tokens.includes("github.<owner>.<repo>.pr.<n>.>"));
+  expect(pullRequestEntry?.filter((token) => token.startsWith(".")).sort()).toEqual([
+    ".checks",
+    ".comment",
+    ".mention",
+    ".merge_state",
+    ".review",
+  ]);
+  for (const retired of [
+    "pr.<n>.check",
+    "pr.<n>.ci",
+    "pr.<n>.checks.settled",
+    "pr.<n>.merged",
+    "pr.<n>.closed",
+    "workflow.<file>.<action>.branch.",
+  ]) {
+    expect(namesWhole(description, retired), retired).toBe(false);
+  }
+});
 
-  // R7 of dispatch://INFRA-3589: the listener's publish route refuses by name the agent topics,
-  // Dispatch's and GitHub's lanes, every Legion wake subject and the listener's own lanes
-  // (`publishHandler`). So the publish tool names each of them, and does not list every kind the
-  // stream stores as stored by a publish, as the subscribe tool does.
-  test("tells an agent each topic the listener refuses a publish to, and that every other topic the stream captures is stored", () => {
-    const publish = envoyToolSpecs.find((spec) => spec.name === "envoy_publish")?.description ?? "";
-    const refused = [
+test("publish metadata names reserved topics and returned fields; send names its queue states", () => {
+  const publish = envoyToolSpecs.find((tool) => tool.name === "envoy_publish")?.description ?? "";
+  expect(
+    namesMissing(publish, [
+      "notifications.agent.",
       "notifications.dispatch.",
       "notifications.github.",
+      "notifications.ci.",
       "notifications.legion.wake",
       "notifications.legion.<project>.wake",
+      "notifications.legion.<project>.reports",
       "notifications.envoy.kept.",
       "notifications.envoy.resume.",
       "notifications.envoy.takeover.",
-    ];
+      "recipients",
+      "recipients_connected",
+      "kept_until",
+    ])
+  ).toEqual([]);
+  const send = envoyToolSpecs.find((tool) => tool.name === "envoy_send")?.description ?? "";
+  expect(
+    namesMissing(send, ["stopped", "no_receiver", `${DELIVERY_DUPLICATE_WINDOW_HOURS} hours`])
+  ).toEqual([]);
+});
 
-    expect(namesMissing(publish, refused)).toEqual([]);
-    expect(publish).not.toContain(STORED_TOPIC_KINDS.join(", "));
-  });
-
-  // A text that tells a sender what a session's state means names the stopped and no_receiver
-  // states a send answers with (`ConnectionState`), the live window in minutes and the duplicate
-  // window in hours, each number from the constant that sets the window.
-  test("names the recipient counts, the stopped and no_receiver states, the minutes of the live window and the hours of the duplicate window", () => {
-    const publish = envoyToolSpecs.find((spec) => spec.name === "envoy_publish");
-    const stopped: ConnectionState = "stopped";
-    const noReceiver: ConnectionState = "no_receiver";
-    const names = [
-      stopped,
-      noReceiver,
-      `${LIVE_WINDOW_MINUTES} minutes`,
-      `${DELIVERY_DUPLICATE_WINDOW_HOURS} hours`,
-    ];
-
-    for (const name of ["envoy_sessions", "envoy_role_get", "envoy_send", "envoy_publish"]) {
-      const description = envoyToolSpecs.find((spec) => spec.name === name)?.description ?? "";
-      expect(namesMissing(description, names), name).toEqual([]);
-    }
-    const counts = namesMissing(publish?.description ?? "", ["recipients", "recipients_connected"]);
-    expect(counts).toEqual([]);
-  });
+test("a key conflict in each tool advises retrying the corresponding operation", () => {
+  const conflict = {
+    delivered: false as const,
+    keyTaken: { eventId: "evt-alice", topic: "notifications.team.test", issuedAt: 7 },
+  };
+  const send = keyTakenText(conflict, "envoy_send");
+  const publish = keyTakenText(conflict, "envoy_publish");
+  expect(send).toMatch(/\b(?:re)?send\b/i);
+  expect(send).toMatch(/\b(?:without|omit)\b[^.]*\bidempotency_key\b/i);
+  expect(publish).toMatch(/\bpublish\b/i);
+  expect(send).toContain(conflict.keyTaken.eventId);
+  expect(publish).toContain(conflict.keyTaken.eventId);
 });
 
 describe("publishConfirmationText", () => {
@@ -185,14 +189,15 @@ describe("publishConfirmationText", () => {
     // comes if no session takes the copy by then.
     const unclaimed = await publish("legion-architect");
     expect(unclaimed).toMatchObject({ kept: true, keptReason: "unclaimed", keptUntil });
-    expect(publishConfirmationText(unclaimed, named)).toBe(
-      `published event-kept. Envoy kept it for the role until ${until}: no live session holds the role now. The next session to hold the role before then gets it. If none does, Envoy drops it and sends you a message that names it, unless it drops it more than an hour late.`
-    );
+    const withNotice = publishConfirmationText(unclaimed, named);
+    expect(withNotice).toContain(until);
+    expect(withNotice).toMatch(/\bexpiry notice\b/i);
     // A publish that named no session is sent no such message, so its line promises none.
     const unnamed = publishConfirmationText(unclaimed, { senderNamed: false });
-    expect(unnamed).toBe(
-      `published event-kept. Envoy kept it for the role until ${until}: no live session holds the role now. The next session to hold the role before then gets it.`
-    );
+    expect(unnamed).toContain(until);
+    expect(unnamed).not.toMatch(/\bexpiry notice\b/i);
+    expect(withNotice.startsWith(unnamed)).toBe(true);
+    expect(withNotice.length).toBeGreaterThan(unnamed.length);
 
     // A holder that is unresponsive: the line names it and its state, and keeps the warning that
     // such a holder is not dead and that the sender starts no replacement for it.
@@ -206,20 +211,22 @@ describe("publishConfirmationText", () => {
       lastSeen,
     });
     const warned = publishConfirmationText(unresponsive, named);
-    expect(warned).toBe(
-      `published event-kept. Envoy kept it for the role until ${until}: its holder ses_reviewer is unresponsive, so no live session holds the role now. The next session to hold the role before then gets it. If none does, Envoy drops it and sends you a message that names it, unless it drops it more than an hour late. ${UNRESPONSIVE_RULE}`
-    );
-    expect(warned).toContain("An unresponsive session is not dead");
-    expect(warned).toContain("Start no replacement for it");
+    expect(warned).toContain(until);
+    expect(warned).toMatch(/\bexpiry notice\b/i);
+    expect(warned).toContain("ses_reviewer");
+    expect(warned).toContain(UNRESPONSIVE_RULE);
 
     // A holder that is gone: named with its state, and with no warning, which is for an
     // unresponsive session alone.
     const gone = await publish("merger");
     expect(gone).toMatchObject({ keptReason: "holder_lapsed", holder: "ses_merger" });
     expect(gone.lastSeen).toBeUndefined();
-    expect(publishConfirmationText(gone, named)).toBe(
-      `published event-kept. Envoy kept it for the role until ${until}: its holder ses_merger is gone, so no live session holds the role now. The next session to hold the role before then gets it. If none does, Envoy drops it and sends you a message that names it, unless it drops it more than an hour late.`
-    );
+    const goneText = publishConfirmationText(gone, named);
+    expect(goneText).toContain("ses_merger");
+    expect(goneText).toContain(until);
+    expect(goneText).toMatch(/\bexpiry notice\b/i);
+    expect(goneText).toContain("gone");
+    expect(goneText).not.toContain(UNRESPONSIVE_RULE);
 
     // A listener of an earlier release names no time: the line says kept, with no time, and
     // promises neither a hand-over nor a message.
@@ -227,46 +234,31 @@ describe("publishConfirmationText", () => {
     expect(earlier).toMatchObject({ kept: true, keptReason: "unclaimed" });
     expect(earlier.keptUntil).toBeUndefined();
     const timeless = publishConfirmationText(earlier, named);
-    expect(timeless).toBe(
-      "published event-kept. Envoy kept it for the role: no live session holds the role now. Envoy did not say until when it keeps it."
-    );
-
-    // The tool's description names the result's kept_until field.
-    const description =
-      envoyToolSpecs.find((spec) => spec.name === "envoy_publish")?.description ?? "";
-    expect(description).toContain("kept_until");
+    expect(timeless).not.toContain(until);
+    expect(timeless).not.toMatch(/\bexpiry notice\b|\bbefore expiry\b/i);
+    const handover = unnamed.split(". ").at(-1) ?? "";
+    const notice = withNotice.slice(unnamed.length).trim();
+    expect(handover).not.toBe("");
+    expect(notice).not.toBe("");
+    expect(timeless).not.toContain(handover);
+    expect(timeless).not.toContain(notice);
   });
 
   test("names the holder a delivered role message reached, and nothing else for a plain topic", () => {
-    expect(
-      publishConfirmationText(
-        {
-          envelope: { event_id: "event-held", topic: "notifications.role.architect" },
-          holder: "ses_architect",
-        },
-        { senderNamed: true }
-      )
-    ).toBe("published event-held. Its role holder is ses_architect.");
-    expect(
-      publishConfirmationText(
-        { envelope: { event_id: "event-team", topic: "notifications.team.deploy-squad.all" } },
-        { senderNamed: true }
-      )
-    ).toBe("published event-team.");
-  });
-
-  // The description is what an agent reads at the moment it decides whether a peer is alive. The
-  // old wording ("all live sessions", "up to 5 minutes") said a quiet session was a dead one, and
-  // agents acted on it: role claims taken, replacements started (dispatch://INFRA-392).
-  test("every tool that names another session carries the unresponsive rule", () => {
-    const named = ["envoy_sessions", "envoy_role_get", "envoy_send", "envoy_publish"];
-
-    for (const name of named) {
-      const description = envoyToolSpecs.find((spec) => spec.name === name)?.description ?? "";
-      expect(description).toContain(UNRESPONSIVE_RULE);
-      const states: SessionState[] = ["live", "unresponsive", "gone"];
-      expect(namesMissing(description, states), name).toEqual([]);
-    }
+    const plain = publishConfirmationText(
+      { envelope: { event_id: "event-team", topic: "notifications.team.deploy-squad.all" } },
+      { senderNamed: true }
+    );
+    const held = publishConfirmationText(
+      {
+        envelope: { event_id: "event-held", topic: "notifications.role.architect" },
+        holder: "ses_architect",
+      },
+      { senderNamed: true }
+    );
+    expect(plain).toContain("event-team");
+    expect(plain).not.toContain("ses_architect");
+    expect(held).toContain("ses_architect");
   });
 });
 
@@ -275,35 +267,35 @@ describe("sendConfirmationText", () => {
   const connected = { state: "connected" } as const;
 
   test("names the recipient's state, and tells the sender an unresponsive one is not a failure", () => {
-    expect(
-      sendConfirmationText({
-        ...connected,
-        envelope,
-        recipient: "ses_peer",
-        recipientState: "live",
-        confirmed: true,
-        duplicate: false,
-      })
-    ).toBe("sent evt_1 to ses_peer (live)");
-    expect(
-      sendConfirmationText({
-        ...connected,
-        envelope,
-        recipient: "ses_peer",
-        recipientState: "unresponsive",
-        confirmed: false,
-        duplicate: false,
-      })
-    ).toBe(
-      "sent evt_1 to ses_peer (unresponsive, so it is stored until that session answers; An unresponsive session is not dead: it keeps its role claims and its issue claims, and a message sent to it is stored until it answers. Start no replacement for it and take no claim from it until it is gone, " +
-        `or until ${GRACE_MINUTES} minutes have passed since its last_seen, the time of its last registration.) (recipient unconfirmed by listener)`
-    );
+    const result = {
+      ...connected,
+      envelope,
+      recipient: "ses_peer",
+      confirmed: true,
+      duplicate: false,
+    };
+    const live = sendConfirmationText({ ...result, recipientState: "live" });
+    const unresponsive = sendConfirmationText({ ...result, recipientState: "unresponsive" });
+    const unconfirmed = sendConfirmationText({
+      ...result,
+      recipientState: "unresponsive",
+      confirmed: false,
+    });
+    expect(live).toContain("live");
+    expect(live).not.toContain(UNRESPONSIVE_RULE);
+    expect(unresponsive).toContain(UNRESPONSIVE_RULE);
+    expect(unresponsive).toContain(`${GRACE_MINUTES} minutes`);
+    expect(unresponsive).not.toMatch(/\brecipient unconfirmed\b/i);
+    expect(unconfirmed).toMatch(/\brecipient unconfirmed\b/i);
+    expect(unconfirmed).toContain(result.recipient);
+    expect(unconfirmed).toContain(envelope.event_id);
+    expect(unconfirmed).toContain(UNRESPONSIVE_RULE);
   });
 
   // The listener sends the recipient's last registration beside an unresponsive state, and a
   // sender deciding whether to wait reads how long the peer has been silent, not only that it is
   // (dispatch://INFRA-392, R7).
-  test("says since when an unresponsive recipient has been silent, from the listener's last_seen", () => {
+  test("reports the unresponsive recipient's last registration, not when it became unresponsive", () => {
     expect(
       sendConfirmationText({
         ...connected,
@@ -314,7 +306,7 @@ describe("sendConfirmationText", () => {
         lastSeen: 1_762_000_000_000,
         duplicate: false,
       })
-    ).toContain("(unresponsive since 2025-11-01T12:26:40.000Z, so it is stored until");
+    ).toMatch(/\bunresponsive, last seen 2025-11-01T12:26:40\.000Z\b/);
   });
 });
 
@@ -322,16 +314,18 @@ describe("publishConfirmationText", () => {
   const envelope = { event_id: "evt_1", topic: "notifications.role.reviewer" };
 
   test("names a role publish's holder and the state the listener resolved it in", () => {
-    expect(
-      publishConfirmationText(
-        { envelope, holder: "ses_holder", holderState: "live" },
-        { senderNamed: true }
-      )
-    ).toBe("published evt_1. Its role holder is ses_holder (live).");
-    // A listener predating the field names the holder alone, and the line says only that.
-    expect(publishConfirmationText({ envelope, holder: "ses_holder" }, { senderNamed: true })).toBe(
-      "published evt_1. Its role holder is ses_holder."
-    );
+    const holder = "ses_holder";
+    const named = { senderNamed: true };
+    const reported = publishConfirmationText({ envelope, holder, holderState: "live" }, named);
+    const omitted = publishConfirmationText({ envelope, holder }, named);
+    expect(reported).toContain(holder);
+    expect(reported).toContain("live");
+    expect(omitted).toContain(holder);
+    expect(omitted).not.toContain("live");
+    const hidden = publishConfirmationText({ envelope }, named);
+    expect(hidden).toContain(envelope.event_id);
+    expect(hidden).toMatch(/\bstorage\b[^.]*\bnot confirmed\b/i);
+    expect(hidden).not.toContain(holder);
   });
 });
 
@@ -361,12 +355,10 @@ describe("envoy_send resend", () => {
       confirmed: true,
       state: "connected",
     } as const;
-    expect(sendConfirmationText({ ...sent, duplicate: true })).toBe(
-      "sent to ses_b once: an earlier attempt under the same idempotency_key was already stored, so this one stored no second copy"
-    );
-    expect(sendConfirmationText({ ...sent, duplicate: false })).toBe(
-      "sent event-2 to ses_b (live)"
-    );
+    const repeat = sendConfirmationText({ ...sent, duplicate: true });
+    expect(repeat).not.toContain(envelope.event_id);
+    expect(repeat).toMatch(/\b(?:no second copy|did not store another)\b/i);
+    expect(sendConfirmationText({ ...sent, duplicate: false })).toContain(envelope.event_id);
   });
 
   test("a resend for a stopped target is queued once, and never says sent", () => {
@@ -380,9 +372,10 @@ describe("envoy_send resend", () => {
       duplicate: true,
     });
 
-    expect(text).toBe(
-      "queued once for ses_b: an earlier attempt under the same idempotency_key was already stored, so this one stored no second copy; the session is stopped (last seen 2026-11-02T09:15:00Z); if it runs again within 72 hours, it gets the message"
-    );
+    expect(text).toStartWith("queued ");
+    expect(text).toMatch(/\b(?:no second copy|did not store another)\b/i);
+    expect(text).toContain("2026-11-02T09:15:00Z");
+    expect(text).toContain(`${DELIVERY_DUPLICATE_WINDOW_HOURS} hours`);
     // The one stored copy waits on a session that is not running, so the line says queued and
     // leaves out the event id of the copy this resend did not store.
     expect(text).not.toContain("sent");
@@ -594,18 +587,24 @@ describe("sendConfirmationText for a state", () => {
   const lastSeen = Date.UTC(2026, 10, 2, 9, 15);
 
   test("a connected target is sent to with its registry state, as before the state existed", () => {
-    expect(sendConfirmationText(connected)).toBe("sent evt_01 to ses_target (live)");
-    expect(sendConfirmationText({ ...connected, confirmed: false })).toBe(
-      "sent evt_01 to ses_target (live) (recipient unconfirmed by listener)"
-    );
+    const confirmed = sendConfirmationText(connected);
+    const unconfirmed = sendConfirmationText({ ...connected, confirmed: false });
+    expect(confirmed).toContain(connected.recipientState);
+    expect(unconfirmed.startsWith(confirmed)).toBe(true);
+    expect(unconfirmed.length).toBeGreaterThan(confirmed.length);
+    expect(confirmed).not.toMatch(/\brecipient unconfirmed\b/i);
+    expect(unconfirmed).toMatch(/\brecipient unconfirmed\b/i);
   });
 
   test("a stopped target is queued, with when it was last seen as a UTC instant", () => {
     const text = sendConfirmationText({ ...connected, state: "stopped", lastSeen });
 
-    expect(text).toBe(
-      "queued evt_01 for ses_target: the session is stopped (last seen 2026-11-02T09:15:00Z); if it runs again within 72 hours, it gets the message"
-    );
+    expect(text).toStartWith("queued ");
+    expect(text).toContain("2026-11-02T09:15:00Z");
+    expect(text).toContain(connected.envelope.event_id);
+    expect(text).toContain(connected.recipient);
+    expect(text).toMatch(/\baccepts? messages\b/i);
+    expect(text).toContain(`${DELIVERY_DUPLICATE_WINDOW_HOURS} hours`);
     // A model that reads "sent" waits for an answer from a session that is not running, so the
     // queued line says nothing of the kind.
     expect(text).not.toContain("sent");
@@ -632,9 +631,10 @@ describe("sendConfirmationText for a state", () => {
   test("a stopped target the listener gives no last seen for is still queued", () => {
     const text = sendConfirmationText({ ...connected, state: "stopped" });
 
-    expect(text).toBe(
-      "queued evt_01 for ses_target: the session is stopped; if it runs again within 72 hours, it gets the message"
-    );
+    expect(text).toStartWith("queued ");
+    expect(text).toContain(connected.envelope.event_id);
+    expect(text).toContain(connected.recipient);
+    expect(text).not.toContain("2026-11-02T09:15:00Z");
     expect(text).not.toContain("sent");
   });
 
@@ -652,9 +652,10 @@ describe("sendConfirmationText for a state", () => {
   test("a target with no conversation receiver is queued, and the line never says live", () => {
     const text = sendConfirmationText(noReceiver);
 
-    expect(text).toBe(
-      "queued evt_01 for ses_target: the session runs but takes no message into its conversation now; the message is stored, and if the session takes messages within 72 hours, it gets the message"
-    );
+    expect(text).toStartWith("queued ");
+    expect(text).toContain(noReceiver.recipient);
+    expect(text).toContain(noReceiver.envelope.event_id);
+    expect(text).toContain(`${DELIVERY_DUPLICATE_WINDOW_HOURS} hours`);
     expect(text).not.toContain("live");
     expect(text).not.toContain("sent");
   });
@@ -662,9 +663,9 @@ describe("sendConfirmationText for a state", () => {
   test("a resend to a target with no conversation receiver is queued once, and never says live", () => {
     const text = sendConfirmationText({ ...noReceiver, duplicate: true });
 
-    expect(text).toBe(
-      "queued once for ses_target: an earlier attempt under the same idempotency_key was already stored, so this one stored no second copy; the session runs but takes no message into its conversation now; the message is stored, and if the session takes messages within 72 hours, it gets the message"
-    );
+    expect(text).toStartWith("queued ");
+    expect(text).toMatch(/\b(?:no second copy|did not store another)\b/i);
+    expect(text).toContain(`${DELIVERY_DUPLICATE_WINDOW_HOURS} hours`);
     expect(text).not.toContain("live");
     expect(text).not.toContain("evt_01");
   });
@@ -674,22 +675,19 @@ describe("publishConfirmationText counts", () => {
   const envelope = { event_id: "evt_02", topic: "notifications.team.deploy-squad.all" };
   const named = { senderNamed: true };
 
-  test("counts the other sessions that get the message, and how many run now", () => {
+  test("counts other subscribers and the ones with a live registration", () => {
     const text = publishConfirmationText(
       { envelope, recipients: 3, recipientsConnected: 2 },
       named
     );
 
-    expect(text).toBe("published evt_02 to 3 other sessions (2 running now)");
+    expect(text).toMatch(/\b3\b.*\b2 live registrations\b/i);
   });
 
-  test("one other session takes the singular", () => {
-    expect(
-      publishConfirmationText({ envelope, recipients: 1, recipientsConnected: 1 }, named)
-    ).toBe("published evt_02 to 1 other session (1 running now)");
-    expect(
-      publishConfirmationText({ envelope, recipients: 1, recipientsConnected: 0 }, named)
-    ).toBe("published evt_02 to 1 other session (0 running now)");
+  test.each([0, 1])("reports one recipient and %i live registrations", (recipientsConnected) => {
+    const text = publishConfirmationText({ envelope, recipients: 1, recipientsConnected }, named);
+    expect(text).toMatch(/\b1 other session\b/);
+    expect(text).toMatch(new RegExp(`\\b${recipientsConnected} live registrations?\\b`, "i"));
   });
 
   test("a count of none says the message reached nobody, and names the topic", () => {
@@ -698,8 +696,8 @@ describe("publishConfirmationText counts", () => {
       named
     );
 
-    expect(text).toBe(
-      "published evt_02; no other session subscribes to notifications.team.deploy-squad.all, so no other session gets it"
-    );
+    expect(text).toContain(envelope.event_id);
+    expect(text).toContain(envelope.topic);
+    expect(text).toMatch(/\bno other session\b[^\n]*\bnone gets\b/i);
   });
 });

@@ -11,14 +11,9 @@ import type { Interest } from "./transport";
 /** The topic a failed delivery's report goes to is this prefix followed by the original topic. */
 export const EXCEPTION_TOPIC_PREFIX = "notifications.envoy.exceptions.";
 
-/**
- * The kinds of topic the notification stream (`ENVOY_NOTIFICATIONS`) stores, in the order of
- * `streamSubjects` in packages/envoy/internal/bus/stream.go (each a `notifications.<kind>.>`
- * prefix, excluding exception and listener-internal prefixes). The subscribe tool lists them, and
- * the publish tool lists each of them whose lane its route does not refuse (`STORED_DELIVERY` and
- * `PUBLISHED_DELIVERY` in tool-contract.ts), so a kind the stream comes to store reaches those
- * texts from this list alone.
- */
+/** List the notification topic kinds Envoy stores in the subscribe and publish guides. Keep the
+ * order from `streamSubjects` in `packages/envoy/internal/bus/stream.go`. The publish guide omits
+ * kinds reserved for other publishers. Exception and listener-only topics are not in this list. */
 export const STORED_TOPIC_KINDS: readonly string[] = [
   "agent",
   "dispatch",
