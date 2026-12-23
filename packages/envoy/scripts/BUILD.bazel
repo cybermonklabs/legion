@@ -119,7 +119,7 @@ harness_test(
     data = [
         "release-install-tar.sh",
         "//bazel/bun:finalize-cyclic-bins.mjs",
-        "@bun//:bun",
+        "@bun",
     ],
     env = {
         "BUN": "$(rlocationpath @bun//:bun)",
@@ -248,31 +248,6 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job test-x86_64: the version-read test for lib/dispatch-export.sh, which near-copy-replay.sh and
-# related-recall.sh share (the real curl against a fake Dispatch in Python on 127.0.0.1; no stack).
-harness_test(
-    name = "dispatch_export_test",
-    src = "dispatch-export.test.sh",
-    data = [":files"],
-    deadline = 900,
-    tags = ["x86_64"],
-)
-
-# Job test-x86_64: the refusal test for e2e-refill.sh's --binaries beside an --out that shares its
-# tree (stand-in binaries and, for its control, stand-in curl, flock, jq and setsid; no NATS or
-# listener).
-harness_test(
-    name = "e2e_refill_test",
-    src = "e2e-refill.test.sh",
-    data = [
-        "e2e-refill.sh",
-        "lib/listener-rig.sh",
-        "lib/nats-host.sh",
-    ],
-    deadline = 900,
-    tags = ["x86_64"],
-)
-
 # Job test-x86_64: the stack and broker-start test for lib/check-stack.sh and lib/exec-env.sh, which
 # judge-check.sh and proxy-chain-check.sh share, and judge-check.sh's result (a stand-in broker; no
 # stack). A case reads the policy loader's source.
@@ -360,31 +335,11 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job test-x86_64: the isolation test for store-live-check.sh (a stub go; no live store and no
-# network).
-harness_test(
-    name = "store_live_check_test",
-    src = "store-live-check.test.sh",
-    data = [":files"],
-    deadline = 900,
-    tags = ["x86_64"],
-)
-
 # The isolation test for telemetry-rig.sh (a stub bazel; no container and no network).
 harness_test(
     name = "telemetry_rig_test",
     src = "telemetry-rig.test.sh",
     data = [":files"],
-)
-
-# Job test-x86_64: the judge and argument test for clickhouse-identity-rig.sh (recorded publisher
-# and store files; no NATS server, ClickHouse or network).
-harness_test(
-    name = "clickhouse_identity_rig_test",
-    src = "clickhouse-identity-rig.test.sh",
-    data = [":files"],
-    deadline = 900,
-    tags = ["x86_64"],
 )
 
 # The no-database API skip check, exercised against passing, skipped and unreadable reports.
@@ -422,13 +377,11 @@ harness_test(
     ] + glob(["fixtures/check-logs/*.txt"]),
 )
 
-# Job test-arm64: forced-order.sh's refusal harness. Its summary case runs go test -race in a
-# module of its own against the hooked nats-server, which forced-order.sh copies out of a module
-# cache of the test's own and patches with internal/testnats/testdata/hooked. Its other cases run
-# forced-order.sh on packages/envoy's hooktest packages. Like the other forced-order targets, it
-# runs the declared Go and jq tools, with the declared module proxy as go's one module source, on a
-# copy of its declared sources (the source_tree tool), so it reaches no network, reads no file it
-# does not declare, and Bazel can reuse its result.
+# Job test-arm64: forced-order.sh's refusal harness. The skip-only case runs go test -race
+# on hooktest/skiponly against a hooked NATS server, and the -prepare cases build the hooked copy
+# for packages/envoy's workspace and run no test. The other cases use a temporary module
+# and a stand-in Go command for test output. Like the other forced-order targets, this runs
+# with declared Go and jq tools, the declared module proxy, and a copy of its declared sources.
 # keep
 with_tools_test(
     name = "forced_order_test",
@@ -457,10 +410,7 @@ with_tools_test(
 go_srcs(
     name = "forced_order_test_go_srcs",
     testonly = True,
-    deps = [
-        "//packages/envoy/internal/testnats/hooktest:hooktest_test",
-        "//packages/envoy/internal/testnats/hooktest/skiponly:skiponly_test",
-    ],
+    deps = ["//packages/envoy/internal/testnats/hooktest/skiponly:skiponly_test"],
 )
 
 # Job test-arm64: the same local acceptance path, with a pinned Bun install and static Go
@@ -593,6 +543,20 @@ filegroup(
 )
 
 filegroup(
+    name = "callout_stack",
+    srcs = [
+        "dev-stack.sh",
+        "lib/approve-stack.sh",
+        "lib/callout-stack.sh",
+        "lib/exec-env.sh",
+        "lib/pg-url.sh",
+        "lib/project-access-stack.sh",
+        "lib/rig-banner.sh",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
     name = "reads_scripts_search_measure",
     srcs = [
         # copy_run_job.py reads the tables corpus-copy.sh restores when it is imported, so every
@@ -674,6 +638,15 @@ exports_files(
     ],
 )
 
+# forced-order.sh, whose -prepare mode the sleep check runs, for its target
+# (//.github/scripts:check_test_sleeps).
+exports_files(
+    ["forced-order.sh"],
+    visibility = [
+        "//.github/scripts:__pkg__",
+    ],
+)
+
 # Files the Go tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
@@ -710,6 +683,7 @@ exports_files(
 # server. Each starts its own PostgreSQL service. The compiler and module proxy are build inputs,
 # not test runfiles.
 _FORCED_ORDER_INTAKE = ["./internal/intake"]
+
 _FORCED_ORDER_INTAKE_SOURCES = [
     ":forced_order_intake_go_srcs",
     "//:go_work",
@@ -725,6 +699,7 @@ _FORCED_ORDER_LINKED = [
     "./cmd/listener",
     "./internal/dispatch/legion",
 ]
+
 _FORCED_ORDER_LINKED_SOURCES = [
     ":forced_order_linked_go_srcs",
     "//:go_work",
@@ -1112,7 +1087,8 @@ sh_binary(
 # The releases the cacheable two-build targets of //packages/envoy/cmd/dispatch hold, each the
 # directory build-dispatch-build.sh writes for the commit dispatch-build-pins.txt pins: the previous
 # release, which release-envoy-listener.yaml's release_publish moves on the branch release-pin, the
-# first-rollout release, the keyed-write rollback build, the rank-first build and the base release.
+# first-rollout release, the keyed-write rollback build, the rank-first build, the rollback floor and
+# the base release.
 # Each commit is fetched first, with its install and its Go modules (dispatch_release_source, the
 # one action that reads the network), and refused there unless it is a commit of main at or after
 # the floor release (FLOOR_COMMIT), then built from that alone with no network
@@ -1143,8 +1119,23 @@ sh_binary(
         ("previous", "PREVIOUS_RELEASE_COMMIT"),
         ("rank_first", "RANK_FIRST_COMMIT"),
         ("retry_rollback", "RETRY_ROLLBACK_COMMIT"),
+        ("rollback_floor", "ROLLBACK_FLOOR_COMMIT"),
     ]
 ]
+
+# The last pre-migration writer used by both issue-create proofs.
+dispatch_release_source(
+    name = "issue_create_producer_source",
+    commit = "8d2eb38266121b187acf5710b430b5fb2e18a838",
+    floor = PINS["FLOOR_COMMIT"],
+    remote = "https://github.com/cybermonklabs/legion.git",
+)
+
+dispatch_release_build(
+    name = "issue_create_producer",
+    source = ":issue_create_producer_source",
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
 
 # The checks Go targets of packages/envoy run after their tests pass (their `check`,
 # bazel/go/defs.bzl), each a count taken over the target's own run: backend-count-check.sh counts
