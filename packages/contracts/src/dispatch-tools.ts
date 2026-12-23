@@ -3997,6 +3997,18 @@ export const dispatchToolSpecs = [
     strict: true,
   },
   {
+    name: "dispatch_engine_events",
+    example: { project: "CORE", after: 0 },
+    description: "Read committed engine events for a project as JSON. Pass next_after to resume. Use the project's daemon credential.",
+    arguments: (z) => ({
+      project: z.string().describe("Project key."),
+      after: z.number({ int: true, min: 0 }).describe("Return only later event sequences.").optional(),
+      limit: z.number({ int: true, min: 1, max: 500 }).describe("Maximum events in this page.").optional(),
+    }),
+    validation: projectKeyValidation,
+    strict: true,
+  },
+  {
     name: "dispatch_priorities",
     example: {},
     description:
