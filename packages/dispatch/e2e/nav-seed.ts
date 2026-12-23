@@ -8,19 +8,27 @@ export const navProjects = [
   { key: "DOC", name: "Documentation" },
 ] as const;
 
+export interface NavScene {
+  issues: readonly [string, ...string[]];
+  running: string;
+  stopped: string;
+}
+
 export async function seedNavColumn(
   { createAsk, createIssue, createProject, putAgentState, putIssueState }: Pick<
     typeof api,
     "createAsk" | "createIssue" | "createProject" | "putAgentState" | "putIssueState"
   > = api,
   baseUrl?: string
-) {
+): Promise<NavScene> {
   const user = { baseUrl, login: "alice" };
   await Promise.all(navProjects.map((project) => createProject(project, user)));
-  const statuses = ["backlog", "todo", "in_progress", "done", "todo", "in_progress"] as const;
-  const issues = [];
-  for (const [index, status] of statuses.entries()) {
-    const project = navProjects[index % navProjects.length].key;
+  const rows = [
+    ["NAV", "backlog"], ["BLD", "todo"], ["OPS", "in_progress"],
+    ["DOC", "done"], ["NAV", "todo"], ["BLD", "in_progress"],
+  ] as const;
+  const issues: string[] = [];
+  for (const [index, [project, status]] of rows.entries()) {
     const issue = await createIssue({ project, status, title: `Navigation sample ${index + 1}` }, user);
     await putIssueState(issue.key, { pinned: true }, user);
     issues.push(issue.key);
@@ -35,7 +43,9 @@ export async function seedNavColumn(
   if (baseUrl === undefined) await setLiveSessions([listedSession(running, "Navigation runner")]);
   await putAgentState(running, { pinned: true }, user);
   await putAgentState(stopped, { pinned: true }, user);
-  return { issues, running, stopped };
+  const [first, ...rest] = issues;
+  if (first === undefined) throw new Error("Navigation fixture created no pinned issue");
+  return { issues: [first, ...rest], running, stopped };
 }
 
 if (import.meta.main) {

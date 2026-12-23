@@ -1,6 +1,7 @@
 /** @stack stub */
 import { expect } from "@playwright/test";
-import { describedTooltip, navWidths, openNav } from "./nav-column";
+import { designFindings } from "./design-audits";
+import { describedTooltip, navRoot, navWidths, openNav } from "./nav-column";
 import { navProjects, seedNavColumn } from "./nav-seed";
 import { stubbed } from "./stub/stub-test";
 
@@ -11,23 +12,21 @@ for (const width of navWidths) {
   test(`rows take the control sizes at ${width}${tag}`, async ({ page, scene }, info) => {
     const nav = await openNav(page, width);
     await expect(nav.locator(`a[href="/issues/${scene.issues[0]}"]`)).toBeVisible();
-    const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
-    const rows = nav.getByRole("link");
-    expect(await rows.count()).toBeGreaterThan(navProjects.length + scene.issues.length);
-    for (const row of await rows.all()) {
-      const { label, face, width: pressWidth, height: pressHeight } = await row.evaluate((link) => {
-        const control = link.getBoundingClientRect();
-        return {
-          label: link.textContent,
-          face: (link.querySelector("[data-nav-face]") ?? link).getBoundingClientRect().height,
-          width: control.width,
-          height: control.height,
-        };
-      });
-      expect.soft(face, `${label}: visible row height`).toBe(width === 390 ? 36 : 28);
-      if (coarse) {
-        expect.soft(pressWidth, `${label}: press width`).toBeGreaterThanOrEqual(44);
-        expect.soft(pressHeight, `${label}: press height`).toBeGreaterThanOrEqual(44);
+    const touch = await page.context().newCDPSession(page);
+    for (const enabled of [false, true]) {
+      await touch.send("Emulation.setTouchEmulationEnabled", { enabled });
+      expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(enabled);
+      const rows = nav.getByRole("link").or(nav.getByRole("button"));
+      expect(await rows.count()).toBeGreaterThan(navProjects.length + scene.issues.length);
+      for (const row of await rows.all()) {
+        const { label, face } = await row.evaluate((control) => ({
+          label: control.textContent,
+          face: control.getBoundingClientRect().height,
+        }));
+        expect.soft(face, `${label}: visible row height with touch=${enabled}`).toBe(width === 390 ? 36 : 28);
+      }
+      if (enabled) {
+        expect.soft(await designFindings(page, navRoot, "presses"), `${width} px touch hit targets`).toEqual([]);
       }
     }
     for (const colorScheme of ["light", "dark"] as const) {

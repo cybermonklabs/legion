@@ -422,7 +422,7 @@ test("sidebar keeps its hide control available while navigation loads", async ()
   );
 
   try {
-    expect(screen.getByText("Loading navigation…")).toBeTruthy();
+    expect(screen.getByText("Loading projects…")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Hide sidebar" }));
     expect(hideCount).toBe(1);
   } finally {
@@ -510,7 +510,7 @@ test("a count read that fails hides no navigation, and the rail draws the Inbox 
     );
     expect(screen.getByRole("link", { name: "Inbox" }).textContent).toBe("Inbox");
     expect(screen.getByRole("link", { name: "Settings" })).toBeTruthy();
-    expect(screen.queryByText("Could not load navigation.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();

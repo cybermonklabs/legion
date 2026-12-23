@@ -38,11 +38,17 @@ Dispatch sits beside Legion and the Secrets Broker.
 | **Search** | `Ctrl+K` (`⌘K` on a Mac) searches everything and lists the actions for the page you are on. |
 | **Settings** | Projects with their default assignees and default repositories, architecture sources, and the tokens your agents use. |
 
-The sidebar links the Inbox, Agents, your pinned issues, every project, and Settings. The Inbox
-entry shows one count: the open asks that wait on you, plus the
-credential requests waiting on you and the threads you have not read. Widening the Inbox's
-filter lists more asks without changing that count. The Agents entry shows a count when an agent
-has replied to you and you have not read it.
+The navigation column links the Inbox, Agents, Priorities, Delivery, Pipeline, your pinned issues,
+projects, and Settings. If the column is not visible, choose **Open navigation**. Choose a section
+heading to fold or unfold it; that choice stays in this browser, including after reload and in
+another tab.
+
+The marked Inbox count adds open asks and credential requests waiting on you to threads you have
+not read. Widening the Inbox filter does not change the count. The muted number beside Agents
+counts unread replies. Focus or hover over a row to see its shortcut when it has one.
+
+Choose **Dispatch** at the top of the column to open the account menu. It links to your profile
+and lets you sign out.
 
 ## Your first ten minutes
 

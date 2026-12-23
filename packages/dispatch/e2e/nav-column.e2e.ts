@@ -1,5 +1,4 @@
 /** @stack real */
-import { readFile } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { type BrowserContext, type Page, type Request, expect, test } from "./test";
 import { navWidths, openNav, type NavWidth } from "./nav-column";
@@ -36,7 +35,7 @@ async function serveBaseline(context: BrowserContext, dist: string): Promise<voi
     const pathname = new URL(route.request().url()).pathname;
     const file = resolve(root, pathname === "/settings" ? "index.html" : `.${pathname}`);
     if (!file.startsWith(`${root}${sep}`)) throw new Error(`Outside baseline dist: ${file}`);
-    await route.fulfill({ path: file, body: await readFile(file) });
+    await route.fulfill({ path: file });
   });
 }
 
@@ -51,14 +50,21 @@ for (const width of navWidths) {
       const one = await openNav(first, width);
       const two = await openNav(second, width);
       const toggle = (nav: typeof one, name: string) => nav.getByRole("button", { name, exact: true });
-      for (const [name, href] of [["Projects", "/projects/NAV"], ["Pinned", "/issues/"], ["Pinned agents", "/workspace"]]) {
+      for (const [name, selector] of [
+        ["Projects", 'a[href="/projects/NAV"]'],
+        ["Pinned", 'a[href^="/issues/"]'],
+        ["Pinned agents", "#rail-pinned-agents"],
+      ]) {
+        await expect(one.locator(selector).first()).toBeVisible();
         await expect(toggle(one, name)).toHaveAttribute("aria-expanded", "true");
         await toggle(one, name).press("Enter");
         await expect(toggle(one, name)).toHaveAttribute("aria-expanded", "false");
         await expect(toggle(two, name)).toHaveAttribute("aria-expanded", "false");
-        await expect(one.locator(`a[href^="${href}"]`).first()).toBeHidden();
+        await expect(one.locator(selector).first()).toBeHidden();
       }
-      const reloaded = await openNav(first, width);
+      await first.reload();
+      if (width < 1280) await first.getByRole("button", { name: "Open navigation" }).click();
+      const reloaded = first.getByRole("navigation", { name: "Navigation", exact: true });
       for (const name of ["Projects", "Pinned", "Pinned agents"]) {
         await expect(toggle(reloaded, name)).toHaveAttribute("aria-expanded", "false");
       }
@@ -108,14 +114,17 @@ for (const width of navWidths) {
       const page = await context.newPage();
       await openNav(page, width);
       const trigger = page.getByRole("button", { name: "Dispatch", exact: true });
+      await expect(trigger).toBeVisible();
       await trigger.focus();
       await page.keyboard.press("Enter");
       const menu = page.getByRole("menu");
       await expect(menu).toBeVisible();
       await expect(menu.getByRole("menuitem", { name: /alice/ })).toBeVisible();
       await expect(menu.getByRole("menuitem", { name: "Sign out" })).toBeVisible();
+      await page.keyboard.press("Home");
+      await expect(menu.getByRole("menuitem", { name: /alice/ })).toBeFocused();
       await page.keyboard.press("ArrowDown");
-      await expect(menu.getByRole("menuitem").first()).toBeFocused();
+      await expect(menu.getByRole("menuitem", { name: "Sign out" })).toBeFocused();
       await page.keyboard.press("Escape");
       await expect(menu).toBeHidden();
       await expect(trigger).toBeFocused();

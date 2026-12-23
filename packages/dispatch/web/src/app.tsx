@@ -74,7 +74,6 @@ import { setGitHubSnippetReader } from "./features/refs/github-snippets";
 import { TextAskCard } from "./features/refs/markdown-cards";
 import * as markdownEngine from "./features/refs/markdown-engine";
 import {
-  buildPersonPath,
   buildProjectPath,
   parseIssuePath,
   parseProjectPath,
@@ -117,6 +116,7 @@ import {
 } from "./features/shell/useDialog";
 import { useKeyboardFit } from "./features/shell/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
+import { AccountMenu } from "./features/sidebar/AccountMenu";
 import { Sidebar } from "./features/sidebar/Sidebar";
 import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
 import "./features/writes/kinds";
@@ -148,16 +148,12 @@ import {
   linkText,
   primaryButtonBg,
   primaryButtonHoverBg,
-  railAccentHoverText,
-  railAccentText,
   railActiveBg,
   railBg,
   railBorder,
-  railDangerText,
   railFocusOverlayBg,
   railFocusOverlayText,
   railHoverBg,
-  railMutedText,
   railNeedsYouBadgeBg,
   railNeedsYouBadgeText,
   railText,
@@ -410,9 +406,13 @@ function NavigationContents({
   return (
     <>
       <div className="flex items-center justify-between">
-        <Link className="text-lg font-semibold" onClick={onClose} to="/">
-          Dispatch
-        </Link>
+        <AccountMenu
+          login={user.login}
+          onNavigate={onClose}
+          onSignOut={onSignOut}
+          signOutError={signOutError}
+          signOutPending={signOutPending}
+        />
         {compact ? (
           <button
             aria-label="Close navigation"
@@ -455,40 +455,6 @@ function NavigationContents({
         onOpenInboxDrawer={compact ? undefined : onOpenInboxDrawer}
         user={user}
       />
-      {/* Identity is chrome: who you are and how to leave are read once, while the navigation
-          above is read on every visit, so the footer sits under it rather than over it. */}
-      <div className={`mt-auto border-t pt-4 ${railBorder}`}>
-        {/* The login is the way in to the reader's own page: what they wrote and what reached
-            them, which no other surface lists. The underline is what tells the link from the
-            text around it, which colour alone does not. */}
-        <p className={`px-2 text-sm ${railMutedText}`}>
-          Signed in as{" "}
-          <Link
-            className={`underline ${railAccentText} ${railAccentHoverText}`}
-            onClick={onClose}
-            to={buildPersonPath(user.login)}
-          >
-            {user.login}
-          </Link>
-        </p>
-        <button
-          className={`mt-1 px-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 ${railAccentText} ${railAccentHoverText}`}
-          disabled={signOutPending}
-          onClick={onSignOut}
-          type="button"
-        >
-          Sign out
-        </button>
-        {signOutError === undefined ? null : (
-          // A sign-out Dispatch did not answer as done discarded nothing: every write is as it was.
-          <p className={`mt-1 px-2 text-sm ${railDangerText}`} role="alert">
-            {signOutError}{" "}
-            <button className="font-medium underline" onClick={onSignOut} type="button">
-              Retry
-            </button>
-          </p>
-        )}
-      </div>
     </>
   );
 }

@@ -50,6 +50,7 @@ afterEach(() => {
   for (const client of clients.splice(0)) liveViewsOf(client).signOut("alice");
   window.sessionStorage.removeItem("dispatch.agents.open:alice");
   window.sessionStorage.removeItem("dispatch.agents.last-live:alice");
+  window.localStorage.removeItem("dispatch.sidebar.fold.agents:alice");
   for (const spy of spies.splice(0)) spy.mockRestore();
 });
 
@@ -247,9 +248,10 @@ test("the Agents heading folds its rows and still opens the Agents page", async 
   expect(screen.getByRole("link", { name: "Agents New replies 2" }).getAttribute("href")).toBe(
     "/agents"
   );
-  const fold = screen.getByRole("button", { name: "Hide pinned agents" });
+  const fold = screen.getByRole("button", { name: "Pinned agents" });
   expect(fold.getAttribute("aria-expanded")).toBe("true");
-  expect(fold.getAttribute("aria-controls")).toBe("rail-pinned-agents");
+  const panel = document.getElementById(fold.getAttribute("aria-controls") ?? "");
+  expect(panel?.contains(document.getElementById("rail-pinned-agents"))).toBe(true);
 
   await user.click(fold);
   expect(document.getElementById("rail-pinned-agents")).toBeNull();
@@ -257,7 +259,7 @@ test("the Agents heading folds its rows and still opens the Agents page", async 
     "/agents"
   );
 
-  await user.click(screen.getByRole("button", { name: "Show pinned agents" }));
+  await user.click(screen.getByRole("button", { name: "Pinned agents" }));
   expect(rowTexts()).toHaveLength(3);
 });
 

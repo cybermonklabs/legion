@@ -65,6 +65,7 @@ import {
 import { realClock, settle, tick } from "./__tests__/fake-clock";
 import { answerRequests } from "./__tests__/network";
 import { answerAgentStates } from "./__tests__/send-answers";
+import { openAccountSignOut } from "./__tests__/account-menu";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api } from "./api/client";
@@ -535,7 +536,7 @@ async function afterASignOut(where: SignedOutIn): Promise<Record<string, unknown
       await user.paste(typed);
 
       if (signer === undefined) {
-        await user.click(screen.getByRole("button", { name: "Sign out" }));
+        await user.click(await openAccountSignOut(user));
       } else {
         login = undefined;
         act(() => signer.say({ signedOut: "alice" }));

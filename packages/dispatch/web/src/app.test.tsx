@@ -10,6 +10,7 @@ import { graphNode } from "./__tests__/graph-fixture";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { installFakeLiveSockets } from "./__tests__/live-socket-harness";
 import { answerIssuePatches } from "./__tests__/send-answers";
+import { openAccountSignOut } from "./__tests__/account-menu";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
@@ -219,7 +220,7 @@ test("signing out shows the sign-in page without a reload and ends the event fee
     const { sub } = socket.subscribed("events");
     expect(socket.closedWith).toBeUndefined();
 
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await openAccountSignOut(user));
 
     await waitFor(() => expect(logout).toHaveBeenCalled());
     await screen.findByRole("link", { name: "Sign in with Google" });
@@ -539,7 +540,7 @@ test("signing out asks first, then drops every write here and tells every other 
     expect(keptWrites()).toHaveLength(2);
     expect(asksBeforeLeaving()).toBe(true);
 
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await openAccountSignOut(user));
     await waitFor(() => expect(asked).toHaveLength(1));
     expect(asked).toEqual([
       "Sign out and discard 2 unsent changes?\n\n• CORE-1 set to done\n• CORE-2 set to done",
@@ -552,8 +553,9 @@ test("signing out asks first, then drops every write here and tells every other 
     answer = true;
     // The declined question leaves the sign-out's write settling, and the control disabled until
     // it has: a press lands on it once it is pressable again.
-    await waitFor(() => expect(screen.getByRole("button", { name: "Sign out" })).toBeEnabled());
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    const signOut = await openAccountSignOut(user);
+    await waitFor(() => expect(signOut).not.toHaveAttribute("aria-disabled", "true"));
+    await user.click(signOut);
     await waitFor(() => expect(writesOf(queryClient).rows()).toEqual([]));
     await screen.findByRole("link", { name: "Sign in with Google" });
     expect(logout).toHaveBeenCalledTimes(1);

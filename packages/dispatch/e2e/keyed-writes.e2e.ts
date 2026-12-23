@@ -1104,7 +1104,8 @@ test("a sign-out confirmed with a write queued behind a held one sends nothing a
     const [signingOut] = tabs;
     if (signingOut === undefined) throw new Error("no tab was opened");
     await signingOut.bringToFront();
-    await signingOut.getByRole("button", { name: "Sign out" }).click();
+    await signingOut.getByRole("button", { name: "Dispatch", exact: true }).click();
+    await signingOut.getByRole("menuitem", { name: "Sign out", exact: true }).click();
     await expect(signingOut.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
     expect(confirmedAt).toEqual(expect.any(Number));
     for (const page of tabs) {
@@ -1184,7 +1185,8 @@ for (const landed of [false, true]) {
       await pickFromList(headerStatus(holding), "Backlog");
       await expect(pendingWrites(holding).getByRole("status")).toHaveText("Saving 1 change…");
       await signingOut.bringToFront();
-      await signingOut.getByRole("button", { name: "Sign out" }).click();
+      await signingOut.getByRole("button", { name: "Dispatch", exact: true }).click();
+      await signingOut.getByRole("menuitem", { name: "Sign out", exact: true }).click();
       await sent.promise;
       // The hold is read before alice's session ends: Dispatch closes the holding tab's live
       // socket as soon as it does, and that tab then reads whoami, so its lapse would otherwise

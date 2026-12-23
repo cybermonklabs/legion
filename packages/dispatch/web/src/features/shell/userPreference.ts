@@ -26,7 +26,8 @@ export type UserPreference =
   | "search.recents"
   | "shell.margin"
   | "shell.margin-width"
-  | "shell.sidebar";
+  | "shell.sidebar"
+  | `sidebar.fold.${"agents" | "pinned" | "projects"}`;
 
 /** Browser-only values are private to the signed-in Dispatch identity. */
 export function userPreferenceStorageKey(login: string, preference: UserPreference): string {

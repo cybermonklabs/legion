@@ -341,10 +341,7 @@ test("a script from another origin that fails under an /assets/ path leaves the 
   expect(await tabReloads(page)).toBeNull();
 });
 
-// The sidebar's footer holds Sign out, and the navigation above it grows with the project list.
-// A column that is only as tall as the viewport at its minimum pushes the footer and the lower
-// links off the bottom of the screen, where a reader reaches them only by scrolling to the end
-// of the page.
+// Neither the last project nor the account menu should require scrolling the document itself.
 test("the sidebar scrolls, so Sign out is reachable with a navigation taller than the viewport", async ({
   page,
   scene,
@@ -352,17 +349,18 @@ test("the sidebar scrolls, so Sign out is reachable with a navigation taller tha
   await page.setViewportSize({ height: 720, width: 1280 });
   await page.goto("/");
 
-  const signOut = page.getByRole("button", { name: "Sign out" });
-  await expect(signOut).toBeAttached();
-  // The rail is its own scroll container: the footer comes into view by scrolling the rail,
-  // and the page itself never moves, so the footer is never left past the end of a long
-  // issue, reachable only by scrolling the document to its end.
-  await signOut.scrollIntoViewIfNeeded();
-  await expect(signOut).toBeInViewport();
+  const account = page.getByRole("button", { name: "Dispatch", exact: true });
+  await expect(account).toBeAttached();
+  await account.scrollIntoViewIfNeeded();
+  await expect(account).toBeInViewport();
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
-  await signOut.focus();
+  await account.press("Enter");
+  const signOut = page.getByRole("menuitem", { name: "Sign out", exact: true });
   await expect(signOut).toBeInViewport();
+  await page.keyboard.press("End");
   await expect(signOut).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(account).toBeFocused();
   // Every project link is reachable by scrolling that container, still not the page.
   const lastProject = page.getByRole("link", { name: new RegExp(scene.lastProject) });
   await lastProject.scrollIntoViewIfNeeded();

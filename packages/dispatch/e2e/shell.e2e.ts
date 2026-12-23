@@ -131,7 +131,8 @@ test("signing out revokes the session on the server and returns to the sign-in p
   // The copy authenticates on its own before Sign out, so its refusal afterwards is the logout's.
   expect((await whoami()).status).toBe(200);
 
-  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.getByRole("button", { name: "Dispatch", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Sign out", exact: true }).click();
   await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
 
   // /auth/logout clears the browser's cookie, which alone would make the next whoami 401. The

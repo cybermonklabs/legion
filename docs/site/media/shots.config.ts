@@ -326,6 +326,30 @@ const dispatch: ShotSet<DispatchWorkspace> = {
   seed: seedDispatchWorkspace,
   shots: [
     {
+      id: "navigation",
+      alt: "The desktop navigation column and the Dispatch account menu.",
+      route: "/",
+      viewport: "desktop",
+      theme: "light",
+      ready: async (page) => {
+        await expect(page.getByRole("navigation", { name: "Navigation", exact: true })).toBeVisible();
+      },
+      element: (page) => page.locator('aside[aria-label="Navigation"]'),
+    },
+    {
+      id: "navigation-drawer",
+      alt: "The navigation column open as a drawer over the Inbox in a narrow window.",
+      route: "/",
+      size: { height: 900, width: 1024 },
+      viewport: "desktop",
+      theme: "light",
+      ready: async (page) => {
+        await page.getByRole("button", { name: "Open navigation" }).click();
+        await expect(page.getByRole("dialog", { name: "Navigation" })).toBeVisible();
+      },
+      element: (page) => page.getByRole("dialog", { name: "Navigation" }),
+    },
+    {
       id: "inbox",
       alt: "The Dispatch Inbox in two columns: the list of open questions and unread threads on the left, grouped by priority, and the selected question, an ask block, open in its own document on the right.",
       route: "/",

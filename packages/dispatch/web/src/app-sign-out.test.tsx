@@ -15,6 +15,7 @@ import { endAsAReload, planner } from "./__tests__/draft-matrix-fixture";
 import { onRealTurns, realClock, tick } from "./__tests__/fake-clock";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { answerAgentStates } from "./__tests__/send-answers";
+import { openAccountSignOut } from "./__tests__/account-menu";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
@@ -122,7 +123,7 @@ test("a sign-out discards only once Dispatch answers it, and one that fails keep
     void aliceWrite(app.queryClient, attempts, "CORE-2 set to done", true);
     await waitFor(() => expect(writesOf(app.queryClient).rows()).toHaveLength(2));
 
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await openAccountSignOut(user));
     await waitFor(() => expect(app.logout).toHaveBeenCalledTimes(1));
     expect(app.asked).toHaveLength(1);
     await waitFor(() => expect(tab.told).toContainEqual(about("signingOut", "alice")));
@@ -184,7 +185,7 @@ test("a sign-out the reader stopped does not say the person is still signed in",
   });
   try {
     await screen.findByText(wholeText("Signed in as alice"));
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await openAccountSignOut(user));
     await waitFor(() => expect(app.logout).toHaveBeenCalledTimes(1));
     await tick(SEND_DEADLINE_MS + 1_000);
     const late = writesOf(app.queryClient)
@@ -221,7 +222,7 @@ test("a sign-out refused for one person is gone, its Retry with it, once another
   const refusal = "The sign-out did not go through. You are still signed in, with every change.";
   try {
     await screen.findByText(wholeText("Signed in as alice"));
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await openAccountSignOut(user));
     expect(await screen.findByText(refusal)).toBeTruthy();
 
     login = "bob";
@@ -385,7 +386,7 @@ test("the same person who signs back in after sign-out can keep a new live draft
       text: ALICE_LIVE_DRAFT,
     });
 
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await openAccountSignOut(user));
     await screen.findByRole("link", { name: "Sign in with Google" });
     expect(app.logout).toHaveBeenCalledTimes(1);
 
@@ -468,7 +469,7 @@ test("a sign-out's write says it goes under no key, since /auth/logout sends non
   });
   try {
     await screen.findByText(wholeText("Signed in as alice"));
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await openAccountSignOut(user));
     await waitFor(() => expect(app.logout).toHaveBeenCalledTimes(1));
     const signOut = writesOf(app.queryClient)
       .rows()
@@ -506,7 +507,7 @@ test("a sign-out answered 401 discards what it said it would, and nothing goes o
     void aliceWrite(app.queryClient, attempts, "CORE-1 set to done");
     await waitFor(() => expect(writesOf(app.queryClient).rows()).toHaveLength(1));
 
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await openAccountSignOut(user));
     await waitFor(() => expect(app.asked).toHaveLength(1));
     await screen.findByRole("link", { name: "Sign in with Google" });
     await waitFor(() => expect(tab.told).toContainEqual(about("signedOut", "alice")));
@@ -552,7 +553,7 @@ test("a session that ends under its sign-out discards, and keeps nothing for the
     void aliceWrite(app.queryClient, attempts, "CORE-1 set to done");
     await waitFor(() => expect(writesOf(app.queryClient).rows()).toHaveLength(1));
 
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await openAccountSignOut(user));
     await waitFor(() => expect(app.logout).toHaveBeenCalledTimes(1));
     signedIn = false;
     await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
@@ -601,7 +602,7 @@ test("a sign-out answered 401 lands while the sign-in check cannot be read", asy
     void aliceWrite(app.queryClient, attempts, "CORE-1 set to done");
     await waitFor(() => expect(writesOf(app.queryClient).rows()).toHaveLength(1));
 
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await openAccountSignOut(user));
     await waitFor(() => expect(tab.told).toContainEqual(about("signedOut", "alice")));
     expect(app.logout).toHaveBeenCalledTimes(1);
     expect(writesOf(app.queryClient).rows()).toEqual([]);
@@ -635,7 +636,7 @@ test("a 401 that is not Dispatch's own is a sign-out that did not go through", a
     void aliceWrite(app.queryClient, attempts, "CORE-1 set to done");
     await waitFor(() => expect(writesOf(app.queryClient).rows()).toHaveLength(1));
 
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await openAccountSignOut(user));
     // The first 401 may be a session that rotated between the two reads, so the sign-out is
     // asked once more, a second after; the second, with the check still naming alice, is the
     // refusal.
@@ -692,7 +693,7 @@ test("the sign-out question names every tab's unsent changes, and says when a ta
     // Every tab the app knows of answers, so this question comes without a timer: it is waited
     // for on real turns, with the clock held, so the window cannot end before the other tab's
     // answer is in; a question that never comes fails the wait at its bound, naming it.
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await openAccountSignOut(user));
     await onRealTurns(() => app.asked.length > 0, "the question, asked on the other tab's answer");
     expect(app.asked).toHaveLength(1);
     expect(app.asked[0]).toBe(
@@ -706,7 +707,7 @@ test("the sign-out question names every tab's unsent changes, and says when a ta
       await waitFor(() =>
         expect(silent.told).toContainEqual(expect.objectContaining({ here: true }))
       );
-      await user.click(screen.getByRole("button", { name: "Sign out" }));
+      await user.click(await openAccountSignOut(user));
       // The question waits out the window for the tab that does not answer: 50 ms before the
       // window ends it is not asked, though the other tab's answer has reached this tab by then,
       // and once the window has passed it is. That answer is read through a marker the other tab
@@ -787,12 +788,12 @@ test("the sign-out question names a duplicated tab's copies once, and forgets a 
     const listed = "\n\n• CORE-1 set to done\n• CORE-4 set to backlog";
     const elsewhere = ", and any unsent changes in your other Dispatch tabs";
 
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await openAccountSignOut(user));
     await answersIn(tabs[2], 2);
     await waitFor(() => expect(app.asked).toHaveLength(1));
     expect(app.asked[0]).toBe(`Sign out and discard ${named}${elsewhere}?${listed}`);
 
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await openAccountSignOut(user));
     await onRealTurns(
       () => app.asked.length > 1,
       "the second question, asked on the two answering tabs' answers"
@@ -811,7 +812,7 @@ test("the sign-out question names a duplicated tab's copies once, and forgets a 
       )
     );
     const heard = answersHeardBy(tabs[2]);
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await openAccountSignOut(user));
     await answersIn(tabs[2], heard + 2);
     await waitFor(() => expect(app.asked).toHaveLength(3));
     expect(app.asked[2]).toBe(`Sign out and discard ${named}${elsewhere}?${listed}`);
