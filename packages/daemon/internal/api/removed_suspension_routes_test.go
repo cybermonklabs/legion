@@ -15,9 +15,7 @@ import (
 // released caller, 410 ROUTE_REMOVED with what to do instead, as the removed child route does.
 // The refusal reads no body and changes nothing of the claim.
 func TestTheRemovedSuspensionRoutesAnswerRouteRemoved(t *testing.T) {
-	const reason = "This route is removed: Legion has no suspend, resume or forget-session action any more. " +
-		"To stop an issue's work, move the issue to backlog in Dispatch; move it back to todo to start it again. " +
-		"To end one agent, stop it. To start an agent again, retry it; to start it in a new session, ask for a fresh session."
+	const reason = "This route is removed: stop an agent with stop, start it again in its session with retry, or start it in a new session with fresh_session."
 	h := freshSessionHarness(t, &phaseRestarter{})
 	token := readyImplementer(t, h)
 	asController := func(route string) *httptest.ResponseRecorder {

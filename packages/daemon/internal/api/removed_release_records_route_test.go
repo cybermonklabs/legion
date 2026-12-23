@@ -13,7 +13,7 @@ import (
 // body, so a call with no body or with one that does not decode gets the same answer, and
 // RemovedRoutes declares the route removed.
 func TestTheReleaseRecordsRouteAnswersRouteRemoved(t *testing.T) {
-	const reason = "This route is removed: the daemon releases no issue pod that a claim holds, so it keeps no release records to read."
+	const reason = "This route is removed: the daemon releases no issue pod that a claim holds, so it keeps no release records, and nothing replaces this read."
 	h := newHarness(t)
 	token, bootToken := h.launch("LEGION-208", claim.RoleImplementer)
 	registered := h.registered(bootToken, "ses_implementer")

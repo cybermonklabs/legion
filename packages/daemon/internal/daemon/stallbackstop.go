@@ -545,7 +545,7 @@ var stallBackstopEnds = map[supervise.ProcessEnd]stallEndWords{
 	supervise.EndRelaunchWaitsForPod: {
 		did: "and queued the replacement launch at its issue's start gate",
 		end: "the launch that replaces it waits at its issue's start gate behind the roles of the issue that start or load their sessions before it, one load at a time, " +
-			"and the replacement starts when the gate grants it its start. A close that retires it " +
+			"and the replacement starts when the gate grants it its start. A close of its tree, which drops the waiting launch, " +
 			"or the daemon's own shutdown, which the daemon's next start takes up, can come before that start, and a start refused until the claim's launch budget runs out leaves it failed with nothing started for it",
 		process: stallProcessLetGo},
 	supervise.EndRelaunchPending: {
@@ -557,7 +557,7 @@ var stallBackstopEnds = map[supervise.ProcessEnd]stallEndWords{
 		did: "and could not make the replacement, which failed the claim",
 		end: "every try at the replacement was refused, which ran the claim's launch budget out, so the claim is failed and nothing is queued for it: " +
 			"what it waits on is a retry, a later start of its role (a child's next phase start starts that child's failed architect again), " +
-			"or a close that retires it (its tree's, or, for a claim of a child, that child's close as done)",
+			"or a close that makes it queued (its tree's close, or, for a claim of a child, that child's close as done)",
 		process: stallProcessLetGo},
 }
 
