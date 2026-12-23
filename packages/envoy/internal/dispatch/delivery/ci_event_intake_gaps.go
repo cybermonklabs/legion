@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -66,10 +68,11 @@ type ciGap struct {
 // ciGapFinding is what one watch makes of a reading against the stored position: the position to
 // store, whether it is the first, whether the stream was created again, and the gaps it finds.
 type ciGapFinding struct {
-	position  ciPosition
-	first     bool
-	recreated bool
-	gaps      []ciGap
+	position        ciPosition
+	first           bool
+	recreated       bool
+	gaps            []ciGap
+	recoveryUnknown string
 }
 
 // findCIGaps evaluates the stored oldest-uncommitted time before advancing it.
@@ -156,6 +159,15 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read
 	}
 	// The position lock also prevents a fetch from advancing while this reading is evaluated.
 	finding := findCIGaps(stored, reading, now)
+	if stored.stored {
+		finding.recoveryUnknown, err = cievents.CaptureCILoss(ctx, tx, durable, stored.epoch,
+			stored.lastAppliedSeq, stored.lastAppliedPublishedAt, bus.NotificationStreamState{
+				Epoch: reading.epoch, FirstSeq: reading.firstSeq, LastSeq: reading.lastSeq, Now: reading.now,
+			})
+		if err != nil {
+			return ciGapFinding{}, nil, err
+		}
+	}
 	inserted, counted, err := storeCIGaps(ctx, tx, finding)
 	if err != nil {
 		return ciGapFinding{}, nil, err

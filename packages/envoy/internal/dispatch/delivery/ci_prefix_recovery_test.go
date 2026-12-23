@@ -207,7 +207,7 @@ func TestStepFPrefixRecoveryReadsCanonicalObjectsOnce(t *testing.T) {
 	_, stop = r.start()
 	defer stop()
 	r.awaitAckFloor(tail)
-	r.step = r.newStep(r.metrics)
+	r.step = r.newStep()
 	r.pass(r.stream().Now)
 	r.pass(r.stream().Now)
 	want = append(want, runRead(71003))
@@ -359,7 +359,7 @@ func TestStepFLargePrefixResumesWithoutRetryingAClaim(t *testing.T) {
 	stop()
 	_, stop = r.start()
 	defer stop()
-	r.step = r.newStep(r.metrics)
+	r.step = r.newStep()
 	r.step.ReadsPerPass = budget
 	for range 2*distinct/budget + 5 {
 		before := len(r.paths())
@@ -418,7 +418,7 @@ func TestStepFUnusableObjectAnswersRemainUnread(t *testing.T) {
 			defer stop()
 			r.awaitAckFloor(tail)
 			r.pass(r.stream().Now)
-			r.step = r.newStep(r.metrics)
+			r.step = r.newStep()
 			r.pass(r.stream().Now)
 			if got := r.paths(); !slices.Equal(got, []string{runRead(75001)}) {
 				t.Errorf("unusable %s answer needs exactly one actual object send, without replay on ambiguity: got %v", tc.name, got)

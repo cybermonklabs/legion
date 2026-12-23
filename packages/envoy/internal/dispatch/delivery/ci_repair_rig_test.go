@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // The CI repair's rig: the CI intake's rig (newCIRig) with the repair step over it, as production
@@ -91,13 +90,6 @@ func (rig *repairRig) readStatuses() []statusRead {
 	return append([]statusRead(nil), rig.statusReads...)
 }
 
-// newRepairRig is a repair rig whose intake is not started: the test starts it (start). A stand-in
-// consumer holds every message of the interest-retained stream, so a test reads back what the
-// intake has acknowledged: a delivery's publish time, and the repair's messages.
-func newRepairRig(t *testing.T) *repairRig {
-	return newRepairRigWithOptions(t, ciRigOptions{})
-}
-
 func newRepairRigWithOptions(t *testing.T, options ciRigOptions) *repairRig {
 	t.Helper()
 	rig := &repairRig{ciRig: newCIRig(t, cievents.Default(), options), answers: map[string]gitHubAnswer{},
@@ -140,21 +132,12 @@ func newRepairRigWithOptions(t *testing.T, options ciRigOptions) *repairRig {
 	}
 	t.Cleanup(func() { bustest.Close(t, busClient) })
 	rig.publisher = &lanerepair.Publisher{GitHub: client, Bus: busClient, Readers: cievents.Readers(), Now: rig.clock.Now}
-	rig.step = rig.newStep(rig.metrics)
+	rig.step = rig.newStep()
 	return rig
 }
 
-// newStep is a repair step over the rig, with production's waits, logging to the rig's step log and
-// keeping its gauge on registry.
-func (rig *repairRig) newStep(registry *metrics.Registry) *cievents.RepairStep {
-	return rig.stepWith(cievents.DefaultWaits, registry)
-}
-
-// stepWith is newStep with waits in place of production's.
-func (rig *repairRig) stepWith(waits cievents.Waits, registry *metrics.Registry) *cievents.RepairStep {
-	step := cievents.NewRepairStep(rig.pool, rig.publisher, waits, slog.New(slog.NewJSONHandler(rig.stepLogs, nil)), registry)
-	step.Now = rig.clock.Now
-	return step
+func (rig *repairRig) newStep() *cievents.RepairStep {
+	return cievents.NewRepairStep(rig.pool, rig.publisher, slog.New(slog.NewJSONHandler(rig.stepLogs, nil)))
 }
 
 // answer serves the answer the test set for the request: by "<METHOD> <path>", a listing page by

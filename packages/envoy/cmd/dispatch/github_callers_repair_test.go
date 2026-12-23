@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -9,10 +10,9 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // ciRepairCensusRepo is the repository of the CI repair row's head, which no other row reads.
@@ -34,22 +34,21 @@ func (c *ciRepairCensus) record(r *http.Request) {
 	}
 }
 
-// drive seeds the needs of seedCIRepairNeeds, runs one pass of the CI repair step built as
-// startup_delivery.go builds it (ciRepairStep), on a client that counts its calls on counted and
-// asks apiBase, and fails where a reader sent no request or sent it without ciRepairUserAgent.
+// Drive the real repair client with already-proved receipt debts. The intake's
+// stock-broker loss proof is exercised in the delivery tests.
 func (c *ciRepairCensus) drive(t *testing.T, natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string,
 	counted *githubrate.Counter) {
-	sha := seedCIRepairNeeds(t, database.Pool)
+	sha := strings.Repeat("e", 40)
 	if err := natsClient.CreateCIDurable(t.Context(), bus.DispatchCIDurableConfig()); err != nil {
 		t.Fatalf("create %s: %v", bus.DispatchCIDurable, err)
 	}
-	step, err := ciRepairStep(natsClient, database, app, apiBase, counted, cievents.DefaultWaits, metrics.New())
+	seedCIRepairReceipts(t, natsClient, database.Pool, sha)
+	step, err := ciRepairStep(natsClient, database, app, apiBase, counted)
 	if err != nil || step == nil {
 		t.Fatalf("build the CI repair step: %v, %v", step, err)
 	}
 	step.Run(t.Context(), time.Now().Add(time.Minute))
-	for _, read := range []string{"/check-runs/9101", "/check-suites/9200", "/actions/runs/9450", "/actions/runs/9500/attempts/2",
-		"/check-suites/9300/check-runs"} {
+	for _, read := range []string{"/check-runs/9101", "/check-suites/9200", "/actions/jobs/9450", "/actions/runs/9500/attempts/2"} {
 		agent, sent := c.reads.Load(http.MethodGet + " /repos/" + ciRepairCensusRepo + read)
 		if !sent {
 			t.Errorf("the repair's pass sent no GET %s of %s", read, ciRepairCensusRepo)
@@ -64,50 +63,39 @@ func (c *ciRepairCensus) drive(t *testing.T, natsClient *bus.Client, database *s
 	}
 }
 
-// seedCIRepairNeeds stores, at the head of an open pull request of ciRepairCensusRepo, one object of
-// each need whose reader the CI repair row drives, each owed since an hour before: an unresolved
-// run (need 4, its read), a suite stored from a marker (need 5), a short completed suite (need 3,
-// its runs' listing), a completed GitHub Actions suite with no workflow run (need 8, the run its
-// run's URL names), a workflow run with attempts 1 and 3 (need 7, attempt 2), and a status context
-// stored from a marker (need 5, its newest status, which one GraphQL query reads by the context's
-// name: Commit.status.context(name:), StatusContextJSON). It answers the head.
-func seedCIRepairNeeds(t *testing.T, pool *store.Pool) string {
+func seedCIRepairReceipts(t *testing.T, client *bus.Client, pool *store.Pool, sha string) {
 	t.Helper()
-	sha := strings.Repeat("e", 40)
-	for _, statement := range []string{
-		`insert into pull_request_heads (repo, number, head_sha, state, event_at) values ($1, 21, $2, 'open', now())`,
-		`insert into ci_check_runs (check_run_id, repository_id, repo, head_sha, name, app_id, app_slug, check_suite_id, status,
-			conclusion, html_url, unresolved, unresolved_at, first_stored_at, last_delivery_at, last_message_at, stream_seq,
-			stream_epoch, delivery)
-		values (9101, 1, $1, $2, 'flaky', 9999, 'other-ci', 9100, 'completed', 'failure', 'https://ci.example/9101', true,
-			now() - interval '1 hour', now() - interval '1 hour', now() - interval '1 hour', now() - interval '1 hour', 1, 1, 'r1'),
-		(9301, 1, $1, $2, 'listed', 9999, 'other-ci', 9300, 'completed', 'success', 'https://ci.example/9301', false, null,
-			now() - interval '1 hour', now() - interval '1 hour', now() - interval '1 hour', 2, 1, 'r2'),
-		(9401, 1, $1, $2, 'actions', 15368, 'github-actions', 9400, 'completed', 'success',
-			'https://github.com/' || $1 || '/actions/runs/9450/job/9401', false, null,
-			now() - interval '1 hour', now() - interval '1 hour', now() - interval '1 hour', 3, 1, 'r3')`,
-		`insert into ci_check_suites (check_suite_id, repository_id, repo, head_sha, app_id, app_slug, status, conclusion,
-			latest_check_runs_count, lists_pull_request, updated_at, completed_attempt, body_omitted, first_stored_at,
-			last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
-		values (9200, 1, $1, $2, 9999, 'other-ci', 'queued', '', 0, true, now() - interval '1 hour', null, true,
-			now() - interval '1 hour', now() - interval '1 hour', now() - interval '1 hour', 4, 1, 's1'),
-		(9300, 1, $1, $2, 9999, 'other-ci', 'completed', 'success', 2, true, now() - interval '1 hour', 1, false,
-			now() - interval '1 hour', now() - interval '1 hour', now() - interval '1 hour', 5, 1, 's2'),
-		(9400, 1, $1, $2, 15368, 'github-actions', 'completed', 'success', 1, true, now() - interval '1 hour', 1, false,
-			now() - interval '1 hour', now() - interval '1 hour', now() - interval '1 hour', 6, 1, 's3')`,
-		`insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, path, event, status, conclusion,
-			run_started_at, updated_at, first_stored_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
-		values (9500, 1, 9510, $1, $2, '.github/workflows/ci.yaml', 'pull_request', 'completed', 'success', now() - interval '2 hours',
-			now() - interval '2 hours', now() - interval '2 hours', now() - interval '2 hours', now() - interval '2 hours', 7, 1, 'w1'),
-		(9500, 3, 9510, $1, $2, '.github/workflows/ci.yaml', 'pull_request', 'completed', 'success', now() - interval '1 hour',
-			now() - interval '1 hour', now() - interval '1 hour', now() - interval '1 hour', now() - interval '1 hour', 8, 1, 'w3')`,
-		`insert into ci_commit_statuses (repo, repository_id, head_sha, context, body_omitted, first_stored_at, last_delivery_at,
-			last_message_at, stream_seq, stream_epoch, delivery)
-		values ($1, 1, $2, 'ci/marked', true, now() - interval '1 hour', now() - interval '1 hour', now() - interval '1 hour', 9, 1, 'c1')`,
-	} {
-		if _, err := pool.Exec(t.Context(), statement, ciRepairCensusRepo, sha); err != nil {
-			t.Fatalf("seed the CI repair row's needs: %v\n%s", err, statement)
+	for range 5 {
+		if _, err := client.JS().Publish(contracts.GithubSubject("acme", "repaired", "ci.check_run.completed"), []byte("{}")); err != nil {
+			t.Fatal(err)
 		}
 	}
-	return sha
+	stream, err := client.NotificationStreamInfo(t.Context())
+	if err != nil || stream.LastSeq < 5 {
+		t.Fatalf("read repair census stream: %+v, %v", stream, err)
+	}
+	if _, err := pool.Exec(t.Context(), `insert into ci_loss_recovery
+		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase)
+		values ($1,1,5,$2,$3,$3,'ready')`, stream.Epoch, int64(stream.LastSeq), stream.Now); err != nil {
+		t.Fatal(err)
+	}
+	for i, x := range []struct {
+		kind    string
+		id      int64
+		attempt int
+		name    string
+	}{
+		{contracts.GithubCheckRun, 9101, 0, ""},
+		{contracts.GithubCheckSuite, 9200, 0, ""},
+		{contracts.GithubWorkflowJob, 9450, 0, ""},
+		{contracts.GithubWorkflowRun, 9500, 2, ""},
+		{contracts.GithubStatusKind, 0, 0, "ci/marked"},
+	} {
+		if _, err := pool.Exec(t.Context(), `insert into ci_receipt_debts
+			(repo,repository_id,head_sha,kind,object_id,context,attempt,delivery_guid,stream_epoch,raw_seq,received_at)
+			values ($1,1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, ciRepairCensusRepo, sha, x.kind, x.id,
+			x.name, x.attempt, fmt.Sprintf("repair-census-debt-%d", i), stream.Epoch, i+1, stream.Now); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

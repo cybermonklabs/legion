@@ -15,14 +15,15 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const receiptNeed = "11"
 
-// An uncommitted copy can still arrive after its receipt. Keep the receipt only when the copy's
-// own projection has no final claim; the repair pass checks the exact copy on the broker.
+// A raw copy can still arrive after its receipt. Only a proven lost prefix may
+// authorize the recovery step to read an uncovered receipt.
 func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) error {
 	r := msg.Receipt
 	// A workflow job ID already names one job within one attempt.
@@ -41,13 +42,14 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) error {
 	default:
 		return nil
 	}
-	if r.ObjectID > math.MaxInt64 || r.Repository.ID > math.MaxInt64 || r.Attempt > math.MaxInt32 || msg.StreamSeq > math.MaxInt64 {
+	if r.ObjectID > math.MaxInt64 || r.Repository.ID > math.MaxInt64 || r.Attempt > math.MaxInt32 ||
+		msg.StreamSeq > math.MaxInt64 || r.RawSequence >= msg.StreamSeq {
 		return nil
 	}
 	tag, err := tx.Exec(ctx, `insert into ci_receipt_debts
 		(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq,
-			received_at, claimed_through, answered_through)
-		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, held.claimed, held.answered
+			received_at, claimed_through, answered_through, receipt_seq)
+		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, held.claimed, held.answered, $12
 		from (
 			select coalesce(max(claimed_through), 0) as claimed, coalesce(max(answered_through), 0) as answered
 			from ci_receipt_debts where repo = $1 and head_sha = $3 and kind = $4 and object_id = $5
@@ -58,7 +60,7 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) error {
 				and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect))
 		on conflict do nothing`,
 		strings.ToLower(r.Repository.FullName), int64(r.Repository.ID), r.HeadSHA, r.Kind, int64(r.ObjectID),
-		r.Context, attempt, r.DeliveryGUID, msg.StreamEpoch, int64(r.RawSequence), msg.PublishedAt)
+		r.Context, attempt, r.DeliveryGUID, msg.StreamEpoch, int64(r.RawSequence), msg.PublishedAt, int64(msg.StreamSeq))
 	if err == nil && tag.RowsAffected() > 0 {
 		err = oweHead(ctx, tx, r.Repository.FullName, r.HeadSHA)
 	}
@@ -127,61 +129,11 @@ func receiptAnswerMatches(kind string, id int64, attempt int, name, sha string, 
 		(attempt == 0 || answer.Attempt == attempt)
 }
 
-// Use the same queryable heads as the existing repair. An invalidated stream needs a new
-// activation before these sequence references can be trusted again.
-const dueReceiptDebts = `select repo, head_sha, kind, object_id, context, attempt, stream_epoch, raw_seq, delivery_guid
-	from (select distinct on (repo, head_sha, kind, object_id, context, attempt, stream_epoch) d.*
-	from ci_receipt_uncovered d where raw_seq > claimed_through and received_at <= $1
-	and not exists (select 1 from ci_event_parked p where p.delivery = d.delivery_guid and p.kind = d.kind and p.reason = 'no_handler')
-	and stream_epoch = (select stream_epoch from ci_event_positions where durable = 'dispatch-ci' and worker = 0)
-	and (exists (select 1 from pull_request_heads h where lower(h.repo) = d.repo and h.head_sha = d.head_sha
-		and (h.state = 'open' or h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days'))
-		or exists (select 1 from pull_request_former_heads f join pull_request_heads h using (repo, number)
-			where lower(f.repo) = d.repo and f.head_sha = d.head_sha and h.state = 'open')
-		or exists (select 1 from ci_workflow_runs w where lower(w.repo) = d.repo and w.head_sha = d.head_sha and not w.stub
-			and (w.event = 'merge_group' or (w.event = 'push' and w.on_default_branch))
-			and w.first_stored_at > now() - interval '30 days'))
-	and not exists (select 1 from ci_event_gaps g where g.stream_epoch <> d.stream_epoch
-		and g.gap_to >= to_timestamp(d.stream_epoch / 1000000.0)
-		and not exists (select 1 from ci_lane_controls l where l.op = 'activate' and l.stream_epoch = d.stream_epoch
-			and l.stream_seq < d.raw_seq and l.recorded_at + interval '5 minutes' < d.received_at))
-	order by repo, head_sha, kind, object_id, context, attempt, stream_epoch, received_at, raw_seq) named
-	order by received_at, raw_seq limit $2`
-
-func (s *RepairStep) expiredReceiptNeeds(ctx context.Context, q store.Queryer, cutoff, now time.Time) (map[lanerepair.Object]receiptDebt, int64, error) {
-	if !cutoff.Equal(now) {
-		return nil, 0, nil
-	}
-	debts, err := collect(ctx, q, dueReceiptDebts, func(d *receiptDebt) []any {
-		return []any{&d.object.Repo, &d.object.HeadSHA, &d.object.Kind, &d.object.ID, &d.object.Name, &d.object.Attempt, &d.epoch, &d.rawSeq, &d.delivery}
-	}, cutoff.Add(-contracts.GitHubCICopyTTL), s.readsPerPass())
-	if err != nil || len(debts) == 0 {
-		return nil, 0, err
-	}
-	seqs := make([]uint64, 0, len(debts))
-	for _, d := range debts {
-		if d.epoch == debts[0].epoch {
-			seqs = append(seqs, uint64(d.rawSeq))
-		}
-	}
-	missing, through, err := s.Publisher.MissingCopies(ctx, debts[0].epoch, seqs)
-	if err != nil {
-		return nil, 0, err
-	}
-	out := make(map[lanerepair.Object]receiptDebt, len(missing))
-	for _, d := range debts {
-		if d.epoch == debts[0].epoch && missing[uint64(d.rawSeq)] {
-			out[owed{object: d.object}.key()] = d
-		}
-	}
-	return out, int64(through), nil
-}
-
-func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, through int64) error {
+func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt) error {
 	o := d.object
 	var claimedTo int64
 	answer, sent, err := s.Publisher.ReadInEpoch(ctx, o, RepairCaller, d.epoch, func(boundary uint64) (bool, error) {
-		if boundary < uint64(through) || boundary > math.MaxInt64 {
+		if boundary < uint64(d.rawSeq) || boundary > math.MaxInt64 {
 			return false, fmt.Errorf("CI receipt repair cannot prove the read's boundary")
 		}
 		claimed, err := s.claimExpiredReceipt(ctx, d, int64(boundary))
@@ -199,29 +151,73 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, thro
 			o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, claimedTo)
 		err = errors.Join(err, releaseErr)
 	}
-	if err != nil || !sent {
-		return err
+	if err != nil {
+		return fmt.Errorf("%s: %w", unreadReceiptResult(0, err), err)
+	}
+	if !sent {
+		return nil
 	}
 	if answer.BoundaryEpoch != d.epoch || answer.Boundary < uint64(d.rawSeq) || len(answer.Answers) != 1 {
 		return fmt.Errorf("CI receipt repair cannot prove the read's boundary or object")
 	}
 	a := answer.Answers[0]
 	if a.Status == http.StatusOK && !a.TooLarge && !receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, a.Body) {
-		return fmt.Errorf("CI receipt repair GitHub answer does not contain its object")
+		return fmt.Errorf("unreadable: GitHub answer does not contain the receipted object")
 	}
 	_, err = s.Publisher.PublishRead(ctx, answer, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed})
+	if a.Status != http.StatusOK || a.TooLarge {
+		return errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
+	}
 	return err
+}
+
+func unreadReceiptResult(status int, err error) string {
+	if _, limited := githubapp.AsRateLimit(err); limited || status == http.StatusTooManyRequests {
+		return "rate_limited"
+	}
+	var refused *githubapp.StatusError
+	if errors.As(err, &refused) {
+		status = refused.Status
+	}
+	if errors.Is(err, githubapp.ErrNoInstallation) || status == http.StatusForbidden || status == http.StatusUnauthorized {
+		return "denied"
+	}
+	return "unreadable"
 }
 
 func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, through int64) (bool, error) {
 	o := d.object
-	tag, err := s.Pool.Exec(ctx, `update ci_receipt_debts d set claimed_through = $9
-		where d.repo = $1 and d.head_sha = $2 and d.kind = $3 and d.object_id = $4 and d.context = $5 and d.attempt = $6
-			and d.stream_epoch = $7 and d.claimed_through < d.raw_seq and d.raw_seq <= $9
+	// Serialize only recovery claims for this canonical object. The short
+	// transaction ends before HTTP; a later claimant observes the durable claim.
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1,0))`,
+		fmt.Sprintf("ci-loss:%d:%v", d.epoch, receiptObjectKey(o))); err != nil {
+		return false, err
+	}
+	tag, err := tx.Exec(ctx, `update ci_receipt_debts d set claimed_through = $9
+		where d.repo = $1 and d.head_sha = $2 and d.kind = $3 and d.object_id = $4
+			and d.context = $5 and d.attempt = $6 and d.stream_epoch = $7 and d.claimed_through < d.raw_seq and d.raw_seq <= $9
+			and exists (select 1 from ci_loss_recovery l where l.stream_epoch = $7 and l.phase = 'ready'
+				and $8 between l.first_seq and l.last_seq)
+			and not exists (select 1 from ci_receipt_debts prior where prior.repo = $1
+				and (prior.kind <> 'status' or prior.head_sha = $2) and prior.kind = $3 and prior.object_id = $4
+				and prior.context = $5 and prior.attempt = $6 and prior.stream_epoch = $7
+				and prior.claimed_through > 0 and prior.claimed_through >= $8)
+			and not exists (select 1 from ci_event_parked p where p.delivery = $10 and p.kind = $3 and p.reason = 'no_handler')
 			and exists (select 1 from ci_receipt_uncovered u where
 				(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch) =
-				(d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch)
+				($1, $2, $3, $4, $5, $6, $7)
 				and u.raw_seq = $8 and u.delivery_guid = $10 and u.claimed_through < u.raw_seq)`,
 		o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, d.rawSeq, through, d.delivery)
-	return err == nil && tag.RowsAffected() > 0, err
+	if err != nil || tag.RowsAffected() == 0 {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
 }

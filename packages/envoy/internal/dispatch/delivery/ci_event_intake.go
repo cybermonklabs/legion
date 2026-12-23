@@ -344,7 +344,10 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 		for _, msg := range messages {
 			stale = stale || msg.ConsumerSeq <= lastConsumerSeq
 		}
-		if stale {
+		// The existing watch must observe the locked checkpoint before this
+		// fetch can commit past the broker's first retained sequence.
+		checked := stale || len(messages) > 0
+		if checked {
 			epoch := c.epoch.Load()
 			if err := c.watch(delivering); err != nil {
 				if delivering.Err() == nil {
@@ -355,9 +358,10 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 				return
 			}
 			stale = false
-			if failed && c.epoch.Load() != epoch {
+			if c.epoch.Load() != epoch {
 				handBack(messages)
 				messages = nil
+				lastConsumerSeq = 0
 			}
 		}
 		if len(messages) > 0 {
@@ -368,8 +372,10 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 			c.pause(delivering)
 		}
 		if delivering.Err() == nil {
-			if err := c.watch(delivering); err != nil && delivering.Err() == nil {
-				c.tuning.log.Error("dispatch ci intake: watch the stream", "error", err)
+			if !checked {
+				if err := c.watch(delivering); err != nil && delivering.Err() == nil {
+					c.tuning.log.Error("dispatch ci intake: watch the stream", "error", err)
+				}
 			}
 			c.checkParked(delivering, len(messages) > 0)
 		}
@@ -784,6 +790,9 @@ func readCIStream(ctx context.Context, hub ciStreamReads, durable string, quiet 
 	if err != nil {
 		return ciStreamReading{}, consumer, fmt.Errorf("read the stream's clock: %w", err)
 	}
+	if after.Epoch != 0 && after.Epoch != stream.Epoch {
+		return ciStreamReading{}, consumer, fmt.Errorf("the notification stream changed during its position watch")
+	}
 	return ciStreamReading{
 		firstSeq: stream.FirstSeq, lastSeq: stream.LastSeq, firstTime: stream.FirstTime, lastTime: stream.LastTime,
 		epoch: stream.Epoch, delivered: consumer.DeliveredStreamSeq, consumerCreated: consumer.Created,
@@ -821,6 +830,10 @@ func (c *CIIntake) watch(ctx context.Context) error {
 		// The messages left open belong to the stream that is gone.
 		c.open.clear()
 	}
+	if finding.recoveryUnknown != "" {
+		c.tuning.log.Warn("dispatch ci loss recovery: unknown", "reason", finding.recoveryUnknown,
+			"durable", c.durable, "stream_epoch", checked.epoch, "first_retained_seq", checked.firstSeq)
+	}
 	if len(finding.gaps) > 0 && consumer.NumPending == 0 && consumer.NumAckPending == 0 {
 		c.open.forgetLostHandbacks()
 	}
@@ -829,6 +842,10 @@ func (c *CIIntake) watch(ctx context.Context) error {
 		c.tuning.log.Error(ciGapsLost, "durable", c.durable, "stream_epoch", gap.epoch, "reason", gap.reason,
 			"first_seq", gap.firstSeq, "last_seq", gap.lastSeq, "messages", gap.count,
 			"gap_from", gap.from, "gap_to", gap.to)
+		if c.durable == bus.DispatchCIDurable && gap.epoch == checked.epoch && gap.lastSeq >= checked.firstSeq {
+			c.tuning.log.Warn("dispatch ci loss recovery: unknown", "reason", "interior_gap_unproved",
+				"stream_epoch", checked.epoch, "first_seq", gap.firstSeq, "last_seq", gap.lastSeq)
+		}
 	}
 	c.metrics.lag.Set(int64(consumer.NumPending))
 	oldest := int64(0)

@@ -184,10 +184,6 @@ type bootConfig struct {
 	// delivery.ReconcileInterval's five minutes; only DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL,
 	// under the test hooks, sets it, since no end-to-end test can wait five minutes for a pass.
 	DeliveryReconcileInterval time.Duration
-	// CIOverdueAfter shortens each of the CI repair's waits (cievents.Waits: W, G and GJob) to it,
-	// zero for cievents.DefaultWaits; only DISPATCH_TEST_CI_OVERDUE_AFTER, under the test hooks, sets
-	// it, and only the testhooks build reads it (ciRepairWaits).
-	CIOverdueAfter time.Duration
 	// MaintenanceSweepInterval is how often the maintenance sweep runs - the Idempotency-Keys and
 	// spent DPoP proofs past their windows, and the deliveries a process that died left owed -
 	// zero for api.MaintenanceSweepInterval's minute; only

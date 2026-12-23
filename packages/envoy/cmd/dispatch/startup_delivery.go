@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func (state *startupState) startDelivery() (waitIntakes func()) {
@@ -51,10 +50,8 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	if boot.DeliveryReconcileInterval > 0 {
 		reconcile.TickEvery(boot.DeliveryReconcileInterval)
 	}
-	// Each pass reads the CI objects a later event proves owed, before the settings gate, with a
-	// GitHub client of its own (ciRepairStep); it needs NATS, since its answers go onto the CI lane
-	// for the intake to apply.
-	repair, err := ciRepairStep(natsClient, database, state.appCfg, boot.GitHubAPIBase, state.gitHubCalls, ciRepairWaits(boot), state.met)
+	// Recover only the prefixes the CI intake proved lost, before the settings gate.
+	repair, err := ciRepairStep(natsClient, database, state.appCfg, boot.GitHubAPIBase, state.gitHubCalls)
 	if err != nil {
 		slog.Error("dispatch: open the CI repair step", "error", err)
 		os.Exit(1)
@@ -186,10 +183,9 @@ const ciRepairUserAgent = "envoy-dispatch-ci-repair"
 // client or no App key. Its GitHub client is its own, built as the CI reconcile's is: it obeys and
 // records the rate limits every process shares (github_rate_limits) and counts its calls on the
 // process's one counter, counted, under caller kind ci_repair (cievents.RepairCaller), and it marks
-// each request with ciRepairUserAgent. It publishes its answers through natsClient and keeps its
-// gauge and the repair answers counter on registry.
+// each request with ciRepairUserAgent. The CI intake applies its published answers.
 func ciRepairStep(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string,
-	counted *githubrate.Counter, waits cievents.Waits, registry *metrics.Registry) (*cievents.RepairStep, error) {
+	counted *githubrate.Counter) (*cievents.RepairStep, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -199,5 +195,5 @@ func ciRepairStep(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		return nil, err
 	}
 	publisher := &lanerepair.Publisher{GitHub: github, Bus: natsClient, Readers: cievents.Readers()}
-	return cievents.NewRepairStep(database.Pool, publisher, waits, slog.Default(), registry), nil
+	return cievents.NewRepairStep(database.Pool, publisher, slog.Default()), nil
 }

@@ -192,17 +192,16 @@ func (w *world) job(id, run int64, attempt int, sha, status string, at time.Time
 		id, testRepo, sha, run, attempt, status, at, w.nextSeq(), testEpoch)
 }
 
-// step is a repair step over the world's record with production's waits and no publisher: what
-// its view and its choice read, not what it publishes.
-func (w *world) step() *RepairStep { return &RepairStep{Pool: w.pool, Waits: DefaultWaits} }
+func (w *world) step() repairViewOracle { return repairViewOracle{pool: w.pool} }
 
 // due are the reads one pass would make with the cutoff and the clock at cutoff, each as
 // "<kind> <id>[/<attempt>][ <name>] need <n>", in the pass's order.
 func (w *world) due(cutoff time.Time) []string {
 	w.t.Helper()
-	reference := frontierSQLDue(w.t, w.step(), cutoff, cutoff)
-	needs := frontierSQLProductDue(w.t, w, DefaultWaits, cutoff, cutoff)
-	frontierSQLCompare(w.t, "repair needs from frontier", reference, needs)
+	needs, err := w.step().dueNeeds(w.t.Context(), cutoff, cutoff)
+	if err != nil {
+		w.t.Fatal(err)
+	}
 	var reads []string
 	for _, n := range choose(needs) {
 		reads = append(reads, n.String())

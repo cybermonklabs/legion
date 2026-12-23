@@ -11,9 +11,34 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The unindexed read and ordering remain independent test oracles.
+// The historical scheduler is an oracle for the existing per-head need view.
+type repairViewOracle struct{ pool *store.Pool }
+
+const (
+	longestWait     = 6 * time.Hour
+	maxListingPages = 30
+)
+
+type owed struct {
+	object    lanerepair.Object
+	suiteID   int64
+	need      int
+	origin    time.Time
+	due       time.Time
+	neverRead bool
+	canHold   bool
+	requests  int
+}
+
+func (n owed) key() lanerepair.Object {
+	o := n.object
+	o.Repo = strings.ToLower(o.Repo)
+	return receiptObjectKey(o)
+}
+
 // withinBudget is the first of chosen, in their order, whose requests sum to at most budget: one an
 // object, a listing's pages. The first that does not fit ends the pass's reads, so a later, smaller
 // read never goes before it.
@@ -33,8 +58,8 @@ func withinBudget(chosen []owed, budget int) []owed {
 // nothing for needs 4 and 5; G plus W for need 9); one read after its origin at its read time plus
 // the larger of W and the time from origin to that read, at most longestWait. Need 9 is due only at
 // a head with no delivery within W of the cutoff.
-func (s *RepairStep) dueNeeds(ctx context.Context, cutoff, now time.Time) ([]owed, error) {
-	rows, err := s.Pool.Query(ctx, `select kind, object_id, object_name, repo, head_sha, suite_id, attempt, need,
+func (s repairViewOracle) dueNeeds(ctx context.Context, cutoff, now time.Time) ([]owed, error) {
+	rows, err := s.pool.Query(ctx, `select kind, object_id, object_name, repo, head_sha, suite_id, attempt, need,
 			origin, due, never_read, can_hold, requests
 		from (
 			select n.*, (n.read_at is null or n.read_at < n.origin) as never_read,
@@ -63,7 +88,7 @@ func (s *RepairStep) dueNeeds(ctx context.Context, cutoff, now time.Time) ([]owe
 							(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid) =
 							(r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt, r.stream_epoch, r.delivery_guid))))
 		order by d.never_read desc, d.due, d.need`,
-		s.Waits.W.Microseconds(), s.Waits.G.Microseconds(), s.Waits.GJob.Microseconds(), cutoff, now,
+		(10 * time.Minute).Microseconds(), (2 * time.Minute).Microseconds(), (2 * time.Minute).Microseconds(), cutoff, now,
 		longestWait.Microseconds(), cutoff.Add(-contracts.GitHubCICopyTTL))
 	if err != nil {
 		return nil, err
@@ -135,15 +160,4 @@ func quietFirst(a, b owed) bool {
 		return a.due.Before(b.due)
 	}
 	return fmt.Sprint(a.key()) < fmt.Sprint(b.key())
-}
-
-func (s *RepairStep) noteGaveUp(ctx context.Context, now time.Time) error {
-	return s.noteGaveUpFrom(ctx, now, `select distinct on (n.kind, lower(n.repo), n.head_sha, n.object_id, n.object_name, n.attempt)
-			n.kind, n.repo, n.head_sha, n.object_id, n.object_name, n.attempt, n.need, n.origin, n.gave_up_at,
-			coalesce(n.read_at, n.gave_up_at), n.can_hold,
-			exists (select 1 from pull_request_heads h
-				where lower(h.repo) = lower(n.repo) and h.head_sha = n.head_sha and h.state = 'open')
-		from ci_repair_needs n
-		where n.gave_up_at <= $1
-		order by n.kind, lower(n.repo), n.head_sha, n.object_id, n.object_name, n.attempt, n.gave_up_at`)
 }

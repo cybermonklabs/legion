@@ -1,0 +1,243 @@
+package cievents
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
+)
+
+const (
+	lossReceiptScanLimit = 128
+	lossRangesPerPass    = 8
+)
+
+// CaptureCILoss runs under the intake's position lock, before the intake can
+// advance that checkpoint. FirstSeq is a mixed-stream bound, not a count of
+// lost CI copies. Only retained, unapplied receipts can name recovery work.
+func CaptureCILoss(ctx context.Context, tx pgx.Tx, durable string, epoch int64, applied uint64, appliedAt time.Time,
+	stream bus.NotificationStreamState) (unknown string, err error) {
+	if durable != bus.DispatchCIDurable || epoch == 0 {
+		return "", nil
+	}
+	if stream.Epoch != epoch {
+		return "stream_identity_changed", nil
+	}
+	if applied >= math.MaxInt64 {
+		return "stream_position_unreadable", nil
+	}
+	if stream.FirstSeq <= applied+1 {
+		return "", nil
+	}
+	if stream.FirstSeq > math.MaxInt64 || stream.LastSeq > math.MaxInt64 || stream.LastSeq < stream.FirstSeq-1 {
+		return "stream_position_unreadable", nil
+	}
+	phase := "waiting"
+	if appliedAt.IsZero() || stream.Now.IsZero() || appliedAt.After(stream.Now) ||
+		!appliedAt.After(stream.Now.Add(-contracts.GitHubCIReceiptTTL)) {
+		phase, unknown = "unknown", "receipt_window_incomplete"
+	}
+	tag, err := tx.Exec(ctx, `insert into ci_loss_recovery
+		(stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase, unknown_reason)
+		values ($1,$2,$3,$4,$5,$6,$7,$8) on conflict (stream_epoch, first_seq, last_seq) do nothing`,
+		epoch, int64(applied+1), int64(stream.FirstSeq-1), int64(stream.LastSeq), appliedAt, stream.Now, phase, unknown)
+	if err != nil || tag.RowsAffected() == 0 {
+		return "", err
+	}
+	return unknown, nil
+}
+
+type lossCursor struct {
+	id, epoch, first, last, watermark int64
+	earliest, observed                time.Time
+	phase                             string
+	after                             lossPosition
+}
+
+type lossPosition struct {
+	raw, receipt int64
+	guid         string
+}
+
+type lossReceipt struct {
+	receiptDebt
+	receiptSeq int64
+	skippable  bool
+}
+
+const pendingLossRanges = `select id, stream_epoch, first_seq, last_seq, retained_through,
+	earliest_at, observed_at, phase, after_raw, after_receipt, after_guid from ci_loss_recovery
+	where phase in ('waiting', 'ready') order by checked_at, id limit $1`
+
+// Materialize the bounded index page before checking the apply and parked claims.
+// Do not count a filtered or empty receipt page as proof the stream lost no CI.
+const rangeReceipts = `with page as materialized (
+	select r.* from ci_receipt_debts r
+	where r.stream_epoch = $1 and r.raw_seq between $2 and $3
+		and r.raw_seq > r.claimed_through and r.raw_seq > r.answered_through and not r.recovery_checked
+		and (r.raw_seq, coalesce(r.receipt_seq,0), r.delivery_guid) > ($4, $5, $6)
+	order by r.raw_seq, coalesce(r.receipt_seq,0), r.delivery_guid limit $7
+)
+select p.repo, p.head_sha, p.kind, p.object_id, p.context, p.attempt, p.stream_epoch, p.raw_seq, p.delivery_guid,
+	coalesce(p.receipt_seq,0), not exists (select 1 from ci_receipt_uncovered u where
+		(u.repo,u.head_sha,u.kind,u.object_id,u.context,u.attempt,u.stream_epoch,u.delivery_guid) =
+		(p.repo,p.head_sha,p.kind,p.object_id,p.context,p.attempt,p.stream_epoch,p.delivery_guid))
+	or exists (select 1 from ci_event_parked x where x.delivery = p.delivery_guid and x.kind = p.kind and x.reason = 'no_handler')
+	or exists (select 1 from ci_receipt_debts prior
+		where prior.stream_epoch=p.stream_epoch and prior.repo=p.repo and prior.kind=p.kind
+			and (p.kind <> 'status' or prior.head_sha=p.head_sha) and prior.object_id=p.object_id
+			and prior.context=p.context and prior.attempt=p.attempt
+			and prior.claimed_through > 0 and prior.claimed_through >= p.raw_seq)
+from page p order by p.raw_seq, coalesce(p.receipt_seq,0), p.delivery_guid`
+
+func (s *RepairStep) recoverLoss(ctx context.Context) error {
+	cursors, err := collect(ctx, s.Pool, pendingLossRanges, func(c *lossCursor) []any {
+		return []any{&c.id, &c.epoch, &c.first, &c.last, &c.watermark, &c.earliest, &c.observed, &c.phase,
+			&c.after.raw, &c.after.receipt, &c.after.guid}
+	}, lossRangesPerPass)
+	if err != nil || len(cursors) == 0 {
+		return err
+	}
+	stream, err := s.Publisher.Bus.NotificationStreamInfo(ctx)
+	if err != nil {
+		return err
+	}
+	scanLeft, requestsLeft := lossReceiptScanLimit, s.readsPerPass()
+	seen := make(map[lanerepair.Object]bool)
+	for _, c := range cursors {
+		if ctx.Err() != nil || scanLeft == 0 || requestsLeft == 0 {
+			break
+		}
+		if stream.Epoch != c.epoch {
+			if err := s.unknownLoss(ctx, c, "stream_identity_changed"); err != nil {
+				return err
+			}
+			continue
+		}
+		if c.phase == "waiting" {
+			ready, err := s.lossReceiptsReady(ctx, c, stream)
+			if err != nil {
+				return err
+			}
+			if !ready {
+				continue
+			}
+		}
+		page, err := collect(ctx, s.Pool, rangeReceipts, func(r *lossReceipt) []any {
+			return []any{&r.object.Repo, &r.object.HeadSHA, &r.object.Kind, &r.object.ID, &r.object.Name, &r.object.Attempt,
+				&r.epoch, &r.rawSeq, &r.delivery, &r.receiptSeq, &r.skippable}
+		}, c.epoch, c.first, c.last, c.after.raw, c.after.receipt, c.after.guid, scanLeft)
+		if err != nil {
+			return err
+		}
+		end := len(page) < scanLeft
+		scanLeft -= len(page)
+		processed := 0
+		for _, r := range page {
+			if ctx.Err() != nil || requestsLeft == 0 {
+				break
+			}
+			if r.skippable {
+				if err := s.skipLossReceipt(ctx, r.receiptDebt); err != nil {
+					return err
+				}
+			} else if key := receiptObjectKey(r.object); !seen[key] {
+				seen[key] = true
+				requestsLeft--
+				if err := s.readExpiredReceipt(ctx, r.receiptDebt); err != nil {
+					s.log().Warn("dispatch ci loss recovery: receipt remains unread", "kind", r.object.Kind,
+						"repo", r.object.Repo, "sha", r.object.HeadSHA, "object_id", r.object.ID,
+						"attempt", r.object.Attempt, "context", r.object.Name, "error", err)
+				}
+			}
+			processed++
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// At the end, wrap on the next pass. Claims stay durable; only new or
+		// still-unread receipts can reappear, including receipts that came late
+		// for a raw sequence behind this pass's cursor.
+		next := c.after
+		finished := false
+		if end && processed == len(page) {
+			next = lossPosition{}
+			finished = len(page) == 0 && c.after == (lossPosition{}) &&
+				!stream.Now.Before(c.observed.Add(contracts.GitHubCIReceiptTTL))
+		} else if processed != 0 {
+			r := page[processed-1]
+			next = lossPosition{r.rawSeq, r.receiptSeq, r.delivery}
+		}
+		if _, err := s.Pool.Exec(ctx, `update ci_loss_recovery set after_raw=$2, after_receipt=$3, after_guid=$4,
+			checked_at=now(), phase=case when $5 then 'finished' else 'ready' end
+			where id=$1 and phase='ready' and (after_raw,after_receipt,after_guid)=($6,$7,$8)`,
+			c.id, next.raw, next.receipt, next.guid, finished, c.after.raw, c.after.receipt, c.after.guid); err != nil {
+			return err
+		}
+		s.log().Info("dispatch ci loss recovery: scan", "first_seq", c.first, "last_seq", c.last,
+			"scanned", len(page), "processed", processed, "finished", finished)
+	}
+	return ctx.Err()
+}
+
+// Readiness is proven by the receipt intake, not by a clock on the repair step.
+// The durable's quiet acknowledgement state covers its filtered subjects up to
+// the earlier pinned watermark even when unrelated later messages advance LastSeq.
+func (s *RepairStep) lossReceiptsReady(ctx context.Context, c lossCursor, stream bus.NotificationStreamState) (bool, error) {
+	if stream.Now.IsZero() || !c.earliest.After(stream.Now.Add(-contracts.GitHubCIReceiptTTL)) ||
+		stream.FirstSeq > uint64(c.last)+1 || stream.LastSeq < uint64(c.watermark) {
+		return false, s.unknownLoss(ctx, c, "receipt_window_incomplete")
+	}
+	consumer, err := s.Publisher.Bus.CIConsumerInfo(ctx, bus.DispatchCIDurable)
+	if err != nil {
+		return false, err
+	}
+	if !consumer.Exists || consumer.NumPending != 0 || consumer.NumAckPending != 0 {
+		_, err := s.Pool.Exec(ctx, `update ci_loss_recovery set checked_at=now() where id=$1 and phase='waiting'`, c.id)
+		return false, err
+	}
+	after, err := s.Publisher.Bus.NotificationStreamInfo(ctx)
+	if err != nil {
+		return false, err
+	}
+	if after.Epoch != c.epoch {
+		return false, s.unknownLoss(ctx, c, "stream_identity_changed")
+	}
+	if after.Now.IsZero() || !c.earliest.After(after.Now.Add(-contracts.GitHubCIReceiptTTL)) || after.FirstSeq > uint64(c.last)+1 {
+		return false, s.unknownLoss(ctx, c, "receipt_window_incomplete")
+	}
+	tag, err := s.Pool.Exec(ctx, `update ci_loss_recovery set phase='ready' where id=$1 and phase='waiting'`, c.id)
+	return err == nil && tag.RowsAffected() != 0, err
+}
+
+func (s *RepairStep) unknownLoss(ctx context.Context, c lossCursor, reason string) error {
+	tag, err := s.Pool.Exec(ctx, `update ci_loss_recovery set phase='unknown', unknown_reason=$2
+		where id=$1 and phase in ('waiting','ready')`, c.id, reason)
+	if err == nil && tag.RowsAffected() != 0 {
+		s.log().Warn("dispatch ci loss recovery: unknown", "reason", reason,
+			"stream_epoch", c.epoch, "first_seq", c.first, "last_seq", c.last)
+	}
+	return err
+}
+
+func (s *RepairStep) skipLossReceipt(ctx context.Context, d receiptDebt) error {
+	if _, err := s.Pool.Exec(ctx, `update ci_receipt_debts set recovery_checked=true
+		where (repo,head_sha,kind,object_id,context,attempt,stream_epoch,delivery_guid)=($1,$2,$3,$4,$5,$6,$7,$8)`,
+		d.object.Repo, d.object.HeadSHA, d.object.Kind, d.object.ID, d.object.Name, d.object.Attempt, d.epoch, d.delivery); err != nil {
+		return fmt.Errorf("record covered or parked receipt: %w", err)
+	}
+	return nil
+}
+
+func receiptObjectKey(o lanerepair.Object) lanerepair.Object {
+	if o.Kind != contracts.GithubStatusKind {
+		o.HeadSHA = ""
+	}
+	return o
+}
