@@ -140,7 +140,11 @@ for (const place of ["count action", "notice", "phone leading", "pending state"]
       onPress: () => presses.push(place),
     };
     const notice: NoticeValue = { words: "One deploy could not be snoozed.", tone: "danger", action };
-    const button = <Button onClick={action.onPress} variant="ghost">{action.label}</Button>;
+    const button = (
+      <Button key={action.label} onClick={action.onPress} variant="ghost">
+        {action.label}
+      </Button>
+    );
     const words = "Snoozing 2 deploys…";
     const bar = (typed: boolean) => (
       <SelectionBar
@@ -148,18 +152,22 @@ for (const place of ["count action", "notice", "phone leading", "pending state"]
         countAction={place === "count action" ? typed ? action : button : undefined}
         label="Selected deploys"
         marked={tickedRows}
-        notice={place !== "notice" ? undefined : typed ? notice : (
-          <>
-            <span className="text-xs text-danger">{notice.words}</span>
-            {button}
-          </>
-        )}
-        phone={place === "phone leading" ? {
-          leading: typed ? [action] : [<Button key={action.label} onClick={action.onPress} variant="ghost">{action.label}</Button>],
-        } : undefined}
-        state={place !== "pending state" ? undefined : typed ? { words, pending: true } : (
-          <span className="text-xs text-progress" role="status">{words}</span>
-        )}
+        notice={
+          place !== "notice" ? undefined : typed ? notice : (
+            <>
+              <span className="text-xs text-danger">{notice.words}</span>
+              {button}
+            </>
+          )
+        }
+        phone={place === "phone leading" ? { leading: typed ? [action] : [button] } : undefined}
+        state={
+          place !== "pending state" ? undefined : typed ? { words, pending: true } : (
+            <span className="text-xs text-progress" role="status">
+              {words}
+            </span>
+          )
+        }
       >
         <button type="button">Clear selection</button>
       </SelectionBar>

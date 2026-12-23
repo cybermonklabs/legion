@@ -1,4 +1,12 @@
 import {
+  type ActionValue,
+  EmptyState,
+  type EmptyValue,
+  PlaceActions,
+} from "@legion/design/compositions";
+import { Link, Priority, type PriorityValue, Status, type StatusValue } from "@legion/design/forms";
+import { Count } from "@legion/design/ui";
+import {
   type Cell,
   type Column,
   type ColumnDef,
@@ -416,14 +424,29 @@ export interface RowNoun extends Noun {
   readonly line: Noun;
 }
 
-export interface DataTableProps<Row> {
+type RowLine<Row> = LineProps & { readonly row: TableRow<Row> };
+type GroupLine<Row> = LineProps & { readonly entry: DisplayRow<Row> };
+type DrawRow<Row> = (line: RowLine<Row>) => ReactNode;
+
+type RowRenderer<Row> =
+  | { readonly children: DrawRow<Row>; readonly renderRow?: never }
+  | { readonly children?: never; readonly renderRow: DrawRow<Row> };
+
+type GroupRenderer<Row> =
+  | {
+      readonly group: (entry: DisplayRow<Row>) => GroupHeadingValue;
+      readonly renderGroup?: never;
+    }
+  | { readonly group?: never; readonly renderGroup: (line: GroupLine<Row>) => ReactNode };
+
+interface TableProps<Row> {
   readonly model: DataTableModel<Row>;
   /** The table's accessible name. */
   readonly label: string;
   /** The `data-testid` of the box the rows scroll in. */
   readonly scrollTestId: string;
   /** What the box says when no row is listed. */
-  readonly empty: ReactNode;
+  readonly empty: ReactNode | EmptyValue;
   /** The column whose header filter is open, which the caller keeps: what it reads can depend
    *  on it. */
   readonly openFilter: string | undefined;
@@ -442,14 +465,6 @@ export interface DataTableProps<Row> {
    *  than a count. Kept apart from the column definitions: a new definition is a new component
    *  to React, so a change there would draw every cell anew. */
   readonly filterUnloaded?: ReadonlyMap<string, readonly string[]>;
-  /** Draws one row: a `<tr>` carrying the caller's own row attribute, the row's id, which the
-   *  keys, the box's height and the columns that fit what they hold read (`LayoutColumns.fits`),
-   *  with one cell under each header in the headers' order, `data-index`, which the table writes
-   *  the row's `aria-rowindex` from, and `ref={measure}`. A `<tr>` is a row to the page's focus
-   *  hand-offs by its element alone (`row-marker.ts`'s `ROW_SELECTOR`). */
-  readonly renderRow: (props: LineProps & { readonly row: TableRow<Row> }) => ReactNode;
-  /** Draws one group's heading, with `data-index` and `ref={measure}`, as `renderRow` does. */
-  readonly renderGroup: (props: LineProps & { readonly entry: DisplayRow<Row> }) => ReactNode;
   /** What one row of this table is, which the shared header filter and the pager count in. */
   readonly noun: RowNoun;
   /** The pager drawn under the box, in the caller's own words. A table given none draws none:
@@ -497,6 +512,9 @@ export interface DataTableProps<Row> {
    *  the table's (`Pager`'s `loading`). Unset, they apply as they are set, and say nothing more. */
   readonly waits?: string;
 }
+
+/** Row callbacks own the `<tr>`, its caller-specific attributes and the measured row index. */
+export type DataTableProps<Row> = TableProps<Row> & RowRenderer<Row> & GroupRenderer<Row>;
 
 /** One header cell: its sort control, which doubles as the handle that drags the column
  *  elsewhere, its filter, and the edge that resizes it. */
@@ -687,12 +705,14 @@ function headingAtPlace(
  * ones alone.
  */
 export function DataTable<Row>({
+  children,
   empty,
   fillColumn,
   filterCounted,
   filterCounts,
   filterUnloaded,
   fitRows = false,
+  group,
   label,
   leaving,
   model,
@@ -711,6 +731,27 @@ export function DataTable<Row>({
   waits,
 }: DataTableProps<Row>): ReactNode {
   const { displayRows, layout, names, table, virtualizer } = model;
+  const drawRow = children ?? renderRow;
+  const groupColumns =
+    group === undefined ? 0 : table.getVisibleLeafColumns().length + (trailingWidth > 0 ? 1 : 0);
+  const drawGroup =
+    group === undefined
+      ? renderGroup
+      : ({ entry, index, measure }: GroupLine<Row>) => {
+          const heading = group(entry);
+          return (
+            <DataTableGroupRow
+              columns={groupColumns}
+              expanded={entry.row.getIsExpanded()}
+              heading={heading}
+              index={index}
+              label={heading.label}
+              measure={measure}
+              onToggle={entry.row.getToggleExpandedHandler()}
+              width={Math.max(180, layout.boxWidth - 20)}
+            />
+          );
+        };
   const body = useRef<HTMLTableSectionElement>(null);
   // A focus is counted in the row around it, or in the group's heading line around it, which the
   // caller's row attribute never names (`HAND_OFF_CONTAINER`). A heading line that has left the
@@ -858,8 +899,8 @@ export function DataTable<Row>({
                 return (
                   <Fragment key={virtual.key}>
                     {entry.row.getIsGrouped()
-                      ? renderGroup({ ...line, entry })
-                      : renderRow({ ...line, row: entry.row })}
+                      ? drawGroup({ ...line, entry })
+                      : drawRow({ ...line, row: entry.row })}
                   </Fragment>
                 );
               })}
@@ -869,9 +910,12 @@ export function DataTable<Row>({
             </tbody>
           </table>
         </ViewportAnchor>
-        {table.getFilteredRowModel().rows.length === 0 ? (
-          <p className={`p-6 text-center text-sm ${textMutedOnCanvas}`}>{empty}</p>
-        ) : null}
+        {table.getFilteredRowModel().rows.length === 0 &&
+          (typeof empty === "object" && empty !== null && "message" in empty ? (
+            <EmptyState action={empty.action} label={empty.label} message={empty.message} />
+          ) : (
+            <p className={`p-6 text-center text-sm ${textMutedOnCanvas}`}>{empty}</p>
+          ))}
       </div>
 
       {pager === undefined ? null : (
@@ -901,7 +945,14 @@ export interface DataTableCellsProps<Row> {
   /** What the trailing action cell holds. Every row of a table with a trailing head cell
    *  (`DataTable`'s `trailingWidth`) gives this — `null` where that row has no action — so the
    *  rows carry as many cells as the head; a row given nothing at all draws no cell. */
-  readonly trailing?: ReactNode;
+  readonly trailing?: ReactNode | readonly ActionValue[] | null;
+}
+
+function isActionList(value: unknown): value is readonly ActionValue[] {
+  return (
+    Array.isArray(value) &&
+    value.every((item: unknown) => typeof item === "object" && item !== null && "kind" in item)
+  );
 }
 
 /**
@@ -934,19 +985,35 @@ export function DataTableCells<Row>({
         );
       })}
       {trailing === undefined ? null : (
-        <td className={`border-b px-2 py-2 text-right ${borderDefault}`}>{trailing}</td>
+        <td className={`border-b px-2 py-2 text-right ${borderDefault}`}>
+          {isActionList(trailing) ? <PlaceActions actions={trailing} /> : trailing}
+        </td>
       )}
     </>
   );
+}
+
+interface LinkValue {
+  readonly href: string;
+  readonly words: string;
+}
+
+export interface GroupHeadingValue {
+  readonly label: string;
+  readonly words: string;
+  readonly count?: number;
+  readonly status?: StatusValue;
+  readonly priority?: PriorityValue;
+  readonly stateCounts?: readonly { readonly status: StatusValue; readonly count: number }[];
+  readonly link?: LinkValue;
+  readonly actions?: readonly ActionValue[];
 }
 
 export interface DataTableGroupRowProps {
   /** How many of the table's columns the heading's line spans. */
   readonly columns: number;
   readonly expanded: boolean;
-  /** What the toggle shows beside its chevron: a node, not a string, so a heading can carry a
-   *  count, a state's own colour or a word the caller draws for its column's values. */
-  readonly heading: ReactNode;
+  readonly heading: ReactNode | GroupHeadingValue;
   readonly index: number;
   /** The toggle's accessible name, which says what opens and closes and what is under it. */
   readonly label: string;
@@ -979,6 +1046,8 @@ export function DataTableGroupRow({
   slot,
   width,
 }: DataTableGroupRowProps): ReactNode {
+  const typed = typeof heading === "object" && heading !== null && "words" in heading;
+  const value = typed ? heading : undefined;
   return (
     <tr {...HAND_OFF_CONTAINER} className={surfaceMutedBg} data-index={index} ref={measure}>
       <td className="px-2 py-2" colSpan={columns}>
@@ -994,9 +1063,26 @@ export function DataTableGroupRow({
             type="button"
           >
             <span className={`w-4 ${textMutedOnSurfaceMuted}`}>{expanded ? "▾" : "▸"}</span>
-            {heading}
+            {typed ? (
+              <>
+                {heading.status === undefined ? null : <Status value={heading.status} />}
+                {heading.priority === undefined ? null : <Priority value={heading.priority} />}
+                {heading.words}
+                {heading.count === undefined ? null : <Count value={heading.count} />}
+              </>
+            ) : (
+              heading
+            )}
           </button>
           {slot}
+          {value?.stateCounts?.map(({ count, status }) => (
+            <span className="flex items-center gap-1" key={`${status.domain}:${status.state}`}>
+              <Status value={status} />
+              <Count value={count} />
+            </span>
+          ))}
+          {value?.link === undefined ? null : <Link href={value.link.href}>{value.link.words}</Link>}
+          {value?.actions === undefined ? null : <PlaceActions actions={value.actions} />}
         </div>
       </td>
     </tr>
