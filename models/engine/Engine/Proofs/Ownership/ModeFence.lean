@@ -33,12 +33,15 @@ theorem modeFence (r : Runner Original) (input : InputTrace) (boot : Boots r)
   case settled =>
     intro n issue addr d present fresh
     cases d with
-    | completed => exact nativeDispositionSafety r input n issue addr _ (by intro _ impossible; cases impossible)
-        (enabled n) present fresh
-    | cancelled => exact nativeDispositionSafety r input n issue addr _ (by intro _ impossible; cases impossible)
-        (enabled n) present fresh
-    | transferred => exact nativeDispositionSafety r input n issue addr _ (by intro _ impossible; cases impossible)
-        (enabled n) present fresh
+    | completed =>
+      exact nativeDispositionSafety r input n issue addr .completed
+        (by intro _ impossible; cases impossible) (enabled n) present fresh
+    | cancelled =>
+      exact nativeDispositionSafety r input n issue addr .cancelled
+        (by intro _ impossible; cases impossible) (enabled n) present fresh
+    | transferred deadline =>
+      exact nativeDispositionSafety r input n issue addr (.transferred deadline)
+        (by intro _ impossible; cases impossible) (enabled n) present fresh
     | grantHandedOver generation => exact handoverDispositionSafety r input boot n issue generation (cfg n) addr present fresh
   case cancelled =>
     intro n issue id taken applies
