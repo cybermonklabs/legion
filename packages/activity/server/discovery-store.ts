@@ -7,10 +7,12 @@ export type Episode = {
   key: string;
   title: string;
   reason: string;
+  issueKey?: string;
   occurredAt: string;
   evidence: Evidence[];
 };
 export type Decision = "confirmed" | "dismissed";
+export type DiscoveryScope = "all" | "tree";
 export type Candidate = Omit<Episode, "key"> & {
   id: number;
   status: "candidate" | Decision;
@@ -20,16 +22,17 @@ export type DiscoveryRun = {
   from: string;
   to: string;
   added: number;
+  issueKeys?: readonly string[];
   checks: { question: string; hits?: number; error?: string }[];
 };
 type DbCandidate = Omit<Candidate, "evidence"> & { evidence: string };
 
 export interface DiscoveryStore {
   record(episodes: readonly Episode[]): number;
-  list(): Candidate[];
+  list(issueKeys?: readonly string[]): Candidate[];
   resolve(id: number, status: Decision): boolean;
-  lastRun(): DiscoveryRun | null;
-  recordRun(run: DiscoveryRun): void;
+  lastRun(scope?: DiscoveryScope): DiscoveryRun | null;
+  recordRun(run: DiscoveryRun, scope?: DiscoveryScope): void;
   close(): void;
 }
 
@@ -42,32 +45,48 @@ export function openDiscovery(path: string): DiscoveryStore {
       occurredAt TEXT NOT NULL, discoveredAt TEXT NOT NULL, evidence TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'candidate' CHECK(status IN ('candidate','confirmed','dismissed'))
     );
-    CREATE TABLE IF NOT EXISTS latest_run (id INTEGER PRIMARY KEY CHECK(id=1), summary TEXT NOT NULL);`);
+    CREATE TABLE IF NOT EXISTS candidate_issues (
+      id INTEGER PRIMARY KEY REFERENCES candidates(id), issueKey TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS candidate_issues_issue ON candidate_issues(issueKey);
+    CREATE TABLE IF NOT EXISTS latest_run (id INTEGER PRIMARY KEY CHECK(id=1), summary TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS latest_tree_run (id INTEGER PRIMARY KEY CHECK(id=1), summary TEXT NOT NULL);`);
   const insert =
     db.query(`INSERT INTO candidates (key,title,reason,occurredAt,discoveredAt,evidence)
     VALUES ($key,$title,$reason,$occurredAt,$discoveredAt,$evidence) ON CONFLICT(key) DO NOTHING`);
+  const insertIssue = db.query("INSERT INTO candidate_issues (id,issueKey) VALUES (?,?)");
   return {
     record: db.transaction((episodes: readonly Episode[]) => {
       const discoveredAt = new Date().toISOString();
       let inserted = 0;
-      for (const { key, title, reason, occurredAt, evidence } of episodes) {
-        inserted += insert.run({
+      for (const { key, title, reason, occurredAt, evidence, issueKey } of episodes) {
+        const result = insert.run({
           key,
           title,
           reason,
           occurredAt,
           discoveredAt,
           evidence: JSON.stringify(evidence),
-        }).changes;
+        });
+        inserted += result.changes;
+        if (issueKey && result.changes) insertIssue.run(result.lastInsertRowid, issueKey);
       }
       return inserted;
     }),
-    list(): Candidate[] {
-      return db
-        .query<DbCandidate, []>(`SELECT id,title,reason,occurredAt,discoveredAt,evidence,status
-        FROM candidates ORDER BY occurredAt DESC,id DESC LIMIT 200`)
-        .all()
-        .map((row) => ({ ...row, evidence: JSON.parse(row.evidence) as Evidence[] }));
+    list(issueKeys): Candidate[] {
+      const rows = db
+        .query<DbCandidate, [string | null]>(
+          `SELECT c.id,c.title,c.reason,c.occurredAt,c.discoveredAt,c.evidence,c.status,i.issueKey
+        FROM candidates c LEFT JOIN candidate_issues i ON c.id=i.id
+        WHERE ?1 IS NULL OR i.issueKey IN (SELECT value FROM json_each(?1))
+        ORDER BY c.occurredAt DESC,c.id DESC LIMIT 200`
+        )
+        .all(issueKeys ? JSON.stringify(issueKeys) : null);
+      return rows.map((row) => ({
+        ...row,
+        issueKey: row.issueKey ?? undefined,
+        evidence: JSON.parse(row.evidence) as Evidence[],
+      }));
     },
     resolve(id: number, status: Decision) {
       return (
@@ -75,15 +94,17 @@ export function openDiscovery(path: string): DiscoveryStore {
           .changes > 0
       );
     },
-    lastRun() {
+    lastRun(scope = "all") {
+      const table = scope === "tree" ? "latest_tree_run" : "latest_run";
       const row = db
-        .query<{ summary: string }, []>("SELECT summary FROM latest_run WHERE id=1")
+        .query<{ summary: string }, []>(`SELECT summary FROM ${table} WHERE id=1`)
         .get();
       return row ? (JSON.parse(row.summary) as DiscoveryRun) : null;
     },
-    recordRun(run: DiscoveryRun) {
+    recordRun(run: DiscoveryRun, scope = "all") {
+      const table = scope === "tree" ? "latest_tree_run" : "latest_run";
       db.query(
-        "INSERT INTO latest_run (id,summary) VALUES (1,?) ON CONFLICT(id) DO UPDATE SET summary=excluded.summary"
+        `INSERT INTO ${table} (id,summary) VALUES (1,?) ON CONFLICT(id) DO UPDATE SET summary=excluded.summary`
       ).run(JSON.stringify(run));
     },
     close() {

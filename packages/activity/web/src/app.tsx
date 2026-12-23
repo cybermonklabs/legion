@@ -101,8 +101,7 @@ function TreePicker({ address, select }: { address: Address; select: (keys: stri
 export function App() {
   const [address, setAddress] = useState(locationState);
   const [windowRange, setWindowRange] = useState(() => recentWindow(address.hours));
-  const scoped = address.view?.scope !== false;
-  const tree = useTree(address.rootKey, address.related, scoped);
+  const tree = useTree(address.rootKey, address.related);
   useEffect(() => {
     function restore() {
       const next = locationState();
@@ -118,8 +117,7 @@ export function App() {
     if (next.hours !== address.hours) setWindowRange(recentWindow(next.hours));
     setAddress(next);
   }
-  const ScopedView = address.view?.scope !== false ? address.view?.Component : undefined;
-  const GlobalView = address.view?.scope === false ? address.view.Component : undefined;
+  const View = address.view?.Component;
   return (
     <div className="flex h-dvh flex-col overflow-hidden">
       <header className="shrink-0 border-b border-border bg-surface">
@@ -160,41 +158,39 @@ export function App() {
               </a>
             ))}
           </nav>
-          {scoped && (
-            <div className="ml-auto flex items-center gap-2">
-              <TreePicker
-                address={address}
-                select={([rootKey, ...related]) => {
-                  if (rootKey) navigate({ ...address, rootKey, related });
-                }}
-              />
-              {address.view?.clock !== false && (
-                <select
-                  aria-label="Time window"
-                  value={address.hours}
-                  className="min-h-9 rounded-md border border-border-strong bg-bg px-2 text-sm"
-                  onChange={(event) =>
-                    navigate({ ...address, hours: Number(event.currentTarget.value) })
-                  }
-                >
-                  {windowChoices.map(([hours, label]) => (
-                    <option key={hours} value={hours}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
-          )}
+          <div className="ml-auto flex items-center gap-2">
+            <TreePicker
+              address={address}
+              select={([rootKey, ...related]) => {
+                if (rootKey) navigate({ ...address, rootKey, related });
+              }}
+            />
+            {address.view?.clock !== false && (
+              <select
+                aria-label="Time window"
+                value={address.hours}
+                className="min-h-9 rounded-md border border-border-strong bg-bg px-2 text-sm"
+                onChange={(event) =>
+                  navigate({ ...address, hours: Number(event.currentTarget.value) })
+                }
+              >
+                {windowChoices.map(([hours, label]) => (
+                  <option key={hours} value={hours}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
         </div>
       </header>
       <main className="mx-auto flex min-h-0 w-full max-w-screen-2xl flex-1 flex-col px-4 pt-4 pb-3 sm:px-6 sm:pt-5">
-        {scoped && tree.isPending && (
+        {tree.isPending && (
           <p role="status" className="text-sm text-text-muted">
             Reading issue trees…
           </p>
         )}
-        {scoped && tree.error && (
+        {tree.error && (
           <div className="flex items-start gap-3">
             <p role="alert" className="pt-2 text-sm text-danger">
               {tree.error.message}
@@ -216,8 +212,7 @@ export function App() {
               </p>
             }
           >
-            {GlobalView && <GlobalView />}
-            {tree.data && ScopedView && <ScopedView tree={tree.data} rootKey={address.rootKey} />}
+            {tree.data && View && <View tree={tree.data} rootKey={address.rootKey} />}
           </Suspense>
         </TimeWindowContext.Provider>
       </main>

@@ -1,8 +1,14 @@
 import { Button, Collapsible } from "@legion/design/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import type { Candidate, Decision, DiscoveryRun } from "../../../../server/discovery-store";
-import { api } from "../../lib/api";
+import type {
+  Candidate,
+  Decision,
+  DiscoveryRun,
+  DiscoveryScope,
+} from "../../../../server/discovery-store";
+import { api, scopeParams } from "../../lib/api";
+import type { ViewProps } from "../../routes";
 
 interface DiscoveryData {
   candidates: Candidate[];
@@ -21,7 +27,11 @@ function evidenceLabel(url: string, fallback: string) {
   const source = new URL(url);
   const [, kind, id, detail] = source.pathname.split("/");
   if (kind === "agents" && id) return `Open session …${id.slice(-6)}`;
-  if (kind === "issues" && id) return detail === "asks" ? `Open ${id} ask` : `Open ${id}`;
+  if (kind === "issues" && id) {
+    if (detail === "comments") return `Open comment …${source.pathname.slice(-6)}`;
+    if (detail === "asks") return `Open ${id} ask`;
+    return `Open ${id}`;
+  }
   if (source.hostname !== "github.com") return fallback;
   const [, , , page, number, runId, attemptPath, attempt] = source.pathname.split("/");
   if (source.hash.startsWith("#pullrequestreview-")) return `Review …${source.hash.slice(-6)}`;
@@ -91,13 +101,16 @@ function CandidateRow({
   );
 }
 
-export function DiscoveryView() {
+export function DiscoveryView({ tree, rootKey }: ViewProps) {
   const client = useQueryClient();
   const [includeReviewed, setIncludeReviewed] = useState(false);
+  const [scope, selectScope] = useState<DiscoveryScope>("tree");
   const [page, setPage] = useState(0);
+  const query = scope === "tree" ? scopeParams(rootKey, tree.relatedRoots) : new URLSearchParams();
+  query.set("scope", scope);
   const read = useQuery({
-    queryKey: discoveryKey,
-    queryFn: ({ signal }) => api<DiscoveryData>("/api/discovery", { signal }),
+    queryKey: [...discoveryKey, query.toString()],
+    queryFn: ({ signal }) => api<DiscoveryData>(`/api/discovery?${query}`, { signal }),
     refetchInterval: 60_000,
   });
   const decide = useMutation({
@@ -108,8 +121,8 @@ export function DiscoveryView() {
         body: JSON.stringify(body),
       }),
     onSuccess: (change) => {
-      client.setQueryData<DiscoveryData>(
-        discoveryKey,
+      client.setQueriesData<DiscoveryData>(
+        { queryKey: discoveryKey },
         (data) =>
           data && {
             ...data,
@@ -126,20 +139,37 @@ export function DiscoveryView() {
     ) ?? [];
   const pageIndex = Math.min(page, Math.max(0, Math.ceil(list.length / pageSize) - 1));
   const checked = read.data?.lastRun;
+  const coveredKeys = new Set(checked?.issueKeys);
+  const checkedIssues =
+    scope === "tree" ? tree.nodes.filter((node) => coveredKeys.has(node.key)).length : 0;
   const errors = checked?.checks.filter((check) => check.error).length ?? 0;
   return (
     <section
       aria-labelledby="discovery-title"
       className="mx-auto min-h-0 w-full min-w-0 max-w-5xl flex-1 space-y-4 overflow-y-auto"
     >
-      <header>
-        <h1 id="discovery-title" className="text-2xl font-semibold tracking-tight">
-          Discovery
-        </h1>
-        <p className="mt-1 text-sm leading-relaxed text-text-muted">
-          Hourly checks look back 24 hours across projects. Check the evidence before you confirm or
-          dismiss a candidate. Decisions stay on this server.
-        </p>
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 id="discovery-title" className="text-2xl font-semibold tracking-tight">
+            Discovery
+          </h1>
+          <p className="mt-1 max-w-prose text-sm leading-relaxed text-text-muted">
+            Hourly checks look back 24 hours. Check the evidence before you confirm or dismiss a
+            candidate.
+          </p>
+        </div>
+        <select
+          aria-label="Discovery scope"
+          className="min-h-11 rounded-md border border-border-strong bg-surface px-2 text-sm"
+          value={scope}
+          onChange={(event) => {
+            selectScope(event.target.value === "all" ? "all" : "tree");
+            setPage(0);
+          }}
+        >
+          <option value="tree">Current tree</option>
+          <option value="all">All projects</option>
+        </select>
       </header>
       {read.isPending ? (
         <p role="status" className="text-sm text-text-muted">
@@ -159,7 +189,14 @@ export function DiscoveryView() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-sm text-text-muted">
               {checked ? (
-                <>Last checked {localDate.format(new Date(checked.to))}</>
+                <>
+                  Last checked {localDate.format(new Date(checked.to))}
+                  {scope === "tree" && checkedIssues < tree.nodes.length
+                    ? ` · ${checkedIssues} of ${tree.nodes.length} selected issues`
+                    : ""}
+                </>
+              ) : scope === "tree" ? (
+                "No recent run covers this selection. The hourly tree check uses the default trees."
               ) : (
                 "The first run has not finished."
               )}

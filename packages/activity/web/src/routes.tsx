@@ -6,12 +6,12 @@ export interface ViewProps {
   rootKey: string;
 }
 
-type View = { id: string; label: string; clock?: boolean } & (
-  | { scope?: true; Component: ComponentType<ViewProps> }
-  | { scope: false; Component: ComponentType }
-);
-
-export type { View };
+export interface View {
+  id: string;
+  label: string;
+  clock?: boolean;
+  Component: ComponentType<ViewProps>;
+}
 
 export const views: View[] = [
   {
@@ -52,7 +52,7 @@ export const views: View[] = [
   {
     id: "discovery",
     label: "Discovery",
-    scope: false,
+    clock: false,
     Component: lazy(() =>
       import("./views/discovery").then(({ DiscoveryView }) => ({ default: DiscoveryView }))
     ),
