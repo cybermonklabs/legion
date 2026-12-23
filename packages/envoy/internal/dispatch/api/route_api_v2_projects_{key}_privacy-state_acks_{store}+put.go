@@ -18,7 +18,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:   routeShape{Status: http.StatusOK, Response: projectPrivacyAck{}},
 		Scope:   scopeProject, ProjectOf: projectPathProject,
 		Resource: "acks", Kind: kindItem, Key: "{store}",
-		// A repeated acknowledgement must check the open revision, not replay an earlier success.
 		NoRequestKey: true,
 		Refusals:     []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, privacyStoreRefusal, privacyRevisionRefusal},
 	}

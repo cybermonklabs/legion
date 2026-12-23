@@ -246,8 +246,6 @@ func TestV2RouteTour(t *testing.T) {
 					}
 					wantStatus := http.StatusNotFound
 					if route.PrivacyStoresReach && route.Method == http.MethodPut {
-						// A store's acknowledgement of a missing project is stale. A store can
-						// never write an acknowledgement under a different store's name.
 						wantStatus = missing.Code.Status()
 					}
 					if code, _ := refusalOf(t, response); response.Code != wantStatus || code != missing.Code.Name() {

@@ -129,8 +129,6 @@ func (s *server) putProjectPrivacyAck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	// Use the same lock as a visibility write so an acknowledgement cannot commit after its
-	// preparation closes. The statement that reads the revision starts after the lock is held.
 	if err := store.LockOwner(ctx, tx, store.ProjectOwner(key)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

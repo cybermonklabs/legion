@@ -37,7 +37,6 @@ type serviceSubjectList struct {
 
 var projectRepositoriesRoutes = []string{projectRepositoriesRoute}
 
-// The lists grant each credential only the routes of the settings that name it.
 func (s *server) serviceSubjectLists() [3]serviceSubjectList {
 	return [3]serviceSubjectList{
 		{entries: s.deps.ProjectRepositoryReaders, routes: projectRepositoriesRoutes},
