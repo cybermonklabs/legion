@@ -1,14 +1,3 @@
-/**
- * A shared reader of Dispatch, production Dispatch's for label-comments.ts, fetch-spec-sources.ts
- * and rebuild.ts. `resolveDispatch` finds Dispatch through @legion/envoy-client, as the calling
- * session does: `envoyConfigPath("command")` chooses envoy.json, or the environment supplies
- * DISPATCH_URL with DISPATCH_TOKEN or DISPATCH_TOKEN_FILE. It sends GET requests only. HTTP and
- * the wait between tries are injected for tests.
- *
- * It does not use DispatchClient (@legion/envoy-client/dispatch-http): that client gives all its
- * requests one 60-second deadline from its construction, has no unpaged issue list and no issue
- * message list, and does not try a read again. A labelling run reads for many minutes.
- */
 import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import type {
@@ -26,13 +15,10 @@ import { type DispatchEnvironment, dispatchSettings } from "@legion/envoy-client
 import { envoyConfigPath, readEnvoyConfig } from "@legion/envoy-client/envoy-config";
 import { messageFor } from "@legion/envoy-client/errors";
 
-/** The HTTP call this module and the tools make. The global `fetch` is one. */
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
-/** The wait between two tries of one call. */
 export type Sleep = (ms: number) => Promise<void>;
 
-/** What a tool's `main` reads and writes, so that a test passes fakes. */
 export interface CliIo {
   readonly env: DispatchEnvironment;
   readonly cwd: string;
@@ -42,7 +28,6 @@ export interface CliIo {
   readonly err: (line: string) => void;
 }
 
-/** The io of a real run. */
 export function processIo(): CliIo {
   return {
     env: process.env,
@@ -54,21 +39,11 @@ export function processIo(): CliIo {
   };
 }
 
-/** Dispatch's address and what a request to it presents: the bearer a variable or a file gave,
- * or an access token the secrets broker traded for this machine's identity, or for a person's
- * sign-in on it, presented with a DPoP proof for each request
- * (`ActiveDispatchConfig.credential`). */
 export interface DispatchCredentials {
   readonly url: string;
   readonly credential: RequestCredential;
 }
 
-/**
- * Dispatch as the calling session finds it (`dispatchSettings` over the envoy.json that
- * `envoyConfigPath("command", env)` chooses, and the checkout's `.envoy/envoy.json` under `cwd`).
- * Rejects `Dispatch is not configured: <why>` when no server or no token resolves. The message
- * names the file or the variable that is missing, never a token.
- */
 export async function resolveDispatch(
   env: DispatchEnvironment,
   cwd: string
@@ -86,24 +61,13 @@ export async function resolveDispatch(
   return { url: resolution.url, credential: resolution.credential };
 }
 
-/** How many times one read is tried before it fails. */
 const READ_TRIES = 6;
-/** The longest one request may take. */
 export const REQUEST_TIMEOUT_MS = 60_000;
 
-/** The wait before try `n + 1` (n from 1): 1 s, 2 s, 4 s, and so on, at most 30 s. */
 export function backoffMs(n: number): number {
   return Math.min(30_000, 1000 * 2 ** (n - 1));
 }
 
-/**
- * One GET of `url` at Dispatch, the request every reader of it sends. One deadline holds the
- * credential and the read (60 s unless the caller gives another), the credential waiting on all
- * of it but the read's 1 s reserve (`credentialDeadline`): a broker credential waiting on a pod's
- * missing registration stops there, and one that hands over its live token leaves the read that
- * reserve. Redirects are returned without following them, which would send the credential's
- * headers to another address. The caller reads the body on the same deadline.
- */
 export async function dispatchGet(
   credential: RequestCredential,
   fetchImpl: Fetch,
@@ -122,7 +86,6 @@ export async function dispatchGet(
   });
 }
 
-/** A GET-only client of Dispatch's API. */
 export class ProductionDispatch {
   readonly #base: string;
   readonly #credential: RequestCredential;
@@ -143,13 +106,10 @@ export class ProductionDispatch {
     this.#timeoutMs = timeoutMs;
   }
 
-  /** Read an encoded path with its query, relative to the configured server. */
   get<T>(route: string): Promise<T> {
     return this.#get(route);
   }
 
-  /** `GET /api/v1/issues` with no query: every issue of every project, closed issues too, in one
-   * unpaged read (`parseIssuePage`, packages/envoy/internal/dispatch/api/issue_page.go:18-30). */
   async issues(): Promise<IssueSummary[]> {
     const answer = await this.#get<unknown>(["api", "v1", "issues"]);
     if (!Array.isArray(answer)) {
@@ -162,19 +122,14 @@ export class ProductionDispatch {
     return this.#get(["api", "v1", "issues", key]);
   }
 
-  /** Every comment on the issue, oldest first. */
   comments(key: string): Promise<Comment[]> {
     return this.#list(["api", "v1", "issues", key, "comments"]);
   }
 
-  /** Every root message of the issue, oldest first, each with its replies. */
   messages(key: string): Promise<MessageRead[]> {
     return this.#list(["api", "v1", "issues", key, "messages"]);
   }
 
-  /** Every ask on the issue, in every state: no `state` query, whose default is `all`
-   * (`parseAskListState`, packages/envoy/internal/dispatch/api/asks.go), as `listIssueAsks` of
-   * packages/dispatch/e2e/api.ts reads it. */
   asks(key: string): Promise<Ask[]> {
     return this.#list(["api", "v1", "issues", key, "asks"]);
   }
@@ -201,9 +156,6 @@ export class ProductionDispatch {
     return answer as T[];
   }
 
-  /** One GET, tried again after an outage (`outage`: a 5xx, a 408 or a 429) or a failed
-   * connection, the body's arrival included: a connection that fails after the headers is a failed
-   * connection too. Its errors name the path and the query, never the server or the token. */
   async #get<T>(route: string | readonly string[], query?: Record<string, string>): Promise<T> {
     const shown = typeof route === "string" ? route : describe(route, query);
     if (!shown.startsWith("/")) throw new Error("Dispatch GET requires a path starting with /");
@@ -225,7 +177,6 @@ export class ProductionDispatch {
       }
       const { status } = response;
       if (status >= 300 && status < 400 && status !== 304) {
-        // A failed cancellation does not make a redirect eligible for retry.
         await response.body?.cancel().catch(() => {});
         throw new Error(`GET ${shown} answered ${status}; redirects are not followed`);
       }
@@ -253,32 +204,22 @@ export class ProductionDispatch {
   }
 }
 
-/** The path and the query of a read, each path segment encoded. */
 function describe(segments: readonly string[], query?: Record<string, string>): string {
   const pathname = `/${segments.map((segment) => encodeURIComponent(segment)).join("/")}`;
   const search = query === undefined ? "" : `?${new URLSearchParams(query).toString()}`;
   return `${pathname}${search}`;
 }
 
-/** ` <code>: <error>` from Dispatch's error JSON, or a note that the body is not that JSON. */
 function dispatchError(text: string): string {
   try {
     const shape = JSON.parse(text) as { error?: unknown; code?: unknown };
     if (typeof shape.error === "string") {
       return ` ${typeof shape.code === "string" ? shape.code : "ERROR"}: ${shape.error}`;
     }
-  } catch {
-    // The body is not JSON. The line below says so.
-  }
+  } catch {}
   return " with a body that is not Dispatch's error JSON";
 }
 
-/**
- * The git or jj checkout that holds `target`, or undefined. The search starts at `target` and goes
- * up to the root. A directory holds a checkout when it holds `.git` (a directory, or the file of a
- * git worktree) or `.jj`. The nearest existing ancestor of `target` is resolved through its
- * symbolic links first, as rig.sh resolves SKILL_SCENARIOS_WORK with `realpath -m`.
- */
 export function checkoutAbove(target: string): string | undefined {
   let current = resolveExisting(path.resolve(target));
   for (;;) {
@@ -291,7 +232,6 @@ export function checkoutAbove(target: string): string | undefined {
   }
 }
 
-/** `absolute` with its nearest existing ancestor resolved through symbolic links. */
 export function resolveExisting(absolute: string): string {
   const rest: string[] = [];
   let current = absolute;
@@ -304,11 +244,6 @@ export function resolveExisting(absolute: string): string {
   return path.join(realpathSync(current), ...rest);
 }
 
-/**
- * The refusal of an output directory inside a checkout, or undefined when it is outside every checkout.
- * Text from production Dispatch must never reach a commit, and jj records every file of its
- * working copy (the rule of rig.sh's SKILL_SCENARIOS_WORK check, extended to any checkout).
- */
 export function outRefusal(out: string): string | undefined {
   const resolved = resolveExisting(path.resolve(out));
   const checkout = checkoutAbove(resolved);
@@ -319,11 +254,6 @@ export function outRefusal(out: string): string | undefined {
 const RFC3339 =
   /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(?:([Zz])|([+-])(\d{2}):(\d{2}))$/;
 
-/**
- * An RFC 3339 time as nanoseconds since the epoch, or undefined when `text` is not one. Dispatch
- * stores microseconds, which a JavaScript Date cuts to milliseconds, so the bounds of a window
- * are compared at full precision.
- */
 export function parseInstant(text: string): bigint | undefined {
   const match = RFC3339.exec(text);
   if (match === null) return undefined;
@@ -347,13 +277,11 @@ export function parseInstant(text: string): bigint | undefined {
   return seconds * 1_000_000_000n + nanos;
 }
 
-/** A window of time: `since` inclusive, `until` exclusive. */
 export interface Window {
   readonly since: bigint;
   readonly until: bigint;
 }
 
-/** The window of `--since` and `--until`, or the refusal that names the bad one. */
 export function parseWindow(since: string, until: string): Window | string {
   const from = parseInstant(since);
   if (from === undefined) {
@@ -367,7 +295,6 @@ export function parseWindow(since: string, until: string): Window | string {
   return { since: from, until: to };
 }
 
-/** True when `createdAt` is in `window`. Throws when Dispatch gave a time that does not parse. */
 export function inWindow(window: Window, createdAt: string): boolean {
   const at = parseInstant(createdAt);
   if (at === undefined)
@@ -375,14 +302,12 @@ export function inWindow(window: Window, createdAt: string): boolean {
   return at >= window.since && at < window.until;
 }
 
-/** Order by `created_at` at full precision. */
 export function byCreatedAt(a: { created_at: string }, b: { created_at: string }): number {
   const left = parseInstant(a.created_at) ?? 0n;
   const right = parseInstant(b.created_at) ?? 0n;
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-/** `fn` over `items`, at most `limit` calls at once, the results in the order of `items`. */
 export async function mapLimit<T, R>(
   items: readonly T[],
   limit: number,

@@ -79,52 +79,25 @@ func main() {
 	}
 }
 
-// handoffWords is the word of the handoff each handoff phase ends with: one of this program's
-// restatements of the daemon (daemon-pane.ts names each), and its own copy rather than the
-// daemon's phase table because one program runs against each label's checkout of the daemon
-// module, and that table has had more than one name (phase.HandoffFile, then phase.Handoff).
 var handoffWords = map[phase.Phase]string{
 	phase.Planning: "plan", phase.Implementing: "implement", phase.Testing: "test", phase.Reviewing: "review",
 }
 
-// rolePhases gives each supported role one phase: this program's second restatement of the daemon,
-// for the reason handoffWords is one. A merger works merging and an architect begins at admitted.
-// Neither phase writes a handoff record, so handoffWords gives each an empty word.
 var rolePhases = map[claim.Role]phase.Phase{
 	claim.RolePlanner: phase.Planning, claim.RoleImplementer: phase.Implementing, claim.RoleTester: phase.Testing,
 	claim.RoleReviewer: phase.Reviewing, claim.RoleMerger: phase.Merging, claim.RoleArchitect: phase.Admitted,
 }
 
-// ownsPlan is whether c's launch is an owner's, the launch whose prompt carries the roles a step of
-// its plan may name (deploymentRolesLine), the models a role of its plan can name
-// (modelsFragmentCopy) and the deployment's plan guidance: this program's own copy of
-// daemon.OwnsPlan, which a checkout before the plan guidance lacks. daemon-pane_test.go holds it to
-// the daemon's at this checkout.
 func ownsPlan(c supervise.Claim) bool {
 	return c.Role == claim.RoleArchitect
 }
 
-// planGuidanceCopy is the text of the daemon's copy of a deployment's plan guidance, the file an
-// owner's prompt reads: this program's own copy of what config.WritePlanGuidance writes, which a
-// checkout before the plan guidance lacks. daemon-pane_test.go holds it to the daemon's at this
-// checkout.
 func planGuidanceCopy(project string, guidance []byte) string {
 	return "# Plan guidance of this deployment (" + project + ")\n\nLegion requires none of this guidance, and refuses a plan for its own rules alone.\n\n" + string(guidance)
 }
 
-// planGuidanceMaxBytes is this program's copy of config.PlanGuidanceMaxBytes, which a checkout
-// before the bound lacks.
 const planGuidanceMaxBytes = 64 << 10
 
-// readPlanGuidance reads a deployment's plan guidance file as the daemon's boot reads it, refusing
-// a file that cannot be read, that is not a regular file, that holds more than
-// planGuidanceMaxBytes or that holds only blank lines, so the program prints no prompt that no
-// launch of the daemon is given: this program's own copy of the method
-// config.Config.ReadPlanGuidance, which a checkout before the plan guidance lacks, for a
-// configuration that writes `plan_guidance` in a path's shape. Every refusal here names the path,
-// which the daemon's refusals do only for such a path: where the file writes `plan_guidance` in no
-// path's shape, they name the key alone. daemon-pane_test.go holds it to the daemon's at this
-// checkout, for a configuration that names the file in a path's shape.
 func readPlanGuidance(path string) ([]byte, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -151,19 +124,10 @@ func readPlanGuidance(path string) ([]byte, error) {
 	return contents, nil
 }
 
-// daemonHasKey is whether this checkout's daemon has the top-level key name: an entry of its key
-// table (config.ConfigReference) named so. A nested key of that name, such as a hook's `roles`,
-// stands under an entry's Nested and does not count. The program asks it for `models`, without
-// which no owner's launch of that daemon carries the models sentence (modelsFragmentCopy), and for
-// `plan_guidance`, without which no launch of that daemon carries a plan guidance.
 func daemonHasKey(name string) bool {
 	return slices.ContainsFunc(config.ConfigReference(), func(key config.ConfigKey) bool { return key.Name == name })
 }
 
-// modelsFragmentCopy is this program's copy of daemon.ModelsFragment for the deployment that
-// lists no model, as the rig lists none. Older checkouts lack that function; daemon-pane_test.go
-// holds each architect's addressing that carries the sentence, and a reviewer's that does not,
-// to the daemon's at this checkout.
 func modelsFragmentCopy() string {
 	return "This deployment lists no model, so a role of your plan names none and starts on the default model."
 }
@@ -178,16 +142,12 @@ func printPhase(role claim.Role) error {
 	return nil
 }
 
-// rigProject, rigRoot and rigChild are the claim `prompt` composes for: the rig's project, the
-// root issue of its tree, and a child issue under that root.
 const (
 	rigProject = "rig"
 	rigRoot    = "RIG-1"
 	rigChild   = "RIG-2"
 )
 
-// rigClaim is the claim `prompt` composes for: the rig's claim on the root issue of its tree
-// (root) or on a child issue under that root.
 func rigClaim(role claim.Role, root bool) (supervise.Claim, error) {
 	issue := rigChild
 	if root {
@@ -200,11 +160,6 @@ func rigClaim(role claim.Role, root bool) (supervise.Claim, error) {
 	return supervise.Claim{Token: token, Project: rigProject, Tree: rigRoot, Issue: issue, Role: role, Generation: 1}, nil
 }
 
-// guidedPrompt is the system prompt a launch of c starts with (rolePrompt, for repository and its
-// default branch, in a deployment that leaves `gates.design` unset), with the deployment's plan
-// guidance where guidance is not nil and c's launch is an owner's (ownsPlan): a blank line and the
-// daemon's copy of the file, its trailing newlines dropped, as runtime.ComposePrompt joins a part
-// after the addressing. Any other role's prompt is the prompt without it, byte for byte.
 func guidedPrompt(stateDir string, c supervise.Claim, repository ghrepo.Repository, defaultBranch string, guidance []byte) (string, error) {
 	prompt, err := rolePrompt(stateDir, rigProject, c, repository, defaultBranch, config.Gates{})
 	if err != nil {
@@ -216,13 +171,6 @@ func guidedPrompt(stateDir string, c supervise.Claim, repository ghrepo.Reposito
 	return prompt, nil
 }
 
-// printPrompt prints the system prompt a launch of role starts with (guidedPrompt), for the rig's
-// claim on the root issue of its tree (root) or on a child issue under it, in repo (`owner/name`)
-// whose default branch is defaultBranch, and nothing else: no newline is added, so the output is
-// the text of the claim's prompt file. Its addressing goes on as promptAddressing says, and a
-// guidanceFile that is not "" is the deployment's plan guidance, which an owner's prompt then ends
-// with. It is refused, before the file is read, by a checkout whose daemon has no key
-// plan_guidance, since no launch of that daemon carries one.
 func printPrompt(role claim.Role, root bool, repo, defaultBranch, guidanceFile string) error {
 	var guidance []byte
 	if guidanceFile != "" {
@@ -258,30 +206,12 @@ func printPrompt(role claim.Role, root bool, repo, defaultBranch, guidanceFile s
 	return err
 }
 
-// deploymentRolesLine is the sentence every owner is told after its addressing (ownsPlan), the
-// roles a step of its plan may name beside the roles its plan defines: Legion's five, each with the
-// type of its step, and that a role file of the issue's repository defines a role of its own, for a
-// repository whose role files define none, as the rig's do. It restates
-// daemon.DeploymentRolesFragment, since one program runs against each label's checkout of the
-// daemon module, and an older one declares that function otherwise or lacks it. It is that
-// function's sentence at the commit this file is part of, which daemon-pane_test.go holds it equal
-// to. A checkout whose daemon tells another, or none, is composed with that checkout's own copy of
-// this program.
 func deploymentRolesLine() string {
 	return "Legion's built-in step roles and their types: planner (planning), implementer (implementation), tester (testing), reviewer (review), acceptance (review); and a file .legion/roles/<role>.md of the issue's repository defines a role of its own."
 }
 
-// rigProductionCheck is the production check of the rig's deployment, which sets no
-// `production_check`: the tester, the role config's readProject gives a project that names no
-// such key. daemon-pane_test.go holds it to the key table's default.
 const rigProductionCheck = claim.RoleTester
 
-// checksProduction says whether this checkout's daemon has the project key `production_check`: a
-// nested key of its key table's entry `projects` (config.ConfigReference), where daemonHasKey reads
-// a top-level entry. Where it has the key, every architect is told the production check last in its
-// addressing (productionCheckLine). The key table holds no sign of that sentence itself, so a
-// checkout whose daemon has the key but tells no such sentence yet is composed here with the
-// sentence all the same.
 func checksProduction() bool {
 	for _, key := range config.ConfigReference() {
 		if key.Name != "projects" {
@@ -296,13 +226,6 @@ func checksProduction() bool {
 	return false
 }
 
-// productionCheckLine is the sentence every architect is told last in its addressing, after the
-// roles a step of its plan may name and, for the architect of a tree's root, after the design gate
-// steps: the project's `production_check` (check), the role that works the production check a
-// merge opens, or `off` for the empty role. It restates the daemon's daemon.ProductionCheckFragment,
-// since one program runs against each label's checkout of the daemon module, and an older one
-// lacks that function. It is that function's sentence at the commit this file is part of, which
-// daemon-pane_test.go holds it equal to.
 func productionCheckLine(check claim.Role) string {
 	word := string(check)
 	if word == "" {
@@ -311,56 +234,27 @@ func productionCheckLine(check claim.Role) string {
 	return "Production check: " + word + "."
 }
 
-// paneRequest is the claim a pane is launched for, and the rig's stand-ins for what the daemon
-// knows at boot. The pane's tree is its issue.
 type paneRequest struct {
-	Project string `json:"project"`
-	Issue   string `json:"issue"`
-	Role    string `json:"role"`
-	// StateDir stands for the daemon's state_dir, Workspace for the issue's workspace.
-	StateDir  string   `json:"stateDir"`
-	Workspace string   `json:"workspace"`
-	DaemonURL string   `json:"daemonUrl"`
-	EnvoyURL  string   `json:"envoyUrl"`
-	NATSURLs  []string `json:"natsUrls"`
-	// BootTokenFile is the rig's boot token file, the one its stand-in daemon checks.
-	BootTokenFile string `json:"bootTokenFile"`
-	// GHToken is the GitHub token the rig stands in for the claim's App token: it is rendered
-	// into the claim's gh bundle (runtime.GHConfigDir), the one directory of the repository's
-	// owner, which the pane's GH_CONFIG_DIR names, as the daemon's tmux runtime writes it at spawn;
-	// the pane's LEGION_GH_PATH is realGH's: GHPath when the rig names one, else the first gh on
-	// the daemon's PATH past its launcher directory, refused when that is a script, as the daemon
-	// resolves it at boot. "" is a daemon with no GitHub credential: no files, and no gh
-	// variable on the pane.
-	GHToken string `json:"ghToken"`
-	// Environ is the environment the daemon itself was started under, each entry NAME=value, as
-	// the caller's own `os.Environ()` spells it. The pane inherits it less the names Legion owns
-	// (tmux.PaneEnvironment), its PATH included, which is where the pane's PATH comes from.
-	Environ []string `json:"environ"`
-	// GHPath is the real gh the rig names for the pane, as an operator names one with
-	// LEGION_GH_PATH: its recording stand-in. "" is the daemon's own resolution, the first gh on
-	// the daemon's PATH past its launcher directory, refused when that is a script.
-	GHPath string `json:"ghPath"`
-	// SystemPrompt asks for the pane's system prompt, composed from the role prompts the daemon
-	// module embeds and written to the claim's prompt file under StateDir, as a pane's launch
-	// writes it (runtime.WriteSystemPrompt).
-	SystemPrompt bool `json:"systemPrompt"`
-	// Repository and DefaultBranch are the issue's repository (`owner/name`) and its default
-	// branch, rig-world.json's, the one source the stand-in's GitHub world reads too: the pane's
-	// addressing names them, and the gh bundle's one directory is the repository's owner. That
-	// branch is not `main`, since the skills tell a worker never to assume one.
-	Repository    string `json:"repository"`
-	DefaultBranch string `json:"defaultBranch"`
+	Project       string   `json:"project"`
+	Issue         string   `json:"issue"`
+	Role          string   `json:"role"`
+	StateDir      string   `json:"stateDir"`
+	Workspace     string   `json:"workspace"`
+	DaemonURL     string   `json:"daemonUrl"`
+	EnvoyURL      string   `json:"envoyUrl"`
+	NATSURLs      []string `json:"natsUrls"`
+	BootTokenFile string   `json:"bootTokenFile"`
+	GHToken       string   `json:"ghToken"`
+	Environ       []string `json:"environ"`
+	GHPath        string   `json:"ghPath"`
+	SystemPrompt  bool     `json:"systemPrompt"`
+	Repository    string   `json:"repository"`
+	DefaultBranch string   `json:"defaultBranch"`
 }
 
 type paneResponse struct {
-	// Env is the pane's whole environment: what it inherits from the daemon (Environ less the
-	// names Legion owns, tmux.PaneEnvironment) and every variable the runtime tells it, PATH
-	// included.
-	Env map[string]string `json:"env"`
-	// SystemPromptArgument is the pane's one --append-system-prompt argument, as shell text: the
-	// flag and the path of the file the prompt was written to; "" without SystemPrompt.
-	SystemPromptArgument string `json:"systemPromptArgument,omitempty"`
+	Env                  map[string]string `json:"env"`
+	SystemPromptArgument string            `json:"systemPromptArgument,omitempty"`
 }
 
 func pane() error {
@@ -383,17 +277,9 @@ func pane() error {
 		return errors.New("the request names no defaultBranch: the rig's world (rig-world.json) gives one")
 	}
 	owner := repository.Owner()
-	// What the pane inherits from the daemon: the daemon's own environment less the names Legion
-	// owns, which is the daemon's own answer (tmux.PaneEnvironment), run against each label's
-	// checkout of the daemon module. The daemon's PATH is in it, since a pane's PATH is the
-	// daemon's.
 	env := tmux.PaneEnvironment(req.Environ, req.StateDir)
 	ghRoot, gh := "", ""
 	if req.GHToken != "" {
-		// The rig's project serves one repository of one owner, so its bundle holds that owner's
-		// directory alone, where a daemon serving more holds a `<owner>/<repo>` directory beside
-		// it per sibling repository. The root is the daemon's own layout (runtime.GHConfigDir),
-		// and the files are the daemon's own renderings (writeGHBundle).
 		ghRoot = runtime.GHConfigDir(req.StateDir, token)
 		if err := writeGHBundle(ghRoot, owner, req.GHToken); err != nil {
 			return fmt.Errorf("write the claim's gh files: %w", err)
@@ -410,11 +296,6 @@ func pane() error {
 	if err != nil {
 		return err
 	}
-	// The launcher directory leads the pane's PATH, as it leads the daemon's own, which the
-	// daemon's boot refuses to start without (tmux.CheckLauncherFirst): on such a PATH this is
-	// the identity. It is this program's own copy of that rule, since the rig runs it against
-	// each label's checkout of the daemon module, an older one among them, whose runtime put the
-	// directory there itself.
 	env["PATH"] = workerbin.Path(env["PATH"], req.StateDir)
 	res := paneResponse{Env: env}
 	for _, variable := range variables {
@@ -429,11 +310,6 @@ func pane() error {
 	return json.NewEncoder(os.Stdout).Encode(res)
 }
 
-// writeGHBundle writes the claim's gh bundle under root for the repository's one owner, as the
-// daemon writes one directory of a bundle (ghconfig.Write): the root and the owner's directory
-// 0700, and the owner's two gh files, the daemon's own renderings, 0600, which is the claim's
-// alone to read. It is this program's own copy, since the daemon's writers take a pane user's
-// modes in this checkout and took none in an older label's, and one program runs against both.
 func writeGHBundle(root, owner, token string) error {
 	dir := ghconfig.Dir(root, owner)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -449,8 +325,6 @@ func writeGHBundle(root, owner, token string) error {
 		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
 			return err
 		}
-		// A file an earlier run of the rig left keeps its own mode through a write, so the mode
-		// is set after it.
 		if err := os.Chmod(file, 0o600); err != nil {
 			return err
 		}
@@ -458,14 +332,6 @@ func writeGHBundle(root, owner, token string) error {
 	return nil
 }
 
-// realGH is the real gh the pane is told as LEGION_GH_PATH: named, the gh the rig names (its
-// stand-in, as an operator's LEGION_GH_PATH is taken as given), else the daemon's resolution at
-// boot, the first executable gh on path past the launcher directory under stateDir, refused when
-// it is a script (daemon.RefuseScriptGH's rule). The launcher directory is passed over because
-// what it holds is the daemon's own `legion gh` wrapper, which would run `legion gh` again
-// (daemon's resolveTool), and that directory leads the daemon's PATH. It is this program's own
-// copy, since the rig runs it against each label's checkout of the daemon module, an older one
-// among them.
 func realGH(named, path, stateDir string) (string, error) {
 	if named != "" {
 		if info, err := os.Stat(named); err != nil || !filepath.IsAbs(named) || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
@@ -493,7 +359,6 @@ func realGH(named, path, stateDir string) (string, error) {
 	return "", fmt.Errorf("no gh on the daemon's PATH %q past its launcher directory: the daemon resolves the real gh every pane's `legion gh` runs at boot", path)
 }
 
-// firstBytes is up to n bytes from the start of path.
 func firstBytes(path string, n int) ([]byte, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -508,10 +373,6 @@ func firstBytes(path string, n int) ([]byte, error) {
 	return head[:read], nil
 }
 
-// rolePromptInputs is what a launch of c composes its prompt from: the paths of the role's prompt
-// files, snapshotted under stateDir, and its addressing (promptAddressing). They are the prompt of
-// a deployment with no instructions file and no experiment, whose roles run on Oh My Pi, a
-// backend whose launch is told no prompt part of its own.
 func rolePromptInputs(stateDir, project string, c supervise.Claim, repository ghrepo.Repository, defaultBranch string, gates config.Gates) (paths []string, addressing string, err error) {
 	composer, err := prompts.New(stateDir)
 	if err != nil {
@@ -528,8 +389,6 @@ func rolePromptInputs(stateDir, project string, c supervise.Claim, repository gh
 	return parts.RolePromptPaths, addressing, nil
 }
 
-// rolePrompt is the system prompt a launch of c starts with: the paths and the addressing that
-// rolePromptInputs gives, joined by joinedPrompt.
 func rolePrompt(stateDir, project string, c supervise.Claim, repository ghrepo.Repository, defaultBranch string, gates config.Gates) (string, error) {
 	paths, addressing, err := rolePromptInputs(stateDir, project, c, repository, defaultBranch, gates)
 	if err != nil {
@@ -538,14 +397,6 @@ func rolePrompt(stateDir, project string, c supervise.Claim, repository ghrepo.R
 	return joinedPrompt(paths, addressing)
 }
 
-// promptAddressing is c's addressing for repository and its default branch. An owner's addressing
-// (ownsPlan) goes on with the roles a step of its plan may name (deploymentRolesLine), then with
-// the models a role of its plan can name, those of a deployment that lists none
-// (modelsFragmentCopy), where the checkout's daemon has the key `models`; that of the architect of
-// a tree's root then with the design gate steps gates gives (config.Gates.Steps), and every
-// architect's ends with the production check of the rig's deployment (productionCheckLine,
-// rigProductionCheck) where the daemon has the key `production_check`, as workerSpawnSpec appends
-// them.
 func promptAddressing(project string, c supervise.Claim, repository ghrepo.Repository, defaultBranch string, gates config.Gates) (string, error) {
 	addressing, err := daemon.AddressingFragment(project, c, repository, defaultBranch, []string{repository.Owner()})
 	if err != nil {
@@ -566,10 +417,6 @@ func promptAddressing(project string, c supervise.Claim, repository ghrepo.Repos
 	return addressing, nil
 }
 
-// joinedPrompt is the text of the files at paths concatenated, with the newlines that end them
-// dropped, a blank line, then addressing. The join is this program's own copy of the daemon's
-// (runtime.ComposePrompt), since the rig runs it against each label's checkout of the daemon
-// module, an older one among them, which lacks it.
 func joinedPrompt(paths []string, addressing string) (string, error) {
 	var body strings.Builder
 	for _, path := range paths {
@@ -582,13 +429,6 @@ func joinedPrompt(paths []string, addressing string) (string, error) {
 	return strings.TrimRight(body.String(), "\n") + "\n\n" + addressing, nil
 }
 
-// systemPromptArgument writes the pane's system prompt (rolePrompt; the pane's tree is its issue)
-// to the claim's prompt file, as a pane's launch does, and answers the argument that names that
-// file. A tree's root architect is told the design gate steps of a deployment that gates no step
-// (`gates.design: off`, "Design gate steps: none."), since the rig's stand-in daemon serves its
-// acceptance and move back and no design gate. The write is this program's own copy of the
-// daemon's (runtime.WriteSystemPrompt), since the rig runs it against each label's checkout of the
-// daemon module, an older one among them, which lacks it.
 func systemPromptArgument(req paneRequest, token claim.Token, repository ghrepo.Repository) (string, error) {
 	prompt, err := rolePrompt(req.StateDir, req.Project, supervise.Claim{
 		Token: token, Project: req.Project, Tree: req.Issue, Issue: req.Issue, Role: claim.Role(req.Role), Generation: 1,
