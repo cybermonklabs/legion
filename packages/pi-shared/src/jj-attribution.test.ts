@@ -14,9 +14,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { LEGION_ROLES } from "@legion/contracts";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { hostTool } from "@legion/test-fixtures/host-tools";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
-import { gitBinary, jjBinary } from "@legion/test-fixtures/version-control-tools";
+import { jjBinary } from "@legion/test-fixtures/version-control-tools";
 import { LONGEST_TIMER_MS, settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import {
   exportJjSessionAttribution,
@@ -591,8 +592,10 @@ describe("exportJjSessionAttribution", () => {
       const isolated = versionControlEnvironment(path.join(root, "home"));
       const config = isolated.JJ_CONFIG;
       if (config === undefined) throw new Error("versionControlEnvironment set no JJ_CONFIG");
-      const git = JSON.stringify(await gitBinary(root)).replaceAll("\u007f", "\\u007f");
-      await appendFile(config, `git.executable-path = ${git}\n`);
+      const git = hostTool("git");
+      if (git === null) throw new Error("git is not on PATH");
+      const executable = JSON.stringify(git).replaceAll("\u007f", "\\u007f");
+      await appendFile(config, `git.executable-path = ${executable}\n`);
       const env: NodeJS.ProcessEnv = { PATH: process.env.PATH ?? "", ...isolated };
       const base = env.JJ_CONFIG;
       const { run: jj, ran } = countedJj(await jjBinary(root), env, COPIES_ROW_JJ_COMMANDS);

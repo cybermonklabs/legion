@@ -10,7 +10,7 @@ import {
   type LegionPhase,
 } from "@legion/contracts/legion-api";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
-import { skipWithout } from "@legion/test-fixtures/host-tools";
+import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
@@ -18,7 +18,7 @@ import {
   versionControlIdentity,
   versionControlNames,
 } from "@legion/test-fixtures/version-control-environment";
-import { gitBinary, jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
+import { jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 import {
   findHandoffReport,
   findPushedBranchHead,
@@ -840,9 +840,11 @@ restoreEnvironment([...versionControlNames, "PATH"]);
 
 async function isolatedHome(root: string): Promise<Record<string, string>> {
   const bin = path.join(root, "bin");
+  const gitPath = hostTool("git");
+  if (gitPath === null) throw new Error("git is not on PATH");
   await mkdir(bin);
   await symlink(await jjBinary(root), path.join(bin, "jj"));
-  await symlink(await gitBinary(root), path.join(bin, "git"));
+  await symlink(gitPath, path.join(bin, "git"));
   const isolated = {
     ...versionControlEnvironment(path.join(root, "home")),
     PATH: `${bin}:${process.env.PATH ?? ""}`,
