@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -12,8 +13,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -551,14 +554,8 @@ type PaneAnswers struct {
 // each line of the act relayed (paneuser.Relay), each entry named (paneuser.StepLog), and once the
 // act is over one line naming what it dropped.
 //
-// A helper that ends without its done line ended mid-act, which is the act's error; an act that
-// answers an error of its own is that error here, cut to paneuser.LineKept with the bytes cut
-// named (paneuser.CutError): the helper is the pane user's, which writes it as long as it likes,
-// and every caller logs it, wraps it or keeps it as a launch's failure; where the act's last token
-// request failed, that error carries the token callback's error too (failed). The exchange is
-// ordered, and a line out of its order, or one carrying what the act may not name (readable), ends
-// the act, naming the op and the line's kind, cut the same way, and never a token or anything else
-// the line carried.
+// The pane user's helper cannot report a typed Go error, and it may exit before reporting
+// any error at all. Only the daemon's token callback can tell the launch why its mint failed.
 //
 // Its callers in the daemon are this package's own acts: paneUserActs, and the boot gate
 // (pluginGate.verifyAsThePaneUser). It is exported because the round trip of this protocol
@@ -579,9 +576,9 @@ func PaneAct(ctx context.Context, host paneuser.Switch, op string, request any, 
 	})
 	switch {
 	case err != nil:
-		return paneuser.ActLine{}, err
+		return paneuser.ActLine{}, act.interrupted(err)
 	case !act.answered:
-		return paneuser.ActLine{}, fmt.Errorf("the %s helper ended before it answered", op)
+		return paneuser.ActLine{}, act.interrupted(fmt.Errorf("the %s helper ended before it answered", op))
 	case act.answer.Error != "" && boundPassed(ctx):
 		// A helper told to stop at the bound answers what its stop did, in its own words, which
 		// name no bound: the act failed because the bound passed.
@@ -636,6 +633,17 @@ func (a *paneActRun) failed(err error) error {
 		return err
 	}
 	return &actTokenError{act: err, token: a.tokenErr}
+}
+
+func (a *paneActRun) interrupted(err error) error {
+	if a.tokenErr != nil {
+		mint := appauth.LaunchFailure(a.tokenErr)
+		if errors.As(mint, new(*runtime.CredentialRefused)) || errors.As(mint, new(*runtime.CredentialWaits)) {
+			// The helper can fill the claim's error text limit with its own stderr.
+			return fmt.Errorf("%w: %w", mint, err)
+		}
+	}
+	return err
 }
 
 // actTokenError is an act's error that carries the error of the token callback it met (failed).

@@ -5,7 +5,8 @@ body: |-
   calls final) is held instead of failed: the claim stays launching, charged no launch failure,
   with the refusal as its `lastStartFailure`, and retries each minute. A transient mint failure
   waits for the launch backoff or GitHub's `Retry-After`, whichever is longer. Both rules also
-  apply to mints made as the pane user. An operator spawn returns 201 and keeps its task.
+  apply to mints made as the pane user, even if the helper exits before reporting the error.
+  An operator spawn returns 201 and keeps its task.
   For a launch without a valid start obligation (an operator spawn, the controller, or a
   relaunch without a new obligation), the one-hour limit starts at the first hold or wait. The
   claim fails on the first attempt at or after that hour that still gets a credential refusal
