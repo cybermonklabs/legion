@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -251,7 +252,7 @@ func loneCRInterruptTurnIDRefusal(turnID string) error {
 func loneCRDesignGateArtifactRefusal(published []issueDesignGateInput) error {
 	hasLoneCR := false
 	for index, gate := range published {
-		if gate.Step != retiredDecisionsStep && !slices.Contains(model.GatedStepsKnown, gate.Step) {
+		if gate.Step != inboxsql.RetiredDecisionsStep && !slices.Contains(model.GatedStepsKnown, gate.Step) {
 			return nil
 		}
 		if slices.ContainsFunc(published[:index], func(earlier issueDesignGateInput) bool { return earlier.Step == gate.Step }) {

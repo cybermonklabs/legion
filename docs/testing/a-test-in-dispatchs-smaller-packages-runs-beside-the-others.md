@@ -11,7 +11,7 @@ These packages of `packages/envoy` hold to [the rule above](a-test-in-a-package-
   `internal/dispatch/store/projectowners`,
   `internal/dispatch/textversions`;
 
-- `internal/cmdtest`, `internal/contracts`, `internal/integration`, `internal/pglisten`,
+- `internal/contracts`, `internal/integration`, `internal/pglisten`,
   `internal/textcheck`;
 
 - `natsversion`, `natsversion/cmd/natsfloor`.

@@ -218,6 +218,8 @@ function answerFor(
         item_blocks: 32768,
         ask_options: 8,
         ask_units: 32000,
+        ask_question_units: 1000,
+        approval_summary_units: 1000,
         event_body_units: 32000,
         request_bytes: 1048576,
         document_bytes: 1048576,
@@ -227,10 +229,14 @@ function answerFor(
       return response({ node: { kind: "issue", id: ISSUE }, edges: [] });
     case "GET /api/v1/lenses":
       return response(lensesBody());
-    // The Inbox's two lists, both empty: every line the summary prints from a row carries the
-    // row's own age, which the record must not date against the wall clock.
-    case "GET /api/v1/inbox":
-      return response([]);
+    // The Inbox's one read, empty: every line the summary prints from an entry carries the entry's
+    // own age, which the record must not date against the wall clock.
+    case "GET /api/v2/me/inbox":
+      return response({
+        items: [],
+        counts: { asks_waiting: 0, threads_unread: 0, needs_you: 0, by_type: {} },
+        total: 0,
+      });
     case "GET /api/v1/credential-requests":
       return response({ pending: [] });
     case "GET /api/v1/asks/open":

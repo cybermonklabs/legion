@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "embeddings.go",
         "ids.go",
+        "inbox_reader.go",
         "main.go",
         "plan.go",
         "report.go",
@@ -50,7 +51,7 @@ go_library(
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/legionclaim",
-        "//packages/envoy/pgdsn",
+        "//packages/envoy/pgdsn/pgdsnflag",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -70,6 +71,7 @@ go_test(
         "ask_nodes_test.go",
         "decision_step_tick_test.go",
         "expert_press_test.go",
+        "inbox_reader_test.go",
         "keyword_fill_test.go",
         "meaning_copies_test.go",
         "meaning_partitions_test.go",
@@ -93,7 +95,7 @@ go_test(
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
-        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/cipheroauth",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/answerswindow",
         "//packages/envoy/internal/dispatch/api",
@@ -103,6 +105,7 @@ go_test(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/inbox",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/metrics",
         "//packages/envoy/internal/dispatch/model",
