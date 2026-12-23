@@ -249,6 +249,10 @@ interface Harness {
   readonly logs: string[]
 }
 
+function withoutHandoffRecords(logs: readonly string[]): string[] {
+  return logs.filter((line) => !line.startsWith("recorded the handoff"))
+}
+
 async function harness(input: {
   readonly link: FakeModLink
   readonly sessionId?: () => string
@@ -1434,7 +1438,7 @@ test("in a terminal session, the oldest row held past the bound is no Send's, wh
     })
     append(rows.at(-1) ?? "")
     await Promise.resolve()
-    expect(session.logs).toEqual([
+    expect(withoutHandoffRecords(session.logs)).toEqual([
       expect.stringMatching(new RegExp(`\\brow-0\\b.*\\b${AWAITED_ROWS_MAX}\\b`)),
     ])
     expect(oldestEnded).toBe(true)
@@ -8265,11 +8269,14 @@ for (const [name, recovered] of [
     try {
       await acceptStarted.promise
       await session.recover()
-      expect(session.logs).toEqual([recoveryQueuedLine({ key })])
+      expect(withoutHandoffRecords(session.logs)).toEqual([recoveryQueuedLine({ key })])
       expect(modes).toEqual(["required"])
       releaseAccept.resolve()
       expect(await write).toBe(true)
-      await until("the waiting recovery's end", () => session.logs.length === 2)
+      await until(
+        "the waiting recovery's end",
+        () => withoutHandoffRecords(session.logs).length === 2,
+      )
       expect(mod.madeOf("session.message")).toHaveLength(1)
       session.observe({
         kind: "append",
@@ -8642,7 +8649,7 @@ for (const held of ["queued behind another Send", "waiting for its write"] as co
       else await until("the Send's write", () => lines.some((line) => line.messageId === MESSAGE))
       await session.recover()
       expect(requests.filter((request) => request.startsWith("recover"))).toEqual([])
-      expect(session.logs).toEqual([])
+      expect(withoutHandoffRecords(session.logs)).toEqual([])
     } finally {
       earlierTaken.resolve()
       writeTaken.resolve()

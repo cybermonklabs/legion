@@ -2286,9 +2286,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             state.uncover(key)
             takeByAnswer()
             await bridgeTake(state, key, bridgeWritten)
-            void syncedWrite({ report: { reason: "row_unsaved" }, delivery }).catch(
-              (reportError: unknown) => warn(replyWarning(delivery.id, reportError)),
-            )
+            void syncedWrite({
+              report: { reason: "row_unsaved" },
+              delivery,
+              actor: acceptingSessionId,
+            }).catch((reportError: unknown) => warn(replyWarning(delivery.id, reportError)))
             for (const address of pictures.shown) shownPictures.add(address)
             return "taken"
           }
@@ -2768,8 +2770,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     delivery: Pick<DispatchDelivery, "id" | "attempt">,
     report: InboxTakenReport,
   ): Promise<void> => {
-    await syncedWrite({ report, delivery })
-    await records.takenStatusPosted(handledAttemptKey(delivery.id, delivery.attempt))
+    const key = handledAttemptKey(delivery.id, delivery.attempt)
+    await syncedWrite({ report, delivery, actor: acceptedBy.get(key) ?? options.sessionId() })
+    await records.takenStatusPosted(key)
   }
 
   const answerByRecord = async (
