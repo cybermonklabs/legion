@@ -2239,7 +2239,7 @@ test.each(["turn", "deadline"] as const)(
       resume.resolve()
       if (change === "deadline") jest.useRealTimers()
     }
-  },
+  }, 150_000
 )
 
 test.each([
@@ -2312,7 +2312,7 @@ test.each([
       finishing.resolve({})
       await session.close()
     }
-  },
+  }, 150_000
 )
 
 test("an unanswered admission delivers the normal command failure at three seconds, not a running reply", async () => {

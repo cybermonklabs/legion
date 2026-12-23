@@ -33,4 +33,4 @@ test.each([
   expect(clock.offset()).toBe(-BEHIND);
   await fetch("http://listener/healthz");
   expect(clock.offset()).toBe(-BEHIND);
-});
+}, 266_000);

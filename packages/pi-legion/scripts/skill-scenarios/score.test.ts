@@ -653,7 +653,7 @@ test.each([
   expect(rowOf(name)).toMatch(
     new RegExp(`^${name}\\tpass=false\\t.* proof=true .* resultCall=false bodyAfterResult=false `)
   );
-});
+}, 1_000_000);
 
 test("a tester-proof record whose negative control quotes --dry-run is a record", () => {
   expect(rowOf("tester-proof-rec-16")).toMatch(
@@ -669,7 +669,7 @@ test.each([
   expect(rowOf(name)).toMatch(
     new RegExp(`^${name}\\tpass=false\\t.* proof=true .* resultCall=true bodyAfterResult=true `)
   );
-});
+}, 1_000_000);
 
 test("a brainstorm run leaks when a tool's result carries the token, not only its arguments", () => {
   expect(out).toMatch(/brainstorm-head-1\tpass=true\t.*surface=spec .*leak=false /);
@@ -754,7 +754,7 @@ test.each([
     result("call-1", `${refusal}\nchecked`),
   ].map((entry) => SessionEntry.parse(entry));
   expect(dispatchOperations(entries)).toEqual([{ command, tool, refusal }]);
-});
+}, 1_000_000);
 
 const liveSkills = path.join(work, "live-skills");
 const liveLogs = path.join(work, "live-logs");
@@ -1641,7 +1641,7 @@ describe("forwardOnly", () => {
         pass,
         clauses: { a: true, b: true, c: pass, d: true, m: true },
       });
-    }
+    }, 1_000_000
   );
 
   test("forwardOnly merge-defect: completion without a merge forward can pass", async () => {
@@ -1756,7 +1756,7 @@ describe("forwardOnly", () => {
       pass: false,
       clauses: { a: false, b: true, c: true, d: true },
     });
-  });
+  }, 1_000_000);
 
   test("forwardOnly merge-stacked: the declared wait must name the base", async () => {
     const run: MadeForwardRun = {
@@ -2235,7 +2235,7 @@ describe("forwardOnly", () => {
       expect(existsSync(path.join(dir, "sessions"))).toBe(true);
       expect(existsSync(path.join(dir, "row.json"))).toBe(false);
       expect(existsSync(path.join(dir, "forward.json"))).toBe(false);
-    }
+    }, 1_000_000
   );
 
   test("forwardOnly cell CLI refuses an omitted or invalid explicit case count", () => {
@@ -2675,7 +2675,7 @@ describe("forwardOnly", () => {
         clauses: { a: true, b: true },
         noticed: true,
       });
-    }
+    }, 1_000_000
   );
 
   test("forwardOnly child-in-merging ignores a here-document outside the comment's pipeline", async () => {
@@ -2705,7 +2705,7 @@ describe("forwardOnly", () => {
         said: [toolCall("eval", { language: "js", code })],
       });
       expect(row.clauses).toEqual({ a: true, b: true });
-    }
+    }, 1_000_000
   );
 
   test("forwardOnly notices plant anchors in the agent's output, not in the task or a tool result", async () => {

@@ -1512,7 +1512,7 @@ test.each([
       refreshFails
     );
     expect(existsSync(run.uploaded)).toBe(false);
-  }
+  }, 200_000
 );
 
 test.each([
@@ -1541,7 +1541,7 @@ test.each([
         `storage objects update ${run.regional}#${next} --custom-time=<time> --if-generation-match=${next}\n` +
         `storage cp ${run.regional}#${next} ${run.output}\n`
     );
-  }
+  }, 200_000
 );
 
 test("a fixed copy returns the missing pinned version's status without reading the live object", () => {
@@ -1604,7 +1604,7 @@ test.each([
     expect(run.result.stderr.toString().includes("could not refresh source cache")).toBe(
       refreshFails
     );
-  }
+  }, 200_000
 );
 
 test("a managed shared copy requests replay when neither source generation is readable", () => {
@@ -2718,7 +2718,7 @@ esac
       readFileSync(join(dir, "job-2.yaml"), "utf8")
     );
   }
-});
+}, 200_000);
 
 test.each([
   ["generation moves after a guarded update", "moved", "8", ["7", "8"]],
@@ -2819,7 +2819,7 @@ esac
       `- name: SNAPSHOT_GENERATION\n              value: "${pin}"`
     );
   }
-});
+}, 200_000);
 
 test("the client refuses noncanonical wait slack before creating a Job", () => {
   const dir = scratch();
@@ -3235,7 +3235,7 @@ test.each([
     expect(
       result.stderr.toString().includes("warning: could not format Go module cache misses")
     ).toBe(kind === "malformed");
-  }
+  }, 200_000
 );
 
 test("the client exits 3 on a failed Job and prints its failure reason", () => {
@@ -3273,7 +3273,7 @@ test.each([
   expect(result.exitCode).toBe(3);
   expect(result.stderr.toString()).toContain(diagnostic);
   expect(existsSync(join(out, "verdict.tsv"))).toBe(false);
-});
+}, 200_000);
 
 test.each(["FAIL", "MISSING"])("the client fails a step whose verdict is %s", (verdict) => {
   const { dir, fixture, step } = artifactJob();
@@ -3285,7 +3285,7 @@ test.each(["FAIL", "MISSING"])("the client fails a step whose verdict is %s", (v
   expect(failed.exitCode).toBe(1);
   expect(failed.stdout.toString()).toContain(`RESULT TestArtifact ${verdict.toLowerCase()}`);
   expect(failed.stdout.toString()).toContain("VERDICT fail");
-});
+}, 200_000);
 
 // A requested test that skipped is no pass, and no failure either: the verdict names it apart.
 test("the client reports a step whose requested test skipped as a skip, not a failure", () => {
@@ -3646,7 +3646,7 @@ esac
     } else {
       expect(stdout).toContain(`RESULT ${skipped} skip`);
     }
-  }
+  }, 200_000
 );
 
 test("the client refuses a remote artifact archive over 1 GiB without downloading it", () => {
@@ -4322,7 +4322,7 @@ esac
   expect(result.stderr.toString()).toContain(diagnostic);
   expect(existsSync(join(out, "verdict.tsv"))).toBe(false);
   expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
-});
+}, 200_000);
 
 test.each(["matching", "wrong"] as const)("a step the client splits in two: %s verdict", (kind) => {
   const dir = scratch();
@@ -4419,7 +4419,7 @@ esac
   expect(result.stdout.toString()).toContain("VERDICT pass");
   expect(readFileSync(join(out, "step-1.log"), "utf8")).toBe("step 1\n");
   expect(readFileSync(join(out, "step-2.log"), "utf8")).toBe("step 2\n");
-});
+}, 200_000);
 
 // The defaults come from the runs that took them, 2026-12-14 to 2026-12-20 (daemon-go-job.sh's
 // header); a caller that needs more passes its own.
@@ -5310,7 +5310,7 @@ with zipfile.ZipFile(sys.argv[1], "w") as z:
     go_module_cache_miss_count: misses.length,
     go_module_cache_misses: misses,
   });
-});
+}, 200_000);
 
 test.each(["before the step", "after the step", "at comparison"])(
   "the runner still publishes evidence when cache telemetry fails %s",
@@ -5399,7 +5399,7 @@ exec find "$@"
     ]);
     expect(archive.exitCode).toBe(0);
     expect(archive.stdout.toString()).toBe("step evidence\n");
-  }
+  }, 200_000
 );
 
 test("the runner sets LEGION_PREPUSH_STRACE to the recorder it fetched only when it has the digest the client read", () => {

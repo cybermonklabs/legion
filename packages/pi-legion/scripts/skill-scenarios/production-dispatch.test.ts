@@ -122,7 +122,7 @@ test.each([408])("a read answered %i is read again", async (status) => {
   expect((await dispatch.artifactText("art-1")).markdown).toBe("x");
   expect(sent).toHaveLength(2);
   expect(waits).toEqual([1000]);
-});
+}, 65_000);
 
 test("a path below a git or jj checkout names the checkout; a path outside names none", () => {
   const git = dir("git-checkout");

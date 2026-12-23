@@ -98,7 +98,7 @@ test.each(["dispatch-doc-links.sh", "whole-text-input-production.sh"])(
     expect(result.status).toBe(42);
     expect(result.out).toContain('"tool":"vite"');
     expect(result.out).not.toContain('"tool":"playwright"');
-  }
+  }, 200_000
 );
 
 // The stand-in manager records the scope request and executes its command, so this checks the
@@ -151,7 +151,7 @@ test.each(["max", "", "17179869184"])(
     expect(result.buildLog).toContain(
       "a systemd user manager or a container limited to at most 8 GiB"
     );
-  }
+  }, 200_000
 );
 
 test("live-stop reports a failed bounded build instead of retrying without its bound", () => {

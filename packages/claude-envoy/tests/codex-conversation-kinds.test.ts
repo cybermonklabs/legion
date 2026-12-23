@@ -554,7 +554,7 @@ describe("the Codex conversation while a viewer watches", () => {
       if (row.reasoning !== undefined)
         expect(message.parts).toEqual([{ type: "reasoning", text: row.reasoning }])
     }
-  })
+  }, 150_000)
 
   test("publishes every row once in rollout order with stable ids", () => {
     const frames = rowFrames(live)
@@ -670,7 +670,7 @@ test.each(legacyContexts)(
         ],
       },
     })
-  },
+  }, 150_000
 )
 
 test("shows no row for an older rollout's unannotated words a person typed: its completed item is the visible copy", async () => {
@@ -849,7 +849,7 @@ test.each(bundledInstructions)(
       else if (marker === undefined) throw new Error(`the words of ${kind} hold no marker`)
       else expect(shown).toContain(marker)
     }
-  },
+  }, 150_000
 )
 
 // Codex 0.154.0 builds every user-role item of a full context into one message too
@@ -1216,7 +1216,7 @@ test.each(pictureNotes)(
       { id: "e:picture-note-input:1", parts: [codexContext, { type: "text", text: shown }] },
       { id: "picture-note", parts: [{ type: "text", text: "Look at this." }] },
     ])
-  },
+  }, 150_000
 )
 
 test("keeps words a person typed as theirs though they read as Codex's note for the picture they attach", async () => {
@@ -1521,7 +1521,7 @@ test.each(cardEndings)(
         ],
       },
     ])
-  },
+  }, 150_000
 )
 
 // A whole card a person typed or pasted has no record of the plugin's that holds its text and
@@ -1549,7 +1549,7 @@ test.each(typedCards)(
     expect(shownRows(frames)).toEqual([
       { id: "typed-card", parts: [{ type: "text", text: words }] },
     ])
-  },
+  }, 150_000
 )
 
 /** The message rows, by Dispatch tag, id and parts, of one hook context that took `items` out of
@@ -1610,7 +1610,7 @@ test.each(pastedCards)(
         ],
       },
     ])
-  },
+  }, 150_000
 )
 
 // Two Sends the hook delivered at once are two rows, each with its own tag, though the first one's
@@ -1713,7 +1713,7 @@ test.each(cutCards)(
         ],
       },
     ])
-  },
+  }, 150_000
 )
 
 // The start of a cut card and its last line are words a person can paste too: with no record of
@@ -1765,7 +1765,7 @@ test.each(longMessages)(
         ],
       },
     ])
-  },
+  }, 150_000
 )
 
 /** Codex's permissions instructions for a workspace-write session with two writable roots and
@@ -1815,5 +1815,5 @@ test.each(permissionsKinds)(
       ["e:permissions", { type: "text", text: hidden }],
       ["e:later", { type: "text", text: "Never open [local path]/id_ed25519." }],
     ])
-  },
+  }, 150_000
 )

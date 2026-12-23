@@ -9,10 +9,10 @@ ln -s "$TEST_SRCDIR/$BUN_CAP_TEST_BUN" "$runfiles/bun"
 ln -s "$TEST_SRCDIR/$BUN_CAP_TEST_CHECKER" "$runfiles/check"
 printf 'test\nbun test --timeout 80000\n' > "$runfiles/script"
 ln -s "$TEST_SRCDIR/_main/bazel/bun/case-caps.ts" "$runfiles/_main/bazel/bun/case-caps.ts"
-ln -s "$TEST_SRCDIR/_main/bazel/bun/case-table-title.ts" "$runfiles/_main/bazel/bun/case-table-title.ts"
 runner="$TEST_SRCDIR/_main/bazel/bun/runner.sh"
 printf '%s\t2\n' '["pkg/mixed.test.ts","controltitle"]' \
   '["pkg/mixed.test.ts","dollar $afalse","body"]' \
+  '["pkg/mixed.test.ts","getter first"]' \
   '["pkg/mixed.test.ts","nested","seeded"]' > "$runfiles/_main/fragment.tsv"
 cat > "$runfiles/_main/pkg/mixed.test.ts" <<'EOF'
 import { beforeAll, describe, test } from 'bun:test';
@@ -22,15 +22,20 @@ describe('nested', () => {
   test.each(['seeded'])('%s', async () => {
     if (!ready) throw new Error('the retained hook never completed');
     await Bun.sleep(180);
-  });
+  }, 2000);
   test('new native timeout', () => Bun.sleep(180));
   test('new reported timeout', {timeout: 2000}, () => Bun.sleep(180));
   test('premature exit', () => process.exit(0));
 });
-describe.each([[{a: null, b: false}], [{a: "another", b: true}]])('dollar $a:$b', () => {
-  test('body', () => Bun.sleep(180));
+describe.each([[{a: null, b: false}]])('dollar $a:$b', () => {
+  test('body', () => Bun.sleep(180), 2000);
 });
-test.each([["control\vtitle"], ["different title"]])('%s', () => Bun.sleep(180));
+test.each([["control\vtitle"], ["new unlisted table row"]])('%s', () => Bun.sleep(180), 2000);
+let reads = 0;
+test.each([[{ get name() { return ++reads === 1 ? "first" : "second"; } }]])("getter $name", async () => {
+  if (reads !== 1) throw new Error(`native registration should read the getter once, got ${reads}`);
+  await Bun.sleep(180);
+}, 2000);
 EOF
 
 run() (
@@ -45,34 +50,22 @@ run dollar --test-name-pattern '^dollar \$afalse body$'
 grep -F 'name="dollar $afalse"' "$scratch/dollar.xml"
 run control --test-name-pattern '^control.title$'
 grep -F 'name="controltitle"' "$scratch/control.xml"
+run getter --test-name-pattern '^getter '
+grep -F 'name="getter first"' "$scratch/getter.xml"
 
-# Get expected labels from the pinned Bun itself. No case in the fixture may run.
-title_status=0
-TITLE_EXPECTED="$scratch/emulated.json" "$runfiles/bun" test \
-  "$TEST_SRCDIR/_main/bazel/bun/case-table-title.fixture.ts" --test-name-pattern='^$' \
-  --reporter=junit "--reporter-outfile=$scratch/native-titles.xml" || title_status=$?
-[ "$title_status" -eq 1 ]
-python3 - "$scratch" <<'PY'
-import json
-import sys
-import xml.etree.ElementTree as ET
-from pathlib import Path
+(
+  cd "$runfiles/_main/pkg"
+  "$runfiles/bun" test mixed.test.ts --timeout=100 --test-name-pattern '^getter ' \
+    --reporter=junit "--reporter-outfile=$scratch/native-getter.xml"
+)
+grep -F 'name="getter first"' "$scratch/native-getter.xml"
 
-root = Path(sys.argv[1])
-report = ET.parse(root / "native-titles.xml").getroot()
-assert report.tag == "testsuites" and report.get("name") == "bun test" and report.get("failures") == "0"
-expected = json.loads((root / "emulated.json").read_text())
-native = {}
-for suite in report.findall("./testsuite/testsuite"):
-    rows = suite.findall("testcase")
-    assert all(row.find("skipped") is not None and row.get("time") == "0" for row in rows)
-    native[suite.attrib["name"]] = [row.attrib["name"] for row in rows]
-assert native.keys() == expected.keys()
-for suite, titles in native.items():
-    assert titles == expected[suite], (suite, titles, expected[suite])
-assert sum(map(len, native.values())) == int(report.attrib["tests"]) > 500
-print(f"native Bun agrees with all {report.attrib['tests']} generated titles")
-PY
+if run new-table --test-name-pattern '^new unlisted table row$' > "$scratch/new-table.log" 2>&1; then
+  echo 'a newly added table row inherited a listed case allowance' >&2
+  exit 1
+fi
+grep -F 'new unlisted table row' "$scratch/new-table.xml"
+grep -F 'Bun command default' "$scratch/new-table.log"
 
 if run native --test-name-pattern 'new native timeout' > "$scratch/native.log" 2>&1; then
   echo 'native Bun accepted an unlisted case that crossed its default' >&2

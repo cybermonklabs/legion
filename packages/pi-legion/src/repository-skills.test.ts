@@ -87,7 +87,7 @@ test.each([
   } finally {
     skills.dispose();
   }
-});
+}, 300_000);
 
 test("a later write names its own directories, and dispose removes every directory a write made", () => {
   const skills = new RepositorySkills(path.join(work, "dispose"));

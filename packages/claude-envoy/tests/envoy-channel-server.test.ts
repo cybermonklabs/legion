@@ -1206,7 +1206,7 @@ test.each(CUT_READS)(
     const read = agentStreamCard(card?.content ?? "")
     expect(read?.message?.body).toBe(held)
     expect(read?.message?.notes).toEqual(notes)
-  },
+  }, 120_000
 )
 
 // Codex's channel writes each card to the session's inbox (`codexCardNotifier`), naming the
@@ -1238,7 +1238,7 @@ test.each(CUT_READS)(
     const read = agentStreamCard(card?.content ?? "")
     expect(read?.message?.body).toBe(held)
     expect(read?.message?.notes).toEqual(notes)
-  },
+  }, 120_000
 )
 
 test("a /clear returns an accepted Aside while Claude Code is loading its pictures", async () => {

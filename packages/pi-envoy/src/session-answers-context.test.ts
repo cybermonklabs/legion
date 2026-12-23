@@ -251,7 +251,7 @@ test.each([false, true])(
       withoutCommand ? undefined : [skill, ask, sent(sessionAnswersFailureLine(reason))]
     );
     expect(told).toEqual([[reason, !withoutCommand]]);
-  }
+  }, 266_000
 );
 
 // The tool result quotes the marker: it is conversation, not a list another copy appended.
@@ -2295,7 +2295,7 @@ test.each([false, true])(
     expect(JSON.stringify(after)).not.toContain(takenSend.text);
     expect(JSON.stringify(after)).not.toContain("every item an earlier list showed was withdrawn");
     expect(after?.at(-1)).toBe(grepResult);
-  }
+  }, 266_000
 );
 
 test("Stop filtering a stored delta does not repeat its earlier invalidation", async () => {
@@ -3151,7 +3151,7 @@ test.each(["current image", "history image", "per-request notice"])(
     );
     expect(side).toEqual([...defined(main), reply, sideTurnNotice, ...history, sidePrompt]);
     expect(recordedFor(session)).toHaveLength(records);
-  }
+  }, 266_000
 );
 
 test("a request-local user suffix cannot hide a side turn from the handlers", async () => {
@@ -3230,7 +3230,7 @@ test.each([true, false])(
       ).toEqual([...defined(main), ...own]);
     }
     expect(recordedFor(session)).toHaveLength(records);
-  }
+  }, 266_000
 );
 
 // Oh My Pi's handoff runs while the session reads as compacting. A compaction that starts after

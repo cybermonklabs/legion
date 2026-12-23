@@ -74,7 +74,7 @@ test.each([
   expect(r.output).toContain("no record document for 2026-12-10");
   expect(r.output).toMatch(/^UNKNOWN: no record document of project REC from 2026-12-10 to /m);
   expect(r.code).toBe(2);
-});
+}, 120_000);
 
 test("a block that cannot be parsed makes its day document unreadable, named, never empty", async () => {
   const records = recordsOf(SHADOW);

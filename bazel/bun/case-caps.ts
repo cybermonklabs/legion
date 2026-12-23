@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { relative } from "node:path";
 import * as native from "bun:test";
-import { junitTitle, tableTitle } from "./case-table-title";
 
 type Registration = (...args: unknown[]) => unknown;
 const MODES = ["skip", "todo", "failing", "only", "concurrent", "serial"];
@@ -18,6 +17,10 @@ let activeScope: ScopeCaps | undefined;
 const path = process.env.LEGION_BUN_CAP_FILE;
 const root = process.env.LEGION_BUN_CAP_ROOT;
 if (!path || !root) throw new Error("Bun case caps: no declared cap fragment or workspace");
+
+// Match JUnit's spelling for ordinary registrations. Bun owns table titles.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: C0 characters that Bun drops from XML.
+const NON_XML_CONTROLS = /[\x00-\x08\x0b\x0c\x0e-\x1f]/g;
 const capText = path === "default" ? "" : readFileSync(path, "utf8");
 
 function readFileCaps(file: string): ScopeCaps | undefined {
@@ -70,7 +73,7 @@ function enterFile(): void {
 function scoped(title: string, callback: Registration): Registration {
   return function (this: unknown, ...args) {
     const parent = activeScope;
-    activeScope = parent?.children.get(junitTitle(title));
+    activeScope = parent?.children.get(title.replace(NON_XML_CONTROLS, ""));
     try {
       return Reflect.apply(callback, this, args);
     } finally {
@@ -84,7 +87,7 @@ function timeoutFor(title: unknown, options: unknown) {
   if (object && ("retry" in object || "repeats" in object || "repeat" in object)) {
     throw new Error(`Bun case caps: retry and repeat are not allowed (${activeFile}: ${title})`);
   }
-  const cap = typeof title === "string" ? activeScope?.cases.get(junitTitle(title)) : undefined;
+  const cap = typeof title === "string" ? activeScope?.cases.get(title.replace(NON_XML_CONTROLS, "")) : undefined;
   if (cap === undefined) return options;
   const given = typeof options === "number" ? options : (object as {timeout?: number} | undefined)?.timeout;
   const timeout = typeof given === "number" && given > 0 ? Math.min(given, cap) : cap;
@@ -118,51 +121,15 @@ function wrap(fn: Registration, describe: boolean): Registration {
     });
   }
   Object.defineProperty(wrapped, "each", {
-    value: (rows: unknown[]) => (title: string, second: unknown, third?: unknown) => {
-      const each = Reflect.get(fn, "each");
-      const body = (typeof second === "function" ? second : third) as Registration;
-      const options = typeof second === "function" ? third : second;
-      if (!capText) return each.call(fn, rows)(title, body, timeoutFor(undefined, options));
-      enterFile();
-      if (!activeScope || typeof title !== "string" || !Array.isArray(rows) || (!describe && !activeScope.cases.size)) {
-        return each.call(fn, rows)(title, body, timeoutFor(describe ? undefined : title, options));
-      }
-      const names = rows.map((row, index) => tableTitle(title, row, index));
-      if (describe) {
-        // Bun collects table describes in row order. Keep its original title and
-        // callbacks' arguments; the matching title only selects the child cap map.
-        const parent = activeScope;
-        let index = 0;
-        const collect = function (this: unknown, ...values: unknown[]) {
-          const previous = activeScope;
-          activeScope = parent.children.get(junitTitle(names[index++]));
-          try {
-            return Reflect.apply(body, this, values);
-          } finally {
-            activeScope = previous;
-          }
-        };
-        Object.defineProperty(collect, "length", { value: body.length });
-        return each.call(fn, rows)(title, collect, timeoutFor(undefined, options));
-      }
-      const timeouts = names.map((name) => timeoutFor(name, options));
-      if (timeouts.every((timeout) => Object.is(timeout, timeouts[0]))) {
-        return each.call(fn, rows)(title, body, timeouts[0]);
-      }
-      for (const [index, row] of rows.entries()) {
-        if (!title.includes("%#")) {
-          each.call(fn, [row])(title, body, timeouts[index]);
-          continue;
-        }
-        const name = names[index];
-        // An individual native table would restart %# at 0. Prepend the complete
-        // title and preserve residual callback arity, including Bun's done argument.
-        const call = function (this: unknown, _name: string, ...values: unknown[]) {
-          return Reflect.apply(body, row, values);
-        };
-        Object.defineProperty(call, "length", { value: body.length + 1 });
-        each.call(fn, [[name, ...(Array.isArray(row) ? row : [row])]])("%s", call, timeouts[index]);
-      }
+    value: (...rows: unknown[]) => {
+      const register = Reflect.apply(Reflect.get(fn, "each"), fn, rows) as Registration;
+      return (...args: unknown[]) => {
+        // The source declares a single native timeout for the table. Passing its
+        // values through untouched lets Bun evaluate each title exactly once.
+        const options = typeof args[1] === "function" ? args[2] : args[1];
+        timeoutFor(undefined, options);
+        return register(...args);
+      };
     },
   });
   return wrapped;

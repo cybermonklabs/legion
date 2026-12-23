@@ -695,7 +695,7 @@ test.each(["the issue's artifact ID", "the results read"])(
     expect(result.exitCode).toBe(1);
     expect(result.stderr.toString()).toContain("captured Verification text");
     expect(existsSync(output)).toBe(false);
-  }
+  }, 2_165_000
 );
 
 test("a declared task phase that contradicts the case moment is refused", () => {

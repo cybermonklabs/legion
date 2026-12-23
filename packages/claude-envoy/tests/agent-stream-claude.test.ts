@@ -621,7 +621,7 @@ test.each([
     },
   ])
   expect(messages({ ...live.replay(), frames: live.published })).toEqual(kept)
-})
+}, 150_000)
 
 // A card whose body the session could not read whole still delivers the message: its body part is
 // the part the event carried, and the note that says so travels as a part of its own.
@@ -795,7 +795,7 @@ test.each([
       { id: "row-card", origin: "Envoy message from architect-session", role: "event" },
     ])
     expect(read[0]).not.toHaveProperty("sender")
-  },
+  }, 150_000
 )
 
 // The card the mod wrote as a row and stamped with the Dispatch message it delivers is read twice:
@@ -1176,7 +1176,7 @@ test.each([
       ],
     ])
     expect(JSON.stringify(live.published)).not.toContain("<local-command-")
-  },
+  }, 150_000
 )
 
 /** A row of a `!` command as the mod relays it: door `command`, a `user` row whose one text block
@@ -1260,7 +1260,7 @@ test.each(commandShapes)(
       ["u:row-sdk", "user", words],
       [`${ownKind}:row-own`, "user", ownText],
     ])
-  },
+  }, 150_000
 )
 
 // In a Legion pane the bridge hands Claude Code its tasks, and the input it relays, as SDK
@@ -1379,7 +1379,7 @@ test.each([
     expect(JSON.stringify(live.published)).not.toMatch(
       /<\/?(?:bash-|persisted-output>|pasted_content)/,
     )
-  },
+  }, 150_000
 )
 
 // Claude Code's own view reads a value that starts with a pasted block for each whole block in
@@ -1433,7 +1433,7 @@ test.each([
         ],
       ],
     ])
-  },
+  }, 150_000
 )
 
 // A `!` command can print far more than a row of the page holds, and the row Claude Code writes
@@ -1598,7 +1598,7 @@ test.each(quotedTags)(
       ["u:row-sent", "user", "dispatch-sent", [{ text: words, type: "text" }]],
       ["u:row-unsubmitted", "user", undefined, [{ text: words, type: "text" }]],
     ])
-  },
+  }, 150_000
 )
 
 // A Send's row is tagged with the Dispatch message it is (`tagFor`), so whatever its words look
@@ -1721,7 +1721,7 @@ test.each([
       ],
     ])
     expect(stringsIn(live.published).filter((text) => CONTROL_BYTE.test(text))).toEqual([])
-  },
+  }, 150_000
 )
 
 // Claude Code writes a `!` command's line after whatever the person put before it in the
@@ -1886,7 +1886,7 @@ test.each(["ordinary", "recovered"] as const)(
         finishing.resolve({})
       }
     }
-  },
+  }, 150_000
 )
 
 // A run whose `$.command.run` has not been answered has written no row of its own yet, so a row
@@ -2132,7 +2132,7 @@ test.each([
 
   expect(messages(live.replay()).map((message) => message.id)).toEqual(["u:row-picture"])
   expect(JSON.stringify(live.published)).not.toContain("/work/")
-})
+}, 150_000)
 
 // The person's origin by the prompt door is one case, to show that what the row's blocks are
 // decides, not the door or origin the row arrives by.
@@ -2193,7 +2193,7 @@ test.each([
       ],
     ])
     expect(JSON.stringify(live.published)).not.toContain("/work/")
-  },
+  }, 150_000
 )
 
 test.each([
@@ -2229,7 +2229,7 @@ test.each([
       { dispatchMessageId: undefined, id: "u:row-typed", parts: content, role: "user" },
     ])
     expect(messages(live.replay())).toEqual(shown)
-  },
+  }, 150_000
 )
 
 // The picture-note check reads the whole text of each block of every untagged `isMeta` row, live
@@ -2269,7 +2269,7 @@ test.each([
     const said = shown[0]?.parts.findLast((part) => part.type === "text")
     expect(said?.type === "text" ? said.text.slice(0, 20) : "").toBe(words.slice(0, 20))
     expect(took).toBeLessThan(1_000)
-  },
+  }, 150_000
 )
 
 // A line a person types at the terminal while a turn is running reaches the view by the

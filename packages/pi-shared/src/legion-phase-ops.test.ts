@@ -250,7 +250,7 @@ test.each([40, 64])("a merger reports %i-character GitHub commits", async (lengt
     })
   ).rejects.toThrow("Only the merger");
   expect(control.routes).toEqual([]);
-});
+}, 210_000);
 
 test.each(["done", "verifying"] as const)(
   "the tool prepares a phase completion without check_opened_at in %s",
@@ -281,7 +281,7 @@ test.each(["done", "verifying"] as const)(
       ).rejects.toThrow("check_opened_at");
       expect(fresh.routes).toEqual([]);
     }
-  }
+  }, 210_000
 );
 
 test("a look's report refuses here only what no state decides", async () => {
@@ -1534,7 +1534,7 @@ test.each([
         ? { planRating: rating.plan_rating, planReason: rating.plan_reason }
         : {}),
     });
-  }
+  }, 210_000
 );
 
 // A root architect's call is refused for its own fields as any session's is, before any request:

@@ -796,7 +796,7 @@ describe("the texts a command becomes", () => {
     expect(completedShellOutput(report, sent)).toBe(expected);
     const withheld = shellCommandWithheldReport(report);
     expect(completedShellOutput(withheld, sent)).toBe(`${expected}\n\n${withheldNotice}`);
-  });
+  }, 266_000);
 
   // Every surface this text reaches reads it as Markdown, so output nobody fenced is read as
   // whatever it looks like: this diff's `---` line is a heading and its `*` an emphasis mark.

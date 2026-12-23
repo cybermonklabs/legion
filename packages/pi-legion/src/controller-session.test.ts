@@ -458,7 +458,7 @@ test.each([false, true])(
     } finally {
       run.stopSink();
     }
-  }
+  }, 300_000
 );
 
 /**

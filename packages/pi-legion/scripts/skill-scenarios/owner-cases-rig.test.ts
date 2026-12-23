@@ -501,7 +501,7 @@ describe("run_owner_cases", () => {
         `skill-scenarios: owner-cases-run.ts: the staged case of infra6680 ${said}`
       );
       expect(existsSync(path.join(refused.R, "case"))).toBe(false);
-    }
+    }, 300_000
   );
 });
 

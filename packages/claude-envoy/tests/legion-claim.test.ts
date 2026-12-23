@@ -173,7 +173,7 @@ test.each(["project folder", "transcript"] as const)(
     } finally {
       stop.abort()
     }
-  },
+  }, 120_000
 )
 
 test("registers once the transcript exists, claims the claim token's role soft, says ready, and says it again on a regain", async () => {
@@ -397,7 +397,7 @@ test.each([
             : "/v1/roles/set-if-holder",
         ],
   )
-})
+}, 120_000)
 
 // The pane's claim can land and still hand over none of the messages of the session it replaces;
 // the listener says so in the answer's warnings, and the pane's log holds each, naming the role and

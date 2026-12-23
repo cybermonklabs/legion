@@ -75,7 +75,7 @@ describe("attributionInputs", () => {
         ...(workspace === undefined ? {} : { LEGION_WORKSPACE: workspace }),
       }).repository
     ).toBeUndefined();
-  });
+  }, 300_000);
 
   // The daemon sets LEGION_ISSUE for every pane; it sets LEGION_ISSUE_TRAILER only for an issue
   // whose repository the deployment names. A caller reading LEGION_ISSUE would stamp a Dispatch

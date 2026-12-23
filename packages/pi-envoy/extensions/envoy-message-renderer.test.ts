@@ -197,7 +197,7 @@ describe("an envoy-message card's rows", () => {
       `+${"-".repeat(28)}+`,
     ];
     expect(rows("envoy:\n  summary: hi", 30, host)).toEqual(expected);
-  });
+  }, 266_000);
 
   test.each([5, 7, 12, 40])("wraps wide text within a %i-column card", (width) => {
     const content = `${"a".repeat(50)} 漢字漢字漢字漢字漢字漢字 short words`;
@@ -208,7 +208,7 @@ describe("an envoy-message card's rows", () => {
       .map((row) => row.slice(1, -1))
       .join("");
     expect(text.replaceAll(" ", "")).toBe(`envoy-message${content.replaceAll(" ", "")}`);
-  });
+  }, 266_000);
 
   test("keeps spaces inside an unwrapped line", () => {
     expect(rows("two short words", 200)).toContain(boxed("two short words", 198));
@@ -218,7 +218,7 @@ describe("an envoy-message card's rows", () => {
     const drawn = rows("one two three", width);
     expect(drawn.map((row) => Bun.stringWidth(row))).toEqual(drawn.map(() => width));
     expect(drawn.join("").replaceAll(" ", "")).toBe("envoy-messageonetwothree");
-  });
+  }, 266_000);
 
   test("start an indented word that fits no row after its indent on the first row, with no blank row before it", () => {
     // At 14 columns the text is 10 wide: the label takes rows 2 and 3, the blank row 4.

@@ -1351,7 +1351,7 @@ describe("live arm launch", () => {
       const result = await hook(fixture.handlers, "before_agent_start")(preparation(base), context);
       expect(result).toEqual({ systemPrompt: base, replaceSystemPromptPrefix: true });
       expect(experimentEntries(fixture)).toEqual([]);
-    }
+    }, 300_000
   );
 
   test("does not open the arm manifest if the daemon refuses the boot token", async () => {
@@ -1430,7 +1430,7 @@ describe("live arm launch", () => {
       await hook(pane.handlers, "before_agent_start")(preparation(), pane.context);
       await hook(pane.handlers, "before_provider_request")(request, pane.context);
       expect(experimentEntries(pane)).toEqual([]);
-    }
+    }, 300_000
   );
 
   test.each([
@@ -1548,7 +1548,7 @@ describe("live arm launch", () => {
         await hook(child.handlers, "before_provider_request")({}, rewound);
         expect(experimentEntries(child)).toEqual([...accepted, ...accepted]);
       }
-    }
+    }, 300_000
   );
 });
 
@@ -3681,7 +3681,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
         await fires(resumed);
         expect(steered(resumed)).toHaveLength(1);
-      }
+      }, 300_000
     );
 
     // What the worker said before the relaunch rides the record with the count, so the architect

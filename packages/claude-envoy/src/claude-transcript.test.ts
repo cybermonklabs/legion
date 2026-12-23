@@ -633,7 +633,7 @@ test.each([
       },
     }).read()
     expect(read?.liveFrom(through)).toBe(cut)
-  },
+  }, 150_000
 )
 
 // Claude Code 2.1.310 writes a batch of parallel tool calls as one call row on another, and each
@@ -2307,7 +2307,7 @@ test.each([
       { dispatchMessageId: messageId, id: "u:person-send", parts: words, role: "user" },
       { dispatchMessageId: undefined, id: "u:person-typed", parts: words, role: "user" },
     ])
-  },
+  }, 150_000
 )
 
 // Measured on 2.1.311: Claude Code's own row of a `!` command's output and an SDK client's prompt
@@ -2366,7 +2366,7 @@ test.each([
     const restarted = liveView(configDir, { isPane })
     await restarted.restore()
     expect(restarted.replayed()).toEqual(drawn)
-  },
+  }, 150_000
 )
 
 // The ring holds the newest messages, and a page of earlier turns reads the rest from the
@@ -2697,4 +2697,4 @@ test.each([
   ],
 ] as const)("%s", (_label, chain, kept, takesPlace, time, expected) => {
   expect(timelineStep(chain, kept, takesPlace, time)).toEqual(expected)
-})
+}, 150_000)

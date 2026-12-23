@@ -1189,7 +1189,7 @@ test.each([kind("503 BROKER_UNAVAILABLE"), kind("503 PROOF_STORE_UNAVAILABLE")])
       checked: tokenNotChecked(error),
       unknown: writeOutcomeUnknown(error),
     }).toEqual({ code: answer.name.slice("503 ".length), checked: true, unknown: false });
-  }
+  }, 120_000
 );
 
 // A test handoff whose wait ran out is answered `503 CHECK_STATES_UNSETTLED`, which Dispatch
@@ -1239,7 +1239,7 @@ test.each([
   expect(error).toEqual(
     expect.objectContaining({ code: answer.code, status: answer.status, fromDispatch: true })
   );
-});
+}, 120_000);
 
 // The named callers read these fields: the dispatch command's duplicate list and docEdit's
 // callers read `candidates`, and pi-envoy's typed-input reply falls back on a `fromDispatch`
@@ -1296,7 +1296,7 @@ test.each([textRefusal(408, "REQUEST_TIMEOUT"), textRefusal(429, "EDIT_QUEUE_FUL
     expect(run.keys).toHaveLength(2);
     expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
     expect((error as DispatchWriteUnsettledError).key).toBe(run.keys[0] as string);
-  }
+  }, 120_000
 );
 
 test("after a gateway page, a 400 text refusal echoing the key settles as Dispatch's refusal", async () => {

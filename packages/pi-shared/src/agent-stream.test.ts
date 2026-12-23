@@ -1358,7 +1358,7 @@ describe("the session this publisher serves", () => {
         unwatchedThrough: notice.seq,
         v: 1,
       });
-    }
+    }, 210_000
   );
 
   // A page held open while its session is relaunched with `--resume` keeps every frame the earlier
@@ -1532,7 +1532,7 @@ describe("a message whose host stream id is empty", () => {
       expect(frames.map(textOf)).toEqual(["first", "second"]);
       const ids = frames.map((frame) => (frame.kind === "message" ? frame.message.id : undefined));
       expect(new Set(ids).size).toBe(2);
-    }
+    }, 210_000
   );
 });
 
@@ -2062,7 +2062,7 @@ describe("a card that delivers a Dispatch message", () => {
       ],
       sender,
     });
-  });
+  }, 210_000);
 
   // The layout is the one `formatAgentStreamDeliveredMessage` writes: a picture the card carries
   // before its text still goes after the body, so the body stays the second part.
@@ -2249,7 +2249,7 @@ describe("a runtime's user message that carries a delivered message", () => {
       parts: [{ text: "Ship it.", type: "text" }],
     });
     expect(published[0]?.kind === "message" && published[0].message.sender).toBeUndefined();
-  });
+  }, 210_000);
 
   test("keeps a body past a user part's cap whole, and a million characters within a second", () => {
     const { published, publisher } = harness();
@@ -3170,7 +3170,7 @@ describe("a row's place in the conversation", () => {
           ["a100", 111],
         ])
       );
-    }
+    }, 210_000
   );
 
   test("a correction made while nobody watches marks the replay stale through it", () => {

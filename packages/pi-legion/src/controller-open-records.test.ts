@@ -1107,6 +1107,6 @@ describe("the re-read beside the envoy plugin's answers list", () => {
         expect(recordsReads).toBe(1);
         expect(recordedFor(session).length + branch.length).toBe(records);
       }
-    }
+    }, 300_000
   );
 });

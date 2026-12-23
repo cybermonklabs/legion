@@ -539,7 +539,7 @@ test.each([
       expect(paged.slice(0, keys.length).map(shown)).toEqual(first.live.map(shown))
     }
     expect([...first.warnings, ...restarted.warnings]).toEqual([])
-  },
+  }, 150_000
 )
 
 test("a moved session pages only its own rollout, and a page asked of the session before never reaches it", async () => {
@@ -647,5 +647,5 @@ test.each(changes)(
     } finally {
       await host.stop()
     }
-  },
+  }, 150_000
 )

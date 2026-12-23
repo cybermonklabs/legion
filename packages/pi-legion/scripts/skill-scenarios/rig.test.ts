@@ -1386,7 +1386,7 @@ exec "\${argv[@]}"
     expect(existsSync(keys)).toBe(false);
     expect(existsSync(path.join(rigWork, "judge-profiles"))).toBe(false);
     expect(readdirSync(parent)).toEqual(memory === undefined ? [] : ["cgroup.subtree_control"]);
-  });
+  }, 1_025_000);
 });
 
 // launch with a stand-in tmux that records its session's name and starts the pane's command only
@@ -1611,7 +1611,7 @@ sleep() { open_gate; command sleep 0.05; }`;
       expect(read("bwrap-env")).toBe("");
       expect(existsSync(path.join(run, "scope"))).toBe(false);
       expect(existsSync(path.join(parent, path.basename(run)))).toBe(false);
-    }
+    }, 1_025_000
   );
 
   test("launch records a failed cgroup join without starting bubblewrap", () => {
@@ -1732,7 +1732,7 @@ sleep() { open_gate; command sleep 0.05; }`;
       );
       expect(code).toBe(0);
       expect(/^--unshare-user$/m.test(read("view"))).toBe(unshares);
-    }
+    }, 1_025_000
   );
 
   // Catches: a bubblewrap started with the tmux server's environment. Its process 1 in the agent's
@@ -2068,7 +2068,7 @@ describe("worker_routes", () => {
         stdout: `${JSON.stringify({ login: RIG_WORLD.botLogin })}\n`,
         stderr: "",
       });
-    }
+    }, 1_025_000
   );
 
   test.each([
@@ -2088,7 +2088,7 @@ describe("worker_routes", () => {
     },
   ])("gh pr $cmd matches piped gh v2.98.0 output", ({ cmd, flags, stdout, stderr }) => {
     expect(gh("pr", cmd, String(pr.number), ...flags)).toEqual({ code: 0, stdout, stderr });
-  });
+  }, 1_025_000);
 
   test("gh pr ready --undo converts the open pull request to a draft, as piped gh v2.98.0 says", () => {
     expect(gh("pr", "ready", String(pr.number), "--undo")).toEqual({

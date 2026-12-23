@@ -245,7 +245,7 @@ test.each([
   );
   expect(JSON.stringify(following?.at(-1))).toContain(other.text);
   expect(JSON.stringify(following?.at(-1))).not.toContain("dispatch://CORE-7/comment/c-1");
-});
+}, 266_000);
 
 test("a cut read with a newer item reports only removals inside the returned range", async () => {
   const oldest = writtenBefore(4, "m-cut", "Keep the older instructions.");
@@ -336,7 +336,7 @@ test.each(["take", "Stop"])(
     expect(update).toContain(newer.text);
     expect(update).not.toContain(held.text);
     expect(update).toContain("Items no longer in the latest read: Direct message m-removed");
-  }
+  }, 266_000
 );
 
 test.each(["wider cut", "complete read"])(
@@ -377,7 +377,7 @@ test.each(["wider cut", "complete read"])(
     expect(update).not.toContain(newer.text);
     expect(update).not.toContain(held.text);
     expect(update).toContain("Items no longer in the latest read: Direct message m-removed");
-  }
+  }, 266_000
 );
 
 test.each(["retracted", "aged out"])(
@@ -422,7 +422,7 @@ test.each(["retracted", "aged out"])(
       expect(complete).not.toContain("Check the docs.");
       expect(complete).not.toContain("Review the changelog.");
     }
-  }
+  }, 266_000
 );
 
 test("a second oversized item appends an update counting both items without printing their words", async () => {
@@ -872,7 +872,7 @@ test.each([false, true])(
     ]);
     expect(JSON.stringify(messages)).not.toContain(STOP_WITHDRAWN_ENTRY);
     if (compacting) expect(recordedFor(session)).toEqual([]);
-  }
+  }, 266_000
 );
 
 test("Stop filters a failed read's cached items without changing the shared history cache", async () => {
@@ -963,7 +963,7 @@ test.each(["fresh", "failed", "off"] as const)(
       await withSessionAnswers([skill, ask, readCall, readResult, grepCall, grepResult], request)
     ).toEqual([...(messages ?? []), grepCall, grepResult]);
     expect(JSON.stringify(saved)).toContain(WITHDRAWN.text);
-  }
+  }, 266_000
 );
 
 test("a Stop recorded while the answers read waits filters the stale result before recording or sending it", async () => {
@@ -1087,7 +1087,7 @@ test.each([false, true])(
       ask,
       ...(hasOtherItems ? [listMessage(renderSessionAnswers(kept, { now: NOW }).text)] : []),
     ]);
-  }
+  }, 266_000
 );
 
 test("a Stop that empties a historical snapshot appends one current no-item list and never replays its body", async () => {
@@ -1192,7 +1192,7 @@ test.each(["fresh", "failed", "off"] as const)(
     expect(next).toEqual([...(messages ?? []), grepCall, grepResult]);
     expect(notices).toBe(mode === "fresh" ? 0 : 1);
     expect(JSON.stringify(legacy)).toContain(WITHDRAWN.text);
-  }
+  }, 266_000
 );
 
 test("a Stop leaves an unaffected capped historical list byte-for-byte and appends the filtered current list", async () => {
@@ -1268,7 +1268,7 @@ test.each([false, true])(
     expect(JSON.stringify(messages)).not.toContain(WITHDRAWN.text);
     expect(JSON.stringify(saved)).toBe(before);
     expect(notices).toBe(0);
-  }
+  }, 266_000
 );
 
 test("a snapshot-only expired cache rebuilds legacy context without an omission warning", async () => {
@@ -1435,7 +1435,7 @@ test.each(["near-cap retained answer", "all expired"] as const)(
       expect(JSON.stringify(messages) ?? "").not.toContain("older item left out");
       expect(failures).toEqual(mode === "all expired" && withoutCommand ? [] : [[reason, true]]);
     }
-  }
+  }, 266_000
 );
 
 test.each(["failed", "off"] as const)(
@@ -1512,5 +1512,5 @@ test.each(["failed", "off"] as const)(
     expect(reads).toBe(2);
     expect(calls).toHaveLength(mode === "failed" ? 2 : 0);
     expect(failures).toEqual(mode === "failed" ? [[reason, true]] : []);
-  }
+  }, 266_000
 );

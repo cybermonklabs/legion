@@ -439,7 +439,7 @@ test.each([
       live.runner.stop()
       live.mod.close()
     }
-  },
+  }, 150_000
 )
 
 test("pane Envoy card expectations cannot survive handover or refusal", async () => {
@@ -662,7 +662,7 @@ test.each([
     role: "event",
     timestamp: 1_000,
   })
-})
+}, 150_000)
 
 const wordlessTask = {
   id: "task",
@@ -682,7 +682,7 @@ test.each([
   expect(readClaudeTranscriptEvent(taskNotificationRow(content), "task", 1_000)).toEqual(
     wordlessTask,
   )
-})
+}, 150_000)
 
 // The reader runs over each task notification of the journal, live and again at each replay, so
 // it reads a row in time that grows with the row's length and no faster: a pattern that tries
@@ -703,7 +703,7 @@ test.each([
 
     expect(event).toEqual(wordlessTask)
     expect(took).toBeLessThan(1_000)
-  },
+  }, 150_000
 )
 
 test("Claude renders native context and one compaction summary in live and replay order", async () => {

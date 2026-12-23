@@ -69,7 +69,7 @@ test.each([
 ] as const)("refuses to abort a host with %s", async (_, context, reason) => {
   const aborter = createStallAborter({ context: () => context, sendMessage: () => {} });
   await expect(aborter.abortTurn()).rejects.toThrow(reason);
-});
+}, 300_000);
 
 test("the message the worker sends itself is steered, starts a turn and is no user message", async () => {
   const sent: SentMessage[] = [];

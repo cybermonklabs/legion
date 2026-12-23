@@ -545,7 +545,7 @@ test.each([
   expect(await session.stop(fields)).toEqual([]);
   expect(session.reads).toEqual([]);
   expect(session.appended).toEqual([]);
-});
+}, 266_000);
 
 // A provider refusal (the `error` row), a truncation, an abort, a reply ending on a tool call and a
 // pass with no reply of its own end no normal turn, so the check reads and continues none of them,
@@ -567,7 +567,7 @@ test.each([
   expect(session.appended).toEqual([]);
   expect(reminder(await session.stop())).toContain(`ask ${ASK_ID}`);
   expect(session.reads).toHaveLength(1);
-});
+}, 266_000);
 
 test("a session that answered ready_for_update is not read or continued until its next run starts", async () => {
   const session = host("ses-update", { respond: () => snapshot(T, 25 * HOUR_SECONDS) });

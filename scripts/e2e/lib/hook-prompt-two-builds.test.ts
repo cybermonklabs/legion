@@ -84,7 +84,7 @@ describe("run_subtest", () => {
     ],
   ] as const)("reads %s", (_, output, status, want) => {
     expect(read(output, status)).toBe(want);
-  });
+  }, 200_000);
 });
 
 describe("is_loopback_nats_url", () => {
@@ -111,5 +111,5 @@ describe("is_loopback_nats_url", () => {
     );
     expect(check.stderr.toString()).toBe("");
     expect(check.exitCode).toBe(status);
-  });
+  }, 200_000);
 });

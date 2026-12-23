@@ -401,7 +401,7 @@ describe("transcriptReader", () => {
     expect(transcriptEvents(contextLine("user", words))).toEqual(
       origin === undefined ? [] : [{ at, content: words, id: "long", kind: "event", origin }],
     )
-  })
+  }, 150_000)
 
   // A person's words can hold every line the hook writes between two messages: the context is
   // read by its digest against what the inbox kept, and never cut at those lines.
@@ -615,7 +615,7 @@ describe("the sender of a row this plugin delivered", () => {
     expect(transcriptReader(inboxDeliveries(inbox))(hookLine(context))).toEqual([
       { at, card, dispatchMessageId: "send-1", id: "hook:0", kind: "user", text: "Ship it." },
     ])
-  })
+  }, 150_000)
 
   // A card's row hands the publisher the message it delivers whole, never laid out as text blocks
   // for the publisher to read back by position (`HostMessage.delivered`).
@@ -753,7 +753,7 @@ describe("the sender of a row this plugin delivered", () => {
     const line = userMessageLine("queued", item.content, queueClientId(QUEUED_AT + 40))
 
     expect(transcriptReader(inboxDeliveries(inbox))(line)).toEqual([row])
-  })
+  }, 150_000)
 
   // A card past what `codex queue` takes as one argument goes to it as its start and the line
   // naming the file that holds all of it (`fitArgument`). The inbox's record of that very text
@@ -835,7 +835,7 @@ describe("the sender of a row this plugin delivered", () => {
           }
         : { at, content: delegation, id: "delegation", kind: "event", origin },
     ])
-  })
+  }, 150_000)
 
   // Neither the session's source, nor a block's place in its turn, nor the lines before it, such
   // as `thread_settings_applied` directly before `task_started`, name a sender: each whole block
@@ -889,7 +889,7 @@ describe("the sender of a row this plugin delivered", () => {
         { at, kind: "turn-started", turnId: "turn-2" },
         unrecordedRow("next-turn"),
       ])
-    },
+    }, 150_000
   )
 
   test.each([
@@ -903,7 +903,7 @@ describe("the sender of a row this plugin delivered", () => {
     expect(read(userMessageLine("prompt", words))).toEqual([
       { at, attachments: [], id: "prompt", kind: "user", text: words, texts: [words] },
     ])
-  })
+  }, 150_000)
 
   // The same words with a delivery this plugin recorded keep the sender the delivery names, in a
   // session `codex exec` started too.
@@ -942,7 +942,7 @@ describe("the sender of a row this plugin delivered", () => {
       read(sessionMeta("exec"))
       const line = userMessageLine("queued", delegation, queueClientId(QUEUED_AT + 40))
       expect(read(line)).toEqual([row])
-    },
+    }, 150_000
   )
 })
 

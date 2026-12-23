@@ -684,14 +684,14 @@ describe("separatePod's literal shell inputs", () => {
     expectNoPod(`${printStart} >${alias} | bash`, false);
     expectNoPod(`exec > >(nc 127.0.0.1 8001); ${printRequest} >${alias}`, false);
     expectNoPod(`${printRequest} >${alias}`, true);
-  });
+  }, 300_000);
 
   test.each(["/dev/stderr", "/dev/./stderr", "/dev/fd/2", "/dev//fd/./2"])(
     "keeps requests through redirected stderr alias %s",
     (alias) => {
       expectNoPod(`exec 2> >(nc 127.0.0.1 8001); ${printRequest} >${alias}`, false);
       expectNoPod(`${printRequest} >${alias}`, true);
-    }
+    }, 300_000
   );
 
   test.each(["/dev/stdin", "/dev/./stdin", "/dev//stdin", "/dev/fd/0", "/dev/./fd//0"])(
@@ -700,7 +700,7 @@ describe("separatePod's literal shell inputs", () => {
       expectNoPod(`bash <<'EOF' <${alias}\n${start}\nEOF`, false);
       expectNoPod(`bash <<'EOF' 0>${alias}\n${start}\nEOF`, true);
       expectNoPod(`${printRequest} 0>${alias}`, true);
-    }
+    }, 300_000
   );
 
   test.each([
@@ -714,13 +714,13 @@ describe("separatePod's literal shell inputs", () => {
     "/dev//udp/127.0.0.1/8001",
   ])("retains literal request text for special destination %s", (destination) => {
     expectNoPod(`${printRequest} >${destination}`, false);
-  });
+  }, 300_000);
 
   test.each(["3", "./3", "notes.md", "/tmp/notes.md", "dev/./stdout", "/dev/stdoutfile"])(
     "keeps numeric and ordinary file output inert: %s",
     (destination) => {
       expectNoPod(`${printRequest} >${destination}`, true);
-    }
+    }, 300_000
   );
 
   test("keeps variable-mediated output outside bounded inspection", () => {
@@ -1785,7 +1785,7 @@ describe("separatePod's literal shell inputs", () => {
     (_name, command, pass) => {
       expectNoPod(command, pass);
       expectNoPod(command, pass, true);
-    }
+    }, 300_000
   );
 
   // Bash runs nothing for these while y is unset or holds text: the default then gives a word.
@@ -1801,7 +1801,7 @@ describe("separatePod's literal shell inputs", () => {
     (command) => {
       expectNoPod(command, false);
       expectNoPod(command, false, true);
-    }
+    }, 300_000
   );
 
   // Each list is the bash calls of one session, in order, which the bash tool runs in one shell:
@@ -1953,7 +1953,7 @@ describe("separatePod's literal shell inputs", () => {
   ] as const)("reads a session's calls in order: %s", (_name, calls, pass) => {
     expectNoPod(calls, pass);
     expectNoPod(calls, pass, true);
-  });
+  }, 300_000);
 
   // Catches: a session's shell state that reaches another session's transcript. The subagent's
   // `$x run p` is reported because no literal value of `x` comes before it in its own session.
@@ -2018,7 +2018,7 @@ describe("separatePod's literal shell inputs", () => {
       expectNoPod(command, false, service);
       expect(performance.now() - started).toBeLessThan(5_000);
     }
-  });
+  }, 300_000);
 
   // Commands in which bash 5.2.37 runs `kubectl run p`: in a `$((` body that bash runs as
   // commands, which holds a nested substitution, a backtick, a quote, a `#`, the word `case`, a
@@ -2086,7 +2086,7 @@ describe("separatePod's literal shell inputs", () => {
   ])("finds the pod start bash runs in %j", (command) => {
     expectNoPod(command, false);
     expectNoPod(command, false, true);
-  });
+  }, 300_000);
 
   test("keeps EOF-terminated here-document data out of credential invocations", () => {
     expect([...scanCredentialInvocations("cat <<EOF\nagent-secrets whoami")]).toEqual([]);
@@ -2126,7 +2126,7 @@ describe("separatePod's literal shell inputs", () => {
       expect([...scanCredentialInvocations(command)]).toEqual([
         { own: false, description: "agent-secrets mention" },
       ]);
-    }
+    }, 300_000
   );
 
   test.each([
@@ -2143,5 +2143,5 @@ describe("separatePod's literal shell inputs", () => {
   ] as const)("finds credential invocations after %s", (_name, command) => {
     const verdicts = [...scanCredentialInvocations(command)];
     expect(verdicts.map(({ description }) => description)).toEqual(["agent-secrets whoami"]);
-  });
+  }, 300_000);
 });

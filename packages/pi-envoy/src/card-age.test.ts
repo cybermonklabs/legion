@@ -947,7 +947,7 @@ describe("the card age on the request's model", () => {
     const after = textOf(later.request(model, message), "evt-not-append-only");
     expect(after).not.toContain("waited:");
     expect(after).toContain("clocks: \"this machine's clock runs 4 h 45 min ahead of");
-  });
+  }, 266_000);
 
   test("a card with no recorded age takes its ledger or branch time at the first resume and keeps it at the next", () => {
     const session = setup();

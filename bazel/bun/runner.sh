@@ -139,8 +139,7 @@ if [ -n "$check" ] && [ "$junit" != true ]; then
   exit 2
 fi
 if [ "$junit" = true ]; then
-  [[ -x "$case_checker" && -f "$case_preload" && -f "${case_preload%/*}/case-table-title.ts" &&
-     -n "${LEGION_CASE_CAP_TARGET:-}" ]] ||
+  [[ -x "$case_checker" && -f "$case_preload" && -n "${LEGION_CASE_CAP_TARGET:-}" ]] ||
     { echo "runner.sh: Bun case-cap instrumentation runfiles or public label missing" >&2; exit 2; }
   case ${LEGION_CASE_CAPS:-} in
     default) caps=default ;;
@@ -175,7 +174,7 @@ else
   # it: a source file, which leaving it out would hide from the copy, is refused.
   excludes=()
   if [ "$junit" = true ]; then
-    for path in "$case_checker" "$case_script" "$case_preload" "${case_preload%/*}/case-table-title.ts" "$caps"; do
+    for path in "$case_checker" "$case_script" "$case_preload" "$caps"; do
       if [[ "$path" == "$TEST_SRCDIR/_main/"* ]]; then
         excludes+=("--exclude=./${path#"$TEST_SRCDIR/_main/"}")
       fi

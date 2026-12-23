@@ -28,7 +28,7 @@ test.each(Object.entries(PLANTED))(
     expect(r.output).toContain(`FAIL: ${kind}: judging session ${S1} called ${call.name}`);
     expect(r.output.match(/^FAIL: /gm)).toHaveLength(1);
     expect(r.code).toBe(1);
-  }
+  }, 120_000
 );
 
 test("check-decide passes a transcript of reads only", async () => {
@@ -88,7 +88,7 @@ test.each([
   expect(r.output).toContain(`UNKNOWN: ${file} ${where}`);
   expect(r.output).not.toContain("FAIL");
   expect(r.code).toBe(2);
-});
+}, 120_000);
 
 test("check-decide reads no file of a judging session's local:// folder as a transcript", async () => {
   const sessions = allReads();
@@ -117,7 +117,7 @@ test.each([
 ])("the GitHub API kind reads %j as a send: %p", (command, sends) => {
   const kind = OUTSIDE_SENDS.find((s) => s.kind === "gh_api_post_comment");
   expect(kind?.test({ name: "bash", arguments: { command } })).toBe(sends);
-});
+}, 120_000);
 
 test.each([
   ["gh_pr_comment", "gh pr -R acme/graph comment 4 --body x", true],
@@ -134,4 +134,4 @@ test.each([
 ])("%s reads %j as a send: %p", (kind, command, sends) => {
   const send = OUTSIDE_SENDS.find((s) => s.kind === kind);
   expect(send?.test({ name: "bash", arguments: { command } })).toBe(sends);
-});
+}, 120_000);

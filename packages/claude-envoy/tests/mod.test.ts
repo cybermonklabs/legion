@@ -1225,7 +1225,7 @@ test.each(["turn-context cancellation", "an event socket failure"] as const)(
       boundary.releaseEvent.resolve()
       transportBoundary = undefined
     }
-  },
+  }, 150_000
 )
 
 test("a natural or cancelled stop leaves the person's row in the watch until a request reads it", async () => {
@@ -1377,7 +1377,7 @@ test.each(literalBodies)(
     expect(await message(text, undefined, "person")).toEqual({ as: "prompt" })
     expect(submits.at(-1)).toEqual({ asUser: true, text })
     await turn(`${token}-taken`, 1)
-  },
+  }, 150_000
 )
 
 test("a missing marker fails closed, preserves newer input, and never attributes a matching stray row", async () => {
@@ -1709,7 +1709,7 @@ test.each(["changed marker", "replacement slash command", "changed arguments"] a
       stoppedCommand = false
       engine.command.run = originalRun
     }
-  },
+  }, 150_000
 )
 
 test("a command admitted before the proof deadline keeps the ordinary waiting reply and completes once after that deadline", async () => {
@@ -1844,7 +1844,7 @@ test.each(["unprocessed marker", "lost admission reply"] as const)(
       stoppedCommand = false
       engine.command.run = originalRun
     }
-  },
+  }, 150_000
 )
 
 test.each(["ordinary", "recovered"] as const)(
@@ -1921,7 +1921,7 @@ test.each(["ordinary", "recovered"] as const)(
       stoppedCommand = false
       engine.command.run = originalRun
     }
-  },
+  }, 150_000
 )
 
 test.each(["newer input", "refused restoration"] as const)(
@@ -1966,7 +1966,7 @@ test.each(["newer input", "refused restoration"] as const)(
       engine.command.run = originalRun
       engine.prompt.fill = originalFill
     }
-  },
+  }, 150_000
 )
 
 // Measured on 2.1.311 with a mod beside this one: an SDK client's prompt whose whole text is a

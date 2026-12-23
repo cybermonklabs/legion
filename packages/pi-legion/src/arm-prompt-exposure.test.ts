@@ -70,7 +70,7 @@ test.each([
   withManifest((read) => expect(read()).toBeUndefined(), {
     manifestBinding: { ...binding, ...override },
   });
-});
+}, 300_000);
 
 test("rejects a correctly bound manifest at a different path", () => {
   withManifest((read) => expect(read()).toBeUndefined(), { alternatePath: true });
@@ -83,7 +83,7 @@ test.each([
   ["invalid arm", { ...arm, arm: "" }],
 ] as const)("rejects an arm with %s", (_case, invalidArm) => {
   withManifest((read) => expect(read).toThrow(), { arms: [invalidArm] });
-});
+}, 300_000);
 
 test("preserves an authenticated arm with an explicit empty passage", () => {
   withManifest(

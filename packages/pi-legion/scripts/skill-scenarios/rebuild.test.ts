@@ -1307,7 +1307,7 @@ test.each([
     expect(await jsonl(path.join(dir, "rebuild.jsonl"))).toEqual([
       { case: input.id, event: "scan", result: "refused" },
     ]);
-  }
+  }, 185_000
 );
 
 test("rebuild sends the decoded first value of a duplicate key to the scanner", async () => {
@@ -1486,7 +1486,7 @@ test.each(["stage", "run"] as const)(
     expect(proc.exitCode).toBe(1);
     expect(proc.stderr.toString()).toContain("is inside the checkout");
     expect(await stat(outDir).catch(() => undefined)).toBeUndefined();
-  }
+  }, 185_000
 );
 
 test("rebuild keeps a 404 at the cut, refuses other non-answers with status, and refuses a wrong cut", async () => {
@@ -2873,7 +2873,7 @@ test.each(PRESENT_FAILURES)(
       path: route,
       reason,
     });
-  }
+  }, 185_000
 );
 
 /** DEMO-40 at `phase` in the tree of DEMO-1 at the moment, which the parents of a staging put
@@ -2958,7 +2958,7 @@ test.each(RECORDED_GATES)(
     });
     expect(result).toBeUndefined();
     expect(staged?.catchUp?.gates).toEqual(gates);
-  }
+  }, 185_000
 );
 
 /** The session's entry of a call of the tool `name` with `args` that the owner made after its
@@ -3981,7 +3981,7 @@ test.each(CATCH_UP_REFUSALS)(
       result: "refused",
       reason: expect.stringContaining(reason),
     });
-  }
+  }, 185_000
 );
 
 /** The `legion` tool's arguments of the owner's call of another op. */
@@ -4036,7 +4036,7 @@ test.each(OTHER_OP_CALLS)(
     });
     expect(result).toBeUndefined();
     expect(staged?.catchUp?.generation).toBe(3);
-  }
+  }, 185_000
 );
 
 // Catches: the ready of the launch that delivered the owner's last catch-up, which Dispatch can
@@ -4081,7 +4081,7 @@ test.each([
     const { result, staged } = await stageCatchUp(catchUpKase(), { session });
     expect(result).toBeUndefined();
     expect(staged?.catchUp?.generation).toBe(3);
-  }
+  }, 185_000
 );
 
 /** A session other than the daemon, which sends with its own session id. */
@@ -4235,7 +4235,7 @@ test.each([
     expect(captures.flatMap(({ paths }) => paths)).not.toContain(
       "/api/v1/issues/DEMO-20/events?after=0&limit=200"
     );
-  }
+  }, 185_000
 );
 
 // Catches: the walk reading one issue or one page of a log at a time, or the issue reads and the
@@ -4400,7 +4400,7 @@ test.each([
       status: 404,
       body: expect.objectContaining({ code: "REBUILD_NOT_CAPTURED" }),
     });
-  }
+  }, 185_000
 );
 
 // Catches: a read Dispatch refuses with another code than the two of a route with no history (a

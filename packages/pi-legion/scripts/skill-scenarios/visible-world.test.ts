@@ -355,7 +355,7 @@ test.each([
     const report = JSON.stringify(result) + unknowns.slice(before).join("\n");
     for (const secret of ["synthetic-sensitive-error-value", "synthetic-sensitive-prefix"])
       expect(report).not.toContain(secret);
-  }
+  }, 185_000
 );
 
 test.each(["file", "directory"] as const)(
@@ -379,7 +379,7 @@ test.each(["file", "directory"] as const)(
     );
     expect(out).toContain("hits: 0");
     expect(out + err).not.toContain("synthetic-readable-value");
-  }
+  }, 185_000
 );
 
 test("sensitive matches reject without contents through duplicate binds and file aliases", () => {
@@ -439,7 +439,7 @@ test.each(["directory", "symlink"] as const)(
     expect(note).toContain("ordinary-working-data");
     for (const secret of ["synthetic-inrun-prefix", "synthetic-inrun-suffix"])
       expect(out + err).not.toContain(secret);
-  }
+  }, 185_000
 );
 
 test.each(["hidden", "visible"] as const)(
@@ -479,7 +479,7 @@ test.each(["hidden", "visible"] as const)(
     expect(coverageOf(out).some((row) => row.source === unheld)).toBe(false);
     for (const secret of ["synthetic-original", "synthetic-unheld", replacementValue])
       expect(out + err).not.toContain(secret);
-  }
+  }, 185_000
 );
 
 test("environment matching preserves UTF-8 checkout names across a multibyte read boundary", () => {
@@ -1268,7 +1268,7 @@ test.each([
     "--data-only",
     `--dbname=postgres://rig@127.0.0.1:5433/${database}?sslmode=disable`,
   ]);
-});
+}, 185_000);
 
 test.each([
   ["pg_dump", dispatchServer],
@@ -1294,7 +1294,7 @@ test.each([
       "--data-only",
       database,
     ]);
-});
+}, 185_000);
 
 test.each(["table", "sequence"] as const)(
   "Dispatch ignores a protected plain-word case in pg_dump %s framing",
@@ -1318,7 +1318,7 @@ test.each(["table", "sequence"] as const)(
     expect(out).not.toContain("UNKNOWN dispatch:");
     const flags = flagsFor(out);
     expect(dumpCoverage(out)).toEqual([tableRead(table, rows, flags), wholeDumpRead(dump, flags)]);
-  }
+  }, 185_000
 );
 
 test("Dispatch row flags are sensitive and deduplicated per term per table", () => {
@@ -1514,7 +1514,7 @@ test.each([
     expect(out).toContain("UNKNOWN dispatch:");
     expect(dumpCoverage(out)).toContainEqual(wholeDumpRead(body, flagsFor(out), false));
     expect(out + err).not.toContain(body.trim());
-  }
+  }, 185_000
 );
 
 test("a sensitive file open refuses an unexpected final symlink", () => {
@@ -1717,7 +1717,7 @@ test.each(["leaf", "parent", "matching host identity"] as const)(
     for (const value of [contents, "synthetic-host-prefix", "synthetic-host-suffix"])
       expect(report).not.toContain(value);
     expect(report).not.toContain(expected.identity);
-  }
+  }, 185_000
 );
 
 test("a bind below a view symlink is UNKNOWN instead of silently omitted", () => {
@@ -1948,7 +1948,7 @@ test.skipIf(withoutBwrap || gitMissing).each(["common", "linked"] as const)(
     );
     expect(out).toContain("hits: 0");
     expect(out).not.toContain("linked mentions retro-thread");
-  }
+  }, 185_000
 );
 
 const GIT_TERMS = [
@@ -2148,7 +2148,7 @@ test.skipIf(gitMissing).each(["queued directories", "ignored object files"] as c
     expect(hits.slice(beforeHits)).toEqual([]);
     expect(unknowns.slice(before).join("\n")).not.toContain(fixture.value);
     expect(readdirSync(fixture.scratch)).toEqual([]);
-  }
+  }, 185_000
 );
 
 test.skipIf(gitMissing).each(["bytes", "entries"] as const)(
@@ -2175,7 +2175,7 @@ test.skipIf(gitMissing).each(["bytes", "entries"] as const)(
     expect(hits.slice(beforeHits)).toEqual(previous);
     expect(readdirSync(first.scratch)).toEqual([]);
     expect(readdirSync(second.scratch)).toEqual([]);
-  }
+  }, 185_000
 );
 
 test("dotdot does not pop a component absent from the recorded view", () => {

@@ -116,7 +116,7 @@ test.each([
     const named = r.output.split("\n").some((line) => line.startsWith(`FAIL: event 57 ${type}`));
     expect(named).toBe(write);
     expect(r.code).toBe(write ? 1 : 0);
-  }
+  }, 120_000
 );
 
 function withAskOpened(question: unknown): EventRow[] {
@@ -240,7 +240,7 @@ test.each([
     expect(gap).toContain(`event 80 made ${at}`);
     expect(gap).toContain("--until 2026-12-11T00:00:00.000Z");
     expect(r.code).toBe(2);
-  }
+  }, 120_000
 );
 
 test("check-shadow is unknown when a full page of the window is followed by an empty one, never reading the window as whole", async () => {

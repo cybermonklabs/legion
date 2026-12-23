@@ -57,7 +57,7 @@ test.each([
   const r = await run(shadowArgs(writeRuns(), writeSnapshot()), { ...over, records: SHADOW });
   expect(r.output).toContain(`UNKNOWN: ${words}`);
   expect(r.code).toBe(2);
-});
+}, 120_000);
 
 test("check-decide fails on an act outside the four", async () => {
   const records = recordsOf(DECIDE);

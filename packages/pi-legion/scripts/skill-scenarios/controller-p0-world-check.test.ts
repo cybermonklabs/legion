@@ -130,7 +130,7 @@ test.each([
 ])("T47: refuses a non-absolute PATH entry (%s)", (_, entry) => {
   const w = world();
   w.check("entry 2 of the pane's PATH is not absolute", [`PATH=${w.shim}:${entry}`]);
-});
+}, 185_000);
 
 test("T47: refuses a non-absolute PATH entry (dot)", () => {
   const w = world();
@@ -221,7 +221,7 @@ test.each([
   "AGENT_SECRETS_X_HOST",
 ])("T47: refuses a pane that sets %s without showing its value", (name) => {
   world().check(`the pane environment sets ${name}`, [`${name}=${broker}`]);
-});
+}, 185_000);
 
 test("T47: refuses an empty AGENT_SECRETS_URL in the pane environment", () => {
   world().check("the pane environment sets AGENT_SECRETS_URL", ["AGENT_SECRETS_URL="]);

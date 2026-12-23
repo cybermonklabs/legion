@@ -676,7 +676,7 @@ test.each([
   expect(readiness).toBe(0)
   expect(leaderReads).toBe(0)
   expect(existsSync(pane.sent)).toBe(false)
-})
+}, 150_000)
 
 test("Linux reads the actual group leader, not the inspected native child", async () => {
   const pane = foregroundPane({
@@ -742,7 +742,7 @@ test.each([
   ).rejects.toThrow("foreground")
   expect(readiness).toBe(0)
   expect(existsSync(pane.sent)).toBe(false)
-})
+}, 150_000)
 
 test.each(["linux", "darwin"] as const)(
   "%s preserves literal quotes and case in the leader's basename",
@@ -758,7 +758,7 @@ test.each(["linux", "darwin"] as const)(
       await expect(pane.input.verify()).rejects.toThrow("foreground")
       expect(existsSync(pane.sent)).toBe(false)
     }
-  },
+  }, 150_000
 )
 
 test.each(["parent", "group", "leader"] as const)(
@@ -790,7 +790,7 @@ test.each(["parent", "group", "leader"] as const)(
     ).rejects.toThrow("foreground changed")
     expect(readiness).toBe(1)
     expect(existsSync(pane.sent)).toBe(false)
-  },
+  }, 150_000
 )
 
 test.each(["stale", "abort"] as const)(
@@ -832,7 +832,7 @@ test.each(["stale", "abort"] as const)(
     expect(await sent).toBe(false)
     expect(readiness).toBe(1)
     expect(existsSync(pane.sent)).toBe(false)
-  },
+  }, 150_000
 )
 
 test("failed readiness and a pre-aborted operation send no key", async () => {
@@ -982,7 +982,7 @@ wait
         }
       }
     }
-  },
+  }, 150_000
 )
 
 interface CapturedPs {
@@ -1090,7 +1090,7 @@ test.each([
   expect(ready).toBe(0)
   expect(committed).toBe(0)
   expect(existsSync(pane.sent)).toBe(false)
-})
+}, 150_000)
 
 test("ps uses the actual leader's exact spelling and commits only after the final lookup", async () => {
   const order: string[] = []
@@ -1177,4 +1177,4 @@ exit 7
   )
   await expect(pane.input.verify()).rejects.toThrow("foreground")
   expect(existsSync(pane.sent)).toBe(false)
-})
+}, 150_000)

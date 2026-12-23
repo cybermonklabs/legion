@@ -1103,7 +1103,7 @@ describe("the live view's stop", () => {
         hostAnswer.resolve({ handled: "withdrawn" });
         await settle();
       }
-    }
+    }, 266_000
   );
 
   test("a withdrawal is included when abort emits agent_end synchronously", async () => {
@@ -1502,7 +1502,7 @@ describe("the live view's stop", () => {
         await fixture.handlers.get("input")?.({ source: "extension", text: picture.body }, context)
       ).toBeUndefined();
       expect(shownPictures(session).has(picture.address)).toBe(false);
-    }
+    }, 266_000
   );
 
   test("a written Send is not offered for withdrawal, and taken input is not named in the answer", async () => {
@@ -1872,7 +1872,7 @@ describe("the live view's stop", () => {
       await interrupt(running(), `false-shell-bound-stop-${mode}`);
       await emit("agent_end");
       expect(answers(`false-shell-bound-stop-${mode}`)).toEqual([{ ...stopped, withdrawn: ids }]);
-    }
+    }, 266_000
   );
 
   test("skills and prompt-producing slash inputs consume withdrawal slots and are named by Stop", async () => {
@@ -2000,7 +2000,7 @@ describe("the live view's stop", () => {
       expect(frames().map((frame) => frame.running)).toEqual([false, true, false]);
       expect(answers("old-stop")).toEqual([stopped]);
       expect(abort).toHaveBeenCalledTimes(1);
-    }
+    }, 266_000
   );
 
   test("agent_end keeps the id and held reply through a continuation, then answers on settlement", async () => {
@@ -7494,7 +7494,7 @@ describe("envoy OMP extension", () => {
       } finally {
         await second.handlers.get("session_shutdown")?.({}, resumed);
       }
-    }
+    }, 266_000
   );
 
   test("rejects malformed wildcard bases before opening subscriptions", async () => {
@@ -25168,7 +25168,7 @@ describe("envoy OMP extension", () => {
         broker.stop();
         fixture.remove();
       }
-    }
+    }, 266_000
   );
 
   test("a subagent reply copy cannot acknowledge an outstanding child write", async () => {
@@ -26383,7 +26383,7 @@ describe("envoy OMP extension", () => {
       } finally {
         fixture.remove();
       }
-    }
+    }, 266_000
   );
 
   test("a subagent's publish to a role its own parent holds says it was not delivered", async () => {

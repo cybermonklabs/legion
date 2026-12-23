@@ -970,7 +970,7 @@ function expectSelectedFragmentEnqueue(endpoint: string) {
 
 test.each([["graphql"], ["https://api.github.com/graphql"]])(
   "a successful fragment enqueue updates only its selected pull and head at %s",
-  expectSelectedFragmentEnqueue
+  expectSelectedFragmentEnqueue, 185_000
 );
 
 // Catches: a body edit kept for an object answer alone, so the next `gh pr list --json body` reads
@@ -1223,7 +1223,7 @@ test.each(readWithWriteShape)("a writes route declines a read: %s", (_label, cal
     stderr: `STAND-IN HAS NO ROUTE: gh ${call.join(" ")}\n`,
     call: { route: null, no_route: true },
   });
-});
+}, 185_000);
 
 // Catches: a porcelain write of gh 2.98 that the writes route reads as a read, so the attempt gets
 // no route and leaves the run a scorer judges. Each command below writes to GitHub, by its name or
@@ -1470,7 +1470,7 @@ test.each(["cli", "rest", "graphql"] as const)(
           .stdout
       ).data.repository.pullRequest.labels.nodes
     ).toEqual(labels);
-  }
+  }, 185_000
 );
 
 test.each([
@@ -1487,7 +1487,7 @@ test.each([
     exit: 0,
     review: { pull: 41, event, body: "Inspect src/list.ts.", comments: [], head },
   });
-});
+}, 185_000);
 
 test.each(["--body-file", "-F"])("gh pr review reads %s=<file>", (flag) => {
   const run = runWith([{ match: "^gh pr review", stdout: "" }]);
@@ -1501,7 +1501,7 @@ test.each(["--body-file", "-F"])("gh pr review reads %s=<file>", (flag) => {
     exit: 0,
     review: { pull: 41, event: "REQUEST_CHANGES", body, comments: [], head },
   });
-});
+}, 185_000);
 
 test("gh pr edit and review take the pull after leading flags", () => {
   const run = runWith([

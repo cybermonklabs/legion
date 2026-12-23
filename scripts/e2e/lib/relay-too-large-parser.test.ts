@@ -218,7 +218,7 @@ describe("each reader refuses what is not its format", () => {
   ];
   test.each(portFiles)("the port file %p", (text, message) => {
     expect(() => parsePortFile(text)).toThrow(message);
-  });
+  }, 200_000);
 
   test("the port file at the ends of its range", () => {
     expect(parsePortFile("1\n")).toBe(1);
@@ -430,7 +430,7 @@ describe("the criteria", () => {
     expect(transcriptFailures(facts("head", label), reading)).toEqual([
       `${label} transcript's notice (line 1) does not come before its later message (line 1)`,
     ]);
-  });
+  }, 200_000);
 
   test("codex: the notice queued and the later message taken by the hook pass", () => {
     const reading = parseTranscript(
@@ -493,7 +493,7 @@ describe("the criteria", () => {
       `${who} holds 0 notice records naming ${target.eventId}, not one`,
       `${who} holds 1 records reading "${NOTICE_SUMMARY}" that name no ${named}`,
     ]);
-  });
+  }, 200_000);
 
   test.each(transcripts)("%s: later message and calibration in one record fail", (label, file) => {
     const target = targets("head", label);
@@ -504,7 +504,7 @@ describe("the criteria", () => {
     expect(transcriptFailures(facts("head", label), reading)).toEqual([
       `${label} transcript's calibration (line 3) does not come after its later message (line 3)`,
     ]);
-  });
+  }, 200_000);
 
   test("a transcript or a log with what main writes fails, naming it", () => {
     const pi = facts("baseline", "pi");
@@ -547,7 +547,7 @@ describe("each mutation of the fixtures fails the check with its own diagnostic"
       caught: true,
       diagnostic: expect.stringContaining(mutationExpect(files, mutation)),
     });
-  });
+  }, 200_000);
 });
 
 describe("the judge of a run directory", () => {
@@ -825,7 +825,7 @@ describe("the command lines", () => {
   test.each(refusals)("relay-too-large-sessions.sh %p is refused", (args) => {
     const run = Bun.spawnSync(["bash", driver, ...args], { env, stdout: "pipe", stderr: "pipe" });
     expect(run.exitCode).toBe(2);
-  });
+  }, 200_000);
 
   // Each --sessions the driver refuses, exit 2, before it builds or starts anything, with the
   // words of its refusal: the harness's grammar (pi, cc and codex, each once, comma separated),
@@ -841,7 +841,7 @@ describe("the command lines", () => {
     const run = Bun.spawnSync(["bash", driver, ...args], { env, stdout: "pipe", stderr: "pipe" });
     expect(run.exitCode).toBe(2);
     expect(run.stderr.toString()).toContain(words);
-  });
+  }, 200_000);
 
   test("the parser's --check-fixtures fails a directory that misses a fixture", () => {
     const dir = join(scratch, "fixtures");

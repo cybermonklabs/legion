@@ -416,7 +416,7 @@ describe("every script under scripts/e2e", () => {
         /^controller-sweep-kind\.sh:\d+ run_end runs more after it: controller-sweep-kind\.sh:\d+ note after$/
       ),
     ]);
-  });
+  }, 200_000);
 });
 
 // The two readers of an EXIT trap read every command of a line (commandsOf), not its start alone:
@@ -435,7 +435,7 @@ describe("the readers of an EXIT trap read every command of a line", () => {
     ["in a comment", "note x # trap cleanup EXIT", []],
   ])("reads a trap %s", (_, script, commands) => {
     expect(exitTrapCommands(script)).toEqual(commands);
-  });
+  }, 200_000);
 
   const within = (line: string) => `cleanup() {\n  ${line}\n}`;
   test.each([
@@ -449,12 +449,12 @@ describe("the readers of an EXIT trap read every command of a line", () => {
     ["in a one-line function", "cleanup() { echo PASS; }", "echo PASS"],
   ])("finds an echo of PASS %s", (_, definition, printed) => {
     expect(printsPass(definition)).toEqual([printed]);
-  });
+  }, 200_000);
 
   test.each([
     ["in a comment", within("note x # echo PASS")],
     ["in quoted text", within("note 'x; echo PASS'")],
   ])("finds no echo of PASS %s", (_, definition) => {
     expect(printsPass(definition)).toEqual([]);
-  });
+  }, 200_000);
 });

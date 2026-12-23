@@ -29,7 +29,7 @@ function toolsOf(fields: Record<string, unknown>): string[] {
 // name, not by its file's.
 test.each(agents)("%s declares the name of its file", (file) => {
   expect(definition(file).fields.name).toBe(basename(file).replace(/\.md$/, ""));
-});
+}, 300_000);
 
 // A shipped agent names no model, provider, or route: an agent's model is a role alias, which the operator's
 // modelRoles maps, and the daemon's boot gate refuses an alias no role configures. A concrete
@@ -49,7 +49,7 @@ test.each(agents)("%s declares its model only as role aliases", (file) => {
       expect(selector).toMatch(/^@[a-z]/);
     }
   }
-});
+}, 300_000);
 
 // Oh My Pi only logs an autoloaded skill it cannot find, and the agent is told not to read its
 // rubric again, so a name that drifted would leave the review without it — in either direction:
@@ -71,14 +71,14 @@ test.each(agents)("%s autoloads exactly the skill:// names its body already has"
   expect([...autoloaded].sort(), `${file}'s autoloadSkills vs its skill:// names`).toEqual(
     [...named].sort()
   );
-});
+}, 300_000);
 
 // Legion's pods run Oh My Pi with async jobs and bash auto-background on, and a `blocking` agent
 // would hold its caller in the foreground instead. Each caller's prompt says where it waits for a
 // result, so no agent this package ships declares the field at all, true or false.
 test.each(agents)("%s declares no blocking field", (file) => {
   expect(definition(file).fields, `${file}'s frontmatter`).not.toHaveProperty("blocking");
-});
+}, 300_000);
 
 // The planner's and the architect's two checks and the architect's red team: each runs on the
 // deployment's model role for its job. They change no file: no edit or write tool. They carry
@@ -106,7 +106,7 @@ test.each([
     `${file} lists a mutation tool`
   ).toEqual([]);
   expect(tools).toContain("bash");
-});
+}, 300_000);
 
 // The fresh reader a role starts for a cross-check runs on the deployment's review model role. It
 // answers from its brief and the files that the brief names, so it holds only tools that read files.

@@ -446,7 +446,7 @@ test.each([
       ...(previous ? [[1, "clean", undefined]] : []),
       [previous ? 2 : 1, outcome, outcome === "refused" ? STOPPED : undefined],
     ]);
-  }
+  }, 300_000
 );
 
 // A run that sent a provider request and still ended with no reply of its own did not stop before

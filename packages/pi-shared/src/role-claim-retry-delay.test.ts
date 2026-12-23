@@ -15,7 +15,7 @@ test.each([
     roleClaimRetryFirstDelayMs({ [setting]: value }, { warn: (message) => warnings.push(message) })
   ).toBe(delay);
   expect(warnings).toEqual([]);
-});
+}, 210_000);
 
 test.each([" ", "soon", "1.5", "-1", "0", "+5", "1e3", "0x10", "1001", "60000"])(
   "invalid retry setting %j keeps the default delay and warns",
@@ -29,5 +29,5 @@ test.each([" ", "soon", "1.5", "-1", "0", "+5", "1e3", "0x10", "1001", "60000"])
     ).toBe(1_000);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain(setting);
-  }
+  }, 210_000
 );

@@ -30,7 +30,7 @@ test.each([
   const r = await run(shadowArgs(state, writeSnapshot()), { records: SHADOW });
   expect(r.output).toContain(`FAIL: ${join(state, "judgements", `${E_B}-round-2.json`)}: ${words}`);
   expect(r.code).toBe(1);
-});
+}, 120_000);
 
 test("check-shadow reads the judge runs of the window's entries, a second packet's included", async () => {
   const old = "019a0000-0000-7000-8000-000000000e0c";
@@ -160,7 +160,7 @@ test.each([
       .find((line) => line.startsWith("UNKNOWN: ") && line.includes(file) && line.includes(words));
     expect(gap).toBeDefined();
     expect(r.code).toBe(2);
-  }
+  }, 120_000
 );
 
 test("check-shadow reads a wake's Dispatch writes as unknown when wakes.jsonl cannot be read", async () => {

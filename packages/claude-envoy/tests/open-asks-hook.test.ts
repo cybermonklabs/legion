@@ -287,7 +287,7 @@ test.each(SESSION_START_HOOKS.map((hook) => [hook.name, hook] as const))(
       server.stop(true)
       await rm(scratch, { recursive: true, force: true })
     }
-  },
+  }, 150_000
 )
 
 // A read whose credential is a trade of this machine's device login is the detached reader's
@@ -317,7 +317,7 @@ test.each(SESSION_START_HOOKS.map((hook) => [hook.name, hook] as const))(
       dispatch.stop(true)
       await rm(scratch, { recursive: true, force: true })
     }
-  },
+  }, 150_000
 )
 
 // The reader's wait runs where the session's state directory may not be usable: here

@@ -235,7 +235,7 @@ describe("the fixtures of the controls", () => {
       stdout: `${shape}\n`,
       stderr: "",
     });
-  });
+  }, 200_000);
 
   test.each([
     ["ubuntu-imports.txt", "1", "refused"],
@@ -247,7 +247,7 @@ describe("the fixtures of the controls", () => {
       stdout: `${answer}\n`,
       stderr: "",
     });
-  });
+  }, 200_000);
 });
 
 describe("the report's verdict, one test for each row of its state table", () => {

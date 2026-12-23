@@ -17,7 +17,7 @@ test.each([
   const log = periodLog();
   expect(sessionActivityPeriodMs({ LEGION_SESSION_ACTIVITY_PERIOD_MS: value }, log)).toBe(expected);
   expect(log.warnings).toEqual([]);
-});
+}, 300_000);
 
 test.each([" ", "soon", "1.5", "-1", "0", "+5", "1e3", "0x10", "5001", "60000"])(
   "an invalid activity period of %j keeps the default and warns",
@@ -26,5 +26,5 @@ test.each([" ", "soon", "1.5", "-1", "0", "+5", "1e3", "0x10", "5001", "60000"])
     expect(sessionActivityPeriodMs({ LEGION_SESSION_ACTIVITY_PERIOD_MS: value }, log)).toBe(5_000);
     expect(log.warnings).toHaveLength(1);
     expect(log.warnings[0]).toContain(`LEGION_SESSION_ACTIVITY_PERIOD_MS=${value}`);
-  }
+  }, 300_000
 );

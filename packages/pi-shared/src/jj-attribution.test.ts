@@ -160,7 +160,7 @@ describe("exportJjSessionAttribution", () => {
       const text = await overlayText(dir);
       expect(text.split("\n")).toContain(`  if(description && ${HOLDS_ROLE_LINE}, concat(`);
       expect(text).not.toContain("author.email()");
-    }
+    }, 520_000
   );
 
   // `legion controller start` sets LEGION_ROLE=controller, which is no LegionRole.
@@ -212,7 +212,7 @@ describe("exportJjSessionAttribution", () => {
       resolveBase: async () => "/u/base.toml",
     });
     await expectSessionLineAlone(dir);
-  });
+  }, 520_000);
 
   // Containment, as for the issue key: the role is interpolated into a jj template inside a TOML
   // literal, so the writer checks a caller's value again.
@@ -228,7 +228,7 @@ describe("exportJjSessionAttribution", () => {
       resolveBase: async () => "/u/base.toml",
     });
     await expectSessionLineAlone(dir);
-  });
+  }, 520_000);
 
   it("scopes the Dispatch line to the pane's repository for a key of the accepted shape", async () => {
     const dir = await stateDir();
@@ -330,7 +330,7 @@ describe("exportJjSessionAttribution", () => {
       resolveBase: async () => "/u/base.toml",
     });
     await expectSessionLineAlone(dir);
-  });
+  }, 520_000);
 
   // Containment as much as correctness: the value is interpolated into a jj template inside a
   // TOML literal, so anything but a whole key writes the session line alone.
@@ -354,7 +354,7 @@ describe("exportJjSessionAttribution", () => {
       resolveBase: async () => "/u/base.toml",
     });
     await expectSessionLineAlone(dir);
-  });
+  }, 520_000);
 
   it("carries a state directory holding a space and a single quote whole", async () => {
     const dir = path.join(await stateDir(), "state 'dir");
@@ -461,7 +461,7 @@ describe("exportJjSessionAttribution", () => {
     ).toBeUndefined();
     expect(env.JJ_CONFIG).toBeUndefined();
     expect(await readdir(dir)).toEqual([]);
-  });
+  }, 520_000);
 
   /** The jj commands the templates row below runs. The row checks the commands it ran (`ran`)
    *  against this count. A command added past the count fails the row naming that command. A
@@ -710,7 +710,7 @@ describe("exportJjSessionAttribution", () => {
 describe("paneAttributionOptions", () => {
   it.each([...LEGION_ROLES, "controller"])("passes LEGION_ROLE=%s on as the role", (role) => {
     expect(paneAttributionOptions({ LEGION_ROLE: role })).toEqual({ role });
-  });
+  }, 520_000);
 
   // The daemon's identity of a role, as `GitIdentity.Env` sets it in every pane.
   it("passes a usable JJ_EMAIL on as the email", () => {
@@ -731,7 +731,7 @@ describe("paneAttributionOptions", () => {
     expect(
       paneAttributionOptions(email === undefined ? {} : { JJ_EMAIL: email })
     ).not.toHaveProperty("email");
-  });
+  }, 520_000);
 
   it('refuses a JJ_EMAIL of 50,000 `!@` and a `"` in under a second', () => {
     const started = performance.now();
@@ -779,7 +779,7 @@ describe("resolvedWorkspace", () => {
     ["an empty workspace", ""],
   ])("answers undefined for %s", (_name, workspace) => {
     expect(resolvedWorkspace(workspace)).toBeUndefined();
-  });
+  }, 520_000);
 
   it("answers undefined for a path that does not exist", async () => {
     expect(resolvedWorkspace(path.join(await scratch(), "gone"))).toBeUndefined();
@@ -833,7 +833,7 @@ describe("resolvedRepository", () => {
   ])("is undefined for a workspace whose .jj/repo names %s", async (_name, named) => {
     const { root } = await clone();
     expect(resolvedRepository(await workspaceNaming(root, "acme-7", named))).toBeUndefined();
-  });
+  }, 520_000);
 
   it("is undefined for a directory that is no jj workspace, and for none", async () => {
     const { root } = await clone();

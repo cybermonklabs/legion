@@ -374,7 +374,7 @@ describe("the key-leak check's count", () => {
     ["holds nothing", ""],
   ])("fails with no count where the key file %s", (_, held) => {
     expect(keyLeaks(held, `${key}\n`)).toEqual({ code: 1, out: "" });
-  });
+  }, 200_000);
 });
 
 const transactSeam =
