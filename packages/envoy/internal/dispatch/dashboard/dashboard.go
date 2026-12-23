@@ -464,33 +464,41 @@ type Pruned struct {
 // registration or a heartbeat, are waited for outside it, and the registry lock keeps the live
 // build read and any registration in separate transactions.
 func Prune(ctx context.Context, pool *store.Pool) (Pruned, error) {
-	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(pruneAssetsKey), store.HoldKeys(processes.RegistryKey()))
+	conn, ctx, release, err := holdLock(ctx, pool, lockExclusive, unlockExclusive)
 	if err != nil {
-		return Pruned{}, fmt.Errorf("lock the dashboard assets and the server process registry: %w", err)
+		return Pruned{}, fmt.Errorf("lock the dashboard assets: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	live, err := processes.LiveDashboardBuilds(ctx, tx)
+	defer release()
+	var pruned Pruned
+	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if err := processes.LockRegistry(ctx, tx); err != nil {
+			return err
+		}
+		live, err := processes.LiveDashboardBuilds(ctx, tx)
+		if err != nil {
+			return err
+		}
+		builds, err := tx.Exec(ctx, `
+			delete from dashboard_builds
+			where build <> all($1::text[])
+			  and build not in (select build from dashboard_builds order by last_started_at desc, build limit $2)`,
+			live, KeepNewest)
+		if err != nil {
+			return fmt.Errorf("prune dashboard builds: %w", err)
+		}
+		assets, err := tx.Exec(ctx, `
+			delete from dashboard_assets a
+			where not exists (select from dashboard_build_assets l where l.path = a.path)`)
+		if err != nil {
+			return fmt.Errorf("prune dashboard assets: %w", err)
+		}
+		pruned = Pruned{Builds: builds.RowsAffected(), Assets: assets.RowsAffected()}
+		return nil
+	})
 	if err != nil {
 		return Pruned{}, err
 	}
-	builds, err := tx.Exec(ctx, `
-		delete from dashboard_builds
-		where build <> all($1::text[])
-		  and build not in (select build from dashboard_builds order by last_started_at desc, build limit $2)`,
-		live, KeepNewest)
-	if err != nil {
-		return Pruned{}, fmt.Errorf("prune dashboard builds: %w", err)
-	}
-	assets, err := tx.Exec(ctx, `
-		delete from dashboard_assets a
-		where not exists (select from dashboard_build_assets l where l.path = a.path)`)
-	if err != nil {
-		return Pruned{}, fmt.Errorf("prune dashboard assets: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return Pruned{}, fmt.Errorf("commit the dashboard prune: %w", err)
-	}
-	return Pruned{Builds: builds.RowsAffected(), Assets: assets.RowsAffected()}, nil
+	return pruned, nil
 }
 
 // pruneAssetsKey is lockName exclusive as a prune holds it before its transaction begins: the
