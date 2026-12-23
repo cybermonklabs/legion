@@ -4215,7 +4215,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   interface HostPendingWork {
     readonly turnRunning: boolean;
     readonly backgroundJobs: number;
-    readonly earliestWakeup: number | null;
+    readonly earliestWakeup: string | null;
   }
 
   const admissionStatus = (): AdmissionStatus | undefined => {
@@ -4228,7 +4228,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // A frame admitted before close may still be preparing its host turn.
       turn_running: work.turnRunning || heldSessions.size > 0 || askCheckAbort !== undefined,
       background_jobs: work.backgroundJobs,
-      earliest_wakeup: work.earliestWakeup,
+      earliest_wakeup: work.earliestWakeup === null ? null : Date.parse(work.earliestWakeup),
       mailbox_attached:
         owner !== undefined &&
         relayOpen(owner) &&

@@ -48,10 +48,10 @@ test(
     const socket = join(socketScratch(), "s");
     process.env.AGENT_ADMISSION_SOCKET = socket;
     try {
-      let work: { turnRunning: boolean; backgroundJobs: number; earliestWakeup: number | null } = {
+      let work: { turnRunning: boolean; backgroundJobs: number; earliestWakeup: string | null } = {
         turnRunning: true,
         backgroundJobs: 2,
-        earliestWakeup: 1_800_000_000_000,
+        earliestWakeup: "2027-01-15T08:00:00.000Z",
       };
       const session = await bootConsumer("admission-socket", { pendingWork: () => work });
       const busy = {

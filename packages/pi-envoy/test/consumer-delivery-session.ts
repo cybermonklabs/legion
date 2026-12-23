@@ -138,7 +138,7 @@ export async function bootConsumer(
     readonly pendingWork?: () => {
       readonly turnRunning: boolean;
       readonly backgroundJobs: number;
-      readonly earliestWakeup: number | null;
+      readonly earliestWakeup: string | null;
     };
     /** The listener's clock, sent as every reply's `Date`; replies carry none without it. */
     readonly listenerClock?: () => number;
