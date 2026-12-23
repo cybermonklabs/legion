@@ -20,7 +20,6 @@ A spec file no CI target runs carries the reason it does not, and no target.
 _BROWSER_DATA = [
     "e2e_harness_data",
     "e2e_group_command",
-    "e2e_stub_command",
 ]
 
 # A target whose data holds one of these runs the Dispatch server, so its rows are real-stack;

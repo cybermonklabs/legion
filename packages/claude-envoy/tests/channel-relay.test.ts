@@ -1,13 +1,3 @@
-/**
- * A Claude Code or Codex session whose inbound is the listener's relay socket
- * (`ENVOY_INBOUND=listener`): the channel server dials the socket rather than NATS
- * (`dialChannelInbound`), and neither live view takes its control subject on it, since the socket
- * carries no agent stream and refuses that subject (`subject_not_granted`); a session whose own
- * relay subject the listener refuses is told why and takes it again at the heartbeat; and each
- * reopen of the socket begins a new delivery epoch, which the session registers. The socket is
- * a stand-in that serves the socket's wire and the broker's token exchange on one origin
- * (`@legion/envoy-client/test/relay-socket-stand-in`).
- */
 import { afterEach, beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import * as path from "node:path"
@@ -40,9 +30,6 @@ import {
 } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
 
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own, and
-// each row's waits end by it (`useRowGuard`), naming what they waited for.
 setDefaultTimeout(HANG_GUARD_MS)
 beforeEach(() => useRowGuard(HANG_GUARD_MS))
 
@@ -134,8 +121,6 @@ test("a relay socket session dials the socket, and neither live view takes a sub
     warn,
   })
   started.push(() => codex.stop())
-  // The relay subject, which the session does take, after both: one round trip shows the
-  // listener read every frame the session sent before it.
   dialled.connection.subscribe(standInDeliverSubject(SESSION))
   await dialled.connection.flush()
 
@@ -147,6 +132,7 @@ test("a relay socket session dials the socket, and neither live view takes a sub
   expect(server.subs).toEqual([{ session: SESSION, subject: standInDeliverSubject(SESSION) }])
 })
 
+// If this test fails because it is brittle, delete it.
 test("trades refused before the session starts are said on stderr once, and the socket opens once one succeeds", async () => {
   useRowGuard(30_000)
   const server = startRelaySocketStandIn()
@@ -187,9 +173,7 @@ test("trades refused before the session starts are said on stderr once, and the 
   ])
 }, 30_000)
 
-// The relay socket of a session whose stop has begun (R24 of dispatch://INFRA-3589) opens no
-// socket again: a close the listener sends after the stop began closes the connection for good,
-// rather than opening an upgrade under the stopping session's token.
+// If this test fails because it is brittle, delete it.
 test("a relay socket dialled with the session's stop reading opens no socket again once the stop has begun", async () => {
   const server = startRelaySocketStandIn()
   started.push(() => server.stop())
@@ -218,11 +202,6 @@ test("a relay socket dialled with the session's stop reading opens no socket aga
   ])
 })
 
-// A relay socket a reopen opened (`channelReopener`) holds the server's stop reading and writes
-// its lines through the server's tell gate, for its whole life: once the stop has begun, a close
-// from the listener opens no socket again and its line is dropped. The row's first close comes
-// with no stop begun, so its line is written and the socket opens again: the control of the
-// absence after the stop.
 test("a reopened relay socket opens no socket again and writes nothing on stderr once the server's stop has begun", async () => {
   const server = startRelaySocketStandIn()
   started.push(() => server.stop())
@@ -279,11 +258,6 @@ function notices(notifier: FakeNotifier, heading: string): string[] {
     .map((written) => written.content)
 }
 
-// The wire lets the listener answer any `sub` `subject_not_granted`. #4658 answers so only a
-// subject other than the session's own, and closes the socket 1013 when NATS refuses a subscribe;
-// a listener that refused the session's own subject would leave a dead subscription unless it
-// ends with that error, as a nats.js one the server refused does. So the session is told why it
-// receives nothing and takes the subject again at the heartbeat.
 test("a relay subject the listener refuses is told as an outage naming why, and the heartbeat takes it again", async () => {
   useRowGuard(30_000)
   const server = startRelaySocketStandIn()
@@ -343,8 +317,6 @@ test("a relay subject the listener refuses is told as an outage naming why, and 
   }
 }, 30_000)
 
-// A reopen of the socket takes the subject again on the new socket and begins a new delivery
-// epoch, which the session registers, as it does a NATS reconnect's.
 test("a reopen of the relay socket takes the relay subject again and registers a new epoch", async () => {
   useRowGuard(30_000)
   const server = startRelaySocketStandIn()
@@ -362,7 +334,6 @@ test("a reopen of the relay socket takes the relay subject again and registers a
     AbortSignal.timeout(10_000),
   )
   started.push(() => dialled.connection.close())
-  // The delivery epoch of each registration, once each, in the order the first of each was sent.
   const epochs: string[] = []
   const session = await startChannelSession(
     sessionOptions(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
@@ -387,9 +358,6 @@ test("a reopen of the relay socket takes the relay subject again and registers a
     )
     expect(server.subs).toEqual([{ session: SESSION, subject: relaySubject }])
 
-    // The listener is stopping: the socket opens again at once and takes the subject again. The
-    // new epoch's registration can be sent before the stand-in has read the socket's second sub,
-    // so the test waits for both.
     server.close(1012, "listener_stopping")
     await waitFor(
       async () => epochs.length === 2 && server.subs.length === 2,

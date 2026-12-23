@@ -160,9 +160,7 @@ func inputHeadWords(input, issue, verdict, head, source, task string) string {
 // report names that a merge forward replaced, "" where it names none; the head that merge left, or
 // the newest that landed; and the instruction, to wait for the landed message, to make the merge
 // where the reporting agent also works the asked role's step (own), or else to work at head now.
-// review is whether the reporting step, the step the task stands at, is of the type review: the
-// reviewer, or a role of type review the deployment or the plan defines, is told the review
-// role's restart (as the Lean copy's `mergedForward.review`).
+// review tells the reviewer or a plan review role to restart against the new head.
 type mergedForward struct {
 	issue    string
 	role     string
