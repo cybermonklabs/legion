@@ -515,7 +515,7 @@ func (s *session) commitWindow(ev event.Event, next *session) error {
 	if s.head.Spec.AgentDigest == "" && !s.head.Spec.HasClientDefinition() && def.Path != "" &&
 		next.setupErr == nil && next.extensionErr == nil {
 		digest := definitionDigest(def.Raw)
-		if s.window.Checkpoint == nil || digest != s.head.DefinitionDigest || def.Path != s.head.DefinitionOrigin {
+		if s.window.Checkpoint == nil || next != s && (digest != s.head.DefinitionDigest || def.Path != s.head.DefinitionOrigin) {
 			stored, err := s.log().PutAgentDefinition(s.ctx(), s.head.Spec.Agent, def.Raw)
 			if err != nil {
 				return err
