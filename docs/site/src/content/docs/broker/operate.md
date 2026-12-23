@@ -3174,7 +3174,8 @@ If GitHub does not confirm a revocation, the report names the installation and t
 - Exit 3: a required input is unknown or an App has no valid owner.
 
 An unread or empty group is reported as unknown.
-Missing sources do not block a gate on a database with no stored decisions or live grants.
+An unread people source does not block the gate if the database has no stored decisions or live grants.
+Other required inputs can still block the gate on an empty database, including an unread installation repository sample.
 The gate uses `BROKER_JUDGE_MODEL_URL` from the serving configuration to tell whether the broker routes eligible requests to a judge.
 It does not call the judge or read the judge's credentials.
 `BROKER_POLICY_GATE_OWNERS` is a required path to the approved owner table.

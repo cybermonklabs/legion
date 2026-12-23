@@ -28,13 +28,13 @@ func requestFixture(t *testing.T, apps ...string) Inputs {
 	t.Helper()
 	var stored []memory.Secret
 	var entries []string
-	values, owners := map[string]string{}, map[string]string{}
+	appIDs, owners := map[string]string{}, map[string]string{}
 	for _, app := range apps {
 		source := policytest.TypeSecret(app, requestOwner, policy.TierAgent, policy.TypeGitHubAppKMS, requestAppValue)
 		source.Tags[policy.TagGitHubOwners] = "acme other"
 		stored = append(stored, source)
 		entries = append(entries, `{"name":"`+app+`_READ","source":"`+app+`","github":{"accounts":["acme"],"repositories":["acme/widgets"],"permissions":{"metadata":"read","pull_requests":"read"},"value":"token"}}`)
-		values[app], owners[app] = source.Value, requestOwner
+		appIDs[app], owners[app] = "321", requestOwner
 	}
 	loader := policytest.Loader(memory.New(stored...))
 	loader.Profiles = policytest.Profiles(t, policytest.ProfilesFile(entries...))
@@ -42,7 +42,7 @@ func requestFixture(t *testing.T, apps ...string) Inputs {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Inputs{Inputs: cedarconvert.Inputs{Set: loader.ApplyProfiles(raw), Profiles: loader.Profiles, Sources: raw.Secrets, Values: values, Owners: owners}, Served: func(name string) bool { return values[name] != "" }}
+	return Inputs{Inputs: cedarconvert.Inputs{Set: loader.ApplyProfiles(raw), Profiles: loader.Profiles, Sources: raw.Secrets, AppIDs: appIDs, Owners: owners}, Served: func(name string) bool { return appIDs[name] != "" }}
 }
 
 func requestGateReport(t *testing.T, in Inputs, mutate func(*policyrev.Rows), principals ...policy.Requester) Report {
@@ -199,11 +199,21 @@ func TestRequestGateTwoAccountsRequest(t *testing.T) {
 		t.Fatal("no two-account witness")
 	}
 	snap := decisionSnapshot(t, decisionRows(t, in))
-	old := todayProxyAdmits(profile, cases[i])
-	new := newProxyAdmits(profile, cases[i], snap, requestPrincipal, nil, ghrequest.Grant{Name: profile.name, Kind: policy.Automatic})
+	witness := cases[i]
+	witness.variant = "renamed-for-report"
+	old := todayProxyAdmits(profile, witness)
+	new := newProxyAdmits(profile, witness, snap, requestPrincipal, nil, ghrequest.Grant{Name: profile.name, Kind: policy.Automatic})
 	want := routeRefusal(400, "GITHUB_ACCOUNTS_MIXED", "")
 	if old.status != want.status || old.code != want.code || new.status != want.status || new.code != want.code {
 		t.Fatalf("two-account decisions: %s versus %s", old, new)
+	}
+	witness.headers = nil
+	if got := todayProxyAdmits(profile, witness); got.status != 200 {
+		t.Fatalf("without the repository header: %s, want allow", got)
+	}
+	witness.headers = [][2]string{{proxyrules.CipherRepositoryHeader, "ACME/other"}}
+	if got := todayProxyAdmits(profile, witness); got.status != 200 {
+		t.Fatalf("same-account repository header: %s, want allow", got)
 	}
 }
 

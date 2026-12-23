@@ -17,7 +17,7 @@ func productionShapeInputs(t testing.TB, recordedProjects bool) Inputs {
 	t.Helper()
 	var stored []memory.Secret
 	var profiles []string
-	values, owners := map[string]string{}, map[string]string{}
+	appIDs, owners := map[string]string{}, map[string]string{}
 	for i := range 11 {
 		name := fmt.Sprintf("github.scale.app%d", i)
 		account := "acme"
@@ -35,7 +35,7 @@ func productionShapeInputs(t testing.TB, recordedProjects bool) Inputs {
 		secret.Tags[policy.TagJudge] = "300"
 		stored = append(stored, secret)
 		profiles = append(profiles, fmt.Sprintf(`{"name":"FILE_%d","source":%q,"github":{"accounts":[%q],"repositories":["%s/widgets"],"permissions":{"metadata":"read","pull_requests":"read"},"value":"token"}}`, i, name, account, account))
-		values[name], owners[name] = value, tableOwner
+		appIDs[name], owners[name] = fmt.Sprint(321+i), tableOwner
 	}
 	loader := policytest.Loader(memory.New(stored...))
 	loader.Profiles = policytest.Profiles(t, policytest.Declaring(policytest.ProfilesFile(profiles...), "scale"))
@@ -44,9 +44,9 @@ func productionShapeInputs(t testing.TB, recordedProjects bool) Inputs {
 		t.Fatal(err)
 	}
 	in := Inputs{
-		Inputs:       cedarconvert.Inputs{Set: loader.ApplyProfiles(raw), Profiles: loader.Profiles, Sources: raw.Secrets, Values: values, Owners: owners},
+		Inputs:       cedarconvert.Inputs{Set: loader.ApplyProfiles(raw), Profiles: loader.Profiles, Sources: raw.Secrets, AppIDs: appIDs, Owners: owners},
 		JudgeEnabled: true,
-		Served:       func(name string) bool { return values[name] != "" },
+		Served:       func(name string) bool { return appIDs[name] != "" },
 		Repositories: func(_ context.Context, _, owner string) (RepositorySample, error) {
 			return RepositorySample{Names: []string{owner + "/widgets", owner + "/tools"}, Total: 2}, nil
 		},

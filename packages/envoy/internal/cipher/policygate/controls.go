@@ -527,7 +527,7 @@ func addControlWitness(ctx context.Context, base Inputs, credentials []policyrev
 		}
 		return false
 	})
-	const value = `{"app_id":"321","kms_key_version":"projects/example/locations/global/keyRings/apps/cryptoKeys/github/cryptoKeyVersions/1"}`
+	const appID = "321"
 	profiles, err := policy.ParseProfiles([]byte(fmt.Sprintf(`{"profiles":[{
 		"name":%[1]q,"source":%[1]q,
 		"github":{"accounts":[%[2]q],"repositories":["%[2]s/widgets"],
@@ -554,7 +554,7 @@ func addControlWitness(ctx context.Context, base Inputs, credentials []policyrev
 	if base.Groups != nil {
 		out.Groups = controlGroups{base.Groups}
 	}
-	out.Values = withControlEntry(base.Values, name, value)
+	out.AppIDs = withControlEntry(base.AppIDs, name, appID)
 	out.Served = func(credential string) bool {
 		return credential == name || base.Served != nil && base.Served(credential)
 	}

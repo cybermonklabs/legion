@@ -1,11 +1,7 @@
 package cedarconvert
 
 import (
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"reflect"
 	"slices"
@@ -23,6 +19,7 @@ import (
 
 const kmsValue = `{"app_id":"321","kms_key_version":"projects/example/locations/global/keyRings/apps/cryptoKeys/github/cryptoKeyVersions/1"}`
 const testApp = "EXAMPLE_APP"
+const testAppID = "321"
 
 func fixture(owner string) Inputs {
 	source := policy.Secret{Name: testApp, Source: policy.TypeSource(policy.TypeGitHubAppKMS, "test-store-id"), Owner: owner, Tier: policy.TierAgent, GitHubOwners: "acme other"}
@@ -33,7 +30,20 @@ func fixture(owner string) Inputs {
 	if owner == policy.OwnerShared {
 		tableOwner = "ada@example.com"
 	}
-	return Inputs{Set: policy.NewSet(map[string]policy.Secret{served.Name: served}), Sources: map[string]policy.Secret{source.Name: source}, Owners: map[string]string{source.Name: tableOwner}, Values: map[string]string{source.Name: kmsValue}}
+	return Inputs{Set: policy.NewSet(map[string]policy.Secret{served.Name: served}), Sources: map[string]policy.Secret{source.Name: source}, Owners: map[string]string{source.Name: tableOwner}, AppIDs: map[string]string{source.Name: testAppID}}
+}
+
+func TestConvertReadsAppIDs(t *testing.T) {
+	in := fixture("ada@example.com")
+	if rows := converted(t, in); rows.Credentials[0].Attributes.AppID != testAppID {
+		t.Fatalf("credential App ID = %q, want %q", rows.Credentials[0].Attributes.AppID, testAppID)
+	}
+	delete(in.AppIDs, testApp)
+	change, err := Convert(in)
+	if err == nil || !strings.Contains(err.Error(), testApp+": missing validated GitHub App ID") ||
+		!reflect.DeepEqual(change, policyrev.PolicyChange{}) {
+		t.Fatalf("missing App ID: change = %+v, err = %v", change, err)
+	}
 }
 
 func converted(t *testing.T, in Inputs) policyrev.Rows {
@@ -71,14 +81,14 @@ func textFor(t *testing.T, rows policyrev.Rows, id string) string {
 	return ""
 }
 
-func renameSource(in Inputs, name, typ, value string) Inputs {
+func renameSource(in Inputs, name, typ, appID string) Inputs {
 	source := in.Sources[testApp]
 	delete(in.Sources, testApp)
-	delete(in.Values, testApp)
+	delete(in.AppIDs, testApp)
 	owner := in.Owners[testApp]
 	delete(in.Owners, testApp)
 	source.Name, source.Source = name, policy.TypeSource(typ, "test-store-id")
-	in.Sources[name], in.Values[name] = source, value
+	in.Sources[name], in.AppIDs[name] = source, appID
 	in.Owners[name] = owner
 	for k, served := range in.Set.Secrets {
 		served.Source = source.Source
@@ -107,7 +117,7 @@ func TestOwnerTableRejectsMissingInvalidAndMismatchedOwners(t *testing.T) {
 		}
 	}
 	in.Unserved = map[string]string{"G_UNLISTED": "legacy refusal"}
-	in.Values[testApp] = "not an App value"
+	delete(in.AppIDs, testApp)
 
 	change, err := Convert(in)
 	if !reflect.DeepEqual(change, policyrev.PolicyChange{}) {
@@ -115,7 +125,7 @@ func TestOwnerTableRejectsMissingInvalidAndMismatchedOwners(t *testing.T) {
 	}
 	var refused *InvalidOwnersError
 	if !errors.As(err, &refused) {
-		t.Fatalf("Convert returned %v; want InvalidOwnersError before parsing values", err)
+		t.Fatalf("Convert returned %v; want InvalidOwnersError before checking App IDs", err)
 	}
 	var names []string
 	for _, problem := range refused.Problems {
@@ -179,7 +189,7 @@ func TestOwnerTableDiagnosticsQuoteAndBoundRejectedValues(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			in := fixture(policy.OwnerShared)
 			in.Owners[testApp] = tc.value
-			in.Values[testApp] = "stored-value-do-not-print"
+			in.AppIDs[testApp] = "stored-value-do-not-print"
 			_, err := Convert(in)
 			var refused *InvalidOwnersError
 			if !errors.As(err, &refused) || len(refused.Problems) != 1 {
@@ -221,13 +231,13 @@ func TestLegacyUnservedAppGetsCredentialAndAdministrationOnly(t *testing.T) {
 	in.Legacy.FieldRequesters = []string{"allowed@example.com"}
 	in.Unserved = map[string]string{testApp: "legacy refusal"}
 	in.Set = policy.NewSet(nil)
-	delete(in.Values, testApp)
+	delete(in.AppIDs, testApp)
 	source := in.Sources[testApp]
 	source.Owner, source.Tier = "", policy.TierHuman
 	in.Sources[testApp] = source
 	const served = "OTHER_APP"
 	in.Sources[served] = policy.Secret{Name: served, Source: policy.TypeSource(policy.TypeGitHubAppKMS, "other-store-id"), Owner: "ada@example.com", Tier: policy.TierAgent}
-	in.Owners[served], in.Values[served] = "ada@example.com", kmsValue
+	in.Owners[served], in.AppIDs[served] = "ada@example.com", testAppID
 	rows := converted(t, in)
 	if len(rows.Credentials) != 2 || rows.Credentials[0].Name != testApp ||
 		rows.Credentials[0].StoreID != "test-store-id" || rows.Credentials[0].Attributes.Owner != "ada@example.com" ||
@@ -348,17 +358,9 @@ func TestLifetimeConjunctsPerDecisionKind(t *testing.T) {
 }
 
 func TestProductionNamesConvert(t *testing.T) {
-	in := renameSource(fixture("ada@example.com"), "LEGION_IMPLEMENT_APP", policy.TypeGitHubAppKMS, kmsValue)
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	value, err := json.Marshal(map[string]string{"app_id": "123", "private_key": string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))})
-	if err != nil {
-		t.Fatal(err)
-	}
+	in := renameSource(fixture("ada@example.com"), "LEGION_IMPLEMENT_APP", policy.TypeGitHubAppKMS, testAppID)
 	in.Sources["GITHUB_APP_SJAWHAR"] = policy.Secret{Name: "GITHUB_APP_SJAWHAR", Source: policy.TypeSource(policy.TypeGitHubApp, "other-test-id"), Owner: "ada@example.com", Tier: policy.TierAgent}
-	in.Values["GITHUB_APP_SJAWHAR"] = string(value)
+	in.AppIDs["GITHUB_APP_SJAWHAR"] = "123"
 	in.Owners["GITHUB_APP_SJAWHAR"] = "ada@example.com"
 	in.Legacy.FieldSecrets = []string{"LEGION_IMPLEMENT_APP", "GITHUB_APP_SJAWHAR"}
 	in.Legacy.FieldRequesters = []string{"example-service"}
@@ -384,7 +386,7 @@ func accessWordsFixture(t *testing.T) Inputs {
 		t.Fatal(err)
 	}
 	set := policytest.ProfiledCurrent(t, local, file).Get()
-	return Inputs{Set: set, Profiles: profiles, Sources: sources.Secrets, Owners: map[string]string{app: "ada@example.com"}, Values: map[string]string{app: kmsValue}}
+	return Inputs{Set: set, Profiles: profiles, Sources: sources.Secrets, Owners: map[string]string{app: "ada@example.com"}, AppIDs: map[string]string{app: testAppID}}
 }
 
 func TestAccessWordsBecomeProfileRows(t *testing.T) {
@@ -606,14 +608,14 @@ func TestLongLegacyNamesGetDistinctValidPolicyIDs(t *testing.T) {
 	file := policytest.Declaring(policytest.ProfilesFile(), "example")
 	profiles := policytest.Profiles(t, file)
 	local := memory.New()
-	values := make(map[string]string, 2)
+	appIDs := make(map[string]string, 2)
 	owners := make(map[string]string, 2)
 	for _, name := range []string{first, second} {
 		stored := policytest.Secret(name, "ada@example.com", policy.TierAgent, kmsValue)
 		stored.Tags[policy.TagType] = policy.TypeGitHubAppKMS
 		stored.Tags[policy.TagGitHubOwners] = "acme"
 		local.Put(stored)
-		values[name] = kmsValue
+		appIDs[name] = testAppID
 		owners[name] = "ada@example.com"
 	}
 	loader := policytest.Loader(local)
@@ -623,7 +625,7 @@ func TestLongLegacyNamesGetDistinctValidPolicyIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 	set := policytest.ProfiledCurrent(t, local, file).Get()
-	in := Inputs{Set: set, Profiles: profiles, Sources: sources.Secrets, Owners: owners, Values: values}
+	in := Inputs{Set: set, Profiles: profiles, Sources: sources.Secrets, Owners: owners, AppIDs: appIDs}
 	rows := converted(t, in)
 	if len(rows.Credentials) != 2 || len(rows.Profiles) != 10 {
 		t.Fatalf("converted %d credentials and %d profiles; want both credentials and their five access words each", len(rows.Credentials), len(rows.Profiles))
@@ -700,7 +702,7 @@ func TestConvertedUseAgreesWithLegacyPolicy(t *testing.T) {
 			if tableOwner == "" {
 				tableOwner = tc.owner
 			}
-			rows := converted(t, Inputs{Set: set, Profiles: profiles, Sources: raw.Secrets, Owners: map[string]string{testApp: tableOwner}, Values: map[string]string{testApp: kmsValue}})
+			rows := converted(t, Inputs{Set: set, Profiles: profiles, Sources: raw.Secrets, Owners: map[string]string{testApp: tableOwner}, AppIDs: map[string]string{testApp: testAppID}})
 			snap, err := cedarpolicy.NewSnapshot(1, rows)
 			if err != nil {
 				t.Fatal(err)

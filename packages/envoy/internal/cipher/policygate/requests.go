@@ -1,7 +1,6 @@
 package policygate
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -91,22 +90,6 @@ func (r *Report) compare(route string, c Case, before, after routeAnswer, allowI
 	r.Differences = append(r.Differences, difference)
 }
 
-func legacyAppIDs(in Inputs) (map[string]string, error) {
-	ids := make(map[string]string, len(in.Sources))
-	for name, source := range in.Sources {
-		if !policy.ActsAsGitHubApp(source.Type()) || !in.Served(name) {
-			continue
-		}
-		raw, _ := policy.TrimLineEnding(in.Values[name])
-		parsed, err := secrets.ParseValue(source.Type(), raw)
-		if err != nil {
-			return nil, fmt.Errorf("read App ID for %s: %w", name, err)
-		}
-		ids[name] = cmp.Or(parsed.GitHubApp.AppID, parsed.GitHubAppKMS.AppID)
-	}
-	return ids, nil
-}
-
 func requestRules(in Inputs, name, kindName string, allow []proxyrules.Allow) (proxyrules.Rules, error) {
 	if kindName == "" {
 		return proxyrules.Rules{}, nil
@@ -125,19 +108,20 @@ type requestCase struct {
 	req              ghrequest.Request
 	variant, account string
 	body             string
+	headers          [][2]string
 }
 
 func todayProxyAdmits(profile requestProfile, c requestCase) routeAnswer {
 	if profile.scope == nil || profile.appID == "" {
 		return routeRefusal(503, "APP_SOURCE_UNSERVED", "")
 	}
+	path, err := url.PathUnescape(c.req.Path)
+	if err != nil {
+		path = c.req.Path
+	}
 	if len(profile.rules.Names) != 0 {
-		path, err := url.PathUnescape(c.req.Path)
-		if err != nil {
-			path = c.req.Path
-		}
 		_, why := proxyrules.Admit(profile.rules, proxyrules.Grant{Secret: profile.name, Placeholder: "request-probe"}, &proxyrules.Request{
-			ConnectHost: c.req.Host, ConnectPort: 443, SNI: c.req.Host, HostHeader: c.req.Host, Method: c.req.Method, Path: path, RawPath: c.req.Path, Body: c.body,
+			ConnectHost: c.req.Host, ConnectPort: 443, SNI: c.req.Host, HostHeader: c.req.Host, Method: c.req.Method, Path: path, RawPath: c.req.Path, Body: c.body, Headers: c.headers,
 		})
 		if why != "" {
 			return routeRefusal(403, "AIRLOCK_NOT_ALLOWED", why)
@@ -146,8 +130,17 @@ func todayProxyAdmits(profile requestProfile, c requestCase) routeAnswer {
 	if profile.scope.Value == githubname.ValueApp {
 		return routeAnswer{status: 200, credential: profile.source, appID: profile.appID}
 	}
-	if c.variant == "mixed-accounts" {
-		return routeRefusal(400, "GITHUB_ACCOUNTS_MIXED", "")
+	if repositoryPath, ok := strings.CutPrefix(path, "/repos/"); ok {
+		pathOwner, _, _ := githubname.SplitEntry(repositoryPath)
+		for _, header := range c.headers {
+			if !strings.EqualFold(header[0], proxyrules.CipherRepositoryHeader) {
+				continue
+			}
+			headerOwner, _, ok := githubname.SplitEntry(strings.TrimSpace(header[1]))
+			if ok && !strings.EqualFold(pathOwner, headerOwner) {
+				return routeRefusal(400, "GITHUB_ACCOUNTS_MIXED", "")
+			}
+		}
 	}
 	if !slices.ContainsFunc(profile.scope.Accounts, func(a string) bool { return strings.EqualFold(a, c.account) }) {
 		return routeRefusal(403, "GITHUB_REPOSITORY_NOT_SERVED", "")
@@ -197,10 +190,6 @@ type grantClass struct {
 
 func compareRequests(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snapshot, principals []policy.Requester, report *Report) error {
 	rows, ids := convertedRequestProfiles(snapshot)
-	legacyIDs, err := legacyAppIDs(in)
-	if err != nil {
-		return err
-	}
 	oldProfiles := legacyAppProfiles(in)
 	cache := map[[2]string][]string{}
 	groups := in.Groups
@@ -226,11 +215,12 @@ func compareRequests(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snaps
 			report.missingPopulation("GitHub scope for profile " + name)
 			continue
 		}
-		before := requestProfile{name: name, source: app, appID: legacyIDs[app], scope: secret.Profile.GitHub}
-		before.rules, err = requestRules(in, name, secret.Proxy, secret.Profile.Allow)
+		before := requestProfile{name: name, source: app, appID: in.AppIDs[app], scope: secret.Profile.GitHub}
+		rules, err := requestRules(in, name, secret.Proxy, secret.Profile.Allow)
 		if err != nil {
 			return err
 		}
+		before.rules = rules
 		after := requestProfile{name: name}
 		if row, ok := rows[name]; ok {
 			after.source = row.Credential
@@ -385,7 +375,10 @@ func requestCases(ctx context.Context, in Inputs, p requestProfile, cache map[[2
 		other += "-2"
 	}
 	return append(out,
-		requestCase{req: newRequest("GET", "/repos/"+repo, repo, other+"/other"), account: owner, variant: "mixed-accounts"},
+		requestCase{
+			req: newRequest("GET", "/repos/"+repo, repo, other+"/other"), account: owner, variant: "mixed-accounts",
+			headers: [][2]string{{proxyrules.CipherRepositoryHeader, other + "/other"}},
+		},
 		requestCase{req: newRequest("GET", "/repos/"+repo+"/pulls%5C1", repo), account: owner, variant: "invalid-path"},
 		requestCase{req: newRequest("GET", "/repos/"+repo+"/pulls/1", repo), account: owner, variant: "readable-path"},
 	)

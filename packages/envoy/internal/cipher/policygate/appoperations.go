@@ -33,10 +33,6 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 		return nil
 	}
 	profiles, appIDs := convertedRequestProfiles(snap)
-	legacyIDs, err := legacyAppIDs(in)
-	if err != nil {
-		return err
-	}
 	const unknownOperation = "policyGateUnknownOperation"
 	operations := append(slices.Clone(appops.All), unknownOperation)
 	known := map[string]bool{}
@@ -107,7 +103,11 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 				if !candidate.accountIsBound || call.Repository != "" && len(candidate.patterns) != 0 && !appops.InRepositories(candidate.patterns, call.Repository) {
 					before = routeRefusal(403, "APP_REPOSITORY_NOT_PERMITTED", "none")
 				} else {
-					before = signingAnswer(binding.Source, binding.AppID, legacyIDs[binding.Source])
+					var actualID string
+					if in.Served(binding.Source) {
+						actualID = in.AppIDs[binding.Source]
+					}
+					before = signingAnswer(binding.Source, binding.AppID, actualID)
 				}
 				row := profiles[profile]
 				if row.BindingAppID == "" {

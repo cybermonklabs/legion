@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
 type Inputs struct {
@@ -24,7 +23,7 @@ type Inputs struct {
 	Sources     map[string]policy.Secret
 	Owners      map[string]string
 	Unserved    map[string]string
-	Values      map[string]string
+	AppIDs      map[string]string // IDs from validated stored values, without credentials.
 	Legacy      config.LegacyGitHubInputs
 	APIAccounts map[string][]string
 }
@@ -146,7 +145,7 @@ func Convert(in Inputs) (policyrev.PolicyChange, error) {
 			continue
 		}
 		_, unserved := in.Unserved[name]
-		row, err := credentialRow(name, secret, policy.CanonicalConversionOwner(in.Owners[name]), in.Values[name], unserved)
+		row, err := credentialRow(name, secret, policy.CanonicalConversionOwner(in.Owners[name]), in.AppIDs[name], unserved)
 		if err != nil {
 			return policyrev.PolicyChange{}, err
 		}
@@ -219,18 +218,15 @@ func Convert(in Inputs) (policyrev.PolicyChange, error) {
 	return policyrev.PolicyChange{Name: "github-apps", Author: "broker:conversion", Via: "conversion", Put: c.rows}, nil
 }
 
-func credentialRow(name string, s policy.Secret, owner, raw string, unserved bool) (policyrev.CredentialRow, error) {
+func credentialRow(name string, s policy.Secret, owner, appID string, unserved bool) (policyrev.CredentialRow, error) {
 	typ, storeID, _, err := policy.ParseTypeSource(s.Source)
 	if err != nil {
 		return policyrev.CredentialRow{}, fmt.Errorf("convert %s: %w", name, err)
 	}
-	var appID string
-	if !unserved {
-		value, err := secrets.ParseValue(typ, raw)
-		if err != nil {
-			return policyrev.CredentialRow{}, fmt.Errorf("convert %s: %w", name, err)
-		}
-		appID = cmp.Or(value.GitHubApp.AppID, value.GitHubAppKMS.AppID)
+	if unserved {
+		appID = ""
+	} else if appID == "" {
+		return policyrev.CredentialRow{}, fmt.Errorf("convert %s: missing validated GitHub App ID", name)
 	}
 	legacy := map[string]string{policy.TagType: typ}
 	if s.Proxy != "" {

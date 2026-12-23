@@ -6,7 +6,6 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -38,332 +37,6 @@ import (
 )
 
 const gateFixtureAccount = "google:dispatch@fixture-project.iam.gserviceaccount.com"
-
-func TestPolicyGateUsage(t *testing.T) {
-	t.Parallel()
-	binary := buildBroker(t)
-	for _, args := range [][]string{{"policy"}, {"policy", "gate", "other"}, {"policy", "gate", "github-apps", "--bad"}, {"policy", "gate", "github-apps", "--persons", "records"}, {"policy", "gate", "github-apps", "extra"}} {
-		if code, out, errs := runBinary(t, binary, nil, args...); code != 2 || !strings.Contains(errs, "policy gate github-apps") || out != "" {
-			t.Errorf("%v = %d, stdout %q, stderr %q", args, code, out, errs)
-		}
-	}
-	if code, out, errs := runBinary(t, binary, nil, "policy", "gate", "github-apps", "--help"); code != 0 || !strings.Contains(errs, "--controls") {
-		t.Errorf("gate help = %d, stdout %q, stderr %q", code, out, errs)
-	}
-}
-
-func TestPolicyGateRejectsNonlocalGitHubTestBases(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		store, url string
-	}{
-		{"aws", "http://127.0.0.1:8888"},
-		{"memory", "https://github.example.com"},
-		{"memory", "http://user@localhost"},
-	} {
-		if _, err := gateTestGitHubBase(tc.store, func(string) string { return tc.url }); err == nil {
-			t.Errorf("gate test override %s accepted for %s", tc.url, tc.store)
-		}
-	}
-}
-
-func TestPolicyGateOwnersOnly(t *testing.T) {
-	t.Parallel()
-	const listing = `[{"name":"TAG_APP","type":"github-app","owner":" Group:Eng@Example.com ","has_value":true},
-		{"name":"TABLE_APP","type":"github-app-kms","owner":"shared"},
-		{"name":"OTHER","type":"plain","owner":""},
-		{"name":"DELETED_APP","type":"github-app","owner":"","deleted":"2026-01-01T00:00:00Z"}]`
-	const noApps = "policy gate: UNKNOWN: the listing names no GitHub App credential\n"
-	for _, tc := range []struct {
-		name, listing, table string
-		code                 int
-		problems             []string
-	}{
-		{"resolved", listing, `{"TAG_APP":"group:eng@example.com","TABLE_APP":"Ada@Example.com"}`, 0, nil},
-		{"single-app", `[{"name":"TAG_APP","type":"github-app","owner":"group:eng@example.com"}]`, `{"TAG_APP":"group:eng@example.com"}`, 0, nil},
-		{"empty-listing", `[]`, `{}`, 3, []string{noApps}},
-		{"only-plain", `[{"name":"OTHER","type":"plain"}]`, `{}`, 3, []string{noApps}},
-		{"only-deleted-app", `[{"name":"DELETED_APP","type":"github-app-kms","deleted":"2026-01-01T00:00:00Z"}]`, `{}`, 3, []string{noApps}},
-		{"unresolved", listing, `{"TAG_APP":"eng@example.com","OTHER":"ada@example.com","TYPO":"ada@example.com","DELETED_APP":"ada@example.com"}`, 3,
-			[]string{"TAG_APP (owner-table-differs", "TABLE_APP (missing from the owner table)", "OTHER (owner table key", "TYPO (owner table key", "DELETED_APP (owner table key"}},
-		{"refused-owner", listing, `{"TAG_APP":"group:eng@example.com","TABLE_APP":"shared"}`, 3, []string{"TABLE_APP (shared is not an owner", `"shared"`}},
-		{"noncanonical-group", listing, `{"TAG_APP":"Group:ENG@example.com","TABLE_APP":"ada@example.com"}`, 3, []string{"TAG_APP", "Group:ENG@example.com"}},
-		{"duplicate-listing-name", `[{"name":"TAG_APP","type":"github-app"},{"name":"TAG_APP","type":"github-app"}]`, `{}`, 3, []string{"TAG_APP"}},
-		{"missing-listing", "missing", `{}`, 3, []string{"listing"}},
-		{"missing-owner-table", listing, "", 3, []string{"BROKER_POLICY_GATE_OWNERS"}},
-		{"duplicate-table-key", listing, `{"TAG_APP":"group:eng@example.com","TAG_APP":"ada@example.com"}`, 2, []string{"BROKER_POLICY_GATE_OWNERS"}},
-		{"malformed-table", listing, `{"TAG_APP":null}`, 2, []string{"BROKER_POLICY_GATE_OWNERS"}},
-		{"not-a-listing", `null`, `{}`, 2, []string{"listing"}},
-		{"malformed-row", `[{"name":"OTHER"}]`, `{}`, 2, []string{"listing rows require name and type"}},
-		{"syntax-only", "", `{"TAG_APP":"group:eng@example.com"}`, 0, nil},
-		{"syntax-only-invalid-values", "", `{"BAD_GROUP":"Group:ENG@example.com","EMPTY":"","ME":"me","SERVICE":"legion-daemon","SHARED":"shared"}`, 2,
-			[]string{"BAD_GROUP", "EMPTY", "ME", "SERVICE", "SHARED"}},
-		{"syntax-only-missing", "", "", 2, []string{"BROKER_POLICY_GATE_OWNERS"}},
-		{"syntax-only-duplicate", "", `{"TAG_APP":"group:eng@example.com","TAG_APP":"ada@example.com"}`, 2, []string{"BROKER_POLICY_GATE_OWNERS"}},
-		{"syntax-only-malformed", "", `{"TAG_APP":null}`, 2, []string{"BROKER_POLICY_GATE_OWNERS"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			listingPath, ownerPath := filepath.Join(dir, "listing.json"), filepath.Join(dir, "owners.json")
-			if tc.listing != "missing" {
-				if err := os.WriteFile(listingPath, []byte(tc.listing), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if tc.table == "" {
-				ownerPath = ""
-			} else if err := os.WriteFile(ownerPath, []byte(tc.table), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			var out, stderr bytes.Buffer
-			args := []string{"gate", "github-apps", "--owners-only"}
-			if tc.listing != "" {
-				args = append(args, "--listing", listingPath)
-			}
-			code := runPolicyGate(t.Context(), args, &out, &stderr, func(key string) string {
-				if key != "BROKER_POLICY_GATE_OWNERS" {
-					t.Errorf("offline gate read %s", key)
-					return ""
-				}
-				return ownerPath
-			}, gateDependencies{})
-			if code != tc.code {
-				t.Fatalf("exit %d, want %d; stdout %q, stderr %q", code, tc.code, out.String(), stderr.String())
-			}
-			for _, want := range tc.problems {
-				if !strings.Contains(stderr.String(), want) {
-					t.Errorf("stderr %q did not name %q", stderr.String(), want)
-				}
-			}
-			if tc.name == "resolved" || tc.name == "syntax-only" {
-				binaryCode, binaryOut, binaryErr := runBinary(t, buildBroker(t), []string{"BROKER_POLICY_GATE_OWNERS=" + ownerPath}, append([]string{"policy"}, args...)...)
-				if binaryCode != code || binaryOut != out.String() || binaryErr != stderr.String() {
-					t.Errorf("offline binary: exit %d, stdout %q, stderr %q", binaryCode, binaryOut, binaryErr)
-				}
-			}
-			if code != 0 || tc.listing == "" {
-				if out.Len() != 0 {
-					t.Errorf("unexpected owner report: %s", out.String())
-				}
-				return
-			}
-			var got map[string]struct{ Owner, Source string }
-			if err := json.Unmarshal(out.Bytes(), &got); err != nil {
-				t.Fatal(err)
-			}
-			want := map[string]struct{ Owner, Source string }{
-				"TAG_APP": {"group:eng@example.com", "tag"},
-			}
-			if tc.name == "resolved" {
-				want["TABLE_APP"] = struct{ Owner, Source string }{"ada@example.com", "table"}
-			}
-			if !maps.Equal(got, want) || stderr.Len() != 0 {
-				t.Errorf("owners = %v, stderr %q; want %v", got, stderr.String(), want)
-			}
-		})
-	}
-}
-
-func TestPolicyGateRequiresAnExplicitPersonsSetting(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "owners.json")
-	if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, mode := range []string{"", "directory"} {
-		var out, stderr bytes.Buffer
-		env := map[string]string{
-			"BROKER_DATABASE_URL": "postgres://example", "BROKER_SECRETS_PREFIX": "example/",
-			"BROKER_SECRETS_STORE": "memory", "BROKER_POLICY_GATE_PERSONS": mode,
-			"BROKER_MEMORY_SECRETS_FILE": "/not-mounted/fixture.json",
-			"BROKER_POLICY_GATE_OWNERS":  path,
-		}
-		code := runPolicyGate(t.Context(), []string{"gate", "github-apps"}, &out, &stderr, func(key string) string { return env[key] }, gateDependencies{})
-		if code != 2 || out.Len() != 0 || !strings.Contains(stderr.String(), "BROKER_POLICY_GATE_PERSONS") {
-			t.Errorf("persons %q: exit %d, stdout %q, stderr %q; want settings refusal", mode, code, out.String(), stderr.String())
-		}
-	}
-}
-
-func TestPolicyGateRequiresAnOwnerTable(t *testing.T) {
-	t.Parallel()
-	env := map[string]string{
-		"BROKER_DATABASE_URL": "postgres://example", "BROKER_SECRETS_PREFIX": "example/",
-		"BROKER_SECRETS_STORE": "memory", "BROKER_POLICY_GATE_PERSONS": "records",
-		"BROKER_MEMORY_SECRETS_FILE": "/not-mounted/fixture.json",
-	}
-	for _, tc := range []struct {
-		name, contents string
-	}{
-		{"unset", ""},
-		{"unreadable", ""},
-		{"directory", ""},
-		{"malformed", `{"APP":[]}`},
-		{"duplicate", `{"APP":"ada@example.com","APP":"ada@example.com"}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			termination := filepath.Join(dir, "termination")
-			report := filepath.Join(dir, "report.json")
-			switch tc.name {
-			case "directory":
-				env["BROKER_POLICY_GATE_OWNERS"] = dir
-			case "unset":
-			default:
-				env["BROKER_POLICY_GATE_OWNERS"] = filepath.Join(dir, "owners.json")
-				if tc.contents != "" {
-					if err := os.WriteFile(env["BROKER_POLICY_GATE_OWNERS"], []byte(tc.contents), 0o600); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			var out, stderr bytes.Buffer
-			code := runPolicyGate(t.Context(), []string{"gate", "github-apps", "--report", report}, &out, &stderr, func(key string) string { return env[key] }, gateDependencies{termination: termination})
-			if code != 3 {
-				t.Fatalf("exit %d, want 3; stdout %q, stderr %q", code, out.String(), stderr.String())
-			}
-			var summary struct {
-				ExitCode int      `json:"exit_code"`
-				Unknown  []string `json:"unknown"`
-			}
-			if err := json.Unmarshal(out.Bytes(), &summary); err != nil || summary.ExitCode != 3 || len(summary.Unknown) != 1 ||
-				!strings.Contains(summary.Unknown[0], "BROKER_POLICY_GATE_OWNERS") {
-				t.Fatalf("summary = %s (%v); want one unknown owner table", &out, err)
-			}
-			if receipt, err := os.ReadFile(termination); err != nil || !bytes.Equal(receipt, out.Bytes()) {
-				t.Fatalf("termination receipt = %q (%v), want %q", receipt, err, out.Bytes())
-			}
-			if full, err := os.ReadFile(report); err != nil || !bytes.Contains(full, []byte("BROKER_POLICY_GATE_OWNERS")) {
-				t.Fatalf("full report did not name owner table: %s (%v)", full, err)
-			}
-		})
-	}
-}
-
-func TestPolicyGateRequiresWritableTerminationLogInPod(t *testing.T) {
-	t.Parallel()
-	for _, openError := range []error{os.ErrNotExist, os.ErrPermission} {
-		if err := gateTerminationOpenError(openError, false); err != nil {
-			t.Errorf("optional local termination log: %v", err)
-		}
-		if err := gateTerminationOpenError(openError, true); !errors.Is(err, openError) {
-			t.Errorf("pod termination log open failure %v: got %v", openError, err)
-		}
-	}
-}
-
-func TestPolicyGateUnwritableReportDoesNotPublishReceipt(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	termination := filepath.Join(dir, "termination")
-	var out bytes.Buffer
-	err := writePolicyGateReport(&out, dir, termination, true, policygate.Report{})
-	if err == nil || !strings.Contains(err.Error(), "write the full report") {
-		t.Fatalf("report error = %v, want full report write failure", err)
-	}
-	if out.Len() != 0 {
-		t.Errorf("stdout = %q, want no success summary", &out)
-	}
-	if _, err := os.Stat(termination); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("termination log stat = %v, want no receipt", err)
-	}
-	f := policyGateFixture(t)
-	f.deps.termination = termination
-	if summary := f.run(t, 3, "--report", dir); summary != "" {
-		t.Errorf("command emitted a summary for an unwritable report: %s", summary)
-	}
-	if _, err := os.Stat(termination); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("command termination log stat = %v, want no receipt", err)
-	}
-}
-
-func TestPolicyGateReportRejectsTerminationLogAliases(t *testing.T) {
-	t.Parallel()
-	for _, name := range []string{"same-path", "symlink", "hardlink"} {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			termination := filepath.Join(dir, "termination")
-			const original = "original termination log\n"
-			if err := os.WriteFile(termination, []byte(original), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			report := filepath.Join(dir, "report.json")
-			switch name {
-			case "same-path":
-				report = termination
-			case "symlink":
-				if err := os.Symlink(termination, report); err != nil {
-					t.Fatal(err)
-				}
-			case "hardlink":
-				if err := os.Link(termination, report); err != nil {
-					t.Fatal(err)
-				}
-			}
-			var out, stderr bytes.Buffer
-			env := map[string]string{
-				"BROKER_DATABASE_URL": "postgres://example", "BROKER_SECRETS_PREFIX": "example/",
-				"BROKER_SECRETS_STORE": "memory", "BROKER_POLICY_GATE_PERSONS": "records",
-				"BROKER_MEMORY_SECRETS_FILE": "/not-mounted/fixture.json",
-				"KUBERNETES_SERVICE_HOST":    "fixture",
-			}
-			code := runPolicyGate(t.Context(), []string{"gate", "github-apps", "--report", report}, &out, &stderr,
-				func(key string) string { return env[key] }, gateDependencies{termination: termination})
-			if code != 2 || !strings.Contains(stderr.String(), "termination log") {
-				t.Errorf("exit %d, stderr %q; want usage error for termination log alias", code, &stderr)
-			}
-			if out.Len() != 0 {
-				t.Errorf("stdout = %q, want no success summary", &out)
-			}
-			if got, err := os.ReadFile(termination); err != nil || string(got) != original {
-				t.Errorf("termination log = %q (%v), want unchanged %q", got, err, original)
-			}
-		})
-	}
-}
-
-func TestPolicyGateStdoutReportPrecedesTerminationReceipt(t *testing.T) {
-	t.Parallel()
-	for _, failFullReport := range []bool{false, true} {
-		t.Run(fmt.Sprintf("fail-full-report=%t", failFullReport), func(t *testing.T) {
-			termination := filepath.Join(t.TempDir(), "termination")
-			out := gateStdout{failFullReport: failFullReport}
-			err := writePolicyGateReport(&out, "", termination, true, policygate.Report{})
-			if failFullReport {
-				if !errors.Is(err, os.ErrPermission) {
-					t.Errorf("stdout error = %v, want full report write failure", err)
-				}
-				if _, err := os.Stat(termination); !errors.Is(err, os.ErrNotExist) {
-					t.Errorf("termination log stat = %v, want no receipt", err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			summary, full, ok := bytes.Cut(out.Bytes(), []byte("\n"))
-			if !ok || !bytes.Contains(summary, []byte(`"exit_code":0`)) ||
-				!json.Valid(full) || !bytes.Contains(full, []byte(`"duration_ns":0`)) {
-				t.Fatalf("stdout = %s, want a summary followed by the full report", &out.Buffer)
-			}
-			if got, err := os.ReadFile(termination); err != nil || !bytes.Equal(got, append(summary, '\n')) {
-				t.Errorf("termination log = %q (%v), want summary %s", got, err, summary)
-			}
-		})
-	}
-}
-
-type gateStdout struct {
-	bytes.Buffer
-	failFullReport bool
-}
-
-func (w *gateStdout) Write(p []byte) (int, error) {
-	if w.failFullReport && w.Len() != 0 {
-		return 0, os.ErrPermission
-	}
-	return w.Buffer.Write(p)
-}
 
 func TestPolicyGateReaderMintsOnlyTheGroupMembershipScope(t *testing.T) {
 	t.Parallel()
@@ -642,8 +315,8 @@ func TestPolicyGateReportsIncompleteAppValuesAsUnknown(t *testing.T) {
 			}
 			f.secrets(t, app)
 			f.deps.convert = func(in cedarconvert.Inputs) (policyrev.PolicyChange, error) {
-				if in.Values["WIDGETS_APP"] != "" || in.Unserved["WIDGETS_APP"] != tc.reason {
-					t.Error("conversion did not receive the refusal in place of the value")
+				if in.AppIDs["WIDGETS_APP"] != "" || in.Unserved["WIDGETS_APP"] != tc.reason {
+					t.Error("conversion did not receive the refusal in place of the App ID")
 				}
 				change, err := cedarconvert.Convert(in)
 				if err == nil && (len(change.Put.Credentials) != 1 || change.Put.Credentials[0].Attributes.AppID != "" || len(change.Put.Profiles) != 0) {
@@ -676,7 +349,7 @@ func TestPolicyGateReportsIncompleteAppValuesAsUnknown(t *testing.T) {
 	}
 }
 
-func TestPolicyGateReportsKMSAppsNotComparedWithoutChangingConversion(t *testing.T) {
+func TestGateNotComparedKeepsAppID(t *testing.T) {
 	t.Parallel()
 	f := policyGateFixture(t)
 	value := policytest.TypeValue(policy.TypeGitHubAppKMS)
@@ -698,8 +371,15 @@ func TestPolicyGateReportsKMSAppsNotComparedWithoutChangingConversion(t *testing
 	kms.AddVersion(policytest.FixtureKMSKeyVersion, key)
 	f.deps.newKMS = func() *secrets.KMS { return &secrets.KMS{Signers: kms.Client()} }
 	f.deps.convert = func(in cedarconvert.Inputs) (policyrev.PolicyChange, error) {
-		if len(in.Unserved) != 0 || in.Values["WIDGETS_APP"] != value || in.Values["ANOTHER_APP"] != value {
-			t.Error("conversion must receive both decoded values and no unserved App")
+		if len(in.Unserved) != 0 || in.AppIDs["WIDGETS_APP"] != "123456" || in.AppIDs["ANOTHER_APP"] != "123456" {
+			t.Error("conversion must receive both validated App IDs and no unserved App")
+		}
+		// ANOTHER_APP has no binding in any case. Dropping its ID must fail conversion.
+		withoutID := in
+		withoutID.AppIDs = maps.Clone(in.AppIDs)
+		delete(withoutID.AppIDs, "ANOTHER_APP")
+		if _, err := cedarconvert.Convert(withoutID); err == nil || !strings.Contains(err.Error(), "ANOTHER_APP: missing validated GitHub App ID") {
+			t.Errorf("conversion without the binding-refused App ID: %v", err)
 		}
 		return cedarconvert.Convert(in)
 	}
@@ -1083,7 +763,7 @@ func TestPolicyGateRefusalNamesShortenedID(t *testing.T) {
 	entry.Profile = &policy.Profile{Name: name, Source: name, GitHub: &policy.GitHubBlock{Accounts: []string{"acme"}, Permissions: map[string]string{"pull_requests": "read"}}}
 	change, err := cedarconvert.Convert(cedarconvert.Inputs{
 		Set: policy.NewSet(map[string]policy.Secret{name: entry}), Sources: map[string]policy.Secret{name: source},
-		Values: map[string]string{name: policytest.TypeValue(policy.TypeGitHubApp)}, Owners: map[string]string{name: "ada@example.com"},
+		AppIDs: map[string]string{name: "123456"}, Owners: map[string]string{name: "ada@example.com"},
 		Legacy:      config.LegacyGitHubInputs{AppOperations: map[string]config.AppOperationBinding{caller: {Source: name, AppID: "123456"}}},
 		APIAccounts: map[string][]string{caller: {gateFixtureAccount}},
 	})
@@ -1112,168 +792,5 @@ func TestPolicyGateRefusalNamesShortenedID(t *testing.T) {
 	var body struct{ Policies []string }
 	if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil || res.Code != http.StatusForbidden || !slices.Equal(body.Policies, []string{shortID}) {
 		t.Fatalf("refusal = %d %s, %v; want %s", res.Code, res.Body, err, shortID)
-	}
-}
-
-func TestPolicyGateRepositorySamplingUsesMetadataAndRevokes(t *testing.T) {
-	t.Parallel()
-	for _, status := range []int{http.StatusNoContent, http.StatusInternalServerError} {
-		t.Run(http.StatusText(status), func(t *testing.T) {
-			testPolicyGateRepositoryRevocation(t, status)
-		})
-		t.Run("command/"+http.StatusText(status), func(t *testing.T) {
-			f := policyGateFixture(t)
-			profiles := `{"generation":1,"profiles":[{"name":"WIDGETS_APP","github":{"accounts":["acme"],"permissions":{"metadata":"read","pull_requests":"read"}}}]}`
-			if err := os.WriteFile(f.env["BROKER_PROFILES_FILE"], []byte(profiles), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			app, _, _ := policyGateGitHubStand(t, status)
-			f.env["BROKER_AIRLOCK_TEST_GITHUB_API_BASE"] = app.Base
-			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				t.Errorf("broker tried to reach %s outside the GitHub stand", r.Host)
-				w.WriteHeader(http.StatusBadGateway)
-			}))
-			defer proxy.Close()
-			f.env["HTTPS_PROXY"] = proxy.URL
-			f.record(t)
-			wantCode, wantRevoked := 0, 1
-			if status == http.StatusInternalServerError {
-				wantCode, wantRevoked = 1, 0
-			}
-			reportFile := filepath.Join(t.TempDir(), "report.json")
-			env := make([]string, 0, len(f.env))
-			for key, value := range f.env {
-				env = append(env, key+"="+value)
-			}
-			code, summary, stderr := runBinary(t, buildBroker(t), env, "policy", "gate", "github-apps", "--report", reportFile)
-			if code != wantCode {
-				t.Fatalf("exit %d, want %d; stdout %s; stderr %s", code, wantCode, summary, stderr)
-			}
-			var report policygate.Report
-			raw, err := os.ReadFile(reportFile)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := json.Unmarshal(raw, &report); err != nil {
-				t.Fatal(err)
-			}
-			if report.Tokens.Minted != 1 || report.Tokens.Revoked != wantRevoked || !strings.Contains(summary, fmt.Sprintf(`"minted":1,"revoked":%d`, wantRevoked)) {
-				t.Fatalf("report tokens %+v, summary %s", report.Tokens, summary)
-			}
-			if wantCode == 1 && (len(report.Tokens.Failures) != 1 || !strings.Contains(report.Tokens.Failures[0], "installation 42")) {
-				t.Errorf("report did not name the failed installation: %+v", report.Tokens)
-			}
-		})
-	}
-}
-
-func TestPolicyGateRepositorySamplingHandlesSmallInstallationsAndFailures(t *testing.T) {
-	t.Parallel()
-	for _, failMint := range []bool{false, true} {
-		t.Run(fmt.Sprintf("fail-mint=%t", failMint), func(t *testing.T) {
-			f := policyGateFixture(t)
-			profiles := `{"generation":1,"profiles":[{"name":"WIDGETS_APP","github":{"accounts":["acme"],"permissions":{"metadata":"read","pull_requests":"read"}}}]}`
-			if err := os.WriteFile(f.env["BROKER_PROFILES_FILE"], []byte(profiles), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			app, listed, revoked := policyGateGitHubSamplingStand(t, http.StatusNoContent, true, failMint)
-			f.env["BROKER_AIRLOCK_TEST_GITHUB_API_BASE"] = app.Base
-			f.record(t)
-			if failMint {
-				line := f.run(t, 3)
-				if !strings.Contains(line, "GitHub installation repositories for WIDGETS_APP on acme:") || !strings.Contains(line, "500") || listed.Load() != 0 {
-					t.Fatalf("mint failure did not name its cause without sampling: %s", line)
-				}
-				return
-			}
-			line := f.run(t, 0)
-			if !strings.Contains(line, `"GitHub installation repositories":1`) || listed.Load() != 1 || revoked.Load() != 1 {
-				t.Fatalf("one-repository installation was not sampled and revoked once: %s", line)
-			}
-		})
-	}
-}
-
-func policyGateGitHubStand(t *testing.T, revokeStatus int) (secrets.GitHubApp, *atomic.Int32, *atomic.Int32) {
-	t.Helper()
-	return policyGateGitHubSamplingStand(t, revokeStatus, false, false)
-}
-
-func policyGateGitHubSamplingStand(t *testing.T, revokeStatus int, singleRepo, failMint bool) (secrets.GitHubApp, *atomic.Int32, *atomic.Int32) {
-	t.Helper()
-	var listed, revoked atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method + " " + r.URL.Path {
-		case "GET /app/installations":
-			fmt.Fprint(w, `[{"id":42,"account":{"login":"Acme"},"permissions":{"metadata":"read","contents":"write"}}]`)
-		case "POST /app/installations/42/access_tokens":
-			if failMint {
-				w.WriteHeader(http.StatusInternalServerError)
-				return
-			}
-			var scope struct{ Permissions map[string]string }
-			if err := json.NewDecoder(r.Body).Decode(&scope); err != nil || len(scope.Permissions) != 1 || scope.Permissions["metadata"] != "read" {
-				t.Errorf("installation credential scope = %v (%v)", scope.Permissions, err)
-				http.Error(w, "unexpected token scope", http.StatusBadRequest)
-				return
-			}
-			w.WriteHeader(http.StatusCreated)
-			fmt.Fprintf(w, `{"token":"fixture-installation","permissions":{"metadata":"read"},"expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
-		case "GET /installation/repositories":
-			if r.Header.Get("Authorization") != "Bearer fixture-installation" || r.URL.Query().Get("per_page") != "2" {
-				t.Errorf("repository sample request = %s", r.URL)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			listed.Add(1)
-			if singleRepo {
-				fmt.Fprint(w, `{"total_count":1,"repositories":[{"full_name":"Acme/Widgets"}]}`)
-			} else {
-				fmt.Fprint(w, `{"total_count":2,"repositories":[{"full_name":"Acme/Widgets"},{"full_name":"Acme/Tools"}]}`)
-			}
-		case "DELETE /installation/token":
-			if r.Header.Get("Authorization") == "Bearer fixture-installation" {
-				revoked.Add(1)
-			}
-			w.WriteHeader(revokeStatus)
-		default:
-			t.Errorf("unexpected GitHub route: %s %s", r.Method, r.URL)
-			w.WriteHeader(http.StatusBadRequest)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	return secrets.GitHubApp{Base: srv.URL, HTTP: srv.Client()}, &listed, &revoked
-}
-
-func testPolicyGateRepositoryRevocation(t *testing.T, revokeStatus int) {
-	t.Helper()
-	app, listed, revoked := policyGateGitHubStand(t, revokeStatus)
-	source := policy.Secret{Name: "WIDGETS_APP", Source: policy.TypeSource(policy.TypeGitHubApp, "fixture")}
-	var tokens policygate.Tokens
-	read := gateRepositoryReader(app, map[string]policy.Secret{source.Name: source},
-		map[string]string{source.Name: policytest.TypeValue(policy.TypeGitHubApp)}, &tokens)
-	for range 2 {
-		got, err := read(t.Context(), source.Name, "acme")
-		if err != nil || got.Total != 2 || !slices.Equal(got.Names, []string{"acme/widgets", "acme/tools"}) {
-			t.Fatalf("repository sample = %v, %v", got, err)
-		}
-	}
-	if listed.Load() != 1 || revoked.Load() != 1 {
-		t.Fatalf("listing count %d, revocation count %d; want one of each", listed.Load(), revoked.Load())
-	}
-	report := policygate.Report{Tokens: tokens}
-	wantRevoked, wantCode := 1, 0
-	if revokeStatus != http.StatusNoContent {
-		wantRevoked, wantCode = 0, 1
-		if len(tokens.Failures) != 1 || !strings.Contains(tokens.Failures[0], "42") || !strings.Contains(tokens.Failures[0], "WIDGETS_APP") {
-			t.Errorf("failed installation not identified: %v", tokens.Failures)
-		}
-	}
-	if tokens.Minted != 1 || tokens.Revoked != wantRevoked || report.ExitCode() != wantCode {
-		t.Errorf("tokens %+v, exit %d; want 1 minted, %d revoked and exit %d", tokens, report.ExitCode(), wantRevoked, wantCode)
-	}
-	line, err := report.Summary()
-	if err != nil || !bytes.Contains(line, []byte(fmt.Sprintf(`"minted":1,"revoked":%d`, wantRevoked))) {
-		t.Errorf("summary %s, %v; want both token counts", line, err)
 	}
 }

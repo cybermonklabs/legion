@@ -218,6 +218,8 @@ go_test(
         "pod_broker_test.go",
         "pod_person_test.go",
         "policyconfig_test.go",
+        "policygate_cli_test.go",
+        "policygate_sampling_test.go",
         "policygate_test.go",
         "policyhead_test.go",
         "private_secret_test.go",

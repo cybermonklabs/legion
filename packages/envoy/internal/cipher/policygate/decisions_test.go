@@ -58,7 +58,7 @@ func decisionFixtureFrom(t *testing.T, stored memory.Secret, file string) Inputs
 		owner = decisionOwner
 	}
 	return Inputs{Inputs: cedarconvert.Inputs{Set: loader.ApplyProfiles(raw), Profiles: loader.Profiles,
-		Sources: map[string]policy.Secret{decisionApp: source}, Values: map[string]string{decisionApp: stored.Value},
+		Sources: map[string]policy.Secret{decisionApp: source}, AppIDs: map[string]string{decisionApp: "123456"},
 		Owners: map[string]string{decisionApp: owner}},
 		Groups: groups, Served: func(name string) bool { return name == decisionApp }}
 }

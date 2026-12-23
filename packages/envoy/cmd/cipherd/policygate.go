@@ -85,6 +85,15 @@ func runPolicyGate(ctx context.Context, args []string, stdout, stderr io.Writer,
 	}
 	started := time.Now()
 	requireReceipt := getenv("KUBERNETES_SERVICE_HOST") != ""
+	// BROKER_POLICY_GATE_PERSONS: the people considered by envoy-broker policy gate github-apps.
+	// group:<email> reads that Google group's members through BROKER_DIRECTORY_ACCOUNT.
+	// records uses settings, stored decisions and grants, and converted policies. It is only
+	// available without a directory account. The gate exits 2 if this setting is unset or invalid.
+
+	// BROKER_POLICY_GATE_OWNERS: the path to the approved owner table used to convert GitHub Apps.
+	// The table is one JSON object mapping each App credential to a person email or a
+	// group:<lowercase email>, with no repeated credential names. The full gate reports an
+	// unknown input and exits 3 if the table is unset, unreadable, or malformed.
 	cfg, err := config.LoadGateInputs(getenv)
 	var report policygate.Report
 	if errors.Is(err, config.ErrGateOwnerTableUnavailable) || errors.Is(err, config.ErrGateOwnerTableInvalid) {
@@ -366,17 +375,18 @@ func collectPolicyGate(ctx context.Context, cfg config.GateInputs, controls bool
 		kms = newKMS
 	}
 	github := newGitHubApp(config.Config{KMSAppSecrets: cfg.KMSAppSecrets, AirlockTestGitHubAPIBase: githubBase}, nil, kms())
-	values, served, notCompared, err := preReadGateApps(ctx, sources, unserved, opened.Store, github)
+	apps, err := preReadGateApps(ctx, sources, unserved, opened.Store, github)
 	if err != nil {
 		return report, err
 	}
-	conversion.Values = values
+	conversion.AppIDs = apps.ids
 	stored := len(raw.Secrets)
 	for name := range unserved {
 		if _, seen := raw.Secrets[name]; !seen {
 			stored++
 		}
 	}
+	served := apps.served
 	in := policygate.Inputs{
 		Inputs:             conversion,
 		JudgeEnabled:       cfg.JudgeEnabled,
@@ -389,7 +399,7 @@ func collectPolicyGate(ctx context.Context, cfg config.GateInputs, controls bool
 		AllowUnknown: evidence.decisions == 0 && evidence.grants == 0,
 		Convert:      deps.convert,
 		Served:       func(credential string) bool { return served[credential] },
-		NotCompared:  notCompared,
+		NotCompared:  apps.notCompared,
 	}
 	if stored == 0 {
 		in.Unknown = append(in.Unknown, "secret listing returned no credentials")
@@ -407,7 +417,7 @@ func collectPolicyGate(ctx context.Context, cfg config.GateInputs, controls bool
 		in.Projects = gateProjectReader(projectAccessClient(cfg.ProjectAccessURL, tokenFile, 0))
 	}
 	var tokens policygate.Tokens
-	in.Repositories = gateRepositoryReader(github, raw.Secrets, values, &tokens)
+	in.Repositories = gateRepositoryReader(github, raw.Secrets, apps.values, &tokens)
 	report, err = policygate.Run(ctx, in, controls)
 	slices.Sort(tokens.Failures)
 	report.Tokens = tokens
@@ -593,10 +603,15 @@ func readGateEvidence(ctx context.Context, st *store.Store, cfg config.GateInput
 	return found, err
 }
 
-func preReadGateApps(ctx context.Context, sources map[string]policy.Secret, unserved map[string]string, reader secretstore.Reader, github secrets.GitHubApp) (map[string]string, map[string]bool, map[string]string, error) {
-	values := make(map[string]string)
-	served := make(map[string]bool)
-	var notCompared map[string]string
+type gateAppValues struct {
+	values      map[string]string
+	ids         map[string]string
+	served      map[string]bool
+	notCompared map[string]string
+}
+
+func preReadGateApps(ctx context.Context, sources map[string]policy.Secret, unserved map[string]string, reader secretstore.Reader, github secrets.GitHubApp) (gateAppValues, error) {
+	apps := gateAppValues{values: make(map[string]string), ids: make(map[string]string), served: make(map[string]bool)}
 	for name, entry := range sources {
 		if unserved[name] != "" {
 			continue
@@ -608,34 +623,37 @@ func preReadGateApps(ctx context.Context, sources map[string]policy.Secret, unse
 			continue
 		}
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("read the value of %s: %w", name, err)
+			return gateAppValues{}, fmt.Errorf("read the value of %s: %w", name, err)
 		}
 		value, _ = policy.TrimLineEnding(value)
-		if _, err := secrets.ParseValue(kind, value); err != nil {
+		parsed, err := secrets.ParseValue(kind, value)
+		appID := cmp.Or(parsed.GitHubApp.AppID, parsed.GitHubAppKMS.AppID)
+		if err != nil || appID == "" {
 			unserved[name] = policy.ReasonValueMalformed
 			continue
 		}
 		// A binding refusal limits what the gate can compare, not what the conversion must preserve.
-		values[name] = value
+		apps.ids[name] = appID
 		var refusal string
 		err = github.CheckValue(ctx, name, kind, value)
 		switch {
 		case err == nil:
-			served[name] = true
+			apps.served[name] = true
+			apps.values[name] = value
 			continue
 		case errors.Is(err, secrets.ErrMintNotBound):
 			refusal = "value-not-bound"
 		case errors.Is(err, secrets.ErrMintStoredValue):
 			refusal = "stored-value"
 		default:
-			return nil, nil, nil, fmt.Errorf("check the value of %s: %w", name, err)
+			return gateAppValues{}, fmt.Errorf("check the value of %s: %w", name, err)
 		}
-		if notCompared == nil {
-			notCompared = make(map[string]string)
+		if apps.notCompared == nil {
+			apps.notCompared = make(map[string]string)
 		}
-		notCompared[name] = refusal
+		apps.notCompared[name] = refusal
 	}
-	return values, served, notCompared, nil
+	return apps, nil
 }
 
 func gateProjectReader(access *projectaccess.Client) func(context.Context, policy.Requester, []string) (policy.Requester, error) {

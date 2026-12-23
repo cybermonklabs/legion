@@ -35,7 +35,7 @@ func TestLegacyRequestMachineJudgeLifetimes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			db := storetest.Open(t)
 			sources := make(map[string]policy.Secret, 2)
-			values := map[string]string{testApp: kmsValue, untagged: kmsValue}
+			appIDs := map[string]string{testApp: testAppID, untagged: testAppID}
 			local := memory.New()
 			for _, name := range []string{testApp, untagged} {
 				raw := policytest.Secret(name, owner, tc.tier, kmsValue)
@@ -67,7 +67,7 @@ func TestLegacyRequestMachineJudgeLifetimes(t *testing.T) {
 				}
 			}
 			owners := map[string]string{testApp: owner, untagged: owner}
-			rows := converted(t, Inputs{Set: current.Get(), Profiles: profiles, Sources: sources, Owners: owners, Values: values})
+			rows := converted(t, Inputs{Set: current.Get(), Profiles: profiles, Sources: sources, Owners: owners, AppIDs: appIDs})
 			snapshot, err := cedarpolicy.NewSnapshot(1, rows)
 			if err != nil {
 				t.Fatal(err)
