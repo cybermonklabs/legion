@@ -18,31 +18,13 @@ import { CONTROL_LABELS } from "./page-words";
 import type { SlotProps } from "./slot-props";
 import { ContentsSlot } from "./slots/contents";
 
-/** The width the Contents pane stands beside the outline from (R8, R14): 1024 px, in `rem` so
- *  it switches with Tailwind's `lg:` at any default font size. */
 export const CONTENTS_PANE_QUERY = "(min-width: 64rem)";
 
-/** The page's inset from the edges of its column, the prototype's: 28 px from the phone's width
- *  up, 14 px below it. The Contents pane takes none, and stands against the rail. */
 export const PAGE_INSET = "px-3.5 md:px-7";
 
-/**
- * The Contents pane at the left of the issue page (R14, R8, the
- * prototype's `#left`), which draws `slots/contents.tsx`. It is drawn from 1024 px up with no
- * view on, beside the outline; under a view it is not drawn, and the view's body has the whole
- * width (the architect's ruling 5), and neither is it on Dashboard, which draws no outline
- * (dispatch://INFRA-5702/spec#b-r-new-page). Below 1024 px the same slot is in the sheet the
- * Outline control opens (`OutlineSheet`).
- *
- * It stands under the band that stays at the top of the screen (`identity-block.ts`'s
- * `--issue-identity-height`), as tall as the window less that band, and scrolls what it holds
- * inside itself.
- */
 export function IssueContentsPane(props: SlotProps): ReactNode {
   const paned = useMediaQuery(CONTENTS_PANE_QUERY);
   const { hash, search } = useLocation();
-  // Only Conversation draws the outline beside it: every filter draws its own view, and the
-  // issue's own address opens Dashboard unless it names a node or a words filter.
   const outline = issueAddress(props.route, search, hash, undefined).preset === "conversation";
   if (!paned || !outline) return null;
   return (
@@ -56,22 +38,7 @@ export function IssueContentsPane(props: SlotProps): ReactNode {
   );
 }
 
-/**
- * What the page keeps behind the Outline control below 1024 px, as the 390 px picture draws it
- * (the prototype's `#viewbar .ob` and `#sheet`): the control beside the one view control, and the
- * sheet it opens over the page, from 56 px under the top to the foot. The sheet holds, from its
- * head down, `tools` - the controls the view row moves here on a phone, which a later part
- * hands it - and `slots/contents.tsx`, whose list closes the sheet once an entry is chosen
- * (`contents-chosen.ts`'s `useContentsChosen`). Escape and its Close close it.
- */
-export function OutlineSheet({
-  slot,
-  tools,
-}: {
-  /** The page's slot props, which the sheet hands `slots/contents.tsx`. */
-  slot: SlotProps;
-  tools?: ReactNode;
-}): ReactNode {
+export function OutlineSheet({ slot, tools }: { slot: SlotProps; tools?: ReactNode }): ReactNode {
   const [open, setOpen] = useState(false);
   const closeButton = useRef<HTMLButtonElement>(null);
   const dialog = useDialog<HTMLDivElement>({
@@ -81,17 +48,12 @@ export function OutlineSheet({
   });
   return (
     <>
-      {/* The prototype's `#viewbar .ob`: 34 px, beside the view control, inside the view row,
-          which takes the header's 24 px target size rather than the 44 px floor. */}
+      {}
       <button
         aria-expanded={open}
         aria-haspopup="dialog"
         className={`shrink-0 rounded-lg border px-3 py-1.5 text-sm leading-5 font-semibold ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
         onClick={(event) => {
-          // The sheet gives the focus back to what held it as it opened. Safari focuses no button
-          // a pointer presses, and a press here that closed the view chooser's menu took the
-          // focus off the menu to the body: so the control takes it first, and Escape and Close
-          // come back to it.
           event.currentTarget.focus();
           setOpen(true);
         }}
@@ -100,10 +62,7 @@ export function OutlineSheet({
       >
         {CONTROL_LABELS.outline}
       </button>
-      {/* Drawn in the body, not in the view row, which is sticky on a phone and so a stacking
-          context of its own: there the sheet would stand under the shell's status corner. Out
-          of `<main>`, it carries the frame's mark itself, so its references open no card on
-          hover. */}
+      {}
       {open
         ? createPortal(
             <div
@@ -127,9 +86,7 @@ export function OutlineSheet({
                   {CONTROL_LABELS.close}
                 </button>
               </div>
-              {/* Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
-                  Chromium and WebKit do not: -1 takes that stop away, while each entry of the
-                  list still takes the focus by Tab and is scrolled into view. */}
+              {}
               <div className="flex min-h-0 flex-1 flex-col overflow-y-auto" tabIndex={-1}>
                 <ContentsChosen.Provider value={() => setOpen(false)}>
                   <ContentsSlot {...slot} />
