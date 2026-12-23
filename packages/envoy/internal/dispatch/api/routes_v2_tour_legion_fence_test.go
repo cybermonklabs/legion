@@ -56,7 +56,7 @@ func (tour *routeTour) legionFenceRaise(t *testing.T, project string, epoch int6
 	t.Helper()
 	caller := newBrokerCaller(t)
 	token := "a-tour-daemon-token-" + uuid.NewString()
-	tour.brokerTokens.Says(token, fenceDaemonToken(caller.jkt, project))
+	tour.brokerSays(token, fenceDaemonToken(caller.jkt, project))
 	return tourRequest{
 		Path: map[string]string{"key": project},
 		Body: map[string]any{"epoch": epoch},
