@@ -9578,7 +9578,7 @@ test("the Inbox ask and Reply tags show P0 and give the source in their name and
     expect(headings(), "Inbox priority band for the own P0, inherited ask and Reply").toContain(
       "P0 (3)"
     );
-    const name = "P0 · from ACME-1";
+    const name = "P0, from ACME-1";
     for (const id of ["child", "reply:child-thread"]) {
       const tag = within(shortRow(id)).getByRole("img", { name });
       expect(tag, `Inbox ${id} priority tag text`).toHaveTextContent(/^P0$/);

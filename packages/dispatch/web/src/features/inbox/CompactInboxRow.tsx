@@ -341,7 +341,7 @@ function CompactInboxRowBody({
         prefixWriter={thread !== undefined}
         previewText={previewText}
         priority={{
-          tag: <PriorityTag priority={priority} />,
+          tag: <PriorityTag priority={priority} tooltip />,
           urgencyBadge: <UrgencyBadge urgency={urgency} />,
         }}
         reference={reference}
