@@ -367,6 +367,82 @@ theorem earlyPrefixSameHistory (merge : OpaqueMerge.State) (n : Nat) :
 #print axioms earlyPrefix
 #print axioms earlyPrefixSameHistory
 
+private def registeredUnanswered (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := declared merge
+  capture s registerEvent (withWorld s { (world s) with daemon := { (world s).daemon with
+    personWaits := put (world s).daemon.personWaits 0 (some 2) } })
+
+private theorem registerUnanswered (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (declared merge) .daemon (.fleet registerEvent) (registeredUnanswered merge) := by
+  let s := declared merge
+  let t := (registeredUnanswered merge).fleet
+  have move : TimedFleet.Step s.fleet .daemon registerEvent t :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
+      (.acceptPersonWait _ 0 2 rfl rfl) rfl) trivial trivial) trivial trivial
+  apply liftFleet false move rfl rfl trivial (Or.inl rfl)
+  · exact ⟨trivial, 2, ask, rfl, rfl, rfl, rfl,
+      ⟨issue, rfl, rfl, Or.inl rfl⟩, originalSlot merge⟩
+  · refine ⟨stable rfl, ?_, ?_⟩
+    · rintro i ⟨kind, id⟩ effect captured
+      cases kind <;> cases captured
+    · rintro i ⟨kind, id⟩ captured
+      cases kind <;> cases captured
+
+private def prematureRules : Rules := { fleet := .releasesSlotOnRegisteredWait }
+private def releaseLabel : TimedFleet.Event := .base (.admission (.release reservation.id))
+
+private theorem tickWaiting (merge : OpaqueMerge.State) :
+    ∃ t, RuleRunner.Step Original (registeredUnanswered merge) .daemon (.fleet .tick) t ∧
+      reservation ∈ (fleet t).occupied := by
+  let s := registeredUnanswered merge
+  let t : TimedFleet.State := { s.fleet with now := s.fleet.now + 1 }
+  have move : TimedFleet.Step s.fleet .daemon .tick t := .tick _
+  refine ⟨capture s .tick t, ?_, List.mem_cons_self ..⟩
+  apply liftFleet false move rfl rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩
+  refine ⟨stable rfl, ?_, ?_⟩
+  · rintro _ ⟨kind, _⟩ _ captured; cases kind <;> cases captured
+  · rintro _ ⟨kind, _⟩ captured; cases kind <;> cases captured
+
+private theorem releasesWaiting (merge : OpaqueMerge.State) :
+    ∃ t, RuleRunner.Step prematureRules (registeredUnanswered merge) .daemon (.fleet releaseLabel) t ∧
+      (timed t).current key ∧ reservation ∉ (fleet t).occupied := by
+  let s := registeredUnanswered merge
+  let t := TimedFleet.Audit.releaseRegisteredSlot s.fleet reservation
+  have unique : ∀ other ∈ (fleet s).occupied, other.key.issue = reservation.key.issue → other = reservation := by
+    intro other held _
+    rcases List.mem_cons.mp held with same | absent
+    · exact same
+    · cases absent
+  have actual : TimedFleet.Audit.MoveWith .releasesSlotOnRegisteredWait s.fleet .daemon releaseLabel t :=
+    .releasesSlotOnRegisteredWait _ reservation rfl ⟨2, ask, rfl, rfl, rfl, rfl⟩
+      ⟨2, ask, rfl, rfl, rfl, rfl⟩ ⟨issue, rfl, rfl, Or.inl rfl⟩
+      (List.mem_cons_self ..) (Or.inr ⟨⟨0, 2⟩, rfl⟩) unique
+  have drain : prematureRules.permitsDrainFleet s releaseLabel t := by
+    refine ⟨stable rfl, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ captured; cases kind <;> cases captured
+    · rintro _ ⟨kind, _⟩ captured; cases kind <;> cases captured
+  exact ⟨capture s releaseLabel t, .fleet _ actual (modeUnattached rfl) rfl trivial (Or.inl rfl)
+    ⟨trivial, trivial⟩ drain, ⟨issue, rfl, rfl, Or.inl rfl⟩, fun absent => by cases absent⟩
+
+/-- An unanswered, authored wait remains on its current run. The original
+retains its admitted reservation while the selected fault removes it. -/
+theorem prematureReleaseAtRegisteredWait (merge : OpaqueMerge.State) :
+    ∃ s good bad, RuleRunner.Path Original (configuredArchitect merge) s ∧
+      CurrentWait s key 2 ∧ (world s).dispatch.personAnswers 2 = none ∧
+      reservation ∈ (fleet s).occupied ∧ (fleet s).grantReplies reservation.id = some (.committed ⟨0, 2⟩) ∧
+      RuleRunner.Step Original s .daemon (.fleet .tick) good ∧ reservation ∈ (fleet good).occupied ∧
+      RuleRunner.Step prematureRules s .daemon (.fleet releaseLabel) bad ∧
+      (timed bad).current key ∧ reservation ∉ (fleet bad).occupied := by
+  obtain ⟨good, tick, keeps⟩ := tickWaiting merge
+  obtain ⟨bad, release, current, removed⟩ := releasesWaiting merge
+  exact ⟨registeredUnanswered merge, good, bad,
+    .next (.next (.next (.next .initial (author merge false)) (commit merge false)) (declare merge false))
+      (registerUnanswered merge),
+    ⟨ask, rfl, rfl, rfl, rfl, rfl, issue, rfl, rfl, Or.inl rfl⟩,
+    rfl, List.mem_cons_self .., rfl, tick, keeps, release, current, removed⟩
+
+#print axioms prematureReleaseAtRegisteredWait
+
 #print axioms authoredAnswerBeforeRegistration
 #print axioms authoredEarlyAnswerWakeFork
 
