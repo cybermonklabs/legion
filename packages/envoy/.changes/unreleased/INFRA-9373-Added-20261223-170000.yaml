@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Both answers routes (`GET /api/v1/agents/{session_id}/answers` and its `/api/v2` row) take
+  `targeted_comments=true`, which gives each item the session's own delivery attempt reached (sent
+  or queued to it, or, with `command_outcomes`, a failed accepted command) as a comment marked
+  `targeted`. Without the flag, the answers keep their existing shape: posts are comments and only
+  those with no issue and no document are marked `targeted`. If a post is deleted while the relay
+  resolves its recipient, the relay does not send it and settles the attempt failed.
+time: 2026-12-23T17:00:00Z
+custom:
+    Issue: INFRA-9373

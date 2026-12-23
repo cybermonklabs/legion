@@ -225,6 +225,7 @@ RELEASE_ONE = [
     "TestTheAgentListFollowsTheSessionRule",
     "TestTheAgentListShowsNoCommentTheCallerCannotRead",
     "TestTheAgentListShowsNoRolePostThatAnotherSessionOwns",
+    "TestTheAnswersRouteListsATakenDirectPostAndAMovedDirectMessage",
     "TestTheAskRewriteSideQuestionIsADirectPostAndItsAnswerIsRead",
     "TestTheCommentThreadsListTakesPersonNone",
     "TestTheCoveredBlockPickJudgesEachBlockByItsRevision",

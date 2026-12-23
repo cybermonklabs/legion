@@ -7,7 +7,7 @@
 // event that only other sessions' topics received, and no event that the session's topic
 // received before the window. Where the window holds far fewer of a person's events, the planner
 // can read them all through events_person_words_with_declines and keep the session's, which costs
-// fewer buffers there and is still bounded by the window (query). An after read (Changes) answers
+// fewer buffers there and is still bounded by the window (queries). An after read (Changes) answers
 // what changed in that list since an earlier read's position, rendering the items the events after
 // it name as List renders them.
 package sessionanswers
@@ -41,7 +41,7 @@ const declinedResolution = `resolution->>'kind' = '` + model.AskResolutionDeclin
 const ownsAsk = `((a.author->>'kind' = 'session' and a.author->>'id' = $1) is true
 	       or exists (select 1 from ask_followers f where f.ask_id = a.id and f.session_id = $1))`
 
-// destinationColumns are the columns that the destination arm of query and cutQuery reads of each
+// destinationColumns are the columns that the destination arm of queries and cutQueries reads of each
 // event: its type, the id its payload names, and the resolution an ask.resolved carries.
 const destinationColumns = `select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution`
 
@@ -50,7 +50,7 @@ const destinationColumns = `select e.type, e.payload->>'id' as id, e.payload->'r
 const personWords = `e.actor->>'kind' = 'user'
 		  and e.type in ` + model.PersonWordsEventTypesSQL
 
-// destinationTest is the SQL predicate, on e, of query's S1: personWords, created since the
+// destinationTest is the SQL predicate, on e, of the queries' S1: personWords, created since the
 // parameter since, whose published_destinations hold the session's topic, the parameter topic.
 func destinationTest(since, topic string) string {
 	return personWords + `
@@ -58,18 +58,19 @@ func destinationTest(since, topic string) string {
 		  and e.published_destinations @> array[` + topic + `::text]`
 }
 
-// destinationPredicate holds that arm to the events of query's S1 (destinationTest). query and
-// cutQuery name since and topic $2 and $3; cutPublicationQuery, which takes no session, $1 and $2.
+// destinationPredicate holds that arm to the events of the queries' S1 (destinationTest). queries
+// and cutQueries name since and topic $2 and $3; cutPublicationQuery, which takes no session, $1 and $2.
 func destinationPredicate(since, topic string) string {
 	return `
 		from events e
 		where ` + destinationTest(since, topic)
 }
 
-// query reads, in one statement, every item a person wrote that Dispatch delivered to the session
-// $1 since $2, $3 being the session's own topic (contracts.LegacyAgentSubject). It reads posts as
-// comments alone: a message a build before release 1 writes is a comment with the same id, which
-// the mirror keeps equal to it, so each post is one row. Its two sources:
+// queries read, in one statement for each reader (readerFlags), every item a person wrote that
+// Dispatch delivered to the session $1 since $2, $3 being the session's own topic
+// (contracts.LegacyAgentSubject). It reads posts as comments alone: a message a build before
+// release 1 writes is a comment with the same id, which the mirror keeps equal to it, so each post
+// is one row. Its two sources:
 //
 //   - S1 (reached_by_destination): events a person wrote of a type that carries a person's words
 //     to a session - ask.answered, comment.created, message.created and message.answered (a post
@@ -141,23 +142,39 @@ func destinationPredicate(since, topic string) string {
 // whose predicate the check implies, and reads every entry of that index for each ask. row_answer
 // is the row's own answer beside it, whose act scan lays on the node's answer; it is null on every
 // other arm.
-//
-// targeted holds on a comment with no issue and no document: a post of a direct conversation, a
-// broadcast's copy among them, and a post carried to a role on no issue. Such a post reaches a
-// session through a delivery attempt to it, which the session's own delivery (S2) lists, and the
-// outbox gives the post that starts its conversation no route, claim or author copy
-// (outbox.eventDestinations). A failed command that a receipt lists (failed_receipt_ids) is a
-// direct post to the session, so it holds there too. It is false on every other row: a comment of
-// an issue or a document, also one carried from a message or written through a message route,
-// whose comment.created routes as every comment's does, and every answer and decline.
-var query = currentQuery(false)
-var commandQuery = currentQuery(true)
+var queries = statementsOf(currentQuery)
 
-func currentQuery(commandOutcomes bool) string {
+func currentQuery(reader readerFlags) string {
 	return `
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
-	), ` + itemSources(presentAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows("$4", false) + itemOrder
+	), ` + itemSources(presentAnswerEvents, reader.commandOutcomes, sourceFilter{}) + itemRows("$4", false, reader) + itemOrder
+}
+
+type readerFlags struct {
+	commandOutcomes, targetedComments bool
+}
+
+var readers = [...]readerFlags{{}, {commandOutcomes: true}, {targetedComments: true}, {commandOutcomes: true, targetedComments: true}}
+
+type statements [len(readers)]string
+
+func statementsOf(build func(readerFlags) string) (built statements) {
+	for index, reader := range readers {
+		built[index] = build(reader)
+	}
+	return built
+}
+
+func (s *statements) of(reader readerFlags) string {
+	index := 0
+	if reader.commandOutcomes {
+		index = 1
+	}
+	if reader.targetedComments {
+		index += 2
+	}
+	return s[index]
 }
 
 // A delivery of a readable item can leave the list unknown at a cut: once the outbox adds a
@@ -185,22 +202,21 @@ var cutPublicationQuery = `
 		    else false end)
 	)`
 
-// cutQuery is query at the cut $4, which List reads only where cutPublicationQuery answers
+// cutQueries are queries at the cut $4, which List reads only where cutPublicationQuery answers
 // false. The events shadow supplies the upper created_at bound, and an event of the destination
 // arm counts only where its published_at is at or before the cut. The outbox can record a
 // destination between the two statements. The one write that records it (outbox.recordBatch)
 // sets the event's published_at too, to its transaction's time where it settles the event and to
 // null where it does not, so this read counts such an event only where each later read at the
 // cut counts it. answer_events reads the answered asks' events at the cut $4 (cutAnswerEvents).
-var cutQuery = queryAtCut(false)
-var commandCutQuery = queryAtCut(true)
+var cutQueries = statementsOf(queryAtCut)
 
-func queryAtCut(commandOutcomes bool) string {
+func queryAtCut(reader readerFlags) string {
 	return `
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
 		  and e.published_at <= $4::timestamptz
-	), ` + itemSources(cutAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows("$5", true) + itemOrder
+	), ` + itemSources(cutAnswerEvents, reader.commandOutcomes, sourceFilter{}) + itemRows("$5", true, reader) + itemOrder
 }
 
 // presentAnswerEvents is the from item and the where clause of answer_events at the present: the
@@ -209,16 +225,16 @@ func queryAtCut(commandOutcomes bool) string {
 const presentAnswerEvents = `events e
 		where e.type = 'ask.answered' and e.payload->>'id' in (select id from answer_ids)`
 
-// cutAnswerEvents is the from item and the where clause of answer_events at the cut $4 (cutQuery):
-// the events of the asks answer_ids lists from asof.AskEventsAtCut, the type tested outside it.
-// query keeps presentAnswerEvents, since only a read at a cut may take events_ask_state (migration
-// 20261120004316).
+// cutAnswerEvents is the from item and the where clause of answer_events at the cut $4
+// (cutQueries): the events of the asks answer_ids lists from asof.AskEventsAtCut, the type tested
+// outside it. queries keep presentAnswerEvents, since only a read at a cut may take
+// events_ask_state (migration 20261120004316).
 var cutAnswerEvents = asof.AskEventsAtCut(`array(select id from answer_ids)`, `$4::timestamptz`) + `
 		where e.type = 'ask.answered'`
 
-// itemSources lists the items of each source of query and cutQuery, answerEvents being the from
-// item and the where clause of answer_events (presentAnswerEvents or cutAnswerEvents), and each
-// delivery arm narrowed by filter (sourceFilter).
+// itemSources lists the items of each source of queries and cutQueries, answerEvents being the
+// from item and the where clause of answer_events (presentAnswerEvents or cutAnswerEvents), and
+// each delivery arm narrowed by filter (sourceFilter).
 // Only readers that can mark commands include failed receipts.
 func itemSources(answerEvents string, commandOutcomes bool, filter sourceFilter) string {
 	failedReceipts := `select null::text as id where false`
@@ -323,8 +339,14 @@ func readableComment(viewer string, atCut bool) string {
 
 // itemRows reads each item that itemSources lists at its current words, an ask's answer as its
 // node holds it (asks.NodeAnswerJSONOf). At a cut the asks shadow names no node, so that read takes
-// the answer that the ask's newest state event at the cut carries.
-func itemRows(viewer string, atCut bool) string {
+// the answer that the ask's newest state event at the cut carries. A comment's targeted mark
+// depends on the reader (queries).
+func itemRows(viewer string, atCut bool, reader readerFlags) string {
+	targeted := `c.issue_key is null and c.artifact_id is null`
+	if reader.targetedComments {
+		targeted = `coalesce(x.mentioned, false) or coalesce(s.id is not null and accepted.session_id = $1
+		       and accepted.state = 'failed' and (accepted.command_outcome is not null or accepted.stopped), false)`
+	}
 	return `
 	select 'answer' as kind, a.id::text as id, (n.answer->>'at')::timestamptz as at,
 	       null::timestamptz as edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
@@ -337,6 +359,7 @@ func itemRows(viewer string, atCut bool) string {
 	       false as replies_to_session,
 	       ` + ownsAsk + ` as owns,
 	       ''::text as command_outcome,
+	       false as direct,
 	       false as targeted
 	from answer_ids x
 	join asks a on a.id::text = x.id
@@ -361,7 +384,8 @@ func itemRows(viewer string, atCut bool) string {
 		    when taken.delivery in ('steer', 'aside')
 			 and (c.reply_to is null or ` + directCommandThread + `)
 		    then ` + notKnown + ` else '' end,
-	       c.issue_key is null and c.artifact_id is null
+	       c.issue_key is null and c.artifact_id is null,
+	       ` + targeted + `
 	from comment_ids x
 	full join failed_receipt_ids s on s.id = x.id
 	join comments c on c.id::text = coalesce(x.id, s.id)
@@ -435,6 +459,7 @@ func itemRows(viewer string, atCut bool) string {
 	       false,
 	       ` + ownsAsk + `,
 	       '',
+	       false,
 	       false
 	from decline_ids x
 	join asks a on a.id::text = x.id` + postOwnerJoins("a", atCut) + `
@@ -458,15 +483,15 @@ const Window = 72 * time.Hour
 
 // List lists what people wrote that Dispatch delivered to session since since, newest first by
 // time, then by id descending: an ask's current answer, a comment at its current body with the
-// mark of a delete, or a person's decline of an ask, each (kind, id) once (query). A message a
+// mark of a delete, or a person's decline of an ask, each (kind, id) once (queries). A message a
 // build before release 1 writes is listed once, as the comment of the same id.
 // At a cut it first reads cutPublicationQuery. Where that answers true, List answers
-// ErrPublicationAtCutUnknown and reads no item; else it reads cutQuery.
+// ErrPublicationAtCutUnknown and reads no item; else it reads cutQueries.
 // Readers that declare commandOutcomes also receive failed accepted commands with a recorded
 // outcome or the exact stopped receipt. Other readers omit them unless another source lists them.
-// A comment with no issue and no document, which reaches a session through a delivery attempt to
-// it, is marked Targeted, however else it reached the list, at the present and at a cut alike
-// (model.SessionAnswer.Targeted).
+// A reader that declares targetedComments gets each item the session's own attempt reached as a
+// comment marked Targeted. Without it, a comment with no issue and no document is marked Targeted,
+// at the present and at a cut alike (model.SessionAnswer.Targeted).
 //
 // An item reached several ways carries one relation, the most specific to the session, in this
 // order of precedence. A session owns an ask when it wrote the ask or follows it (ownsAsk), and
@@ -483,7 +508,8 @@ const Window = 72 * time.Hour
 // delivers an ask's answer, decline and replies to its followers; the session route, the claimant
 // route and a credit on the issue's primary document each deliver some of them to sessions that do
 // not own the ask.
-func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
+func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, since time.Time, commandOutcomes, targetedComments bool) ([]model.SessionAnswer, error) {
+	reader := readerFlags{commandOutcomes: commandOutcomes, targetedComments: targetedComments}
 	topic := contracts.LegacyAgentSubject(session)
 	seen := access.VisibilityArgument(viewer)
 	var rows pgx.Rows
@@ -497,17 +523,9 @@ func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session st
 		if unknown {
 			return nil, fmt.Errorf("read session %q answers: %w", session, ErrPublicationAtCutUnknown)
 		}
-		statement := cutQuery
-		if commandOutcomes {
-			statement = commandCutQuery
-		}
-		rows, err = pool.Query(ctx, statement, session, since, topic, cut.Time(), seen)
+		rows, err = pool.Query(ctx, cutQueries.of(reader), session, since, topic, cut.Time(), seen)
 	} else {
-		statement := query
-		if commandOutcomes {
-			statement = commandQuery
-		}
-		rows, err = pool.Query(ctx, statement, session, since, topic, seen)
+		rows, err = pool.Query(ctx, queries.of(reader), session, since, topic, seen)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read session %q answers: %w", session, err)
@@ -533,14 +551,14 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 		body, dispatchWords, askID, askQuestion            *string
 		issueKey, issueTitle, docProject, docSlug, docName *string
 		mentioned, inCommentThread, onDocument             bool
-		repliesToSession, owns                             bool
+		repliesToSession, owns, direct                     bool
 	)
 	if err := row.Scan(
 		&item.Kind, &item.ID, &item.At, &item.EditedAt, &deletedAt, &deletedBy,
 		&author, &body, &dispatchWords, &answer, &rowAnswer, &item.Replaced,
 		&askID, &askQuestion, &issueKey, &issueTitle, &docProject, &docSlug, &docName,
 		&mentioned, &inCommentThread, &onDocument, &repliesToSession, &owns,
-		&item.CommandOutcome, &item.Targeted,
+		&item.CommandOutcome, &direct, &item.Targeted,
 	); err != nil {
 		return model.SessionAnswer{}, err
 	}
@@ -613,9 +631,9 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 			item.Relation = model.SessionAnswerRelationRepliedOnYourAsk
 		// A post of a direct conversation reaches the session through its own mention of it, so it
 		// reads as the direct message it is rather than as a mention.
-		case item.Targeted && repliesToSession:
+		case repliesToSession:
 			item.Relation = model.SessionAnswerRelationRepliedToYourMessage
-		case item.Targeted:
+		case direct:
 			item.Relation = model.SessionAnswerRelationSentYouMessage
 		case mentioned:
 			item.Relation = model.SessionAnswerRelationMentionedYou

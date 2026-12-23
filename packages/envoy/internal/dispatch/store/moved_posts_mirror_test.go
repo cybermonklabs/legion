@@ -188,15 +188,16 @@ const mirrorRequestKeysCommentSide = "a recovery point that names a comment alon
 // migration, each insert, update and delete each build makes on each side of each pair of
 // storetest.MovedPairs (but the windows', whose tests are the window tests'), and after each write
 // holds every pair to its rules row by row; an audit trigger counts the rows the mirror wrote on the
-// twin's table, one, and none back on the written table, no echo. It writes too the rows the plan
-// names: an attempt to a second target of a moved issue comment, a pending attempt to a role with no
-// session yet, a release-1 answer to a carried attempt, a session's answer and follow-up post to a
-// moved direct message, a release-1 reply in a moved direct conversation and its reference queue
-// rows, a person's release-1 reply on an issue that mentions the thread's session, the same reply
-// with a second mention and with that mention deleted, and a session's answers in a role thread
-// carried before and after the head takes its owner. Production change that fails it: a mirror
-// trigger of this release that misses a write, writes a twin that breaks its column's rule, writes
-// it twice or writes the written side back.
+// twin's table, one, or none for a delete of a pair whose delete no trigger carries
+// (storetest.MovedPair.UncarriedDelete), and none back on the written table, no echo. It writes
+// too the rows the plan names: an attempt to a second target of a moved issue comment, a pending
+// attempt to a role with no session yet, a release-1 answer to a carried attempt, a session's
+// answer and follow-up post to a moved direct message, a release-1 reply in a moved direct
+// conversation and its reference queue rows, a person's release-1 reply on an issue that mentions
+// the thread's session, the same reply with a second mention and with that mention deleted, and a
+// session's answers in a role thread carried before and after the head takes its owner.
+// Production change that fails it: a mirror trigger of this release that misses a write, writes a
+// twin that breaks its column's rule, writes it twice or writes the written side back.
 func TestEveryWriteToAMovedPostReachesTheOtherSide(t *testing.T) {
 	t.Parallel()
 	w := newMirrorWorld(t, store.OpenLatestMigratedTestStore(t))
@@ -231,6 +232,18 @@ func TestEveryWriteToAMovedPostReachesTheOtherSide(t *testing.T) {
 // mirrorPair is the key of the pair of the two tables, for a step's pairs.
 func mirrorPair(messageTable, commentTable string) string {
 	return messageTable + " to " + commentTable
+}
+
+// mirroredDeleteWrites is how many rows the mirror writes on the twin of a delete of one row of the
+// pair of the two tables: one, or none for a pair whose delete no trigger carries
+// (storetest.MovedPair.UncarriedDelete).
+func mirroredDeleteWrites(messageTable, commentTable string) int {
+	for _, pair := range storetest.MovedPairs {
+		if pair.MessageTable == messageTable && pair.CommentTable == commentTable && pair.UncarriedDelete != "" {
+			return 0
+		}
+	}
+	return 1
 }
 
 // mirrorOwedQueues are the owed-record queues, each a pair of its own rows.
@@ -403,9 +416,13 @@ func mirrorMessageSideSteps() []mirrorStep {
 		{name: "a base kept expiry's forward", pairs: []string{mirrorPair("kept_delivery_expiries", "kept_delivery_expiries")}, side: "message",
 			source: "kept_delivery_expiries", twin: "kept_delivery_expiries", writes: 1,
 			sql: []string{`update kept_delivery_expiries set forward_unconfirmed = true where post_kind = 'message' and post_id = '{M1}'`}},
-		{name: "a base delete of the kept expiry", pairs: []string{mirrorPair("kept_delivery_expiries", "kept_delivery_expiries")}, side: "message",
-			source: "kept_delivery_expiries", twin: "kept_delivery_expiries", writes: 1,
-			sql: []string{`delete from kept_delivery_expiries where post_kind = 'message' and post_id = '{M1}'`}},
+		{name: "a base prune of the kept expiry", pairs: []string{mirrorPair("kept_delivery_expiries", "kept_delivery_expiries")}, side: "message",
+			source: "kept_delivery_expiries", twin: "kept_delivery_expiries", writes: mirroredDeleteWrites("kept_delivery_expiries", "kept_delivery_expiries"),
+			sql: []string{`delete from kept_delivery_expiries where post_kind = 'message' and post_id = '{M1}'`},
+			check: func(t *testing.T, w *mirrorWorld) {
+				w.expect(t, "the comment-kind record the base's prune leaves",
+					`select forward_unconfirmed::text from kept_delivery_expiries where envelope_id = 'env-k' and post_kind = 'comment' and post_id = '{M1}'`, "true")
+			}},
 		{name: "a base keyed message write", pairs: []string{mirrorPair("request_keys", "request_keys")}, side: "message",
 			source: "request_keys", twin: "request_keys", writes: 1,
 			sql: []string{`insert into request_keys (login, idempotency_key, request_digest, method, path, leased_at, status, recovery, committed_at)
@@ -595,10 +612,16 @@ func mirrorCommentSideSteps() []mirrorStep {
 			sql: []string{`insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id) values ('env-c', 'moved-role', 'comment', '{M1}')`}},
 		{name: "a release-1 kept expiry's forward", pairs: []string{mirrorPair("kept_delivery_expiries", "kept_delivery_expiries")}, side: "comment",
 			source: "kept_delivery_expiries", twin: "kept_delivery_expiries", writes: 1,
-			sql: []string{`update kept_delivery_expiries set forward_unconfirmed = true where post_kind = 'comment' and post_id = '{M1}'`}},
-		{name: "a release-1 delete of the kept expiry", pairs: []string{mirrorPair("kept_delivery_expiries", "kept_delivery_expiries")}, side: "comment",
-			source: "kept_delivery_expiries", twin: "kept_delivery_expiries", writes: 1,
-			sql: []string{`delete from kept_delivery_expiries where post_kind = 'comment' and post_id = '{M1}'`}},
+			sql: []string{`update kept_delivery_expiries set forward_unconfirmed = true where envelope_id = 'env-c' and post_kind = 'comment' and post_id = '{M1}'`}},
+		{name: "a release-1 prune of the kept expiries", pairs: []string{mirrorPair("kept_delivery_expiries", "kept_delivery_expiries")}, side: "comment",
+			source: "kept_delivery_expiries", twin: "kept_delivery_expiries", writes: mirroredDeleteWrites("kept_delivery_expiries", "kept_delivery_expiries"),
+			sql: []string{
+				`delete from kept_delivery_expiries where post_kind = 'comment' and post_id = '{M1}'`,
+				`delete from kept_delivery_expiries where post_kind = 'message' and post_id = '{M1}'`,
+			},
+			check: func(t *testing.T, w *mirrorWorld) {
+				w.expect(t, "the kept records of the post", `select count(*)::text from kept_delivery_expiries where post_id = '{M1}'`, "0")
+			}},
 		{name: "a release-1 recovery point names its comment alone", source: "request_keys", twin: "request_keys", writes: 0,
 			sql: []string{`insert into request_keys (login, idempotency_key, request_digest, method, path, leased_at, status, recovery, committed_at)
 				values ('bob', 'mirror-2', 'digest', 'POST', '/api/v1/comments', null, 201, jsonb_build_object('comment_id', '{R1}'), now())`},

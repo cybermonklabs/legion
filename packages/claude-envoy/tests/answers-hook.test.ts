@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { loginLockHeldBy } from "@legion/cipher-client/device-login-file"
-import type { SessionAnswer } from "@legion/contracts"
+import { legacyAgentSubject, type SessionAnswer } from "@legion/contracts"
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text"
 import {
   renderSessionAnswers,
@@ -21,10 +21,18 @@ import { parseProcStat } from "@legion/test-fixtures/process-end"
 import { until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { buildBundles } from "../scripts/build"
-import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
+import { createChannelDelivery } from "../src/envoy-channel-server"
+import { SessionIdentity } from "../src/session-identity"
+import {
+  recordReceivedDelivery,
+  recordTakenMessage,
+  takenMarkerName,
+  takenMessagesDirectory,
+} from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
-import { shellQuote } from "./channel-session-harness"
+import { openDelivery, shellQuote } from "./channel-session-harness"
 import { KEPT_ON_SECOND_SEND, keptLogin, loginRefreshedOnSecondSend } from "./device-login-hooks"
+import { personPostFrame } from "./dispatch-frames"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
@@ -1542,6 +1550,135 @@ for (const host of ["claude", "codex"] as const) {
     expectWithinDeadline(run)
   })
 }
+
+function issueMention(id: string, extra: Partial<SessionAnswer> = {}): SessionAnswer {
+  return {
+    kind: "comment",
+    relation: "mentioned_you",
+    id,
+    at: new Date().toISOString(),
+    text: `MENTION-${id}`,
+    author: { kind: "user", id: "person@example.com" },
+    owner: { issue: { key: "CORE-7", title: "The work" } },
+    ref: `dispatch://CORE-7/comment/${id}`,
+    href: `/issues/CORE-7#comment-${id}`,
+    ...extra,
+  }
+}
+
+// The channel server shows the mention's card, which the host takes once `take` is called, and
+// records the delivery's receipt and that take where the hook reads them.
+function mentionCard(
+  pluginData: string,
+  postId: string,
+): { readonly received: () => Promise<void>; readonly take: () => Promise<void> } {
+  const taking = Promise.withResolvers<void>()
+  const writes: Promise<void>[] = []
+  const delivery = createChannelDelivery({
+    identity: new SessionIdentity(SESSION, "/tmp"),
+    notifier: {
+      notification: async () => {
+        await taking.promise
+        return "taken" as const
+      },
+    },
+    taken: (take) => {
+      writes.push(recordTakenMessage(pluginData, take))
+    },
+    received: (receipt) => {
+      writes.push(recordReceivedDelivery(pluginData, receipt))
+    },
+    reply: async () => undefined,
+    stderr: () => undefined,
+  })
+  const shown = delivery.enqueue(
+    {
+      subject: legacyAgentSubject(SESSION),
+      raw: personPostFrame({
+        session: SESSION,
+        eventId: `evt-${postId}`,
+        postId,
+        body: `MENTION-${postId}`,
+        mode: "aside",
+        owner: { direct_session_id: null, issue_key: "CORE-7", artifact_id: null },
+      }),
+    },
+    openDelivery,
+  )
+  cleanup.push(async () => {
+    taking.resolve()
+    await shown.catch(() => undefined)
+  })
+  return {
+    received: async () => {
+      await Promise.all(writes)
+    },
+    take: async () => {
+      taking.resolve()
+      await shown
+      await Promise.all(writes)
+    },
+  }
+}
+
+test("a card's take of an issue mention is recorded and read", async () => {
+  const dispatch = standinDispatch()
+  const { home, state } = await scratch()
+  const pluginData = join(home, "plugin-data")
+  const env = {
+    HOME: home,
+    DISPATCH_STATE_DIR: state,
+    DISPATCH_URL: dispatch.base,
+    DISPATCH_TOKEN,
+    CLAUDE_PLUGIN_DATA: pluginData,
+  }
+  const mention = issueMention("33333333-3333-4333-8333-333333333333", { targeted: true })
+  const items = [mention, answer("ask-kept", "untouched answer", 1)]
+  dispatch.route = { kind: "list", items }
+  await answersRead(state, dispatch.base, items)
+  const card = mentionCard(pluginData, mention.id)
+  await card.received()
+  const before = await runHook(env, sessionStart("resume", home))
+  expect(allowedOutcome(contextOf(before, "SessionStart"), items.slice(1), READ_MISSED)).not.toBe(
+    "failure",
+  )
+  await card.take()
+  const after = await runHook(env, sessionStart("resume", home))
+  expect(allowedOutcome(contextOf(after, "SessionStart"), items, READ_MISSED)).not.toBe("failure")
+  expect(after.stderr).not.toContain("could not read")
+  expectWithinDeadline(after)
+})
+
+// A base process lists the mention with no targeted mark; the marker of its received delivery
+// holds it back as the mark would.
+test("its received-delivery marker holds an unmarked item until its take", async () => {
+  const dispatch = standinDispatch()
+  const { home, state } = await scratch()
+  const pluginData = join(home, "plugin-data")
+  const env = {
+    HOME: home,
+    DISPATCH_STATE_DIR: state,
+    DISPATCH_URL: dispatch.base,
+    DISPATCH_TOKEN,
+    CLAUDE_PLUGIN_DATA: pluginData,
+  }
+  const mention = issueMention("44444444-4444-4444-8444-444444444444")
+  const notReceived = issueMention("55555555-5555-4555-8555-555555555555")
+  const items = [mention, notReceived, answer("ask-kept", "untouched answer", 1)]
+  dispatch.route = { kind: "list", items }
+  await answersRead(state, dispatch.base, items)
+  const card = mentionCard(pluginData, mention.id)
+  await card.received()
+  const before = await runHook(env, sessionStart("resume", home))
+  expect(allowedOutcome(contextOf(before, "SessionStart"), items.slice(1), READ_MISSED)).not.toBe(
+    "failure",
+  )
+  await card.take()
+  const after = await runHook(env, sessionStart("resume", home))
+  expect(allowedOutcome(contextOf(after, "SessionStart"), items, READ_MISSED)).not.toBe("failure")
+  expect(after.stderr).not.toContain("could not read")
+  expectWithinDeadline(after)
+})
 
 test("the detached answers refresher retains the snapshot and the receiving hook gates it by current takes", async () => {
   const dispatch = standinDispatch()

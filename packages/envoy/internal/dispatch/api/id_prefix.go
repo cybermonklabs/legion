@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -155,12 +156,17 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		// Who asks: the acting person decides which items a prefix may name at all, since an
 		// item reserved for another author is no candidate (refs.ResolvePrefix), and so does what
 		// the caller sees (refs.Viewer.Projects, the viewer read above); and whether a direct
-		// message's first line is listed among the candidates: a person reads any, and a bearer
-		// the conversations the session it names in ?session= is in, the claim the message routes
-		// already read. A route the decoder reads names the session it decoded (requestSession,
-		// R4); every other route reads it off the raw query, as it always did.
+		// post's first line is listed among the candidates: a person reads any, and every other
+		// caller the conversations of the session the read by id reads it as, the one its
+		// ?session= names, else the one its credential proves (admitsDirectPostRead). A route the
+		// decoder reads names the session it decoded (requestSession, R4); every other route reads
+		// it off the raw query, as it always did.
 		who := actor.Recorded()
-		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: seen}
+		session := requestSession(r)
+		if session == "" && actor.Credential != nil {
+			session = actor.Credential.Session
+		}
+		viewer := refs.Viewer{Human: human, Session: session, Origins: s.deps.Origins, Projects: seen}
 		if !resolved || viewerSeesEveryRow(seen) {
 			viewer.Projects = *model.ServerViewer
 		}
@@ -224,7 +230,7 @@ func (s *server) resolvePathValue(
 	viewer refs.Viewer,
 	notFound prefixNotFound,
 ) bool {
-	whole, err := s.wholeID(r.Context(), kind, scope, prefix, who, viewer)
+	whole, err := s.wholeID(r, kind, scope, prefix, who, viewer)
 	if err != nil {
 		s.writeIDPrefixError(w, r, err)
 		return false
@@ -249,16 +255,29 @@ func (s *server) resolvePathValue(
 // 404 its route answers for a whole id of that kind (resolvePathValue), and the reference reads
 // by leaving the reference as written. An error is the answer the caller has to write rather than
 // one it can go on from, and writeIDPrefixError writes it: the 409 of a prefix two items or more
-// carry, or a database that could not be read.
+// carry, or a database that could not be read. The 409 lists each candidate's first line, so where
+// refs left out a direct post's for viewer's session, the prefix is read again with the
+// conversations admitted whose session's successor the listener confirms that session as
+// (withConfirmedSuccessors).
 func (s *server) wholeID(
-	ctx context.Context,
+	r *http.Request,
 	kind string,
 	scope refs.Scope,
 	prefix string,
 	who model.Actor,
 	viewer refs.Viewer,
 ) (string, error) {
-	candidate, err := refs.ResolvePrefix(ctx, s.deps.Store.Pool, who, kind, scope, prefix, viewer)
+	candidate, err := refs.ResolvePrefix(r.Context(), s.deps.Store.Pool, who, kind, scope, prefix, viewer)
+	var ambiguous *refs.ErrPrefixAmbiguous
+	if errors.As(err, &ambiguous) {
+		ctx, confirmed, confirmErr := s.withConfirmedSuccessors(r, viewer, ambiguous.Candidates)
+		if confirmErr != nil {
+			return "", confirmErr
+		}
+		if confirmed {
+			candidate, err = refs.ResolvePrefix(ctx, s.deps.Store.Pool, who, kind, scope, prefix, viewer)
+		}
+	}
 	switch {
 	case err == nil:
 		return candidate.ID, nil
@@ -266,6 +285,47 @@ func (s *server) wholeID(
 		return "", nil
 	}
 	return "", err
+}
+
+// withConfirmedSuccessors is r's context carrying the session of each direct conversation among
+// candidates where the listener confirms the session viewer reads as as that session's successor,
+// by the read by id's own check (inDirectConversation), and whether it carries any. It asks only of
+// a candidate refs left the first line out of for that session (a comment candidate with an empty
+// first line that is not deleted), which is a post whose session is not the caller and in whose
+// conversation the caller wrote nothing, and once for each such conversation's session. The
+// listener is asked here, before any transaction opens. A check that fails leaves that post's line
+// out, as refs left it, and is logged: the 409 lists the candidates either way, and fails closed.
+func (s *server) withConfirmedSuccessors(r *http.Request, viewer refs.Viewer, candidates []refs.Candidate) (context.Context, bool, error) {
+	ctx := r.Context()
+	if viewer.Human || viewer.Session == "" {
+		return ctx, false, nil
+	}
+	asked := map[string]bool{}
+	confirmed := false
+	for _, candidate := range candidates {
+		if candidate.Kind != "comment" || candidate.FirstLine != "" || candidate.DeletedAt != nil {
+			continue
+		}
+		direct, owner, head, found, err := s.directPostOwner(ctx, candidate.ID)
+		if err != nil {
+			return nil, false, err
+		}
+		if !found || !direct || owner == nil || asked[*owner] {
+			continue
+		}
+		asked[*owner] = true
+		_, successor, err := s.inDirectConversation(r, owner, head, viewer.Session)
+		if err != nil {
+			slog.Warn("dispatch: ask the listener whether an id prefix's caller succeeds a direct post's session; the post's first line stays out of the ambiguous answer",
+				"post", candidate.ID, "error", err)
+			continue
+		}
+		if successor {
+			ctx = refs.WithConfirmedSuccessorOf(ctx, *owner)
+			confirmed = true
+		}
+	}
+	return ctx, confirmed, nil
 }
 
 // writeIDPrefixError writes what wholeID could not resolve a prefix through: the 409 of a prefix

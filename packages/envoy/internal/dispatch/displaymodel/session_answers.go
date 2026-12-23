@@ -41,9 +41,8 @@ type SessionAnswerWithTrees struct {
 	Href          string                    `json:"href"`
 	// CommandOutcome marks a person's direct / or ! Send or Aside as command history.
 	CommandOutcome model.SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent,not_known"`
-	// Targeted marks a comment with no issue and no document that a delivery attempt brought to the
-	// session (model.SessionAnswer.Targeted).
-	Targeted bool `json:"targeted,omitempty" description:"True on a comment with no issue and no document, which reaches the session through a delivery attempt to it: a post of the session's direct conversation, a broadcast copy among them, or a post carried to a role on no issue. Omitted on every other item, a comment of an issue or a document among them, however it reached the session."`
+	// Targeted lets a host omit items its own delivery will show to the model.
+	Targeted bool `json:"targeted,omitempty" description:"With targeted_comments=true, true on each item the session's own delivery attempt reached, sent or queued to it or, with command_outcomes, a failed accepted command. Without it, true on a comment with no issue and no document. Omitted on every other item."`
 }
 
 // SessionAnswerAskWithTree is the ask a session answer item answers, declines or replies in

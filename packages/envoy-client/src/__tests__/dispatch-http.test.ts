@@ -400,6 +400,27 @@ describe("DispatchClient", () => {
     expect(requests[1]?.init.signal?.aborted).toBe(false);
   });
 
+  test("asks for the session's targeted comments with `targeted_comments`, beside `command_outcomes`", async () => {
+    const body = { session_id: "session-1", since: "2026-10-24T00:00:00Z", total: 0, items: [] };
+    const { fetchImpl, requests } = fakeFetch([jsonResponse(body), jsonResponse(body)]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+
+    await client.sessionAnswers("session-1", { commandOutcomes: true, targetedComments: true });
+    await client.sessionAnswers("session-1", { targetedComments: false });
+
+    expect(requests.map((request) => [...new URL(request.url).searchParams])).toEqual([
+      [
+        ["command_outcomes", "true"],
+        ["targeted_comments", "true"],
+      ],
+      [["targeted_comments", "false"]],
+    ]);
+  });
+
   test("maps project document and reference routes to authenticated API requests", async () => {
     const read = () => jsonResponse({ ok: true });
     const { fetchImpl, requests } = fakeFetch([

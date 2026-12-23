@@ -686,12 +686,13 @@ var (
 	sightProjectStatement  = `select ` + access.ProjectClause("p.key", "$2") + ` from projects p where p.key = btrim($1, E' \t\n\r\f\v')`
 	sightArtifactStatement = `select ` + access.DocumentClause("a", "$2") + ` from artifacts a where a.id = $1`
 	sightAskStatement      = `select ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + ` from asks a where a.id = $1`
-	// A comment of no issue and no document, a direct post, passes: its route holds it to the
-	// session rule (admitsDirectPostRead, refusedDirectPostWrite), whose 403 THREAD_FORBIDDEN and
-	// 400 SESSION_REQUIRED stand, and which admits its conversation's writers and its session's
-	// confirmed successor, whom no clause over the viewer knows.
-	sightCommentStatement = `select ((c.issue_key is null and c.artifact_id is null) or ` +
-		access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + `) from comments c where c.id = $1`
+	// A comment of no issue and no document, a direct post, is held to main's sight rule of its
+	// conversation held as a message: PartyClause over the parties its root row gives, since a base
+	// process writes its node with none. Past it the route's session rule (admitsDirectPostRead)
+	// decides between the readers this admits.
+	sightCommentStatement = `select case when c.issue_key is null and c.artifact_id is null then ` +
+		access.PartyClause(access.DirectPostPartiesSQL("c.id"), "$2") + ` else ` +
+		access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + ` end from comments c where c.id = $1`
 	// A message route's {id} names the comment of the same id (message_shape.go).
 	sightMessageStatement = sightCommentStatement
 	// The session whose conversation the path writes into, by the rule that reads that

@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Release 1's expiry pass settles `failed` each attempt still queued under the end of a kept copy
+  that a process of the release before recorded and left, with the error that keeps the record's
+  `forward_unconfirmed` and, where the post has an owner, its `comment.delivery` receipt. Release
+  1's prune keeps a comment's record of a kept copy's end past 73 hours until no attempt is queued
+  under it, and the mirror of `kept_delivery_expiries` no longer carries a delete to the twin row.
+time: 2026-12-23T18:00:00Z
+custom:
+  Issue: INFRA-9373

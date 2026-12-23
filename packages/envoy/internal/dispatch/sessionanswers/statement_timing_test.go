@@ -42,7 +42,7 @@ func TestStatementTimings(t *testing.T) {
 		name := "the answers read for " + session.Name
 		arguments := []any{session.Session, subjects.AnswersSince, agentTopic(session.Session)}
 		mains := benchtime.Statement{SQL: mainQuery, Args: arguments}
-		reads := benchtime.Statement{SQL: query, Args: append(arguments, serverVisibility)}
+		reads := benchtime.Statement{SQL: queries.of(legacyReader), Args: append(arguments, serverVisibility)}
 		t.Run(name+", its rows", func(t *testing.T) {
 			requireTheSameAnswerRows(t, database, session, subjects.AnswersSince)
 		})
@@ -53,15 +53,15 @@ func TestStatementTimings(t *testing.T) {
 	}
 }
 
-// requireTheSameAnswerRows holds query to mainQuery's rows for session since since, compared as
-// requireMainsRows compares them over the fixture (sameAnswerRows): release 1's rule over main's
-// rows, each column the same bytes the server sent but those release 1 sets. It stops the test
-// where the columns or the number of rows differ. main's read must answer some row, so the
-// comparison holds something and the pair beside it times a read that lists items.
+// requireTheSameAnswerRows holds the legacy reader's query to mainQuery's rows for session since
+// since, compared as requireMainsRows compares them over the fixture (sameAnswerRows): release 1's
+// rule over main's rows, each column the same bytes the server sent but those release 1 sets. It
+// stops the test where the columns or the number of rows differ. main's read must answer some row,
+// so the comparison holds something and the pair beside it times a read that lists items.
 func requireTheSameAnswerRows(t *testing.T, database *store.Store, session benchtime.AnswerSession, since time.Time) {
 	t.Helper()
 	want := readAnswerRows(t, database, mainQuery, session.Session, since)
-	got := readAnswerRows(t, database, query, session.Session, since, serverVisibility)
+	got := readAnswerRows(t, database, queries.of(legacyReader), session.Session, since, serverVisibility)
 	t.Logf("%s, since %s: main's read answers %d rows, and the read %d",
 		session, since.Format(time.RFC3339Nano), len(want.raw), len(got.raw))
 	if len(want.raw) == 0 {

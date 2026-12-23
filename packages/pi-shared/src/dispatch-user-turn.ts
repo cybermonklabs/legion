@@ -82,15 +82,22 @@ export function withAnswerRoute(rendered: RenderInboundResult): RenderInboundRes
   };
 }
 
-/** Whether `delivery` brings a post a session's list of what people wrote to it marks targeted and
- *  holds back until the session takes it: a message, as a process of a build before this release
- *  sends one, or a comment it answers at the direct-reply route (`withAnswerRoute`), a post of its
- *  direct conversation or a carried post to a role it holds. A host records its take, and tags the
- *  card or the row it becomes with its id, as for a message. */
+/** Whether `delivery` brings a post whose card or row a host tags with its id, as for a message: a
+ *  message, as a process of a build before this release sends one, or a comment it answers at the
+ *  direct-reply route (`withAnswerRoute`), a post of its direct conversation or a carried post to a
+ *  role it holds. Its take is recorded as every delivery's is (`recordsTake`). */
 export function isTargetedPost(
   delivery: DispatchDelivery | undefined
 ): delivery is DispatchDelivery {
   return delivery?.resource === "message" || delivery?.direct === true;
+}
+
+/** Whether a host records the take of `delivery`, by the post's id, when the session takes it as a
+ *  card, an aside, a steer or a turn: every delivery, a comment that mentions the session on an
+ *  issue or a document included, since a list read with `targeted_comments` marks each item the
+ *  session's own attempt reached and holds it back until that take. */
+export function recordsTake(delivery: DispatchDelivery | undefined): delivery is DispatchDelivery {
+  return delivery !== undefined;
 }
 
 /** Refusal for a queued BTW that cannot start in the original session. */

@@ -234,6 +234,7 @@ import {
   isTargetedPost,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
+  recordsTake,
   slashCommandFrom,
   type TypedInputOutcome,
   typedInputReply,
@@ -406,10 +407,13 @@ import {
   shellCommandWithheldReport,
 } from "../src/typed-shell";
 import {
+  DELIVERY_RECEIVED_ENTRY,
+  deliveryReceived,
   MESSAGE_TAKEN_ENTRY,
   messageTaken,
   NO_TAKES,
   readTakesAhead,
+  receivedDeliveries,
   type SessionTakes,
   sessionTakes,
 } from "../src/untaken-messages";
@@ -1408,6 +1412,24 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
+  const recordReceived = (session: string, postId: string): void => {
+    if (transcriptSessionID() !== session) {
+      logger.warn(
+        "envoy: a Dispatch delivery this session received was not recorded: the host is on another session",
+        { addressed: session, postID: postId, open: hostSessionID() }
+      );
+      return;
+    }
+    try {
+      pi.appendEntry(DELIVERY_RECEIVED_ENTRY, deliveryReceived(session, postId));
+    } catch (error) {
+      logger.warn(
+        "envoy: a Dispatch delivery this session received could not be recorded in the session file",
+        { error: messageFor(error), postID: postId }
+      );
+    }
+  };
+
   const unwritten = new UnwrittenFrames({
     sessionID: () => sessionID,
     hostIsOn: (card) => hostSessionID() === card,
@@ -1417,6 +1439,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     },
     handCard,
     cardNotShown,
+    recordTake,
     handNotice: (content) => {
       void pi.sendMessage(
         { customType: "envoy-message", content, display: true, details: LOCAL_ENVOY_NOTICE },
@@ -2353,6 +2376,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           }
         : undefined;
     if (held !== undefined) owner.waitingHandoffs.set(held, returnBtw);
+    if (held !== undefined && !repeat && rendered.delivery !== undefined) {
+      recordReceived(session, rendered.delivery.id);
+    }
     try {
       const person =
         !repeat &&
@@ -2563,6 +2589,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const cardSession = (): string => (rendered.delivery !== undefined ? session : hostSessionID());
     const envelope = rendered.envelope;
     const deliveredMessage = isTargetedPost(rendered.delivery) ? rendered.delivery.id : undefined;
+    // A card tagged with its post is already that post's take record (`sessionTakes`); every other
+    // card a delivery becomes records the take once the host writes it.
+    const cardTake =
+      deliveredMessage === undefined && recordsTake(rendered.delivery)
+        ? rendered.delivery.id
+        : undefined;
     if (rendered.payloadShownAsText !== undefined) {
       logger.warn(
         "envoy: a message's payload is shown as its text; the card could not lay it out",
@@ -2748,7 +2780,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           "inert",
           identity,
           claim,
-          deliveredMessage
+          deliveredMessage,
+          cardTake
         );
       } else if (rendered.delivery?.mode === "btw") {
         noteBtw(identity?.event_id);
@@ -2766,7 +2799,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             try {
               const reply = await answer({ prompt: delivery.body });
               await postDispatchReply(delivery, { body: reply.replyText }, session);
-              if (isTargetedPost(delivery)) recordTake(session, delivery.id);
+              if (recordsTake(delivery)) recordTake(session, delivery.id);
               await taken();
             } catch (error) {
               if (writeStillRunning(error)) {
@@ -2823,7 +2856,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             rendered.delivery?.mode === "aside" ? "aside" : "card",
             identity,
             claim,
-            deliveredMessage
+            deliveredMessage,
+            cardTake
           );
           if (outcome !== "closed") markPicturesShown(shownPictures(destination), card.shown);
         } else {
@@ -6464,6 +6498,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return NO_TAKES;
   };
 
+  // An unreadable record leaves no item held by it: such items show as mentions, as on a host
+  // that has received none of their deliveries yet; `answersTakes` reports the record itself.
+  const answersReceived = (
+    session: string,
+    own: SessionContext["sessionManager"]
+  ): ReadonlySet<string> => {
+    try {
+      const entries = session === "" ? undefined : answersRecord(session, own);
+      if (entries !== undefined) return receivedDeliveries(entries, session);
+    } catch {}
+    return new Set();
+  };
+
   const readAnswersTakes = async (
     session: string,
     own: SessionContext["sessionManager"]
@@ -6501,6 +6548,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         compacting: () => liveSessionCompacting(id),
         read: async () => sessionAnswersText(id),
         takes: () => answersTakes(id, context.sessionManager),
+        received: () => answersReceived(id, context.sessionManager),
         readTakes: () => readAnswersTakes(id, context.sessionManager),
         legacySnapshot: async (text, reason) => {
           const url = await sessionDispatchUrl(CONFIG_FILE, process.env, { cwd: process.cwd() });

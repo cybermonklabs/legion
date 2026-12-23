@@ -93,6 +93,7 @@ export function requestOf(
     id,
     compacting: () => compacting,
     takes: () => NO_TAKES,
+    received: () => new Set(),
     legacySnapshot: async () => undefined,
     record: (entry) => {
       const sessions = recorded.get(session) ?? new Map<string, unknown[]>();

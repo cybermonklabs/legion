@@ -1689,6 +1689,7 @@ export class DispatchClient {
       readonly since?: string;
       readonly maxChars?: number;
       readonly commandOutcomes?: boolean;
+      readonly targetedComments?: boolean;
       readonly signal?: AbortSignal;
     } = {},
     read: AsOfRead = {}
@@ -1704,6 +1705,9 @@ export class DispatchClient {
         ...(options.commandOutcomes === undefined
           ? {}
           : { command_outcomes: options.commandOutcomes }),
+        ...(options.targetedComments === undefined
+          ? {}
+          : { targeted_comments: options.targetedComments }),
       },
       read,
       options.signal

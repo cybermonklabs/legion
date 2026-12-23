@@ -83,7 +83,7 @@ var Exceptions = map[string]string{
 // `limit`, `offset` and `max_chars`, and parseQueryBool with `keywords_only`, which both
 // searchResultsRouteQuery and the related route's query struct declare, with `planned_or_rated`,
 // which GET /api/v1/projects/{key}/plans reads (parsePlansFilter) and projectPlansQuery declares,
-// with `command_outcomes`, which sessionAnswersQuery declares for
+// with `command_outcomes` and `targeted_comments`, which sessionAnswersQuery declares for
 // GET /api/v1/agents/{session_id}/answers, and with `include_deleted` (includeDeletedQuery),
 // which issueArtifactsQuery and projectArtifactsQuery declare. searchRouteQuery, the other search
 // route's, declares `keywords_only` no longer: the five members a build released before them drops

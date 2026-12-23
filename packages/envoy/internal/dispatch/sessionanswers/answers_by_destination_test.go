@@ -46,7 +46,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 	ctx := context.Background()
 	since := f.now.Add(-72 * time.Hour)
 
-	inventory, err := List(ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false)
+	inventory, err := List(ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false, false)
 	if err != nil {
 		t.Fatalf("list the reader's answers: %v", err)
 	}
@@ -157,7 +157,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 	} {
 		step.edit()
 		f.send()
-		listed, err := List(ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false)
+		listed, err := List(ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false, false)
 		if err != nil {
 			t.Fatalf("list the reader's answers after %s: %v", step.name, err)
 		}
@@ -208,7 +208,7 @@ func requireMainsRows(t *testing.T, f *answersFixture, step string) {
 		each := &comparisons[i]
 		reads.Go(func() { each.want, each.wantErr = queryAnswerRows(f.database, mainQuery, each.session, each.since) })
 		reads.Go(func() {
-			each.got, each.gotErr = queryAnswerRows(f.database, query, each.session, each.since, serverVisibility)
+			each.got, each.gotErr = queryAnswerRows(f.database, queries.of(legacyReader), each.session, each.since, serverVisibility)
 		})
 	}
 	reads.Wait()
@@ -234,14 +234,15 @@ func requireMainsRows(t *testing.T, f *answersFixture, step string) {
 	}
 }
 
-// sameAnswerRows holds got, what query answered as subject, to want, what mainQuery answered, as
-// release 1 answers main's rows (releaseOneRows): the same columns, and the same rows in the same
-// order, each column the same bytes the server sent and null only where main's is, but each column
-// release 1 sets itself, which holds the value it sets. The command outcome column has no
-// counterpart in main's query, and the targeted column holds release 1's mark. row_answer, the ask
-// row's own answer beside answer, is held to main's answer before it is removed: query reads
-// answer off the ask's node (R3) where main's read the row's. It fails t through Errorf for each
-// difference, and answers false where no row can be compared.
+// sameAnswerRows holds got, what the legacy reader's query answered as subject, to want, what
+// mainQuery answered, as release 1 answers main's rows (releaseOneRows): the same columns, and the
+// same rows in the same order, each column the same bytes the server sent and null only where
+// main's is, but each column release 1 sets itself, which holds the value it sets. The command
+// outcome column has no counterpart in main's query, and the direct and targeted columns hold
+// release 1's marks. row_answer, the ask row's own answer beside answer, is held to main's answer
+// before it is removed: the query reads answer off the ask's node (R3) where main's read the
+// row's. It fails t through Errorf for each difference, and answers false where no row can be
+// compared.
 func sameAnswerRows(t testing.TB, subject string, got, want answerRows, replies map[string]bool) bool {
 	t.Helper()
 	outcome := got.column("command_outcome")
@@ -250,16 +251,18 @@ func sameAnswerRows(t testing.TB, subject string, got, want answerRows, replies 
 		return false
 	}
 	got = got.without(outcome)
-	targeted := got.column("targeted")
-	if targeted < 0 {
-		t.Errorf("%s answers no targeted column", subject)
-		return false
+	marks := map[string][]any{}
+	for _, name := range []string{"direct", "targeted"} {
+		index := got.column(name)
+		if index < 0 {
+			t.Errorf("%s answers no %s column", subject, name)
+			return false
+		}
+		for row := range got.values {
+			marks[name] = append(marks[name], got.values[row][index])
+		}
+		got = got.without(index)
 	}
-	marks := make([]any, len(got.values))
-	for row := range got.values {
-		marks[row] = got.values[row][targeted]
-	}
-	got = got.without(targeted)
 	rowAnswer, answer := got.column("row_answer"), want.column("answer")
 	if rowAnswer < 0 || answer < 0 || got.columns[rowAnswer] != "row_"+want.columns[answer] {
 		t.Errorf("%s answers the columns %v, want main's %v with a row_answer of the type of main's answer", subject, got.columns, want.columns)
@@ -281,8 +284,10 @@ func sameAnswerRows(t testing.TB, subject string, got, want answerRows, replies 
 			t.Errorf("%s answers row %d's row_answer as %v, want main's answer %v", subject, row,
 				got.values[row][rowAnswer], want.values[each.main][answer])
 		}
-		if marks[row] != each.set["targeted"] {
-			t.Errorf("%s answers row %d's targeted as %v, want release 1's %v", subject, row, marks[row], each.set["targeted"])
+		for name, mark := range marks {
+			if mark[row] != each.set[name] {
+				t.Errorf("%s answers row %d's %s as %v, want release 1's %v", subject, row, name, mark[row], each.set[name])
+			}
 		}
 		for column := range want.raw[each.main] {
 			name, _, _ := strings.Cut(want.columns[column], " (type ")
@@ -314,8 +319,9 @@ type releaseOneRow struct {
 // that id as a comment too, which its mention arm reads through the attempts the mirror carried to
 // the comment, that row stands for both; otherwise the message's row turns into its comment's,
 // which no mention delivered and which is in a comment thread where the message replies to another
-// (replies, messageReplies). A post of no issue and no document is targeted, and it replies to the
-// session where its message replies to a message the session wrote; no other row is either.
+// (replies, messageReplies). A post of no issue and no document is direct and targeted, and it
+// replies to the session where its message replies to a message the session wrote; no other row is
+// either.
 func releaseOneRows(want answerRows, replies map[string]bool) []releaseOneRow {
 	kind, id := want.column("kind"), want.column("id")
 	issue, project, repliesToSession := want.column("issue_key"), want.column("project_key"), want.column("replies_to_session")
@@ -333,7 +339,7 @@ func releaseOneRows(want answerRows, replies map[string]bool) []releaseOneRow {
 		postKind, postID := string(want.raw[row][kind]), string(want.raw[row][id])
 		post := (postKind == model.SessionAnswerKindMessage || postKind == model.SessionAnswerKindComment) &&
 			want.raw[row][issue] == nil && want.raw[row][project] == nil
-		set := map[string]any{"targeted": post}
+		set := map[string]any{"direct": post, "targeted": post}
 		switch postKind {
 		case model.SessionAnswerKindMessage:
 			if twinned[postID] {
@@ -511,9 +517,9 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 		failedReceiptScans int
 		viewer             string
 	}{
-		{"the legacy answers read", query, false, 0, serverVisibility},
-		{"the command-capable answers read", commandQuery, false, 1, serverVisibility},
-		{"the member's answers read", query, false, 0, memberVisibility},
+		{"the legacy answers read", queries.of(legacyReader), false, 0, serverVisibility},
+		{"the command-capable answers read", queries.of(commandReader), false, 1, serverVisibility},
+		{"the member's answers read", queries.of(legacyReader), false, 0, memberVisibility},
 		{"main's answers read", mainQuery, true, 0, ""},
 	}
 	for number, text := range texts {

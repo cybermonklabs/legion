@@ -185,6 +185,7 @@ go_test(
         "issues_search_fastupdate_migrations_test.go",
         "issues_search_spec_migrations_test.go",
         "item_blocks_migrations_test.go",
+        "kept_delivery_expiries_test.go",
         "large_arguments_test.go",
         "lease_callers_test.go",
         "lock_discipline_test.go",

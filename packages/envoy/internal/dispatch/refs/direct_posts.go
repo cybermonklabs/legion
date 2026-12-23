@@ -3,6 +3,7 @@ package refs
 import (
 	"context"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -39,6 +40,28 @@ func WithConfirmedSuccessorOf(ctx context.Context, owner string) context.Context
 func confirmedSuccessorsOf(ctx context.Context) []string {
 	owners, _ := ctx.Value(confirmedSuccessorKey{}).([]string)
 	return append([]string{}, owners...)
+}
+
+// directPostSightCredential is the credential a reference read holds a direct post to main's sight
+// rule for (directPostSight): who's own, as access.CredentialArgument binds it, or nil for a reader
+// that carries none, a read the server makes for itself, or one a route makes as a post's session
+// once the sight gate has held the request's own credential to that rule.
+func directPostSightCredential(who model.Actor) ([]byte, error) {
+	if who.Credential == nil {
+		return nil, nil
+	}
+	return access.CredentialArgument(who)
+}
+
+// directPostSight is main's sight rule of the comments row alias names where it is a direct post,
+// a comment of no issue and no document, as the sight gate holds its read by id: access.PartyClause
+// over the parties its root row gives (access.DirectPostPartiesSQL), for the viewer the SQL
+// expression viewer reads, the one the credential bound at credential resolves to. A comment of an
+// issue or a document passes it, its project's rule being the reads' own, and so does every comment
+// for a null credential (directPostSightCredential).
+func directPostSight(alias, credential, viewer string) string {
+	return `(` + alias + `.issue_key is not null or ` + alias + `.artifact_id is not null or ` + credential + `::jsonb is null
+		or ` + access.PartyClause(access.DirectPostPartiesSQL(alias+`.id`), viewer) + `)`
 }
 
 // directPostParty is the party rule of the comments row alias names, which the reference reads

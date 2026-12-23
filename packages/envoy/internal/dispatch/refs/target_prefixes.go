@@ -137,7 +137,7 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 			  and (p.issue_key = '' or item.issue_key = p.issue_key)
 			  and (p.document = '' or item.artifact_id = (select id from artifacts where ref_key = p.document))`+
 		args.andVisible(who, kind, `item.id::text`)+args.andReads(reads, func(bound string) string {
-		return ownerlessCommentOr(kind, access.ItemOwnerClause(`item.issue_key`, `item.artifact_id`, bound))
+		return ownerlessCommentOr(kind, access.ItemOwnerClause(`item.issue_key`, `item.artifact_id`, bound), bound)
 	})+`
 			order by item.id limit `+prefixLimit+`
 		) item (id, issue_key, artifact_id, `+column+`, edited_at, deleted_at, deleted_by)

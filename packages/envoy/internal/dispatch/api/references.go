@@ -550,7 +550,7 @@ func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text
 	viewer := refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects}
 	// A prefix nothing carries is "" and no error, which this route leaves as written; so is one
 	// only an item of a project the caller does not read carries, which is then answered alike.
-	whole, err := s.wholeID(r.Context(), kind, scope, written, who, viewer)
+	whole, err := s.wholeID(r, kind, scope, written, who, viewer)
 	if err != nil {
 		s.writeIDPrefixError(w, r, err)
 		return ref, false
@@ -741,7 +741,7 @@ func (s *server) questionSourceID(w http.ResponseWriter, r *http.Request, caller
 		s.writeHandlerError(w, r, err)
 		return "", false
 	}
-	whole, err := s.wholeID(r.Context(), kind, refs.Scope{}, id, caller.Recorded(), refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects})
+	whole, err := s.wholeID(r, kind, refs.Scope{}, id, caller.Recorded(), refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects})
 	if err != nil {
 		s.writeIDPrefixError(w, r, err)
 		return "", false

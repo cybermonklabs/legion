@@ -91,12 +91,11 @@ func (e *ErrPrefixAmbiguous) Error() string {
 // only one it is in, and an index-time resolver, which is neither, none - it writes the reference
 // graph, which every authenticated caller reads.
 //
-// Human is a person, who gets every first line. Session is the session the caller claims, as
-// `?session=` on the message routes carries it; it gets a direct message's first line only when
-// that session is in the conversation, by the rule messageRead.hasSession applies: the thread
-// root targets it, or it authored a reply in the thread. It is the caller's own claim, like
-// `actor`, not an authorization boundary: nothing in Dispatch keeps a direct conversation's text
-// from an authenticated caller, and this keeps one session from reading another's by mistake.
+// Human is a person, who gets every first line. Session is the session the caller reads as: the
+// one its `?session=` names, else the one its credential proves, as the read by id reads it
+// (api's admitsDirectPostRead). It gets a direct post's first line only where that session owns
+// the post, wrote in its conversation, or is the owner's successor that ctx carries
+// (directPostParty); the read by id refuses any other session, so the line is left out for it.
 //
 // Origins are the server's origins the caller reads with, whose dashboard URLs a candidate's first
 // line is cut around as references (FirstLine); an index-time resolver, which keeps no first line,
@@ -110,8 +109,8 @@ func (e *ErrPrefixAmbiguous) Error() string {
 // document's project or its conversation (access.DocumentClause) -
 // left out of the read before the matches are counted (queryArgs.andReads), so a prefix such
 // candidates alone carry matches nothing and one they share with a candidate the caller sees names
-// that one, and neither their ids nor their first lines are answered. A direct post is no
-// project's and is left to the session rule (ownerlessCommentOr). The zero value sees no
+// that one, and neither their ids nor their first lines are answered. A direct post is held to
+// main's sight rule of its conversation held as a message (ownerlessCommentOr). The zero value sees no
 // project, so a Viewer that sets none reads no candidate a project owns, and a read of every row
 // names that explicitly: model.ServerViewer (All), which the index-time resolver reads with
 // (Reader.resolveItem), since it resolves a stored text's short ids for its writer, and which a
@@ -299,7 +298,7 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 		scoped = ` and item.artifact_id = (select id from artifacts where ref_key = ` + args.param(scope.Document) + `)`
 	}
 	visible := args.andVisible(who, kind, `item.id::text`) + args.andReads(reads, func(bound string) string {
-		return ownerlessCommentOr(kind, access.OwnedRowClause(`coalesce(issue.project_key, doc.project_key)`, `doc.session_id`, bound))
+		return ownerlessCommentOr(kind, access.OwnedRowClause(`coalesce(issue.project_key, doc.project_key)`, `doc.session_id`, bound), bound)
 	})
 	hidden := "false"
 	if kind == "comment" && !viewer.Human {
@@ -560,16 +559,17 @@ func (a *queryArgs) andReads(reads model.Viewer, clause func(viewerParam string)
 	return ` and ` + clause(a.reads)
 }
 
-// ownerlessCommentOr is owned, the reads clause of a candidate ask or comment row item, or, for a
-// comment, item being a direct post (no issue and no document): the session rule decides such a
-// post, its candidate's first line here (directPostParty) and its route by id, which admits its
-// conversation's writers and its session's confirmed successor, whom no clause over the viewer
-// knows, and refuses another session 403 THREAD_FORBIDDEN, not as a row nobody holds.
-func ownerlessCommentOr(kind, owned string) string {
+// ownerlessCommentOr is owned, the reads clause of a candidate ask or comment row item for the
+// viewer bound at viewerParam, or, for a comment of no issue and no document (a direct post), the
+// rule the sight gate holds its read by id to: main's sight rule of its conversation held as a
+// message, access.PartyClause over the parties its root row gives. The session rule then decides
+// its first line here (directPostParty) and its route.
+func ownerlessCommentOr(kind, owned, viewerParam string) string {
 	if kind != "comment" {
 		return owned
 	}
-	return `((item.issue_key is null and item.artifact_id is null) or ` + owned + `)`
+	return `(case when item.issue_key is null and item.artifact_id is null then ` +
+		access.PartyClause(access.DirectPostPartiesSQL("item.id"), viewerParam) + ` else ` + owned + ` end)`
 }
 
 // uuidRange is the range of uuids prefix names: the prefix, lowercased, with its remaining hex

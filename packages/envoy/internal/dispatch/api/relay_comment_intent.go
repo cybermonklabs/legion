@@ -313,9 +313,20 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		return resolvedDelivery{}, nil, err
 	}
 	if !held {
-		return resolvedDelivery{}, &relaySettle{
+		instead := &relaySettle{
 			claim: claim, intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed, updateAttempt: true,
-		}, nil
+		}
+		// A build before release 1 deletes a post with no write to release 1's attempt, which keeps
+		// the relay's claim, so the resolution claim's miss is that delete's to settle here.
+		var deleted bool
+		if err := c.s.deps.Store.Pool.QueryRow(ctx, `select `+commentDeletedSQL("$1"), c.intent.PostID).Scan(&deleted); err != nil {
+			return resolvedDelivery{}, nil, err
+		}
+		if deleted {
+			failure := deletedPostDeliveryError
+			instead.intentState, instead.failure = model.IntentRefused, &failure
+		}
+		return resolvedDelivery{}, instead, nil
 	}
 	if carriedWithNoOwner(comment) && recorded.SessionID != nil {
 		comment.DirectSessionID = recorded.SessionID
@@ -476,6 +487,12 @@ func carriedWithNoOwner(comment model.Comment) bool {
 	return comment.IssueKey == nil && comment.ArtifactID == nil && comment.DirectSessionID == nil
 }
 
+// commentDeletedSQL is the SQL test that the comment whose id the parameter param holds is deleted
+// or gone.
+func commentDeletedSQL(param string) string {
+	return `coalesce((select deleted.deleted_at is not null from comments deleted where deleted.id = ` + param + `::uuid), true)`
+}
+
 // moveCarriedOwner makes session the owner of the thread of comment, a carried post to a role that
 // no session owns yet, once: mirror_move_owner sets it on the thread's head and on each of its
 // replies that has none, and records each move, whose node's parties the graph census restates at
@@ -568,10 +585,11 @@ func (c *commentRelay) settled(row model.CommentDelivery, reached bool) settledA
 // mirrored while the send runs (Decision 1). It takes the attempt while it carries the intent's
 // own claim, renewed by the outbox since the relay's claim or not, or a claim no sender holds
 // (intentClaimHeldHere), as the relay's first claim does, and reads that claim under the attempt
-// row's lock (lockCommentAttemptTx). Another sender's live claim, or a settled attempt, leaves
-// held false, and the settle that follows reads which. A resolution that names a session on an
-// attempt of a carried post that no session owns makes that session its owner in the same
-// transaction, before the frame is built, so the frame names it.
+// row's lock (lockCommentAttemptTx). Another sender's live claim, a settled attempt, or a post
+// deleted since the relay's first claim leaves held false, and the settle that follows reads which.
+// A resolution that names a session on an attempt of a carried post that no session owns makes
+// that session its owner in the same transaction, before the frame is built, so the frame names
+// it.
 func (s *server) recordCommentIntentResolution(
 	ctx context.Context,
 	intent model.DeliveryIntent,
@@ -579,7 +597,7 @@ func (s *server) recordCommentIntentResolution(
 	target ResolvedMention,
 	claim attemptClaim,
 	resolveError *string,
-) (model.CommentDelivery, attemptClaim, bool, error) {
+) (recorded model.CommentDelivery, renewed attemptClaim, held bool, err error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.CommentDelivery{}, claim, false, err
@@ -588,13 +606,14 @@ func (s *server) recordCommentIntentResolution(
 	if err := lockCommentAttemptTx(ctx, tx, comment.ID, target.Target, claim.attempt); err != nil {
 		return model.CommentDelivery{}, claim, false, err
 	}
-	renewed := claim
-	recorded, err := scanCommentDelivery(tx.QueryRow(ctx, intentClaimMirrorSQL("comment_deliveries",
+	renewed = claim
+	recorded, err = scanCommentDelivery(tx.QueryRow(ctx, intentClaimMirrorSQL("comment_deliveries",
 		`,
 			    delivery = $4,
 			    session_id = coalesce(session_id, $5),
 			    resolve_error = $6`,
-		`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and `+intentClaimHeldHere("$7"),
+		`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and `+intentClaimHeldHere("$7")+`
+			  and not `+commentDeletedSQL("$1"),
 		inboxsql.CommentDeliveryColumns+", claimed_at", "$7"),
 		comment.ID, target.Target, claim.attempt, target.Delivery, target.SessionID, resolveError, intent.ID),
 		&renewed.claimedAt)

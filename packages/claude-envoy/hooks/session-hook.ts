@@ -47,7 +47,7 @@ import { claudeProjectDirectory, configuredValue, pluginDataDirectory } from "..
 import { procStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { recordChosenTitle } from "../src/session-state"
 import { shorterInterval } from "../src/shorter-interval"
-import { readTakenMessages } from "../src/taken-messages"
+import { readReceivedDeliveries, readTakenMessages } from "../src/taken-messages"
 import { updateAnsweredMarked } from "../src/update-answered-marker"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
@@ -415,15 +415,31 @@ async function answersAfterTakes<Read extends SessionAnswersFilterable>(
   read: Read,
   session: string,
 ): Promise<Read> {
-  if (read.snapshot === undefined) return read
+  const { snapshot } = read
+  if (snapshot === undefined) return read
+  const directory = pluginDataDirectory(process.env, HOST)
+  const printed = new Set(snapshot.shown.map(({ id }) => id))
+  const unmarked = new Set<string>()
+  for (const item of snapshot.items) {
+    if (item.targeted !== true && printed.has(item.id)) unmarked.add(item.id)
+  }
+  let received: ReadonlySet<string> = new Set()
+  if (directory !== undefined && unmarked.size > 0) {
+    try {
+      received = await readReceivedDeliveries(directory, session, unmarked)
+    } catch (error) {
+      process.stderr.write(
+        `envoy: could not read received Dispatch deliveries; items Dispatch did not mark targeted shown — ${messageFor(error)}\n`,
+      )
+    }
+  }
   const candidates = new Set<string>()
-  for (const item of sessionAnswersPrintedTargeted(read.snapshot)) {
+  for (const item of sessionAnswersPrintedTargeted(snapshot, received)) {
     if (!hasFinalCommandOutcome(item)) candidates.add(item.id)
   }
   if (candidates.size === 0) return read
   let taken = new Set<string>()
   try {
-    const directory = pluginDataDirectory(process.env, HOST)
     if (directory === undefined) throw new Error("the plugin's state directory is unset")
     const [markers, legacy] = await Promise.all([
       readTakenMessages(directory, session, candidates),
@@ -436,7 +452,7 @@ async function answersAfterTakes<Read extends SessionAnswersFilterable>(
       `envoy: could not read message takes; targeted messages without a final command outcome left out — ${messageFor(error)}\n`,
     )
   }
-  return sessionAnswersAfterTakes(read, taken)
+  return sessionAnswersAfterTakes(read, taken, undefined, received)
 }
 
 async function answersMessage(

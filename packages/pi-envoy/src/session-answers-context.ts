@@ -19,6 +19,7 @@ import {
   sessionAnswersTextOrFailure,
   sessionAnswersWindow,
   sessionAnswersWithinWindow,
+  sessionAnswerTargeted,
 } from "@legion/envoy-client/session-answers";
 import {
   branchPosition,
@@ -334,13 +335,17 @@ export function withoutSessionAnswers(
 
 function withoutWithdrawn(
   carried: CarriedAnswers | undefined,
-  withdrawn: ReadonlySet<string>
+  withdrawn: ReadonlySet<string>,
+  received: ReadonlySet<string>
 ): CarriedAnswers | undefined {
   const snapshot = carried?.snapshot;
   if (snapshot === undefined || withdrawn.size === 0) return carried;
   let items: SessionAnswersSnapshot["items"][number][] | undefined;
   for (const [index, item] of snapshot.items.entries()) {
-    if ((item.kind === "message" || item.targeted === true) && withdrawn.has(item.id)) {
+    if (
+      (item.kind === "message" || sessionAnswerTargeted(item, received)) &&
+      withdrawn.has(item.id)
+    ) {
       items ??= snapshot.items.slice(0, index);
     } else {
       items?.push(item);
@@ -417,7 +422,8 @@ function resent(sent: AnswersSent, filtered: CarriedAnswers | undefined): Answer
 function safeSent(
   sent: AnswersSent,
   withdrawn: ReadonlySet<string>,
-  carried: CarriedAnswers | undefined
+  carried: CarriedAnswers | undefined,
+  received: ReadonlySet<string>
 ): AnswersSent | undefined {
   if (!isList(sent.blocks[0]) || withdrawn.size === 0) return sent;
   if (sent.snapshot === undefined) {
@@ -427,15 +433,19 @@ function safeSent(
   if (!hasWithdrawnWord(sent, withdrawn)) return sent;
   const filtered = withoutWithdrawn(
     { text: sent.blocks[0], words: sent.words, snapshot: sent.snapshot },
-    withdrawn
+    withdrawn,
+    received
   );
   return resent(sent, filtered);
 }
 
 interface TakeGate {
   readonly targeted: ReadonlyMap<string, TargetedItem>;
+  readonly received: ReadonlySet<string>;
   readonly takes: () => SessionAnswersTakes;
 }
+
+const NOTHING_RECEIVED: ReadonlySet<string> = new Set();
 
 const SENT_KEY: unique symbol = Symbol.for("legion.pi-envoy.session-answers-projection.v1");
 interface SentProjection {
@@ -505,13 +515,15 @@ function takeGate(
   records: readonly SentRecord[],
   request: SessionAnswersRequest
 ): TakeGate {
-  const known: TargetedItem[] = (carried?.snapshot?.items ?? []).filter(
-    (item) => item.targeted === true
+  const received = request.received();
+  const known: TargetedItem[] = (carried?.snapshot?.items ?? []).filter((item) =>
+    sessionAnswerTargeted(item, received)
   );
   for (const sent of records) known.push(...sent.targeted);
   let takes: SessionAnswersTakes | undefined;
   return {
     targeted: new Map(known.map((item) => [item.id, item])),
+    received,
     takes: () => {
       if (takes !== undefined) return takes;
       const recorded = request.takes();
@@ -531,12 +543,12 @@ function takenOnly(
 ): CarriedAnswers | undefined {
   if (
     carried?.snapshot === undefined ||
-    sessionAnswersPrintedTargeted(carried.snapshot).length === 0
+    sessionAnswersPrintedTargeted(carried.snapshot, gate.received).length === 0
   ) {
     return carried;
   }
   const { taken, newInput } = gate.takes();
-  return sessionAnswersAfterTakes(carried, taken, newInput);
+  return sessionAnswersAfterTakes(carried, taken, newInput, gate.received);
 }
 
 function eligibleForDelta(
@@ -551,7 +563,7 @@ function eligibleForDelta(
   for (let i = 0; i < snapshot.items.length; i++) {
     const item = snapshot.items[i];
     if (item === undefined) continue;
-    if (item.targeted === true && sessionAnswerHeld(item, gate.takes())) {
+    if (sessionAnswerTargeted(item, gate.received) && sessionAnswerHeld(item, gate.takes())) {
       items ??= snapshot.items.slice(0, i);
     } else {
       items?.push(item);
@@ -598,10 +610,10 @@ function takenSent(
   const snapshot = sent.snapshot;
   if (snapshot !== undefined) {
     const marked = markedTargeted(snapshot, gate.targeted);
-    if (sessionAnswersPrintedTargeted(marked).length === 0) return sent;
+    if (sessionAnswersPrintedTargeted(marked, gate.received).length === 0) return sent;
     const { taken, newInput } = gate.takes();
     const read: CarriedAnswers = { text: sent.blocks[0], words: sent.words, snapshot: marked };
-    const filtered = sessionAnswersAfterTakes(read, taken, newInput);
+    const filtered = sessionAnswersAfterTakes(read, taken, newInput, gate.received);
     return filtered === read ? sent : resent(sent, filtered);
   }
   if (gate.targeted.size === 0) return sent;
@@ -696,7 +708,7 @@ function rebuilt(
         hasWithdrawnWord(recordedSent, withdrawn));
     const withoutStop = replayInvalidatedByStop
       ? undefined
-      : safeSent(recordedSent, withdrawn, carried);
+      : safeSent(recordedSent, withdrawn, carried, gate?.received ?? NOTHING_RECEIVED);
     if (withoutStop === undefined) {
       omitted = "stop";
       continue;
@@ -818,7 +830,7 @@ function withAnswersSent(
   gate: TakeGate,
   omittedLegacy: LegacyOmission | undefined
 ): unknown[] | undefined {
-  const carried = takenOnly(withoutWithdrawn(read, withdrawn), gate);
+  const carried = takenOnly(withoutWithdrawn(read, withdrawn, gate.received), gate);
   const sent = rebuilt(messages, records, withdrawn, carried, gate);
   const omitted =
     omittedLegacy === "stop" || sent?.omitted === "stop"
@@ -935,7 +947,7 @@ function decide(
   const result = compacting
     ? whileCompacting(
         conversation,
-        takenOnly(withoutWithdrawn(current, withdrawn), gate),
+        takenOnly(withoutWithdrawn(current, withdrawn, gate.received), gate),
         request,
         withdrawn
       )
@@ -952,6 +964,8 @@ export interface SessionAnswersRequest {
   readonly compacting: () => boolean;
   readonly read: () => Promise<CarriedAnswers | undefined>;
   readonly takes: () => SessionTakes;
+  /** The posts whose Dispatch delivery this session received (`receivedDeliveries`). */
+  readonly received: () => ReadonlySet<string>;
   readonly readTakes?: () => Promise<void>;
   readonly record: (entry: AnswersSent) => void;
   readonly readFailed: (reason: string, shown: boolean) => void;

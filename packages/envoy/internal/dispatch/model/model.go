@@ -3404,13 +3404,8 @@ type SessionAnswer struct {
 	Href          string            `json:"href"`
 	// CommandOutcome marks a person's direct / or ! Send or Aside as command history.
 	CommandOutcome SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent,not_known"`
-	// Targeted marks a comment with no issue and no document - a post of a direct conversation, a
-	// broadcast's copy among them, or a post carried to a role on no issue - which reaches a session
-	// through a delivery attempt to it: the outbox gives the post that starts such a conversation no
-	// route, claim or author copy (outbox.eventDestinations). A host can so keep it out of what it
-	// shows the model until it has taken that delivery. It is omitted on every other item: a comment
-	// of an issue or a document, however it reached the session, and every answer and decline.
-	Targeted bool `json:"targeted,omitempty" description:"True on a comment with no issue and no document, which reaches the session through a delivery attempt to it: a post of the session's direct conversation, a broadcast copy among them, or a post carried to a role on no issue. Omitted on every other item, a comment of an issue or a document among them, however it reached the session."`
+	// Targeted lets a host omit items its own delivery will show to the model.
+	Targeted bool `json:"targeted,omitempty" description:"With targeted_comments=true, true on each item the session's own delivery attempt reached, sent or queued to it or, with command_outcomes, a failed accepted command. Without it, true on a comment with no issue and no document. Omitted on every other item."`
 }
 
 // SessionAnswerRef names one item of a session's answers by its kind and id, as a SessionAnswer

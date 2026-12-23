@@ -59,7 +59,12 @@ import {
   sessionHandoffFile,
   writeSessionHandoff,
 } from "../src/session-identity"
-import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
+import {
+  readReceivedDeliveries,
+  recordReceivedDelivery,
+  recordTakenMessage,
+  type TakenMessage,
+} from "../src/taken-messages"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
@@ -3124,5 +3129,41 @@ for (const outcome of ["taken", "stored", "failed"] as const) {
       release.resolve()
       await settled
     }
+  })
+}
+
+// A base process delivers a moved post as its message frame under the post's id, and lists the
+// post's comment twin unmarked under the same id; release 1 delivers it as a comment frame.
+for (const frame of ["comment", "base message"] as const) {
+  test(`a ${frame} frame writes its received-delivery marker under the post id`, async () => {
+    const stateDirectory = scratchState()
+    const recipient = "received-recipient"
+    const writes: Promise<void>[] = []
+    const delivery = createChannelDelivery({
+      identity: new SessionIdentity(recipient, "/tmp"),
+      notifier: { notification: async () => "taken" as const },
+      received: (receipt) => {
+        writes.push(recordReceivedDelivery(stateDirectory, receipt))
+      },
+      reply: async () => undefined,
+      stderr: () => undefined,
+    })
+    const post = frame === "comment" ? DIRECT_POST : FIRST_SEND
+    const raw =
+      frame === "comment"
+        ? personPostFrame({
+            session: recipient,
+            eventId: "evt-received-comment",
+            postId: post,
+            body: "Look at CORE-7.",
+            mode: "aside",
+            owner: { direct_session_id: null, issue_key: "CORE-7", artifact_id: null },
+          })
+        : listenerSend("received-message", { recipient, messageId: post, issueKey: "CORE-1" })
+    await delivery.enqueue({ subject: legacyAgentSubject(recipient), raw }, openDelivery)
+    await Promise.all(writes)
+    expect(
+      await readReceivedDeliveries(stateDirectory, recipient, new Set([post, "other-post"])),
+    ).toEqual(new Set([post]))
   })
 }

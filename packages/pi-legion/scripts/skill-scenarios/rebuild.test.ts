@@ -5284,6 +5284,7 @@ test("rebuild answers the run's own session's reads of itself as Dispatch answer
     `/api/v1/asks/open?author_session=${who}`,
     `/api/v1/asks/open?author_session=${who}&${atTheCut}`,
     `/api/v1/agents/${who}/answers?since=${encodeURIComponent(since)}&max_chars=8000`,
+    `/api/v1/agents/${who}/answers?since=${encodeURIComponent(since)}&max_chars=8000&command_outcomes=true&targeted_comments=true`,
     `/api/v1/agents/${who}/answers?max_chars=8000&${atTheCut}`,
   ];
   let session = "";
@@ -5326,11 +5327,11 @@ test("rebuild answers the run's own session's reads of itself as Dispatch answer
       body: { ...noAsk, as_of: expect.stringMatching(goTimeForm), ...none },
     },
     { status: 200, asOf: planningKase.at, body: { ...noAsk, as_of: planningKase.at, ...none } },
-    {
+    ...[0, 1].map(() => ({
       status: 200,
       asOf: null,
       body: { session_id: session, since: "2025-12-31T23:00:00.12Z", total: 0, items: [] },
-    },
+    })),
     {
       status: 200,
       asOf: planningKase.at,
@@ -5363,7 +5364,7 @@ test("rebuild answers the run's own session's reads of itself as Dispatch answer
       .map(({ path: read, status, captured, from }) => ({ read, status, captured, from }));
   const cliReads = (who: string) => [
     `/api/v1/asks/open?author_session=${who}&${atTheCut}`,
-    `/api/v1/agents/${who}/answers?command_outcomes=true&${atTheCut}`,
+    `/api/v1/agents/${who}/answers?command_outcomes=true&targeted_comments=true&${atTheCut}`,
   ];
   expect(of(session)).toEqual(
     [...reads(session), ...cliReads(session)].map((read) => ({

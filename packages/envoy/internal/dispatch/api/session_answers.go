@@ -42,6 +42,11 @@ const (
 const sessionAnswersReadAccess = "Items from a project are included only if the caller may read that project. " +
 	"Answers and declines on asks with no project, comments on conversation files, and messages with no issue do not use conversation access checks."
 
+const targetedCommentsText = "targeted_comments=true gives each item the session's own attempt reached, sent or queued to the session " +
+	"or, with command_outcomes, a failed accepted command, as a comment marked targeted. Without it, each post comes as a comment, " +
+	"marked targeted only where it has no issue and no document. " +
+	"A value other than one true or false is 400 INVALID_QUERY."
+
 // timedAnswersReads serves handler, recording each request into latency from the moment the
 // handler starts to the moment it returns (sessionanswers.Latency.Begin), a panic included, as
 // the access-log line around it times the request.
@@ -110,6 +115,11 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "command_outcomes must be true or false")
 		return
 	}
+	targetedComments, declared, valid := parseQueryBool(query, "targeted_comments", false, false)
+	if declared && !valid {
+		writeError(w, r, apicode.InvalidQuery, "targeted_comments must be true or false")
+		return
+	}
 	var cursor string
 	if !atCut && !limited {
 		horizon, err := s.sinceHorizon(r.Context())
@@ -131,7 +141,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, session, since, commandOutcomes); err != nil {
+		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, session, since, commandOutcomes, targetedComments); err != nil {
 			if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
 				leaveOut(r.Context(), "/items", "/total")
 				WriteJSON(w, http.StatusOK, displaymodel.SessionAnswersResponse{SessionID: session, Since: since})
@@ -194,12 +204,12 @@ func shapeSessionAnswers(reader *displayTreeReader, items []displaymodel.Session
 // changed in the session's answers since the read that answered the cursor
 // (sessionanswers.Changes), up to the event log's horizon (sinceHorizon), each item rendered over
 // the oldest window a read takes (sessionAnswersOldest), and the cursor the next read names. It
-// reads the whole of what changed, so it takes no since and no max_chars; command_outcomes reads as
-// the full read reads it. Each changed item carries the trees of its texts for a caller that sent
-// `Dispatch-Trees: 1`, as the full read's items do (shapeSessionAnswers). A cursor the log no
-// longer holds, or one too far behind the horizon, answers 409 ANSWERS_CURSOR_STALE, and the
-// caller reads the whole list again. At a cut nothing changes after any point, so the read answers
-// no change and the cursor it was given.
+// reads the whole of what changed, so it takes no since and no max_chars; command_outcomes and
+// targeted_comments read as the full read reads them. Each changed item carries the trees of its
+// texts for a caller that sent `Dispatch-Trees: 1`, as the full read's items do
+// (shapeSessionAnswers). A cursor the log no longer holds, or one too far behind the horizon,
+// answers 409 ANSWERS_CURSOR_STALE, and the caller reads the whole list again. At a cut nothing
+// changes after any point, so the read answers no change and the cursor it was given.
 func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request, caller model.Actor, session string, query url.Values) {
 	values := query["after"]
 	if len(values) != 1 {
@@ -223,6 +233,11 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		writeError(w, r, apicode.InvalidQuery, "command_outcomes must be true or false")
 		return
 	}
+	targetedComments, declared, valid := parseQueryBool(query, "targeted_comments", false, false)
+	if declared && !valid {
+		writeError(w, r, apicode.InvalidQuery, "targeted_comments must be true or false")
+		return
+	}
 	answer := displaymodel.SessionAnswersChanges{
 		SessionID: session, Cursor: after.Cursor(), Changed: []displaymodel.SessionAnswerWithTrees{}, Removed: []model.SessionAnswerRef{},
 	}
@@ -241,7 +256,7 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	change, err := sessionanswers.Changes(r.Context(), s.deps.Store.Pool, viewer, session, after, horizon, since, commandOutcomes)
+	change, err := sessionanswers.Changes(r.Context(), s.deps.Store.Pool, viewer, session, after, horizon, since, commandOutcomes, targetedComments)
 	if errors.Is(err, sessionanswers.ErrCursorStale) {
 		writeError(w, r, apicode.AnswersCursorStale,
 			"the cursor is stale or too far behind: read the whole list again, with no after, for a new cursor")

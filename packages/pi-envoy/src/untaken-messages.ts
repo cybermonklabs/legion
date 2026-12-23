@@ -28,6 +28,31 @@ export function messageTaken(session: string, messageId: string, message?: unkno
   };
 }
 
+/** Session-file entry per Dispatch delivery the session received, by its post's id: a list from a
+ *  process of a build before `targeted_comments` marks no comment targeted, and this record holds
+ *  such an item back as the mark would until the session takes it. */
+export const DELIVERY_RECEIVED_ENTRY = "envoy-dispatch-delivery-received";
+
+export interface DeliveryReceived {
+  readonly session_id: string;
+  readonly post_id: string;
+}
+
+export function deliveryReceived(session: string, postId: string): DeliveryReceived {
+  return { session_id: session, post_id: postId };
+}
+
+function isDeliveryReceived(data: unknown): data is DeliveryReceived {
+  return (
+    typeof data === "object" &&
+    data !== null &&
+    "session_id" in data &&
+    typeof data.session_id === "string" &&
+    "post_id" in data &&
+    typeof data.post_id === "string"
+  );
+}
+
 function isMessageTaken(data: unknown): data is MessageTaken {
   return (
     typeof data === "object" &&
@@ -88,9 +113,26 @@ const takeRecords = grownWalk((entry) => {
   return isMessageTaken(data) ? data : undefined;
 });
 
+const receivedRecords = grownWalk((entry) => {
+  const data = customData(entry, DELIVERY_RECEIVED_ENTRY);
+  return isDeliveryReceived(data) ? data : undefined;
+});
+
 export async function readTakesAhead(entries: readonly unknown[]): Promise<void> {
   await writtenMessages.advance(entries);
   await takeRecords.advance(entries);
+  await receivedRecords.advance(entries);
+}
+
+export function receivedDeliveries(
+  entries: readonly unknown[],
+  session: string
+): ReadonlySet<string> {
+  const received = new Set<string>();
+  for (const data of receivedRecords(entries)) {
+    if (data.session_id === session) received.add(data.post_id);
+  }
+  return received;
 }
 
 export function sessionTakes(entries: readonly unknown[], session: string): SessionTakes {

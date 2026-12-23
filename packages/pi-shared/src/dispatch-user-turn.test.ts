@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { type CommentFrameOptions, commentFrame } from "../test/comment-frames";
-import { typedInputReply, withAnswerRoute } from "./dispatch-user-turn";
+import {
+  isTargetedPost,
+  recordsTake,
+  typedInputReply,
+  withAnswerRoute,
+} from "./dispatch-user-turn";
 
 describe("typedInputReply", () => {
   test("a withdrawn input gets no reply, even when the host returns output", () => {
@@ -94,5 +99,41 @@ describe("withAnswerRoute", () => {
         },
       })
     ).toEqual({ direct: undefined, replyPath: REPLY });
+  });
+});
+
+describe("recordsTake", () => {
+  const SESSION = "ses_reader";
+  const delivery = (options: Omit<CommentFrameOptions, "session" | "id" | "body">) =>
+    withAnswerRoute(
+      renderInbound(
+        commentFrame({
+          session: SESSION,
+          id: "88888888-8888-4888-8888-888888888888",
+          body: "Look at the build.",
+          ...options,
+        }),
+        SESSION,
+        `notifications.agent.${SESSION}`
+      )
+    ).delivery;
+
+  test("a host records the take of every delivery, an issue or a document comment's mention included, which isTargetedPost leaves out", () => {
+    const direct = delivery({});
+    const onIssue = delivery({
+      owner: { direct_session_id: null, issue_key: "INFRA-7", artifact_id: null },
+    });
+    const onDocument = delivery({
+      owner: {
+        direct_session_id: null,
+        issue_key: null,
+        artifact_id: "77777777-7777-4777-8777-777777777777",
+      },
+    });
+    if (direct === undefined) throw new Error("the direct post's frame must render a delivery");
+    const message = { ...direct, resource: "message" as const, direct: undefined };
+    for (const each of [direct, message, onIssue, onDocument]) expect(recordsTake(each)).toBe(true);
+    expect([onIssue, onDocument].map(isTargetedPost)).toEqual([false, false]);
+    expect(recordsTake(undefined)).toBe(false);
   });
 });

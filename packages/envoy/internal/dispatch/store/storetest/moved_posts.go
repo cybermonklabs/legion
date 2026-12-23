@@ -22,6 +22,10 @@ type MovedPair struct {
 	// Defaults gives each NOT NULL column, named "<table>.<column>", the value its side takes
 	// where the other side holds null.
 	Defaults map[string]string
+	// UncarriedDelete says why no trigger carries a delete of one of the pair's rows to its twin,
+	// where none does: a comment-side row may then stand with no message-side twin, once the
+	// message side deleted it. It is empty for a pair whose mirror carries every delete.
+	UncarriedDelete string
 }
 
 // Name is the pair as a failure names it: its two tables, or its one table's two kinds of row.
@@ -379,6 +383,8 @@ var MovedPairs = append([]MovedPair{
 			{"forward_unconfirmed", "forward_unconfirmed", Same},
 			{"recorded_at", "recorded_at", Same},
 		},
+		UncarriedDelete: "the base prunes its message row at 73 hours, and release 1 reads the comment row of an attempt still queued " +
+			"until it settles it, then prunes both rows itself (store.PruneKeptDeliveryExpiries)",
 	},
 	{
 		MessageTable: "request_keys", CommentTable: "request_keys",

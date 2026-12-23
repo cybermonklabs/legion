@@ -2,11 +2,14 @@ import { expect, test } from "bun:test";
 import { messageKey } from "@legion/pi-shared/context-request";
 import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import {
+  DELIVERY_RECEIVED_ENTRY,
+  deliveryReceived,
   MESSAGE_TAKEN_ENTRY,
   messageTaken,
   NO_TAKES,
   newInputMessages,
   readTakesAhead,
+  receivedDeliveries,
   sessionTakes,
 } from "./untaken-messages";
 
@@ -197,4 +200,23 @@ test("new input keeps every recorded take beyond 32 messages, including ones sha
     new Set([...messages.map((_, index) => `m-${index}`), "m-same-time"])
   );
   expect(newInputMessages([reply, ...messages, later], takes)).toEqual(new Set());
+});
+
+test("the deliveries a session received are read by post id from its own records, and a prepared read covers them", async () => {
+  const received = (id: string, data: unknown) => ({
+    type: "custom",
+    customType: DELIVERY_RECEIVED_ENTRY,
+    id,
+    data,
+  });
+  const entries = [
+    received("r1", deliveryReceived("ses_a", "post-1")),
+    received("r2", deliveryReceived("ses_b", "post-other")),
+    received("r3", { session_id: "ses_a" }),
+    received("r4", deliveryReceived("ses_a", "message-1")),
+  ];
+  await readTakesAhead(entries);
+  expect(receivedDeliveries(entries, "ses_a")).toEqual(new Set(["post-1", "message-1"]));
+  expect(receivedDeliveries(entries, "ses_c")).toEqual(new Set());
+  expect(sessionTakes(entries, "ses_a").taken).toEqual(new Set());
 });

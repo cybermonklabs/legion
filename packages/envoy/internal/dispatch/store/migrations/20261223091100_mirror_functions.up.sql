@@ -1041,7 +1041,6 @@ $$;
 
 create function mirror_kept_expiry(p_envelope text, p_role text, p_kind text, p_post uuid) returns void language plpgsql as $$
 declare
-  k public.kept_delivery_expiries%rowtype;
   v_twin text := case p_kind when 'message' then 'comment' else 'message' end;
 begin
   if p_kind = 'message' and not public.mirror_armed() then
@@ -1060,15 +1059,9 @@ begin
       return;
     end if;
   end if;
-  select * into k from public.kept_delivery_expiries
-  where envelope_id = p_envelope and role = p_role and post_kind = p_kind and post_id = p_post;
-  if not found then
-    delete from public.kept_delivery_expiries
-    where envelope_id = p_envelope and role = p_role and post_kind = v_twin and post_id = p_post;
-    return;
-  end if;
   insert into public.kept_delivery_expiries (envelope_id, role, post_kind, post_id, forward_unconfirmed, recorded_at)
-  values (p_envelope, p_role, v_twin, p_post, k.forward_unconfirmed, k.recorded_at)
+  select envelope_id, role, v_twin, post_id, forward_unconfirmed, recorded_at from public.kept_delivery_expiries
+  where envelope_id = p_envelope and role = p_role and post_kind = p_kind and post_id = p_post
   on conflict (envelope_id, role, post_kind, post_id) do update
     set forward_unconfirmed = excluded.forward_unconfirmed, recorded_at = excluded.recorded_at
     where (kept_delivery_expiries.forward_unconfirmed, kept_delivery_expiries.recorded_at)

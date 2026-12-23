@@ -20,19 +20,22 @@ import {
   messageStream,
   newestMessage,
   ompRoot,
+  ownMessages,
   type Request,
   type Rpc,
   spawnRpc,
   writeStandinProfile,
 } from "../../pi-shared/test/omp-harness";
+import { SESSION_ANSWERS_MARKER } from "../src/session-answers";
 
 // What release-one-stack.live.test.ts runs real sessions beside: the identity Dispatch presents to
-// the real Envoy listener, a recording proxy in front of a Dispatch server, one stand-in model that
-// every session and its host read their turns from, the real Oh My Pi with this checkout's pi-envoy
-// and the real Claude Code with this checkout's claude-envoy, each on the stack's listener and
-// NATS, and a capture of every frame stored on a session's subject. Each session's child gets a
-// whole environment of its own, so nothing of the caller's Dispatch, broker or Envoy settings
-// reaches it.
+// the real Envoy listener, a recording proxy in front of a Dispatch server (or a listener) that can
+// hold a request, one stand-in model that every session and its host read their turns from, the
+// lists of people's answers a session's model read in each turn, the real Oh My Pi with this
+// checkout's pi-envoy and the real Claude Code with this checkout's claude-envoy, each on the
+// stack's listener and NATS, and a capture of every frame stored on a session's subject. Each
+// session's child gets a whole environment of its own, so nothing of the caller's Dispatch, broker
+// or Envoy settings reaches it.
 
 const CHECKOUT = path.resolve(import.meta.dir, "../../..");
 
@@ -152,22 +155,31 @@ export interface RecordingProxy {
   stop(): Promise<void>;
 }
 
-/** Holds a request the proxy took until the promise it answers settles; undefined forwards it at
- *  once. */
-export type ProxyHold = (request: {
+/** A request the proxy took, as its holds and its upstream choice read it. */
+export interface ProxiedRequest {
   readonly method: string;
   readonly path: string;
   readonly body: string;
-}) => Promise<void> | undefined;
+}
+
+/** Where a proxy keeps a request back. Each answers undefined to let the request pass. */
+export interface ProxyHolds {
+  /** Holds a request before it is forwarded until the promise settles: `drop` then answers 503
+   *  and forwards nothing. */
+  readonly before?: (request: ProxiedRequest) => Promise<"forward" | "drop"> | undefined;
+}
 
 /**
- * Starts a proxy on loopback that forwards each request to `upstream()`, the server's own
+ * Starts a proxy on loopback that forwards each request to `upstream(request)`, a server's own
  * `http://127.0.0.1:<port>`, and records it with the status the server answered. The forwarded
  * request names the server's own address as its `Host`, which a cookie stack requires of every
  * request, and carries no forwarding header. An answer passes back as the server sent it, gzip and
- * all, so the client decodes it once. `hold` keeps a request back before it is forwarded.
+ * all, so the client decodes it once. `holds` keeps a request back.
  */
-export function startRecordingProxy(upstream: () => string, hold?: ProxyHold): RecordingProxy {
+export function startRecordingProxy(
+  upstream: (request: ProxiedRequest) => string,
+  holds: ProxyHolds = {}
+): RecordingProxy {
   const requests: RecordedRequest[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -177,25 +189,32 @@ export function startRecordingProxy(upstream: () => string, hold?: ProxyHold): R
       const url = new URL(request.url);
       const body =
         request.method === "GET" || request.method === "HEAD" ? "" : await request.text();
-      await hold?.({ method: request.method, path: url.pathname, body });
+      const taken: ProxiedRequest = { method: request.method, path: url.pathname, body };
+      const record = (status: number): void => {
+        requests.push({
+          method: request.method,
+          path: url.pathname,
+          search: url.search,
+          userAgent: request.headers.get("user-agent") ?? "",
+          body,
+          status,
+        });
+      };
+      if ((await holds.before?.(taken)) === "drop") {
+        record(503);
+        return new Response("dropped by the test's proxy", { status: 503 });
+      }
       const headers = new Headers(request.headers);
       headers.delete("host");
       headers.delete("content-length");
-      const answer = await fetch(new URL(url.pathname + url.search, upstream()), {
+      const answer = await fetch(new URL(url.pathname + url.search, upstream(taken)), {
         method: request.method,
         headers,
         ...(body === "" ? {} : { body }),
         redirect: "manual",
         decompress: false,
       });
-      requests.push({
-        method: request.method,
-        path: url.pathname,
-        search: url.search,
-        userAgent: request.headers.get("user-agent") ?? "",
-        body,
-        status: answer.status,
-      });
+      record(answer.status);
       return answer;
     },
   });
@@ -251,19 +270,78 @@ export interface StubModel {
 
 const MessagesBody = z.record(z.string(), z.unknown());
 
+/** Every string `value` holds, in order, its JSON escapes undone. */
+function stringsIn(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(stringsIn);
+  if (typeof value === "object" && value !== null) return Object.values(value).flatMap(stringsIn);
+  return [];
+}
+
 /** The text a turn's newest message holds, its JSON escapes undone. */
 export function newestText(turn: ModelTurn): string {
-  const parsed: unknown = JSON.parse(turn.newest);
-  const texts: string[] = [];
-  const collect = (value: unknown): void => {
-    if (typeof value === "string") texts.push(value);
-    else if (Array.isArray(value)) for (const item of value) collect(item);
-    else if (typeof value === "object" && value !== null) {
-      for (const item of Object.values(value)) collect(item);
-    }
-  };
-  collect(parsed);
-  return texts.join("\n");
+  return stringsIn(JSON.parse(turn.newest)).join("\n");
+}
+
+/** The line an update of earlier lists of people's answers holds (`answersDelta`,
+ *  packages/pi-envoy/src/session-answers-delta.ts): it adds to the lists before it. */
+const ANSWERS_UPDATE = "\nThese items add to or update earlier lists.";
+
+/** A message's text: its string, or its text blocks one per line, as pi-envoy places a list. */
+function messageText(message: unknown): string {
+  if (typeof message !== "object" || message === null || !("content" in message)) return "";
+  const { content } = message;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((block: unknown) =>
+      typeof block === "object" &&
+      block !== null &&
+      "text" in block &&
+      typeof block.text === "string"
+        ? block.text
+        : ""
+    )
+    .join("\n");
+}
+
+/** The lists of people's answers pi-envoy placed in `turn`'s request, oldest first: each user
+ *  message from the list's marker (`SESSION_ANSWERS_MARKER`). */
+export function answersListsIn(turn: ModelTurn): string[] {
+  return ownMessages(turn.request.body)
+    .filter(
+      (message) =>
+        typeof message === "object" &&
+        message !== null &&
+        "role" in message &&
+        message.role === "user"
+    )
+    .map(messageText)
+    .filter((text) => text.startsWith(SESSION_ANSWERS_MARKER));
+}
+
+/** What `turn`'s model reads as people's answers: the newest whole list pi-envoy placed in the
+ *  request and each update after it, since a list replaces every earlier one and an update adds to
+ *  the list before it. */
+export function currentAnswers(turn: ModelTurn): string {
+  const lists = answersListsIn(turn);
+  const whole = lists.findLastIndex((list) => !list.includes(ANSWERS_UPDATE));
+  return lists.slice(Math.max(whole, 0)).join("\n");
+}
+
+/** How many times `text` stands in `list`. */
+export function timesIn(list: string, text: string): number {
+  return list.split(text).length - 1;
+}
+
+/** The list of people's answers a Claude Code session's start hook added to `turn`'s request
+ *  (`hookSpecificOutput.additionalContext`): the newest text of the request from the list's
+ *  marker on, or undefined where the request holds none. */
+export function sessionStartList(turn: ModelTurn): string | undefined {
+  const holding = stringsIn([turn.request.body.system, turn.request.body.messages]).findLast(
+    (text) => text.includes(SESSION_ANSWERS_MARKER)
+  );
+  return holding?.slice(holding.lastIndexOf(SESSION_ANSWERS_MARKER));
 }
 
 /**
@@ -394,11 +472,14 @@ export interface OmpSession {
   readonly sid: string;
   /** Sends one RPC command. */
   send(command: Record<string, unknown>): void;
+  /** Resolves once omp says its session is settled: no turn runs and none is queued, so a prompt
+   *  sent next starts a turn of its own. */
+  settled(): Promise<void>;
   /** Ends it, as a session that closes does. */
   end(): Promise<void>;
 }
 
-const OmpState = z.object({ sessionId: z.string() });
+const OmpState = z.object({ sessionId: z.string(), isSettled: z.boolean().optional() });
 
 /**
  * Starts the real Oh My Pi (`binary`) in RPC mode with pi-envoy alone loaded, its model the
@@ -413,8 +494,7 @@ export async function startOmpSession(
 ): Promise<OmpSession> {
   const { home, workspace, sessions } = await ompRoot(binary, `release-one-${label}-`, cleanup);
   await writeStandinProfile(home, stack.model.baseFor(label));
-  const asked = randomUUID();
-  const answered = Promise.withResolvers<Record<string, unknown>>();
+  const waiting = new Map<string, (frame: Record<string, unknown>) => void>();
   const rpc: Rpc = spawnRpc(
     binary,
     {
@@ -430,25 +510,48 @@ export async function startOmpSession(
         DISPATCH_TOKEN: stack.token,
       },
       onFrame: (frame) => {
-        if ("type" in frame && frame.type === "response" && "id" in frame && frame.id === asked) {
-          answered.resolve(frame as Record<string, unknown>);
+        if ("type" in frame && frame.type === "response" && "id" in frame) {
+          waiting.get(String(frame.id))?.(frame as Record<string, unknown>);
         }
       },
     },
     cleanup
   );
-  rpc.send({ type: "get_state", id: asked });
-  const sid = OmpState.parse((await Promise.race([answered.promise, rpc.closed])).data).sessionId;
+  const state = async (): Promise<z.infer<typeof OmpState>> => {
+    const id = randomUUID();
+    const answered = Promise.withResolvers<Record<string, unknown>>();
+    waiting.set(id, answered.resolve);
+    try {
+      rpc.send({ type: "get_state", id });
+      return OmpState.parse((await Promise.race([answered.promise, rpc.closed])).data);
+    } finally {
+      waiting.delete(id);
+    }
+  };
+  const { sessionId: sid } = await state();
   await until(`Oh My Pi session ${label} (${sid}) to register with the listener`, async () =>
     Promise.race([liveEntry(stack.envoyUrl, sid), rpc.closed])
   );
-  return { label, sid, send: (command) => rpc.send(command), end: () => rpc.end() };
+  return {
+    label,
+    sid,
+    send: (command) => rpc.send(command),
+    settled: async () => {
+      await until(`Oh My Pi session ${label} (${sid}) to settle`, async () =>
+        (await state()).isSettled === true ? true : undefined
+      );
+    },
+    end: () => rpc.end(),
+  };
 }
 
 /** A real Claude Code session with this checkout's claude-envoy, driven in stream-json. */
 export interface ClaudeSession {
   readonly label: string;
   readonly sid: string;
+  /** The directory holding its home, its configuration (and the plugin's data in it), its work
+   *  directory and its state, which a resumed session takes over. */
+  readonly root: string;
   /** Sends one user turn on its input. */
   turn(message: string): void;
   end(): Promise<void>;
@@ -470,7 +573,9 @@ export function buildClaudePlugin(out: string): void {
  * Starts the real Claude Code (`binary`) under session id `sid` with the plugin `plugin`, its
  * model the stand-in under `label`, on the stack's listener and NATS, reaching Dispatch through
  * `stack.dispatchUrl`, and resolves once the listener lists it live with its mod connected (it
- * takes BTW only then). Its root is under /tmp, where the mod's socket path fits.
+ * takes BTW only then). Its root is under /tmp, where the mod's socket path fits. Given `resumed`,
+ * an ended session of `sid`, it resumes that conversation in its root, so the plugin's records of
+ * it are the ones that session kept and its start hook runs again.
  */
 export async function startClaudeSession(
   binary: string,
@@ -478,10 +583,11 @@ export async function startClaudeSession(
   label: string,
   sid: string,
   stack: SessionStack,
-  cleanup: Cleanup
+  cleanup: Cleanup,
+  resumed?: ClaudeSession
 ): Promise<ClaudeSession> {
-  const root = mkdtempSync("/tmp/r1c-");
-  cleanup.push(() => rm(root, { recursive: true, force: true }));
+  const root = resumed?.root ?? mkdtempSync("/tmp/r1c-");
+  if (resumed === undefined) cleanup.push(() => rm(root, { recursive: true, force: true }));
   const [home, config, work, state] = ["home", "claude", "work", "state"].map((name) =>
     path.join(root, name)
   ) as [string, string, string, string];
@@ -499,7 +605,7 @@ export async function startClaudeSession(
       "--output-format",
       "stream-json",
       "--verbose",
-      "--session-id",
+      resumed === undefined ? "--session-id" : "--resume",
       sid,
     ],
     {
@@ -565,6 +671,7 @@ export async function startClaudeSession(
   return {
     label,
     sid,
+    root,
     turn,
     end: async () => {
       child.stdin.end();

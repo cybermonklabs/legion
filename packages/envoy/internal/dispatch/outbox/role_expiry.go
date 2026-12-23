@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 )
 
@@ -57,14 +58,15 @@ var RoleCopyExpiryOutcomes = []string{expiryKept, expiryForwarded, expirySkipped
 
 // passKeptExpiries is the outbox's work on the copies it kept for roles whose hour ended with no
 // session taking them: it reads the listeners' expiry notices into outbox_role_copy_expiries
-// (readKeptExpiries), keeps each event again whose expiry owes it a keep, or forwards it to the
-// session that holds the role by now (keepExpiredCopiesAgain), posts the message about each
-// window of events recorded undelivered that has ended (postUndeliveredNotes), and deletes the
-// records of ended kept deliveries past their retention (pruneKeptDeliveryExpiries). It runs on
-// the publisher hold's holder, after the fallback pass of each scan and every keptExpiryReadEvery
-// besides (Outbox.serve), and reports what the holder does next as that pass does: full, there is
-// more to read, keep or post now; failed, a read, a claim or a prune failed and the holder backs
-// off.
+// (readKeptExpiries), settles each attempt still queued under a copy's end that a build before
+// release 1 recorded and left (settleRecordedKeptEnds), keeps each event again whose expiry owes it
+// a keep, or forwards it to the session that holds the role by now (keepExpiredCopiesAgain), posts
+// the message about each window of events recorded undelivered that has ended
+// (postUndeliveredNotes), and deletes the records of ended kept deliveries past their retention
+// (pruneKeptDeliveryExpiries). It runs on the publisher hold's holder, after the fallback pass of
+// each scan and every keptExpiryReadEvery besides (Outbox.serve), and reports what the holder does
+// next as that pass does: full, there is more to read, settle, keep or post now; failed, a read, a
+// claim, a settle or a prune failed and the holder backs off.
 //
 // A Deps with no kept-lane reader reads no notice and keeps nothing again: the outbox has no
 // stream to read the notices or the copies from, as it makes no keep's handover then
@@ -72,22 +74,123 @@ var RoleCopyExpiryOutcomes = []string{expiryKept, expiryForwarded, expirySkipped
 // read of it, the scan's batches' handovers among them (boundedKeptLanes).
 func (o *Outbox) passKeptExpiries(ctx context.Context, hold fence) (full, failed bool) {
 	readFull, readFailed := o.readKeptExpiries(ctx, hold)
+	endsFull, endsFailed := o.settleRecordedKeptEnds(ctx, hold)
 	keepFull, keepFailed := o.keepExpiredCopiesAgain(ctx, hold)
 	postFull, postFailed := o.postUndeliveredNotes(ctx, hold)
 	pruneFailed := o.pruneKeptDeliveryExpiries(ctx, hold)
-	return readFull || keepFull || postFull, readFailed || keepFailed || postFailed || pruneFailed
+	return readFull || endsFull || keepFull || postFull, readFailed || endsFailed || keepFailed || postFailed || pruneFailed
+}
+
+// recordedKeptEndsQuery is settleRecordedKeptEnds's read: the records of post kind comment that an
+// attempt is still queued under (store.KeptAttemptQueuedSQL), oldest first, batchSize ($1) at most.
+const recordedKeptEndsQuery = `
+	select k.envelope_id, k.role, k.post_kind, k.post_id::text from kept_delivery_expiries k
+	where k.post_kind = 'comment' and exists (select 1 from comment_deliveries d where ` + store.KeptAttemptQueuedSQL + `)
+	order by k.recorded_at, k.envelope_id, k.role, k.post_id
+	limit $1`
+
+// settleRecordedKeptEnds settles, failed, each attempt still queued under the end of a copy that a
+// build before release 1 recorded and left: a kept_delivery_expiries row of post kind comment that
+// an attempt the copy carried is still queued under (recordedKeptEndsQuery). That build's expiry
+// pass reads no owner key and takes no owner lock for a notice of a post it cannot tell from its
+// own - a comment with no issue and no document, or a carried post - so it records the copy's end,
+// settles nothing and moves its cursor past the notice, which no read of this build sees again.
+// Release 1 settles the attempts under a record of its own as it makes it (settleKeptDelivery), and
+// the API settles an attempt failed rather than queued under one (settleDeliveryAttempt in
+// internal/dispatch/api), so a record with an attempt still queued under it is that build's.
+//
+// Each record is settled in one holder transaction (settleRecordedKeptEnd), so no attempt of a
+// role stays queued after a rollout or a rollback of any length. It reads batchSize records at most
+// and reports full when it read a whole batch, and failed when its read or a settle failed. It runs
+// where the notices' read runs - a Deps with a kept-lane reader, before the hold's deadline.
+func (o *Outbox) settleRecordedKeptEnds(ctx context.Context, hold fence) (full, failed bool) {
+	if o.deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
+		return false, false
+	}
+	read, cancel := context.WithTimeout(ctx, recordTimeout)
+	rows, err := o.deps.Store.Pool.Query(read, recordedKeptEndsQuery, batchSize)
+	var ends []store.KeptDeliveryExpiry
+	if err == nil {
+		ends, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (store.KeptDeliveryExpiry, error) {
+			var end store.KeptDeliveryExpiry
+			return end, row.Scan(&end.EnvelopeID, &end.Role, &end.PostKind, &end.PostID)
+		})
+	}
+	cancel()
+	if err != nil {
+		if !lostToContextEnd(ctx, err) {
+			slog.Error("dispatch outbox: read the ends of kept copies an earlier build recorded and left", "error", err)
+		}
+		return false, true
+	}
+	for _, end := range ends {
+		if ctx.Err() != nil || o.pastDeadline(hold) {
+			return false, false
+		}
+		if err := settleRecordedKeptEnd(ctx, o.deps, o.instance, end); err != nil {
+			if errors.Is(err, errNotTheHolder) {
+				slog.Warn("dispatch outbox: the publisher hold is no longer this process's, so the ends of kept copies an earlier build recorded are left to the hold's next pass",
+					"post", end.PostID, "role", end.Role, "envelope_id", end.EnvelopeID)
+				return false, false
+			}
+			if !lostToContextEnd(ctx, err) {
+				slog.Error("dispatch outbox: settle the attempts under the end of a kept copy an earlier build recorded",
+					"post", end.PostID, "role", end.Role, "envelope_id", end.EnvelopeID, "error", err)
+			}
+			return false, true
+		}
+	}
+	return len(ends) == batchSize, false
+}
+
+// settleRecordedKeptEnd settles the attempts still queued under end, a comment's record that
+// settleRecordedKeptEnds read, in one holder transaction (inHolderTransaction) under
+// recordTimeout, which publishes their receipts once it has committed: the post's owner is locked
+// first where it has one, then the record is read again under that lock for its
+// forward_unconfirmed, which a notice of the same copy may have set meanwhile, and the attempts are
+// settled as a notice settles them (keptDeliveryAttempts.failCarried), so a card still warns that a
+// Retry in another mode delivers the post again. A record pruned, or an attempt settled, since the
+// read settles nothing.
+func settleRecordedKeptEnd(ctx context.Context, deps Deps, instance uuid.UUID, end store.KeptDeliveryExpiry) error {
+	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
+	defer cancel()
+	post := listenerwire.DispatchPost{Kind: end.PostKind, ID: end.PostID}
+	var settled int
+	var forward bool
+	if err := inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) ([]model.Event, error) {
+		attempts, held, err := keptDeliveryAttemptsOf(ctx, tx, post, "role:"+end.Role)
+		if err != nil || !held {
+			return nil, err
+		}
+		if err := attempts.lockOwner(ctx, deps, tx); err != nil {
+			return nil, err
+		}
+		var found bool
+		if forward, found, err = store.ReadKeptDeliveryExpiry(ctx, tx, end); err != nil || !found {
+			return nil, err
+		}
+		var receipts []model.Event
+		settled, receipts, err = attempts.failCarried(ctx, deps, tx, post, end.EnvelopeID, forward)
+		return receipts, err
+	}); err != nil {
+		return err
+	}
+	slog.Info("dispatch outbox: the end of a kept copy an earlier build recorded and left is settled; its unanswered attempts are settled undelivered",
+		"post", end.PostID, "role", end.Role, "envelope_id", end.EnvelopeID, "forward_unconfirmed", forward, "settled", settled)
+	return nil
 }
 
 // pruneKeptDeliveryExpiries deletes the kept_delivery_expiries rows the outbox recorded more than
 // store.KeptDeliveryExpiryRetention ago: 73 hours, the copy's hour on the role's kept lane plus a
-// margin of 72 hours for a Dispatch outage, which that constant explains. It prunes on the pass's
-// first run and then at most once every keptExpiryReadEvery, so a row goes within half a minute of
-// its bound and the holder prunes once each half minute, however often it scans. It runs where the
-// notices' read runs - a Deps with a kept-lane reader, before the hold's deadline - as one
-// statement under recordTimeout (store.PruneKeptDeliveryExpiries), fenced on the publisher hold in
-// its own SQL as expiryRecordQuery is: it deletes nothing while the hold's row does not name this
-// process live on the database's clock. It reports failed when the prune failed, which the next
-// pass makes again.
+// margin of 72 hours for a Dispatch outage, which that constant explains. A comment's row that an
+// attempt is still queued under stays until settleRecordedKeptEnds has settled that attempt. It
+// prunes on the pass's first run and then at most once every keptExpiryReadEvery, so a row goes
+// within half a minute of its bound and the holder prunes once each half minute, however often it
+// scans. It runs where the notices' read runs - a Deps with a kept-lane reader, before the hold's
+// deadline - as one statement under recordTimeout (store.PruneKeptDeliveryExpiries), fenced on the
+// publisher hold in its own SQL as expiryRecordQuery is: it deletes nothing while the hold's row
+// does not name this process live on the database's clock. It reports failed when the prune
+// failed, which the next pass makes again.
 func (o *Outbox) pruneKeptDeliveryExpiries(ctx context.Context, hold fence) (failed bool) {
 	if o.deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
 		return false

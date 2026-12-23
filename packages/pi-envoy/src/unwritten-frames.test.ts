@@ -59,6 +59,7 @@ function harness() {
   const noticeFailures: string[] = [];
   const noticeRecords: { session: string; id: string; content?: string; handed?: true }[] = [];
   const recordFailures: string[] = [];
+  const takes: { session: string; post: string; message: unknown }[] = [];
   const frames = new UnwrittenFrames({
     sessionID: () => state.session,
     hostIsOn: (id) => id === (state.hostSession ?? state.session),
@@ -76,6 +77,7 @@ function harness() {
       });
     },
     cardNotShown: (session, identity) => notShown.push({ session, identity }),
+    recordTake: (session, post, message) => takes.push({ session, post, message }),
     handNotice: (content) => {
       if (state.refuseHand) throw new Error("the host refused the notice");
       notices.push(content);
@@ -119,6 +121,7 @@ function harness() {
     noticeFailures,
     noticeRecords,
     recordFailures,
+    takes,
     claim,
     claimState,
   };
@@ -141,6 +144,21 @@ describe("a card handed to the host", () => {
     expect(frames.waitsOnCard(frame)).toBe(false);
     await frames.written(writtenCard({ event_id: "event-1" }));
     expect(recorded).toEqual([{ session: "s1", identity: frame }]);
+  });
+
+  test("that names the post it delivers records the post's take with the written card, once", async () => {
+    const { frames, takes, claim } = harness();
+    const frame = dispatchFrame(1);
+    const untagged = dispatchFrame(2);
+
+    frames.sendCard("s1", "card", "card", frame, claim(frame), undefined, "post-1");
+    frames.sendCard("s1", "card", "card", untagged, claim(untagged));
+    const card = writtenCard({ event_id: "event-1" });
+    await frames.written(card);
+    await frames.written(writtenCard({ event_id: "event-2" }));
+    await frames.written(card);
+
+    expect(takes).toEqual([{ session: "s1", post: "post-1", message: card }]);
   });
 
   test("does not wait when the ledger keeps nothing of its frame, and settles its claim at once", () => {

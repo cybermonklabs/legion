@@ -495,21 +495,38 @@ function identityKey({ kind, id }: SessionAnswerIdentity): string {
   return JSON.stringify([kind, id]);
 }
 
-export function sessionAnswersPrintedTargeted(snapshot: SessionAnswersSnapshot): SessionAnswer[] {
+const NOTHING_RECEIVED: ReadonlySet<string> = new Set();
+
+/** Whether the session's own attempt reached `item`: the list marks it, or the caller received its
+ *  delivery, which a list from a process of a build before `targeted_comments` leaves unmarked. */
+export function sessionAnswerTargeted(
+  item: Pick<SessionAnswer, "id" | "targeted">,
+  received: ReadonlySet<string>
+): boolean {
+  return item.targeted === true || received.has(item.id);
+}
+
+export function sessionAnswersPrintedTargeted(
+  snapshot: SessionAnswersSnapshot,
+  received: ReadonlySet<string> = NOTHING_RECEIVED
+): SessionAnswer[] {
   const printed = new Set(snapshot.shown.map(identityKey));
-  return snapshot.items.filter((item) => item.targeted === true && printed.has(identityKey(item)));
+  return snapshot.items.filter(
+    (item) => sessionAnswerTargeted(item, received) && printed.has(identityKey(item))
+  );
 }
 
 export function sessionAnswersAfterTakes<Read extends SessionAnswersFilterable>(
   read: Read,
   taken: ReadonlySet<string>,
-  newInput?: ReadonlySet<string>
+  newInput?: ReadonlySet<string>,
+  received: ReadonlySet<string> = NOTHING_RECEIVED
 ): Read {
   const snapshot = read.snapshot;
   if (snapshot === undefined) return read;
   const takes: SessionAnswersTakes = { taken, newInput };
   const held = new Set<string>();
-  for (const item of sessionAnswersPrintedTargeted(snapshot)) {
+  for (const item of sessionAnswersPrintedTargeted(snapshot, received)) {
     if (sessionAnswerHeld(item, takes)) held.add(identityKey(item));
   }
   if (held.size === 0) return read;
@@ -670,6 +687,7 @@ export async function readSessionAnswers(
           ...(atCut ? {} : { since: new Date(now() - SESSION_ANSWERS_WINDOW_MS).toISOString() }),
           maxChars: SESSION_ANSWERS_MAX_CHARS,
           commandOutcomes: true,
+          targetedComments: true,
         },
         cut
       );

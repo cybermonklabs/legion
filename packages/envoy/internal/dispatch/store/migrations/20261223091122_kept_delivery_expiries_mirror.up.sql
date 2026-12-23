@@ -3,9 +3,12 @@
 -- The mirror of kept_delivery_expiries, a pair of rows of one table: a kept delivery's expiry of a
 -- moved post, recorded on a post_kind 'message' row, is recorded on the 'comment' row of the same
 -- envelope, role and post too, and the other way round, with forward_unconfirmed and recorded_at
--- as they are, and a delete deletes the twin (mirror_kept_expiry, 20261223091100). An expiry of a
--- post that started on release 1 has no message row. The twin's write fires this trigger again
--- under the mirroring guard, which returns at once.
+-- as they are (mirror_kept_expiry, 20261223091100). A delete reaches no twin: the release before
+-- this one prunes its message-kind rows at 73 hours, while release 1 still reads the comment-kind
+-- row of an attempt left queued until it settles that attempt, and release 1's own prune deletes
+-- each kind itself (store.PruneKeptDeliveryExpiries). An expiry of a post that started on release
+-- 1 has no message row. The twin's write fires this trigger again under the mirroring guard,
+-- which returns at once.
 --
 -- `create function` takes no lock on any table, and `create trigger` takes SHARE ROW EXCLUSIVE on
 -- kept_delivery_expiries, which holds the table's writes, not its reads, for the moment of the
@@ -24,19 +27,11 @@ begin
     return null;
   end if;
   v_saved := public.mirror_enter();
-  if tg_op = 'DELETE' then
-    perform public.mirror_kept_expiry(old.envelope_id, old.role, old.post_kind, old.post_id);
-  else
-    perform public.mirror_kept_expiry(new.envelope_id, new.role, new.post_kind, new.post_id);
-    if tg_op = 'UPDATE' and (old.envelope_id, old.role, old.post_kind, old.post_id)
-                         <> (new.envelope_id, new.role, new.post_kind, new.post_id) then
-      perform public.mirror_kept_expiry(old.envelope_id, old.role, old.post_kind, old.post_id);
-    end if;
-  end if;
+  perform public.mirror_kept_expiry(new.envelope_id, new.role, new.post_kind, new.post_id);
   perform public.mirror_leave(v_saved);
   return null;
 end;
 $$;
 
-create trigger kept_delivery_expiries_mirror after insert or update or delete on kept_delivery_expiries
+create trigger kept_delivery_expiries_mirror after insert or update on kept_delivery_expiries
   for each row execute function kept_delivery_expiries_mirror();

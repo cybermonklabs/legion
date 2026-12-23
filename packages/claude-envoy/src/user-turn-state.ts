@@ -13,11 +13,16 @@ import {
   writtenLongAgo,
 } from "./session-state"
 import { readStateFile } from "./state-file"
-import { QUEUED_SUFFIX, TAKEN_SUFFIX } from "./taken-messages"
+import { QUEUED_SUFFIX, RECEIVED_SUFFIX, TAKEN_SUFFIX } from "./taken-messages"
 
 const TURNS_DIRECTORY = "turns"
 const TURNS_FILE_SUFFIX = ".json"
-const SESSION_ENTRY_SUFFIXES = [TURNS_FILE_SUFFIX, TAKEN_SUFFIX, QUEUED_SUFFIX] as const
+const SESSION_ENTRY_SUFFIXES = [
+  TURNS_FILE_SUFFIX,
+  TAKEN_SUFFIX,
+  QUEUED_SUFFIX,
+  RECEIVED_SUFFIX,
+] as const
 
 const HANDLED_ATTEMPTS_MAX = 1_000
 

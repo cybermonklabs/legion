@@ -50,6 +50,7 @@ import {
   type SessionTakes,
   sessionTakes,
 } from "./untaken-messages";
+import { UnwrittenFrames } from "./unwritten-frames";
 
 const REPLACES =
   "This list replaces every earlier list of people's answers in this conversation, and every earlier line saying the list could not be read: read only the newest one as current.";
@@ -2222,6 +2223,197 @@ test("a direct post a Stop withdrew leaves the list, though the session's record
 
   expect(JSON.stringify(result)).not.toContain(waitingPost.text);
   expect(result).toEqual([skill, ask, listOf(listText(takenSend, threadComment))]);
+});
+
+// A base process lists an issue post that mentions the session, and a moved post's comment twin,
+// with no targeted mark; the session file's record of the deliveries it received marks it.
+const unmarkedMention: SessionAnswer = {
+  ...ITEM,
+  kind: "comment",
+  relation: "mentioned_you",
+  id: "comment-mention",
+  at: "2026-10-27T11:15:00.000Z",
+  text: "Look at the flaky test.",
+  owner: { issue: { key: "CORE-7", title: "Flaky test" } },
+  ref: "dispatch://CORE-7/comment/comment-mention",
+  href: "/issues/CORE-7#comment-comment-mention",
+};
+const mentionCard = {
+  role: "custom",
+  customType: "envoy-message",
+  content: "envoy:\n  comment: Look at the flaky test.",
+  display: true,
+  details: { event_id: "event-mention" },
+  timestamp: 7,
+};
+
+function cardTaken(card: unknown, id: string, ...others: string[]): SessionTakes {
+  return {
+    taken: new Set([id, ...others]),
+    byMessage: new Map([[messageKey(card), new Set([id])]]),
+  };
+}
+
+test("an unmarked item whose delivery the caller received is held while untaken and dropped once taken", async () => {
+  const session = {};
+  const read = async () => answeredWith(unmarkedMention, takenSend, threadComment);
+  const received = () => new Set([unmarkedMention.id]);
+  const without = listText(takenSend, threadComment);
+
+  expect(
+    await withSessionAnswers([skill, ask], {
+      ...requestOf(read, branchOf(ask), session),
+      takes: () => takesOf(takenSend.id),
+      received,
+    })
+  ).toEqual([skill, ask, listOf(without)]);
+
+  const took = () => cardTaken(mentionCard, unmarkedMention.id, takenSend.id);
+  expect(
+    await withSessionAnswers([skill, ask, mentionCard], {
+      ...requestOf(read, branchOf(ask, mentionCard), session),
+      takes: took,
+      received,
+    })
+  ).toEqual([skill, ask, listOf(without), mentionCard]);
+
+  expect(
+    await withSessionAnswers([skill, ask, mentionCard, answer], {
+      ...requestOf(read, branchOf(ask, mentionCard, answer), session),
+      takes: took,
+      received,
+    })
+  ).toEqual([skill, ask, listOf(without), mentionCard, answer, deltaOf(listText(unmarkedMention))]);
+});
+
+test("an unmarked item not received shows", async () => {
+  expect(
+    await withSessionAnswers([skill, ask], {
+      ...requestOf(async () => answeredWith(unmarkedMention, threadComment), branchOf(ask)),
+      received: () => new Set(["comment-other"]),
+    })
+  ).toEqual([skill, ask, listOf(listText(unmarkedMention, threadComment))]);
+});
+
+// While a base process is live, a moved post reaches the session as the base's message frame,
+// and the base lists the post twice: its message, targeted, and its comment twin, unmarked.
+test("an unmarked comment item whose message frame was received is held, then dropped on its take and on Stop", async () => {
+  const moved: SessionAnswer = {
+    ...waitingSend,
+    id: "message-moved",
+    at: "2026-10-27T11:20:00.000Z",
+    text: "Rebase onto main.",
+  };
+  const twin: SessionAnswer = {
+    ...unmarkedMention,
+    id: moved.id,
+    at: "2026-10-27T11:10:00.000Z",
+    text: moved.text,
+    ref: `dispatch://CORE-7/comment/${moved.id}`,
+    href: `/issues/CORE-7#comment-${moved.id}`,
+  };
+  const read = async () => answeredWith(moved, twin, takenSend, threadComment);
+  const frameReceived = () => new Set([moved.id]);
+  const without = listText(takenSend, threadComment);
+  const session = {};
+
+  expect(
+    await withSessionAnswers([skill, ask], {
+      ...requestOf(read, branchOf(ask), session),
+      takes: () => takesOf(takenSend.id),
+      received: frameReceived,
+    })
+  ).toEqual([skill, ask, listOf(without)]);
+
+  const movedTurn = { ...typedTurn, content: [{ type: "text", text: moved.text }], tag: moved.id };
+  const took = () => takesOf(takenSend.id, moved.id);
+  expect(
+    await withSessionAnswers([skill, ask, movedTurn], {
+      ...requestOf(read, branchOf(ask, movedTurn), session),
+      takes: took,
+      received: frameReceived,
+    })
+  ).toEqual([skill, ask, listOf(without), movedTurn]);
+  expect(
+    await withSessionAnswers([skill, ask, movedTurn, answer], {
+      ...requestOf(read, branchOf(ask, movedTurn, answer), session),
+      takes: took,
+      received: frameReceived,
+    })
+  ).toEqual([skill, ask, listOf(without), movedTurn, answer, deltaOf(listText(moved, twin))]);
+
+  const stop = {
+    type: "custom",
+    customType: STOP_WITHDRAWN_ENTRY,
+    data: { turnId: "moved-stop", messageIds: [moved.id], at: TAKE_NOW },
+  };
+  expect(
+    await withSessionAnswers([skill, ask], {
+      ...requestOf(read, branchOf(ask, stop)),
+      takes: took,
+      received: frameReceived,
+    })
+  ).toEqual([skill, ask, listOf(without)]);
+});
+
+test("a card of an issue mention records its take", async () => {
+  // A list read with `targeted_comments` marks the mention the session's own attempt reached.
+  const mention: SessionAnswer = { ...unmarkedMention, targeted: true };
+  const entries: unknown[] = [];
+  const frames = new UnwrittenFrames({
+    sessionID: () => "ses_a",
+    hostIsOn: (id) => id === "ses_a",
+    settled: () => true,
+    recordDelivered: async () => undefined,
+    handCard: () => undefined,
+    cardNotShown: () => undefined,
+    handNotice: () => undefined,
+    matchTurn: () => undefined,
+    turnWithdrawn: () => undefined,
+    handBackFailed: () => undefined,
+    handNoticeFailed: () => undefined,
+    recordNotice: () => undefined,
+    noticeHanded: () => undefined,
+    recordNoticeFailed: () => undefined,
+    recordTake: (sessionID, postID, message) => {
+      entries.push({
+        type: "custom",
+        customType: MESSAGE_TAKEN_ENTRY,
+        id: `t${entries.length}`,
+        data: messageTaken(sessionID, postID, message),
+      });
+    },
+  });
+  const frame = { event_id: mentionCard.details.event_id, source: "dispatch" };
+  frames.sendCard("ses_a", mentionCard.content, "card", frame, undefined, undefined, mention.id);
+  const session = {};
+  const read = async () => answeredWith(mention, threadComment);
+  const takes = () => sessionTakes(entries, "ses_a");
+
+  expect(
+    await withSessionAnswers([skill, ask], { ...requestOf(read, branchOf(ask), session), takes })
+  ).toEqual([skill, ask, listOf(listText(threadComment))]);
+
+  await frames.written(mentionCard);
+  expect(
+    await withSessionAnswers([skill, ask, mentionCard], {
+      ...requestOf(read, branchOf(ask, mentionCard), session),
+      takes,
+    })
+  ).toEqual([skill, ask, listOf(listText(threadComment)), mentionCard]);
+  expect(
+    await withSessionAnswers([skill, ask, mentionCard, answer], {
+      ...requestOf(read, branchOf(ask, mentionCard, answer), session),
+      takes,
+    })
+  ).toEqual([
+    skill,
+    ask,
+    listOf(listText(threadComment)),
+    mentionCard,
+    answer,
+    deltaOf(listText(mention)),
+  ]);
 });
 
 test("rollout: a message whose typed turn or card the session file holds is taken; one with only a handled attempt is not", async () => {

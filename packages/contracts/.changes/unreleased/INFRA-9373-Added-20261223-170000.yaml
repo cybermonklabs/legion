@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Both Dispatch OpenAPI documents declare `targeted_comments` on the answers routes.
+  `SessionAnswer.targeted` describes the mark each reader gets with and without the flag.
+time: 2026-12-23T17:00:00Z
+custom:
+    Issue: INFRA-9373

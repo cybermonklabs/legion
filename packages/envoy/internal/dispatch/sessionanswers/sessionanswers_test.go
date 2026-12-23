@@ -21,6 +21,10 @@ import (
 
 const serverVisibility = `{"all":true}`
 
+// legacyReader and commandReader are the readers of a plugin built before release 1, without and
+// with command outcomes, whose statements the plan tests explain.
+var legacyReader, commandReader = readerFlags{}, readerFlags{commandOutcomes: true}
+
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
 // storetest.MainEager, which makes the answers fixture's template (answersTemplate) before the
 // tests, so the tests that clone it pay for none of its writes.
@@ -54,7 +58,7 @@ func TestAQueuedDeliveryIsListedAsASentOneIs(t *testing.T) {
 			`, messageID, state); err != nil {
 				t.Fatalf("seed the %s delivery: %v", state, err)
 			}
-			items, err := List(ctx, database.Pool, *model.ServerViewer, "reader-"+state, time.Now().Add(-time.Hour), false)
+			items, err := List(ctx, database.Pool, *model.ServerViewer, "reader-"+state, time.Now().Add(-time.Hour), false, false)
 			if err != nil {
 				t.Fatalf("list what reached the session: %v", err)
 			}
@@ -101,7 +105,7 @@ func TestSessionAnswersAtCutUseProjectOfOwnerMissingFromShadow(t *testing.T) {
 			map[string]string{conversation.ID: "A conversation report."}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			items, err := List(asof.WithCut(t.Context(), cut), f.database.Pool, tc.viewer, answersReader, at.Add(-time.Minute), false)
+			items, err := List(asof.WithCut(t.Context(), cut), f.database.Pool, tc.viewer, answersReader, at.Add(-time.Minute), false, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -195,7 +199,7 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 		{"the other recipient's list", t.Context(), answersAsker, f.now.Add(-72 * time.Hour), map[string]bool{askerCopy.ID: true}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
-			items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, read.session, read.since, false)
+			items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, read.session, read.since, false, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -311,7 +315,7 @@ func TestTheAnswersViewListsADirectPostAsADirectMessage(t *testing.T) {
 				map[string]bool{toHolder: true}},
 		} {
 			t.Run(read.name+" "+when.name, func(t *testing.T) {
-				items, err := List(when.ctx, f.database.Pool, read.viewer, read.session, when.since, false)
+				items, err := List(when.ctx, f.database.Pool, read.viewer, read.session, when.since, false, false)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -498,7 +502,7 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 		}
 	}
 	f.send()
-	items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, f.now.Add(-72*time.Hour), true)
+	items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, f.now.Add(-72*time.Hour), true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -568,7 +572,7 @@ func TestCommandReplyOutcomesMatchHostFixture(t *testing.T) {
 		})
 	}
 	f.send()
-	items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, f.now.Add(-72*time.Hour), true)
+	items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, f.now.Add(-72*time.Hour), true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -614,7 +618,7 @@ func TestCommandAnswersRespectTheCut(t *testing.T) {
 		{"once both outcomes are recorded", outcomeAt, [2]model.SessionAnswerCommandOutcome{"ran", "not_sent"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			items, err := List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.database.Pool, *model.ServerViewer, answersReader, tc.at.Add(-72*time.Hour), true)
+			items, err := List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.database.Pool, *model.ServerViewer, answersReader, tc.at.Add(-72*time.Hour), true, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -682,7 +686,7 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 		{"cutPublicationQuery, server", cutPublicationQuery, []any{since, topic, cut.Time(), serverVisibility}, true, false},
 		{"cutPublicationQuery, member", cutPublicationQuery, []any{since, topic, cut.Time(),
 			`{"person":"alice","open":true,"private":true,"sees":["PLAN"]}`}, false, true},
-		{"cutQuery", cutQuery, []any{session, since, topic, cut.Time(), serverVisibility}, false, false},
+		{"cutQuery", cutQueries.of(legacyReader), []any{session, since, topic, cut.Time(), serverVisibility}, false, false},
 	} {
 		bound, err := asof.Bind(statement.sql, cut)
 		if err != nil {
@@ -714,7 +718,7 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 			t.Errorf("%s did not read the message's project owner:\n%s", statement.name, explaintest.Outline(t, plan))
 		}
 	}
-	items, err := List(asof.WithCut(ctx, cut), database.Pool, *model.ServerViewer, session, since, true)
+	items, err := List(asof.WithCut(ctx, cut), database.Pool, *model.ServerViewer, session, since, true, false)
 	if !errors.Is(err, ErrPublicationAtCutUnknown) || items != nil {
 		t.Fatalf("the unconfirmed event should leave the items unknown, got %#v, %v", items, err)
 	}
@@ -726,7 +730,7 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 	`, since, topic); err != nil {
 		t.Fatalf("replace the one qualifying event with a retraction: %v", err)
 	}
-	items, err = List(asof.WithCut(ctx, cut), database.Pool, *model.ServerViewer, session, since, true)
+	items, err = List(asof.WithCut(ctx, cut), database.Pool, *model.ServerViewer, session, since, true, false)
 	if err != nil || items == nil || len(items) != 0 {
 		t.Fatalf("the retraction and out-of-window events should give an empty list, got %#v, %v", items, err)
 	}
@@ -778,6 +782,7 @@ func TestTheReadOfASessionsCommentDeliveriesReadsItsWindowsRange(t *testing.T) {
 
 	since := time.Now().Add(-72 * time.Hour)
 	const session, topic = "session-1", "notifications.agent.session-1"
+	query, commandQuery := queries.of(legacyReader), queries.of(commandReader)
 	requireCommentDeliveryPlan(t, explain(query, session, since, topic, serverVisibility), 1, "custom plan")
 	requireCommentDeliveryPlan(t, explain(commandQuery, session, since, topic, serverVisibility), 2, "capable custom plan")
 	// Move the post test outside the ordered subquery: the result is the same, but every command

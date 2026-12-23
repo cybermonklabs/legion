@@ -532,61 +532,66 @@ func strandReleaseOneCarried(t *testing.T, roll *releaseOneRoll, prefix string) 
 // A base tab's comment Retry of a moved post answers 404 and writes nothing.
 func TestACarriedPendingAttemptIsSentOnceUnderItsMessageKey(t *testing.T) {
 	t.Parallel()
-	for _, baseLive := range []bool{true, false} {
-		name := "the base stopped"
-		if baseLive {
-			name = "the base live"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			roll := newReleaseOneRoll(t, false)
-			dispatchSlots.reserve(t, 2)
-			carried := strandReleaseOneCarried(t, roll, "RCP")
-			want := map[string]string{carried.pending: carried.sessions[0], carried.stranded: carried.strandedTo}
-			sender := releaseOneHeadSender
-			var base *dispatchProcess
+	var readings releaseOneOwnerlessReadings
+	baseLives := []bool{true, false}
+	t.Run("rolls", func(t *testing.T) {
+		for _, baseLive := range baseLives {
+			name := "the base stopped"
 			if baseLive {
-				base = roll.startBase(t)
-				awaitReleaseOnePublisher(t, base, "the base")
-				sender = releaseOneBaseSender
+				name = "the base live"
 			}
-			head := roll.startHead(t)
-			if !baseLive {
-				awaitReleaseOnePublisher(t, head, "release 1")
-			}
-			for post, session := range want {
-				send := requireReleaseOneDeliveredOnce(t, roll, post, session, releaseOneRelayWait, "the carried attempt")
-				if send.key != post+":steer" || send.sender != sender {
-					t.Errorf("the carried attempt of %s was sent by %s under %s, want %s under %s:steer", post, send.sender, send.key, sender, post)
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				roll := newReleaseOneRoll(t, false)
+				readings.readRoll(t, roll.database)
+				dispatchSlots.reserve(t, 2)
+				carried := strandReleaseOneCarried(t, roll, "RCP")
+				want := map[string]string{carried.pending: carried.sessions[0], carried.stranded: carried.strandedTo}
+				sender := releaseOneHeadSender
+				var base *dispatchProcess
+				if baseLive {
+					base = roll.startBase(t)
+					awaitReleaseOnePublisher(t, base, "the base")
+					sender = releaseOneBaseSender
 				}
+				head := roll.startHead(t)
 				if !baseLive {
-					frame, _ := decodeReleaseOneFrame(t, send)
-					if !strings.HasPrefix(frame.Event.Type, "comment.") {
-						t.Errorf("release 1 sent the carried attempt of %s as a %s frame, want comment.*", post, frame.Event.Type)
+					awaitReleaseOnePublisher(t, head, "release 1")
+				}
+				for post, session := range want {
+					send := requireReleaseOneDeliveredOnce(t, roll, post, session, releaseOneRelayWait, "the carried attempt")
+					if send.key != post+":steer" || send.sender != sender {
+						t.Errorf("the carried attempt of %s was sent by %s under %s, want %s under %s:steer", post, send.sender, send.key, sender, post)
+					}
+					if !baseLive {
+						frame, _ := decodeReleaseOneFrame(t, send)
+						if !strings.HasPrefix(frame.Event.Type, "comment.") {
+							t.Errorf("release 1 sent the carried attempt of %s as a %s frame, want comment.*", post, frame.Event.Type)
+						}
 					}
 				}
-			}
-			releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the carried attempts' sends")
-			for post := range want {
-				requireReleaseOneKeysOnce(t, roll, post, "the carried attempt")
-			}
-			if base != nil {
-				before := releaseOneTableDigests(t, roll.database)
-				retry := releaseOneCall(t, base, http.MethodPost, "/api/v1/comments/"+carried.pending+"/deliveries",
-					map[string]any{"delivery": "steer", "target": "session:" + carried.sessions[0]}, asReleaseOnePerson())
-				if retry.status != http.StatusNotFound {
-					t.Errorf("a base tab's comment Retry of the moved post answered %s, want 404", retry)
+				releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the carried attempts' sends")
+				for post := range want {
+					requireReleaseOneKeysOnce(t, roll, post, "the carried attempt")
 				}
-				after := releaseOneTableDigests(t, roll.database)
-				for _, table := range []string{"comments", "comment_deliveries", "messages", "message_deliveries", "delivery_intents"} {
-					if before[table] != after[table] {
-						t.Errorf("a base tab's comment Retry of the moved post changed %s", table)
+				if base != nil {
+					before := releaseOneTableDigests(t, roll.database)
+					retry := releaseOneCall(t, base, http.MethodPost, "/api/v1/comments/"+carried.pending+"/deliveries",
+						map[string]any{"delivery": "steer", "target": "session:" + carried.sessions[0]}, asReleaseOnePerson())
+					if retry.status != http.StatusNotFound {
+						t.Errorf("a base tab's comment Retry of the moved post answered %s, want 404", retry)
+					}
+					after := releaseOneTableDigests(t, roll.database)
+					for _, table := range []string{"comments", "comment_deliveries", "messages", "message_deliveries", "delivery_intents"} {
+						if before[table] != after[table] {
+							t.Errorf("a base tab's comment Retry of the moved post changed %s", table)
+						}
 					}
 				}
-			}
-			requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
-		})
-	}
+			})
+		}
+	})
+	readings.require(t, len(baseLives))
 }
 
 // ───── (17) release 1 holds a base message until the base ends ──────────────
@@ -1849,7 +1854,8 @@ func requireReleaseOneParties(t *testing.T, database *store.Store, post string, 
 // unmarked comment insert with no owner is refused by the owner check.
 func TestABaseWrittenRoleMessageTakesItsOwnerOnReach(t *testing.T) {
 	t.Parallel()
-	for _, run := range []struct {
+	var readings releaseOneOwnerlessReadings
+	runs := []struct {
 		name          string
 		headPublishes bool
 		kept          bool
@@ -1857,88 +1863,92 @@ func TestABaseWrittenRoleMessageTakesItsOwnerOnReach(t *testing.T) {
 		{"the base holding the publisher", false, false},
 		{"release 1 holding the publisher once the last base process ended", true, false},
 		{"the base holding the publisher while R has no live holder", false, true},
-	} {
-		t.Run(run.name, func(t *testing.T) {
+	}
+	t.Run("rolls", func(t *testing.T) {
+		for _, run := range runs {
+			t.Run(run.name, func(t *testing.T) {
+				t.Parallel()
+				roll := newReleaseOneRoll(t, true)
+				readings.readRoll(t, roll.database)
+				dispatchSlots.reserve(t, 2)
+				role, holder := "r-own-"+strings.ToLower(uniqueProjectKey(t, "R")), releaseOneSessionID()
+				if !run.kept {
+					roll.listener.setRole(role, holder)
+				}
+				var base, head *dispatchProcess
+				if run.headPublishes {
+					head = roll.startHead(t)
+					awaitReleaseOnePublisher(t, head, "release 1")
+					base = roll.startBase(t)
+				} else {
+					base = roll.startBase(t)
+					awaitReleaseOnePublisher(t, base, "the base")
+					head = roll.startHead(t)
+				}
+				issue := roll.makeIssue(t, base, "ROW")
+				releaseCensus := holdWorkerLeases(t, "the census ticks", roll.database, []string{docs.BlockIndexLease}, base, head)
+				hold := roll.listener.hold(func(_, key string) bool { return true })
+				post := releaseOneRoleMessage(t, roll.database, role, "A base message to the role.")
+				if owner, carriedRole := releaseOneOwner(t, roll.database, post); owner != "" || carriedRole == "" {
+					t.Fatalf("the carried comment of the role message has owner %q and mark %q, want no owner and the role's mark", owner, carriedRole)
+				}
+				requireReleaseOneReads(t, head, issue, post, releaseOneOpenViewer(), false, "with no owner")
+				requireReleaseOneReads(t, head, issue, post, releaseOneSessionReader(holder), false, "with no owner")
+				requireReleaseOneReads(t, head, issue, post, releaseOnePersonReader(), true, "with no owner")
+				runReleaseOneCensusTick(t, roll.database)
+				requireReleaseOneParties(t, roll.database, post, []string{"user:alice", "role:" + role}, "with no owner")
+
+				if run.headPublishes {
+					stop(t, base)
+				}
+				hold.Release()
+				if run.kept {
+					testwait.Until(t, "the listener to keep the role message's attempt", func() ([]releaseOneSend, bool) {
+						sends := roll.listener.sendsOf(post, "")
+						return sends, slices.ContainsFunc(sends, func(send releaseOneSend) bool { return send.kept })
+					})
+					roll.listener.setRole(role, holder)
+					requireReleaseOneStatus(t, "H's answer to the kept attempt", releaseOneCall(t, head, http.MethodPost, "/api/v1/comments/"+post+"/reply",
+						releaseOneSessionAnswer(holder, "H answers the kept role message.", 1), agentBearer()), http.StatusCreated)
+				} else {
+					requireReleaseOneDeliveredOnce(t, roll, post, holder, releaseOneRelayWait, "the role message's attempt to H")
+				}
+				testwait.Until(t, "the role message's owner to become H", func() (string, bool) {
+					owner, _ := releaseOneOwner(t, roll.database, post)
+					return owner, owner == holder
+				})
+				releaseOneNamedH := run.headPublishes || run.kept
+				if releaseOneNamedH {
+					requireReleaseOneParties(t, roll.database, post, []string{"user:alice", "session:" + holder}, "before the next census tick, release 1 having named H")
+				} else {
+					requireReleaseOneReads(t, head, issue, post, releaseOneSessionReader(holder), true, "the base's relay having named H")
+					requireReleaseOneParties(t, roll.database, post, []string{"user:alice", "role:" + role}, "before release 1's next census tick, the base having named H")
+					runReleaseOneCensusTick(t, roll.database)
+					requireReleaseOneParties(t, roll.database, post, []string{"user:alice", "session:" + holder}, "after release 1's census tick")
+				}
+				releaseCensus()
+				if !run.kept {
+					requireReleaseOneStatus(t, "H's answer on release 1", releaseOneCall(t, head, http.MethodPost, "/api/v1/comments/"+post+"/direct-replies",
+						releaseOneSessionAnswer(holder, "H answers the role message.", 1), agentBearer()), http.StatusCreated)
+				}
+				if attempts := releaseOneAttempts(t, roll.database, post); len(attempts) == 0 || attempts[0].Reply == nil {
+					t.Errorf("H's answer is not the attempt's reply: %+v", attempts)
+				}
+				requireReleaseOneReads(t, head, issue, post, releaseOneSessionReader(holder), true, "after H's answer")
+			})
+		}
+		t.Run("the owner check", func(t *testing.T) {
 			t.Parallel()
 			roll := newReleaseOneRoll(t, true)
-			dispatchSlots.reserve(t, 2)
-			role, holder := "r-own-"+strings.ToLower(uniqueProjectKey(t, "R")), releaseOneSessionID()
-			if !run.kept {
-				roll.listener.setRole(role, holder)
+			readings.readRoll(t, roll.database)
+			_, err := roll.database.Pool.Exec(context.Background(),
+				`insert into comments (author, body) values ('{"kind":"user","id":"alice"}', 'A comment with no owner and no mark.')`)
+			if err == nil {
+				t.Errorf("an unmarked comment with no owner was stored: the owner check took it")
 			}
-			var base, head *dispatchProcess
-			if run.headPublishes {
-				head = roll.startHead(t)
-				awaitReleaseOnePublisher(t, head, "release 1")
-				base = roll.startBase(t)
-			} else {
-				base = roll.startBase(t)
-				awaitReleaseOnePublisher(t, base, "the base")
-				head = roll.startHead(t)
-			}
-			issue := roll.makeIssue(t, base, "ROW")
-			releaseCensus := holdWorkerLeases(t, "the census ticks", roll.database, []string{docs.BlockIndexLease}, base, head)
-			hold := roll.listener.hold(func(_, key string) bool { return true })
-			post := releaseOneRoleMessage(t, roll.database, role, "A base message to the role.")
-			if owner, carriedRole := releaseOneOwner(t, roll.database, post); owner != "" || carriedRole == "" {
-				t.Fatalf("the carried comment of the role message has owner %q and mark %q, want no owner and the role's mark", owner, carriedRole)
-			}
-			requireReleaseOneReads(t, head, issue, post, releaseOneOpenViewer(), false, "with no owner")
-			requireReleaseOneReads(t, head, issue, post, releaseOneSessionReader(holder), false, "with no owner")
-			requireReleaseOneReads(t, head, issue, post, releaseOnePersonReader(), true, "with no owner")
-			runReleaseOneCensusTick(t, roll.database)
-			requireReleaseOneParties(t, roll.database, post, []string{"user:alice", "role:" + role}, "with no owner")
-
-			if run.headPublishes {
-				stop(t, base)
-			}
-			hold.Release()
-			if run.kept {
-				testwait.Until(t, "the listener to keep the role message's attempt", func() ([]releaseOneSend, bool) {
-					sends := roll.listener.sendsOf(post, "")
-					return sends, slices.ContainsFunc(sends, func(send releaseOneSend) bool { return send.kept })
-				})
-				roll.listener.setRole(role, holder)
-				requireReleaseOneStatus(t, "H's answer to the kept attempt", releaseOneCall(t, head, http.MethodPost, "/api/v1/comments/"+post+"/reply",
-					releaseOneSessionAnswer(holder, "H answers the kept role message.", 1), agentBearer()), http.StatusCreated)
-			} else {
-				requireReleaseOneDeliveredOnce(t, roll, post, holder, releaseOneRelayWait, "the role message's attempt to H")
-			}
-			testwait.Until(t, "the role message's owner to become H", func() (string, bool) {
-				owner, _ := releaseOneOwner(t, roll.database, post)
-				return owner, owner == holder
-			})
-			releaseOneNamedH := run.headPublishes || run.kept
-			if releaseOneNamedH {
-				requireReleaseOneParties(t, roll.database, post, []string{"user:alice", "session:" + holder}, "before the next census tick, release 1 having named H")
-			} else {
-				requireReleaseOneReads(t, head, issue, post, releaseOneSessionReader(holder), true, "the base's relay having named H")
-				requireReleaseOneParties(t, roll.database, post, []string{"user:alice", "role:" + role}, "before release 1's next census tick, the base having named H")
-				runReleaseOneCensusTick(t, roll.database)
-				requireReleaseOneParties(t, roll.database, post, []string{"user:alice", "session:" + holder}, "after release 1's census tick")
-			}
-			releaseCensus()
-			if !run.kept {
-				requireReleaseOneStatus(t, "H's answer on release 1", releaseOneCall(t, head, http.MethodPost, "/api/v1/comments/"+post+"/direct-replies",
-					releaseOneSessionAnswer(holder, "H answers the role message.", 1), agentBearer()), http.StatusCreated)
-			}
-			if attempts := releaseOneAttempts(t, roll.database, post); len(attempts) == 0 || attempts[0].Reply == nil {
-				t.Errorf("H's answer is not the attempt's reply: %+v", attempts)
-			}
-			requireReleaseOneReads(t, head, issue, post, releaseOneSessionReader(holder), true, "after H's answer")
-			requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 		})
-	}
-	t.Run("the owner check", func(t *testing.T) {
-		t.Parallel()
-		roll := newReleaseOneRoll(t, true)
-		_, err := roll.database.Pool.Exec(context.Background(),
-			`insert into comments (author, body) values ('{"kind":"user","id":"alice"}', 'A comment with no owner and no mark.')`)
-		if err == nil {
-			t.Errorf("an unmarked comment with no owner was stored: the owner check took it")
-		}
-		requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 	})
+	readings.require(t, len(runs)+1)
 }
 
 // ───── (14) a base reply in a moved thread after a rollback is sent once ────
@@ -2982,6 +2992,63 @@ func TestADirectPostDrainedByBothBuildsKeepsItsReferences(t *testing.T) {
 		}
 		if drainer == releaseOneHeadSender {
 			stop(t, head)
+		}
+	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
+}
+
+// ───── a release-1 attempt of a post deleted on the base is settled failed ─
+
+// TestAReleaseOneAttemptOfAPostDeletedOnTheBaseIsSettledFailedUnsent: while a base process holds
+// the outbox, release 1 opens a pending attempt to S of a direct post and of a moved post, a base
+// issue message that release 1 Retries once the base has delivered it; each post is deleted on a
+// base process, the direct post at the comment route (deleteCommentAs) and the moved post at the
+// message route (deleteMessageAs), which under the guard settle only the base's own attempts. Once
+// release 1 holds the outbox, each of its attempts is settled failed, as main's delete settles one
+// (contracts.DeletedPostDeliveryError), and S receives no frame of either post after its delete.
+func TestAReleaseOneAttemptOfAPostDeletedOnTheBaseIsSettledFailedUnsent(t *testing.T) {
+	t.Parallel()
+	roll := newReleaseOneRoll(t, true)
+	dispatchSlots.reserve(t, 2)
+	base := roll.startBase(t)
+	awaitReleaseOnePublisher(t, base, "the base")
+	head := roll.startHead(t)
+	issue := roll.makeIssue(t, base, "RDB")
+	s := releaseOneSessionID()
+	target := "session:" + s
+
+	direct := releaseOneDirectPost(t, head, s, "A release-1 direct post the base deletes before it is sent.", "steer", nil)
+	moved := releaseOneIssueMessage(t, base, issue, "A base message release 1 retries and the base deletes.", target, nil)
+	requireReleaseOneDeliveredOnce(t, roll, moved, s, releaseOneOnTime, "the base message's own attempt")
+	retry := requireReleaseOneStatus(t, "release 1's Retry of the moved post", releaseOneCall(t, head, http.MethodPost, "/api/v1/comments/"+moved+"/deliveries",
+		map[string]any{"delivery": "steer", "target": target}, asReleaseOnePerson()), http.StatusCreated)
+	pending := map[string]int{direct: 1, moved: releaseOneAnsweredAttempt(t, retry)}
+	for post, attempt := range pending {
+		if one := releaseOneAttemptOf(t, roll.database, post, target, attempt); one.State != model.DeliveryStatePending {
+			t.Fatalf("release 1's attempt %d of %s reads %s while the base holds the outbox, want pending", attempt, post, one.State)
+		}
+	}
+
+	sent := map[string]int{}
+	for post, path := range map[string]string{direct: "/api/v1/comments/" + direct, moved: "/api/v1/messages/" + moved} {
+		requireReleaseOneStatus(t, "the base's delete of "+post, releaseOneCall(t, base, http.MethodDelete, path, nil, asReleaseOnePerson()), http.StatusOK)
+		sent[post] = len(roll.listener.sendsOf(post, ""))
+	}
+	stop(t, base)
+	awaitReleaseOnePublisher(t, head, "release 1")
+	for post, attempt := range pending {
+		settled := testwait.Until(t, "release 1 holding the outbox to settle its attempt of "+post+", which the base deleted", func() (releaseOneAttempt, bool) {
+			one := releaseOneAttemptOf(t, roll.database, post, target, attempt)
+			return one, one.State != model.DeliveryStatePending
+		})
+		if settled.State != model.DeliveryStateFailed || settled.Error == nil || *settled.Error != contracts.DeletedPostDeliveryError {
+			t.Errorf("release 1 settled its attempt of %s, which the base deleted, as %+v, want it failed with %q", post, settled, contracts.DeletedPostDeliveryError)
+		}
+	}
+	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after release 1 settled the deleted posts' attempts")
+	for post, count := range sent {
+		if sends := releaseOneSendsSince(roll, post, count); len(sends) > 0 {
+			t.Errorf("S received %d frames of %s after the base deleted it: %+v", len(sends), post, sends)
 		}
 	}
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)

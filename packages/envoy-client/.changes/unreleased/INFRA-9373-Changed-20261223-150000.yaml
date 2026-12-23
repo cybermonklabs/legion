@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `DispatchClient.sessionAnswers` takes `targetedComments`, sent as `targeted_comments`, and the
+  plugins' list read and `dispatch answers` send `targeted_comments=true`, so Dispatch marks each
+  item the session's own attempt reached as targeted, a comment included. `sessionAnswersPrintedTargeted`
+  and `sessionAnswersAfterTakes` also take as targeted an unmarked item whose delivery the caller
+  recorded as received, as an older build's list leaves a moved post's comment twin or a mention.
+time: 2026-12-23T15:00:00Z
+custom:
+    Issue: INFRA-9373

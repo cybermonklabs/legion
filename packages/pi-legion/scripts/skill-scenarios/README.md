@@ -511,8 +511,8 @@ A request whose path holds a `%` that two hex digits do not follow is answered a
 A path whose escapes name bytes that are no UTF-8 is read as net/http reads it, so it names no object the capture or the run holds.
 `rebuild.ts run` gives its launcher the run's session id in `SKILL_REBUILD_SESSION_ID`, a fresh lowercase UUID, for the launcher to start its agent under (Oh My Pi's `--session-id`).
 The Dispatch stand-in answers the reads that session's plugins make of it at start as Dispatch answers a session that has asked nothing and been answered nothing: `GET /api/v1/asks/open?author_session=<id>` with no ask and `GET /api/v1/agents/<id>/answers` with no item, at the cut as at no cut.
-An answers read with one `command_outcomes=true` or `command_outcomes=false` has that same empty result: the fresh session has no accepted command outcomes.
-The real `dispatch answers` command sends `command_outcomes=true`; malformed or repeated values remain uncaptured rather than being answered as an empty list.
+An answers read with one `true` or `false` for `command_outcomes`, for `targeted_comments`, or for both has that same empty result: the fresh session has no accepted command outcome and no targeted comment.
+The plugins' read and the real `dispatch answers` command send `command_outcomes=true&targeted_comments=true`; malformed or repeated values remain uncaptured rather than being answered as an empty list.
 It logs each such read with `captured: true` and `from: "session"`, so the scorer does not count it as uncaptured.
 The same read naming any other session stays uncaptured.
 A read whose `as_of` names the case's cut is answered from the capture of the path without it, with `Dispatch-As-Of: <at>` on a 2xx or 304.

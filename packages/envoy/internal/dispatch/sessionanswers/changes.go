@@ -170,7 +170,7 @@ const cursorCheckQuery = `
 // outbox published it, so it is held to no topic: the edit of a comment a mention delivered
 // reaches only the comment's route, and a retraction a document's settlement writes reaches only
 // the ask's followers, yet either changes what a session the comment or the answer reached reads.
-// Which items are the session's is the render's to say (renderQuery, reachQuery).
+// Which items are the session's is the render's to say (renderQueries, reachQueries).
 //
 // The session's own events, the session $5 their actor, change items their payloads name only
 // through a row: a follow-up under a command's waiting notice decides the command's outcome, so a
@@ -247,7 +247,7 @@ var touchedQuery = `
 // $4 the touched asks and $5 the touched comments, each kind through the index of its events'
 // payload ids, by the types of that index's predicate: events_ask_payload_id (migration 0030),
 // events_comment_created_id, and events_message_state for the events of a message a build before
-// release 1 writes, whose id is its comment's. reached says whether the event is one of query's
+// release 1 writes, whose id is its comment's. reached says whether the event is one of the queries'
 // S1 for the session (destinationTest, with the window's start $2 and the session's topic $3). The
 // test sits in the select list, and touchedSources materializes these rows before it reads it, so
 // none of it reaches the scan, whose where clause then implies the predicate of no other partial
@@ -275,22 +275,22 @@ var touchedFilter = sourceFilter{
 	failedReceipts: ` and failed.comment_id = any($6::uuid[])`,
 }
 
-// touchedSources is the sources of query held to the touched items: $1 the session, $2 the
+// touchedSources is the sources of the queries held to the touched items: $1 the session, $2 the
 // window's start, $3 the session's topic, and $4 to $6 the touched items (touchedEvents,
 // touchedFilter). Its destination arm is the touched events that reached the session.
-func touchedSources(commandOutcomes bool) string {
+func touchedSources(reader readerFlags) string {
 	return `
 	with touched_events as materialized (
 		` + touchedEvents + `
 	), reached_by_destination as (
 		select type, id, resolution from touched_events where reached
-	), ` + itemSources(presentAnswerEvents, commandOutcomes, touchedFilter)
+	), ` + itemSources(presentAnswerEvents, reader.commandOutcomes, touchedFilter)
 }
 
-// renderStatement renders the touched items the session's list holds, as query renders its
-// window: every row query would read for a touched item, and no other.
-func renderStatement(commandOutcomes bool) string {
-	return touchedSources(commandOutcomes) + itemRows("$7", false) + itemOrder
+// renderStatement renders the touched items the session's list holds, as queries render its
+// window: every row the reader's query would read for a touched item, and no other.
+func renderStatement(reader readerFlags) string {
+	return touchedSources(reader) + itemRows("$7", false, reader) + itemOrder
 }
 
 // reachStatement lists the touched items the session reached, by kind and id: each its sources
@@ -298,8 +298,8 @@ func renderStatement(commandOutcomes bool) string {
 // words alone (itemRows). Answers and declines are a person's already (destinationTest); a comment
 // is read by its id through comments_id_text for its author. A reached item the caller may read,
 // but the list does not render, is one it no longer holds (Change.Removed).
-func reachStatement(commandOutcomes bool) string {
-	return touchedSources(commandOutcomes) + `
+func reachStatement(reader readerFlags) string {
+	return touchedSources(reader) + `
 	select x.kind, x.id
 	from (
 		select 'answer' as kind, id from answer_ids
@@ -308,18 +308,18 @@ func reachStatement(commandOutcomes bool) string {
 	) x join asks a on a.id::text = x.id` + postOwnerJoins("a", false) + `
 	where ` + readablePost("$7", false) + `
 	union all
-	select 'comment', x.id from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", false) + `
+	select 'comment', x.id
+	from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", false) + `
 	where c.author->>'kind' = 'user' and ` + readableComment("$7", false) + `
 	union all
-	select 'comment', s.id from failed_receipt_ids s join comments c on c.id::text = s.id` + postOwnerJoins("c", false) + `
+	select 'comment', s.id
+	from failed_receipt_ids s join comments c on c.id::text = s.id` + postOwnerJoins("c", false) + `
 	where c.author->>'kind' = 'user' and ` + readableComment("$7", false)
 }
 
 var (
-	renderQuery        = renderStatement(false)
-	commandRenderQuery = renderStatement(true)
-	reachQuery         = reachStatement(false)
-	commandReachQuery  = reachStatement(true)
+	renderQueries = statementsOf(renderStatement)
+	reachQueries  = statementsOf(reachStatement)
 )
 
 // Changes is session's after read: what changed in its answers since the read that took the
@@ -338,7 +338,8 @@ var (
 // read renders, and one that more than maxAfterEvents events follow up to upTo (checkCursor). It
 // reads in one repeatable-read snapshot, which every event at or below upTo is in, so the next
 // position's Unsettled names each publication this read did not see settled.
-func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, after Position, upTo int64, since time.Time, commandOutcomes bool) (Change, error) {
+func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, after Position, upTo int64, since time.Time, commandOutcomes, targetedComments bool) (Change, error) {
+	reader := readerFlags{commandOutcomes: commandOutcomes, targetedComments: targetedComments}
 	upTo = max(upTo, after.ID)
 	var change Change
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
@@ -356,7 +357,7 @@ func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session
 		if touched.empty() {
 			return nil
 		}
-		change.Changed, change.Removed, err = renderTouched(ctx, tx, viewer, session, since, touched, commandOutcomes)
+		change.Changed, change.Removed, err = renderTouched(ctx, tx, viewer, session, since, touched, reader)
 		return err
 	})
 	if err != nil {
@@ -448,8 +449,8 @@ func readTouched(ctx context.Context, tx pgx.Tx, session string, after Position,
 	return touched, nil
 }
 
-// renderTouched renders touched as List does (renderQuery) and names each touched item the session
-// reached that the render left out (reachQuery), in kind and id order (compareRefs).
+// renderTouched renders touched as List does (renderQueries) and names each touched item the
+// session reached that the render left out (reachQueries), in kind and id order (compareRefs).
 //
 // Both statements run under their generic plans, for the transaction alone (plan_cache_mode
 // force_generic_plan): planning the render costs several times running it for a few touched
@@ -457,11 +458,8 @@ func readTouched(ctx context.Context, tx pgx.Tx, session string, after Position,
 // runs, and for every run after them where it prices the generic plan dearer than the plans made
 // for the values. With the generic plan a connection plans each statement once. That plan reads
 // the touched items by their ids (TestAnAfterReadRendersTheTouchedItemsByTheirIDs).
-func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session string, since time.Time, touched touchedItems, commandOutcomes bool) ([]model.SessionAnswer, []model.SessionAnswerRef, error) {
-	render, reach := renderQuery, reachQuery
-	if commandOutcomes {
-		render, reach = commandRenderQuery, commandReachQuery
-	}
+func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session string, since time.Time, touched touchedItems, reader readerFlags) ([]model.SessionAnswer, []model.SessionAnswerRef, error) {
+	render, reach := renderQueries.of(reader), reachQueries.of(reader)
 	arguments := []any{
 		session, since, contracts.LegacyAgentSubject(session),
 		touched.asks, touched.comments, uuids(touched.comments),

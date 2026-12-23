@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1695,13 +1696,19 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 // Its joins to issues and artifacts are lateral probes by key (nodeLoader).
 //
 // A comment of no issue and no document, a post of a direct conversation or a carried post to a
-// role, is kept by its owner row's party rule (directPostParty), not by the parties its node
-// stores, which a base process writes with none; the confirmed successors ctx carries
-// (WithConfirmedSuccessorOf) are that rule's.
+// role, is kept by its owner row, not by the parties its node stores, which a base process writes
+// with none: first main's sight rule of its conversation held as a message, for the credential who
+// carries (directPostSight), then its party rule (directPostParty), whose confirmed successors ctx
+// carries (WithConfirmedSuccessorOf).
 func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	person, session := directPostReader(who)
+	credential, err := directPostSightCredential(who)
+	if err != nil {
+		return err
+	}
 	storedJoin, storedColumns := storedNode("comment", "c.id::text")
 	rows, err := q.Query(ctx, `
+		with direct_post_sight as materialized (select `+access.ResolveArgumentSQL("$6")+` as viewer)
 		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), c.body,
 		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+documentColumns("doc")+`,
 		       case when c.anchor->>'artifact_id' is not null then `+anchorVersion("c")+` else c.written_version end,
@@ -1714,8 +1721,9 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 			from artifacts doc where doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id) limit 1
 		) doc on true
 		`+storedJoin+`
-		where c.id::text = any($1) and `+VisibleKind("comment", "c.id::text", "$2")+` and `+directPostParty("c", "$3", "$4", "$5"),
-		ids, VisibilityArg(who), person, session, confirmedSuccessorsOf(ctx))
+		where c.id::text = any($1) and `+VisibleKind("comment", "c.id::text", "$2")+`
+		  and `+directPostSight("c", "$6", "(select viewer from direct_post_sight)")+` and `+directPostParty("c", "$3", "$4", "$5"),
+		ids, VisibilityArg(who), person, session, confirmedSuccessorsOf(ctx), credential)
 	if err != nil {
 		return fmt.Errorf("load comment nodes: %w", err)
 	}

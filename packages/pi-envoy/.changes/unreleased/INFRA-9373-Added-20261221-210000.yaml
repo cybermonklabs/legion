@@ -8,7 +8,13 @@ body: |-
   its BTW answer and its take record name the post as a message's do, and the list of people's
   answers holds such a post back while it is untaken or withdrawn by Stop. A comment's answer goes
   to `POST /api/v1/comments/{id}/direct-replies` when its frame names the session as the post's
-  owner or names no owner, and to the comment reply route otherwise.
+  owner or names no owner, and to the comment reply route otherwise. The list of people's answers
+  is read with `targeted_comments=true`, and the take of every Dispatch delivery, a comment that
+  mentions the session on an issue or a document included, is recorded by its post's id, as a
+  card, a BTW answer or a turn. Each delivery the session receives is recorded in the session file
+  (`envoy-dispatch-delivery-received`), so an item the list does not mark targeted, as a process
+  of an older build lists a moved post's comment twin or a mention, is held back while its
+  delivery is untaken and left out after Stop withdrew it.
 time: 2026-12-21T21:00:00Z
 custom:
     Issue: INFRA-9373

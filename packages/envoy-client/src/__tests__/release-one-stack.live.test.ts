@@ -9,7 +9,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait";
 import type { SQL } from "bun";
 import { z } from "zod";
-import type { Cleanup } from "../../../pi-shared/test/omp-harness";
+import type { Block, Cleanup } from "../../../pi-shared/test/omp-harness";
 import {
   type DispatchCliLive,
   type DispatchRun,
@@ -30,15 +30,18 @@ import {
   useEnvoyStackDirectory,
 } from "../../test/envoy-stack";
 import {
+  answersListsIn,
   buildClaudePlugin,
   type ClaudeSession,
   captureFrames,
+  currentAnswers,
   DISPATCH_MODEL_LABEL,
   dispatchCommandBin,
   type FrameCapture,
   framesOf,
   isMessageRoute,
   type ListenerIdentity,
+  type ModelTurn,
   newestText,
   type OmpSession,
   publishForgedPost,
@@ -46,26 +49,30 @@ import {
   type RecordingProxy,
   type SessionStack,
   type StubModel,
+  sessionStartList,
   shellStep,
   startClaudeSession,
   startListenerIdentity,
   startOmpSession,
   startRecordingProxy,
   startStubModel,
+  timesIn,
   watchAgentStream,
 } from "../../test/release-one-stack";
 
 // Release 1's checks on a local stack, with real sessions where only real sessions show the step:
 // a Dispatch server of this checkout on a database of its own, cookie identity with dev sign-in,
 // the stack's NATS and the real Envoy listener, which takes Dispatch's sends on an identity of the
-// test's own issuer; real Oh My Pi sessions with this checkout's pi-envoy (A, B, C, S, T) and real
-// Claude Code sessions with this checkout's claude-envoy (S2, U, S3), every model turn answered by
-// one stand-in, Dispatch's own Rewrite and Define calls among them. Each session, and every
-// `dispatch` command a row runs, reaches Dispatch through a recording proxy; Dispatch reaches the
-// listener through another, which can hold one post's send; and every frame stored on a session's
-// subject is captured, so a row reads the routes its posts and answers took and the frames its
-// sessions were sent. The rows are the c-agent-mention, c-direct-post, c-one-frame-family and
-// c-message-acts checks of release 1's Verification, each titled by its check. The runner
+// test's own issuer; real Oh My Pi sessions with this checkout's pi-envoy (A, B, C, S, T, S5) and
+// real Claude Code sessions with this checkout's claude-envoy (S2, U, S3), every model turn
+// answered by one stand-in, Dispatch's own Rewrite and Define calls among them. Each session, and
+// every `dispatch` command a row runs, reaches Dispatch through a recording proxy; Dispatch reaches
+// the listener through another, which can hold one post's send; and every frame stored on a
+// session's subject is captured, so a row reads the routes its posts and answers took, the frames
+// its sessions were sent and the lists of people's answers each session's model read. The rows
+// that need the base build beside release 1 run on stacks of their own whose first process is the
+// base. The rows are the c-agent-mention, c-direct-post, c-one-frame-family and c-message-acts
+// checks of release 1's Verification and c-rollout's step 18, each titled by its check. The runner
 // (scripts/release-one-stack-run.sh) gives the file the base build, the built web app and the
 // contracts the browser step's child loads.
 
@@ -103,9 +110,24 @@ const BASE_ANSWER_LIMIT_MS = 120_000;
 /** How long the stack's start, its sessions' among them, may take. */
 const SETUP_LIMIT_MS = 600_000;
 
+/** How long a row on a stack of its own whose first process is the base may take: it starts that
+ *  stack, release 1 beside the base and a session, and runs three rounds of posts on it. */
+const BASE_FIRST_LIMIT_MS = 600_000;
+
+/** The row of c-rollout's step 18, by the title Verification names it with. */
+const STEP_18_ROW =
+  "c-rollout: a release-1 plugin reading a base process holds and drops the base's unmarked posts it received";
+
+/** A v1 or v2 read of a session's answers. */
+const ANSWERS_ROUTE = /^\/api\/v[12]\/agents\/[^/]+\/answers$/;
+
+/** The stand-in's answer to a turn a Stop ended. */
+const STOPPED: readonly Block[] = [{ type: "text", text: "Stopped." }];
+
 const directories = useDispatchCliDirectories();
 const envoyDirectory = useEnvoyStackDirectory();
 const baseDirectory = useDispatchStackDirectory();
+const rolloutDirectory = useDispatchStackDirectory();
 const scratch = temporaryDirectory("release-one-stack");
 const dispatchServer = useDispatchServerBuild();
 
@@ -126,6 +148,11 @@ describe.skipIf(!enabled)("release 1 on a local stack with real sessions", () =>
   }
   /** The sends the envoy proxy holds, by a text their body holds. */
   const heldSends = new Map<string, HeldSend>();
+  /** A request a proxy holds until a row lets it go, with what the proxy then does. */
+  interface Gate<T> {
+    readonly promise: Promise<T>;
+    resolve(value: T): void;
+  }
   let model: StubModel | undefined;
   let frames: FrameCapture | undefined;
   let sessionStack: SessionStack | undefined;
@@ -341,6 +368,213 @@ describe.skipIf(!enabled)("release 1 on a local stack with real sessions", () =>
     });
   }
 
+  const stand = (): StubModel => running(model, "the stand-in model");
+
+  const RoleAnswer = z.object({ holder: z.string().optional() });
+
+  /** Has `s` take `claimed` with its `envoy_role_set` tool, as a session that claims a role does,
+   *  and resolves once the listener names `s` the role's holder. */
+  async function claimRole(s: OmpSession, claimed: string): Promise<void> {
+    const asked = `Claim role ${claimed}.`;
+    stand().answer((turn) =>
+      turn.label === s.label && !turn.afterTool && newestText(turn).includes(asked)
+        ? [
+            {
+              type: "tool_use",
+              name: "envoy_role_set",
+              input: { i: "Claiming the role", role: claimed },
+            },
+          ]
+        : undefined
+    );
+    s.send({ type: "prompt", message: asked });
+    const listener = running(envoy, "the Envoy stack").envoyUrl;
+    await until(`${s.label} to hold ${claimed}`, async () => {
+      const answer = await fetch(`${listener}/v1/roles/${encodeURIComponent(claimed)}`);
+      return answer.ok && RoleAnswer.parse(await answer.json()).holder === s.sid;
+    });
+  }
+
+  /** `label`'s requests to the stand-in since `mark`, the stand-in's count of requests then. */
+  const turnsOf = (label: string, mark: number): ModelTurn[] =>
+    stand()
+      .turns.slice(mark)
+      .filter((turn) => turn.label === label);
+
+  /** The first of `label`'s requests since `mark` that `body` started: the request of the turn
+   *  that takes the post, as its card or as its own turn. */
+  const takingTurn = (label: string, mark: number, body: string): Promise<ModelTurn> =>
+    until(`the request of ${label} that takes "${body}"`, () =>
+      turnsOf(label, mark).find((turn) => newestText(turn).includes(body))
+    );
+
+  /** Fails, naming `what`, where a list of people's answers in any of `turns` holds `body`. */
+  function expectNotListed(turns: readonly ModelTurn[], body: string, what: string): void {
+    const listing = turns.flatMap((turn, at) =>
+      answersListsIn(turn).some((list) => list.includes(body)) ? [at] : []
+    );
+    expect(
+      listing,
+      `${what}: the places, among ${turns.length} requests, whose lists hold it`
+    ).toEqual([]);
+  }
+
+  /** Starts a turn of `s` on a prompt of its own once `s` is settled, and resolves with that
+   *  turn's first request, whose list is the one `s`'s model reads next. */
+  async function promptedTurn(s: OmpSession, prompt: string): Promise<ModelTurn> {
+    await s.settled();
+    const said = `${prompt} ${randomUUID()}`;
+    const mark = stand().turns.length;
+    s.send({ type: "prompt", message: said });
+    return until(`${s.label}'s turn on "${said}"`, () =>
+      turnsOf(s.label, mark).find((turn) => !turn.afterTool && newestText(turn).includes(said))
+    );
+  }
+
+  /** Runs `during` while `s` runs a turn whose first request the stand-in holds, with the turn's
+   *  id as `s`'s live view names it (a Stop names that id), then lets the stand-in answer that
+   *  request with `release`. */
+  async function withHeldTurn<T>(
+    s: OmpSession,
+    release: readonly Block[],
+    during: (turnId: string) => Promise<T>
+  ): Promise<T> {
+    const prompt = `Hold this turn ${randomUUID()}`;
+    const gate = Promise.withResolvers<void>();
+    stand().answer(async (turn) => {
+      if (turn.label !== s.label || turn.afterTool || !newestText(turn).includes(prompt)) {
+        return undefined;
+      }
+      await gate.promise;
+      return release;
+    });
+    const view = await watchAgentStream(running(envoy, "the Envoy stack").natsUrl, s.sid);
+    try {
+      await s.settled();
+      s.send({ type: "prompt", message: prompt });
+      const turnId = await until(`${s.label}'s held turn on its live view`, () =>
+        view.runningTurn()
+      );
+      return await during(turnId);
+    } finally {
+      gate.resolve();
+      await view.stop();
+    }
+  }
+
+  /** Resolves once a frame of `post` is stored on `sid`'s subject: its delivery reached it. */
+  const deliveredTo = (sid: string, post: string): Promise<true> =>
+    until(`a frame of ${post} on ${sid}'s subject`, () =>
+      framesOf(running(frames, "the frame capture"), sid, post).length > 0 ? true : undefined
+    );
+
+  /** A person's post on the stack's issue that mentions `target` in steer, which a session shows
+   *  as a card. */
+  const mentionOf = (target: string, body: string): Promise<Post> =>
+    live.asPerson<Post>("POST", `/api/v1/issues/${issue}/comments`, {
+      body,
+      mentions: [{ target }],
+      delivery: "steer",
+    });
+
+  /** A person's request at one Dispatch process, as JSON. */
+  type PersonRequest = <T>(method: string, route: string, body?: unknown) => Promise<T>;
+
+  /** A person's requests at a process of a stack with header identity (`X-Dispatch-User`), as
+   *  the base-first stacks' processes take a person. */
+  const personAt =
+    (url: string): PersonRequest =>
+    async <T>(method: string, route: string, body?: unknown): Promise<T> => {
+      const answer = await fetch(`${url}${route}`, {
+        method,
+        headers: { "Content-Type": "application/json", "X-Dispatch-User": PERSON },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      const text = await answer.text();
+      if (!answer.ok) throw new Error(`${method} ${url}${route}: ${answer.status} ${text}`);
+      return (text === "" ? undefined : JSON.parse(text)) as T;
+    };
+
+  /** Makes `project` and an issue in it, in progress, as a person, and resolves with its key. */
+  async function issueAt(person: PersonRequest, project: string, title: string): Promise<string> {
+    await person("POST", "/api/v1/projects", { key: project, name: `${project} project` });
+    const { key } = z.object({ key: z.string() }).parse(
+      await person("POST", "/api/v1/issues", {
+        project,
+        title,
+        force: true,
+        spec: "# Design\n\nThe design, as it stands.\n",
+      })
+    );
+    await person("PATCH", `/api/v1/issues/${key}`, { status: "in_progress" });
+    return key;
+  }
+
+  const CreatedPost = z.object({ id: z.string() });
+  const StopAnswer = z.object({ outcome: z.string(), withdrawn: z.array(z.string()).optional() });
+
+  const AnswerItem = z.object({
+    id: z.string(),
+    kind: z.string(),
+    targeted: z.boolean().optional(),
+  });
+  type AnswerItem = z.infer<typeof AnswerItem>;
+
+  /** The items of `sid`'s answers a person reads at `person`'s process with `query`. */
+  const answersOf = async (
+    person: PersonRequest,
+    sid: string,
+    query: string
+  ): Promise<AnswerItem[]> =>
+    z
+      .object({ items: z.array(AnswerItem).nullish() })
+      .parse(await person("GET", `/api/v1/agents/${encodeURIComponent(sid)}/answers?${query}`))
+      .items ?? [];
+
+  function baseBinary(): string {
+    if (DISPATCH_BASE_BINARY === undefined || DISPATCH_BASE_BINARY === "") {
+      throw new Error(
+        "DISPATCH_BASE_BINARY names no base build; the runner prepares and exports it"
+      );
+    }
+    return DISPATCH_BASE_BINARY;
+  }
+
+  /**
+   * Starts a stack of its own whose first process is `binary`, a base build, so the base takes the
+   * outbox's publisher hold, which the first process keeps until it ends, and resolves once it took
+   * it. The base reaches the listener at `listenerUrl` and runs on the stack's NATS, which a Stop
+   * goes over. Release 1 joins it with `startProcess`.
+   */
+  async function startBaseFirst(
+    work: string,
+    binary: string,
+    listenerUrl: string
+  ): Promise<DispatchStack> {
+    const base = await startDispatchStack({
+      work,
+      binary,
+      nats: running(envoy, "the Envoy stack").natsUrl,
+      ...(DISPATCH_RELEASE_ONE_WEB_DIST === undefined || DISPATCH_RELEASE_ONE_WEB_DIST === ""
+        ? {}
+        : { webDist: DISPATCH_RELEASE_ONE_WEB_DIST }),
+      env: {
+        ENVOY_URL: listenerUrl,
+        ENVOY_ACCOUNT_TOKEN_FILE: running(identity, "the listener identity").tokenFile,
+        DISPATCH_SIGNING_KEY: fixtureSecret("sig"),
+      },
+    });
+    try {
+      await until("the base to take the outbox's publisher hold", () =>
+        readFileSync(base.log, "utf8").includes("dispatch outbox: took the publisher hold")
+      );
+    } catch (error) {
+      await base.stop();
+      throw error;
+    }
+    return base;
+  }
+
   beforeAll(async () => {
     useRowGuard(SETUP_LIMIT_MS);
     if (LEGION_TEST_OMP === undefined || LEGION_TEST_OMP === "") {
@@ -357,13 +591,14 @@ describe.skipIf(!enabled)("release 1 on a local stack with real sessions", () =>
     answerDirectPosts(model);
     answerRewriteAndDefine(model);
     const listenerUrl = envoy.envoyUrl;
-    envoyProxy = startRecordingProxy(
-      () => listenerUrl,
-      ({ path: route, body }) =>
+    envoyProxy = startRecordingProxy(() => listenerUrl, {
+      before: ({ path: route, body }) =>
         route === "/v1/messages/send"
-          ? [...heldSends].find(([text]) => body.includes(text))?.[1].promise
-          : undefined
-    );
+          ? [...heldSends]
+              .find(([text]) => body.includes(text))?.[1]
+              .promise.then(() => "forward" as const)
+          : undefined,
+    });
     stack = await startDispatchStack({
       work: directories.stack,
       server: await dispatchServer(),
@@ -421,19 +656,7 @@ describe.skipIf(!enabled)("release 1 on a local stack with real sessions", () =>
         `B's dispatch claim exited ${claimed.code}: ${claimed.stderr}${claimed.stdout}`
       );
     }
-    const holder = session("C");
-    model.answer((turn) =>
-      turn.label === "C" && !turn.afterTool && newestText(turn).includes(`Claim role ${role}.`)
-        ? [{ type: "tool_use", name: "envoy_role_set", input: { i: "Claiming the role", role } }]
-        : undefined
-    );
-    holder.send({ type: "prompt", message: `Claim role ${role}.` });
-    const listener = envoy.envoyUrl;
-    const RoleAnswer = z.object({ holder: z.string().optional() });
-    await until(`C to hold ${role}`, async () => {
-      const answer = await fetch(`${listener}/v1/roles/${encodeURIComponent(role)}`);
-      return answer.ok && RoleAnswer.parse(await answer.json()).holder === holder.sid;
-    });
+    await claimRole(session("C"), role);
   }, SETUP_LIMIT_MS);
 
   afterAll(async () => {
@@ -1008,6 +1231,184 @@ describe.skipIf(!enabled)("release 1 on a local stack with real sessions", () =>
     expectNoMessageRoute(mark, "the forged frame");
   });
 
+  // c-direct-post: the takes and the list of people's answers each session's model reads.
+
+  test("c-direct-post: in S's next turn its model's list holds the issue post S had as a card and the direct post S took as its turn, each once", async () => {
+    const mark = recordedSince(0).length;
+    const s = session("S");
+    await s.settled();
+    const cardMark = stand().turns.length;
+    const cardBody = `The rollout dashboard moved ${randomUUID()}`;
+    await mentionOf(`session:${s.sid}`, cardBody);
+    await takingTurn("S", cardMark, cardBody);
+    await s.settled();
+    const turnBody = `Is the rollout done ${randomUUID()}`;
+    const post = await directPost(s.sid, { body: turnBody });
+    await answerOfAttempt(post.id, `session:${s.sid}`);
+    expect((await attemptsOf(post.id))[0]?.accepted_at).not.toBeNull();
+
+    const next = await promptedTurn(s, "Go on with the rollout.");
+
+    const list = currentAnswers(next);
+    expect(
+      timesIn(list, cardBody),
+      `the issue post S had as a card, in S's next list:\n${list}`
+    ).toBe(1);
+    expect(
+      timesIn(list, turnBody),
+      `the direct post S took as its turn, in S's next list:\n${list}`
+    ).toBe(1);
+    expectNoMessageRoute(mark, "S's takes");
+  });
+
+  test("c-direct-post: S2's (Claude Code) session-start list holds the direct post S2 took and the issue post S2 showed as a card, each once", async () => {
+    const mark = recordedSince(0).length;
+    const s2 = running(claude.get("S2"), "Claude Code session S2");
+    const turnBody = `Is the canary still green ${randomUUID()}`;
+    const post = await directPost(s2.sid, { body: turnBody });
+    await answerOfAttempt(post.id, `session:${s2.sid}`);
+    expect((await attemptsOf(post.id))[0]?.accepted_at).not.toBeNull();
+    const cardMark = stand().turns.length;
+    const cardBody = `The canary alert moved ${randomUUID()}`;
+    await mentionOf(`session:${s2.sid}`, cardBody);
+    await until("S2's card of the issue post", () =>
+      turnsOf("S2", cardMark).some((turn) =>
+        JSON.stringify(turn.request.body.messages ?? null).includes(cardBody)
+      )
+    );
+
+    await s2.end();
+    const listener = running(envoy, "the Envoy stack").envoyUrl;
+    await until("S2 to leave the listener", async () => {
+      const answer = await fetch(`${listener}/v1/registry/${encodeURIComponent(s2.sid)}`);
+      return answer.status === 404;
+    });
+    const startMark = stand().turns.length;
+    const resumed = await startClaudeSession(
+      running(LEGION_TEST_CLAUDE, "LEGION_TEST_CLAUDE"),
+      plugin,
+      "S2",
+      s2.sid,
+      running(sessionStack, "the session stack"),
+      cleanup,
+      s2
+    );
+    claude.set("S2", resumed);
+
+    const list = await until("S2's session-start list in its first request after the start", () =>
+      turnsOf("S2", startMark)
+        .map(sessionStartList)
+        .find((found) => found !== undefined)
+    );
+    expect(
+      timesIn(list, turnBody),
+      `the direct post S2 took, in its session-start list:\n${list}`
+    ).toBe(1);
+    expect(
+      timesIn(list, cardBody),
+      `the issue post S2 showed as a card, in its session-start list:\n${list}`
+    ).toBe(1);
+    expectNoMessageRoute(mark, "S2's takes");
+  });
+
+  test("c-direct-post: S's model list holds a post out until S takes it or Stop withdraws it, lists none beside the turn that takes it, and drops the withdrawn ones", async () => {
+    const mark = recordedSince(0).length;
+    const s = session("S");
+    const queuedTake = async (id: string): Promise<void> => {
+      await until(
+        "S's take of the direct post into its queue",
+        async () => (await attemptsOf(id))[0]?.accepted_at ?? undefined
+      );
+    };
+
+    await s.settled();
+    const takeMark = stand().turns.length;
+    const takenBody = `Check the canary too ${randomUUID()}`;
+    const mentionBody = `The canary runbook moved ${randomUUID()}`;
+    // The turn's first request takes a step once both posts reached S, so S asks the model again
+    // while the issue post's card waits for the turn to end.
+    await withHeldTurn(s, [shellStep("omp", "true")], async () => {
+      const taken = await directPost(s.sid, { body: takenBody });
+      await queuedTake(taken.id);
+      const mention = await mentionOf(`session:${s.sid}`, mentionBody);
+      await deliveredTo(s.sid, mention.id);
+    });
+    const takesPost = await takingTurn("S", takeMark, takenBody);
+    const takesCard = await takingTurn("S", takeMark, mentionBody);
+    const turns = turnsOf("S", takeMark);
+    expectNotListed(
+      turns.slice(0, turns.indexOf(takesPost) + 1),
+      takenBody,
+      "the direct post that arrived while S ran a turn, before and beside the turn that takes it"
+    );
+    expectNotListed(
+      turns.slice(0, turns.indexOf(takesCard) + 1),
+      mentionBody,
+      "the issue post whose attempt reached S, while its card waited and beside the turn the card starts"
+    );
+    expect(
+      turns.indexOf(takesCard),
+      "S's requests before the issue post's card, the first of which S sent before the posts"
+    ).toBeGreaterThan(1);
+
+    await s.settled();
+    const stopMark = stand().turns.length;
+    const withdrawnBody = `Withdraw this queued post ${randomUUID()}`;
+    const droppedBody = `The canary owner changed ${randomUUID()}`;
+    await withHeldTurn(s, STOPPED, async (turnId) => {
+      const withdrawn = await directPost(s.sid, { body: withdrawnBody });
+      answered.add(withdrawn.id);
+      await queuedTake(withdrawn.id);
+      const dropped = await mentionOf(`session:${s.sid}`, droppedBody);
+      await deliveredTo(s.sid, dropped.id);
+      const stopped = StopAnswer.parse(
+        await live.asPerson("POST", `/api/v2/agents/${encodeURIComponent(s.sid)}/interrupts`, {
+          turn_id: turnId,
+        })
+      );
+      expect(stopped, "the Stop, which withdraws the queued direct post and no card").toEqual({
+        outcome: "stopped",
+        withdrawn: [withdrawn.id],
+      });
+    });
+    await promptedTurn(s, "What is left of the rollout?");
+    const later = turnsOf("S", stopMark);
+    expectNotListed(later, withdrawnBody, "the direct post Stop withdrew, at every later request");
+    expectNotListed(
+      later,
+      droppedBody,
+      "the issue post whose card waited behind the turn Stop ended, at every later request"
+    );
+    expectNoMessageRoute(mark, "S's model list");
+  });
+
+  test("c-direct-post: a direct post to S that carries a command shows the command's outcome on its item in S's model list, for a command that ran and one that was refused", async () => {
+    const mark = recordedSince(0).length;
+    const s = session("S");
+    const marker = randomUUID();
+    const outcomeOf = (id: string, outcome: string): Promise<true> =>
+      until(`the command post ${id} to record ${outcome}`, async () =>
+        (await attemptsOf(id))[0]?.command_outcome === outcome ? true : undefined
+      );
+
+    await s.settled();
+    const ran = await directPost(s.sid, { body: `!echo ran-${marker}` });
+    await outcomeOf(ran.id, "ran");
+    const refused = await directPost(s.sid, { body: `/model standin/no-such-model-${marker}` });
+    await outcomeOf(refused.id, "refused");
+
+    const next = await promptedTurn(s, "Say what the commands did.");
+
+    const list = currentAnswers(next);
+    expect(list, "S's next list, which shows the command that ran with its outcome").toContain(
+      `Command history ${ran.id}, on no issue · outcome: ran`
+    );
+    expect(list, "S's next list, which shows the refused command with its outcome").toContain(
+      `Command history ${refused.id}, on no issue · outcome: refused`
+    );
+    expectNoMessageRoute(mark, "the command posts");
+  });
+
   // c-one-frame-family: every targeted delivery a session is sent is a comment frame.
 
   test("c-one-frame-family: each kind of targeted delivery reaches its session as a comment frame and is answered at its route", async () => {
@@ -1296,16 +1697,11 @@ describe.skipIf(!enabled)("release 1 on a local stack with real sessions", () =>
   // release, which takes the outbox's publisher hold, and the head beside it on its database.
 
   test("c-one-frame-family: S3 (Claude Code) answers a direct message a base process sent as a message frame at the head's message reply route", async () => {
-    if (DISPATCH_BASE_BINARY === undefined || DISPATCH_BASE_BINARY === "") {
-      throw new Error(
-        "DISPATCH_BASE_BINARY names no base build; the runner prepares and exports it"
-      );
-    }
     const listener = running(envoy, "the Envoy stack");
     const head = await dispatchServer();
     const base = await startDispatchStack({
       work: baseDirectory,
-      binary: DISPATCH_BASE_BINARY,
+      binary: baseBinary(),
       ...(DISPATCH_RELEASE_ONE_WEB_DIST === undefined || DISPATCH_RELEASE_ONE_WEB_DIST === ""
         ? {}
         : { webDist: DISPATCH_RELEASE_ONE_WEB_DIST }),
@@ -1375,4 +1771,196 @@ describe.skipIf(!enabled)("release 1 on a local stack with real sessions", () =>
       await base.stop();
     }
   });
+
+  // c-rollout step 18: a session of release 1 reading its answers from a base process.
+
+  test(
+    STEP_18_ROW,
+    async () => {
+      useRowGuard(BASE_FIRST_LIMIT_MS);
+      const ompBinary = running(LEGION_TEST_OMP, "LEGION_TEST_OMP");
+      const listener = running(envoy, "the Envoy stack");
+      const head = await dispatchServer();
+      const local: Cleanup = [];
+      // A send the base makes whose body holds a key here waits at the proxy until it is let go;
+      // `reached` names each key a send has waited on.
+      const held = new Map<string, Gate<"forward" | "drop">>();
+      const reached = new Set<string>();
+      try {
+        const baseListener = startRecordingProxy(() => listener.envoyUrl, {
+          before: ({ path: route, body }) => {
+            if (route !== "/v1/messages/send") return undefined;
+            const found = [...held].find(([marker]) => body.includes(marker));
+            if (found === undefined) return undefined;
+            reached.add(found[0]);
+            return found[1].promise;
+          },
+        });
+        local.push(() => baseListener.stop());
+        const base = await startBaseFirst(rolloutDirectory, baseBinary(), baseListener.url);
+        local.push(() => base.stop());
+        const release1Process = await base.startProcess({
+          binary: head,
+          env: { ENVOY_URL: listener.envoyUrl },
+        });
+        const atBase = personAt(base.url);
+        const release1 = personAt(release1Process.url);
+        const rolloutIssue = await issueAt(release1, "ROLL", "Roll release 1 out beside the base");
+        // S5 reads its answers from the base and sends every other request to release 1.
+        const s5Proxy = startRecordingProxy(({ method, path: route }) =>
+          method === "GET" && ANSWERS_ROUTE.test(route) ? base.url : release1Process.url
+        );
+        local.push(() => s5Proxy.stop());
+        const s5 = await startOmpSession(
+          ompBinary,
+          "S5",
+          {
+            ...running(sessionStack, "the session stack"),
+            dispatchUrl: s5Proxy.url,
+            token: base.token,
+          },
+          local
+        );
+
+        interface RolloutPost {
+          readonly name: string;
+          readonly id: string;
+          readonly body: string;
+        }
+        /** The three posts a base lists unmarked during the rollout, each delivered to S5. */
+        const rolloutPosts = async (round: string): Promise<RolloutPost[]> => {
+          const twinBody = `A base note on the rollout ${round} ${randomUUID()}`;
+          const twin = CreatedPost.parse(
+            await atBase("POST", `/api/v1/issues/${rolloutIssue}/messages`, {
+              body: twinBody,
+              target: `session:${s5.sid}`,
+              delivery: "steer",
+            })
+          );
+          const mentionBody = `A release-1 note on the rollout ${round} ${randomUUID()}`;
+          const mention = CreatedPost.parse(
+            await release1("POST", `/api/v1/issues/${rolloutIssue}/comments`, {
+              body: mentionBody,
+              mentions: [{ target: `session:${s5.sid}` }],
+              delivery: "steer",
+            })
+          );
+          const severalBody = `A note for two sessions on the rollout ${round} ${randomUUID()}`;
+          const several = CreatedPost.parse(
+            await release1("POST", `/api/v1/issues/${rolloutIssue}/comments`, {
+              body: severalBody,
+              mentions: [{ target: `session:${s5.sid}` }, { target: `session:${randomUUID()}` }],
+              delivery: "steer",
+            })
+          );
+          const posts = [
+            { name: "the moved issue post's comment twin", id: twin.id, body: twinBody },
+            {
+              name: "the release-1 issue post that mentions S5",
+              id: mention.id,
+              body: mentionBody,
+            },
+            { name: "the mirrored post with several mentions", id: several.id, body: severalBody },
+          ];
+          for (const post of posts) await deliveredTo(s5.sid, post.id);
+          return posts;
+        };
+
+        await s5.settled();
+        const takeMark = stand().turns.length;
+        // The turn's first request takes a step once the posts reached S5, so S5 asks the model
+        // again while their deliveries wait for the turn to end.
+        const taken = await withHeldTurn(s5, [shellStep("omp", "true")], () =>
+          rolloutPosts("taken")
+        );
+        for (const post of taken) await takingTurn("S5", takeMark, post.body);
+        const turns = turnsOf("S5", takeMark);
+        for (const post of taken) {
+          const takes = turns.findIndex((turn) => newestText(turn).includes(post.body));
+          expectNotListed(
+            turns.slice(0, takes + 1),
+            post.body,
+            `${post.name}, while its delivery is untaken and beside the turn that takes it`
+          );
+        }
+        const issuePost = taken[1]?.body ?? "";
+        expect(
+          turns.findIndex((turn) => newestText(turn).includes(issuePost)),
+          "S5's requests before the release-1 issue post's card, the first of which S5 sent before the posts"
+        ).toBeGreaterThan(1);
+
+        await s5.settled();
+        const stopMark = stand().turns.length;
+        const withdrawn = await withHeldTurn(s5, STOPPED, async (turnId) => {
+          const posts = await rolloutPosts("withdrawn");
+          const stopped = StopAnswer.parse(
+            await release1("POST", `/api/v2/agents/${encodeURIComponent(s5.sid)}/interrupts`, {
+              turn_id: turnId,
+            })
+          );
+          expect(stopped.outcome, "the Stop of S5's turn").toBe("stopped");
+          return posts;
+        });
+        await promptedTurn(s5, "What is left of the rollout?");
+        const later = turnsOf("S5", stopMark);
+        for (const post of withdrawn) {
+          expectNotListed(later, post.body, `${post.name}, once a stop withdrew it`);
+        }
+
+        const unreceived = randomUUID();
+        const gate = Promise.withResolvers<"forward" | "drop">();
+        held.set(unreceived, gate);
+        const fourthBody = `A fourth note on the rollout ${unreceived}`;
+        const fourth = CreatedPost.parse(
+          await release1("POST", `/api/v1/issues/${rolloutIssue}/comments`, {
+            body: fourthBody,
+            mentions: [{ target: `session:${s5.sid}` }],
+            delivery: "steer",
+          })
+        );
+        await until("the base's send of the fourth post, held before the listener", () =>
+          reached.has(unreceived) ? true : undefined
+        );
+        const shown = await promptedTurn(s5, "Read what people wrote.");
+        const list = currentAnswers(shown);
+        expect(
+          timesIn(list, fourthBody),
+          `the post whose delivery S5 has not received, shown as a mention:\n${list}`
+        ).toBeGreaterThan(0);
+        expect(
+          framesOf(running(frames, "the frame capture"), s5.sid, fourth.id),
+          "the frames of the fourth post on S5's subject"
+        ).toEqual([]);
+        gate.resolve("forward");
+
+        const listed = await answersOf(
+          atBase,
+          s5.sid,
+          "command_outcomes=true&targeted_comments=true"
+        );
+        for (const post of [
+          ...taken,
+          { name: "the fourth post", id: fourth.id, body: fourthBody },
+        ]) {
+          expect(
+            listed
+              .filter((item) => item.id === post.id && item.kind === "comment")
+              .map((item) => item.targeted === true),
+            `the base's listing of ${post.name}, which carries no targeted mark`
+          ).toEqual([false]);
+        }
+        expect(
+          s5Proxy.requests.filter(
+            (request) =>
+              request.method === "GET" && ANSWERS_ROUTE.test(request.path) && request.status === 200
+          ).length,
+          "S5's answers reads the base answered"
+        ).toBeGreaterThan(0);
+      } finally {
+        for (const gate of held.values()) gate.resolve("drop");
+        for (const step of local.splice(0).reverse()) await step();
+      }
+    },
+    BASE_FIRST_LIMIT_MS
+  );
 });

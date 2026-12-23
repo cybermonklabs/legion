@@ -1,6 +1,10 @@
 package access
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+	"unicode"
+)
 
 // The read rules of what a thread is made of - an ask and a comment - over the row a statement
 // reads, for the viewer that statement binds at viewerParam. A row a project owns is read through
@@ -56,6 +60,53 @@ func DocumentClause(alias, viewerParam string) string {
 	return clause("DocumentClause", `(case when `+alias+`.project_key is not null then `+ProjectClause(alias+`.project_key`, viewerParam)+
 		` else `+PartyClause(`array['session:' || `+alias+`.session_id]`, viewerParam)+` end)`)
 }
+
+// DirectPostPartiesSQL is the parties of the conversation the comment idExpr (its id) is a post
+// of, where it has no issue and no document, as its root row gives them (graphstore.ThreadParties):
+// the root's author, as graphstore.AuthorOf names a stored actor, and the session that owns the
+// root. A node a base process wrote names no parties, and a node's parties can lag an owner
+// change, so the read rule of such a post reads its root row rather than its node.
+func DirectPostPartiesSQL(idExpr string) string {
+	return fragment("DirectPostPartiesSQL", `(select array_remove(array[
+			case
+				when direct_root.author->>'kind' = 'user' and coalesce(direct_root.author->>'id', '') <> ''
+					then 'person:' || `+canonicalLoginSQL(`direct_root.author->>'id'`)+`
+				when direct_root.author->>'kind' = 'session' and coalesce(direct_root.author->>'id', '') <> ''
+					then 'session:' || (direct_root.author->>'id')
+				when coalesce(direct_root.author->>'owner', '') <> ''
+					then 'person:' || `+canonicalLoginSQL(`direct_root.author->>'owner'`)+`
+			end,
+			'session:' || direct_root.direct_session_id], null)
+		from comments direct_post
+		join comments direct_root on direct_root.id = coalesce(direct_post.reply_to, direct_post.id)
+		where direct_post.id = (`+idExpr+`))::text[]`)
+}
+
+// canonicalLoginSQL is model.CanonicalLogin in SQL over the text expression login: every Unicode
+// white space trimmed from both ends, as strings.TrimSpace trims it, and the ASCII letters lowered
+// and nothing else, as fold.ASCII lowers them. Postgres's lower() folds non-ASCII letters too
+// (U+212A KELVIN SIGN to "k"), and btrim() with no set trims the space alone, so either would name
+// another person than the writer's.
+func canonicalLoginSQL(login string) string {
+	return `translate(btrim(` + login + `, '` + whiteSpaceSQL + `'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')`
+}
+
+// whiteSpaceSQL is every character unicode.IsSpace reports, the set strings.TrimSpace trims, as
+// the body of a SQL string literal. None of them is a quote.
+var whiteSpaceSQL = func() string {
+	var set strings.Builder
+	for _, span := range unicode.White_Space.R16 {
+		for r := rune(span.Lo); r <= rune(span.Hi); r += rune(span.Stride) {
+			set.WriteRune(r)
+		}
+	}
+	for _, span := range unicode.White_Space.R32 {
+		for r := rune(span.Lo); r <= rune(span.Hi); r += rune(span.Stride) {
+			set.WriteRune(r)
+		}
+	}
+	return set.String()
+}()
 
 // BroadcastClause passes the broadcast idExpr names (its uuid) - one person's post to many
 // sessions, a conversation of no project with each - when the viewer may see every session it was

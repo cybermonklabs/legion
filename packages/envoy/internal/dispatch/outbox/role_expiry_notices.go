@@ -275,19 +275,20 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 	})
 }
 
-// keptDeliveryAttempts is what settleKeptDelivery needs of one post whose delivery to a role the
-// listener kept: the owner its receipts are appended on, the type of those receipts, and the
-// update that settles the post's attempts to the role (comment_deliveries). unowned is that the
-// post is a carried post to a role that no session owns yet - no issue, no document and no owner
-// session - which has no owner to lock or to append a receipt on: its attempts are settled with no
-// receipt, as release 1's relay settles one (settledAttempt.unowned in internal/dispatch/api).
+// keptDeliveryAttempts is what the settle of a kept copy's end (settleKeptDelivery,
+// settleRecordedKeptEnds) needs of one post whose delivery to a role the listener kept: the owner
+// its receipts are appended on, the type of those receipts, and the update that settles the post's
+// attempts to the role (comment_deliveries). unowned is that the post is a carried post to a role
+// that no session owns yet - no issue, no document and no owner session - which has no owner to
+// lock or to append a receipt on: its attempts are settled with no receipt, as release 1's relay
+// settles one (settledAttempt.unowned in internal/dispatch/api).
 type keptDeliveryAttempts struct {
 	owner       model.Event
 	unowned     bool
 	receiptType string
 	// fail settles failed, with failure and no envelope, every attempt of the post to the role
-	// that is queued under envelopeID with no session pinned and no reply, and answers each one it
-	// settled.
+	// that is queued under envelopeID with no session pinned and no reply (store.KeptAttemptQueuedSQL),
+	// and answers each one it settled.
 	fail func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error)
 }
 
@@ -361,23 +362,6 @@ func keptDeliveryAttemptsOf(ctx context.Context, tx pgx.Tx, post listenerwire.Di
 // order every writer of these rows that appends a receipt takes (settleAbandoned in mentions.go,
 // settleDeliveryAttempt in internal/dispatch/api); a post with no owner locks nothing.
 //
-// An attempt the copy carried records the copy's envelope, notice.EventID, which publishForRole
-// recorded on it - a second attempt that repeated the first's key records the same copy's id - so
-// every attempt still queued under that envelope with no session pinned and no reply is settled:
-// failed, with the error that says whether the copy's forward may have reached the role's holder
-// (model.KeptDeliveryExpiredError, notice.ForwardUnconfirmed), and with its envelope cleared, since
-// a failed attempt that carries an envelope reads as one its session answered with an error, which
-// the dashboard offers no Retry for (rowAnsweredWithError in packages/dispatch/web/src/features/
-// conversation/delivery.ts). An attempt a holder answered (sent, or queued with a session pinned),
-// one already failed, and one under another envelope are left as they are, so a repeated notice
-// settles nothing twice. Each settled attempt of a post with an owner gets the comment.delivery
-// receipt the API writes for a failed attempt, appended in tx and published by the caller once it
-// has committed. Its actor is the outbox's own system actor (graphWriter), as the
-// role.undelivered record's is (appendUndelivered): the settlement is this process's finding at
-// the copy's end, nobody's act, and a person's or a session's actor would read as their own
-// activity at that moment to every reader that dates activity by an event's actor. A receipt
-// notifies nobody whoever its actor (events.Quiet).
-//
 // The end is recorded whether or not an attempt is queued under the envelope yet
 // (store.RecordKeptDeliveryExpiry): the API records an attempt queued when its send reports, in a
 // transaction that takes the same owner lock, and a notice read before that finds the attempt
@@ -390,18 +374,58 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	if err != nil || !held {
 		return nil, false, err
 	}
-	if !attempts.unowned {
-		if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
-			return nil, false, err
-		}
+	if err := attempts.lockOwner(ctx, deps, tx); err != nil {
+		return nil, false, err
 	}
 	end := store.KeptDeliveryExpiry{EnvelopeID: notice.EventID, Role: notice.Role, PostKind: post.Kind, PostID: post.ID}
 	if err := store.RecordKeptDeliveryExpiry(ctx, tx, end, notice.ForwardUnconfirmed); err != nil {
 		return nil, false, fmt.Errorf("record the end of the copy %s of %s %s's delivery to role %s: %w", notice.EventID, post.Kind, post.ID, notice.Role, err)
 	}
-	settled, err := attempts.fail(ctx, tx, notice.EventID, model.KeptDeliveryExpiredError(notice.ForwardUnconfirmed))
+	settled, receipts, err := attempts.failCarried(ctx, deps, tx, post, notice.EventID, notice.ForwardUnconfirmed)
 	if err != nil {
 		return nil, false, err
+	}
+	slog.Info("dispatch outbox: a copy the listener kept of a delivery for a role ended with no session taking it; its unanswered attempts are settled undelivered",
+		"kind", post.Kind, "post", post.ID, "role", notice.Role, "envelope_id", notice.EventID,
+		"copy_sequence", notice.Sequence, "forward_unconfirmed", notice.ForwardUnconfirmed, "settled", settled, "receipts", len(receipts))
+	return receipts, true, nil
+}
+
+// lockOwner locks, in tx, the owner of the post whose attempts these are
+// (events.Broker.LockOwners), and nothing for a post with no owner.
+func (attempts keptDeliveryAttempts) lockOwner(ctx context.Context, deps Deps, tx pgx.Tx) error {
+	if attempts.unowned {
+		return nil
+	}
+	return deps.Broker.LockOwners(ctx, tx, attempts.owner)
+}
+
+// failCarried settles, in tx, the attempts of post that the copy under envelopeID carried and that
+// nobody answered, under the owner lock its caller holds, and answers how many it settled and the
+// receipts it appended.
+//
+// An attempt the copy carried records the copy's envelope, which publishForRole recorded on it - a
+// second attempt that repeated the first's key records the same copy's id - so every attempt still
+// queued under that envelope with no session pinned and no reply is settled: failed, with the
+// error that says whether the copy's forward may have reached the role's holder
+// (model.KeptDeliveryExpiredError, forwardUnconfirmed), and with its envelope cleared, since a
+// failed attempt that carries an envelope reads as one its session answered with an error, which
+// the dashboard offers no Retry for (rowAnsweredWithError in packages/dispatch/web/src/features/
+// conversation/delivery.ts). An attempt a holder answered (sent, or queued with a session pinned),
+// one already failed, and one under another envelope are left as they are, so a repeated settle
+// settles nothing twice. Each settled attempt of a post with an owner gets the comment.delivery
+// receipt the API writes for a failed attempt, appended in tx and published by the caller once it
+// has committed. Its actor is the outbox's own system actor (graphWriter), as the
+// role.undelivered record's is (appendUndelivered): the settlement is this process's finding at
+// the copy's end, nobody's act, and a person's or a session's actor would read as their own
+// activity at that moment to every reader that dates activity by an event's actor. A receipt
+// notifies nobody whoever its actor (events.Quiet).
+func (attempts keptDeliveryAttempts) failCarried(
+	ctx context.Context, deps Deps, tx pgx.Tx, post listenerwire.DispatchPost, envelopeID string, forwardUnconfirmed bool,
+) (int, []model.Event, error) {
+	settled, err := attempts.fail(ctx, tx, envelopeID, model.KeptDeliveryExpiredError(forwardUnconfirmed))
+	if err != nil {
+		return 0, nil, err
 	}
 	var receipts []model.Event
 	for _, one := range settled {
@@ -412,14 +436,11 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 		receipt.Type, receipt.Actor, receipt.Payload = attempts.receiptType, graphWriter, one.payload
 		appended, err := deps.Broker.Append(ctx, tx, receipt)
 		if err != nil {
-			return nil, false, fmt.Errorf("append the %s receipt of %s %s's attempt %d: %w", attempts.receiptType, post.Kind, post.ID, one.attempt, err)
+			return 0, nil, fmt.Errorf("append the %s receipt of %s %s's attempt %d: %w", attempts.receiptType, post.Kind, post.ID, one.attempt, err)
 		}
 		receipts = append(receipts, appended)
 	}
-	slog.Info("dispatch outbox: a copy the listener kept of a delivery for a role ended with no session taking it; its unanswered attempts are settled undelivered",
-		"kind", post.Kind, "post", post.ID, "role", notice.Role, "envelope_id", notice.EventID,
-		"copy_sequence", notice.Sequence, "forward_unconfirmed", notice.ForwardUnconfirmed, "settled", len(settled), "receipts", len(receipts))
-	return receipts, true, nil
+	return len(settled), receipts, nil
 }
 
 // noticedCopy reads the copy notice names back from reader, at the sequence it names on its role's

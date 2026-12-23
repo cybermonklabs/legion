@@ -92,8 +92,9 @@ type movedCheck struct {
 
 // compareMovedPair compares pair's rows on database: each message-side row with its comment-side
 // twin, each twin with no message-side row, and each column of the pair the catalog holds by its
-// rule. It names each comment-side table or column the catalog lacks, and compares no row of a
-// pair whose comment side's rows or keys read one.
+// rule. A comment-side row with no message-side row passes only for a pair whose delete no trigger
+// carries (storetest.MovedPair.UncarriedDelete). It names each comment-side table or column the
+// catalog lacks, and compares no row of a pair whose comment side's rows or keys read one.
 func compareMovedPair(t *testing.T, ctx context.Context, database *store.Store, catalog map[string]map[string]bool,
 	pair storetest.MovedPair, shapes storetest.MessageShapes) {
 	t.Helper()
@@ -192,6 +193,8 @@ func compareMovedPairOn(t *testing.T, ctx context.Context, q movedQuerier, catal
 		switch {
 		case !comment:
 			t.Errorf("%s: %s: %s has no twin of the %s row keyed (%s) = (%s)", shape, pair.Name(), pair.CommentTable, pair.MessageTable, keyColumns, values)
+			continue
+		case !message && pair.UncarriedDelete != "":
 			continue
 		case !message:
 			t.Errorf("%s: %s: %s holds a row keyed (%s) = (%s) that no %s row is the twin of", shape, pair.Name(), pair.CommentTable,

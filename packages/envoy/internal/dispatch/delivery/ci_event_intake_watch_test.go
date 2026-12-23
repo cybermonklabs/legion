@@ -234,6 +234,7 @@ func TestAGapIsRecordedWhileTheIntakeRuns(t *testing.T) {
 		testwait.Span(t, 3*time.Second, "messages to expire")
 		release()
 		r.awaitGaps(1)
+		r.awaitFetches(1)
 		if r.gapCounter() != 1 || len(r.logged(ciGapsLost)) != 1 {
 			t.Errorf("gap count %d, log count %d; want one each", r.gapCounter(), len(r.logged(ciGapsLost)))
 		}
@@ -253,6 +254,7 @@ func TestAGapIsRecordedWhileTheIntakeRuns(t *testing.T) {
 		r.makeDurable()
 		r.start()
 		gap := r.awaitGaps(1)[0]
+		r.awaitFetches(1)
 		if gap.epoch != oldEpoch || gap.firstSeq != last+1 || r.gapCounter() != 1 {
 			t.Errorf("recreation gap %+v, count %d; want epoch %d at %d, count 1", gap, r.gapCounter(), oldEpoch, last+1)
 		}
