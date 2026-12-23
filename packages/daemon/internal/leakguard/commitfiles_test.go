@@ -231,6 +231,7 @@ func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			repo, base, head, destination := pushOf(t, tc.held, tc.added, nil)
 			for _, key := range slices.Sorted(maps.Keys(tc.config)) {
 				fixturegit.Isolated(t, t.TempDir()).Run(repo, "git", "config", key, tc.config[key])
