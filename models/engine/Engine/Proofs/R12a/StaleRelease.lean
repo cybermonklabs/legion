@@ -1,4 +1,5 @@
 import Engine.Proofs.R12a.CounterexampleEffects
+import Engine.Proofs.R12a.QuietTail
 
 namespace Engine.V7.Contracts.Proofs.R12a
 
@@ -232,6 +233,51 @@ private theorem staleOperator (bad : Bool) : ReleaseOperatorService (staleRun ba
   | exact ⟨1, Nat.le_refl _, rfl, rfl⟩
   | exact ⟨4, Nat.le_refl _, rfl, rfl⟩
   | cases absent
+
+private theorem staleFrames (bad : Bool) (n : Nat) (after : 8 ≤ n) :
+    ∃ frame : QuietTail.Frame, (staleRun bad).state n = frame.state ∧ (staleRun bad).sender n = {} := by
+  rw [← Nat.sub_add_cancel after]
+  exact ⟨{ merge := (snapshot (.ready 0) none noEnds 0).merge, limits := {},
+           now := n - 8 + 1, release := if bad then 1 else 2, releaseEnds := endBoth },
+    rfl, rfl⟩
+
+private theorem staleTemporal (bad : Bool) : Temporal (staleRun bad) := by
+  cases bad
+  · exact QuietTail.temporal (variant := .original) (r := staleRun false) (cut := 8)
+      (staleFrames false) (staleClockRuns false) (staleOperator false)
+  · exact QuietTail.temporal (variant := .staleRelease) (r := staleRun true) (cut := 8)
+      (staleFrames true) (staleClockRuns true) (staleOperator true)
+
+theorem staleReleaseControlFromSafety (property : ∀ {rules}, Scenario rules)
+    (original : CertifiedOriginal Temporal property)
+    (checksRelease : ∀ {rules} (r : Runner rules) (b : Boundary), property r b → ReleaseSafe r) :
+    StaleReleaseControl property := by
+  unfold StaleReleaseControl ExactControl
+  refine ⟨fleetOnlyFault .staleReleaseCompletion (by decide), original,
+    staleRun false, staleRun true, staleScriptTrace, staleScriptTrace, 6, (2, 1),
+    staleBoot false, staleBoot true, staleCausal false, staleCausal true, rfl, ?_, ?_, ?_, ?_,
+    staleTemporal false, staleTemporal true, ⟨rfl, by decide⟩, ⟨rfl, by decide⟩,
+    ⟨(by intro seen; cases seen), rfl⟩, ⟨rfl, ⟨1, rfl⟩⟩, ?_, ?_⟩
+  · exact ⟨rfl, rfl, fun _ _ => rfl, fun impossible => by cases impossible⟩
+  · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> intros <;> rfl
+  · intro n before
+    rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | n)))))) <;> first | exact ⟨rfl, rfl⟩ | omega
+  · intro n before
+    rcases n with _ | (_ | (_ | (_ | (_ | (_ | n))))) <;> first | exact ⟨rfl, rfl, rfl⟩ | omega
+  · exact original (staleRun false) staleScriptTrace (staleBoot false) (staleCausal false) (staleTemporal false)
+  · intro accepted
+    exact staleEpisodeBreaksReleaseSafety (r := staleRun true) (n := 6) rfl
+      (by decide : 1 < 2) rfl (checksRelease _ _ accepted)
+
+theorem oldReleaseControlOfRobustness (original : CertifiedOriginal Temporal robustness) : r12_06_oldRelease :=
+  staleReleaseControlFromSafety robustness original (fun _ _ good => good.2.2.2.1)
+
+theorem staleCompletionControlOfReleaseProgress (original : CertifiedOriginal Temporal ReleaseProgress) :
+    r12_13_staleCompletion :=
+  staleReleaseControlFromSafety ReleaseProgress original (fun _ _ good => good.2.1)
+
+#print axioms oldReleaseControlOfRobustness
+#print axioms staleCompletionControlOfReleaseProgress
 
 theorem staleCompletionCausalCounterexample :
     ∃ (good : Runner Original) (bad : Runner { fleet := .staleReleaseCompletion }) (input : InputTrace),

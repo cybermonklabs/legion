@@ -63,6 +63,17 @@ theorem prematureTimeoutBreaksReadyService {rules : Rules} {r : Runner rules} {b
   · exact (kept timeout afterArrival (Nat.le_refl _)).2 cancelled
   · exact notTimeout expired
 
+theorem fleetOnlyFault (variant : Audit.Variant) (notOriginal : variant ≠ .original) :
+    SingleFault { fleet := variant } := by
+  unfold SingleFault
+  left
+  refine ⟨notOriginal, ?_⟩
+  intro property member
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at member
+  rcases member with same | same | same | same | same | same | same <;>
+    subst property <;> exact fun mismatch => mismatch rfl
+
+#print axioms fleetOnlyFault
 #print axioms foreignRankBreaksOwnership
 #print axioms staleEpisodeBreaksReleaseSafety
 #print axioms unsolicitedReplacementBreaksPersonWait
