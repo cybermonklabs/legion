@@ -1389,9 +1389,10 @@ bun_script_test(
 # both tools and carry no such tag. This target's data holds the multiprocess specs it selects, so the
 # population index (e2e/population.bzl) gives each the targets that run it:
 # e2e/playwright.config.ts runs the two-process witness file only under
-# DISPATCH_E2E_TWO_PROCESS_WITNESS=1 (:e2e_multiprocess_witness), and the verified GitHub specs
-# only under the OIDC profile of a run that names them (:e2e_verified_github); none of its own
-# runs does either.
+# DISPATCH_E2E_TWO_PROCESS_WITNESS=1 (:e2e_multiprocess_witness), the verified GitHub specs only
+# under the OIDC profile of a run that names them (:e2e_verified_github), and the rollback file
+# only where a run names a binary B (:e2e_lists_rollback_previous); none of its own runs does any
+# of them.
 tool_step_test(
     name = "e2e_multiprocess",
     timeout = "long",
@@ -1407,6 +1408,7 @@ tool_step_test(
             "e2e/github-account-link.multiprocess.e2e.ts",
             "e2e/github-bodies.multiprocess.e2e.ts",
             "e2e/github-snippet-cache.multiprocess.e2e.ts",
+            "e2e/lists-rollback.multiprocess.e2e.ts",
         ],
     ),
     directory = "packages/dispatch",
@@ -1569,6 +1571,45 @@ step_test(
         "exclusive-if-local",
         "leg-prepare:dispatch-host",
         "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+# Job test-x86_64: its browser target, which pairs this build's page with a server of the previous
+# release (e2e/lists-rollback-run.sh): lists-rollback.multiprocess, with Dispatch B running the
+# previous build's envoy-dispatch beside a `web` link to this build's dist, so both processes serve
+# this build's page. The previous build is the directory DISPATCH_PREVIOUS_BUILD names where the
+# caller built it, else one it prepares under its own $TEST_TMPDIR, as :e2e_cross_build_previous
+# does. e2e/playwright.config.ts runs the file only in a run that names a binary B, so
+# :e2e_multiprocess leaves it out. exclusive-if-local runs it alone in its leg, as it runs
+# :e2e_cross_build_previous. It writes under a directory of its own beneath e2e/test-results
+# (--output).
+step_test(
+    name = "e2e_lists_rollback_previous",
+    timeout = "long",
+    command = [_RUN_IDENTITY] + _BUILT + ["e2e/lists-rollback-run.sh"],
+    data = _BUILT_DATA + [
+        _RUN_IDENTITY_DATA,
+        ":e2e_harness_data",
+        "//packages/envoy/scripts:dispatch_build_prepare",
+    ] + ["e2e/lists-rollback.multiprocess.e2e.ts"],
+    deadline = 1800,
+    directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY + [
+        "DISPATCH_BUILD_CACHE",
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "LEGION_BASE_SHA",
+        "HOME",
+        "TWO_BUILDS_PREVIOUS",
+    ],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "leg-prepare:dispatch-host",
+        "no-sandbox",
+        "release-comparison",
         "requires-network",
         "x86_64",
     ],
