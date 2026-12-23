@@ -26,7 +26,10 @@ go_test(
     name = "leanlink_test",
     size = "small",
     srcs = ["lake_test.go"],
-    data = glob(["testdata/**"], exclude = ["testdata/axioms/.lake/**"]),
+    data = glob(
+        ["testdata/**"],
+        exclude = ["testdata/axioms/.lake/**"],
+    ),
     embed = [":leanlink"],
     visibility = ["//packages/daemon/internal/core/agentsession/lean:__pkg__"],
     deps = ["//packages/daemon/internal/testwait"],

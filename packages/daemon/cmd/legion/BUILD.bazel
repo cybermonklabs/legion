@@ -568,7 +568,10 @@ go_test(
         size = "small",
         timeout = "short",
         of = "legion_test",
-        args = ["-test.run", anchored(tests)],
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
         deadline = 55,
         shared = True,
         visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
