@@ -579,8 +579,8 @@ func ciAnswerOfSelection(check displaymodel.CheckBlock, name string, head delive
 		for index, run := range answer.Runs {
 			mapped[index] = runs[run.ID]
 		}
-		return ciVerdict(check, name, head, proof.Verdict, answer.Conclusion, answer.Detail,
-			ciMappedResult(check, head, mapped, proof.Verdict), words)
+		result, jobURL := ciMappedResult(check, head, mapped, proof.Verdict)
+		return ciVerdict(check, name, head, proof.Verdict, answer.Conclusion, answer.Detail, jobURL, result, words)
 	}
 	return ciAnswerOf(check, name, head, runs[answer.Runs[0].ID], false, words)
 }
@@ -608,20 +608,20 @@ func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.Newest
 	result := ciDerivedResult(check, head, ciResultIDPrefix+strconv.FormatInt(run.id, 10), run.name,
 		ciObserved(*run, ciObservedOutputRunes), proof.Verdict, run.app.slug, run.completedAt)
 	return ciVerdict(check, name, head, proof.Verdict, run.conclusion,
-		fmt.Sprintf("CI run %s concluded %s at %s.", run.name, run.conclusion, at), result, words)
+		fmt.Sprintf("CI run %s concluded %s at %s.", run.name, run.conclusion, at), run.htmlURL, result, words)
 }
 
-func ciVerdict(check displaymodel.CheckBlock, name string, head delivery.NewestHead, verdict, ciCase, detail string, result displaymodel.CheckResult, words lineWords) (*model.CheckCI, *displaymodel.CheckResult) {
+func ciVerdict(check displaymodel.CheckBlock, name string, head delivery.NewestHead, verdict, ciCase, detail, jobURL string, result displaymodel.CheckResult, words lineWords) (*model.CheckCI, *displaymodel.CheckResult) {
 	answer := &model.CheckCI{
 		Run: name, State: verdict, Case: ciCase, Detail: detail,
 		Line:   ciVerdictLine(check, name, verdict, head.HeadSHA, words),
-		Commit: head.HeadSHA, Repo: head.Repo, Result: result.ID,
+		Commit: head.HeadSHA, Repo: head.Repo, Result: result.ID, URL: jobURL,
 	}
 	result.CommitRepo = &answer.Repo
 	return answer, &result
 }
 
-func ciMappedResult(check displaymodel.CheckBlock, head delivery.NewestHead, runs []*ciRun, verdict string) displaymodel.CheckResult {
+func ciMappedResult(check displaymodel.CheckBlock, head delivery.NewestHead, runs []*ciRun, verdict string) (displaymodel.CheckResult, string) {
 	var concluded []*ciRun
 	for _, run := range runs {
 		if run != nil && ciConcluded(run) {
@@ -641,8 +641,12 @@ func ciMappedResult(check displaymodel.CheckBlock, head delivery.NewestHead, run
 			createdAt = run.completedAt
 		}
 	}
+	var jobURL string
+	if len(concluded) == 1 {
+		jobURL = concluded[0].htmlURL
+	}
 	return ciDerivedResult(check, head, ciResultIDPrefix+strings.Join(ids, "+"), strings.Join(names, " + "),
-		strings.Join(observed, "\n\n"), verdict, concluded[0].app.slug, createdAt)
+		strings.Join(observed, "\n\n"), verdict, concluded[0].app.slug, createdAt), jobURL
 }
 
 func ciDerivedResult(check displaymodel.CheckBlock, head delivery.NewestHead, id, run, observed, verdict, appSlug string, createdAt time.Time) displaymodel.CheckResult {

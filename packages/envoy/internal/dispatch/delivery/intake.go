@@ -684,12 +684,12 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 	if fetched.CompletedAt == nil {
 		return true, nil
 	}
-	fetchedJobs, err := ListWorkflowRunJobs(ctx, in.clock, in.github, owner, repo, runID)
+	fetchedJobs, whole, err := ListWorkflowRunJobs(ctx, in.clock, in.github, owner, repo, runID)
 	if err != nil {
 		return true, fmt.Errorf("fetch jobs of run %d: %w", runID, err)
 	}
 	jobs := RunJobs(repoFull, runID, fetchedJobs, settings.Production())
-	return true, UpsertRunJobs(ctx, in.pool, repoFull, runID, fetched.RunAttempt, jobs, JobsComplete(jobs))
+	return true, UpsertRunJobs(ctx, in.pool, repoFull, runID, fetched.RunAttempt, jobs, listedAfterEnd(fetched.RunAttempt, whole))
 }
 
 const maxCommitPages = 5

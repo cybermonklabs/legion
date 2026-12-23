@@ -80,6 +80,7 @@ CONTAINER_PARTS = {
         "TestAStepRunAndItsOverlappingLaunchAreOneVisit",
     ],
     "telemetry_containers_check_attempts_test": [
+        "TestAPrivateCheckProjectLeavesNoNextCheckInAPublicVisit",
         "TestTimelineCheckAttempts",
     ],
     "telemetry_containers_timeline_volume_test": [
@@ -107,6 +108,13 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_deliveries_projection_test": [
         "TestAClosedPullRequestReadReadsTheKindTimeProjection",
+    ],
+    "telemetry_containers_deliveries_parsed_test": [
+        "TestTheParsedDeliveryFieldsEqualTheLiveParse",
+    ],
+    "telemetry_containers_tree_facts_test": [
+        "TestTheStoredTreeFactsEqualTheLiveViews",
+        "TestTheStoredTreeFactsReadRightWithTheQueryConditionCacheOn",
     ],
     "telemetry_containers_timeline_figures_test": [
         "TestTheTimelinesFiguresByIssueType",
@@ -200,7 +208,9 @@ CONTAINER_PARTS = {
         "TestStageVisitSegmentsAddUpToTheVisit",
     ],
     "telemetry_containers_13_test": [
+        "TestAHeadlessCIMarkerMarksTheIssuesOfItsJobOrRun",
         "TestIssueCIWaitMarksStaleOpenUnknown",
+        "TestPublicSegmentsHideAPrivateCreditWhicheverRefreshRunsFirst",
     ],
     "telemetry_containers_14_test": [
         "TestStageVisitSegmentsSpecLockFollowsTheDesignGateChanges",
@@ -220,10 +230,13 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_versions_blockers_test": [
         "TestLegionReaderReadsTheVersionsPromptsAndWaitsOfAPublicProjectAlone",
+        "TestTheDocumentVersionsOfAnIssueReadInLinearMemory",
         "TestTheHoursIssuesWaitedOnABlocker",
         "TestThePromptsCountDeliveriesNotSends",
         "TestTheReleaseAResumedSessionLoaded",
         "TestTheSpecAndPlanVersionsOfAnIssue",
+        "TestTheStoredBlockedByEdgesEqualTheLiveView",
+        "TestTheStoredBlockerWaitsEqualTheLiveViews",
     ],
 }
 
@@ -305,12 +318,14 @@ go_test(
     name = "telemetry_test",
     srcs = [
         "acceptance_edges_test.go",
+        "blocker_waits_stored_test.go",
         "ci_wait_test.go",
         "ci_wait_volume_test.go",
         "design_gate_golden_test.go",
         "dispatch_reads_test.go",
         "dispatch_record_golden_test.go",
         "export_test.go",
+        "github_deliveries_parsed_fields_test.go",
         "github_deliveries_public_test.go",
         "github_rate_example_test.go",
         "github_rate_test.go",
@@ -338,6 +353,7 @@ go_test(
         "timeline_visit_records_test.go",
         "timeline_volume_test.go",
         "timeline_waits_test.go",
+        "tree_facts_stored_test.go",
         "versions_blockers_test.go",
         "visit_segments_test.go",
         "visit_versions_test.go",
@@ -432,6 +448,8 @@ filegroup(
             "telemetry_containers_timeline_reopen_test",
             "telemetry_containers_visibility_migration_test",
             "telemetry_containers_9_test",
+            "telemetry_containers_deliveries_parsed_test",
+            "telemetry_containers_tree_facts_test",
         ] else []),
         deadline = budget[1],
         services = [

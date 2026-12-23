@@ -85,6 +85,10 @@ func appliedOnce(ctx context.Context, pool *store.Pool, effect string, write fun
 	if deliveryIDOf(ctx) == "" {
 		return write(pool)
 	}
+	return appliedInTx(ctx, pool, effect, write)
+}
+
+func appliedInTx(ctx context.Context, pool *store.Pool, effect string, write func(q dbWriter) error) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err

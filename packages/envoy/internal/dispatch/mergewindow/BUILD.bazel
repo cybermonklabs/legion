@@ -119,6 +119,7 @@ go_test(
     embed = [":mergewindow"],
     services = ["postgres"],
     shards = 4,  # keep
+    tools = ["git"],
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
@@ -162,6 +163,7 @@ go_test_part(
         anchored(CHECK_STATES_TESTS),
     ],
     data = glob(["testdata/**"]) + ["//packages/contracts:check_state_contract"],
+    tools = ["git"],
 )
 
 # keep

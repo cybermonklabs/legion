@@ -78,7 +78,7 @@ func newCILaneFedRig(t *testing.T, pool *store.Pool) *ciLaneFedRig {
 	t.Helper()
 	cieventstest.ActivateLongAgo(t, pool)
 	_, uri := testnats.Start(t)
-	publisher, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("listener-publisher"))
+	publisher, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("listener-publisher"), bus.WithStreamMessageTTL(true))
 	if err != nil {
 		t.Fatalf("connect the listener's publisher: %v", err)
 	}
@@ -281,6 +281,7 @@ func ciLaneFedFailureProblems(route string, check displaymodel.CheckBlock) []str
 			{"ci result", ci.Result, fmt.Sprintf("ci-run:%d", ciLaneFedRunID)},
 			{"ci commit", ci.Commit, ciLaneFedHead},
 			{"ci repo", ci.Repo, ciLaneFedRepo},
+			{"ci job URL", ci.URL, ciLaneFedRunURL},
 			{"ci line", ci.Line, ciVerdictLineOf("c1", ciLaneFedCheck, model.CIStateFail, ciLaneFedHead)},
 		} {
 			if field.got != field.want {

@@ -10,6 +10,7 @@ go_library(
         "ci_repair.go",
         "ci_repair_filter.go",
         "dedupe.go",
+        "dispatch_child_event.go",
         "dispatch_frame.go",
         "dispatch_frame_generated.go",
         "generated.go",
@@ -51,6 +52,7 @@ go_test(
         "dedupe_test.go",
         "dispatch_frame_test.go",
         "export_test.go",
+        "flow_fixture_test.go",
         "generated_test.go",
         "github_authority_event_test.go",
         "github_body_test.go",
@@ -77,6 +79,7 @@ go_test(
         "//packages/contracts:fixtures/dedupe-keys.json",  # keep
         "//packages/contracts:fixtures/dispatch-frame-verdicts.json",  # keep
         "//packages/contracts:fixtures/subject-project.json",  # keep
+        "//packages/daemon/internal/daemon:testdata/flow-membership.json",  # keep
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
     ],

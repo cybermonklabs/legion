@@ -444,7 +444,15 @@ func TestAResultThroughTheMapCarriesTheOutputBoundOfOneRun(t *testing.T) {
 		nil,
 		{id: 72, name: ciMapRace, status: ciRunCompleted, conclusion: "success", summary: long, htmlURL: ciRunURL(72)},
 	}
-	result := ciMappedResult(displaymodel.CheckBlock{BlockID: "c1"}, delivery.NewestHead{Repo: "acme/widgets", Number: 1, HeadSHA: ciMapCommit}, runs, model.CIStatePass)
+	check := displaymodel.CheckBlock{BlockID: "c1"}
+	head := delivery.NewestHead{Repo: "acme/widgets", Number: 1, HeadSHA: ciMapCommit}
+	result, url := ciMappedResult(check, head, runs, model.CIStatePass)
+	if url != "" {
+		t.Fatalf("the aggregate result has a single-job URL %q, want none", url)
+	}
+	if _, url := ciMappedResult(check, head, runs[:1], model.CIStatePass); url != ciRunURL(71) {
+		t.Fatalf("the single-run mapped result's job URL is %q, want %q", url, ciRunURL(71))
+	}
 	if result.ID != ciResultIDPrefix+"71+72" {
 		t.Fatalf("the derived result's id is %q, want %q", result.ID, ciResultIDPrefix+"71+72")
 	}
