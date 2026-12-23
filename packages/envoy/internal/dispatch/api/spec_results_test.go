@@ -142,12 +142,12 @@ func specPaddingFile(n, size int) (string, error) {
 	if err != nil || size < len(shortest) {
 		return "", fmt.Errorf("a padding file of %d bytes: the shortest is %d bytes (%v)", size, len(shortest), err)
 	}
-	term.Definition = strings.Repeat("a", size-len(shortest)+1)
-	printed, err := term.Print()
-	if err != nil || len(printed) != size {
-		return "", fmt.Errorf("the padding file is %d bytes, want %d (%v)", len(printed), size, err)
+	const definition = "definition:\n  - a\n"
+	prefix, ok := strings.CutSuffix(shortest, definition)
+	if !ok {
+		return "", fmt.Errorf("the padding term's print does not end in %q", definition)
 	}
-	return printed, nil
+	return prefix + "definition:\n  - " + strings.Repeat("a", size-len(shortest)+1) + "\n", nil
 }
 
 const specResultsWorkflowPath = ".github/workflows/ci-results.yaml"
