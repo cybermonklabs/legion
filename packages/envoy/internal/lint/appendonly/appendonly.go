@@ -1,20 +1,3 @@
-// Package appendonly holds the store, internal/dispatch/graphstore, to append-only: no
-// string a non-test Go file of the module holds or builds takes a row out of graph_nodes or
-// graph_tuples. Since the erase left, nothing takes a row out of either: a relation that ends is
-// a second tuple with Asserted false, appended after the one that stated it, so every fact the
-// store was told stays and a read as of any moment answers what was true then. A statement that
-// deleted a row would rewrite that history.
-//
-// The rule reports each delete from, truncate or drop table that names graph_nodes or
-// graph_tuples (storeRowRemoval), at the line of its verb. A statement whose table name is built
-// at run time counts too, where the analyzer can see the table the name holds: the strings a file
-// builds with +, with constants, with a function's local variables and with fmt's Sprintf, Errorf,
-// Printf, Fprintf and Appendf are each read as every statement they may make (evaluation). A
-// package-level variable may be assigned in any file of its package, so it is read as a name that
-// stands for any table. Tests delete the fixture rows they wrote, so no _test.go file is read. A
-// drop trigger on graph_nodes drops a trigger and no row, so it is no such statement. The store's
-// migrations are SQL files, which no Go analyzer reads: graphstore's
-// TestNoMigrationDeletesANodeOrATuple reads them.
 package appendonly
 
 import (
@@ -37,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// Analyzer reports each statement a non-test file holds or builds that takes a row out of
-// graph_nodes or graph_tuples.
 var Analyzer = &analysis.Analyzer{
 	Name: "appendonly",
 	Doc:  "reports a statement a non-test Go file holds or builds that deletes, truncates or drops rows of graph_nodes or graph_tuples, which the store keeps append-only",
@@ -153,17 +134,11 @@ func removalsIn(value built) map[removal]token.Pos {
 	return removals
 }
 
-// Removal is one statement of a SQL text that takes rows out of the store: the line its verb is
-// on, counted from 1, and the clause from its verb to the store's table, its whitespace
-// collapsed.
 type Removal struct {
 	Line   int
 	Clause string
 }
 
-// Removals is each statement of text, a SQL text a file holds whole (a migration), that takes
-// rows out of the store once its SQL comments are gone, each once, sorted by line and then by
-// clause: the rule the analyzer holds each string of the module's Go to.
 func Removals(text string) []Removal {
 	found := removalsIn(built{{text: text, line: 1, multiline: true}})
 	removals := make([]Removal, 0, len(found))

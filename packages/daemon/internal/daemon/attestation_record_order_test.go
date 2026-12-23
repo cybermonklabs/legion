@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// heldAttestations is Dispatch's attestation store as #11138's workflowstore.PutAttestation keeps
-// it: by key, a write whose (attempt, entry) is not below the held one replaces the fact, and a
-// write below it changes nothing. fail answers the PUT numbered n (from 0) with a transient error,
-// as a Dispatch restart or a 503 answers it.
 type heldAttestations struct {
 	*stepRecordDispatch
 	mu   sync.Mutex
@@ -44,12 +40,6 @@ func (d *heldAttestations) PutAttestation(_ context.Context, _ string, key dispa
 	return nil
 }
 
-// Two writes of one attestation at one (attempt, entry), the second a different verdict, as the
-// core writes a reviewer's "read" at its completion and its "pass" (approveAttestation) or "fail"
-// (rejectedAttestation) at the round, each queue a row. Dispatch replaces the fact on an equal
-// (attempt, entry), so the outbox sends one key's rows in the order they were made: where the first
-// row's PUT fails and backs off, the second waits for it, and Dispatch ends holding the verdict the
-// daemon's task_attestations holds. The control, where no PUT fails, holds it too.
 func TestTheLaterVerdictOfOneAttemptIsTheOneDispatchHolds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

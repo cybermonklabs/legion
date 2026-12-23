@@ -1,15 +1,5 @@
 package daemon
 
-// A record written before records carried their repository holds none (record.Issue.Unfilled).
-// The backfill fills it (fillRepositories), with checks a correction makes none of. So no pass
-// over a recorded issue's resolution corrects such a record or reads GitHub for it: a live event's
-// preparation (prepareIssue), a hand-over's (prepareHandover), the follow (followListing) and the
-// boot's listing, which asks for no follow of it (prepareRecorded). A move prepared against such
-// a record while the refresher's backfill fills it (backfillLater) is followed by the engine where
-// it is applied after the fill (workflow.Engine.ApplyRepositoryChange). These tests run the
-// daemon's own preparations, backfill and one writer (workflow.Engine.ApplyRepositoryChange) over
-// a real PostgreSQL and NATS, with a GitHub that names strangerRepo as strangerNamed.
-
 import (
 	"context"
 	"sync/atomic"
@@ -22,12 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// unfilledKey is the issue whose record these tests write with no repository.
 const unfilledKey = "LEGION-1121"
 
-// recordUnfilled records key as recordCorrectionRoot does, and then empties its repository
-// columns: the record store refuses to write a record with no repository, so the row is made the
-// way the migration that added the columns left every earlier row.
 func recordUnfilled(t *testing.T, w *workflowRuntime, key string) {
 	t.Helper()
 	recordCorrectionRoot(t, w.pool, w.records, key, key, 0)
@@ -36,8 +22,6 @@ func recordUnfilled(t *testing.T, w *workflowRuntime, key string) {
 	}
 }
 
-// applyCorrection applies fact through the one writer of a recorded issue's repository, in one
-// transaction with its commit hooks, as every pass over a recorded issue's resolution does.
 func applyCorrection(t *testing.T, w *workflowRuntime, fact intake.DispatchIssue) {
 	t.Helper()
 	if err := store.Transact(context.Background(), w.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -51,12 +35,6 @@ func applyCorrection(t *testing.T, w *workflowRuntime, fact intake.DispatchIssue
 	}
 }
 
-// Every pass over a recorded issue's resolution leaves a record with no repository as it is:
-// it reads GitHub for none of it, writes no repository, no repository it left and no change
-// waiting, says nothing on the issue, and the boot's listing asks for no follow of it. The
-// backfill then fills the record from Dispatch's resolution, at GitHub's spelling and default
-// branch. Control: with the passes correcting such a record, each pass's preparation reads
-// GitHub for stranger/tools, and the correction fills the record onto Stranger/Tools.
 func TestNoPassCorrectsARecordWithNoRepositoryAndTheBackfillFillsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -78,7 +56,6 @@ func TestNoPassCorrectsARecordWithNoRepositoryAndTheBackfillFillsIt(t *testing.T
 			if err != nil {
 				t.Fatalf("prepare the hand-over: %v", err)
 			}
-			// The fact admission's consumeHandover builds from the hand-over.
 			applyCorrection(t, w, intake.DispatchIssue{Key: unfilledKey, ResolvedRepo: handover.ResolvedRepo,
 				RepositoryRead: handover.RepositoryRead, RepositoryRefusal: handover.RepositoryRefusal,
 				RepositoryRefusalKind: handover.RepositoryRefusalKind, PreparedAgainst: handover.PreparedAgainst})
@@ -139,9 +116,6 @@ func TestNoPassCorrectsARecordWithNoRepositoryAndTheBackfillFillsIt(t *testing.T
 	}
 }
 
-// hookedListing is repositoryDispatch whose project listing, once onList is set, runs onList the
-// next time it is listed, after the listing is read and before it is answered: a change Dispatch
-// makes after a pass has read its listing.
 type hookedListing struct {
 	*repositoryDispatch
 	onList atomic.Pointer[func()]
@@ -155,21 +129,6 @@ func (d *hookedListing) ListIssues(ctx context.Context, project string, statuses
 	return listed, err
 }
 
-// The refresher's backfill (backfillLater) runs while intake is live, and it lists Dispatch and
-// reads GitHub before it writes. Here the listing resolves the issue to strangerRepo, and before
-// the fill writes, a person moves the issue onto answeredRepo: the event is prepared against a
-// record that holds no repository, so its preparation reads nothing, stamps no repository and
-// owes no follow (correctionMoves). The fill then writes strangerRepo, and the event applies after
-// it with no read of GitHub, so its correction writes nothing
-// (workflow.Engine.ApplyRepositoryChange). That apply asks for one follow of the issue at its
-// commit, as every apply of a fact no preparation stamped against a record's repository does, and
-// with no further event and no boot the follow reads Dispatch again and corrects the record onto
-// answeredRepo, off the strangerRepo the fill wrote. The follows are counted across the apply
-// alone, so no follow asked anywhere else stands in for the one the apply owes. Control: with no
-// follow asked at the commit of an apply of a fact no preparation stamped
-// (workflow.Engine.followOnCommit taken out of the unread branch), the apply asks for none and the
-// record stays on strangerRepo while Dispatch resolves answeredRepo, and the issue's next pod is
-// built there until its next event or the next boot.
 func TestAMoveDuringTheRefreshersBackfillIsFollowedWhereItApplies(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-1122"
