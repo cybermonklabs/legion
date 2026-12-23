@@ -1,24 +1,3 @@
-/**
- * y-prosemirror's walk from a ProseMirror position to a Yjs relative position,
- * `absolutePositionToRelativePosition`, as the root `package.json` patches it
- * (`patches/y-prosemirror@1.3.7.patch`, listed in `docs/upstream.md`). On every Yjs transaction
- * the sync plugin maps the reader's selection to relative positions (`getRelativeSelection`), the
- * undo plugin maps each transaction's old selection, and on each view update while the editor has
- * focus the cursor plugin maps it too. Upstream's walk starts at the first top-level block, so a
- * head at the end of a long document (Mod+A) looked up every block before it for each character
- * another reader typed. Given a document whose top-level blocks the mapping holds, which the
- * binding keeps while it knows one (`_mappedDocNow()`), the patched walk starts at the top-level
- * block that holds the position, where the Yjs child at that index maps to that very block.
- * `tests/y-walk-equivalence.test.ts` holds the answers the editor takes with it to upstream's walk.
- *
- * Each row binds seeded random documents as y-prosemirror's sync binds one, with the mapping
- * filled in both ways the binding fills it: written from the editor's document, as a reader's
- * edit writes it (`updateYFragment`), and read from the fragment, as `_forceRerender` and a
- * remote change read it (`initProseMirrorDoc` builds the nodes as they do). Each document is
- * written twice, the second time with blocks removed, added and replaced, so that the fragment
- * holds deleted items, as a document edited for a while does.
- */
-
 import { expect, test } from "bun:test";
 import type { Node as ProseMirrorNode, Schema } from "@milkdown/kit/prose/model";
 import {
@@ -31,13 +10,8 @@ import { createHeadlessProof } from "../src/lib-headless.js";
 import type { ProsemirrorMapping } from "../src/progressive-build";
 import { seeded } from "./seeded";
 
-/** The seeds of the random documents. A failure names its seed, which rebuilds its document. */
 const SEEDS = [1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233];
 
-/**
- * A fragment, the editor's document and the mapping a binding holds for it, and each Yjs type
- * the walk has looked up in that mapping since `looked` was last cleared.
- */
 type Bound = {
   fragment: Y.XmlFragment;
   doc: ProseMirrorNode;
@@ -45,7 +19,6 @@ type Bound = {
   looked: Set<unknown>;
 };
 
-/** Binds `doc` with a copy of `mapping` that records each Yjs type looked up in it. */
 function recorded(
   fragment: Y.XmlFragment,
   doc: ProseMirrorNode,
@@ -61,11 +34,6 @@ function recorded(
   return { doc, fragment, looked, mapping: copy };
 }
 
-/**
- * A maker of random top-level blocks of the editor's schema: paragraphs of text runs with marks
- * and hard breaks, empty paragraphs, headings, bullet and ordered lists nested up to three deep,
- * quotes and rules.
- */
 function blockMaker(schema: Schema, below: (count: number) => number): () => ProseMirrorNode {
   const { marks, nodes } = schema;
   const markSets = [
@@ -109,11 +77,6 @@ function blockMaker(schema: Schema, below: (count: number) => number): () => Pro
   return () => kinds[below(kinds.length)]();
 }
 
-/**
- * Seed `seed`'s document, written to a fragment and then written again with a few blocks
- * removed, added and replaced: the binding as the reader's edits leave it (`written`), and the
- * fragment read back into the editor (`read`).
- */
 function boundDocuments(schema: Schema, seed: number): { written: Bound; read: Bound } {
   const below = seeded(seed);
   const block = blockMaker(schema, below);
@@ -137,7 +100,6 @@ function boundDocuments(schema: Schema, seed: number): { written: Bound; read: B
   };
 }
 
-/** The relative position of `pos` as JSON: without `doc`, upstream's walk from the first block. */
 function relative(bound: Bound, pos: number, doc?: ProseMirrorNode): string {
   const position = absolutePositionToRelativePosition(pos, bound.fragment, bound.mapping, doc);
   return JSON.stringify(Y.relativePositionToJSON(position));
@@ -174,7 +136,6 @@ test("a position whose Yjs block maps to no node takes upstream's walk from the 
     if (block === undefined) throw new Error(`seed ${seed} bound no block ${unmapped}`);
     bound.mapping.delete(block);
     const start = bound.doc.resolve(0).posAtIndex(unmapped);
-    // The positions whose walk starts at that block: those in it, and the one right after it.
     const differences: string[] = [];
     for (let pos = start + 1; pos <= start + bound.doc.child(unmapped).nodeSize; pos++) {
       const upstream = relative(bound, pos);

@@ -51,6 +51,7 @@ type recipientFixture struct {
 	unanswered                                                        bool
 	rolesUnavailable                                                  bool
 	beforeResolve                                                     func()
+	relay                                                             model.RelayFunc
 }
 
 func newRecipientFixture(t *testing.T) *recipientFixture {
@@ -138,6 +139,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 	background := api.Register(mux, t.Context(), deps)
 	testcleanup.Add(t, background.Wait)
 	f.handler = mux
+	f.relay = background.RelayIntent
 	f.write(t, "/api/v1/projects", map[string]any{"key": "RECIP", "name": "Recipients", "default_assignee": "alice"}, false)
 	issue := f.write(t, "/api/v1/issues", map[string]any{"project": "RECIP", "title": "Delivery audience", "spec": "# Example\n\nbefore\n"}, false)
 	f.issue, _ = issue["key"].(string)
@@ -386,6 +388,7 @@ func assertRecipientInboxAbsent(t *testing.T, f *recipientFixture, login, root s
 
 // Each row drives the real v1 or v2 handler and then lets the publisher process the events. Each
 // row builds a fixture of its own, database, server and listener, so the rows run beside each other.
+// If this test fails because it is brittle, delete it.
 func TestWriteAnswersNameEventDestinations(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -502,7 +505,7 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 	publisher := &recipientPublisher{subjects: map[string][]string{}, actors: map[string]string{}, changed: make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
-	box := outbox.New(outbox.Deps{Store: &store.Store{Pool: pool}, Broker: f.broker, Publisher: publisher, Listen: f.db.Pool.Listener})
+	box := outbox.New(outbox.Deps{Store: &store.Store{Pool: pool}, Broker: f.broker, Publisher: publisher, Listen: f.db.Pool.Listener, Intents: f.relay})
 	go func() { defer close(done); box.Run(ctx) }()
 	defer func() { cancel(); <-done }()
 	testwait.Until(t, "write events published", func() (int, bool) {
@@ -515,6 +518,13 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 	if len(stable) > 0 && !stable[0] {
 		return
 	}
+	testwait.Until(t, "the write's delivery intents settled", func() (int, bool) {
+		var pending int
+		if err := f.db.Pool.QueryRow(t.Context(), `select count(*) from delivery_intents where event_id = any($1::bigint[]) and state = 'pending'`, answer.EventIDs).Scan(&pending); err != nil {
+			t.Fatal(err)
+		}
+		return pending, pending == 0
+	})
 	received := map[string]bool{}
 	publisher.mu.Lock()
 	f.mu.Lock()
@@ -741,10 +751,8 @@ func TestWriteRecipientsIncludeRecordedRoleAndSessionMentions(t *testing.T) {
 				t.Fatalf("mention attempt absent: %#v", answer)
 			}
 			attempt := attempts[0]
-			if attempt.SessionID == nil || *attempt.SessionID != "recipient" ||
-				!slices.Contains([]string{"pending", "sent", "queued", "failed"}, attempt.State) ||
-				attempt.Kept != (attempt.State == "queued") {
-				t.Fatalf("invented attempt outcome or holder: %#v", attempt)
+			if attempt.SessionID != nil || attempt.State != "pending" || attempt.Kept {
+				t.Fatalf("the create's answer names an outcome or a holder its request did not resolve: %#v", attempt)
 			}
 		})
 	}
@@ -934,25 +942,31 @@ func TestWriteRecipientsKeepInboxPeopleAfterANewerReply(t *testing.T) {
 	}
 }
 
-func TestWriteRecipientsDeduplicateMentionedRoleHolderAndSession(t *testing.T) {
+// A role mention and a mention of the session that holds the role are two recipients of the
+// create's answer, each with its first attempt pending and no session named: the request resolves
+// no role holder (dispatch://INFRA-7343's summary, R1 and R2; R5 for the answer), so it cannot
+// know that both name one receiver. At delivery each mention is its own intent under its own key
+// (model.CommentMentionIdempotencyKey names the target), so the session is handed two copies, as
+// the base's sender sent each mention's attempt under that same key.
+func TestWriteRecipientsNameARoleAndItsHoldersSessionMentionedTogetherApart(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)
 	answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments", map[string]any{
 		"body":     "Both addresses name one receiver.",
 		"mentions": []any{map[string]any{"target": "role:reviewer"}, map[string]any{"target": "session:recipient"}},
 	}, false, uuid.NewString(), false))
-	var role *model.WriteRecipient
-	for index := range answer.Items {
-		item := &answer.Items[index]
-		if item.Kind == "session" && item.ID == "recipient" {
-			t.Fatalf("role holder counted again as a session: %#v", answer)
+	for _, want := range []struct{ kind, id, target string }{
+		{"role", "reviewer", "role:reviewer"},
+		{"session", "recipient", "session:recipient"},
+	} {
+		index := slices.IndexFunc(answer.Items, func(item model.WriteRecipient) bool { return item.Kind == want.kind && item.ID == want.id })
+		if index < 0 {
+			t.Fatalf("the answer has no %s %s: %#v", want.kind, want.id, answer)
 		}
-		if item.Kind == "role" && item.ID == "reviewer" {
-			role = item
+		attempts := answer.Items[index].Attempts
+		if len(attempts) != 1 || attempts[0].Target != want.target || attempts[0].State != "pending" || attempts[0].SessionID != nil {
+			t.Fatalf("the %s %s holds %#v, want its one first attempt of %s pending and naming no session", want.kind, want.id, attempts, want.target)
 		}
-	}
-	if role == nil || len(role.Attempts) != 2 {
-		t.Fatalf("deduplication lost recorded attempt facts: %#v", answer)
 	}
 }
 

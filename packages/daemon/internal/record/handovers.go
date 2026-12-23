@@ -8,8 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Handover is a root linger's pending move of one child to an independent tree. It persists from
-// the decision until the daemon-authored Dispatch event consumes or rejects it.
 type Handover struct {
 	Issue      string
 	Tree       string
@@ -17,12 +15,6 @@ type Handover struct {
 	Cancelled  bool
 }
 
-// HandOverHolds says whether a hand-over's status write (HandOverStatusRow, write) still holds its
-// fence over the records read in one transaction: the child issue still in the tree its hand-over
-// record names, that record (handover) uncancelled and of the tree and linger the write names, and
-// the tree's root lingering at that generation. A record the read found none of (nil) holds
-// nothing. The daemon's executor reads it before the write; intake enforces the durable fence
-// again when the write's event arrives.
 func HandOverHolds(issue, root *Issue, handover *Handover, write StatusWrite) bool {
 	return issue != nil && handover != nil && !handover.Cancelled && root != nil && issue.Tree == handover.Tree &&
 		handover.Tree == write.HandOverTree && handover.Generation == write.HandOverLinger && root.LingersAt(handover.Generation)
@@ -42,9 +34,6 @@ func (s *Postgres) Handover(ctx context.Context, tx pgx.Tx, issue string) (*Hand
 	return &handover, nil
 }
 
-// PutHandover writes issue's hand-over fence. The fence is an input of the end of a merge's run
-// (workflow's mergeCanLand), so each of its writes keeps the issue among those its transaction
-// touched (noteIssueWrite), and the settle of a transaction that settles reads its runs.
 func (s *Postgres) PutHandover(ctx context.Context, tx pgx.Tx, handover Handover) error {
 	if handover.Issue == "" || handover.Tree == "" || handover.Generation == 0 {
 		return errors.New("hand-over requires issue, tree and linger generation")
@@ -62,8 +51,6 @@ func (s *Postgres) PutHandover(ctx context.Context, tx pgx.Tx, handover Handover
 	return nil
 }
 
-// DeleteHandover deletes issue's hand-over fence, keeping the issue among those its transaction
-// touched (PutHandover says why).
 func (s *Postgres) DeleteHandover(ctx context.Context, tx pgx.Tx, issue string) error {
 	noteIssueWrite(ctx, issue)
 	if _, err := tx.Exec(ctx, `delete from handovers where issue = $1`, issue); err != nil {
@@ -72,8 +59,6 @@ func (s *Postgres) DeleteHandover(ctx context.Context, tx pgx.Tx, issue string) 
 	return nil
 }
 
-// DeleteHandoverAt deletes issue's hand-over fence while it names tree and generation, keeping the
-// issue among those its transaction touched (PutHandover says why).
 func (s *Postgres) DeleteHandoverAt(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64) error {
 	if generation > maxInt64 {
 		return fmt.Errorf("delete hand-over of %s: generation %d does not fit a bigint", issue, generation)
@@ -98,9 +83,6 @@ func (s *Postgres) CancelTreeHandovers(ctx context.Context, tx pgx.Tx, tree stri
 	return nil
 }
 
-// HandedOverRoot is a root a hand-over created: the generation at which the child became a root of
-// its own, carrying its phase, phase rows and pull request, and whether its old root's gate came
-// with them.
 type HandedOverRoot struct {
 	Issue       string
 	Generation  uint64
