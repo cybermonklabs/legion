@@ -74,6 +74,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -206,6 +207,8 @@ func relaySocketCheckInterval() time.Duration {
 type relaySockets struct {
 	client             *bus.Client
 	tokens             *agenttoken.Admission
+	deliveryBroker     *deliveryBroker
+	deliveryPrivacy    *listenerPrivacy
 	sessions           *session.SessionRegistry
 	logger             *logging.Logger
 	upgrader           websocket.Upgrader
@@ -302,6 +305,29 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 		writeSocketBindingError(w, err)
 		return
 	}
+	var deliveryRegistration *oauthwire.DeliveryRegistration
+	registration := r.URL.Query().Get("registration_id")
+	if (s.deliveryPrivacy != nil) != (registration != "") {
+		writeDeliveryBrokerError(w, errDeliveryNotVerified)
+		return
+	}
+	if registration != "" {
+		if !deliveryUUID(registration) {
+			writeDeliveryBrokerError(w, errDeliveryNotVerified)
+			return
+		}
+		if err := reconfirmEdgeBinding(r.Context(), s.sessions, session, caller); err != nil {
+			writeSocketBindingError(w, err)
+			return
+		}
+		input, _ := deliveryRequest(r, session, registration, "check")
+		prepared, err := s.deliveryBroker.request(r.Context(), input)
+		if err != nil {
+			writeDeliveryBrokerError(w, err)
+			return
+		}
+		deliveryRegistration = &prepared
+	}
 	if !slices.Contains(websocket.Subprotocols(r), relaySubprotocol) {
 		writeJSONError(w, http.StatusBadRequest, "the relay socket speaks the subprotocol "+relaySubprotocol)
 		return
@@ -310,6 +336,7 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 	socket := &relaySocket{
 		sockets:  s,
 		session:  session,
+		deliveryRegistration: deliveryRegistration,
 		admitted: caller,
 		raw:      raw,
 		subs:     map[int64]*nats.Subscription{},
@@ -385,6 +412,7 @@ type relaySocket struct {
 	sockets    *relaySockets
 	conn       *websocket.Conn
 	session    string
+	deliveryRegistration *oauthwire.DeliveryRegistration
 	admitted   agenttoken.Caller
 	caller     *relayCaller
 	raw        string
@@ -551,12 +579,21 @@ func (socket *relaySocket) subscribe(frame relayClientFrame) {
 		return
 	}
 	sid := *frame.SID
-	if frame.Subject != bus.DeliverSubject(socket.session) {
-		socket.refuse(frame.SID, relayErrSubjectNotGranted)
-		return
+	var visible string
+	if socket.deliveryRegistration != nil {
+		visible = socket.deliveryRegistration.Subject
 	}
-	subject, err := bus.EdgeDeliverSubject(socket.admitted.TokenID, socket.session)
-	if err != nil {
+	subject := visible
+	if visible == "" {
+		visible = bus.DeliverSubject(socket.session)
+		var err error
+		subject, err = bus.EdgeDeliverSubject(socket.admitted.TokenID, socket.session)
+		if err != nil {
+			socket.refuse(frame.SID, relayErrSubjectNotGranted)
+			return
+		}
+	}
+	if frame.Subject != visible {
 		socket.refuse(frame.SID, relayErrSubjectNotGranted)
 		return
 	}
@@ -662,9 +699,13 @@ func relayReceiptBody(data []byte) bool {
 // whose queue is the bound on what the socket holds, and the pump writes it.
 func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 	if _, probe := msg.Header[bus.ConnectionProbeHeader]; probe {
+		if socket.deliveryRegistration != nil && len(msg.Data) == 0 && socket.liveAnswer() &&
+			relayReceiptOf(msg.Reply, socket.receiptSession()) {
+			_ = socket.sockets.client.Connection().Publish(msg.Reply, []byte("done"))
+		}
 		return
 	}
-	if !relayReceiptOf(msg.Reply, socket.session) {
+	if !relayReceiptOf(msg.Reply, socket.receiptSession()) {
 		socket.stray(msg)
 		return
 	}
@@ -681,6 +722,13 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 		return
 	}
 	socket.enqueue(sid, msg)
+}
+
+func (socket *relaySocket) receiptSession() string {
+	if socket.deliveryRegistration != nil {
+		return bus.RegistrationConsumerKey(socket.deliveryRegistration.ID)
+	}
+	return socket.session
 }
 
 // withhold answers a frame the edge's rule withholds on its receipt subject, and logs it. A frame
@@ -796,6 +844,10 @@ func (socket *relaySocket) refuseScope() {
 func (socket *relaySocket) write(frame any) error {
 	socket.writeMu.Lock()
 	defer socket.writeMu.Unlock()
+	return socket.writeLocked(frame)
+}
+
+func (socket *relaySocket) writeLocked(frame any) error {
 	if socket.ended.Load() || socket.scopeWrite.Load() == relayScopeRefused {
 		return errRelaySocketEnded
 	}

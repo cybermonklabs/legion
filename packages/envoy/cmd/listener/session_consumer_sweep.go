@@ -18,13 +18,17 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -321,7 +325,7 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 	}
 	// In the fresh naming mode every trusted pass lists (the doc above), so it never reads the
 	// binding's list, whose sets of consumers no relay keeps.
-	list, armedAt, listed := s.pendingLocked() || s.delivery.consumers.Fresh(), s.arms, s.bound
+	list, armedAt, listed := s.pendingLocked() || s.delivery.consumers.Fresh() || s.deps.registeredDelivery != nil, s.arms, s.bound
 	s.bound = nil
 	s.mu.Unlock()
 	if !list && listed == nil {
@@ -357,9 +361,22 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 		s.endReplay(ctx, sets)
 	}
 	gone, tried, deleted, retried, left := 0, 0, 0, 0, 0
+	registrationChecks, registrationsDeleted := 0, 0
 	for sessionID, info := range listed {
 		if ctx.Err() != nil {
 			return
+		}
+		// The suffix is an exact registration key, not a session name.
+		// Keep it in the census but never interpret absence of that fake KV
+		// session name as proof that this durable may be deleted.
+		if id, ok := strings.CutPrefix(sessionID, bus.RegistrationConsumerKey("")); ok && deliveryUUID(id) {
+			if s.deps.registeredDelivery != nil && registrationChecks < sessionConsumerSweepCap {
+				registrationChecks++
+				if s.retireRegistration(ctx, id, sessionID) {
+					registrationsDeleted++
+				}
+			}
+			continue
 		}
 		if _, state := s.sessions.Lookup(sessionID); state != session.Gone {
 			continue
@@ -403,15 +420,40 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 		slog.Bool("binding_list", fromBinding),
 		slog.Int("gone", gone),
 		slog.Int("deleted", deleted),
+		slog.Int("registrations_deleted", registrationsDeleted),
 		slog.Int("retried_by_name", retried),
 		slog.Int("left_gone", left),
-		slog.Int("left", len(listed)-deleted),
+		slog.Int("left", len(listed)-deleted-registrationsDeleted),
 		slog.Int64("took_ms", time.Since(started).Milliseconds()),
 	}
 	if s.delivery.consumers.Fresh() {
 		attrs = append(attrs, slog.Int("retired_deleted", s.cleanRetired(ctx, sets, sessionConsumerSweepCap-tried)))
 	}
 	s.logger.Info("session consumer sweep pass", attrs...)
+}
+
+func (s *sessionConsumerSweep) retireRegistration(ctx context.Context, id, key string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 2*oauthwire.DeliveryCurrentCallTimeout)
+	defer cancel()
+	retired, err := s.deps.deliveryBroker.request(ctx, oauthwire.DeliveryRegistrationRequest{Operation: "retired", ID: id})
+	if err != nil {
+		return false
+	}
+	// Use the real session's authoritative record. The registration is
+	// already terminal, so a new registration of the session cannot own key.
+	if _, err := s.deps.sessions.RefreshFromLeader(ctx, retired.Session); !errors.Is(err, nats.ErrKeyNotFound) {
+		return false
+	}
+	unlock, err := s.delivery.locks.lockWithin(ctx, key)
+	if err != nil {
+		return false
+	}
+	defer unlock()
+	_, deleted, err := s.delivery.consumers.DeleteAnswered(bus.WithLockHeld(ctx), key, nil)
+	if err != nil {
+		s.logger.Warn("listener kept a retired registration durable", slog.String("registration_id", id), slog.String("error", err.Error()))
+	}
+	return deleted && err == nil
 }
 
 // cleanRetired deletes, in the fresh mode, the retired names of each session the stream holds more

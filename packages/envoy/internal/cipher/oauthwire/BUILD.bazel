@@ -5,6 +5,10 @@ go_library(
     srcs = [
         "connection.go",
         "delegation.go",
+        "delivery.go",
+        "delivery_address.go",
+        "delivery_admission.go",
+        "delivery_fence.go",
         "oauthwire.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/oauthwire",

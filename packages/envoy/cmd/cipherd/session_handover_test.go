@@ -255,6 +255,7 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 	// prerequisite reports the exchange refusal instead of a later dependent failure.
 	if !t.Run("the exact declaration takes only the retained name", func(t *testing.T) {
 		before := readHandoverState(t, db, handoverPrimary)
+		oldBindingID := storedSessionBindingID(t, db, handoverPrimary)
 		status, body := trade(t, live, podAccount, "handover-main-pod", handoverPrimary)
 		token := requireHandoverToken(t, status, body)
 		after := readHandoverState(t, db, handoverPrimary)
@@ -268,13 +269,18 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 			}
 		}
 		requireHandoverHolder(t, db, handoverPrimary, to, false)
+		bindingID := storedSessionBindingID(t, db, handoverPrimary)
+		if bindingID == oldBindingID {
+			t.Fatal("the handover kept the previous holder's binding ID")
+		}
 		jkt, err := proof.Thumbprint(&key.PublicKey)
 		if err != nil {
 			t.Fatal(err)
 		}
 		answer := live.introspected(t, token, apiToken)
 		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt,
-			Session: handoverPrimary, Service: podAccount, ProjectScope: "named", ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+			Session: handoverPrimary, SessionBindingID: bindingID, SessionBoundAt: nil, Service: podAccount,
+			ProjectScope: "named", ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("handed-over token identity = %+v; want %+v", answer, want)
 		}
@@ -419,7 +425,8 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 		// This defer runs before any process/database cleanup, even if the wait fails.
 		defer tx.Rollback(context.Background())
 		actual := kubernetes.Principal(listedAccount)
-		if _, err := tx.Exec(testwait.Context(t), `update oauth_session_bindings set principal=$2 where session=$1`, handoverRace, actual); err != nil {
+		var competitorBinding string
+		if err := tx.QueryRow(testwait.Context(t), `update oauth_session_bindings b set principal=$2 where session=$1 returning to_jsonb(b)::text`, handoverRace, actual).Scan(&competitorBinding); err != nil {
 			t.Fatal(err)
 		}
 		type result struct {
@@ -460,19 +467,18 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 		after := readHandoverState(t, db, handoverRace)
 		before.unchanged(t, after, "binding")
 		requireHandoverHolder(t, db, handoverRace, actual, false)
-		var oldBinding, newBinding map[string]any
+		var expectedBinding, newBinding map[string]any
 		if len(before["binding"]) != 1 || len(after["binding"]) != 1 {
 			t.Fatal("the competing transaction must leave exactly one session binding")
 		}
-		if err := json.Unmarshal([]byte(before["binding"][0]), &oldBinding); err != nil {
+		if err := json.Unmarshal([]byte(competitorBinding), &expectedBinding); err != nil {
 			t.Fatal(err)
 		}
 		if err := json.Unmarshal([]byte(after["binding"][0]), &newBinding); err != nil {
 			t.Fatal(err)
 		}
-		oldBinding["principal"] = actual
-		if !reflect.DeepEqual(oldBinding, newBinding) {
-			t.Error("the racing exchange changed the binding beyond the competitor's committed principal")
+		if !reflect.DeepEqual(expectedBinding, newBinding) {
+			t.Error("the refused racing exchange changed the competitor's returned binding row")
 		}
 		encoded := handoverJSON(t, answer.body)
 		if strings.Contains(encoded, actual) || strings.Contains(encoded, from) {

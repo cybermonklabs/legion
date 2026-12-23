@@ -1468,7 +1468,11 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		connected := make(chan bool, 1)
 		if probed {
 			go func() {
-				connected <- probeSessionConnection(ctx, d.clk(), d.client, recipientSession, target.Edge, logger)
+				if d.registeredDelivery != nil {
+					connected <- d.registeredDelivery.probeCurrent(ctx, recipientSession)
+				} else {
+					connected <- probeSessionConnection(ctx, d.clk(), d.client, recipientSession, target.Edge, logger)
+				}
 			}()
 		} else {
 			connected <- hasEntry && !aliasTarget
@@ -1496,11 +1500,26 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// A send that names its idempotency_key is stored once under it whatever the key's form, so
 		// a caller answered 503 maybe_stored that sends again under that key is answered the copy
 		// the first send stored (listenerwire.CodeMaybeStored).
+		if d.registeredDelivery != nil {
+			keep.DeliveryProjects = target.Projects
+			proofCtx, finishProof := context.WithTimeout(ctx, 250*time.Millisecond)
+			keep = d.deliveryBroker.propose(proofCtx, recipientSession, keep)
+			finishProof()
+		}
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+			var ack bus.StoredAck
+			var err error
 			if body.IdempotencyKey != "" {
-				return d.client.PublishAckByKeyWithinKeptFor(ctx, item, keep)
+				ack, err = d.client.PublishAckByKeyWithinKeptFor(ctx, item, keep)
+			} else {
+				ack, err = d.client.PublishAckWithinKeptFor(ctx, item, keep)
 			}
-			return d.client.PublishAckWithinKeptFor(ctx, item, keep)
+			if err == nil && d.registeredDelivery != nil && keep.Recipient.ID != "" {
+				proofCtx, finishProof := context.WithTimeout(ctx, 250*time.Millisecond)
+				d.deliveryBroker.confirmStored(proofCtx, d.client, item.Topic, ack)
+				finishProof()
+			}
+			return ack, err
 		}
 		duplicate, err := publishHeld(ctx, d.client, publish, record, sender, &item)
 		if err != nil {
@@ -1688,6 +1707,10 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 		// makes, so the stop it admits writes no line calling it another session's act. The moment
 		// is read once, so the check and the delete act on the same one.
 		moment, named, valid := notRegisteredAfter(r)
+		if d.registeredDelivery != nil && (r.URL.Query().Has("registration_id") || !daemonCleanStop(r, moment, valid, time.Now())) {
+			d.closeDelivery(w, r, sessionID)
+			return
+		}
 		if !daemonCleanStop(r, moment, valid, time.Now()) {
 			if refusal := sessionNotBound(r, logger, sessionID); refusal != "" {
 				writeJSONError(w, http.StatusForbidden, refusal, "session_id")
@@ -2244,7 +2267,33 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// daemon's state message names its outbox row there, a sequence of its own store, which a
 		// replaced store counts again from 1 on the same topic, so a stored-once rule would drop that
 		// store's new message as the old one's repeat.
+		var addressedKeep bus.Keep
+		addressed := d.registeredDelivery != nil && strings.HasPrefix(item.Topic, contracts.AgentTopicPrefix)
+		if addressed {
+			if !jetStream {
+				record.refuseBusUnavailable(w, errDeliveryBrokerUnavailable)
+				return
+			}
+			proof, stop := context.WithTimeout(ctx, 250*time.Millisecond)
+			addressedKeep = d.deliveryBroker.propose(proof, agentSubjectSession(item.Topic), addressedKeep)
+			stop()
+		}
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+			if addressed {
+				var ack bus.StoredAck
+				var err error
+				if request.IdempotencyKey != "" {
+					ack, err = d.client.PublishAckByKeyWithinKeptFor(ctx, item, addressedKeep)
+				} else {
+					ack, err = d.client.PublishAckWithinKeptFor(ctx, item, addressedKeep)
+				}
+				if err == nil && addressedKeep.Recipient.ID != "" {
+					proof, stop := context.WithTimeout(ctx, 250*time.Millisecond)
+					d.deliveryBroker.confirmStored(proof, d.client, item.Topic, ack)
+					stop()
+				}
+				return ack, err
+			}
 			if request.IdempotencyKey != "" {
 				return d.client.PublishAckByKeyOn(ctx, item, jetStream)
 			}
@@ -4660,7 +4709,7 @@ func (d *listenerDeps) registerPass(
 	// repair would find no consumer and send a second create. The create's landing makes that
 	// repair once it lands, under the same lock (sessionDelivery.land). Such a pass leaves
 	// repairSettled false, so the listener keeps no registration for its unchanged path from it.
-	if outcome.relayed() && !outcome.creating {
+	if _, scoped := preparedDeliveryOf(ctx); outcome.relayed() && !outcome.creating && !scoped {
 		// The write stands whatever the client does with the answer, so the consumer this
 		// entry promises is confirmed on a context the client's own cannot cancel, as the
 		// consumer delete of a deregistration is (sessionDelivery.deleteAfterAnswer). The
@@ -5002,6 +5051,20 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		defer cancelBudget()
 		ctx, cancel := clock.WithShownDeadline(budget)
 		defer cancel()
+		scoped := subscribeDelivery(body).RegistrationID != ""
+		if scoped != (d.registeredDelivery != nil) {
+			writeJSONError(w, http.StatusConflict, "this listener requires a matching delivery protocol", "delivery.registration_id")
+			return
+		}
+		if scoped {
+			prepared, err := d.registeredDelivery.checkPrepared(ctx, r, body)
+			if err != nil {
+				writeDeliveryBrokerError(w, err)
+				return
+			}
+			ctx = context.WithValue(ctx, preparedDeliveryKey{}, prepared)
+			r = r.WithContext(context.WithValue(r.Context(), preparedDeliveryKey{}, prepared))
+		}
 		hold := newEdgeTopicHold(r, d.privateProjects, body.SessionID, logger)
 		if hold != nil {
 			hold.checkCounters = d.checkCounters
@@ -5210,7 +5273,11 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// once it has written its entry, takes the full path below in the same request, once, on
 		// the route's own budget and admission. A session lock it could not take within the
 		// consumer call's budget refuses the registration as the full path's would.
-		registered, refusal, err := d.registerUnchanged(ctx, machineID, admissionToken, body, requested, projects, brokerToken, principal, admission, hold)
+		var registered registeredSession
+		var refusal *deliveryRefusal
+		if !scoped {
+			registered, refusal, err = d.registerUnchanged(ctx, machineID, admissionToken, body, requested, projects, brokerToken, principal, admission, hold)
+		}
 		unchanged = registered.unchanged
 		if refusal != nil {
 			logger.Warn("listener refused a registration it can give no session consumer",
@@ -5577,6 +5644,16 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 		writeStoreError(answered, w, err, http.StatusServiceUnavailable)
 		return false
 	}
+	if prepared, scoped := preparedDeliveryOf(r.Context()); scoped {
+		if err != nil || d.known == nil {
+			writeDeliveryBrokerError(w, errDeliveryBrokerUnavailable)
+			return false
+		}
+		if err := d.registeredDelivery.activate(r.Context(), prepared); err != nil {
+			writeDeliveryBrokerError(w, err)
+			return false
+		}
+	}
 	logRegistration(logger, *body, false)
 	logger.Info("listener registration accepted", slog.String("outcome", "accepted"), slog.Int("status", http.StatusOK))
 	writeJSON(w, http.StatusOK, answer)
@@ -5588,6 +5665,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 // registry is the one that may be unavailable, and its routes answer that themselves
 // (legionAgentRegistry).
 func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logger *logging.Logger) {
+	v1.HandleFunc(deliveryPreparePath, prepareDeliveryHandler(d, machineID))
 	v1.HandleFunc("/v1/interests/subscribe", subscribeHandler(d, machineID, logger))
 	v1.HandleFunc("/v1/interests/unsubscribe", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {

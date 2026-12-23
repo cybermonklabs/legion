@@ -104,11 +104,31 @@ func (socket *relaySocket) pump() {
 				continue
 			}
 
-			socket.remember(next.msg.Reply)
 			headers := next.msg.Header
 			if headers == nil {
 				headers = nats.Header{}
 			}
+			if registration := socket.deliveryRegistration; registration != nil {
+				frame := relayMsgFrame{Op: "msg", SID: next.sid, Subject: registration.Subject,
+					Reply: next.msg.Reply, Headers: headers, Data: base64.StdEncoding.EncodeToString(next.msg.Data)}
+				err := socket.registeredWrite(next.msg, frame)
+				socket.settle(1, next.bytes)
+				switch {
+				case err == nil:
+				case errors.Is(err, errDeliveryAttemptTerminal):
+					socket.withhold(next.msg, next.msg.Header.Get(bus.RelayHeaderSubject), frameDrops("delivery_write_already_terminal"), err)
+				case errors.Is(err, errDeliveryWithheld):
+					socket.withhold(next.msg, next.msg.Header.Get(bus.RelayHeaderSubject), frameDrops("registration_not_addressed"), err)
+				case errors.Is(err, errDeliveryVisibilityUnknown), errors.Is(err, errDeliveryAdmissionClosed),
+					errors.Is(err, errDeliveryBrokerUnavailable), errors.Is(err, errDeliveryNotVerified):
+					_ = socket.sockets.client.Connection().Publish(next.msg.Reply, []byte(relayReplyNak))
+				default:
+					socket.end(0, "")
+					return
+				}
+				continue
+			}
+			socket.remember(next.msg.Reply)
 			err := socket.write(relayMsgFrame{
 				Op: "msg", SID: next.sid, Subject: bus.DeliverSubject(socket.session), Reply: next.msg.Reply, Headers: headers,
 				Data: base64.StdEncoding.EncodeToString(next.msg.Data),

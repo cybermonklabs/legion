@@ -61,9 +61,10 @@ func (g ResultGrants) MintedByID(ctx context.Context, id string) (MintedGrant, e
 func (g ResultGrants) live(ctx context.Context, where string, arg string) (MintedGrant, error) {
 	var grant MintedGrant
 	var extra []byte
-	err := g.store.db(ctx).QueryRow(ctx, `select id::text, placeholder_sha256, subject, session, principal, scopes, extra, entry_digest, expires_at
+	err := g.store.db(ctx).QueryRow(ctx, `select id::text, placeholder_sha256, subject, session, principal, scopes, extra, expires_at, entry_digest,
+		coalesce(session_binding_id::text, '')
 		from result_grants where `+where+` and expires_at > now()`, arg).
-		Scan(&grant.ID, &grant.PlaceholderSHA256, &grant.Subject, &grant.Session, &grant.Principal, &grant.Scopes, &extra, &grant.EntryDigest, &grant.ExpiresAt)
+		Scan(&grant.ID, &grant.PlaceholderSHA256, &grant.Subject, &grant.Session, &grant.Principal, &grant.Scopes, &extra, &grant.ExpiresAt, &grant.EntryDigest, &grant.SessionBindingID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return MintedGrant{}, ErrMintedGrantNotLive
 	}

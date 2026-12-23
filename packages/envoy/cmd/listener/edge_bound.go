@@ -143,6 +143,15 @@ func (d *listenerDeps) bindEdgeRegistration(ctx context.Context, r *http.Request
 	sent := sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "sessions")
 	var checkEdgePrincipal func() error
 	if edge {
+		if prepared, scoped := preparedDeliveryOf(r.Context()); scoped && prepared.registration.Session == id {
+			if err := reconfirmEdgeBinding(ctx, d.sessions, id, caller); err != nil {
+				if errors.Is(err, session.ErrEdgeNotBound) {
+					return 0, wrongEdgeBinding(), nil
+				}
+				return 0, nil, err
+			}
+			return 0, nil, nil
+		}
 		if !bus.SubjectToken(id) {
 			return 0, refuseEdge(http.StatusBadRequest, edgeSessionNotBoundReason, "session_id must be one subject token", "session_id"), nil
 		}

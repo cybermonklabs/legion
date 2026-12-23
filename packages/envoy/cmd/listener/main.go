@@ -138,6 +138,8 @@ type listenerDeps struct {
 	// relaySockets is an edge listener's relay sockets (relay_socket.go), nil on every other
 	// listener, which answers the socket's path 404 (relaySocketRoute).
 	relaySockets *relaySockets
+	deliveryBroker *deliveryBroker
+	registeredDelivery *registeredRelays
 	// Shared listeners hold broker requests to the private projects named by the token.
 	privateProjects *privateProjects
 	// registrationBudget is the budget of POST /v1/interests/subscribe (subscribeHandler): its
@@ -1641,6 +1643,23 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	registrationBroker, err := resolveDeliveryBroker(os.Getenv, cfg.EdgeDispatchURL != "", brokerConfig)
+	if err != nil {
+		log.Fatal(err)
+	}
+	deliveryPrivacy, err := listenerDeliveryPrivacy(os.Getenv, registrationBroker)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if deliveryPrivacy != nil {
+		if err := deliveryPrivacy.open(context.Background()); err != nil {
+			log.Fatal("the broker did not admit this listener's public delivery publisher: ", err)
+		}
+	}
+	var scopedBroker *deliveryBroker
+	if deliveryPrivacy != nil {
+		scopedBroker = registrationBroker
+	}
 	brokerTokenAuth := newBrokerTokens(brokerConfig)
 	if brokerTokenAuth != nil {
 		brokerTokenAuth.logger = logger.Slog()
@@ -2309,10 +2328,13 @@ func main() {
 	if edge == nil {
 		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
 	}
+	if scopedBroker != nil {
+		scopedBroker.sessions = sessions
+	}
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
 		edge:                  edge,
-		forwardRole:           startRoleForward(client, clock.Real()),
+		forwardRole:           startRoleForward(client, clock.Real(), scopedBroker),
 		registry:              registry,
 		sessions:              sessions,
 		known:                 known,
@@ -2477,6 +2499,8 @@ func main() {
 			os.Exit(1)
 		}
 		sockets = newRelaySockets(socketsClient, edgeTokens, sessions, logger)
+		sockets.deliveryBroker = registrationBroker
+		sockets.deliveryPrivacy = deliveryPrivacy
 		sockets.bindingRecheckSent = sentSeries(checkCounters.EdgeSessionWrites, "kind", "binding_recheck")
 	}
 	// Every listener but an edge one holds a broker token to the private projects it names, from
@@ -2496,6 +2520,11 @@ func main() {
 	var private *privateProjects
 	var stopPrivate func()
 	var privateDone chan struct{}
+	var scopedDelivery *registeredRelays
+	if deliveryPrivacy != nil {
+		scopedDelivery = &registeredRelays{relays: relays, privacy: deliveryPrivacy, running: make(map[string]*relayRun)}
+		relays.registeredDelivery.Store(scopedDelivery)
+	}
 	if edge == nil {
 		private = newPrivateProjects(client.Connection, logger)
 		private.static = bus.ConnectsAsStaticUser(os.LookupEnv)
@@ -2507,7 +2536,11 @@ func main() {
 			defer close(privateDone)
 			ticker := time.NewTicker(privateProjectsRefresh)
 			defer ticker.Stop()
-			private.run(privateCtx, ticker.C)
+			if deliveryPrivacy == nil {
+				private.run(privateCtx, ticker.C)
+			} else {
+				private.run(privateCtx, ticker.C, deliveryPrivacy.observeProjectKeys)
+			}
 		}()
 		// The relay holds each session's frames of private projects to the token it registered
 		// with (private_frames.go), from the first frame it relays.
@@ -2571,6 +2604,8 @@ func main() {
 		senderLimit:         senderMessageLimit,
 		dispatchPrincipal:   dispatchPrincipal,
 		relaySockets:        sockets,
+		deliveryBroker:      registrationBroker,
+		registeredDelivery:  scopedDelivery,
 		privateProjects:     private,
 		repositoryWarnings:  &repositoryWarningCache{},
 		// A test build's registration budget (storeRequestWait); 0 in every deployed build, which

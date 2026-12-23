@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"authelia.com/provider/oauth2"
-	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -80,7 +79,7 @@ func (p *Provider) approveGrantLifetime() time.Duration {
 // is no access token (RFC 8693 Section 2.2.1), the seconds the grant lasts, the grant's id and the
 // proxy release a session runs with. The library mints nothing, and no approve-capable token ever
 // leaves the broker.
-func (p *Provider) grantApprove(ctx context.Context, session *oauthstore.ExchangeSession, subjectTokenType, credentialID string) (map[string]any, error) {
+func (p *Provider) grantApprove(ctx context.Context, session *oauthstore.ExchangeSession, subjectTokenType, credentialID, grantID string) (map[string]any, error) {
 	if !p.signIn(subjectTokenType) || p.approve == nil || credentialID == "" {
 		return nil, oauth2.ErrInvalidRequest.WithHint("Only a person's sign-in is traded for the approve capability's proxy placeholder, on a broker that serves it.")
 	}
@@ -96,7 +95,7 @@ func (p *Provider) grantApprove(ctx context.Context, session *oauthstore.Exchang
 	delete(extra, ClaimProjects)
 	sessionName, _ := extra[ClaimSession].(string)
 	grant, err := p.store.CreateApproveGrant(ctx, oauthstore.MintedGrant{
-		ID: uuid.NewString(), Subject: session.Subject, Session: sessionName, Principal: session.Principal,
+		ID: grantID, Subject: session.Subject, Session: sessionName, Principal: session.Principal,
 		Scopes: []string{oauthwire.ScopeApprove}, Extra: extra, ExpiresAt: expires, EntryDigest: p.approve.EntryDigest,
 	}, credentialID, held)
 	if err != nil {

@@ -561,9 +561,9 @@ func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 		"webhook-listener-token": {account: webhookListenerAccount, issued: now, expiry: now.Add(time.Hour)},
 	})}
 	for raw, deny := range map[string][]string{
-		"listener-token":         {"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"},
-		"webhook-listener-token": {"notifications.dispatch.>"},
-		"dispatch-token":         {"notifications.envoy.resume.>"},
+		"listener-token":         {"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.deliver.registered.*"},
+		"webhook-listener-token": {"notifications.dispatch.>", "notifications.envoy.deliver.registered.*"},
+		"dispatch-token":         {"notifications.envoy.resume.>", "notifications.envoy.deliver.registered.*"},
 	} {
 		t.Run(raw, func(t *testing.T) {
 			decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest(raw))
@@ -615,12 +615,13 @@ func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 	require.NoError(t, err)
 	want, err := natsgrant.Edge("edge-a")
 	require.NoError(t, err)
+	want.PublishDeny = append(want.PublishDeny, "notifications.envoy.deliver.registered.*")
 	require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: want, Expires: now.Add(time.Hour)}, decision)
 	require.Contains(t, decision.Grant.Publish, "notifications.role.*.>")
 	require.Contains(t, decision.Grant.Publish, "notifications.envoy.exceptions.notifications.role.*.>")
 	require.Contains(t, decision.Grant.Subscribe, "notifications.envoy.deliver.*.*")
 	require.NotEqual(t, natsgrant.Listener("edge-a"), decision.Grant)
-	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}, decision.Grant.PublishDeny)
+	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.deliver.registered.*"}, decision.Grant.PublishDeny)
 	require.Nil(t, guard(decision.Grant))
 }
 

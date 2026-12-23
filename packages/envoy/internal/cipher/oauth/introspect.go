@@ -163,6 +163,9 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 		answer.ExpiresAt = expires.Unix()
 	}
 	answer.Session, _ = session.Extra[ClaimSession].(string)
+	if answer.Session != "" {
+		answer.SessionBindingID = session.SessionBindingID
+	}
 	answer.Person, _ = session.Extra[ClaimPerson].(string)
 	answer.PersonPod, _ = session.Extra[ClaimPersonPod].(bool)
 	answer.Service, _ = session.Extra[ClaimService].(string)
@@ -181,6 +184,9 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 		answer.SignIn, _ = session.Extra[oauthwire.ExtraCredentialID].(string)
 	}
 	if answer.Person != "" {
+		if answer.Session != "" && !session.SessionBoundAt.IsZero() {
+			answer.SessionBoundAt = new(session.SessionBoundAt.UTC())
+		}
 		issuer, _ := session.Extra[ClaimAccountIssuer].(string)
 		subject, _ := session.Extra[ClaimAccountSubject].(string)
 		if issuer != "" && subject != "" {

@@ -93,6 +93,8 @@ import {
   createEnvoyClient,
   EnvoyApiError,
   type EnvoyClient,
+  type PreparedDelivery,
+  prepareRegisteredDelivery,
   expandSubscriptionTopics,
   holderStateOf,
   isBusUnanswered,
@@ -533,6 +535,7 @@ export interface ChannelSession {
 export interface ChannelSessionOptions {
   readonly identity: SessionIdentity
   readonly connection: ChannelConnection
+  readonly deliveryRegistration?: () => PreparedDelivery | undefined
   readonly notifier: ChannelNotifier
   readonly claudeStop?: ClaudeStopHost
   /**
@@ -1954,8 +1957,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     restored: ConsumerDeliverySnapshot | undefined,
   ): void => {
     closeRelay()
+    const registration = options.deliveryRegistration?.()
     const consumer: ConsumerDelivery = createConsumerDelivery({
       sessionID,
+      ...(registration?.session === sessionID ? { registration } : {}),
       ledger,
       host: {
         deliver: (frame) => deliverRelayed(owner, frame),
@@ -2002,6 +2007,12 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   const subscribeRelay = (owner: Relay): void => {
     if (connection.isClosed()) {
       owner.subscription = undefined
+      return
+    }
+    const registration = options.deliveryRegistration?.()
+    if (registration !== undefined && owner.delivery.subject !== registration.subject) {
+      if (registration.session !== owner.sessionID) return
+      openRelay(owner.sessionID, owner.state, owner.delivery.snapshot())
       return
     }
     const subscription = connection.subscribe(owner.delivery.subject)
@@ -3950,6 +3961,27 @@ export async function runEnvoyChannelServer(): Promise<void> {
         bundlePath,
         packageName,
       )
+      let liveRegistration: PreparedDelivery | undefined
+      let lastPrepared: PreparedDelivery | undefined
+      const prepare =
+        process.env.ENVOY_DELIVERY_REGISTRATION !== "required"
+          ? undefined
+          : async () => {
+              const id = currentSessionId()
+              const restored = await readReplayState(replayStateFile(stateDirectory, id)).catch(
+                () => undefined,
+              )
+              const previous =
+                lastPrepared?.session === id
+                  ? lastPrepared.registration_id
+                  : restored?.consumer?.registration_id
+              const registration = await prepareRegisteredDelivery(client, id, previous)
+              if (id !== currentSessionId()) {
+                throw new LoggableError("the session changed while delivery was prepared")
+              }
+              lastPrepared = registration
+              return registration
+            }
       const dialled = await dialChannelInbound(
         inbound,
         envoy.url,
@@ -3966,6 +3998,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         // The relay socket opens no socket again once the server's stop has begun, the start's
         // wait included: the session reads the same stop from `startSignal`.
         () => stopping,
+        prepare,
       ).catch((error: unknown) => {
         // A stop asked for while the token or the dial was awaited, as in the start below.
         if (stopping) return undefined
@@ -3973,6 +4006,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
       })
       if (dialled === undefined) return
       connection = dialled.connection
+      liveRegistration = dialled.deliveryRegistration
       stopNatsKeeper = dialled.stop
       starting = "it registers this session with Envoy"
       // Which id the connection is admitted as, where its broker token admits one session at a
@@ -3989,20 +4023,23 @@ export async function runEnvoyChannelServer(): Promise<void> {
         name: natsName,
         signal: booting.signal,
         stopping: () => stopping,
+        ...(prepare === undefined ? {} : { prepare }),
         warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
         swapKeeper: (stop) => {
           stopNatsKeeper()
           stopNatsKeeper = stop
         },
         admitting,
-        useConnection: (next) => {
+        useConnection: (next, registration) => {
           connection = next
+          liveRegistration = registration
           agentStream?.useConnection(next)
         },
       })
       const started = await startChannelSession({
         identity,
         connection,
+        ...(prepare === undefined ? {} : { deliveryRegistration: () => liveRegistration }),
         notifier,
         claudeStop: {
           inboxSocket,

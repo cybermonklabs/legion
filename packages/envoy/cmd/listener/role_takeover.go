@@ -835,7 +835,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			// Even an unanswered publish might have stored a copy.
 			result.mayHaveCopied = result.mayHaveCopied || frame.role == record.Role
 			item := frame.envelope()
-			if _, err := keepTakenRoleFrame(ctx, cfg, frame.role, item, message.Sequence, takenFrameKeep(message.Keep, item, message.Time)); err != nil {
+			if _, err := keepTakenRoleFrame(ctx, cfg, frame.role, item, message.Sequence, takenFrameKeep(message.Keep, message.Subject, item, message.Time)); err != nil {
 				return stop(err)
 			}
 			copied++
@@ -843,7 +843,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 				others = append(others, frame.role)
 			}
 		case takenDirectCopy:
-			if err := handOverDirectFrame(ctx, cfg, record.Previous, successor, frame, message.Sequence); err != nil {
+			if err := handOverDirectFrame(ctx, cfg, record.Previous, successor, frame, message); err != nil {
 				return stop(err)
 			}
 			handed++
@@ -1049,7 +1049,9 @@ func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 // keep headers (keep), with its store time as when its message was first kept where neither the
 // headers nor the frame's kept_at name one (keepTakenRoleFrame), as for a frame the publish route
 // stored for its holder when it was sent.
-func takenFrameKeep(keep bus.Keep, item contracts.Envelope, storedAt time.Time) bus.Keep {
+func takenFrameKeep(keep bus.Keep, subject string, item contracts.Envelope, storedAt time.Time) bus.Keep {
+	keep.DeliveryCopy = true
+	keep.DeliveryProjects = append(slices.Clone(keep.DeliveryProjects), topicNamedProjects(subject)...)
 	if keep.Since.IsZero() && item.KeptAt == nil {
 		keep.Since = storedAt
 	}
@@ -1294,7 +1296,7 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 		return giveBack("its role's claim could not be read", err)
 	}
 	item := frame.envelope()
-	if err := relayCopyFrame(ctx, m.cfg, role, item, msg.StreamSeq, takenFrameKeep(bus.KeepOf(msg.Header), item, msg.StoredAt)); err != nil {
+	if err := relayCopyFrame(ctx, m.cfg, role, item, msg.StreamSeq, takenFrameKeep(bus.KeepOf(msg.Header), msg.Subject, item, msg.StoredAt)); err != nil {
 		return giveBack("its copy to the role's kept lane did not store", err)
 	}
 	ended := true

@@ -304,9 +304,27 @@ bearer, identity, broker-token and webhook settings.
 
 Each `/v1` request presents a personal Dispatch agent token as `Authorization: Bearer <token>`.
 The edge checks that token at Dispatch's `/api/v1/whoami` and uses the projects on the token's
-list that its owner can still see. The listener has no Dispatch credential of its own.
+list that its owner can still see. The listener uses the caller's token, not a workload
+credential, for this check.
 A broker token gets `401 agent_token_required`, a token with no allowed projects gets
 `403 agent_token_refused`, and an unanswered check gets `503 agent_token_unanswered`.
+
+To enable registered delivery on the edge, set these together:
+
+- `ENVOY_DELIVERY_BROKER_URL`: the private broker's HTTPS origin, with no user info, query,
+  fragment or path other than `/`. Plain HTTP is allowed only on loopback.
+- `ENVOY_DELIVERY_BROKER_ACCOUNT_TOKEN_FILE`: the edge Pod's projected `agent-secrets`
+  token. The broker maps its service account to the existing `edge-listener` role.
+- `ENVOY_DELIVERY_PRIVACY_URL` and `ENVOY_DELIVERY_PRIVACY_ACCOUNT_TOKEN_FILE`: the Dispatch
+  privacy endpoint and the edge Pod's separately projected Dispatch privacy token.
+- `NATS_SERVICE_TOKEN_FILE`: the Pod's separately projected `envoy-nats` token. The broker
+  checks that this token and the broker HTTP token name the same approved Pod before admitting
+  its publisher.
+
+Leave both delivery pairs unset to run the edge without registered delivery. The edge
+refuses a partial configuration or a broker admission refusal during startup. The broker
+pair is outbound only: it does not enable inbound broker tokens or webhook routes. Shared
+listeners refuse the edge-only broker pair and continue to use their general broker settings.
 
 First registration binds the session ID to the token before writing interests or starting a
 relay. A competing first registration waits for that decision. If the session store cannot
@@ -324,8 +342,11 @@ does not trade at the broker for this route. Leave NATS servers unset to receive
 through the edge's relay socket.
 
 The WebSocket at `GET /v1/sessions/{session}/relay` requires the `envoy-relay.v1`
-subprotocol and the same bearer. It maps the session's relay subscription to a NATS subject
-that contains the token ID and the session ID. The listener refuses subscriptions to GitHub
+subprotocol and the same bearer. With registered delivery enabled, the socket requires a
+prepared `registration_id` for that session and token and accepts subscriptions only to its
+exact delivery subject. Otherwise it uses a NATS subject that contains the token ID and
+session ID.
+The listener refuses subscriptions to GitHub
 topics and withholds GitHub frames and frames outside the token's scope; see
 [`project_scope.go`](cmd/listener/project_scope.go) and [`edge_frames.go`](cmd/listener/edge_frames.go).
 The socket rechecks its token with Dispatch every 20 seconds. A refusal or changed project

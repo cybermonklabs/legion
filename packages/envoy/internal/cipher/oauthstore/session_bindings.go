@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -192,6 +193,23 @@ func (s *Store) SessionHolder(ctx context.Context, session string) (string, erro
 	return principal, nil
 }
 
+// CurrentBindingPrincipal reads one exact, proved and unexpired generation from the binding
+// store. Use the pool directly so the read cannot inherit an older transaction snapshot. A
+// reservation or an older writer's row can have an ID without a proved start and is not proof.
+func (s *Store) CurrentBindingPrincipal(ctx context.Context, session, id string) (string, error) {
+	var principal string
+	err := s.pool.QueryRow(ctx, `select principal from oauth_session_bindings
+		where session = $1 and binding_id = $2::text::uuid and binding_proved
+			and bound_at is not null and expires_at > clock_timestamp()`, session, id).Scan(&principal)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read current delivery binding: %w", err)
+	}
+	return principal, nil
+}
+
 // SessionHandover declares the one session name a registered pod of To may take from From, after
 // the exchange proves Registrar's registration of that pod. To is the pod provider's principal
 // spelling, From is any principal spelling, and Registrar is a ServiceAccount subject.
@@ -206,11 +224,15 @@ type SessionHandover struct {
 // a fixed claim or an account pair. Holder and Enrollment name the holder that keeps the name and
 // its enrollment whose key admitted the write (ExchangeClaim.Key); both are "" for every other
 // claim, and From is "" beside them, since nothing was taken.
+// BoundAt and BindingID prove the claimant's own generation. They are absent when its start is
+// unknown or when the claimant was admitted under a name someone else keeps.
 type SessionTake struct {
 	From       string
 	HandedOver bool
 	Holder     string
 	Enrollment string
+	BoundAt    *time.Time
+	BindingID  string
 }
 
 // BindExchangeSession makes BindSession's claim for a token exchange (ExchangeClaim). It changes
@@ -260,15 +282,20 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 		// No row: this is the name's first claim, unless another claim inserted the row since
 		// the select read, in which case the insert writes nothing and the next pass locks and
 		// reads that claim's row.
-		inserted, err := db.Exec(ctx, `insert into oauth_session_bindings (session, principal, expires_at)
-			values ($1, $2, case when $4 then `+heldByConfiguration+` else $3 end)
-			on conflict (session) do nothing`, session, principal, until, fixed)
-		if err != nil {
+		var boundAt time.Time
+		var bindingID string
+		err = db.QueryRow(ctx, `insert into oauth_session_bindings (session, principal, expires_at, bound_at)
+			values ($1, $2, case when $4 then `+heldByConfiguration+` else $3 end, clock_timestamp())
+			on conflict (session) do nothing returning bound_at, binding_id::text`, session, principal, until, fixed).Scan(&boundAt, &bindingID)
+		if err == nil {
+			return SessionTake{BoundAt: &boundAt, BindingID: bindingID}, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
 			return SessionTake{}, fmt.Errorf("bind session name: %w", err)
 		}
-		if inserted.RowsAffected() == 1 {
-			return SessionTake{}, nil
-		}
+	}
+	if live && strings.HasPrefix(holder, edgeDeliveryPrincipal) {
+		return SessionTake{}, &SessionHeldError{Session: session, Holder: holder}
 	}
 	_, reserved := s.Reserved[session]
 	if claim.Actor != "" && !fixed && holder == claim.Actor && holder != principal && live && !held && !reserved {
@@ -295,25 +322,44 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 			}
 		}
 	}
-	updated, err := db.Exec(ctx, `update oauth_session_bindings set principal = $2,
-			expires_at = case when $4 then `+heldByConfiguration+` when principal = $2 then greatest(expires_at, $3) else $3 end
+	var boundAt *time.Time
+	var bindingID string
+	err := db.QueryRow(ctx, `update oauth_session_bindings set principal = $2,
+			expires_at = case when $4 then `+heldByConfiguration+` when principal = $2 then greatest(expires_at, $3) else $3 end,
+			bound_at = case when principal <> $2 or expires_at <= now() then clock_timestamp() else bound_at end
 		where session = $1 and ($4 or principal = $2 or expires_at <= now()
-			or ((principal = any($5::text[]) or ($7 <> '' and principal = $7)) and expires_at <> `+heldByConfiguration+` and not $6))`,
-		session, principal, until, fixed, s.PairedWith(principal), reserved, from)
-	if err != nil {
-		return SessionTake{}, fmt.Errorf("bind session name: %w", err)
-	}
-	if updated.RowsAffected() == 0 {
+			or ((principal = any($5::text[]) or ($7 <> '' and principal = $7)) and expires_at <> `+heldByConfiguration+` and not $6))
+		returning bound_at, case when bound_at is null then '' else binding_id::text end`,
+		session, principal, until, fixed, s.PairedWith(principal), reserved, from).Scan(&boundAt, &bindingID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		refused := &SessionHeldError{Session: session, Holder: holder, Fixed: held || reserved}
 		if declared && holder != handover.From {
 			refused.DeclaredFrom = handover.From
 		}
 		return SessionTake{}, refused
 	}
-	if live && holder != principal {
-		return SessionTake{From: holder, HandedOver: declared && holder == handover.From}, nil
+	if err != nil {
+		return SessionTake{}, fmt.Errorf("bind session name: %w", err)
 	}
-	return SessionTake{}, nil
+	if live && holder != principal {
+		return SessionTake{From: holder, HandedOver: declared && holder == handover.From, BoundAt: boundAt, BindingID: bindingID}, nil
+	}
+	return SessionTake{BoundAt: boundAt, BindingID: bindingID}, nil
+}
+
+// MarkSessionBindingProved records a mint or grant's own claim while its transaction still
+// holds the row lock. The ID comes from BindExchangeSession in that transaction, so it cannot
+// have moved; a zero-row update on a repeated mint means the generation is already marked.
+func (s *Store) MarkSessionBindingProved(ctx context.Context, session, bindingID string) error {
+	state, err := txOf(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := state.tx.Exec(ctx, `update oauth_session_bindings set binding_proved = true
+		where session = $1 and binding_id = $2::text::uuid and not binding_proved`, session, bindingID); err != nil {
+		return fmt.Errorf("mark the session binding generation proved: %w", err)
+	}
+	return nil
 }
 
 // AdmittingHolder is the principal under whose name a claim carrying it as its actor would be

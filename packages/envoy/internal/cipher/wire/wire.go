@@ -6,7 +6,7 @@
 // declaration rather than read off the relay. It also holds how long the broker works on one
 // request (RequestDeadline, RequestWriteMargin), which cmd/cipherd serves by and a caller of the
 // broker can count on, so the two read one figure, and the shorter bounds of the routes whose
-// callers give up before RequestDeadline (ReleaseDeadline, RelayedDeadline, OAuthDeadline).
+// callers give up before RequestDeadline.
 //
 // It is a leaf: data and its doc comments, importing nothing of the broker's API package and
 // nothing holding a store, an OAuth client or a database.
@@ -17,8 +17,7 @@ import "time"
 // RequestDeadline is how long the broker lets one request's handler work: cmd/cipherd ends each
 // request's context this long after its handler starts (requestDeadline, withRequestDeadline), so
 // no write a handler makes under that context begins after it. It is the outer bound of every
-// route; a route whose callers give up sooner ends inside it, at its own bound (ReleaseDeadline,
-// RelayedDeadline, OAuthDeadline).
+// route. A route whose callers give up sooner ends inside it, at its own bound.
 const RequestDeadline = 45 * time.Second
 
 // RequestWriteMargin is the time past RequestDeadline that the broker's server gives a handler
@@ -65,6 +64,11 @@ const ReleaseDeadline = 25 * time.Second
 // reason ReleaseDeadline is below its callers': a store that stalls ends the request as the
 // broker's own context.DeadlineExceeded, with its failure line, before Dispatch gives up.
 const RelayedDeadline = 4 * time.Second
+
+// DeliveryCurrentDeadline bounds authentication and the authoritative binding read for
+// POST /v1/internal/delivery/current. It ends before oauthwire.DeliveryCurrentCallTimeout so
+// the caller can receive the broker's refusal when the store does not answer.
+const DeliveryCurrentDeadline = 4 * time.Second
 
 // OAuthDeadline is how long the broker lets its OAuth provider's device authorization (POST
 // /v1/oauth/device_authorization), token endpoint (POST /v1/oauth/token) and revocation (POST

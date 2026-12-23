@@ -462,7 +462,8 @@ func messageToSession(frame roleFrame, session string) bool {
 // replaced the other - and its answer is no error. A clustered stream's refusal of an id still in
 // process under another publish (bus.ErrDuplicateInProcess) is published again until the answer
 // names that publish's copy (publishPastInProcess).
-func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleFrame, seq uint64) error {
+func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleFrame, original bus.StoredMessage) error {
+	seq := original.Sequence
 	item := frame.envelope()
 	handed := item
 	handed.Topic = contracts.LegacyAgentSubject(successor)
@@ -471,8 +472,13 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 		handed.EventID = handedOverEventID(previous, seq)
 	}
 	msgID := handedOverMsgID(successor, handed.EventID)
+	keep := bus.Keep{
+		Recipient: original.Keep.Recipient, DeliveryCopy: true,
+		DeliveryProjects: append(slices.Clone(original.Keep.DeliveryProjects), topicNamedProjects(original.Subject)...),
+	}
+	keep.DeliveryProjects = append(keep.DeliveryProjects, topicNamedProjects(item.Topic)...)
 	if _, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-		return cfg.keepPublish(ctx, handed.Topic, handed, msgID, bus.Keep{})
+		return cfg.keepPublish(ctx, handed.Topic, handed, msgID, keep)
 	}); err != nil {
 		return fmt.Errorf("hand %s's message %s over to %s: %w", previous, handed.EventID, successor, err)
 	}

@@ -918,6 +918,21 @@ func Session(sessionID string) (Permissions, error) {
 	return session(sessionID, bus.SessionReplies(sessionID)), nil
 }
 
+// RegisteredSession replaces the name-only relay with one exact registration.
+// Keep the session's existing control-plane grant and scope the delivery replies too.
+func RegisteredSession(sessionID, registration string) (Permissions, error) {
+	if !SessionToken(registration) {
+		return Permissions{}, fmt.Errorf("invalid delivery registration")
+	}
+	grant, err := Session(sessionID)
+	if err != nil {
+		return Permissions{}, err
+	}
+	grant.Subscribe[0] = bus.RegistrationDeliverySubject(registration)
+	grant.Publish = append(grant.Publish, bus.SessionReplies(bus.RegistrationConsumerKey(registration)))
+	return grant, nil
+}
+
 // SessionToken reports whether id is one NATS subject token that names nothing but itself:
 // non-empty, and holding no '.', '*', '>', whitespace or control character.
 func SessionToken(id string) bool {

@@ -10,14 +10,14 @@ const seedKeys: { fromSeed(seed: Uint8Array): { getPublicKey(): string } } = nke
  * (`BrokerNatsCredential.authenticator`), or none, which is `{}`: the connection carries no
  * credential, as every connection did before servers required one. A seed that is not a user nkey
  * seed throws naming its source; no error carries the seed. */
-export function natsAuthOptions(credential: NatsCredential): {
+export function natsAuthOptions(credential: NatsCredential, deliveryRegistration?: string): {
   readonly authenticator?: Authenticator;
 } {
   switch (credential.kind) {
     case "none":
       return {};
     case "broker":
-      return { authenticator: credential.broker.authenticator };
+      return { authenticator: (nonce) => credential.broker.authenticator(nonce, deliveryRegistration) };
     case "seed": {
       const { seed } = credential;
       const bytes = new TextEncoder().encode(seed.value);

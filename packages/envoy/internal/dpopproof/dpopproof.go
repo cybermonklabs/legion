@@ -28,6 +28,15 @@ func Sign(key *ecdsa.PrivateKey, htm, htu, nonce, ath string) (string, error) {
 // SignAt is Sign with at as the proof's time (iat): the moment of a caller's own clock, which a
 // test holds, where Sign takes the wall clock's.
 func SignAt(key *ecdsa.PrivateKey, htm, htu, nonce, ath string, at time.Time) (string, error) {
+	return signAt(key, htm, htu, nonce, ath, "", at)
+}
+
+// SignDeliveryConnectionAt includes the prepared registration in the same nonce proof.
+func SignDeliveryConnectionAt(key *ecdsa.PrivateKey, htm, htu, nonce, ath, registration string, at time.Time) (string, error) {
+	return signAt(key, htm, htu, nonce, ath, registration, at)
+}
+
+func signAt(key *ecdsa.PrivateKey, htm, htu, nonce, ath, registration string, at time.Time) (string, error) {
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key},
 		(&jose.SignerOptions{EmbedJWK: true}).WithType("dpop+jwt"))
 	if err != nil {
@@ -39,6 +48,9 @@ func SignAt(key *ecdsa.PrivateKey, htm, htu, nonce, ath string, at time.Time) (s
 	}
 	if ath != "" {
 		claims["ath"] = ath
+	}
+	if registration != "" {
+		claims["delivery_registration"] = registration
 	}
 	payload, err := json.Marshal(claims)
 	if err != nil {

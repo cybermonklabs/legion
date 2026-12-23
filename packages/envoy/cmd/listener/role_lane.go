@@ -268,8 +268,17 @@ func (f *roleForwarder) wait(ctx context.Context) bool {
 // is waited on the real clock (clock.Real), whatever clk is: it delays a send and decides nothing,
 // and a forward whose window a test holds on a fake clock is still sent again between the stream's
 // refusals until the test ends it.
-func startRoleForward(client *bus.Client, clk clock.Timeouts) roleForwardStart {
+func startRoleForward(client *bus.Client, clk clock.Timeouts, brokers ...*deliveryBroker) roleForwardStart {
+	var broker *deliveryBroker
+	if len(brokers) != 0 {
+		broker = brokers[0]
+	}
 	return func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+		if broker != nil {
+			proofCtx, stop := context.WithTimeout(ctx, 250*time.Millisecond)
+			keep = broker.propose(proofCtx, agentSubjectSession(subject), keep)
+			stop()
+		}
 		ctx, cancel := clock.WithShownTimeout(clk, context.WithoutCancel(ctx), timeout)
 		forward, err := client.StartRequestStoredWithin(ctx, subject, item, msgID, keep)
 		if err != nil {
@@ -278,7 +287,7 @@ func startRoleForward(client *bus.Client, clk clock.Timeouts) roleForwardStart {
 		}
 		return func() (bus.StoredAck, error) {
 			defer cancel()
-			return publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
+			ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
 				if forward == nil {
 					var err error
 					if forward, err = client.StartRequestStoredWithin(ctx, subject, item, msgID, keep); err != nil {
@@ -291,6 +300,12 @@ func startRoleForward(client *bus.Client, clk clock.Timeouts) roleForwardStart {
 				forward = nil
 				return ack, err
 			})
+			if err == nil && broker != nil && keep.Recipient.ID != "" {
+				proofCtx, stop := context.WithTimeout(ctx, 250*time.Millisecond)
+				broker.confirmStored(proofCtx, client, subject, ack)
+				stop()
+			}
+			return ack, err
 		}, nil
 	}
 }

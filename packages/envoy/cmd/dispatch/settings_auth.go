@@ -43,19 +43,11 @@ var _ = declareSettingGroup(settingGroup{
 				"Startup refuses an entry with no subject, an issuer name beside one bare issuer URL or none, no " +
 				"issuer name beside named issuers, and a name `DISPATCH_OIDC_ISSUER` does not hold." +
 				" Every other caller with a credential, a broker token whose service is one of these subjects " +
-				"included, is refused `403 PROJECT_REPOSITORY_READER_REQUIRED` there; unset, every caller is. While " +
-				"it or `DISPATCH_ACCESS_ACCOUNTS` lists any entry, a verified service-account token is accepted as a " +
-				"listed entry on that route, and as an entry `DISPATCH_ACCESS_ACCOUNTS` lists on the access answers " +
-				"(`GET /api/v1/projects/{key}/membership`, `GET /api/v1/access/person` and their `/api/v2` rows), " +
-				"alone: every other route of the API, public ones and the test hooks included, and `GET " +
-				"/ws/live` answer a listed entry's token `401 UNAUTHORIZED` before anything is read, as a bearer " +
-				"Dispatch does not know, and so does every route, that one included, for a token no entry " +
-				"names. The paths that read no credential (`/healthz`, `/livez`, `/metrics`, `/auth/*`, the " +
-				"dashboard's files) answer such a token as they answer any request. With neither it nor " +
-				"`DISPATCH_ACCESS_ACCOUNTS` set, no token of one bare issuer URL is narrowed; beside named " +
-				"issuers, a token is admitted only as a listed entry, so with no entry listed no token of them " +
-				"is: an actor a write records names its subject alone, and two trusted clusters can each run a " +
-				"service account of one name."},
+				"included, is refused `403 PROJECT_REPOSITORY_READER_REQUIRED` there. When any of this setting, " +
+				"`DISPATCH_ACCESS_ACCOUNTS` or `DISPATCH_PRIVACY_STORES` lists an entry, verified service-account tokens " +
+				"are accepted only on the routes their own entries grant. Every other API route and `GET /ws/live` " +
+				"return `401 UNAUTHORIZED`. When none lists an entry, a token from one unnamed issuer is not narrowed " +
+				"on other routes, but cannot read or acknowledge privacy state. A token from a named issuer always needs an entry."},
 		{Name: "DISPATCH_EXCLUSION_ROSTER_READERS", Required: "no",
 			Description: "Whitespace-separated `PROJECT=service` entries authorizing only `GET /api/v2/projects/{key}/exclusion-roster` for their exact project. The broker must verify a read-only credential naming that service and a session of the same name, no person and no project scope. Wildcards, duplicate projects and malformed entries refuse startup. Unset, no caller may read a roster."},
 		{Name: "DISPATCH_AGENT_SECRETS_URL", Required: "no",

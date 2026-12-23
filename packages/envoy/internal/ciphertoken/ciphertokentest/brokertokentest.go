@@ -202,13 +202,16 @@ var narrowedAnswersFile = sync.OnceValues(func() ([]byte, error) {
 	return os.ReadFile(filepath.Join(filepath.Dir(testcheckout.Runfile(file)), "..", "testdata", "narrowed-answers.json"))
 })
 
+// narrowedBindingStart is the recorded start the fake broker serves for each golden answer
+// that proves a person's binding. The real broker test checks the timestamp in its database.
+const narrowedBindingStart = "2026-11-18T09:29:00.654321Z"
+
 // NarrowedAnswers is the broker's answer for a token narrowed to reading, by the kind of trade
 // that minted it, as the golden file internal/ciphertoken/testdata/narrowed-answers.json holds
 // them: each bound to jkt, naming session and expiring at exp, filled in as the file's comment
-// says. The broker's own test holds the answers it mints to the same file
-// (internal/cipher/oauth, TestATradeThatAsksForReadKeepsItsIdentityAndHoldsRead). A member the
-// file names and Introspection does not carry fails the read, so the file holds nothing a reader
-// never reads.
+// says, with a fixed start where the answer proves a binding. The broker's real answers are
+// compared to the same file in oauth.TestATradeThatAsksForReadKeepsItsIdentityAndHoldsRead.
+// A member the file names and Introspection does not carry fails the read.
 func NarrowedAnswers(t testing.TB, jkt, session string, exp int64) map[string]ciphertoken.Introspection {
 	t.Helper()
 	raw, err := narrowedAnswersFile()
@@ -216,7 +219,8 @@ func NarrowedAnswers(t testing.TB, jkt, session string, exp int64) map[string]ci
 		t.Fatalf("read the narrowed answers: %v", err)
 	}
 	filled := strings.NewReplacer(`"${jkt}"`, strconv.Quote(jkt), `"${session}"`, strconv.Quote(session),
-		`"${exp}"`, strconv.FormatInt(exp, 10)).Replace(string(raw))
+		`"${exp}"`, strconv.FormatInt(exp, 10), `"${session_bound_at}"`, strconv.Quote(narrowedBindingStart),
+		`"${session_binding_id}"`, `"01900000-0000-7000-8000-000000000010"`).Replace(string(raw))
 	var golden struct {
 		Comment string                               `json:"_comment"`
 		Answers map[string]ciphertoken.Introspection `json:"answers"`

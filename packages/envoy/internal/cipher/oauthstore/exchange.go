@@ -99,6 +99,14 @@ type ExchangeSession struct {
 	// (Store.BindExchangeSession). Like Registrar it is no claim of the token and is not stored.
 	ActorPrincipal string `json:"-"`
 
+	// SessionBindingID is the immutable generation this token's exchange proved. It is empty
+	// if the exchange did not prove the token's own binding, including old tokens.
+	SessionBindingID string `json:"session_binding_id,omitempty"`
+
+	// SessionBoundAt is the start of the issued token's own personal binding. It is zero when
+	// no personal binding was proved, even when the token proves a nonperson generation.
+	SessionBoundAt time.Time `json:"session_bound_at,omitzero"`
+
 	// AdmittedUntil is the latest anything minted under the session's name where ActorPrincipal
 	// admits the claim may end (oauth.Provider.actingMachine): the access token, an approve grant
 	// and the tokens minted for that grant. The machine's authorization is read at the trade alone,
@@ -253,6 +261,8 @@ func (s *ExchangeSession) Clone() oauth2.Session {
 		IssueCreateEligible: s.IssueCreateEligible,
 		Registrar:           s.Registrar,
 		ActorPrincipal:      s.ActorPrincipal,
+		SessionBindingID:    s.SessionBindingID,
+		SessionBoundAt:      s.SessionBoundAt,
 		AdmittedUntil:       s.AdmittedUntil,
 		Fleet:               s.Fleet,
 		DelegatingSession:   s.DelegatingSession,

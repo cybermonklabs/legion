@@ -63,6 +63,9 @@ type Deps struct {
 	Callers      []identity.CallerVerifier
 	Enroll       *enroll.Service
 	Machine      *requests.Machine
+	PublisherHTTP identity.CallerVerifier
+	PublisherNATS identity.CallerVerifier
+	PublisherPod  func(context.Context, identity.PodIdentity) (string, error)
 	MachineLogin *machine.Service
 	Proof        *proof.Verifier
 	// PodRegistrars is BROKER_POD_REGISTRARS, the registrar and pod account pairs POST
@@ -357,7 +360,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 		// so no page for a person to type a code into) serves no device authorization route:
 		// the row is simply not mounted, so the path is a 404 rather than a route answering an
 		// error no client could act on.
-		if deps.OAuth == nil && (strings.HasPrefix(route.Pattern, oauthRoutes) || route.Pattern == metadataPath) {
+		if deps.OAuth == nil && (strings.HasPrefix(route.Pattern, oauthRoutes) || strings.HasPrefix(route.Pattern, deliveryRoutes) || route.Pattern == metadataPath) {
 			continue
 		}
 		if deps.OAuth != nil && !deps.OAuth.DeviceGrant() && route.Pattern == deviceAuthorizationPath {
@@ -404,6 +407,9 @@ func (s *server) handle(route apiRoute) http.HandlerFunc {
 
 // oauthRoutes prefixes the routes the OAuth provider serves, which Register mounts only with one.
 const oauthRoutes = "/v1/oauth/"
+
+// deliveryRoutes read the OAuth provider's live binding store and need the same provider.
+const deliveryRoutes = "/v1/internal/delivery/"
 
 // approvalRoutes and signInRoutes prefix the approval page's routes, which Register mounts only
 // with the page: a broker with BROKER_SIGNIN=off has none, nor does a rig that wires none, and
@@ -689,7 +695,7 @@ func (s *server) accountCaller(w http.ResponseWriter, r *http.Request) (caller, 
 	if !issuerNamed(w, verified, listed.Issuers, "ACCOUNT_NOT_LISTED", "BROKER_API_ACCOUNTS entry") {
 		return caller{}, false
 	}
-	return caller{account: listed, proved: verified.Account}, true
+	return caller{account: listed, proved: verified.Account, pod: verified.Pod}, true
 }
 
 // issuerNamed reports whether the entry that lists verified's account, whose issuer names are

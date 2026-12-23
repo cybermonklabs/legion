@@ -20,7 +20,7 @@ func TestEverySubscribeRequestFieldHasAClass(t *testing.T) {
 	t.Parallel()
 	known := []subscribeFieldClass{
 		fieldFullPathCause, fieldRidesEntryWrite, fieldRidesEntryWriteWhileConsumer,
-		fieldNoChange, fieldHolder, fieldRefusedBeforeEitherPath,
+		fieldNoChange, fieldHolder, fieldRefusedBeforeEitherPath, fieldScopedRegistration,
 	}
 	paths := subscribeBodyPaths(reflect.TypeFor[listenerwire.SubscribeRequest](), "")
 	if len(paths) == 0 {

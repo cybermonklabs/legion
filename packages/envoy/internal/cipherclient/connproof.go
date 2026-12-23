@@ -29,6 +29,18 @@ func ConnectionProof(key *ecdsa.PrivateKey, accessToken, nonce string) (string, 
 // ConnectionProofAt is ConnectionProof signed at at, the moment of the caller's own clock
 // (Client.Now), where ConnectionProof signs at the wall clock's.
 func ConnectionProofAt(key *ecdsa.PrivateKey, accessToken, nonce string, at time.Time) (string, error) {
+	return registeredConnectionProofAt(key, accessToken, nonce, "", at)
+}
+
+// RegisteredConnectionProof signs the prepared address with the same nonce and key as CONNECT.
+func RegisteredConnectionProof(key *ecdsa.PrivateKey, accessToken, nonce, registration string) (string, error) {
+	if registration == "" {
+		return "", errors.New("brokerclient: no prepared delivery registration")
+	}
+	return registeredConnectionProofAt(key, accessToken, nonce, registration, time.Now())
+}
+
+func registeredConnectionProofAt(key *ecdsa.PrivateKey, accessToken, nonce, registration string, at time.Time) (string, error) {
 	switch {
 	case key == nil:
 		return "", errors.New("brokerclient: no key to prove for a NATS connection")
@@ -37,5 +49,5 @@ func ConnectionProofAt(key *ecdsa.PrivateKey, accessToken, nonce string, at time
 	case nonce == "":
 		return "", ErrNoNonce
 	}
-	return dpopproof.SignAt(key, oauthwire.ConnectionProofMethod, oauthwire.ConnectionProofTarget, nonce, dpopproof.TokenHash(accessToken), at)
+	return dpopproof.SignDeliveryConnectionAt(key, oauthwire.ConnectionProofMethod, oauthwire.ConnectionProofTarget, nonce, dpopproof.TokenHash(accessToken), registration, at)
 }

@@ -40,7 +40,18 @@ type Caller struct {
 	// from a provider of one issuer, and for an issuer its settings name by its URL alone.
 	Issuer   string
 	IssuedAt time.Time
+	Pod      PodIdentity
 	Expiry   time.Time
+}
+
+// PodIdentity is the signed identity of a Kubernetes workload, not a container or process.
+// The issuer URL keeps the identity unambiguous if a configured issuer alias changes.
+type PodIdentity struct {
+	IssuerURL, Account, Namespace, Name, UID string
+}
+
+func (p PodIdentity) Bound() bool {
+	return p.IssuerURL != "" && p.Account != "" && p.Namespace != "" && p.Name != "" && p.UID != ""
 }
 
 // CallerVerifier verifies one provider's tokens for one audience, for a caller of the broker's
@@ -197,6 +208,7 @@ type Subjects interface {
 // (zero for a token with no iat).
 type AccountClaims struct {
 	Subject, PodUID, Issuer string
+	Pod                    PodIdentity
 	Expiry, IssuedAt        time.Time
 }
 

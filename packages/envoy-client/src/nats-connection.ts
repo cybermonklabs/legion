@@ -128,6 +128,7 @@ export function natsConnectionOptions(input: {
   readonly servers: readonly string[];
   readonly name: string;
   readonly credential: NatsCredential;
+  readonly deliveryRegistration?: string;
 }): ConnectionOptions {
   const websocket = input.servers.some((server) => /^wss:\/\//i.test(server.trim()));
   if (websocket) {
@@ -147,7 +148,7 @@ export function natsConnectionOptions(input: {
         }
       : {}),
     name: input.name,
-    ...natsAuthOptions(input.credential),
+    ...natsAuthOptions(input.credential, input.deliveryRegistration),
     timeout: NATS_DIAL_TIMEOUT_MS,
     reconnect: true,
     maxReconnectAttempts: -1,

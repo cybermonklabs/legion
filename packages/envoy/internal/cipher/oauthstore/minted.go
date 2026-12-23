@@ -1,7 +1,9 @@
 package oauthstore
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -37,4 +39,28 @@ type MintedGrant struct {
 	// grant. It is a column of its own, never a member of Extra, since Extra reaches the minted
 	// token's introspection.
 	EntryDigest string
+	// SessionBindingID is the generation proved when the grant was made, not when it is
+	// redeemed. It is empty for legacy grants and for exchanges that proved no binding.
+	SessionBindingID string
+}
+
+// RecordMintedGrantBinding saves the original claim in the transaction that wrote the grant
+// and holds the claimed name's lock. Redemption reads this value, never the current holder.
+func (s *Store) RecordMintedGrantBinding(ctx context.Context, id string, results bool, bindingID string) error {
+	state, err := txOf(ctx)
+	if err != nil {
+		return err
+	}
+	query := `update approve_grants set session_binding_id = $2 where id = $1 and session_binding_id is null`
+	if results {
+		query = `update result_grants set session_binding_id = $2 where id = $1 and session_binding_id is null`
+	}
+	tag, err := state.tx.Exec(ctx, query, id, bindingID)
+	if err != nil {
+		return fmt.Errorf("store the grant's session binding: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("store the grant's session binding: no unstamped grant found")
+	}
+	return nil
 }

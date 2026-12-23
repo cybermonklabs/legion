@@ -66,10 +66,11 @@ func (g ApproveGrants) MintedByID(ctx context.Context, id string) (MintedGrant, 
 func (g ApproveGrants) live(ctx context.Context, where, arg string) (MintedGrant, error) {
 	var grant MintedGrant
 	var extra []byte
-	err := g.Store.db(ctx).QueryRow(ctx, `select a.id::text, a.placeholder_sha256, a.subject, a.session, a.principal, a.scopes, a.extra, a.expires_at, a.entry_digest
+	err := g.Store.db(ctx).QueryRow(ctx, `select a.id::text, a.placeholder_sha256, a.subject, a.session, a.principal, a.scopes, a.extra, a.expires_at, a.entry_digest,
+		coalesce(a.session_binding_id::text, '')
 		from approve_grants a join launcher_credentials c on c.id = a.credential_id
 		where `+where+` and a.expires_at > now() and c.revoked_at is null and c.expires_at > now()`, arg).
-		Scan(&grant.ID, &grant.PlaceholderSHA256, &grant.Subject, &grant.Session, &grant.Principal, &grant.Scopes, &extra, &grant.ExpiresAt, &grant.EntryDigest)
+		Scan(&grant.ID, &grant.PlaceholderSHA256, &grant.Subject, &grant.Session, &grant.Principal, &grant.Scopes, &extra, &grant.ExpiresAt, &grant.EntryDigest, &grant.SessionBindingID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return MintedGrant{}, ErrMintedGrantNotLive
 	}

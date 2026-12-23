@@ -891,6 +891,9 @@ func (m *sessionDelivery) register(ctx context.Context, d *listenerDeps, body li
 	if m != nil && m.beforeRegister != nil {
 		m.beforeRegister()
 	}
+	if prepared, ok := preparedDeliveryOf(ctx); ok {
+		return m.registerPreparedConsumer(ctx, body, topics, prepared)
+	}
 	outcome, refusal, unlock := m.consumerFor(ctx, d, body, topics, wasStopped)
 	if refusal == nil && m != nil && m.afterRegisterFilter != nil {
 		m.afterRegisterFilter()

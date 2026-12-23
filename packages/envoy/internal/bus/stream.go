@@ -507,6 +507,18 @@ func EdgeDeliverSubject(tokenID, sessionID string) (string, error) {
 	return DeliverSubjectPrefix + tokenID + "." + sessionID, nil
 }
 
+// RegistrationDeliverySubject uses one broker-issued registration token in the
+// two-token relay family already granted to the edge. A legacy session grant
+// has only one token after DeliverSubjectPrefix and cannot read this family.
+func RegistrationDeliverySubject(registration string) string {
+	return DeliverSubjectPrefix + "registered." + registration
+}
+
+// RegistrationConsumerKey places a registration in its own consumer and resume lane.
+func RegistrationConsumerKey(registration string) string {
+	return "delivery-" + registration
+}
+
 // SubjectToken reports whether id is one literal NATS subject token.
 func SubjectToken(id string) bool {
 	return id != "" && !strings.ContainsFunc(id, func(r rune) bool {

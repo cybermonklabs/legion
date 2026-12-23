@@ -129,6 +129,8 @@ const (
 	fieldHolder
 	// fieldRefusedBeforeEitherPath is a field the route refuses before either path runs.
 	fieldRefusedBeforeEitherPath
+	// fieldScopedRegistration is checked by prepared delivery before either legacy path.
+	fieldScopedRegistration
 )
 
 // subscribeFieldClasses is the class of each field of the subscribe body, by its JSON path from
@@ -151,6 +153,7 @@ var subscribeFieldClasses = map[string]subscribeFieldClass{
 	"delivery":                  fieldHolder,
 	"delivery.consumer":         fieldFullPathCause,
 	"delivery.epoch":            fieldFullPathCause,
+	"delivery.registration_id": fieldScopedRegistration,
 	"delivery.resume":           fieldNoChange,
 	"delivery.resume.stream_id": fieldNoChange,
 	"delivery.resume.seq":       fieldNoChange,

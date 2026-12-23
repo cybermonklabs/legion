@@ -524,6 +524,24 @@ func (s *SessionConsumers) PublishChecked(ctx context.Context, msg *nats.Msg, ch
 	return s.publish(ctx, msg, check)
 }
 
+// PublishDeliveryConfirmed waits until the hub processed this core publish. A lost
+// confirmation is not proof that the transport sent nothing.
+func (s *SessionConsumers) PublishDeliveryConfirmed(ctx context.Context, msg *nats.Msg, check func() error) error {
+	if err := s.client.checkSend(msg); err != nil {
+		return err
+	}
+	if err := s.client.ensureConnWithContext(ctx); err != nil {
+		return err
+	}
+	conn := s.client.Connection()
+	return s.client.publishConfirmed(ctx, conn, msg, func(out *nats.Msg) error {
+		if err := check(); err != nil {
+			return err
+		}
+		return conn.PublishMsg(out)
+	})
+}
+
 func (s *SessionConsumers) publish(ctx context.Context, msg *nats.Msg, check func() error) error {
 	if err := s.client.checkSend(msg); err != nil {
 		return err

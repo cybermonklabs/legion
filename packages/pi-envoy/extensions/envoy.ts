@@ -204,6 +204,8 @@ import {
   isTaskSubagentAddress,
   mayActOnRoleRecord,
   mergeInterestSources,
+  type PreparedDelivery,
+  prepareRegisteredDelivery,
   type SubscribeResult,
   taskSubagentAddress,
   withoutCredentialOncePerSession,
@@ -1571,9 +1573,27 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // host's busy start delayed past its 2 s authentication timeout, and answers the next one. A
   // queued task's dial (`limit`) redials only while the task can still confirm a subscription and
   // register after it (`PASS_AFTER_DIAL_MS`), and stops once the task stops acting.
+  let lastDeliveryRegistration: PreparedDelivery | undefined;
+  const prepareInboundRegistration = async (): Promise<PreparedDelivery | undefined> => {
+    if (process.env.ENVOY_DELIVERY_REGISTRATION !== "required") return undefined;
+    const id = sessionID;
+    const entries = activeSessionContext?.sessionManager.getEntries();
+    const previous =
+      lastDeliveryRegistration?.session === id
+        ? lastDeliveryRegistration.registration_id
+        : entries === undefined
+          ? undefined
+          : consumerSnapshot(entries, id)?.registration_id;
+    const registration = await prepareRegisteredDelivery(requireEnvoy().client, id, previous);
+    if (id !== sessionID) throw new LoggableError("the session changed while delivery was prepared");
+    lastDeliveryRegistration = registration;
+    return registration;
+  };
+
   const dialInbound = async (limit?: DialLimit): Promise<SessionInbound> => {
     const inbound = requireInbound();
     if ("relaySetting" in inbound) {
+      const registration = await prepareInboundRegistration();
       const boundMs = startTradeBoundMs(passDeadlineMs());
       const leftMs =
         limit === undefined ? boundMs : limit.deadlineAt - performance.now() - PASS_AFTER_DIAL_MS;
@@ -1582,6 +1602,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           url: requireEnvoy().settings.url,
           session: () => sessionID,
           credential: inbound.relayCredential,
+          ...(registration === undefined ? {} : { registration }),
           outage: inboundOutage,
           log: (line) => logger.warn(`envoy: ${line}`),
           // A socket that closes once the stop has begun is not opened again: the stop drains
@@ -1593,7 +1614,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return sessionInbound(socket, {
         name: "relay socket",
         liveView: false,
-        follow: (followMs) => socket.follow(followMs),
+        ...(registration === undefined ? {} : { deliveryRegistration: registration }),
+        follow: async (followMs) => {
+          if (registration === undefined) await socket.follow(followMs);
+          else if (registration.session !== sessionID) await socket.close();
+        },
         keep: () => () => undefined,
       });
     }
@@ -1611,6 +1636,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         boundMs: startTradeBoundMs(passDeadlineMs()),
       });
     }
+    const registration = await prepareInboundRegistration();
     const standIn = natsConnectStore[NATS_CONNECT];
     const plan = standIn?.plan ?? NATS_DIAL_PLAN;
     // What the task has left once the token is held, which the wait for it spent from.
@@ -1622,6 +1648,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         servers: natsUrls,
         name: clientConnectionName(`omp-${sessionID || "unknown"}`, connectionBuild()),
         credential: natsCredential,
+        ...(registration === undefined ? {} : { deliveryRegistration: registration.registration_id }),
       }),
       { ...plan, budgetMs: natsDialBudget(left, PASS_AFTER_DIAL_MS, plan) },
       {
@@ -1645,11 +1672,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return sessionInbound(nats, {
       name: "NATS connection",
       liveView: true,
+      ...(registration === undefined ? {} : { deliveryRegistration: registration }),
       // The auth service grants a session's token that session's subjects alone, so a NATS
       // connection presenting a broker token is admitted again with the token of the session the
       // host switched to (`followNatsCredential`).
       follow: async (followMs) => {
-        if (broker !== undefined) await followNatsCredential(nats, broker, followMs);
+        if (registration !== undefined && registration.session !== sessionID) await nats.close();
+        else if (registration === undefined && broker !== undefined) {
+          await followNatsCredential(nats, broker, followMs);
+        }
       },
       // Told as every other inbound outage is, in the log and as a notice: a token that cannot be
       // renewed, or that the server refuses, is a session that stops receiving. The keeper says
@@ -1657,10 +1688,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       keep: () =>
         broker === undefined
           ? () => undefined
-          : keepNatsCredential(nats, broker, (text) => {
-              logger.warn(`envoy: ${text}`);
-              notify(activeSessionContext, `envoy: ${text}`, "warning");
-            }),
+          : keepNatsCredential(
+              nats,
+              broker,
+              (text) => {
+                logger.warn(`envoy: ${text}`);
+                notify(activeSessionContext, `envoy: ${text}`, "warning");
+              },
+              registration === undefined ? undefined : () => nats.close()
+            ),
     });
   };
 
@@ -4310,10 +4346,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // after a registration answer moves the stream. The follows map goes with an entry only when it
   // changed, so a written frame costs one resume point beside the frame's own entries; what the
   // relay restored is stored already and is not appended again.
-  const createRelay = (id: string, entries: readonly unknown[], ledger: DeliveryLedger): Relay => {
+  const createRelay = (
+    id: string,
+    entries: readonly unknown[],
+    ledger: DeliveryLedger,
+    registration?: PreparedDelivery
+  ): Relay => {
     let persistedFollows = "";
     const delivery: ConsumerDelivery = createConsumerDelivery({
       sessionID: id,
+      ...(registration === undefined ? {} : { registration }),
       ledger: {
         liveFailed: ledger.liveFailed,
         delivered: (identity) => {
@@ -4349,6 +4391,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         const follows = JSON.stringify(snapshot.follows);
         pi.appendEntry(CONSUMER_STATE_ENTRY, {
           session_id: id,
+          ...(snapshot.registration_id === undefined
+            ? {}
+            : { registration_id: snapshot.registration_id }),
           ...(snapshot.resume === undefined ? {} : { resume: snapshot.resume }),
           ...(follows === persistedFollows ? {} : { follows: snapshot.follows }),
         });
@@ -4393,6 +4438,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       throw error;
     }
     if (relay !== owner || owner.subscription !== undefined) return;
+    const registration = connected.deliveryRegistration;
+    if (registration !== undefined && owner.delivery.subject !== registration.subject) {
+      const entries = activeSessionContext?.sessionManager.getEntries();
+      if (entries === undefined || ledger === undefined || registration.session !== owner.sessionID) {
+        throw new LoggableError("the prepared delivery address does not belong to the active session");
+      }
+      closeRelay();
+      relay = createRelay(owner.sessionID, entries, ledger, registration);
+      await subscribeRelay(relay, async () => connected);
+      return;
+    }
     const subscription = connected.subscribe(owner.delivery.subject);
     owner.subscription = subscription;
     owner.missing = undefined;

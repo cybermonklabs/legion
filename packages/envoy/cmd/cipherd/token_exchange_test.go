@@ -808,6 +808,15 @@ func TestTheBinaryExchangesAReadEntrysPodTokenForOneThatOnlyReads(t *testing.T) 
 	})
 }
 
+func storedSessionBindingID(t *testing.T, db *pgx.Conn, session string) string {
+	t.Helper()
+	var id string
+	if err := db.QueryRow(testwait.Context(t), `select binding_id::text from oauth_session_bindings where session=$1`, session).Scan(&id); err != nil {
+		t.Fatalf("read session binding ID for %q: %v", session, err)
+	}
+	return id
+}
+
 // TestTheBinaryNarrowsATradeOnRequest is the live proof of narrowing, on the real binary and a
 // fresh schema: a pod entry's trade and a read entry's trade that ask for the scope read are each
 // answered a token the listed API account reads back as the same identity under the narrowed word
@@ -832,6 +841,7 @@ func TestTheBinaryNarrowsATradeOnRequest(t *testing.T) {
 	live := newLiveBroker(broker.Addr, key)
 	registrarToken := accountToken(t, cluster, clusterKey, registrarAccount)
 	live.registered(t, mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, firstPodUID), heldSession, registrarToken)
+	db := connectToBroker(t, databaseURL)
 	const cut = "2026-11-18T09:30:00.123456Z"
 	for _, c := range []struct {
 		name string
@@ -860,6 +870,12 @@ func TestTheBinaryNarrowsATradeOnRequest(t *testing.T) {
 			want, ok := ciphertokentest.NarrowedAnswers(t, jkt, c.session, answer.ExpiresAt)[c.kind]
 			if !ok {
 				t.Fatalf("the narrowed answers hold no answer for %s", c.kind)
+			}
+			if c.kind == "pod-entry" {
+				// The golden ID is an example. This trade proves the pod account's stored generation,
+				// not a personal binding start.
+				want.SessionBindingID = storedSessionBindingID(t, db, c.session)
+				want.SessionBoundAt = nil
 			}
 			want.AsOf = c.cut
 			want.ValidFor = answer.ValidFor
@@ -1082,6 +1098,7 @@ func runForm(subjectToken, session string) url.Values {
 // scope and no run.
 func TestAnExactWorkflowTokenCarriesNoCI(t *testing.T) {
 	t.Parallel()
+	const session = "ci-release"
 	databaseURL := storetest.URL(t)
 	cluster, github := oidctest.New(t), oidctest.New(t)
 	clusterKey := cluster.PublishKey(t, "cluster-key")
@@ -1095,13 +1112,16 @@ func TestAnExactWorkflowTokenCarriesNoCI(t *testing.T) {
 	broker := startBroker(t, brokerOptions{Env: exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds)})
 	broker.Await(t, "token exchange")
 	live := newLiveBroker(broker.Addr, key)
-	status, body := live.exchange(t, runForm(mintRunToken(t, github, githubKey, releaseWorkflow, "refs/heads/main", "7"), "ci-release"))
+	status, body := live.exchange(t, runForm(mintRunToken(t, github, githubKey, releaseWorkflow, "refs/heads/main", "7"), session))
 	token, _ := body["access_token"].(string)
 	if status != http.StatusOK || token == "" {
 		t.Fatalf("the exchange of a run of %s = %d %v, want 200 with an access token", releaseWorkflow, status, body)
 	}
+	bindingID := storedSessionBindingID(t, connectToBroker(t, databaseURL), session)
 	answer := live.introspected(t, token, apiToken)
-	want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: "ci-release", Person: person, ProjectScope: "named", Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+	want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt,
+		Session: session, SessionBindingID: bindingID, SessionBoundAt: nil, Person: person,
+		ProjectScope: "named", Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
 	if !reflect.DeepEqual(answer, want) {
 		t.Errorf("introspection answered %+v (run %+v), want %+v: an exact workflow entry's token writes its named project, holds no scope and carries no run", answer, answer.CI, want)
 	}
@@ -1833,6 +1853,7 @@ func TestTheBinaryGrantsIssueCreateToTheNamedPodAcrossDynamicSessions(t *testing
 	broker := startBroker(t, brokerOptions{Env: env})
 	broker.AwaitRecord(t, "token exchange", map[string]any{"state": "on", "accounts": 1})
 	live := newLiveBroker(broker.Addr, key)
+	db := connectToBroker(t, databaseURL)
 
 	// register records a pod's session and the key it may trade with, as the daemon does.
 	register := func(t *testing.T, name, uid, session, thumbprint string) {
@@ -1850,6 +1871,7 @@ func TestTheBinaryGrantsIssueCreateToTheNamedPodAcrossDynamicSessions(t *testing
 		return exchangeForm(mintNamedPodToken(t, cluster, clusterKey, podAccount, exchangeAudience, uid, name), session)
 	}
 
+	// These trades act for the configured person but bind the name to the pod account.
 	for _, step := range []struct {
 		name, uid, session string
 	}{
@@ -1859,8 +1881,11 @@ func TestTheBinaryGrantsIssueCreateToTheNamedPodAcrossDynamicSessions(t *testing
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			register(t, controllerPod, step.uid, step.session, jkt)
-			answer := live.introspected(t, live.exchanged(t, trade(t, controllerPod, step.uid, step.session)), apiToken)
-			want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: step.session, Person: person,
+			token := live.exchanged(t, trade(t, controllerPod, step.uid, step.session))
+			bindingID := storedSessionBindingID(t, db, step.session)
+			answer := live.introspected(t, token, apiToken)
+			want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt,
+				Session: step.session, SessionBindingID: bindingID, SessionBoundAt: nil, Person: person,
 				ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, Scope: oauthwire.ScopeIssueCreate, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("%s: introspection answered %+v, want %+v", step.name, answer, want)
@@ -1870,8 +1895,11 @@ func TestTheBinaryGrantsIssueCreateToTheNamedPodAcrossDynamicSessions(t *testing
 
 	t.Run("read narrowing drops issue-create", func(t *testing.T) {
 		register(t, controllerPod, "pod-uid-ctrl-3", replacementSess, jkt)
-		answer := live.introspected(t, live.exchanged(t, with(trade(t, controllerPod, "pod-uid-ctrl-3", replacementSess), "scope", oauthwire.ScopeRead)), apiToken)
-		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: replacementSess, Person: person,
+		token := live.exchanged(t, with(trade(t, controllerPod, "pod-uid-ctrl-3", replacementSess), "scope", oauthwire.ScopeRead))
+		bindingID := storedSessionBindingID(t, db, replacementSess)
+		answer := live.introspected(t, token, apiToken)
+		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt,
+			Session: replacementSess, SessionBindingID: bindingID, SessionBoundAt: nil, Person: person,
 			ProjectScope: oauthwire.ProjectScopeReadNamed, Projects: []string{project}, Scope: oauthwire.ScopeRead, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("read-narrowed introspection answered %+v, want %+v", answer, want)
@@ -1880,8 +1908,11 @@ func TestTheBinaryGrantsIssueCreateToTheNamedPodAcrossDynamicSessions(t *testing
 
 	t.Run("another pod of the account receives no issue-create scope", func(t *testing.T) {
 		register(t, issuePod, "pod-uid-worker-1", workerSession, jkt)
-		answer := live.introspected(t, live.exchanged(t, trade(t, issuePod, "pod-uid-worker-1", workerSession)), apiToken)
-		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: workerSession, Person: person,
+		token := live.exchanged(t, trade(t, issuePod, "pod-uid-worker-1", workerSession))
+		bindingID := storedSessionBindingID(t, db, workerSession)
+		answer := live.introspected(t, token, apiToken)
+		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt,
+			Session: workerSession, SessionBindingID: bindingID, SessionBoundAt: nil, Person: person,
 			ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("issue pod introspection answered %+v, want %+v: no scope", answer, want)
@@ -1891,8 +1922,11 @@ func TestTheBinaryGrantsIssueCreateToTheNamedPodAcrossDynamicSessions(t *testing
 	t.Run("named pod with an unbound registration receives no issue-create scope", func(t *testing.T) {
 		const uid, session = "pod-uid-ctrl-unbound", "ses_ctrl_live_unbound"
 		register(t, controllerPod, uid, session, "")
-		answer := live.introspected(t, live.exchanged(t, trade(t, controllerPod, uid, session)), apiToken)
-		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: session, Person: person,
+		token := live.exchanged(t, trade(t, controllerPod, uid, session))
+		bindingID := storedSessionBindingID(t, db, session)
+		answer := live.introspected(t, token, apiToken)
+		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt,
+			Session: session, SessionBindingID: bindingID, SessionBoundAt: nil, Person: person,
 			ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("unbound controller introspection answered %+v, want %+v: no scope", answer, want)

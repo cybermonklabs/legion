@@ -33,6 +33,7 @@ func (p *Provider) MintGrantToken(ctx context.Context, grant oauthstore.MintedGr
 	}
 	session := oauthstore.NewExchangeSession()
 	session.Subject, session.Username = grant.Subject, grant.Principal
+	session.SessionBindingID = grant.SessionBindingID
 	session.Extra = maps.Clone(grant.Extra)
 	if session.Extra == nil {
 		session.Extra = map[string]any{}

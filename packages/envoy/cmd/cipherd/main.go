@@ -454,6 +454,8 @@ func main() {
 	}
 	identities, err := identityboot.Open(ctx, cfg.Identity, issuerKeys)
 	fatal(err)
+	publisherAdmission, err := newPublisherAdmission(os.Getenv, identities.Registry)
+	fatal(err)
 	// The URL of the first issuer of BROKER_K8S_OIDC_ISSUER, written into each Kubernetes row that
 	// records no issuer before anything reads one (recordFirstIssuer).
 	fatal(recordFirstIssuer(ctx, st, identities.Issuers))
@@ -786,6 +788,7 @@ func main() {
 	natsTokens := natscallout.PlatformTokens{Verifiers: identities.Registry.Callers(identity.UseNATS)}
 	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached,
 		APIAccounts: cfg.APIAccounts, Callers: identities.Registry.Callers(identity.UseAPI),
+		PublisherHTTP: publisherAdmission.http, PublisherNATS: publisherAdmission.nats, PublisherPod: publisherAdmission.observe,
 		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: identities.PodRegistration,
 		AppOperations: newAppOperations(serving, cfg, current, secretStore, newGitHubApp(cfg, retry, kms), slog.Default()),
 		Enroll:        enr, Machine: reqMachine, MachineLogin: mach,
@@ -969,8 +972,18 @@ func main() {
 			"clickhouse", cfg.NATS.ClickHouseIssuer != "")
 		deps := natscallout.Deps{
 			Introspect: natsIntrospect(provider), ServiceToken: natsTokens.Verify,
+			DeliveryRegistration: provider.CheckDeliveryRegistration,
 			Log: slog.Default(), Metrics: natscallout.NewMetrics(registry),
 			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
+		}
+		if publisherAdmission.observe != nil {
+			deps.DeliveryPublisher = func(ctx context.Context, pod identity.PodIdentity) (bool, error) {
+				container, err := publisherAdmission.observe(ctx, pod)
+				if err != nil || container == "" {
+					return false, err
+				}
+				return oauthStore.DeliveryPublisherPodCurrent(ctx, pod)
+			}
 		}
 		// The writer hold's rule, only with its switch on (BROKER_NATS_HOLD_READ): the hold row is
 		// read at every decision, on a pool of its own, and verified against the operator's keys,

@@ -24,6 +24,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
+// DeliveryCurrentCallTimeout bounds a caller's HTTP request to POST /v1/internal/delivery/current.
+// It leaves one second for the reply after the broker's 4-second handler deadline.
+const DeliveryCurrentCallTimeout = 5 * time.Second
+
 // tokenTypeURN begins each token type RFC 8693 Section 3 names. SubjectTokenTypeAccessToken is
 // built from it because the public leak check reads the whole URN as an access token.
 const tokenTypeURN = "urn:ietf:params:oauth:token-type:"
@@ -742,8 +746,14 @@ type Introspection struct {
 	Act *Actor `json:"act,omitempty"`
 	// Session is the session the token's writes are recorded as.
 	Session string `json:"session,omitempty"`
+	// SessionBindingID is the optional UUID of the token's own proved binding generation.
+	// It is fixed at mint and does not say who holds Session now.
+	SessionBindingID string `json:"session_binding_id,omitempty"`
 	// Person is the person the session acts for.
 	Person string `json:"person,omitempty"`
+	// SessionBoundAt is the recorded start of the binding proved for this person and session.
+	// Unknown starts are omitted, not replaced with the token's issue time.
+	SessionBoundAt *time.Time `json:"session_bound_at,omitempty"`
 	// PersonPod marks a token exchanged from a person's pod.
 	PersonPod bool `json:"person_pod,omitempty"`
 	// Service is the service a token that names no person was minted for: the fleet its machine

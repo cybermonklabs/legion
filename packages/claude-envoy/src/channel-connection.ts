@@ -17,6 +17,7 @@ import {
   keepNatsCredential,
   type NatsCredential,
 } from "@legion/envoy-client/nats-credential"
+import type { PreparedDelivery } from "@legion/envoy-client/transport"
 import { type ConnectionOptions, connect, type NatsConnection } from "nats"
 import type { ChannelConnection } from "./channel-topics"
 import type { SessionIdentity } from "./session-identity"
@@ -82,6 +83,7 @@ export function admittingMoves(
 export interface ChannelNats {
   readonly connection: NatsConnection
   readonly stop: () => void
+  readonly deliveryRegistration?: PreparedDelivery
   /** The move a `/clear` runs before the new id's relay subject opens (`followNatsCredential`),
    *  where the connection presents the session's broker token. */
   readonly followSession?: () => Promise<void>
@@ -143,6 +145,7 @@ export async function dialChannelNats(
   signal?: AbortSignal,
   plan: NatsDialPlan = CHANNEL_DIAL_PLAN,
   waits: Pick<NatsDialHooks, "delay" | "random"> = {},
+  prepare?: () => Promise<PreparedDelivery>,
 ): Promise<ChannelNats> {
   const stopped = Promise.withResolvers<"stopping">()
   const onAbort = (): void => stopped.resolve("stopping")
@@ -177,6 +180,10 @@ export async function dialChannelNats(
     await unlessStopped(
       broker?.ready({ life: signal ?? new AbortController().signal }) ?? Promise.resolve(),
     )
+    const registration = prepare === undefined ? undefined : await unlessStopped(prepare())
+    if (registration !== undefined && broker === undefined) {
+      throw new LoggableError("registered delivery requires the session's broker credential")
+    }
     // A dial that fails is dialed again for the server's life, as the token wait above is:
     // Claude Code starts no channel server again once one ended, and a hub closes a dial whose
     // CONNECT came after its 2 s authentication timeout, then answers the next one. Each dial has
@@ -185,7 +192,12 @@ export async function dialChannelNats(
     // refuses twice is dropped and another trade started at once.
     const dialing = connectNats(
       dial,
-      natsConnectionOptions({ servers: inbound.natsUrls, name, credential: natsCredential }),
+      natsConnectionOptions({
+        servers: inbound.natsUrls,
+        name,
+        credential: natsCredential,
+        ...(registration === undefined ? {} : { deliveryRegistration: registration.registration_id }),
+      }),
       plan,
       {
         ...waits,
@@ -211,8 +223,15 @@ export async function dialChannelNats(
     if (broker === undefined) return { connection, stop: () => {} }
     return {
       connection,
-      stop: keepNatsCredential(connection, broker, warn),
-      followSession: () => followNatsCredential(connection, broker),
+      stop: keepNatsCredential(
+        connection,
+        broker,
+        warn,
+        registration === undefined ? undefined : () => connection.close(),
+      ),
+      ...(registration === undefined
+        ? { followSession: () => followNatsCredential(connection, broker) }
+        : { deliveryRegistration: registration, followSession: () => connection.close() }),
     }
   } finally {
     signal?.removeEventListener("abort", onAbort)
@@ -222,6 +241,7 @@ export async function dialChannelNats(
 export interface ChannelInbound {
   readonly connection: ChannelConnection
   readonly stop: () => void
+  readonly deliveryRegistration?: PreparedDelivery
   /** Before the new session subscribes, move the connection to its session identifier. */
   readonly followSession?: () => Promise<void>
   /** Has a refused trade of the connection's own told `outage`, the session's, rather than the
@@ -249,15 +269,29 @@ export async function dialChannelInbound(
   dial: (options: ConnectionOptions) => Promise<NatsConnection> = connect,
   signal?: AbortSignal,
   stopping?: () => boolean,
+  prepare?: () => Promise<PreparedDelivery>,
 ): Promise<ChannelInbound> {
   if ("natsUrls" in inbound) {
-    return { ...(await dialChannelNats(inbound, name, warn, dial, signal)), liveView: true }
+    const nats = await dialChannelNats(inbound, name, warn, dial, signal, CHANNEL_DIAL_PLAN, {}, prepare)
+    return {
+      ...nats,
+      ...(nats.deliveryRegistration === undefined
+        ? {}
+        : {
+            followSession: async () => {
+              if (nats.deliveryRegistration?.session !== session()) await nats.connection.close()
+            },
+          }),
+      liveView: true,
+    }
   }
+  const registration = await prepare?.()
   const relay = await connectListenerRelay(
     {
       url: listenerUrl,
       session,
       credential: inbound.relayCredential,
+      ...(registration === undefined ? {} : { registration }),
       // Until the session opens, the only place to report an upgrade credential error is stderr.
       outage: inboundUnavailable(({ why }) =>
         warn(`this session's relay socket could not read its credential: ${why}`),
@@ -272,7 +306,14 @@ export async function dialChannelInbound(
   return {
     connection: relay,
     stop: () => {},
-    followSession: () => relay.follow(),
+    ...(registration === undefined
+      ? { followSession: () => relay.follow() }
+      : {
+          deliveryRegistration: registration,
+          followSession: async () => {
+            if (registration.session !== session()) await relay.close()
+          },
+        }),
     reportOutagesTo: (outage) => relay.reportOutagesTo(outage),
     liveView: false,
   }
@@ -317,7 +358,8 @@ export interface ChannelReopenerOptions {
   readonly warn: (text: string) => void
   readonly swapKeeper: (stop: () => void) => void
   readonly admitting: AdmittingMove
-  readonly useConnection: (connection: ChannelConnection) => void
+  readonly useConnection: (connection: ChannelConnection, registration?: PreparedDelivery) => void
+  readonly prepare?: () => Promise<PreparedDelivery>
 }
 
 /**
@@ -352,6 +394,7 @@ export function channelReopener(options: ChannelReopenerOptions): ReopenConnecti
       connect,
       options.signal,
       options.stopping,
+      options.prepare,
     )
     if (options.signal.aborted) {
       next.stop()
@@ -359,7 +402,7 @@ export function channelReopener(options: ChannelReopenerOptions): ReopenConnecti
       throw new Error(START_STOPPING)
     }
     options.swapKeeper(next.stop)
-    options.useConnection(next.connection)
+    options.useConnection(next.connection, next.deliveryRegistration)
     const followSession = options.admitting(next.followSession)
     return {
       connection: next.connection,

@@ -70,6 +70,7 @@ export interface ProofRequest {
 export interface ConnectionProofRequest {
   readonly accessToken: string;
   readonly nonce: string;
+  readonly deliveryRegistration?: string;
 }
 
 /** A DPoP key: the proofs it signs, and the public half the broker records. */
@@ -132,7 +133,13 @@ function signedJws(
  */
 function dpopKey(privateKey: KeyObject, publicJwk: JWK): DpopKey {
   const header = { typ: "dpop+jwt", alg: ALGORITHM, jwk: publicJwk };
-  const signed = (htm: string, htu: string, nonce?: string, accessToken?: string): string => {
+  const signed = (
+    htm: string,
+    htu: string,
+    nonce?: string,
+    accessToken?: string,
+    deliveryRegistration?: string
+  ): string => {
     const claims: Record<string, string | number> = {
       jti: randomUUID(),
       htm,
@@ -143,6 +150,7 @@ function dpopKey(privateKey: KeyObject, publicJwk: JWK): DpopKey {
     if (accessToken !== undefined && accessToken !== "") {
       claims["ath"] = createHash("sha256").update(accessToken).digest("base64url");
     }
+    if (deliveryRegistration !== undefined) claims["delivery_registration"] = deliveryRegistration;
     return signedJws(privateKey, header, claims);
   };
   return {
@@ -155,10 +163,16 @@ function dpopKey(privateKey: KeyObject, publicJwk: JWK): DpopKey {
         request.accessToken
       );
     },
-    connectionProof({ accessToken, nonce }: ConnectionProofRequest): string {
+    connectionProof({ accessToken, nonce, deliveryRegistration }: ConnectionProofRequest): string {
       if (accessToken === "") throw new Error("no access token to prove a NATS connection for");
       if (nonce === "") throw new Error("the NATS server sent no nonce to sign");
-      return signed(CONNECTION_PROOF_METHOD, CONNECTION_PROOF_TARGET, nonce, accessToken);
+      return signed(
+        CONNECTION_PROOF_METHOD,
+        CONNECTION_PROOF_TARGET,
+        nonce,
+        accessToken,
+        deliveryRegistration
+      );
     },
   };
 }

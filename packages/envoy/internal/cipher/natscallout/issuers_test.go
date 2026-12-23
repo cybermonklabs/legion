@@ -99,6 +99,7 @@ func TestAnEdgeListenersTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 	require.NoError(t, err)
 	want, err := natsgrant.Edge("edge-a")
 	require.NoError(t, err)
+	want.PublishDeny = append(want.PublishDeny, "notifications.envoy.deliver.registered.*")
 	require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: want, Expires: now.Add(time.Hour)}, decision)
 	_, err = Decide(t.Context(), deps, services, serviceRequest("edge-of-second"))
 	requireNotListed(t, err, "service not listed: "+edgeAccount)

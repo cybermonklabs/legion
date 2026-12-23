@@ -18,6 +18,7 @@ import (
 	"authelia.com/provider/oauth2/handler/rfc8693"
 	"authelia.com/provider/oauth2/token/jose"
 	"authelia.com/provider/oauth2/token/jwt"
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
@@ -857,18 +858,23 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
+	var grantID string
+	if placeholderTrade {
+		grantID = uuid.NewString()
+	}
+	results := placeholderTrade && resultTrade(session)
 	var placeholderAnswer map[string]any
 	var resp oauth2.AccessResponder
 	switch {
-	case placeholderTrade && resultTrade(session):
+	case results:
 		// A result entry's run, the one decision decide holds to the placeholder:
 		// NewAccessRequest has spent its run token's jti, and the library mints nothing for it.
 		// The result grant is written in this transaction.
-		placeholderAnswer, err = p.grantResult(txCtx, request, session)
+		placeholderAnswer, err = p.grantResult(txCtx, request, session, grantID)
 	case placeholderTrade:
 		// A person's sign-in alone, on a broker that serves the capability: the grant is written
 		// in this transaction, and the library mints nothing.
-		placeholderAnswer, err = p.grantApprove(txCtx, session, subjectTokenType, credentialID)
+		placeholderAnswer, err = p.grantApprove(txCtx, session, subjectTokenType, credentialID, grantID)
 	default:
 		if holder != "" {
 			// The token is the holder's: the library stores the session as it stands, answers its
@@ -885,6 +891,24 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	if err != nil {
 		p.writeError(ctx, w, request, err)
 		return
+	}
+	if resp != nil && taken.BindingID != "" {
+		// An account or workflow can name a person who does not hold this session. Record its
+		// own generation but attach a person's binding start only when that person holds it.
+		var boundAt *time.Time
+		if _, boundPerson := principalKind(session.Principal); boundPerson != "" && boundPerson == personOf(session) {
+			boundAt = taken.BoundAt
+		}
+		signature := p.strategy.AccessTokenSignature(txCtx, resp.GetAccessToken())
+		if err := p.store.RecordAccessTokenBinding(txCtx, signature, read, taken.BindingID, boundAt); err != nil {
+			p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
+			return
+		}
+	} else if placeholderTrade && taken.BindingID != "" {
+		if err := p.store.RecordMintedGrantBinding(txCtx, grantID, results, taken.BindingID); err != nil {
+			p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
+			return
+		}
 	}
 	if err := p.store.Commit(txCtx); err != nil {
 		p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
@@ -1284,6 +1308,8 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	delete(session.Extra, ClaimAccountIssuer)
 	delete(session.Extra, ClaimAccountSubject)
 	delete(session.Extra, ClaimCredentialCreatedAt)
+	session.SessionBindingID = ""
+	session.SessionBoundAt = time.Time{}
 	if err := writeProjectScope(request, session, claims, read); err != nil {
 		return "", err
 	}
@@ -1897,6 +1923,13 @@ func (p *Provider) claimSession(ctx context.Context, session *oauthstore.Exchang
 	}
 	if err != nil {
 		return take, false, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+	}
+	// Admission under another holder and name-only rows return no proof. Only the minting
+	// transaction can mark this exact generation, before its token or grant can commit.
+	if take.BindingID != "" {
+		if err := p.store.MarkSessionBindingProved(ctx, name, take.BindingID); err != nil {
+			return take, false, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+		}
 	}
 	return take, fixed, nil
 }

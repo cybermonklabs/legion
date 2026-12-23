@@ -101,7 +101,7 @@ export interface BrokerNatsCredential {
    * so such a hub has nothing that checks a broker token, and a CONNECT with no credential would
    * be admitted there while the session believed it presented its own.
    */
-  authenticator(nonce?: string): Auth;
+  authenticator(nonce?: string, deliveryRegistration?: string): Auth;
   /** When the token in hand lapses; the epoch before any is taken. */
   expiresAt(): Date;
   /** When the session's token client trades again for the token in hand, as it reckoned that
@@ -407,7 +407,7 @@ export function brokerNatsCredential(
       }
     },
     renew,
-    authenticator(nonce?: string): Auth {
+    authenticator(nonce?: string, deliveryRegistration?: string): Auth {
       if (nonce === undefined || nonce === "") throw new LoggableError(noAuthService(source));
       // nats.js asks synchronously: a token the token client renewed for another caller since the
       // keeper last took one is presented, rather than none once the one in hand has lapsed.
@@ -429,7 +429,11 @@ export function brokerNatsCredential(
       const accessToken = snapshot.token.accessToken;
       let auth: Auth;
       try {
-        const proof = snapshot.key.connectionProof({ accessToken, nonce });
+        const proof = snapshot.key.connectionProof({
+          accessToken,
+          nonce,
+          ...(deliveryRegistration === undefined ? {} : { deliveryRegistration }),
+        });
         auth = natsConnectAuth(accessToken, proof);
       } catch {
         return undefined;
@@ -531,14 +535,18 @@ function tokenFileNatsCredential(
   return {
     file: true,
     ready,
-    authenticator(nonce?: string): Auth {
+    authenticator(nonce?: string, deliveryRegistration?: string): Auth {
       if (nonce === undefined || nonce === "") throw new LoggableError(noAuthService(source));
       if (client === undefined || client.session !== sessionName(session)) {
         throw new NatsTokenFileError(`token file ${TOKEN_FILE_VAR} is not ready for this session`);
       }
       try {
         const token = client.tokenSync();
-        const proof = client.key.connectionProof({ accessToken: token.accessToken, nonce });
+        const proof = client.key.connectionProof({
+          accessToken: token.accessToken,
+          nonce,
+          ...(deliveryRegistration === undefined ? {} : { deliveryRegistration }),
+        });
         return natsConnectAuth(token.accessToken, proof);
       } catch (error) {
         throw new NatsTokenFileError(messageFor(error));
@@ -732,7 +740,8 @@ function renewDelay(expiry: number, landed: number, now: number): number {
 export function keepNatsCredential(
   connection: Pick<NatsConnection, "reconnect" | "isClosed" | "closed" | "status">,
   credential: SessionNatsCredential,
-  warn: (text: string) => void
+  warn: (text: string) => void,
+  replaceRegistration?: () => Promise<void>
 ): () => void {
   if (credential.file) return watchFileCredential(connection, credential, warn);
   let stopped = false;
@@ -803,7 +812,10 @@ export function keepNatsCredential(
       await credential.renew(AbortSignal.timeout(TRADE_DEADLINE_MS));
       landed = Date.now();
       if (stopped) return;
-      if (credential.needsReconnect()) await connection.reconnect();
+      if (credential.needsReconnect()) {
+        if (replaceRegistration === undefined) await connection.reconnect();
+        else await replaceRegistration();
+      }
     } catch (error) {
       // A keeper stopped while its renewal was in flight warns nothing and arms nothing, as its
       // status reader does: its session stops or its connection closed, and neither renews again.

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"authelia.com/provider/oauth2"
-	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -107,7 +106,7 @@ func (p *Provider) resultGrantLifetime() time.Duration {
 // the placeholder's hash alone, and the results entry it is made under (AirlockSettings.EntryDigest).
 // The session's access-token expiry is set to the grant's end, so claimSession holds the name until
 // then.
-func (p *Provider) writeResultGrant(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession) (string, oauthstore.MintedGrant, error) {
+func (p *Provider) writeResultGrant(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession, grantID string) (string, oauthstore.MintedGrant, error) {
 	held, err := placeholder.Mint(placeholder.MintedPrefix(oauthwire.AirlockResultsWord))
 	if err != nil {
 		return "", oauthstore.MintedGrant{}, err
@@ -116,7 +115,7 @@ func (p *Provider) writeResultGrant(ctx context.Context, request oauth2.Requeste
 	expires := time.Now().Add(p.resultGrantLifetime()).UTC().Truncate(time.Microsecond)
 	session.SetExpiresAt(oauth2.AccessToken, expires)
 	grant := oauthstore.MintedGrant{
-		ID: uuid.NewString(), PlaceholderSHA256: placeholder.Hash(held),
+		ID: grantID, PlaceholderSHA256: placeholder.Hash(held),
 		Subject: session.Subject, Session: name, Principal: session.Principal,
 		Scopes: []string(request.GetGrantedScopes()), Extra: maps.Clone(session.Extra),
 		EntryDigest: p.airlock.EntryDigest, ExpiresAt: expires,
@@ -135,11 +134,11 @@ func (p *Provider) writeResultGrant(ctx context.Context, request oauth2.Requeste
 // 2.2.1), the seconds the grant lasts, the grant's id and the proxy release a command runs with
 // (oauthwire.ExtraProxy). The library mints nothing for it, and the broker never calls its own
 // public URL.
-func (p *Provider) grantResult(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession) (map[string]any, error) {
+func (p *Provider) grantResult(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession, grantID string) (map[string]any, error) {
 	if p.airlock == nil {
 		return nil, oauth2.ErrServerError.WithHint("This broker's proxy binds no " + oauthwire.AirlockResultsName + ", so it grants no result entry's run a placeholder.")
 	}
-	held, grant, err := p.writeResultGrant(ctx, request, session)
+	held, grant, err := p.writeResultGrant(ctx, request, session, grantID)
 	if err != nil {
 		return nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}

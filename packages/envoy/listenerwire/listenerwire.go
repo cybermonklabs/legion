@@ -774,6 +774,7 @@ type SubscribeDelivery struct {
 	Consumer bool             `json:"consumer,omitempty"`
 	Epoch    string           `json:"epoch,omitempty"`
 	Resume   *SubscribeResume `json:"resume,omitempty"`
+	RegistrationID string  `json:"registration_id,omitempty"`
 }
 
 // SubscribeResume is a session's resume point: the stream's identity and a sequence below which

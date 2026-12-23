@@ -1,0 +1,10 @@
+alter table oauth_delivery_promises
+  drop constraint oauth_delivery_promise_one_output,
+  drop constraint oauth_delivery_promise_identity,
+  drop constraint oauth_delivery_promise_state,
+  drop column disposition,
+  drop column write_variant,
+  drop column transport,
+  drop column stream_sequence,
+  drop column stream_lifetime,
+  drop column registration;

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/redirects"
 )
@@ -122,6 +124,101 @@ func (c *kubernetesConnection) call(ctx context.Context, mint *mintRetry, method
 		request.Header.Set("Content-Type", "application/json")
 	}
 	return mintCall(mint, c.client, request, what, "Kubernetes", want, mintResponseLimit, true, nil)
+}
+
+// IsPublisherPod reads the exact Pod and its current Deployment ownership from the
+// configured API server. A label or a Pod/ReplicaSet name prefix cannot prove ownership.
+func (k *KubernetesAPI) IsPublisherPod(ctx context.Context, namespace, pod, uid, account, deployment, container string) (bool, error) {
+	for _, name := range []string{namespace, pod, account, deployment, container} {
+		if !validServiceAccountName(name) {
+			return false, nil
+		}
+	}
+	if uid == "" {
+		return false, nil
+	}
+	type owner struct {
+		APIVersion string `json:"apiVersion"`
+		Kind       string `json:"kind"`
+		Name       string `json:"name"`
+		UID        string `json:"uid"`
+		Controller bool   `json:"controller"`
+	}
+	type object struct {
+		Metadata struct {
+			Name              string     `json:"name"`
+			Namespace         string     `json:"namespace"`
+			UID               string     `json:"uid"`
+			DeletionTimestamp *time.Time `json:"deletionTimestamp"`
+			Owners            []owner    `json:"ownerReferences"`
+		} `json:"metadata"`
+		Spec struct {
+			ServiceAccount string `json:"serviceAccountName"`
+			Containers     []struct {
+				Name string `json:"name"`
+			} `json:"containers"`
+		} `json:"spec"`
+	}
+	conn, err := k.connect()
+	if err != nil {
+		return false, err
+	}
+	defer conn.close()
+	read := func(prefix, name string) (object, bool, error) {
+		var value object
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, conn.base+prefix+name, nil)
+		if err != nil {
+			return value, false, err
+		}
+		req.Header.Set("Authorization", "Bearer "+conn.token)
+		resp, err := conn.client.Do(req)
+		if err != nil {
+			return value, false, fmt.Errorf("read publisher inventory from Kubernetes: %w", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusNotFound {
+			return value, false, nil
+		}
+		if resp.StatusCode != http.StatusOK {
+			return value, false, fmt.Errorf("read publisher inventory from Kubernetes: HTTP %d", resp.StatusCode)
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, mintResponseLimit)).Decode(&value); err != nil {
+			return value, false, fmt.Errorf("decode publisher inventory from Kubernetes: %w", err)
+		}
+		m := value.Metadata
+		return value, m.Name == name && m.Namespace == namespace && m.UID != "" && m.DeletionTimestamp == nil, nil
+	}
+	controller := func(value object, kind string) (name, uid string) {
+		for _, o := range value.Metadata.Owners {
+			if o.Controller && o.APIVersion == "apps/v1" && o.Kind == kind && o.UID != "" && validServiceAccountName(o.Name) {
+				return o.Name, o.UID
+			}
+		}
+		return "", ""
+	}
+	actual, ok, err := read("/api/v1/namespaces/"+namespace+"/pods/", pod)
+	if err != nil || !ok || actual.Metadata.UID != uid || actual.Spec.ServiceAccount != account {
+		return false, err
+	}
+	hasContainer := false
+	for _, c := range actual.Spec.Containers {
+		hasContainer = hasContainer || c.Name == container
+	}
+	rs, rsUID := controller(actual, "ReplicaSet")
+	if !hasContainer || rs == "" {
+		return false, nil
+	}
+	apps := "/apis/apps/v1/namespaces/" + namespace
+	replicaSet, ok, err := read(apps+"/replicasets/", rs)
+	if err != nil || !ok || replicaSet.Metadata.UID != rsUID {
+		return false, err
+	}
+	name, deploymentUID := controller(replicaSet, "Deployment")
+	if name != deployment {
+		return false, nil
+	}
+	deployed, ok, err := read(apps+"/deployments/", deployment)
+	return ok && deployed.Metadata.UID == deploymentUID, err
 }
 
 // serviceAccountNameLimit is the longest name Kubernetes takes for a ServiceAccount, a DNS-1123

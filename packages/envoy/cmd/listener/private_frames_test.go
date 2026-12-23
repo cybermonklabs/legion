@@ -190,6 +190,22 @@ func TestPrivateProjectFramesOnAnAgentSubjectAreWithheld(t *testing.T) {
 	}
 }
 
+func TestRegisteredFrameInventoryIncludesTheEmbeddedProject(t *testing.T) {
+	original := bus.SessionMessage{
+		Subject: "notifications.agent.ses_scoped",
+		Data: []byte(`{"topic":"notifications.dispatch.issue.PUB.PUB-1.comment.created","source":"agent",` +
+			`"payload":"{\"project\":\"PUB\",\"project_key\":\"PRIV\"}"}`),
+	}
+	projects, complete := registeredFrameProjects("ses_scoped", original, []string{"TARGET"})
+	if !complete || !slices.Equal(projects, []string{"PRIV", "PUB", "TARGET"}) {
+		t.Fatalf("original frame projects = %v, complete = %t", projects, complete)
+	}
+	original.Data = []byte(`{"topic":"notifications.agent.ses_scoped","source":"agent","payload":"unclassified"}`)
+	if projects, complete := registeredFrameProjects("ses_scoped", original, nil); complete {
+		t.Fatalf("a frame with unclassified visibility used the public path: %v", projects)
+	}
+}
+
 // A session whose token names only INFRA claims PRIV's role while PRIV is public and stays
 // registered as PRIV becomes private, with no registration after. A role notice published to PRIV's
 // lane, which the role forwarder hands to the holder's own agent subject, and Dispatch's event of a

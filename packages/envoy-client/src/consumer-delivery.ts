@@ -18,6 +18,7 @@ import {
   type DeliveryAnswer,
   type DeliveryRequest,
   expandSubscriptionTopics,
+  type PreparedDelivery,
   type ResumePoint,
 } from "./transport";
 
@@ -183,6 +184,7 @@ export interface ConsumerDeliveryHost {
 
 export interface ConsumerDeliveryOptions {
   readonly sessionID: string;
+  readonly registration?: PreparedDelivery;
   readonly host: ConsumerDeliveryHost;
   /**
    * Publishes a body on a frame's reply subject (core NATS, no reply expected): a reply word, the
@@ -224,6 +226,7 @@ export const ConsumerDeliverySnapshotSchema = z.object({
   resume: z
     .object({ stream_id: z.string().min(1), seq: z.number().int().nonnegative() })
     .optional(),
+  registration_id: z.string().uuid().optional(),
   follows: z.record(z.string(), z.number()).default({}),
 });
 
@@ -381,6 +384,8 @@ function summaryNumber(value: number): number {
 
 export function createConsumerDelivery(options: ConsumerDeliveryOptions): ConsumerDelivery {
   const { host, ledger, sessionID } = options;
+  const registration = options.registration;
+  const subject = registration?.subject ?? deliverSubject(sessionID);
   const render = options.render ?? renderInbound;
   const now = options.now ?? Date.now;
   const monotonic = options.monotonic ?? (() => performance.now());
@@ -713,6 +718,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   }
 
   const receive = (message: RelayMessage) => {
+    if (registration !== undefined && message.subject !== subject) return;
     // The listener's connection probe asks only whether this subscription is here, and the
     // answer says so. It reaches no host, ledger, dedupe cache or resume point, and is logged by
     // nobody: a session that is sent to often would otherwise log every send to it.
@@ -813,6 +819,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const snapshot = (): ConsumerDeliverySnapshot => {
     const resume = resumePoint();
     return {
+      ...(registration === undefined ? {} : { registration_id: registration.registration_id }),
       ...(resume === undefined ? {} : { resume }),
       follows: Object.fromEntries(follows),
     };
@@ -827,7 +834,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   };
 
   return {
-    subject: deliverSubject(sessionID),
+    subject,
     receive,
     epoch: () => currentEpoch,
     beginEpoch() {
@@ -841,6 +848,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       return {
         consumer: true,
         epoch: currentEpoch.id,
+        ...(registration === undefined ? {} : { registration_id: registration.registration_id }),
         ...(resume === undefined ? {} : { resume }),
       };
     },
@@ -921,9 +929,11 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       const merged = new Map(Object.entries(restored.follows));
       for (const [topic, at] of follows) if (!merged.has(topic)) merged.set(topic, at);
       follows = merged;
-      streamID = restored.resume?.stream_id;
+      const resume =
+        restored.registration_id === registration?.registration_id ? restored.resume : undefined;
+      streamID = resume?.stream_id;
       held = new Map();
-      written = restored.resume?.seq;
+      written = resume?.seq;
       gapFloor = undefined;
       // What a host restored is already stored: only a change after it is written.
       persisted = JSON.stringify(snapshot());

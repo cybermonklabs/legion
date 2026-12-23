@@ -1,9 +1,10 @@
 {
-  "_comment": "answers holds the broker's introspection answer (oauthwire.Introspection) for a token narrowed to reading, keyed by the kind of trade that minted it. Before it reads an answer, a test replaces each JSON string ${jkt}, ${session} and ${exp}, its quotes included: ${jkt} with the thumbprint of the key the token is bound to and ${session} with the token's session, both strings, and ${exp} with the token's expiry in seconds since the epoch, a number. The key the token is bound to is the holder key's for person-sign-in, machine-login and machine-login-with-a-cut, whose read trades send a DPoP-Holder proof by a key made for the token's holder, and the caller's DPoP proof key for every other kind. Everything else is literal.",
+  "_comment": "Each key in answers names the trade that minted a read token. Tests fill ${jkt} with the bound key's thumbprint, ${session} with the session name, ${exp} with the expiry in epoch seconds, ${session_binding_id} with the proved generation's UUID and ${session_bound_at} with the person's binding start in UTC RFC 3339. The key is the holder key's for person-sign-in, machine-login and machine-login-with-a-cut (which send DPoP-Holder); it is the proof key for the other trades. Everything else is literal.",
   "answers": {
     "pod-entry": {
       "active": true,
       "session": "${session}",
+      "session_binding_id": "${session_binding_id}",
       "person": "ada@example.com",
       "project_scope": "read-named",
       "projects": ["ACME"],
@@ -35,6 +36,7 @@
     "workflow-entry": {
       "active": true,
       "session": "${session}",
+      "session_binding_id": "${session_binding_id}",
       "person": "ada@example.com",
       "project_scope": "read-named",
       "projects": ["ACME"],
@@ -46,6 +48,7 @@
     "google-identity-no-person": {
       "active": true,
       "session": "${session}",
+      "session_binding_id": "${session_binding_id}",
       "service": "example-fleet",
       "project_scope": "read-person",
       "scope": "read",
@@ -56,6 +59,7 @@
     "google-identity-with-a-person": {
       "active": true,
       "session": "${session}",
+      "session_binding_id": "${session_binding_id}",
       "person": "ada@example.com",
       "project_scope": "read-named",
       "projects": ["ACME"],
@@ -67,7 +71,9 @@
     "person-sign-in": {
       "active": true,
       "session": "${session}",
+      "session_binding_id": "${session_binding_id}",
       "person": "ada@example.com",
+      "session_bound_at": "${session_bound_at}",
       "machine": "example-fleet@example-project.iam.gserviceaccount.com",
       "project_scope": "read-person",
       "scope": "read person",
@@ -78,7 +84,9 @@
     "machine-login": {
       "active": true,
       "session": "${session}",
+      "session_binding_id": "${session_binding_id}",
       "person": "ada@example.com",
+      "session_bound_at": "${session_bound_at}",
       "project_scope": "read-person",
       "scope": "read person",
       "exp": "${exp}",
@@ -88,7 +96,9 @@
     "machine-login-with-a-cut": {
       "active": true,
       "session": "${session}",
+      "session_binding_id": "${session_binding_id}",
       "person": "ada@example.com",
+      "session_bound_at": "${session_bound_at}",
       "project_scope": "read-person",
       "scope": "read person",
       "as_of": "2026-11-18T09:30:00.123456Z",

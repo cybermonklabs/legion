@@ -213,7 +213,8 @@ func TestAHandedOverMessageKeepsOneIdentityAcrossHops(t *testing.T) {
 			},
 		}
 		holdDeliveryBounds(&cfg)
-		if err := handOverDirectFrame(t.Context(), cfg, previous, successor, frame, seq); err != nil {
+		original := bus.StoredMessage{Sequence: seq, Subject: contracts.LegacyAgentSubject(previous), Data: data}
+		if err := handOverDirectFrame(t.Context(), cfg, previous, successor, frame, original); err != nil {
 			t.Fatalf("hand %s's frame %d over to %s: %v", previous, seq, successor, err)
 		}
 		return got

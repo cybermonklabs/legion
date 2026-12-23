@@ -25,11 +25,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -49,11 +51,17 @@ type Deps struct {
 	// introspection, in the broker's process, as the NATS auth service's reader
 	// (cmd/cipherd's natsIntrospect), so it holds a token to its entry's binding.
 	Introspect func(ctx context.Context, token string) (oauthwire.Introspection, error)
+	// DeliveryRegistration reads the matching prepared or active address from the broker store
+	// after CONNECT has proved the token, its bound key and the hub's nonce.
+	DeliveryRegistration func(context.Context, string, string, string, oauthwire.DeliveryCredential, bool) (oauthwire.DeliveryRegistration, error)
 	// ServiceToken verifies a service's platform identity token for the NATS audiences
 	// (PlatformTokens, over the identity registry's NATS verifiers) and answers the caller it
 	// names: its account, the name of the issuer that signed it, and when the token was issued and
 	// expires.
 	ServiceToken func(ctx context.Context, raw string) (identity.Caller, error)
+	// DeliveryPublisher enables the narrowly scoped addressed-publish check for service grants.
+	// It takes only the identity verified by the NATS audience verifier.
+	DeliveryPublisher func(context.Context, identity.PodIdentity) (bool, error)
 	// Now is the wall clock for proofs, token and hold expiries, operator lifetime and the
 	// issueless allowance. It is time.Now unless a test replaces it.
 	Now func() time.Time
@@ -455,7 +463,8 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 	if err != nil {
 		return Decision{}, refuse(labelProofInvalid, "proof invalid: jws")
 	}
-	if err := ciphertoken.VerifyConnectionProof(string(proof), req.Token, req.Nonce, answer.Thumbprint, deps.now()); err != nil {
+	registration, err := ciphertoken.VerifyRegisteredConnectionProof(string(proof), req.Token, req.Nonce, answer.Thumbprint, deps.now())
+	if err != nil {
 		var claim *ciphertoken.ProofClaimError
 		if errors.As(err, &claim) {
 			return Decision{}, refuse(labelProofInvalid, "proof invalid: "+claim.Claim)
@@ -465,10 +474,7 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 	if answer.ExpiresAt <= 0 {
 		return Decision{}, refuse(labelNoExpiry, "token names no expiry")
 	}
-	grant, err := natsgrant.Session(caller.Session)
-	if err != nil {
-		return Decision{}, refuse(labelBadSessionID, "session id is not one subject token")
-	}
+	var grant natsgrant.Permissions
 	if caller.Held {
 		return Decision{}, refuse(labelMembershipHeld, "membership held: Dispatch holds the token's person")
 	}
@@ -481,6 +487,25 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 		if deadline.Before(expires) {
 			expires = deadline
 		}
+	}
+	if registration == "" {
+		grant, err = natsgrant.Session(caller.Session)
+	} else {
+		credential, eligible := ciphertoken.DeliveryCredentialOf(answer, deps.now())
+		if !eligible || deps.DeliveryRegistration == nil || !bus.SubjectToken(registration) {
+			return Decision{}, refuse(labelProofInvalid, "delivery registration not verified")
+		}
+		prepared, checkErr := deps.DeliveryRegistration(ctx, registration, "", req.Token, credential, false)
+		if checkErr != nil || prepared.ID != registration || prepared.Session != caller.Session || prepared.BindingID != credential.BindingID {
+			return Decision{}, refuse(labelProofInvalid, "delivery registration not verified")
+		}
+		grant, err = natsgrant.RegisteredSession(caller.Session, registration)
+		if prepared.ExpiresAt.Before(expires) {
+			expires = prepared.ExpiresAt
+		}
+	}
+	if err != nil {
+		return Decision{}, refuse(labelBadSessionID, "session id is not one subject token")
 	}
 	if longest := deps.now().Add(sessionLife); expires.After(longest) {
 		expires = longest
@@ -538,6 +563,17 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	grant, err := scopeGrant(*entry, serviceGrant(*entry))
 	if err != nil {
 		return Decision{}, err
+	}
+	addressed := bus.RegistrationDeliverySubject("*")
+	if slices.ContainsFunc(grant.Publish, func(allow string) bool { return bus.SubjectContains(allow, addressed) }) {
+		var allowed bool
+		var checkErr error
+		if deps.DeliveryPublisher != nil {
+			allowed, checkErr = deps.DeliveryPublisher(ctx, caller.Pod)
+		}
+		if !allowed || checkErr != nil {
+			grant.PublishDeny = append(grant.PublishDeny, addressed)
+		}
 	}
 	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: grant, Expires: caller.Expiry})
 }

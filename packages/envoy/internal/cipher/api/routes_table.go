@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
@@ -39,6 +40,7 @@ type caller struct {
 	// proved is the account that token proved, the key BROKER_API_ACCOUNTS lists the caller
 	// under, which introspectorAuth hands its handler.
 	proved identity.Account
+	pod    identity.PodIdentity
 	// service is the login the ServiceAccount token that authenticated the request made,
 	// machine.Service.VerifyServiceToken's own answer: the service that account logs in as,
 	// the account whose token it presented, and the pod that token was bound to, empty for one
@@ -86,6 +88,14 @@ const (
 	// is its row of appOperations, beside this; no operation mints a token, changes the App or its
 	// webhook, or hands over the App's JSON Web Token.
 	githubAppOperations
+	// readsCurrentDelivery proves an exact live session binding. It grants neither token
+	// introspection nor authority to create a receiving registration.
+	readsCurrentDelivery
+	// managesDeliveryRegistration is limited to session credentials verified by the listener,
+	// or personal tokens attested by the owning edge listener's service account.
+	managesDeliveryRegistration
+	// fencesDeliveryPod can retire an exact admitted Pod in the caller's namespace.
+	fencesDeliveryPod
 )
 
 // Account is a caller of the accountAuth routes: the name BROKER_API_ACCOUNTS gives its
@@ -121,8 +131,9 @@ func (a Account) ReadsTokensBack() bool { return a.may(readsTokensBack) }
 // accountPowers is the broker's whole table of caller names: every name BROKER_API_ACCOUNTS may
 // give a ServiceAccount, and what that name may do. dispatch is Dispatch's server, which relays a
 // person's decisions, reads tokens back and makes the GitHub App operations it needs; listener is
-// the Envoy listener, which reads a token back and relays no decision; access-review is the
-// identity a quarterly access review calls as, which reads the grant log and nothing else;
+// the Envoy listener, which reads tokens back and relays no decision. Both may prove a current
+// delivery binding. access-review is the identity a quarterly access review calls as, which reads
+// the grant log and nothing else;
 // legion-daemond is the Legion daemons' service, which makes the App operations that read the App
 // and its installations and nothing else. The review is a name of its own rather than another of
 // Dispatch's powers because Dispatch's server already holds approval authority over every person's
@@ -131,10 +142,13 @@ func (a Account) ReadsTokensBack() bool { return a.may(readsTokensBack) }
 // new caller is a deliberate row here, since a name is an authority and not a label: a name this
 // table does not know refuses the broker's boot.
 var accountPowers = map[string]power{
-	"access-review":  readsGrantLog,
-	"dispatch":       readsTokensBack | relaysDecisions | githubAppOperations,
-	"legion-daemond": githubAppOperations,
-	"listener":       readsTokensBack,
+	"access-review":      readsGrantLog,
+	"delivery-publisher": readsCurrentDelivery | managesDeliveryRegistration,
+	"dispatch":           readsTokensBack | relaysDecisions | githubAppOperations | readsCurrentDelivery,
+	"edge-listener":      readsCurrentDelivery | managesDeliveryRegistration,
+	"legion-daemond":     githubAppOperations,
+	"listener":           readsTokensBack | readsCurrentDelivery | managesDeliveryRegistration,
+	"listener-fencer":    fencesDeliveryPod,
 }
 
 // appOperations is, for each caller name holding githubAppOperations, the App operations it may
@@ -443,6 +457,20 @@ func routes() []apiRoute {
 		// token whose entry BROKER_EXCHANGE_INTROSPECTORS binds is live to the accounts it names
 		// alone. Mounted only when the broker runs its OAuth provider.
 		{http.MethodPost, "/v1/oauth/introspect", introspectorAuth(readsTokensBack, (*server).introspect)},
+		// Prove the current generation and eligible registrations, for Dispatch and the listener.
+		{http.MethodPost, "/v1/internal/delivery/current", bounded(wire.DeliveryCurrentDeadline, routeHandler{
+			auth: authAccount, power: readsCurrentDelivery, serve: (*server).deliveryCurrent,
+		})},
+		{http.MethodPost, "/v1/internal/delivery/registrations", bounded(wire.RelayedDeadline, routeHandler{
+			auth: authAccount, power: managesDeliveryRegistration, serve: (*server).deliveryRegistration,
+		})},
+		{http.MethodPost, "/v1/internal/delivery/addresses", bounded(wire.RelayedDeadline, accountAuth(managesDeliveryRegistration, (*server).deliveryAddress))},
+		{http.MethodPost, "/v1/internal/delivery/admission", bounded(wire.RelayedDeadline, routeHandler{
+			auth: authAccount, power: managesDeliveryRegistration, serve: (*server).deliveryAdmission,
+		})},
+		{http.MethodPost, oauthwire.DeliveryFencePath, bounded(wire.RelayedDeadline, routeHandler{
+			auth: authAccount, power: fencesDeliveryPod, serve: (*server).deliveryFence,
+		})},
 		// End one of the broker's own access tokens (RFC 7009), an exchanged pod's or workflow
 		// run's included, which nothing else can end before its own expiry: the form names the
 		// token, the client it was issued to, and optionally which kind to look for first. It

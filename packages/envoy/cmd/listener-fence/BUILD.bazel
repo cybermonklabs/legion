@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "listener-fence_lib",
+    srcs = ["main.go", "watch.go"],
+    importpath = "github.com/sjawhar/envoy/cmd/listener-fence",
+    visibility = ["//visibility:private"],
+    deps = ["//packages/envoy/internal/cipher/oauthwire"],
+)
+
+go_binary(
+    name = "listener-fence",
+    embed = [":listener-fence_lib"],
+)
+
+go_test(
+    name = "listener-fence_test",
+    srcs = ["watch_test.go"],
+    embed = [":listener-fence_lib"],
+    deps = ["//packages/envoy/internal/cipher/oauthwire"],
+)

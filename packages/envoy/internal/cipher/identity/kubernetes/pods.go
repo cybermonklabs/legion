@@ -42,8 +42,10 @@ func (v podVerifier) VerifyAccount(ctx context.Context, raw string) (identity.Ac
 	var registered jwt.Claims
 	var private struct {
 		Kubernetes struct {
+			Namespace string `json:"namespace"`
 			Pod struct {
 				UID string `json:"uid"`
+				Name string `json:"name"`
 			} `json:"pod"`
 		} `json:"kubernetes.io"`
 	}
@@ -57,6 +59,10 @@ func (v podVerifier) VerifyAccount(ctx context.Context, raw string) (identity.Ac
 	}
 	return identity.AccountClaims{
 		Subject: claims.Subject, PodUID: private.Kubernetes.Pod.UID, Issuer: issuer.Name,
+		Pod: identity.PodIdentity{
+			IssuerURL: issuer.URL, Account: claims.Subject, Namespace: private.Kubernetes.Namespace,
+			Name: private.Kubernetes.Pod.Name, UID: private.Kubernetes.Pod.UID,
+		},
 		Expiry: claims.Expiry, IssuedAt: issuedAt,
 	}, nil
 }
@@ -102,6 +108,7 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 	return identity.Caller{
 		Account: identity.Account{Kind: Kind, Address: claims.Subject}, Subject: claims.Subject,
 		Issuer: claims.Issuer, IssuedAt: claims.IssuedAt, Expiry: claims.Expiry,
+		Pod: claims.Pod,
 	}, nil
 }
 

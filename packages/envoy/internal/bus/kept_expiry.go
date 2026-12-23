@@ -53,6 +53,15 @@ type Keep struct {
 	// settleOwedReceipt), on the sender's report subject (LegionReportSubject); zero for every
 	// other message.
 	Receipt KeptReceipt
+	// DeliveryProjects retains the original target and storage projects when
+	// an addressed source is stored or copied to a different lane.
+	DeliveryProjects []string
+	// DeliveryCopy marks a rewrite of an already addressed source. It may
+	// be selected by fresh public proof, never confirmed as a new private write.
+	DeliveryCopy bool
+	// Recipient is the original address proposal. It travels with the stored source
+	// and is not filled in by replay or retargeted when a role changes holder.
+	Recipient DeliveryProposal
 }
 
 // KeptSinceHeader carries Keep.Since in Unix milliseconds; KeptReceiptsHeader marks a stored
@@ -65,6 +74,18 @@ const (
 	KeptReceiptIDHeader   = "Envoy-Receipt-Id"
 	KeptReceiptKeyHeader  = "Envoy-Receipt-Key"
 	KeptReceiptRoleHeader = "Envoy-Receipt-Role"
+)
+
+type DeliveryProposal struct {
+	ID, Session, Generation string
+}
+
+const (
+	deliveryProposalIDHeader         = "Envoy-Delivery-Proposal"
+	deliveryProposalSessionHeader    = "Envoy-Delivery-Target"
+	deliveryProposalGenerationHeader = "Envoy-Delivery-Generation"
+	deliveryProjectsHeader           = "Envoy-Delivery-Projects"
+	deliveryCopyHeader               = "Envoy-Delivery-Copy"
 )
 
 // KeptReceipt is the receipt a frame forwarded to a role's holder owes the message's sender once
@@ -92,6 +113,12 @@ func KeepFor(keepFor time.Duration, key string) Keep {
 // the default keep and ignores the key.
 func KeepOf(header nats.Header) Keep {
 	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true"}
+	keep.Recipient = DeliveryProposal{
+		ID: header.Get(deliveryProposalIDHeader), Session: header.Get(deliveryProposalSessionHeader),
+		Generation: header.Get(deliveryProposalGenerationHeader),
+	}
+	keep.DeliveryProjects = header[deliveryProjectsHeader]
+	keep.DeliveryCopy = header.Get(deliveryCopyHeader) == "true"
 	if millis, err := strconv.ParseInt(header.Get(KeptSinceHeader), 10, 64); err == nil && millis > 0 {
 		keep.Since = time.UnixMilli(millis)
 	}
@@ -130,6 +157,25 @@ func (k Keep) header() nats.Header {
 			header.Set(KeptReceiptIDHeader, k.Receipt.ID)
 			header.Set(KeptReceiptKeyHeader, k.Receipt.Key)
 			header.Set(KeptReceiptRoleHeader, k.Receipt.Role)
+		}
+	}
+	if k.Recipient.ID != "" {
+		if header == nil {
+			header = make(nats.Header, 3)
+		}
+		header.Set(deliveryProposalIDHeader, k.Recipient.ID)
+		header.Set(deliveryProposalSessionHeader, k.Recipient.Session)
+		header.Set(deliveryProposalGenerationHeader, k.Recipient.Generation)
+	}
+	if len(k.DeliveryProjects) != 0 || k.DeliveryCopy {
+		if header == nil {
+			header = make(nats.Header, 2)
+		}
+		if len(k.DeliveryProjects) != 0 {
+			header[deliveryProjectsHeader] = k.DeliveryProjects
+		}
+		if k.DeliveryCopy {
+			header.Set(deliveryCopyHeader, "true")
 		}
 	}
 	return header

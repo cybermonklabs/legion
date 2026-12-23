@@ -79,6 +79,27 @@ func VerifyConnectionProof(proof, token, nonce, boundThumbprint string, now time
 	return nil
 }
 
+// VerifyRegisteredConnectionProof releases the optional delivery registration from
+// the same JWS whose nonce, token and proof key were verified for this connection.
+func VerifyRegisteredConnectionProof(proof, token, nonce, boundThumbprint string, now time.Time) (string, error) {
+	if err := VerifyConnectionProof(proof, token, nonce, boundThumbprint, now); err != nil {
+		return "", err
+	}
+	_, rest, _ := strings.Cut(proof, ".")
+	body, _, _ := strings.Cut(rest, ".")
+	raw, err := base64.RawURLEncoding.DecodeString(body)
+	if err != nil {
+		return "", &ProofClaimError{Claim: "delivery_registration"}
+	}
+	var claims struct {
+		Registration string `json:"delivery_registration"`
+	}
+	if err := json.Unmarshal(raw, &claims); err != nil {
+		return "", &ProofClaimError{Claim: "delivery_registration"}
+	}
+	return claims.Registration, nil
+}
+
 // quotedClaim is the claim a library refusal's hint names in quotes ("The DPoP proof is missing
 // the required 'jti' claim.").
 var quotedClaim = regexp.MustCompile(`'([a-z]+)'`)

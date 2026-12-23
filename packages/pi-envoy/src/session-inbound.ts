@@ -1,4 +1,5 @@
 import type { InboundConnection } from "@legion/envoy-client/inbound-connection";
+import type { PreparedDelivery } from "@legion/envoy-client/transport";
 
 /**
  * This session's inbound connection as the extension dialled it: NATS, or the listener's relay
@@ -12,6 +13,7 @@ export interface SessionInbound extends InboundConnection {
   /** Whether it carries the agent stream a live view takes: the relay socket carries none, and
    *  refuses the control subject (`subject_not_granted`). */
   readonly liveView: boolean;
+  readonly deliveryRegistration?: PreparedDelivery;
   /**
    * Follows the session the host runs now, within `boundMs`: the relay socket opens again for it
    * with that session's own token (`ListenerRelay.follow`); a NATS connection that presents a
@@ -27,7 +29,7 @@ export interface SessionInbound extends InboundConnection {
 /** `connection`, each of whose `InboundConnection` methods answers as its own, with `traits`. */
 export function sessionInbound(
   connection: InboundConnection,
-  traits: Pick<SessionInbound, "name" | "liveView" | "follow" | "keep">
+  traits: Pick<SessionInbound, "name" | "liveView" | "follow" | "keep" | "deliveryRegistration">
 ): SessionInbound {
   return {
     subscribe: (subject) => connection.subscribe(subject),

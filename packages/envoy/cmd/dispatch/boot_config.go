@@ -42,6 +42,7 @@ type bootConfig struct {
 	// project and person access answers (api.Deps.AccessAccounts). Empty names none, and those
 	// routes then admit no caller.
 	AccessAccounts []api.ServiceSubject
+	PrivacyStores  api.PrivacyStores
 	// ParentStatusRuleProjects is DISPATCH_PARENT_STATUS_RULE_PROJECTS: the keys of the projects
 	// the parent-status rule holds in (parentStatusRuleProjects). main makes the rule from them
 	// (api.NewParentStatusRule), which refuses a key that no project has, and builds the server with

@@ -58,6 +58,7 @@ import type { InboundUnavailable } from "./inbound-outage";
 import { NATS_MAX_PINGS_OUT, NATS_PING_INTERVAL_MS } from "./nats-connection";
 import { FOLLOW_DEADLINE_MS, TRADE_DEADLINE_MS } from "./nats-credential";
 import type { RelayHeaders } from "./relay-frame";
+import type { PreparedDelivery } from "./transport";
 
 /** The subprotocol a relay socket speaks. */
 export const RELAY_SUBPROTOCOL = "envoy-relay.v1";
@@ -126,8 +127,11 @@ const BunWebSocket = WebSocket as unknown as new (
 
 /** The relay socket of `session` at the listener `url`, in its http(s) form: what the proof of
  *  the upgrade names as its `htu`. */
-export function relaySocketUrl(url: string, session: string): string {
-  return `${withoutTrailingSlashes(url)}/v1/sessions/${encodeURIComponent(session)}/relay`;
+export function relaySocketUrl(url: string, session: string, registrationID?: string): string {
+  const path = `${withoutTrailingSlashes(url)}/v1/sessions/${encodeURIComponent(session)}/relay`;
+  return registrationID === undefined
+    ? path
+    : `${path}?registration_id=${encodeURIComponent(registrationID)}`;
 }
 
 /**
@@ -338,6 +342,8 @@ export interface ListenerRelayOptions {
   readonly session: BrokerSessionName;
   /** The credential to present on every upgrade. Edge settings supply a Dispatch agent bearer. */
   readonly credential: RequestCredential;
+  /** The address prepared before this connection opens. Reconnect proves it again. */
+  readonly registration?: PreparedDelivery;
   /** Told a failed trade, and a refusal of the session's own relay subject, once per outage: the
    *  host's own report (`inboundUnavailable`), which its registrations share and whose accepted
    *  registration alone ends the outage. */
@@ -696,9 +702,12 @@ export class ListenerRelay implements InboundConnection {
       if (session === "") {
         throw new LoggableError("this process names no session for its relay socket");
       }
+      if (this.#options.registration !== undefined && this.#options.registration.session !== session) {
+        throw new LoggableError("the relay registration belongs to a different session");
+      }
       const headers = await this.#options.credential.headers(
         "GET",
-        relaySocketUrl(this.#options.url, session),
+        relaySocketUrl(this.#options.url, session, this.#options.registration?.registration_id),
         session,
         AbortSignal.timeout(TRADE_DEADLINE_MS)
       );
@@ -710,7 +719,11 @@ export class ListenerRelay implements InboundConnection {
 
   #connect(generation: number, session: string, headers: Readonly<Record<string, string>>): void {
     this.#presented = headers;
-    const target = relaySocketUrl(this.#options.url, session).replace(/^http/, "ws");
+    const target = relaySocketUrl(
+      this.#options.url,
+      session,
+      this.#options.registration?.registration_id
+    ).replace(/^http/, "ws");
     let socket: Bun.WebSocket;
     try {
       socket = new BunWebSocket(target, { headers, protocols: RELAY_SUBPROTOCOL });
@@ -882,7 +895,9 @@ export class ListenerRelay implements InboundConnection {
       // is the listener's answer, not an open still being tried, so the session is told at once,
       // as a refused registration is (R24 of dispatch://INFRA-3589). The host's report holds a
       // registration that found no relay subject only while an open may still succeed.
-      if (subscription.subject === deliverSubject(session)) this.#outage.refused(refused);
+      if (subscription.subject === (this.#options.registration?.subject ?? deliverSubject(session))) {
+        this.#outage.refused(refused);
+      }
       return;
     }
     // Logged once per code the wire names; any other code once in all, so a listener sending code

@@ -194,6 +194,99 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 	return named, ""
 }
 
+// registeredFrameProjects inventories the original stored frame, never the
+// shortened oversized notice. The target's projects come from verified records.
+func registeredFrameProjects(sessionID string, msg bus.SessionMessage, targetProjects ...[]string) ([]string, bool) {
+	projects, unread := privateFrameProjects(sessionID, msg)
+	if unread != "" {
+		return nil, false
+	}
+	projects = append(projects, topicNamedProjects(msg.Subject)...)
+	for _, known := range targetProjects {
+		projects = append(projects, known...)
+	}
+	payload, named, err := exactFramePayload(msg.Data)
+	if err != nil {
+		return nil, false
+	}
+	if named && !appendPayloadProjects(&projects, payload, 0) {
+		return nil, false
+	}
+	if len(projects) == 0 {
+		topic, _, _ := exactFrameTopic(msg.Data)
+		return nil, dispatchAnnouncement(msg.Subject, topic, msg.Data)
+	}
+	slices.Sort(projects)
+	return slices.Compact(projects), true
+}
+
+// appendPayloadProjects follows structured project and issue references in the
+// payload, including the nested event of a targeted Dispatch wrapper. A malformed
+// reference is unknown; it is never evidence that the other projects are all public.
+func appendPayloadProjects(projects *[]string, raw json.RawMessage, depth int) bool {
+	if depth > 32 {
+		return false
+	}
+	value := strings.TrimSpace(string(raw))
+	if value == "" {
+		return true
+	}
+	switch value[0] {
+	case '{':
+		fields, err := exactJSONObject(raw)
+		if err != nil || fields == nil {
+			return false
+		}
+		for name, field := range fields {
+			switch strings.ToLower(name) {
+			case "project", "project_key", "issue_key":
+				if string(field) == "null" {
+					continue
+				}
+				var key string
+				if json.Unmarshal(field, &key) != nil {
+					return false
+				}
+				if key == "" || key == contracts.NoProject {
+					continue
+				}
+				if strings.EqualFold(name, "issue_key") {
+					var ok bool
+					if key, ok = contracts.IssueProject(key); !ok {
+						return false
+					}
+				}
+				*projects = append(*projects, key)
+			case "projects":
+				var keys []string
+				if json.Unmarshal(field, &keys) != nil {
+					return false
+				}
+				for _, key := range keys {
+					if key != "" && key != contracts.NoProject {
+						*projects = append(*projects, key)
+					}
+				}
+			default:
+				if !appendPayloadProjects(projects, field, depth+1) {
+					return false
+				}
+			}
+		}
+	case '[':
+		var items []json.RawMessage
+		if json.Unmarshal(raw, &items) != nil {
+			return false
+		}
+		for _, item := range items {
+			if !appendPayloadProjects(projects, item, depth+1) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // dispatchAnnouncement reports whether a Dispatch frame whose payload the plugin shows as no event
 // (dispatchFrameEvent's nil event) is one of the announcements Dispatch makes for no project, which
 // alone such a frame passes as: stored on Dispatch's server.started subject (startup.Subject), its

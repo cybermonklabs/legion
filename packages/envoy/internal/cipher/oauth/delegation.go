@@ -337,6 +337,15 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		p.writeDelegationError(w, r, request, actor, true, err)
 		return
 	}
+	// Only the locked subject claim proves a generation. The daemon's binding and the
+	// subject account's configured person are not evidence of the subject's personal binding.
+	if take.BindingID != "" {
+		signature := p.strategy.AccessTokenSignature(txCtx, response.GetAccessToken())
+		if err := p.store.RecordAccessTokenBinding(txCtx, signature, false, take.BindingID, nil); err != nil {
+			p.writeDelegationError(w, r, request, actor, true, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
+			return
+		}
+	}
 	if err := p.store.Commit(txCtx); err != nil {
 		p.writeDelegationError(w, r, request, actor, true, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
 		return

@@ -21,6 +21,7 @@ import (
 	"github.com/nats-io/nuid"
 	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -383,6 +384,7 @@ func (c relayRewindCause) String() string {
 // each relay runs on a goroutine of its own.
 type sessionRelays struct {
 	delivery *sessionDelivery
+	registeredDelivery atomic.Pointer[registeredRelays]
 	// cfg is the delivery configuration a role message whose role another session holds is
 	// copied through (takeOverFrame): the role's claim read, the copy to its kept lane and the
 	// handover after it.
@@ -945,6 +947,7 @@ func relayCancelledFor(ctx context.Context) relayCancelReason {
 // session stops answering pauses (relayPaused) and goes on probing it.
 type relayRun struct {
 	sessionID string
+	registration *oauthwire.DeliveryRegistration
 	cancel    context.CancelCauseFunc
 	// done is closed once the run's goroutine has returned.
 	done chan struct{}
@@ -1521,6 +1524,9 @@ func (m *sessionRelays) stopAll(reason relayCancelReason) {
 // the very lookup that decided it rather than from a second one, which the session could have
 // changed under; it is relayCancelUnknown for a session this listener does relay.
 func (m *sessionRelays) wanted(sessionID string) (bool, relayCancelReason) {
+	if m.registeredDelivery.Load() != nil {
+		return false, relayCancelNotOurs
+	}
 	if !m.owned.Load() {
 		return false, relayCancelBindingLost
 	}
@@ -2817,7 +2823,7 @@ func (m *sessionRelays) pullEnded(run *relayRun, err error) relayOutcome {
 // which is the fault the notice exists to end. And a frame whose token were dropped at the
 // refusal would leave the session's answer to the notice nothing to settle.
 func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason bus.RelayGapReason, binding *session.EdgeBinding) error {
-	reply := bus.SessionReplySubject(m.inbox, run.sessionID)
+	reply := bus.SessionReplySubject(m.inbox, run.receiptSession())
 	token := reply[strings.LastIndexByte(reply, '.')+1:]
 	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered,
 		reply: reply, subject: msg.Subject, streamID: streamID, streamSeq: msg.StreamSeq, storedAt: msg.StoredAt, gap: gap, gapReason: gapReason}
@@ -2839,6 +2845,28 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 
 // sendFrame also serves pause probes, so a probe of an oversized frame sends its notice again.
 func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason bus.RelayGapReason, reply string, binding *session.EdgeBinding) error {
+	if run.registration != nil {
+		registered := m.registeredDelivery.Load()
+		if registered == nil {
+			return errDeliveryBrokerUnavailable
+		}
+		out := &nats.Msg{
+			Subject: run.registration.Subject, Reply: reply, Data: msg.Data,
+			Header: bus.RelayFrameHeader(msg.Subject, msg.StreamSeq, streamID, msg.Delivered, msg.StoredAt, gap, gapReason),
+		}
+		err := registered.publish(ctx, run, msg, streamID, "frame", out)
+		var tooLarge *bus.MessageTooLargeError
+		if !errors.As(err, &tooLarge) {
+			return err
+		}
+		out.Reply = m.noticeReply(run, reply)
+		return m.publishTooLargeNotice(ctx, run.sessionID, out, msg, streamID, tooLarge, func(ctx context.Context, out *nats.Msg) error {
+			return registered.publish(ctx, run, msg, streamID, "notice", out)
+		})
+	}
+	if m.registeredDelivery.Load() != nil {
+		return errDeliveryWithheld
+	}
 	publish := m.delivery.consumers.Publish
 	if binding != nil {
 		// The admitting binding selects both the subject and the deadline for the frame or its notice.
@@ -2897,7 +2925,7 @@ func (m *sessionRelays) noticeReply(run *relayRun, reply string) string {
 		return reply
 	}
 	if frame.noticeReply == "" {
-		frame.noticeReply = bus.SessionReplySubject(m.inbox, run.sessionID)
+		frame.noticeReply = bus.SessionReplySubject(m.inbox, run.receiptSession())
 		m.noticeFrames[frame.noticeToken()] = token
 	}
 	return frame.noticeReply
@@ -3084,7 +3112,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		m.framesMu.Unlock()
 		return
 	}
-	if frame.run.sessionID != sessionID {
+	if frame.run.receiptSession() != sessionID {
 		now := m.clk().Now()
 		logLine := m.refusedLoggedAt.IsZero() || now.Sub(m.refusedLoggedAt) >= relayRefusedReplyLogEvery
 		held := m.refusedHeld

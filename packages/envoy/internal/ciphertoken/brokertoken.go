@@ -204,6 +204,9 @@ type Caller struct {
 	// Person is the person that session acts for. A Caller names a person or a service, never
 	// both and never neither: an answer that names no person names the service it is.
 	Person string
+	// SessionBoundAt is the broker's recorded binding start for Session and Person, or zero
+	// when the broker cannot prove a start. It does not change what this caller may do.
+	SessionBoundAt time.Time
 	// PersonPod is whether the broker minted this token for a person's pod, which acts for its
 	// person but is never the person themselves: a reader that takes an act as the person's own
 	// decision refuses it (Dispatch's answers, approvals, declines and hand-ons of the person's asks).
@@ -616,6 +619,26 @@ func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (strin
 // route policy for those tokens. Whoever calls it checks the proof against answer.Thumbprint.
 func SessionCaller(answer Introspection) (Caller, error) {
 	return sessionCaller(answer, false, false, false, false)
+}
+
+// DeliveryCredentialOf projects an already introspected broker token to exactly the
+// claims stored with its delivery registration; it does not verify proof of possession.
+func DeliveryCredentialOf(answer Introspection, now time.Time) (oauthwire.DeliveryCredential, bool) {
+	caller, err := SessionCaller(answer)
+	if err != nil || caller.Held || answer.SessionBindingID == "" || answer.ExpiresAt <= now.Unix() {
+		return oauthwire.DeliveryCredential{}, false
+	}
+	expiry := answer.ExpiresAt
+	if answer.NotHeldUntil != 0 {
+		expiry = min(expiry, answer.NotHeldUntil)
+	}
+	if expiry <= now.Unix() {
+		return oauthwire.DeliveryCredential{}, false
+	}
+	return oauthwire.DeliveryCredential{
+		Session: caller.Session, BindingID: answer.SessionBindingID, Person: caller.Person,
+		Projects: caller.Projects, ProjectScope: caller.ProjectScope, ExpiresAt: time.Unix(expiry, 0),
+	}, true
 }
 
 // sessionCaller applies each opt-in before producing a Caller, so every verifier entry point

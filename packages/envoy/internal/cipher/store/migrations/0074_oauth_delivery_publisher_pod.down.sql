@@ -1,0 +1,11 @@
+drop table oauth_delivery_pod_retirements;
+drop index oauth_delivery_publisher_pod_current;
+alter table oauth_delivery_publishers
+  drop constraint oauth_delivery_publisher_pod_identity,
+  drop column pod_issuer,
+  drop column pod_account,
+  drop column pod_namespace,
+  drop column pod_name,
+  drop column pod_uid,
+  drop column pod_container,
+  drop column superseded_at;

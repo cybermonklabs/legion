@@ -34,6 +34,7 @@ import (
 // It skips when BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 func TestTheBinaryAnswersAnUnreadableKeySet503WithItsRetryAfter(t *testing.T) {
 	t.Parallel()
+	const runSession = "ci-release"
 	databaseURL := storetest.URL(t)
 	cluster, github := oidctest.New(t), oidctest.New(t)
 	clusterKey := cluster.PublishKey(t, "cluster-key")
@@ -51,11 +52,12 @@ func TestTheBinaryAnswersAnUnreadableKeySet503WithItsRetryAfter(t *testing.T) {
 
 	// The live token the introspection reads back: a workflow run's trade, which checks its token
 	// against GitHub's key set alone, so the cluster's outage does not reach it.
-	status, body := live.exchange(t, runForm(mintRunToken(t, github, githubKey, releaseWorkflow, "refs/heads/main", "7"), "ci-release"))
+	status, body := live.exchange(t, runForm(mintRunToken(t, github, githubKey, releaseWorkflow, "refs/heads/main", "7"), runSession))
 	runToken, _ := body["access_token"].(string)
 	if status != http.StatusOK || runToken == "" {
 		t.Fatalf("the exchange of a run of %s while the cluster's key set cannot be read = %d %v, want 200 with an access token: that trade reads GitHub's key set, not the cluster's", releaseWorkflow, status, body)
 	}
+	runBindingID := storedSessionBindingID(t, connectToBroker(t, databaseURL), runSession)
 	if fetches := cluster.JWKSFetches(); fetches != 0 {
 		t.Fatalf("the cluster issuer served %d key-set reads before the first check of one of its tokens, want none: the boot reads its discovery document alone, so the first check below is the first read of the set", fetches)
 	}
@@ -91,7 +93,8 @@ func TestTheBinaryAnswersAnUnreadableKeySet503WithItsRetryAfter(t *testing.T) {
 				}
 				ciphertest.RequireValidFor(t, answer, sent, time.Now())
 				want := oauthwire.Introspection{
-					Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: "ci-release", Person: person,
+					Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt,
+					Session: runSession, SessionBindingID: runBindingID, SessionBoundAt: nil, Person: person,
 					ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor,
 				}
 				if !reflect.DeepEqual(answer, want) || answer.ExpiresAt <= time.Now().Unix() {

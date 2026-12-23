@@ -177,6 +177,7 @@ export function consumerSnapshot(
 ): ConsumerDeliverySnapshot | undefined {
   const states = customEntries(entries, CONSUMER_STATE_ENTRY);
   let found = false;
+  let registrationID: string | undefined;
   let resume: ConsumerDeliverySnapshot["resume"];
   let follows: ConsumerDeliverySnapshot["follows"] | undefined;
   for (let index = states.length - 1; index >= 0; index -= 1) {
@@ -185,11 +186,18 @@ export function consumerSnapshot(
     if (stringField(state, "session_id") !== sessionID) continue;
     const parsed = ConsumerDeliverySnapshotSchema.safeParse(state);
     if (!parsed.success) continue;
+    if (!found) registrationID = parsed.data.registration_id;
     found = true;
-    if (resume === undefined) resume = parsed.data.resume;
+    if (resume === undefined && parsed.data.registration_id === registrationID) {
+      resume = parsed.data.resume;
+    }
     if (follows === undefined && "follows" in state) follows = parsed.data.follows;
     if (resume !== undefined && follows !== undefined) break;
   }
   if (!found) return undefined;
-  return { ...(resume === undefined ? {} : { resume }), follows: follows ?? {} };
+  return {
+    ...(registrationID === undefined ? {} : { registration_id: registrationID }),
+    ...(resume === undefined ? {} : { resume }),
+    follows: follows ?? {},
+  };
 }

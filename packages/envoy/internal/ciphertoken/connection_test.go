@@ -95,6 +95,27 @@ func connectionClaims(token, nonce string, iat time.Time) map[string]any {
 	}
 }
 
+func TestOnlyAVerifiedConnectionProofReleasesTheRegistrationClaim(t *testing.T) {
+	signer := newConnectionSigner(t)
+	now := time.Now()
+	claims := connectionClaims(connectionToken, connectionNonce, now)
+	const registration = "0e4c06c9-c173-4935-aafe-d34b886e7532"
+	claims["delivery_registration"] = registration
+	signed := signer.sign(t, claims)
+	got, err := ciphertoken.VerifyRegisteredConnectionProof(signed, connectionToken, connectionNonce, signer.jkt(t), now)
+	require.NoError(t, err)
+	require.Equal(t, registration, got)
+
+	parts := strings.Split(signed, ".")
+	claims["delivery_registration"] = "3813d081-6ef9-4df7-a5cb-53dfdc28dd2d"
+	replacement, err := json.Marshal(claims)
+	require.NoError(t, err)
+	parts[1] = base64.RawURLEncoding.EncodeToString(replacement)
+	got, err = ciphertoken.VerifyRegisteredConnectionProof(strings.Join(parts, "."), connectionToken, connectionNonce, signer.jkt(t), now)
+	require.ErrorIs(t, err, ciphertoken.ErrProofInvalid)
+	require.Empty(t, got)
+}
+
 func (s *connectionSigner) sign(t *testing.T, claims map[string]any) string {
 	t.Helper()
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: s.alg, Key: s.key},

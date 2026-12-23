@@ -85,7 +85,7 @@ var sweepStatements = []struct{ what, sql string }{
 	{"narrowed access tokens", `delete from oauth_narrowed_access_tokens where signature in (select signature from oauth_narrowed_access_tokens
 		where expires_at <= now() order by expires_at limit $1)`},
 	{"session bindings", `delete from oauth_session_bindings where session in (select session from oauth_session_bindings
-		where expires_at <= now() order by expires_at limit $1)`},
+		where expires_at <= now() order by expires_at limit $1) and expires_at <= now()`},
 	{"exchanged JWT ids", `delete from oauth_exchange_jtis where jti in (select jti from oauth_exchange_jtis
 		where expires_at <= now() order by expires_at limit $1)`},
 	{"pod session registrations", `delete from oauth_pod_sessions where (pod_uid, session) in (select pod_uid, session from oauth_pod_sessions
@@ -690,6 +690,35 @@ func (s *Store) CreateAccessTokenSession(ctx context.Context, signature string, 
 	}
 	if err := s.Commit(ctx); err != nil {
 		return fmt.Errorf("store read token: %w", err)
+	}
+	return nil
+}
+
+// RecordAccessTokenBinding records the binding proved under the same transaction as the access
+// token's insert. Introspection reads that snapshot, not a binding that might since have moved.
+// boundAt is set only for a binding that proves the token's person, not merely its session.
+func (s *Store) RecordAccessTokenBinding(ctx context.Context, signature string, narrowed bool, bindingID string, boundAt *time.Time) error {
+	state, err := txOf(ctx)
+	if err != nil {
+		return err
+	}
+	table := "oauth_access_tokens"
+	if narrowed {
+		table = "oauth_narrowed_access_tokens"
+	}
+	var start string
+	if boundAt != nil {
+		start = boundAt.UTC().Format(time.RFC3339Nano)
+	}
+	tag, err := state.tx.Exec(ctx, `update `+table+`
+		set request = jsonb_set(request, '{session}', request->'session' ||
+			jsonb_strip_nulls(jsonb_build_object('session_binding_id', $2::text, 'session_bound_at', nullif($3::text, ''))))
+		where signature = $1`, signature, bindingID, start)
+	if err != nil {
+		return fmt.Errorf("store the access token's session binding: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("store the access token's session binding: token row not found")
 	}
 	return nil
 }

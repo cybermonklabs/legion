@@ -488,7 +488,17 @@ export interface DeliveryRequest {
   /** A random string per plugin NATS connection; a new one restarts the relay at its ack floor. */
   readonly epoch: string;
   readonly resume?: ResumePoint;
+  readonly registration_id?: string;
 }
+
+const PreparedDeliverySchema = z.object({
+  registration_id: z.string().uuid(),
+  session_binding_id: z.string().uuid(),
+  session: z.string(),
+  subject: z.string(),
+});
+
+export type PreparedDelivery = z.infer<typeof PreparedDeliverySchema>;
 
 /** A delivery answer this build does not take, read far enough to name it in the failure. */
 const DeliveryRefusalSchema = z.object({
@@ -1096,6 +1106,23 @@ export class EnvoyApiError extends Error {
   }
 }
 
+/** A refused resume may negotiate a new exact registration; it never reuses its cursor on
+ * another registration or falls back to a session-name subscription. */
+export async function prepareRegisteredDelivery(
+  client: EnvoyClient,
+  session: string,
+  previous?: string
+): Promise<PreparedDelivery> {
+  if (previous !== undefined) {
+    try {
+      return await client.prepareDelivery(session, previous);
+    } catch (error) {
+      if (!(error instanceof EnvoyApiError) || error.details.status !== 403) throw error;
+    }
+  }
+  return client.prepareDelivery(session);
+}
+
 /**
  * Whether `error` is the listener's bus-outage answer: an `EnvoyApiError` with status 503 whose
  * message begins with `BUS_UNANSWERED_PREFIX` (`@legion/contracts`, the literal the listener's
@@ -1171,6 +1198,7 @@ export class EnvoySendUnconfirmedError extends Error {
 }
 
 export type EnvoyClient = {
+  readonly prepareDelivery: (sessionID: string, registrationID?: string) => Promise<PreparedDelivery>;
   readonly subscribe: (input: SubscribeInput) => Promise<SubscribeResult>;
   readonly unsubscribe: (input: UnsubscribeInput) => Promise<void>;
   readonly getInterest: (sessionID: string) => Promise<Interest>;
@@ -1714,7 +1742,30 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     );
   };
 
+  const preparedIDs = new Map<string, string>();
   const client: EnvoyClient = {
+    prepareDelivery: async (sessionID, registrationID) => {
+      const path = "/v1/delivery/prepare";
+      const raw = await post(
+        "prepareDelivery",
+        path,
+        {
+          session_id: sessionID,
+          ...(registrationID === undefined ? {} : { registration_id: registrationID }),
+        },
+        { actingSession: sessionID }
+      );
+      const result = PreparedDeliverySchema.parse(answerJson(raw, "POST", path));
+      if (
+        result.session !== sessionID ||
+        (registrationID !== undefined && result.registration_id !== registrationID) ||
+        result.subject !== `notifications.envoy.deliver.registered.${result.registration_id}`
+      ) {
+        throw new Error("the listener answered preparation for a different delivery registration");
+      }
+      preparedIDs.set(sessionID, result.registration_id);
+      return result;
+    },
     subscribe: async (input) =>
       parseSubscribeAnswer(
         answerJson(
@@ -1862,12 +1913,15 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       };
     },
     unregisterSession: async (input) => {
-      // The query parameter is omitted without an instance id, so that request stays
-      // byte-for-byte what an older client sent and the listener deletes unconditionally.
-      const query =
-        input.clientInstanceID === undefined
-          ? ""
-          : `?client_instance_id=${encodeURIComponent(input.clientInstanceID)}`;
+      const registrationID = preparedIDs.get(input.sessionID);
+      const parameters = [];
+      if (input.clientInstanceID !== undefined) {
+        parameters.push(`client_instance_id=${encodeURIComponent(input.clientInstanceID)}`);
+      }
+      if (registrationID !== undefined) {
+        parameters.push(`registration_id=${encodeURIComponent(registrationID)}`);
+      }
+      const query = parameters.length === 0 ? "" : `?${parameters.join("&")}`;
       await request(
         "unregisterSession",
         `/v1/sessions/${encodeURIComponent(input.sessionID)}${query}`,
@@ -1879,6 +1933,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             : { timeoutMs: Math.max(1, input.timeoutMs), retry: false }),
         }
       );
+      if (preparedIDs.get(input.sessionID) === registrationID) preparedIDs.delete(input.sessionID);
     },
     setRole: async (input) => {
       // `soft`, `previous_session_id` and `client_instance_id` are omitted from

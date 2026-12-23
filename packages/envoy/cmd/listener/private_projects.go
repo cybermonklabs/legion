@@ -292,13 +292,26 @@ func (p *privateProjects) absent() int64 {
 // serves and starts run right after it, so the list a serving listener acts on is never older than
 // a tick while the bucket answers, the minute a rolling deploy can wait for the durable binding
 // included.
-func (p *privateProjects) run(ctx context.Context, ticks <-chan time.Time) {
+func (p *privateProjects) run(ctx context.Context, ticks <-chan time.Time, observers ...func(context.Context, []string)) {
+	observe := func() {
+		if keys, known := p.current(); known {
+			for _, observer := range observers {
+				observer(ctx, keys)
+			}
+		}
+	}
+	if len(observers) > 0 {
+		observe()
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticks:
 			p.refresh(ctx)
+			if len(observers) > 0 {
+				observe()
+			}
 		}
 	}
 }

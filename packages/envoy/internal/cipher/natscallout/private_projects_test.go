@@ -19,6 +19,7 @@ import (
 func dispatchAnswer(machineID string) natsgrant.Permissions {
 	grant := natsgrant.Dispatch(machineID)
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsWrite()...)
+	grant.PublishDeny = append(grant.PublishDeny, "notifications.envoy.deliver.registered.*")
 	return grant
 }
 
@@ -27,6 +28,7 @@ func dispatchAnswer(machineID string) natsgrant.Permissions {
 func listenerAnswer(machineID string) natsgrant.Permissions {
 	grant := natsgrant.Listener(machineID)
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsRead()...)
+	grant.PublishDeny = append(grant.PublishDeny, "notifications.envoy.deliver.registered.*")
 	return grant
 }
 
@@ -35,6 +37,7 @@ func listenerAnswer(machineID string) natsgrant.Permissions {
 func webhookListenerAnswer(machineID string) natsgrant.Permissions {
 	grant := natsgrant.WebhookListener(machineID)
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsRead()...)
+	grant.PublishDeny = append(grant.PublishDeny, "notifications.envoy.deliver.registered.*")
 	return grant
 }
 
@@ -83,7 +86,10 @@ func TestOnlyTheServiceGrantsDispatchAndTheListenersThePrivateProjectsBucket(t *
 		t.Run(string(row.kind), func(t *testing.T) {
 			t.Parallel()
 			grant := serviceGrant(config.NATSService{Kind: row.kind, MachineID: "m", AllProjects: true})
-			require.Equal(t, row.answer, grant)
+			// serviceGrant is the base grant; decideService adds addressed-publisher policy.
+			want := row.answer
+			want.PublishDeny = row.static.PublishDeny
+			require.Equal(t, want, grant)
 			require.Equal(t, row.calls, grant.Publish[len(row.static.Publish):], "the answer's last entries are not the bucket's calls")
 			require.Empty(t, reachedPrivateProjectsSubjects(row.static), "the static grant of %s reaches the bucket", row.kind)
 			reached := reachedPrivateProjectsSubjects(grant)
