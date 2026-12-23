@@ -69,11 +69,15 @@ private theorem authors (merge : OpaqueMerge.State) :
   let t := (authorCut merge).fleet
   have actual : TimedFleet.Step s.fleet .agent author t :=
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
-      (.authorAsk _ 30 0 3 ask row rfl rfl rfl rfl ⟨rfl, rfl⟩ (by decide)) rfl) trivial trivial) trivial trivial
+      (.authorAsk _ 30 0 3 ask row rfl rfl rfl rfl ⟨rfl, rfl⟩
+        (show 0 ∈ [0] from List.mem_cons_self ..)) rfl) trivial trivial) trivial trivial
   have drain : Original.permitsDrainFleet s author t := by
     refine ⟨fun _ x h => ⟨x, h, rfl, rfl⟩, ?_, ?_⟩
     · rintro i ⟨kind, id⟩ effect written
       cases kind <;> try cases written
+      change (if decide (30 = id ∧ (none : Option PersonAsk) = none) &&
+          (put (fun _ => none) 30 (some ask) id).any (fun a => decide (a.key.issue = i))
+        then _ else none) = some effect at written
       by_cases atId : id = 30
       · subst id
         by_cases root : i = 0
@@ -81,8 +85,12 @@ private theorem authors (merge : OpaqueMerge.State) :
           have same : stamp = effect := Option.some.inj written
           subst effect
           exact ⟨rfl, rfl, row, rfl, (by decide : OpaqueModeDrain.Process.running ≠ .crashed), rfl, rfl, rfl, rfl⟩
-        · simp [NativeDrain.captureQueue, ask, key, Ne.symm root] at written
-      · simp [NativeDrain.captureQueue, Ne.symm atId] at written
+        · have apart : (0 : Nat) ≠ i := Ne.symm root
+          simp only [put, if_pos rfl, Option.any, decide_eq_false apart, Bool.and_false, Bool.false_eq_true, if_false] at written
+      · have apart : decide (30 = id ∧ (none : Option PersonAsk) = none) = false :=
+          decide_eq_false (fun h => atId h.1.symm)
+        rw [apart] at written
+        cases written
     · rintro _ ⟨kind, _⟩ written; cases kind <;> cases written
   exact .fleet s (.native actual) (by intro _ h; cases h) rfl trivial (Or.inl rfl)
     ⟨trivial, ⟨ask, rfl, ⟨row, rfl, rfl, Or.inl rfl⟩, ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩,
@@ -106,21 +114,25 @@ private theorem commits (merge : OpaqueMerge.State) :
     · rintro _ ⟨kind, _⟩ _ written; cases kind <;> cases written
     · rintro i ⟨kind, id⟩ written
       cases kind <;> try cases written
+      change (decide (30 = id) && decide ((none : Option PersonAsk) = none) &&
+        (put (fun _ => none) 30 (some ask) id).any (fun a => decide (a.key.issue = i))) = true at written
       have same : id = 30 := by
         by_cases atId : id = 30
         · exact atId
-        · simp [NativeDrain.captureCommit, Ne.symm atId] at written
+        · have apart : (30 : Nat) ≠ id := Ne.symm atId
+          rw [decide_eq_false apart] at written
+          cases written
       subst id
       have root : i = 0 := by
-        change decide ((0 : IssueId) = i ∧ True) = true at written
-        simpa [eq_comm] using written
+        change decide ((0 : IssueId) = i) = true at written
+        exact (of_decide_eq_true written).symm
       subst i
-      refine ⟨?_, fun _ => trivial⟩
+      refine ⟨?_, fun _ => rfl⟩
       intro saved hit
       have eq : stamp = saved := Option.some.inj hit
       subst saved
       exact ⟨row, rfl, Or.inl ⟨(by decide : OpaqueModeDrain.Process.running ≠ .crashed), rfl, rfl, rfl, rfl⟩,
-        rfl, rfl, rfl⟩
+        rfl, rfl, trivial⟩
   exact .fleet s (.native actual) (by intro _ h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
 
 private def declared (merge : OpaqueMerge.State) : RuleRunner.State :=
@@ -135,7 +147,8 @@ private theorem declares (merge : OpaqueMerge.State) :
   let t := (declared merge).fleet
   have actual : TimedFleet.Step s.fleet .agent declare t :=
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
-      (.declarePersonWait _ 30 0 3 ask row rfl rfl rfl rfl ⟨rfl, rfl⟩ (by decide)) rfl)
+      (.declarePersonWait _ 30 0 3 ask row rfl rfl rfl rfl ⟨rfl, rfl⟩
+        (show 0 ∈ [0] from List.mem_cons_self ..)) rfl)
         trivial trivial) trivial trivial
   have drain : Original.permitsDrainFleet s declare t := by
     refine ⟨fun _ x h => ⟨x, h, rfl, rfl⟩, ?_, ?_⟩
@@ -144,7 +157,7 @@ private theorem declares (merge : OpaqueMerge.State) :
   exact .fleet s (.native actual) (by intro _ h; cases h) rfl trivial (Or.inl rfl)
     ⟨trivial, ⟨ask, rfl, rfl, ⟨row, rfl, rfl, Or.inl rfl⟩,
       ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩, ⟨rfl, rfl⟩,
-      Or.inl ⟨�0⟨_, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩⟩ drain
+      Or.inl ⟨⟨_, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩⟩ drain
 
 private def waiting (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := declared merge
