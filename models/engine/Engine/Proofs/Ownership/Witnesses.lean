@@ -81,6 +81,54 @@ private theorem bootKeeps (f : TimedFleet.State) : boot.keepsMode f := by
   intro i absent
   cases absent
 
+
+private def bare (f : TimedFleet.State) (z : NativeFinalization.State) : RuleRunner.State :=
+  { fleet := f, merge, mode := OpaqueModeDrain.initial .a2, native := { finalization := z } }
+
+private theorem bareKeeps (f : TimedFleet.State) (z : NativeFinalization.State) (next : TimedFleet.State) :
+    (bare f z).keepsMode next := by
+  intro i absent
+  cases absent
+
+private def intakePrefix {s t f next e} (move : NativeFinalization.Step s f e.inputOwner e t next)
+    (raw : e.isInput) (tail : Runner Original) (starts : tail.state 0 = bare next t)
+    (senderAtBoot : tail.sender 0 = {}) : Runner Original :=
+  consRun (bare f s) e.inputOwner (.trainInput e) tail
+    (starts.symm ▸ RuleRunner.Step.trainInput (bare f s) (.accept raw move) (bareKeeps f s next))
+    (.inl rfl) senderAtBoot
+
+private def approvalRun {s t f next key check}
+    (approval : NativeFinalization.Step s f .dispatch (.approve key check) t next) : Runner Original :=
+  consRun (bare f s) .dispatch (.finalization (.approve key check))
+    (tickRun (bare next t) rfl rfl (bareKeeps next t next))
+    (.finalization _ trivial approval (bareKeeps f s next)) (.inl rfl) rfl
+
+/-- The approval uses the exact independent pass, not the implementer's pass;
+the native input and approval steps are part of one composed run. -/
+theorem independentPassWitness :
+    ∃ r : Runner Original, ∃ input : InputTrace,
+      (project r input).trainApproved 4 0 7 11 ∧
+      (project r input).taskImplementer 0 7 11 3 4 ∧
+      (project r input).taskPass 4 0 7 11 3 5 ∧
+      ¬ (project r input).taskImplementer 0 7 11 3 5 := by
+  obtain ⟨implementation, candidate, selfPass, _, verifier, approval, _, _⟩ :=
+    NativeFinalization.independentPassControl
+  let accept := approvalRun approval
+  let passed := intakePrefix verifier trivial accept rfl rfl
+  let selfPassed := intakePrefix selfPass trivial passed rfl rfl
+  let declared := intakePrefix candidate trivial selfPassed rfl rfl
+  let r := intakePrefix implementation trivial declared rfl rfl
+  let input : InputTrace := ⟨fun _ => none, fun _ => none, {}⟩
+  have approved : (project r input).trainApproved 4 0 7 11 :=
+    (projectedTrainApproval r input 4 ⟨0, 7, 11⟩).mpr ⟨13, rfl, approval⟩
+  have sealed := ((approval.approvalAt_iff _ _).mpr rfl).2
+  refine ⟨r, input, approved, ⟨1, by change 4 ∈ ([4] : List Nat); decide⟩, rfl, ?_⟩
+  intro author
+  have atApproval := (implementerAtApproval r ⟨0, 7, 11⟩ 13 4 3 5 sealed).mp author
+  change 5 ∈ ([4] : List Nat) at atApproval
+  exact (by decide : 5 ∉ ([4] : List Nat)) atApproval
+
+#print axioms independentPassWitness
 /-- The premises of the certified ownership statement hold on the same
 configured run, and the Git-frame statement is exercised by its daemon tick. -/
 theorem configuredBootWitness :
