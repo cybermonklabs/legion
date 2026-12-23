@@ -756,7 +756,14 @@ const legionWaitingLineView = z.object({
   length: z.number().int().positive().optional(),
   part: z.enum(["returned", "starting"]).optional(),
   kind: z
-    .enum(["returning", "answered", "queued_root", "first_phase", "waiting_on_issue"])
+    .enum([
+      "returning",
+      "answered",
+      "queued_root",
+      "first_phase",
+      "waiting_on_issue",
+      "member_restart",
+    ])
     .optional(),
   partPlace: z.number().int().positive().optional(),
   partLength: z.number().int().positive().optional(),
@@ -1796,6 +1803,23 @@ const legionP0Bound = z.object({
     .optional(),
 });
 
+const legionFlowEntry = z.object({
+  id: z.number().int().positive(),
+  at: timestamp,
+  kind: z.enum(["start", "hold"]),
+  issue: issueKey,
+  runId: z.number().int().positive().nullable(),
+  repo: nonEmptyString,
+  inFlight: z.number().int().nonnegative(),
+  delivered: z.number().int().nonnegative(),
+  targetHours: nonEmptyString.nullable(),
+  limit: z.number().int().positive().nullable(),
+  holdsOn: z.boolean(),
+  known: z.boolean(),
+  reasons: z.array(nonEmptyString),
+  force: z.boolean(),
+});
+
 /** `api.Admission` — the issue cap and the issues under it, in Dispatch rank order. Concurrency
  * is capped on issues, never on workers: there is no worker queue on this wire. Since contract 51
  * the cap counts the issues the daemon has started rather than the trees (dispatch://INFRA-980):
@@ -1856,14 +1880,21 @@ const legionAdmission = z.object({
   cap: z.number().int().nonnegative().optional(),
   p0Holders: z.number().int().nonnegative().optional(),
   p0Bound: legionP0Bound.optional(),
+  flowEntries: z.array(legionFlowEntry).optional(),
   flow: z
     .object({
+      holds: z.boolean().optional(),
+      entries: z.array(legionFlowEntry).optional(),
       repositories: z.array(
         z.object({
           repo: nonEmptyString,
           inFlight: z.number().int().nonnegative(),
           delivered: z.number().int().nonnegative(),
           reasons: z.array(nonEmptyString),
+          targetHours: nonEmptyString.nullable().optional(),
+          limit: z.number().int().positive().nullable().optional(),
+          holding: z.boolean().optional(),
+          since: timestamp.nullable().optional(),
         })
       ),
       runs: z.array(

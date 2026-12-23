@@ -12,12 +12,17 @@
   "admission": {
     "cap": 7,
     "flow": {
+      "holds": true,
       "repositories": [
         {
           "repo": "acme/gadgets",
           "inFlight": 0,
           "delivered": 0,
-          "reasons": []
+          "reasons": [],
+          "targetHours": null,
+          "limit": null,
+          "holding": false,
+          "since": null
         },
         {
           "repo": "acme/widgets",
@@ -26,25 +31,41 @@
           "reasons": [
             "merges-before-record",
             "repository-change-pending"
-          ]
+          ],
+          "targetHours": "85.5",
+          "limit": 3,
+          "holding": false,
+          "since": null
         },
         {
           "repo": "sjawhar/legion",
           "inFlight": 0,
           "delivered": 0,
-          "reasons": []
+          "reasons": [],
+          "targetHours": null,
+          "limit": null,
+          "holding": false,
+          "since": null
         },
         {
           "repo": "zeta/archive",
           "inFlight": 0,
           "delivered": 0,
-          "reasons": []
+          "reasons": [],
+          "targetHours": null,
+          "limit": null,
+          "holding": false,
+          "since": null
         },
         {
           "repo": "zeta/tools",
           "inFlight": 0,
           "delivered": 0,
-          "reasons": []
+          "reasons": [],
+          "targetHours": null,
+          "limit": null,
+          "holding": false,
+          "since": null
         }
       ],
       "runs": [
@@ -65,6 +86,26 @@
           "endedAt": "2126-09-22T08:40:12Z",
           "deliveredAt": "2126-09-22T08:40:12Z",
           "deliveryRepo": "acme/widgets"
+        }
+      ],
+      "entries": [
+        {
+          "id": 1,
+          "at": "2126-09-22T08:01:30Z",
+          "kind": "start",
+          "issue": "LEGION-212",
+          "runId": 1,
+          "repo": "acme/widgets",
+          "inFlight": 0,
+          "delivered": 0,
+          "targetHours": "85.5",
+          "limit": 1,
+          "holdsOn": true,
+          "known": false,
+          "reasons": [
+            "merges-before-record"
+          ],
+          "force": false
         }
       ]
     },

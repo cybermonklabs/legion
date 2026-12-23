@@ -7,7 +7,15 @@ const flowLimitContract = 20261223184224
 func init() {
 	registerEntry(contractEntry{
 		id: flowLimitContract, slug: "flow-limit",
-		bands: []stateNarrowing{{contract: flowLimitContract, state: withoutFlowLimit, issue: withoutMemberRestartKind, dropped: "flow limits and the member restart kind"}},
+		bands: []stateNarrowing{{contract: flowLimitContract, state: withoutFlowLimit, dropped: "flow limits and entries"}},
+		enumeratedFields: []EnumeratedField{
+			{Answer: AnswerState, KeyPath: "admission.flow.entries.*.kind", Values: valuesFrom(flowLimitContract, "start", "hold")},
+			{Answer: AnswerState, KeyPath: "admission.flowEntries.*.kind", Values: valuesFrom(flowLimitContract, "start", "hold")},
+		},
+		enumeratedValues: []enumeratedValues{{
+			answer: AnswerState, keyPath: issueKeyPath + "waitingLine.kind",
+			values: valuesFrom(flowLimitContract, "member_restart"),
+		}},
 	})
 }
 
@@ -19,14 +27,4 @@ func withoutFlowLimit(state State) (State, bool) {
 	flow.beforeLimit = true
 	state.Admission.Flow = &flow
 	return state, true
-}
-
-func withoutMemberRestartKind(issue Issue) (Issue, bool) {
-	if issue.WaitingLine == nil || issue.WaitingLine.Kind != "member_restart" {
-		return issue, false
-	}
-	line := *issue.WaitingLine
-	line.Kind = ""
-	issue.WaitingLine = &line
-	return issue, true
 }

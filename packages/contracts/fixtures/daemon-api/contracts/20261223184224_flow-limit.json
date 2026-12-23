@@ -1,0 +1,86 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addValues": {
+        "waitingLine.kind": [
+          "member_restart"
+        ]
+      }
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "admission.flow.entries",
+        "admission.flow.entries.*",
+        "admission.flow.entries.*.at",
+        "admission.flow.entries.*.delivered",
+        "admission.flow.entries.*.force",
+        "admission.flow.entries.*.holdsOn",
+        "admission.flow.entries.*.id",
+        "admission.flow.entries.*.inFlight",
+        "admission.flow.entries.*.issue",
+        "admission.flow.entries.*.kind",
+        "admission.flow.entries.*.known",
+        "admission.flow.entries.*.limit",
+        "admission.flow.entries.*.reasons",
+        "admission.flow.entries.*.reasons.*",
+        "admission.flow.entries.*.repo",
+        "admission.flow.entries.*.runId",
+        "admission.flow.entries.*.targetHours",
+        "admission.flow.holds",
+        "admission.flow.repositories.*.holding",
+        "admission.flow.repositories.*.limit",
+        "admission.flow.repositories.*.since",
+        "admission.flow.repositories.*.targetHours"
+      ],
+      "addValues": {
+        "admission.flow.entries.*.kind": [
+          "hold",
+          "start"
+        ],
+        "admission.flowEntries.*.kind": [
+          "hold",
+          "start"
+        ],
+        "issues.*.waitingLine.kind": [
+          "member_restart"
+        ]
+      }
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": [
+    {
+      "answer": "state",
+      "keyPath": "issues.*.waitingLine.kind",
+      "values": [
+        "member_restart"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "waitingLine.kind",
+      "values": [
+        "member_restart"
+      ]
+    },
+    {
+      "answer": "state",
+      "keyPath": "admission.flow.entries.*.kind",
+      "values": [
+        "hold",
+        "start"
+      ]
+    },
+    {
+      "answer": "state",
+      "keyPath": "admission.flowEntries.*.kind",
+      "values": [
+        "hold",
+        "start"
+      ]
+    }
+  ]
+}

@@ -12,15 +12,21 @@
   "admission": {
     "cap": 7,
     "flow": {
+      "holds": true,
       "repositories": [
         {
           "repo": "acme/widgets",
           "inFlight": 0,
           "delivered": 0,
-          "reasons": []
+          "reasons": [],
+          "targetHours": null,
+          "limit": null,
+          "holding": false,
+          "since": null
         }
       ],
-      "runs": []
+      "runs": [],
+      "entries": []
     },
     "p0Holders": 0,
     "p0Bound": {
