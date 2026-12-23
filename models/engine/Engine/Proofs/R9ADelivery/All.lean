@@ -23,3 +23,4 @@ import Engine.Proofs.R9ADelivery.TypedService
 import Engine.Proofs.R9ADelivery.FrozenHistory
 import Engine.Proofs.R9ADelivery.FinalOrigin
 import Engine.Proofs.R9ADelivery.FenceLink
+import Engine.Proofs.R9ADelivery.CertifiedFresh
