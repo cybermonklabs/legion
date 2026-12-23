@@ -71,13 +71,14 @@ go_test(
     ],
 )
 
-# It reserves four CPUs and the peak memory, in MB, that its process tree held in sizing run
-# 51265339421 on an arm64 CI runner, and a tenth more: its nested build hands actions two CPUs
+# Its deadline is about 1.5 times its slowest run, 93 s, in sizing run 51303488048 on an arm64 CI
+# runner. It reserves four CPUs and the peak memory, in MB, that its process tree held in sizing
+# runs 51265339421 and 51303488048, and a tenth more: its nested build hands actions two CPUs
 # (registryCPUs in declared_test.go), and the tree's use, Bazel's server and Gazelle beside them,
-# reached 3.7.
+# reached 3.7 over 30 s.
 go_test_part(
     name = "registry_native_test",
-    size = "large",
+    size = "medium",
     of = "registry_test",
     args = [
         "-test.run",
@@ -99,7 +100,7 @@ go_test_part(
         "@registry_head_bazel//:tree.tar",
         "@registry_inputs//:modules",
     ],
-    deadline = 900,
+    deadline = 150,
     env = {
         "LEGION_REGISTRY_BAZEL": "$(rlocationpath @registry_head_bazel//:bazel)",
         "LEGION_REGISTRY_BAZEL_MODULES": "$(rlocationpath :head_modules)",
@@ -119,6 +120,6 @@ go_test_part(
     shared = True,
     tags = [
         "cpu:4",
-        "resources:memory:1429",
+        "resources:memory:1478",
     ],
 )
