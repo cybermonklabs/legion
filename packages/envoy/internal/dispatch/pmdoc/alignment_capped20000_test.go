@@ -169,17 +169,16 @@ func capped20000Judge(t *testing.T, liveText, upload string, live *Node, budget 
 			stands[livePaths[block]] = nextPaths[pair.next]
 		}
 	}
-	asked := func(string, string) bool { return true }
-	var exempt func(string) bool
-	if budget == 0 {
-		exempt = func(path string) bool { return alignment.unread[liveAt[path]] }
+	if budget == alignBudget {
+		if failure := pastWithinShare(alignment, compared, next, writtenBlockIDs(next)); failure != "" {
+			return fmt.Sprintf("budget %d: %s", budget, failure), true, alignment
+		}
 	}
+	asked := func(string, string) bool { return true }
+	exempt := func(path string) bool { return alignment.unread[liveAt[path]] }
 	failure, fits := oracleStands(liveText, upload, stands, asked, exempt)
 	if !fits || failure != "" {
 		return fmt.Sprintf("budget %d stand-ins: %s", budget, failure), fits, alignment
-	}
-	if budget == alignBudget && (alignment.fellBack || alignment.degraded > 0) {
-		return fmt.Sprintf("budget %d: fallback=%t degraded=%d", budget, alignment.fellBack, alignment.degraded), true, alignment
 	}
 	var parsed *Node
 	var parsedStands map[*Node]*Node

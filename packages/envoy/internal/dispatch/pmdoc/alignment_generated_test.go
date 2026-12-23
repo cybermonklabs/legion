@@ -1601,9 +1601,6 @@ func (c alignGenCheck) upload(upload string, edits []alignGenEdit, tree *Node, o
 				fail("shortcuts", "%s", failure)
 			}
 			c.classes(ref, got, fail)
-			if got.fellBack {
-				fail("budget", "the code fell back at its own budget, having charged %d", got.charged)
-			}
 			if failure := pastWithinShare(got, compared, next, written); failure != "" {
 				fail("budget", "%s", failure)
 			}

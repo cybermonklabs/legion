@@ -71,11 +71,6 @@ func (t alignGenTruth) uniqueInBoth(block *Node) bool {
 	return t.occurs(t.ref.liveBlocks, block) == 1 && t.occurs(t.ref.nextBlocks, block) == 1
 }
 
-func (t alignGenTruth) survives(held *Node) bool {
-	uploaded := t.uploadedOf[held]
-	return uploaded != nil && t.ref.sameWritten(held, uploaded)
-}
-
 func (t alignGenTruth) positioned(held *Node) bool {
 	ref := t.ref
 	uploaded := t.uploadedOf[held]
