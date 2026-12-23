@@ -462,6 +462,10 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack) (ask model.Ask, written bool) {
+	if input.Question == nil && input.Options == nil && input.Multiple == nil && input.Urgency == nil {
+		writeError(w, r, apicode.InvalidAsk, "ask edit requires at least one field")
+		return model.Ask{}, false
+	}
 	if input.Question != nil {
 		question := pmdoc.LineFeeds(*input.Question)
 		input.Question = &question
@@ -497,10 +501,6 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 }
 
 func (s *server) rewordAskInTry(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack) (model.Ask, bool) {
-	if input.Question == nil && input.Options == nil && input.Multiple == nil && input.Urgency == nil {
-		writeError(w, r, apicode.InvalidAsk, "ask edit requires at least one field")
-		return model.Ask{}, false
-	}
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return model.Ask{}, false
