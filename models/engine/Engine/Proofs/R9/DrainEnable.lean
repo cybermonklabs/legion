@@ -79,7 +79,7 @@ theorem drainReceiptDispositionEnabled (s : RuleRunner.State) (i epoch receipt :
       RuleRunner.NativeUrgency.permits Original s (.drain (.complete i addr)) ∧
       NativeDispositionSelects i epoch addr source s (.drain (.complete i addr)) ∧
       (t.native.drain.rows i).dispositions addr = some .completed := by
-  obtain ⟨_, old, target, phase⟩ := live
+  obtain ⟨old, target, phase⟩ := live.2
   refine ⟨_, .drain s rfl (.complete _ _ i addr source receipt live opened recorded (generation.symm ▸ earlier))
     mode (Or.inr (Or.inl rfl)), quietPriority s quiet _, ?_, ?_⟩
   · exact ⟨⟨old, target, phase⟩, generation, opened.1, opened.2.2.1, Or.inr (Or.inl rfl)⟩
@@ -99,7 +99,7 @@ theorem drainCancellationEnabled (s : RuleRunner.State) (i epoch : Nat)
       RuleRunner.NativeUrgency.permits Original s (.drain (.cancel i addr)) ∧
       NativeDispositionSelects i epoch addr source s (.drain (.cancel i addr)) ∧
       (t.native.drain.rows i).dispositions addr = some .cancelled := by
-  obtain ⟨_, old, target, phase⟩ := live
+  obtain ⟨old, target, phase⟩ := live.2
   refine ⟨_, .drain s rfl (.cancel _ _ i addr source live uncommitted notStart notGrant)
     mode (Or.inr (Or.inl rfl)), quietPriority s quiet _, ?_, ?_⟩
   · exact ⟨⟨old, target, phase⟩, generation, uncommitted.1.1, uncommitted.1.2.2.1, Or.inl rfl⟩
