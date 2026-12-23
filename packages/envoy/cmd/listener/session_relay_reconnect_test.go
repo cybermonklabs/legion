@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -132,15 +133,21 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	// nothing of the session-consumer connection, so the read here can be made while nats.go still
 	// runs the reconnect ForceReconnect started. The session consumers' client refuses a request made
 	// while its connection is down with the loss at once, unsent (withLossAtOnce, connForRequest), and
-	// such a read is made again once the connection is connected (bus.Reconnected), as the listener's
-	// own consumer calls make theirs. A read that went out is not made again: it went out on the
-	// connection that came back, so its loss would be the bus ending what that connection carries at
-	// the late report of the drop before the reconnect.
-	ctx := testwait.Context(t)
-	_, err = rig.deps.consumers.consumers.Info(ctx, sessionID)
-	for bus.RequestUnsent(err) && bus.Reconnected(ctx, err) {
+	// such a read is made again once the connection is connected (bus.Reconnected, which waits for
+	// that fact), as the listener's own consumer calls make theirs; each read keeps its own 5 s. A
+	// read that went out is not made again: it went out on the connection that came back, so its
+	// loss would be the bus ending what that connection carries at the late report of the drop
+	// before the reconnect.
+	read := func() error {
+		infoCtx, cancelInfo := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancelInfo()
+		_, err := rig.deps.consumers.consumers.Info(infoCtx, sessionID)
+		return err
+	}
+	err = read()
+	for bus.RequestUnsent(err) && bus.Reconnected(testwait.Context(t), err) {
 		t.Logf("the premise read was refused unsent while the session-consumer connection reconnected; making it again: %v", err)
-		_, err = rig.deps.consumers.consumers.Info(ctx, sessionID)
+		err = read()
 	}
 	if err != nil {
 		t.Fatalf("the session-consumer connection did not answer after its reconnect: %v", err)
