@@ -1,5 +1,6 @@
 import Engine.Proofs.R9.DrainEnable
 import Engine.Proofs.R9.CutoverAttachedFrame
+import Engine.Proofs.Outbox.DrainPhase
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 
@@ -101,6 +102,77 @@ theorem coveredDrainSelectsActualConclusion (r : Runner Original) (boot : Boots 
     exact ⟨k, lower, true, R9.attachedSelectedCutoverRecords r boot k issue epoch old target true owner
       bound limits (configured k) aborted (phase k lower)⟩
 
+
+private theorem nativeFinishEpoch {d d' : NativeDrain.State} {f f' : TimedFleet.State}
+    {p issue epoch target} (move : NativeDrain.Step d f p (.finishSwitch issue epoch target) d' f') :
+    (d.ledger f issue).epoch = epoch := by cases move; assumption
+
+private theorem nativeAbortEpoch {d d' : NativeDrain.State} {f f' : TimedFleet.State}
+    {p issue epoch} (move : NativeDrain.Step d f p (.abortSwitch issue epoch) d' f') :
+    (d.ledger f issue).epoch = epoch := by cases move; assumption
+
+private theorem modeFinishEpoch {s t : OpaqueModeDrain.State} {p epoch target}
+    (move : OpaqueModeDrain.Step Original.mode s p (.finishSwitch epoch target) t) : epoch = s.epoch := by
+  cases move
+  assumption
+
+private theorem modeAbortEpoch {s t : OpaqueModeDrain.State} {p epoch}
+    (move : OpaqueModeDrain.Step Original.mode s p (.abortSwitch epoch) t) : epoch = s.epoch := by
+  cases move
+  assumption
+
+private theorem attachedFinishEpoch {s t : RuleRunner.State} {p issue epoch target limits}
+    (configured : s.native.limits = some limits) (bound : s.modeIssue = some issue)
+    (step : RuleRunner.Step Original s p (.mode (.finishSwitch epoch target)) t) :
+    (s.native.drain.ledger s.fleet issue).epoch = epoch := by
+  have same := (step.attachedControlAgreesAtPhaseEdge configured bound rfl).2.1
+  cases step
+  exact same.trans (modeFinishEpoch (by assumption)).symm
+
+private theorem attachedAbortEpoch {s t : RuleRunner.State} {p issue epoch limits}
+    (configured : s.native.limits = some limits) (bound : s.modeIssue = some issue)
+    (step : RuleRunner.Step Original s p (.mode (.abortSwitch epoch)) t) :
+    (s.native.drain.ledger s.fleet issue).epoch = epoch := by
+  have same := (step.attachedControlAgreesAtPhaseEdge configured bound rfl).2.1
+  cases step
+  exact same.trans (modeAbortEpoch (by assumption)).symm
+
+/-- A real conclusion label at the addressed drain matches its exact era
+and target on both routes, and records the full compare-and-set result. -/
+theorem actualDrainExitConcludes (r : Runner Original) (boot : Boots r) (m issue epoch : Nat)
+    (old target : Mode) (limits : Limits) (configured : (r.state m).native.limits = some limits)
+    (owner : r.owner m = .dispatch) (exit : Outbox.DrainExitLabel (r.state m) (r.event m) issue)
+    (phase : ((r.state m).native.drain.ledger (timed (r.state m)) issue).phase = .draining old target)
+    (generation : ((r.state m).native.drain.ledger (timed (r.state m)) issue).epoch = epoch) :
+    ∃ abort, CutoverConclusion r m issue epoch old target abort := by
+  have pinned : r.policy m = Original := by simp [Runner.policy]
+  rcases exit with ⟨atEpoch, picked, finished⟩ | ⟨atEpoch, aborted⟩ | ⟨bound, ⟨atEpoch, picked, finished⟩ | ⟨atEpoch, aborted⟩⟩
+  · have actual := r.nativeStepAt m _ finished (by intro _ impossible; cases impossible)
+    rw [pinned, owner] at actual
+    have sameEpoch := (nativeFinishEpoch actual.drainEffect).symm.trans generation
+    have sameTarget := finishTarget phase actual
+    subst atEpoch picked
+    exact ⟨false, R9.nativeSelectedCutoverRecords r boot m issue epoch old target false owner finished phase⟩
+  · have actual := r.nativeStepAt m _ aborted (by intro _ impossible; cases impossible)
+    rw [pinned, owner] at actual
+    have sameEpoch := (nativeAbortEpoch actual.drainEffect).symm.trans generation
+    subst atEpoch
+    exact ⟨true, R9.nativeSelectedCutoverRecords r boot m issue epoch old target true owner aborted phase⟩
+  · have actual := r.nativeStepAt m _ finished (by intro _ impossible; cases impossible)
+    rw [pinned, owner] at actual
+    have sameEpoch := (attachedFinishEpoch configured bound actual).symm.trans generation
+    have sameTarget := attachedFinishTarget phase bound configured actual
+    subst atEpoch picked
+    exact ⟨false, R9.attachedSelectedCutoverRecords r boot m issue epoch old target false owner
+      bound limits configured finished phase⟩
+  · have actual := r.nativeStepAt m _ aborted (by intro _ impossible; cases impossible)
+    rw [pinned, owner] at actual
+    have sameEpoch := (attachedAbortEpoch configured bound actual).symm.trans generation
+    subst atEpoch
+    exact ⟨true, R9.attachedSelectedCutoverRecords r boot m issue epoch old target true owner
+      bound limits configured aborted phase⟩
+
+#print axioms actualDrainExitConcludes
 #print axioms coveredDrainSelectsActualConclusion
 
 end Engine.V7.Contracts.Proofs.R9BSilent
