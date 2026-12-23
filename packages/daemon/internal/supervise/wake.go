@@ -1226,6 +1226,11 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 // (runParkedLaunchNow): its place is given up, the turn it would have taken going to the wake
 // behind it. The takeover writes the asked provenance and clears the workflow start before the
 // lifecycle read, so either the held try or a retry of that read belongs to the operator.
+//
+// The retry is asked, so its writes pass the window after a refused claim write (withheld,
+// askedNow), but no process starts inside the window: there the takeover is written and the
+// launch is made at the window's end (relaunchLater), as an asked start's is (revive), with the
+// same run of the dropped wake, unpaced.
 func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, dropped *wake) (ran bool, err error) {
 	if asked, retry := ev.(RequestAskedRetry); !retry || asked.By != AskedByOperator || dropped == nil {
 		return false, nil
@@ -1250,6 +1255,14 @@ func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, droppe
 			m.relaunchLater(m.deps.Timeouts.Probe, dropped.kind, from, again)
 		}
 		return true, err
+	}
+	if until, waits := m.writesWait(); waits {
+		m.log.Info("supervise: an operator's retry took over a paced launch; it waits out the window after a refused claim write and is made at the window's end",
+			"kind", dropped.kind, "writesWaitUntil", until)
+		m.relaunchLater(until.Sub(m.deps.Clock.Now()), dropped.kind, from, func(ctx context.Context) error {
+			return m.runWake(ctx, dropped, false)
+		})
+		return true, nil
 	}
 	return true, m.runWake(ctx, dropped, false)
 }

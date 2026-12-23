@@ -15,7 +15,9 @@ body: |-
     workflow start, by the daemon for the boot's relaunch. A start a person, the controller or an
     architect asks — a spawn, a retry, a fresh session, a review assignment's retry — is done when
     asked: the role is admitted and written `launching` at once, with the task a spawn carries, so
-    a restart relaunches it, and its process starts at the window's end. Every end of a role's
+    a restart relaunches it, and it is launched at the window's end; a request the wake pacing
+    holds can start its process later. An operator's retry that takes over a launch waiting for
+    its paced turn is launched at the window's end the same way. Every end of a role's
     work — an operator's or the controller's stop, a close, or a move of its issue out of the
     workflow, such as to backlog —
     now ends the boot's relaunch owed, also for a role that runs nothing, so neither that relaunch
@@ -60,9 +62,10 @@ body: |-
     lifecycle refuses the relaunch of a claim whose process is let go; ending the claim's session`,
     `supervise: the tree reopened at a later epoch while the claim's launch waited, and the claim
     holds a task of the open run; admitting it at the open epoch for that task`, `supervise: the
-    admission at the open epoch waits; trying the relaunch again at the probe interval`, and
+    admission at the open epoch waits; trying the relaunch again at the probe interval`,
     `supervise: the claim is admitted; its launch waits out the window after a refused claim write
-    and is made at the window's end`.
+    and is made at the window's end`, and `supervise: an operator's retry took over a paced launch;
+    it waits out the window after a refused claim write and is made at the window's end`.
     Three store migrations add the fields: `20261222160527_claims_relaunch_owed`,
     `20261222160529_claims_launch_from`, and `20261222160530_claims_start_fence`. The daemon builds
     one index over the first of them,

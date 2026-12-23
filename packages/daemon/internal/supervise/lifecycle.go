@@ -777,7 +777,8 @@ type waitingRelaunch struct {
 // round, each at its own minute (startWaitsForStore, startWaitsForPodRound), a row the rebuild
 // after a refused claim write found naming a launch no process carries, at the probe interval
 // (rebuild), a start a person, the controller or an architect asked in the window after a
-// refused claim write, at the window's end (revive), and a launch held
+// refused claim write, and an operator's retry that takes over a paced launch there, each at the
+// window's end (revive, runDroppedLaunchForRetry), and a launch held
 // for its claim's failed launches, at the moment the oldest of them is an hour old
 // (waitOutLaunchFailures). Nothing else would relaunch such a claim before a restart, which takes
 // it up from what the store last holds.
@@ -812,6 +813,8 @@ type waitingRelaunch struct {
 //     refused decision held (giveBackHeld).
 //   - revive, for a start asked in the window, reads it off the machine's intent, which its retry
 //     restores (retryHolding).
+//   - runDroppedLaunchForRetry, for a takeover in the window, passes its dropped wake's kind, read
+//     where that wake was made off the intent the wake's run restores (runWake).
 func (m *Machine) relaunchLater(wait time.Duration, kind WakeKind, from LaunchFrom, relaunch func(context.Context) error) {
 	m.claim.State, m.claim.LaunchFrom = StateLaunching, from
 	m.relaunch = &waitingRelaunch{retry: relaunch, kind: kind}

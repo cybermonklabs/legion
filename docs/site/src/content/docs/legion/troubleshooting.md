@@ -1857,9 +1857,13 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   controller or an architect asked a start — `legion claims spawn`, `legion claims retry`, the
   controller's `retry` or fresh session, or an architect's `assign_review` — while the claim's
   writes were held after a claim write the daemon's Postgres refused. The request is done: the
-  claim is written `launching` with no process at once, with the task a spawn carries, and its
-  process starts at `writesWaitUntil`, at most `probe_interval_seconds` later, and is sent that
-  task once ready. A daemon restart before then relaunches it.
+  claim is written `launching` with no process at once, with the task a spawn carries, and it is
+  launched at `writesWaitUntil`, at most `probe_interval_seconds` later; a request the wake pacing
+  holds, such as the controller's retry, can start its process later than that. The agent is sent
+  the spawn's task once ready. A daemon restart before then relaunches the claim. An operator's
+  retry of a claim whose launch waited for its paced turn logs `supervise: an operator's retry
+  took over a paced launch; it waits out the window after a refused claim write and is made at
+  the window's end` instead, and is launched at `writesWaitUntil` the same way.
 - **`supervise: the read of the claim's row before its start failed; the try starts nothing; trying
   the launch again at the probe interval`** means the daemon's Postgres did not answer the read the
   daemon makes right before it starts an agent's process: the claim's state, the launch's saved
