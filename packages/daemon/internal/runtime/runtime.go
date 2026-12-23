@@ -98,23 +98,6 @@ type Runtime interface {
 	// no controller Sandbox whose claim the store holds unretired when the delete is decided.
 	// Repository caches are maintained separately by RepositoryCacheSweeper.
 	ReconcileOrphans(ctx context.Context, known []Known, grace time.Duration) error
-	// AdoptWorkingCopy hands the working copy of the task whose branch is branch ("" for the
-	// issue's own) the git identity its commits are authored with, in the place the working copy
-	// actually lives (which under a sandbox is not a directory the daemon can see). The daemon
-	// sends the branch of the delivery's task (supervise.Delivery.Branch), and the shim adopts the
-	// issue's own working copy for "" and the issue's branch, makes or brings up to date the
-	// working copy of a task's own branch beside it and adopts there, and refuses a branch of
-	// another issue (internal/shim's adoptionDir, shimwire.AdoptWorkingCopy).
-	AdoptWorkingCopy(ctx context.Context, loc Locator, id GitIdentity, branch string) error
-	// StartAtBranch has the shim of loc's process start the working copy every role of its issue
-	// shares at the issue's branch, for the issue's next change, and answers what the shim did. A
-	// refusal of the shim's own is ErrStartAtRefused. The shim runs the start's commands within the
-	// runtime's slow-command budget (slow_command_timeout_seconds), the adoption's: a snapshot of
-	// the working copy and a `jj new` that writes it (workspace.StartAtBranch) each read or write
-	// every file of the checkout, which for a large repository under a slow filesystem takes a
-	// minute or more. The stream waits that budget and the RPC timeout for the answer
-	// (stream.Conn.StartAtBranch).
-	StartAtBranch(ctx context.Context, loc Locator, at StartAt) (StartedAt, error)
 	// ProvisionsWorkspaces is whether the runtime provisions each claim's workspace where its
 	// process runs (a pod's init containers, on the issue's own volume). When it does, the daemon
 	// provisions and removes none on its own host.
@@ -229,6 +212,10 @@ var ErrSessionFileMissing = errors.New("the recorded session file is missing")
 // started.
 var ErrSessionStore = errors.New("the session store could not be asked")
 
+// ErrPreviousTreeInUse means another role still runs in the issue's previous Sandbox.
+// Only a launch for the issue's current home waits for those roles to stop.
+var ErrPreviousTreeInUse = errors.New("the issue's previous tree still holds its Sandbox")
+
 // ErrAwaitingPodRound is a launch refused because the live pod it would keep cannot run its role
 // until the pod's update round replaces it, and a launch never replaces a pod a round covers (the
 // sandbox runtime's relaunch). For example, the pod may lack the required exchange identity,
@@ -305,8 +292,7 @@ var ErrResumeDirectoryUnknown = errors.New("the pod cannot show that its Oh My P
 // issue's record names one (DriftMergedHeads, which the daemon decides too: internal/daemon's
 // mergedHeadsDrift). The daemon opens an update round over a pod at once for such a kind, and for the
 // one kind a start waits on, a role the pod was built without whose start or claim waits for the
-// pod, or the task-branch adoption it was built without, for which a start on a task's own branch
-// waits (DriftRoles, DriftKind.StartWaits): that kind drains, so its reason carries no mark. A round
+// pod (DriftRoles, DriftKind.StartWaits): that kind drains, so its reason carries no mark. A round
 // records its reasons as one string at its open (DriftReasons.String, RoundReasons,
 // supervise.Claim.UpdateReasons), with every marked reason
 // first, so the string opens on the mark exactly where one of its reasons does (Breaks). A round
@@ -516,11 +502,8 @@ type CallerPod struct {
 // nothing and answers this; the pod's update round, which asks each role in it to push first and
 // replaces the pod only once its read of the workspace finds nothing that origin does not hold, or
 // its release replaces it, and the claim starts in the new pod (IssuePodRoles). A runtime refuses
-// such a launch with AwaitsPodUpdate, which is also an AwaitingPodRound naming the pod. A start of
-// a step on a task's own branch whose issue's live pod was made by a daemon whose shim cannot adopt
-// that branch waits for the pod the same way, on its row (IssuePodTaskBranches, internal/daemon's
-// taskBranchWaitsForItsPod).
-var ErrAwaitsPodUpdate = errors.New("the issue's pod was built without a slot or role this launch needs, or before it could run this task's branch, and only its update round or its release replaces it")
+// such a launch with AwaitsPodUpdate, which is also an AwaitingPodRound naming the pod.
+var ErrAwaitsPodUpdate = errors.New("the issue's pod was built without a slot or role this launch needs, and only its update round or its release replaces it")
 
 // AwaitsPodUpdate is a runtime's refusal of a launch into the issue's live pod, which was built
 // without lacks, what runtime.PodLacks found it was made without (the slot of the claim's agent,
@@ -615,14 +598,6 @@ type IssuePodRoles interface {
 // drift read. A runtime with no pods (tmux) does not implement it.
 type PlanSlotsDrift interface {
 	PodSlotsDrift(ctx context.Context, issue, podUID string) (DriftReasons, error)
-}
-
-// IssuePodTaskBranches answers whether the issue's Sandbox holds a live pod whose shim cannot
-// adopt the working copy of a task's own branch, since the pod records a maker below the first
-// contract whose shim does, or records none, and that pod's uid; the image the pod runs decides
-// nothing. A runtime with no pods (tmux) does not implement it.
-type IssuePodTaskBranches interface {
-	PodLacksTaskBranch(issue string) (pod string, lacks bool)
 }
 
 // IssuePodReviewCommits answers whether the issue's Sandbox holds a live pod in which role would
@@ -1093,33 +1068,6 @@ type WorkspaceWork struct {
 	// workspace again leaving each of them out with its ancestors, beside MergedHeads (the Kubernetes
 	// runtime's leaveOutOriginHeld). nil where it left nothing out.
 	OriginHeld []string
-}
-
-// StartAt names where Runtime.StartAtBranch starts the working copy every role of an issue shares:
-// Bookmark, the issue's branch, Base, the branch the merge the next change starts from went into
-// (the newest merge of the run in the issue's own repository), and MergedHead, the final head of
-// that merge's pull request, not the merge or squash commit GitHub writes on the base. The start
-// subtracts MergedHead's ancestry from the work a move would leave behind, so the merged head, a
-// commit the branch no longer reaches once a fetch has moved the branch off it, is not named as
-// work left behind (workspace.StartAtBranch, leftBehindRevset). A start needs the merged head:
-// without it the start cannot tell that pull request's commits from work only the workspace holds,
-// so an empty MergedHead is refused, and a caller that holds no merged head sends no start.
-type StartAt struct {
-	Bookmark   string `json:"bookmark"`
-	Base       string `json:"base"`
-	MergedHead string `json:"mergedHead"`
-}
-
-// StartedAt is what the shim did with the working copy (Runtime.StartAtBranch): whether it started
-// a new working copy on the branch (Moved), the working copy's commit before (From), the branch's
-// commit the working copy stands on now (At), and whether origin's base holds a commit the branch
-// does not (BehindBase). From and At are commit ids: the shim's answer is held to that shape
-// (shimwire.StartAtBranchResult.Validate).
-type StartedAt struct {
-	Moved      bool   `json:"moved"`
-	From       string `json:"from"`
-	At         string `json:"at"`
-	BehindBase bool   `json:"behindBase"`
 }
 
 // HoldsWork is whether the read found work: a change in the working copy, or a commit origin does

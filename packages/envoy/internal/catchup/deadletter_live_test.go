@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,12 +45,18 @@ const letterReason = "agent_input_refused"
 // digest.
 func (r *rig) letterCopy(ctx, origin, payload string) (uint64, string) {
 	r.t.Helper()
+	return r.letterCopyOf(ctx, origin, envelopeFrom(r.t, letterSender, payload))
+}
+
+// letterCopyOf is letterCopy with body as the copy's body.
+func (r *rig) letterCopyOf(ctx, origin string, body []byte) (uint64, string) {
+	r.t.Helper()
 	seq := r.writer.SessionCopy(catchuptest.SessionCopy{
 		SessionID:     rigSession,
 		ContextID:     ctx,
 		OriginSubject: origin,
 		Sender:        letterSender,
-		Data:          envelopeFrom(r.t, letterSender, payload),
+		Data:          body,
 	})
 	stream, err := r.js.Stream(testnats.Context(r.t), native.MailboxStream)
 	if err != nil {
@@ -964,9 +971,10 @@ func TestANoticeHeldByAFullStoreLandsUnderItsRecordsNonce(t *testing.T) {
 
 // A notice whose record is stored outlives its request: the stream is filled once the dead letter
 // is durable, before the notice's first send, and stays full past deadLetterOperationWait, so the
-// request answers unavailable with its retry interval. No refusal is sent again; the replica still
-// sends the notice into the full store after that answer, and once room frees the sender's subject
-// comes to hold one notice, under the stored record's nonce, beside the one record.
+// request answers unavailable with its retry interval and leaves no channel among the sender's
+// waiters. No refusal is sent again; the replica still sends the notice into the full store after
+// that answer, and once room frees the sender's subject comes to hold one notice, under the stored
+// record's nonce, beside the one record.
 func TestANoticeHeldPastTheRequestsWaitLandsOnceWithNoRetry(t *testing.T) {
 	r := newRig(t, rigConfig{store: limitedNotifications})
 	held := newNoticeHold()
@@ -987,6 +995,9 @@ func TestANoticeHeldPastTheRequestsWaitLandsOnceWithNoRetry(t *testing.T) {
 	if waited < catchup.DeadLetterOperationWait {
 		t.Errorf("the dead letter was answered after %v, want once deadLetterOperationWait's %v had passed", waited, catchup.DeadLetterOperationWait)
 	}
+	if waiting := catchup.NoticeWaitersForTest(a.service); waiting != 0 {
+		t.Fatalf("the request that ended before its notice landed left %d callers waiting on the notice's sender, want none", waiting)
+	}
 	answered := a.count(t, letterNotice)
 	testwait.Span(t, time.Second, "a sender that outlives its request sends the notice into the full store again at retryPause's pace, several times within this span; nothing marks a sender that stopped")
 	if after := a.count(t, letterNotice); after == answered {
@@ -1002,4 +1013,233 @@ func TestANoticeHeldPastTheRequestsWaitLandsOnceWithNoRetry(t *testing.T) {
 		t.Fatalf("the dead-letter subject holds %v, want the one record of %s", letterSeqs(letters), digest)
 	}
 	c.oneNotice("the notice that outlived its request", letterNotice, letters[0])
+}
+
+// guardedReplica starts a replica whose guard reads go through seam.
+func (r *rig) guardedReplica(seam *guardSeam) *replica {
+	r.t.Helper()
+	return r.start("a", 0, replicaConfig{hooks: catchup.Hooks{GuardWriting: seam.guardWriting, GuardReads: seam.api}})
+}
+
+// A notice whose subject stays unreadable outlives its request: every guard read of the sender's
+// subject answers as a record the leader cannot read, the listing that lists it and the get that
+// finds no message, past deadLetterOperationWait, so the request answers unavailable with its
+// retry interval, and no refusal is sent again. Each attempt of the notice reads the subject
+// through the guard and publishes nothing, the subject counts once on
+// envoy_unreadable_subject_total for each such attempt, and the sender still sends after the
+// answer; once the guard's reads answer as the leader does, the sender's subject comes to hold one
+// notice, under the nonce of the one record.
+func TestANoticeWhoseSubjectStaysUnreadablePastTheOperationWaitLandsOnce(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	seam := &guardSeam{}
+	a := r.guardedReplica(seam)
+	c := r.contextOf(1, rigSession, 0)
+	seq, digest := r.letterCopy(c.ctx, "", "a refused message")
+	seam.hold(letterNotice)
+	sent := time.Now()
+	answer := c.deadLetter(refusal(seq))
+	waited := time.Since(sent)
+	if n := a.count(t, letterNotice); n != 0 {
+		t.Fatalf("the replica published on %s %d times while its guard read the subject as unreadable, want none", letterNotice, n)
+	}
+	unavailableWithRetry(t, "the dead letter whose notice's subject stays unreadable", answer)
+	if waited < catchup.DeadLetterOperationWait {
+		t.Errorf("the dead letter was answered after %v, want once deadLetterOperationWait's %v had passed", waited, catchup.DeadLetterOperationWait)
+	}
+	_, answered := seam.readsOf("notice", letterNotice)
+	testwait.Span(t, time.Second, "a sender that outlives its request makes a guarded attempt at retryPause's pace, several within this span; nothing marks a sender that stopped")
+	if _, after := seam.readsOf("notice", letterNotice); after == answered {
+		t.Fatalf("the notice made %d guarded attempts by its request's answer and none in the second after it, want it sent again until it lands", answered)
+	}
+	seam.release()
+	testwait.Until(t, "the sender's subject to hold the notice", func() (int, bool) {
+		n := len(r.notices(letterNotice, c.letterKey(digest)))
+		return n, n > 0
+	})
+	letters := c.deadLetters()
+	if len(letters) != 1 || letters[0].record.PublicationDigest != digest {
+		t.Fatalf("the dead-letter subject holds %v, want the one record of %s", letterSeqs(letters), digest)
+	}
+	c.oneNotice("the notice whose subject stayed unreadable", letterNotice, letters[0])
+	reads, guarded := seam.readsOf("notice", letterNotice)
+	if counted, _ := unreadableSeries(t, a.service, bus.Stream); counted == 0 || counted != int64(guarded-1) || int64(len(reads)) < 4*counted {
+		t.Errorf("the notice made %d guarded attempts with %d reads of its subject, and the replica counted %d unreadable, want one count after four reads for each attempt but the one that landed", guarded, len(reads), counted)
+	}
+}
+
+// A notice whose guarded send is refused while the guard reads its subject as holding nothing is
+// sent again: a message lands on the sender's subject as the guard first lists it, and both of the
+// guard's listings, before the send and after its refusal, list nothing there, so the attempt ends
+// knowing nothing of the subject. The next attempt reads the subject again, is sent conditional on
+// that message's sequence under the record's nonce, and lands once.
+func TestANoticeRefusedWhileItsGuardReadsItsSubjectAsEmptyIsSentAgain(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	seam := &guardSeam{}
+	a := r.guardedReplica(seam)
+	c := r.contextOf(1, rigSession, 0)
+	seq, digest := r.letterCopy(c.ctx, "", "a refused message")
+	var landed uint64
+	var landErr error
+	seam.arm(letterNotice, guardStep{answer: notListedAnswer.answer, before: func() {
+		landed, landErr = createOn(r, bus.Stream, letterNotice, []byte(`{"stored":"as the guard lists the subject"}`))
+	}}, notListedAnswer)
+	recordSeq := c.deadLettered(refusal(seq))
+	if landErr != nil || landed == 0 {
+		t.Fatalf("no message was stored on %s as the guard listed it: %v", letterNotice, landErr)
+	}
+	letters := lettersOf(c.deadLetters(), digest)
+	if len(letters) != 1 || letters[0].seq != recordSeq {
+		t.Fatalf("the dead letters of the copy are at %v, want one at the answered %d", letterSeqs(letters), recordSeq)
+	}
+	notice := c.oneNotice("the notice sent again", letterNotice, letters[0])
+	msg, err := catchup.NextBySubject(testnats.Context(t), r.js, bus.Stream, letterNotice, notice.seq)
+	if err != nil || msg.Sequence != notice.seq {
+		t.Fatalf("read the notice at %d: %v", notice.seq, err)
+	}
+	if expected := msg.Header.Get(jetstream.ExpectedLastSubjSeqHeader); expected != strconv.FormatUint(landed, 10) {
+		t.Errorf("the notice at %d was stored with %s %q, want %d, the message that landed as the guard listed the subject", notice.seq, jetstream.ExpectedLastSubjSeqHeader, expected, landed)
+	}
+	if n := a.count(t, letterNotice); n != 2 {
+		t.Errorf("the replica published on %s %d times, want the refused send and the one that landed", letterNotice, n)
+	}
+}
+
+// A notice names its refused copy's event_id as its source_event_id where that id is at most
+// CatchupDeadLetterSourceEventIDMaxBytes of UTF-8, and the copy's publication digest where it is
+// longer, so every legal notice fits its envelope's maximum: a copy whose event_id is 256 bytes,
+// one whose event_id is 256 control characters, each of which json.Marshal writes as a six-byte
+// escape, and one whose event_id is 257 bytes each get a notice that lands, the first two naming
+// that id and the third the digest.
+func TestANoticeNamesItsCopysEventIDOfUpTo256BytesAndTheDigestPastThem(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	r.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	limit := listenerwire.CatchupDeadLetterSourceEventIDMaxBytes
+	for _, eventID := range []string{strings.Repeat("e", limit), strings.Repeat("\x01", limit), strings.Repeat("e", limit+1)} {
+		size := len(eventID)
+		var envelope listenerwire.Envelope
+		if err := json.Unmarshal(envelopeFrom(t, letterSender, "a refused message"), &envelope); err != nil {
+			t.Fatal(err)
+		}
+		envelope.EventID = eventID
+		body, err := json.Marshal(envelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seq, digest := r.letterCopyOf(c.ctx, "", body)
+		recordSeq := c.deadLettered(refusal(seq))
+		letters := lettersOf(c.deadLetters(), digest)
+		if len(letters) != 1 || letters[0].seq != recordSeq {
+			t.Fatalf("the dead letters of the copy whose event_id is %d bytes are at %v, want one at the answered %d", size, letterSeqs(letters), recordSeq)
+		}
+		want := envelope.EventID
+		if size > listenerwire.CatchupDeadLetterSourceEventIDMaxBytes {
+			want = digest
+		}
+		if got := c.oneNotice("the notice", letterNotice, letters[0]).envelope.SourceEventID; got != want {
+			t.Errorf("the notice of the copy whose event_id is %d bytes names the source_event_id %q, want %q", size, got, want)
+		}
+	}
+}
+
+// A dead-letter record and a notice each one byte above its declared encoded maximum are refused
+// before they are sent, and the replica publishes neither. The record has every field at its bound
+// and one byte more of detail. The notice is the largest legal one, with a source_event_id of 256
+// control characters, whose envelope encodes at CatchupDeadLetterNoticeEnvelopeMaxBytes, sent at a
+// time whose issued_at is one digit longer than native.JSONSequenceMax. The same notice on a
+// sender's direct subject of native.SubjectMaxBytes, at issued_at native.JSONSequenceMax, passes
+// the check and lands under that id: its envelope is within the 1,280 bytes that a maximum counting
+// the id at 256 bytes would lose.
+func TestADeadLetterOrNoticeAboveItsMaximumIsRefusedBeforeItIsSent(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	var issuedAt atomic.Int64
+	a := r.start("a", 0, replicaConfig{now: func() time.Time {
+		if ms := issuedAt.Load(); ms != 0 {
+			return time.UnixMilli(ms)
+		}
+		return time.Now()
+	}})
+	c := r.contextOf(1, rigSession, 0)
+	sid := strings.Repeat("s", native.NativeSessionIDMaxBytes)
+	ctx := strings.Repeat("c", 64)
+	mailbox, err := native.SessionMailboxSubject(sid, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quotes := strings.Repeat(`"`, native.SubjectMaxBytes)
+	record := listenerwire.CatchupDeadLetterRecord{
+		RecipientSessionID: sid,
+		RecipientContextID: ctx,
+		MailboxStreamID:    strings.Repeat("m", native.StreamIDMaxBytes),
+		MailboxSubject:     mailbox,
+		MailboxSeq:         native.JSONSequenceMax,
+		PublicationDigest:  strings.Repeat("d", 64),
+		OriginSubject:      quotes,
+		OriginProject:      "PROJECTKEY",
+		Reason:             strings.Repeat("r", listenerwire.CatchupReasonMaxBytes),
+		Detail:             strings.Repeat(`"`, listenerwire.CatchupDetailMaxBytes) + "x",
+		NoticeSubject:      quotes,
+		NoticeNonce:        strings.Repeat("f", 32),
+	}
+	if seq, err := catchup.StoreDeadLetterForTest(testwait.Context(t), a.service, c.deadLetterSubject(), record); err == nil {
+		t.Errorf("a dead-letter record one byte above CatchupDeadLetterRecordMaxBytes was stored at %d, want it refused", seq)
+	}
+
+	angles := strings.Repeat("<", native.SubjectMaxBytes)
+	notice := record
+	notice.OriginSubject, notice.NoticeSubject = angles, angles
+	notice.Detail = strings.Repeat("<", listenerwire.CatchupDetailMaxBytes)
+	eventID := strings.Repeat("\x01", listenerwire.CatchupDeadLetterSourceEventIDMaxBytes)
+	key, err := listenerwire.CatchupDeadLetterDedupeKey(sid, ctx, notice.PublicationDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Catch-up sends a notice only on a sender's direct subject, notifications.agent.<project>.<sid>,
+	// so this topic takes that form, with a `<` at every byte of its last two tokens.
+	project := strings.Repeat("<", 10)
+	unescaped := len(contracts.AgentSubject(project, "")) - len(project)
+	shortfall := 5 * unescaped
+	longest := notice
+	longest.NoticeSubject = contracts.AgentSubject(project, strings.Repeat("<", native.SubjectMaxBytes-unescaped-len(project)))
+	issuedAt.Store(native.JSONSequenceMax)
+	held, err := catchup.PublishNoticeForTest(testwait.Context(t), a.service, longest, eventID)
+	issuedAt.Store(0)
+	if err != nil || !held {
+		t.Fatalf("the notice %d bytes short of CatchupDeadLetterNoticeEnvelopeMaxBytes was answered %t, %v; want it sent and held", shortfall, held, err)
+	}
+	if landed := r.notices(longest.NoticeSubject, key); len(landed) != 1 || landed[0].envelope.SourceEventID != eventID || len(landed[0].raw) != listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes-shortfall {
+		t.Fatalf("the notice %d bytes short of CatchupDeadLetterNoticeEnvelopeMaxBytes landed as %d notices, want one of that size naming the 256 control characters", shortfall, len(landed))
+	}
+	largest, err := catchup.NoticeEnvelope(notice, eventID, time.UnixMilli(native.JSONSequenceMax))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := json.Marshal(largest); err != nil || len(raw) != listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes {
+		t.Fatalf("the largest legal notice's envelope encodes to %d bytes, %v; want CatchupDeadLetterNoticeEnvelopeMaxBytes, %d", len(raw), err, listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes)
+	}
+	sending, stop := context.WithCancel(testwait.Context(t))
+	defer stop()
+	sent := make(chan error, 1)
+	issuedAt.Store(1e16)
+	go func() {
+		_, err := catchup.PublishNoticeForTest(sending, a.service, notice, eventID)
+		sent <- err
+	}()
+	var ended error
+	testwait.Until(t, "the notice above its maximum to be refused or published", func() (string, bool) {
+		select {
+		case ended = <-sent:
+			return fmt.Sprintf("refused: %v", ended), true
+		default:
+			n := a.count(t, angles)
+			return fmt.Sprintf("published %d times", n), n > 0
+		}
+	})
+	issuedAt.Store(0)
+	if n := a.count(t, angles); n != 0 || ended == nil {
+		t.Errorf("the notice one byte above CatchupDeadLetterNoticeEnvelopeMaxBytes was published %d times and ended with %v, want it refused before any send", n, ended)
+	}
+	if n := a.count(t, c.deadLetterSubject()); n != 0 {
+		t.Errorf("the replica published on %s %d times, want the record above its maximum refused before it is sent", c.deadLetterSubject(), n)
+	}
 }

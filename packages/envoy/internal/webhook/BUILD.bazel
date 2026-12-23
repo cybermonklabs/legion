@@ -38,6 +38,7 @@ go_test(
         "ci_lane_test.go",
         "config_test.go",
         "github_delivery_key_test.go",
+        "github_held_test.go",
         "github_identity_bounds_test.go",
         "github_log_lines_test.go",
         "github_merge_state_test.go",

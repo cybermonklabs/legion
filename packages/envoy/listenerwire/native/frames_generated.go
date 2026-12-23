@@ -262,8 +262,8 @@ const (
 
 // streamIDPattern is STREAM_ID_PATTERN of src/envoy-native-frames.ts, the form of a mailbox or
 // source stream identity (ValidStreamID).
-var streamIDPattern = regexp.MustCompile("^[A-Za-z0-9._-]{1,64}$")
+var streamIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
 // mailboxPredecessorPattern is MAILBOX_PREDECESSOR_PATTERN of src/envoy-native-frames.ts, the form
 // of an Envoy-Mailbox-Predecessor value (ParseMailboxPredecessor).
-var mailboxPredecessorPattern = regexp.MustCompile("^([1-9][0-9]{0,19}) (0|[1-9][0-9]{0,12})$")
+var mailboxPredecessorPattern = regexp.MustCompile(`^([1-9][0-9]{0,19}) (0|[1-9][0-9]{0,12})$`)

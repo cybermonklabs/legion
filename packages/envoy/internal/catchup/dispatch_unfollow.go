@@ -246,16 +246,16 @@ func (s *Service) foundUnfollow(ctx context.Context, c dispatchContext) (uint64,
 	if err != nil {
 		return 0, false, err
 	}
-	var landed landing
 	if c.h.change() == c.derived {
-		if landed, err = s.awaitLanding(ctx, conn, c.h, landingStep2); err != nil {
+		landed, err := s.awaitLanding(ctx, conn, c.h, landingStep2)
+		if err != nil {
 			return 0, false, err
 		}
 		if landed.stale {
 			return 0, false, refusedWith(listenerwire.CatchupRefusalUnavailable)
 		}
 	}
-	commit, found, err := s.committedChange(ctx, conn, c.h, landed, c.derived, nil)
+	commit, found, err := s.committedChange(ctx, conn, c.h, c.derived, nil)
 	if err != nil {
 		return 0, false, noFollowInForce(err)
 	}

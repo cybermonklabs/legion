@@ -22,9 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/senderbudget"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -56,11 +58,14 @@ type guardedWrite struct{ kind, subject string }
 // each request a guard sends with the subject the request reads, and each guarded write's kind
 // (catchup.Hooks.GuardWriting). While a subject is armed, it answers the reads of that subject from
 // its script, in order, and sends every other request, and each read past the script's end, to
-// the leader. firstRead, where set, runs before the first read of the armed subject is answered.
+// the leader. While a subject is held, every read of it answers as a record the leader cannot
+// read: each listing lists it and each get finds no message. firstRead, where set, runs before the
+// first read of the armed subject is answered.
 type guardSeam struct {
 	mu        sync.Mutex
 	subject   string
 	script    []guardStep
+	holding   bool
 	reads     []guardRead
 	kinds     []guardedWrite
 	firstRead func()
@@ -70,6 +75,18 @@ func (s *guardSeam) arm(subject string, script ...guardStep) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.subject, s.script = subject, script
+}
+
+func (s *guardSeam) hold(subject string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.subject, s.script, s.holding = subject, nil, true
+}
+
+func (s *guardSeam) release() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.holding = false
 }
 
 func (s *guardSeam) guardWriting(_ context.Context, kind, subject string) {
@@ -93,7 +110,12 @@ func (s *guardSeam) step(api, subject string) (guardStep, func(), bool) {
 	}
 	first := s.firstRead
 	s.firstRead = nil
-	if len(s.script) == 0 {
+	switch {
+	case s.holding && strings.HasPrefix(api, "$JS.API.STREAM.INFO."):
+		return listedAnswer(subject), first, true
+	case s.holding:
+		return noMessageAnswer, first, true
+	case len(s.script) == 0:
 		return guardStep{}, first, false
 	}
 	step := s.script[0]
@@ -171,12 +193,17 @@ type guardOutcome struct {
 // caller's answer, racer, the value another writer stores on the subject, the head key of a due
 // context the pass kinds' pass collects ("" for none), and published, every message published on
 // the subject since the case was ready, with its headers, which a key's later write cannot replace.
+// A write that its own sender sends again apart from its caller, the notice, also has send, which
+// sends the caller's request and answers the channel its answer comes on, and answered, which reads
+// that answer and checks what the write stored; its act is the two in turn.
 type guardCase struct {
 	subject   string
 	act       func(t *testing.T) guardOutcome
 	racer     []byte
 	due       string
 	published func() []*natsgo.Msg
+	send      func(t *testing.T) <-chan asked[listenerwire.CatchupDeadLetterAnswer]
+	answered  func(t *testing.T, got asked[listenerwire.CatchupDeadLetterAnswer]) guardOutcome
 }
 
 // guardRow is one expect-empty kind of catch-up: its name, the stream its subject is in, whether
@@ -327,6 +354,58 @@ var guardRows = []guardRow{
 		return guardCase{subject: native.ContextSyncKeySubject, racer: racer, due: head, act: func(t *testing.T) guardOutcome {
 			dropContextRecords(t, r)
 			return pass(t)
+		}}
+	}},
+	{kind: "dead-letter", stream: bus.Stream, caller: true, prepare: func(t *testing.T, r *rig, _ *replica, _ *collectionClock) guardCase {
+		c := r.contextOf(1, rigSession, 0)
+		seq, digest := r.letterCopy(c.ctx, "", "a refused message")
+		mailbox, err := native.SessionMailboxSubject(rigSession, c.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Another replica's record of the same refusal.
+		racer := encode(t, listenerwire.CatchupDeadLetterRecord{
+			RecipientSessionID: rigSession,
+			RecipientContextID: c.ctx,
+			MailboxStreamID:    r.writer.MailboxIdentity(),
+			MailboxSubject:     mailbox,
+			MailboxSeq:         seq,
+			PublicationDigest:  digest,
+			OriginSubject:      contracts.AgentSubject(catchuptest.CopyProject, rigSession),
+			OriginProject:      catchuptest.CopyProject,
+			Reason:             letterReason,
+			NoticeSubject:      letterNotice,
+			NoticeNonce:        id.New(),
+		})
+		return guardCase{subject: c.deadLetterSubject(), racer: racer, act: func(t *testing.T) guardOutcome {
+			return catchupOutcome(c.deadLetter(refusal(seq)).Refusal)
+		}}
+	}},
+	{kind: "notice", stream: bus.Stream, prepare: func(t *testing.T, r *rig, _ *replica, _ *collectionClock) guardCase {
+		c := r.contextOf(1, rigSession, 0)
+		seq, digest := r.letterCopy(c.ctx, "", "a refused message")
+		send := func(t *testing.T) <-chan asked[listenerwire.CatchupDeadLetterAnswer] {
+			return askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, refusal(seq)))
+		}
+		// The notice answers no caller, but its dead letter's request waits for it: a request
+		// answered with no refusal leaves the sender's subject holding the notice once, under the
+		// nonce of the copy's one record.
+		answered := func(t *testing.T, got asked[listenerwire.CatchupDeadLetterAnswer]) guardOutcome {
+			t.Helper()
+			if got.err != nil {
+				t.Fatalf("the dead letter's answer: %v", got.err)
+			}
+			if got.answer.Refusal == nil {
+				letters := lettersOf(c.deadLetters(), digest)
+				if len(letters) != 1 {
+					t.Fatalf("the dead letters of the copy are at %v, want one", letterSeqs(letters))
+				}
+				c.oneNotice("the notice", letterNotice, letters[0])
+			}
+			return catchupOutcome(got.answer.Refusal)
+		}
+		return guardCase{subject: letterNotice, racer: []byte(`{"raced":"the notice"}`), send: send, answered: answered, act: func(t *testing.T) guardOutcome {
+			return answered(t, testwait.Receive(t, "the dead letter's answer", send(t)))
 		}}
 	}},
 }
@@ -505,6 +584,40 @@ func guardedReads(seam *guardSeam, row guardRow, c guardCase) ([]guardRead, int)
 	return reads, guarded
 }
 
+// resentByItsSender sends the caller's request of c, a write that its own sender sends again apart
+// from its caller, with script armed on c's subject and the next attempt after it held at its first
+// read of the subject. It returns once that attempt is held there, or once the request is answered,
+// and answers the function that lets the attempt go on and reads the request's answer.
+func resentByItsSender(t *testing.T, seam *guardSeam, c guardCase, script []guardStep) func(t *testing.T) guardOutcome {
+	t.Helper()
+	held, release := make(chan struct{}), make(chan struct{})
+	let := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(let)
+	seam.arm(c.subject, append(script, guardStep{before: func() { close(held); <-release }})...)
+	answers := c.send(t)
+	var answered *asked[listenerwire.CatchupDeadLetterAnswer]
+	testwait.Until(t, "the write's next attempt to read its subject, or its caller's answer", func() (string, bool) {
+		select {
+		case <-held:
+			return "the next attempt reads its subject", true
+		case got := <-answers:
+			answered = &got
+			return "the caller is answered", true
+		default:
+			return "neither", false
+		}
+	})
+	return func(t *testing.T) guardOutcome {
+		t.Helper()
+		let()
+		if answered == nil {
+			got := testwait.Receive(t, "the caller's answer", answers)
+			answered = &got
+		}
+		return c.answered(t, *answered)
+	}
+}
+
 // Each expect-empty write of catch-up reads its subject at the stream's leader before it writes. On
 // a subject the leader lists at both listings and whose last message it finds at neither of its
 // two reads, a record it cannot read, the write stores nothing, and the replica counts the subject
@@ -512,13 +625,21 @@ func guardedReads(seam *guardSeam, row guardRow, c guardCase) ([]guardRead, int)
 // unavailable with the one-second retry. The generation key and the fallback sync, which only a
 // collection pass writes, are stored by the next pass once the leader reads the subject; while the
 // generation key's subject is unreadable, the pass still takes each step its order puts after that
-// read, so a due context it meets after it is collected.
+// read, so a due context it meets after it is collected. The notice, whose record is durable, is
+// sent again by its own sender through the guard, and lands once the leader reads the subject.
 func TestEveryExpectEmptyWriteStoresNothingOnAnUnreadableSubject(t *testing.T) {
 	eachGuardRow(t, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
 		counted, _ := unreadableSeries(t, a.service, row.stream)
 		before := streamLast(t, r, row.stream)
-		seam.arm(c.subject, listedAnswer(c.subject), noMessageAnswer, listedAnswer(c.subject), noMessageAnswer)
-		outcome := c.act(t)
+		script := []guardStep{listedAnswer(c.subject), noMessageAnswer, listedAnswer(c.subject), noMessageAnswer}
+		var outcome guardOutcome
+		again := c.act
+		if c.send != nil {
+			again = resentByItsSender(t, seam, c, script)
+		} else {
+			seam.arm(c.subject, script...)
+			outcome = c.act(t)
+		}
 		if msg, held := storedAfter(t, r, row.stream, c.subject, before); held {
 			t.Fatalf("the write of kind %s stored %+v on %s, whose record its leader cannot read", row.kind, msg, c.subject)
 		}
@@ -535,7 +656,7 @@ func TestEveryExpectEmptyWriteStoresNothingOnAnUnreadableSubject(t *testing.T) {
 			collectionDeleted(t, r, c.due, "72h")
 		}
 		requireGuarded(t, seam, row, c)
-		c.act(t)
+		again(t)
 		requireWrittenAt(t, r, row, c, before, 0)
 		if c.due != "" {
 			collectionDeleted(t, r, c.due, "72h")
@@ -594,7 +715,8 @@ func TestEveryExpectEmptyWriteWritesAtZeroWhenTheLastMessageLeftBetweenReads(t *
 // write writes nothing over it and counts nothing, and its caller takes the key as stored. Each
 // kind that answers a caller goes on from the value it found. The pass takes the generation key as
 // stored and stores nothing more for it, and its fallback sync waits for the sync it found and puts
-// none of its own, so the due head written before that sync is collected in the pass.
+// none of its own, so the due head written before that sync is collected in the pass. The notice
+// is sent again conditional on the value's sequence, and lands once.
 func TestEveryExpectEmptyWriteAnswersExistsWhenACreateRacesTheFourthRead(t *testing.T) {
 	eachGuardRow(t, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
 		var raced uint64
@@ -614,6 +736,13 @@ func TestEveryExpectEmptyWriteAnswersExistsWhenACreateRacesTheFourthRead(t *test
 			}
 			return
 		}
+		if row.kind == "notice" {
+			msg, held := storedAfter(t, r, row.stream, c.subject, raced)
+			if expected := natsgo.Header(msg.Header).Get(jetstream.ExpectedLastSubjSeqHeader); !held || expected != strconv.FormatUint(raced, 10) {
+				t.Fatalf("after the racing create at %d %s holds %+v, want the notice written expecting the subject's last sequence %d", raced, c.subject, msg, raced)
+			}
+			return
+		}
 		if msg, held := storedAfter(t, r, row.stream, c.subject, raced); held {
 			t.Fatalf("the pass stored %+v on %s after the racing create at %d, want nothing more", msg, c.subject, raced)
 		}
@@ -621,6 +750,30 @@ func TestEveryExpectEmptyWriteAnswersExistsWhenACreateRacesTheFourthRead(t *test
 			collectionDeleted(t, r, c.due, "72h")
 		}
 	})
+}
+
+// A fallback sync whose create the guard leaves unknown, refused by a sync another replica stored
+// after the guard's first read while the guard's read again finds the subject unlisted, is sent
+// once more, as an unacknowledged one is: that attempt's guard finds the other sync, the pass puts
+// none of its own and waits for that one, and the due head written before it is collected in the
+// pass.
+func TestAFallbackSyncWhoseCreateTheGuardLeavesUnknownIsSentOnceMore(t *testing.T) {
+	row := guardRows[slices.IndexFunc(guardRows, func(row guardRow) bool { return row.kind == "fallback-sync" })]
+	seam := &guardSeam{}
+	r, a, clock := guardRig(t, seam)
+	c := row.prepare(t, r, a, clock)
+	var raced uint64
+	var raceErr error
+	race := guardStep{answer: notListedAnswer.answer, before: func() { raced, raceErr = createOn(r, row.stream, c.subject, c.racer) }}
+	seam.arm(c.subject, race, notListedAnswer)
+	c.act(t)
+	if raceErr != nil || raced == 0 {
+		t.Fatalf("the other replica's sync was not stored at the guard's first read: %v", raceErr)
+	}
+	if msg, held := storedAfter(t, r, row.stream, c.subject, raced); held {
+		t.Fatalf("the pass stored %+v on %s after the other replica's sync at %d, want nothing more", msg, c.subject, raced)
+	}
+	collectionDeleted(t, r, c.due, "72h")
 }
 
 // A guard sends at most four requests, each answered by the stream's leader, before its write, and
@@ -667,13 +820,13 @@ func TestNoExpectEmptyWriteMakesMoreThanFourLeaderRequestsOrADirectGet(t *testin
 	})
 }
 
-// A replica exports the series of envoy_unreadable_subject_total of each stream its guard reads,
-// writer catchup, at 0 from its start, so an alert on a series' increase sees its first unreadable
-// record.
+// A replica exports the series of envoy_unreadable_subject_total of each stream its guard or a
+// claim's check reads, writer catchup, at 0 from its start, so an alert on a series' increase sees
+// its first unreadable record.
 func TestCatchupExportsItsUnreadableSeriesAtZero(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{})
-	for _, stream := range []string{catchuptest.ContextRecordsStream, "KV_" + topology.SenderBudgetBucket, "KV_" + native.PositionsBucket, bus.Stream} {
+	for _, stream := range []string{catchuptest.ContextRecordsStream, "KV_" + topology.SenderBudgetBucket, "KV_" + native.PositionsBucket, bus.Stream, native.MailboxStream} {
 		if value, served := unreadableSeries(t, a.service, stream); !served || value != 0 {
 			t.Errorf("after the start the replica serves envoy_unreadable_subject_total{stream=%q,writer=\"catchup\"} = %d (served %v), want the series at 0", stream, value, served)
 		}

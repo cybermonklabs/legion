@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // TestEveryNodeKindAnswersAVisibilityPredicate is the census of the visibility registry. It
@@ -168,11 +169,13 @@ var readsWithoutAViewer = map[string]string{
 	"ExcerptsMoved":        serverWork + " - a write's read phase works out which of its document's excerpts the update it queues moves",
 	"HeldTargets":          serverWork + " - a write's read phase reads the edges of the source its reconciliation replaces",
 	"IssueAncestors": "every caller is a rule of a write - a reparent's cycle refusal, an issue event's ancestors, the near-copy " +
-		"gate's exclusion, a block pointer's ancestor rule, the scope a result's check resolves in and a status change's " +
-		"include_parent plan, which moves each ancestor that is not in work into work so that the parent status rule (R24) " +
-		"holds - and a rule that skipped an issue it may not see would let a cycle through that issue, route an event short " +
-		"of its root or leave an ancestor out of work above an issue in work; the status change's plan names the ancestors " +
-		"it will move to the caller who asked to move them, in its dry run, its answer and its 403 PROJECT_SCOPE",
+		"gate's exclusion, a block pointer's ancestor rule, the scope a result's check resolves in and the owner locks that a " +
+		"write the parent status rule (R24) judges takes above the issue (lockPatchOwnersAndParent): a reopen's on every issue " +
+		"above it, so the rule can move each closed issue of a listed project there to in_progress in the same write - and a " +
+		"rule that skipped an issue it may not see would let " +
+		"a cycle through that issue, route an event short of its root or leave a closed issue above the reopened one; a reopen " +
+		"names the closed issues it moves to the caller who reopens, in its dry run and its answer, minus each issue of a " +
+		"private project that caller's credential does not name, which the answer leaves out after the walk",
 	"IssueDescendantRows": "its caller is a rule of a write - a status change's plan, which moves or unlinks every open " +
 		"issue under the parent so that the parent status rule (R24) holds - and a plan that skipped an issue it may not " +
 		"see would leave that issue open under a done parent; the plan names the issues it will move or unlink to the " +
@@ -712,7 +715,7 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 		{ID: "target", Type: "paragraph", From: len(source), To: len(markdown)},
 	}
 	located := text.ExtractAt(markdown, text.NewOrigins("https://dispatch.example"))
-	_, _, write, err := IndexBlocks(ctx, tx, artifact, 1, time.Now(), markdown, blocks, located, nil, text.Origins{}, TypedFacts{})
+	_, _, write, err := IndexBlocks(ctx, tx, versions.HeadForm, artifact, 1, time.Now(), markdown, blocks, located, nil, text.Origins{}, TypedFacts{})
 	if err != nil {
 		t.Fatalf("index the linked document: %v", err)
 	}

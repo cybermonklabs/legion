@@ -197,8 +197,8 @@ type ClusteredNatsHubArgs struct {
 	// listener, so this and tailnet.listener are refused together.
 	Listener *ClusteredHubListenerArgs `pulumi:"listener,optional"`
 	// Envoy's catch-up service, envoy-catchup, which the hub runs as a workload of its own,
-	// <name>-catchup, of at least two replicas that reach NATS at the hub's client Service as two
-	// identities of the store account (ClusteredHubCatchupArgs). Unset, the hub runs none.
+	// <name>-catchup, of at least two replicas that reach NATS at the hub's client Service with a
+	// projected token of their own ServiceAccount (ClusteredHubCatchupArgs). Unset, the hub runs none.
 	Catchup *ClusteredHubCatchupArgs `pulumi:"catchup,optional"`
 	// The hub's tailnet entry: a Tailscale Service serving NATS and the session listener.
 	Tailnet *ClusteredHubTailnetArgs `pulumi:"tailnet,optional"`

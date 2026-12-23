@@ -4,12 +4,10 @@ body: |-
   delivery, ships in the Envoy image: a NATS Services service, run as two or more replicas, that
   answers a session context's catch-up verbs, a Legion daemon's trusted read, Dispatch's removal of
   a follow and the operator's replay, with `/healthz`, `/readyz` and `/metrics` on its health port.
-  It requires `ENVOY_CATCHUP_NOTIFICATIONS_SOFT_LIMIT`, `ENVOY_CATCHUP_READING_AGE` and
-  `ENVOY_CATCHUP_WRITER_BYTES`, the soft-limit admission of its context-record writes that
-  ENVOY_NOTIFICATIONS sources, bounds a context change's landing wait by
-  `ENVOY_CATCHUP_LANDING_WAIT`, and refuses an `ENVOY_CATCHUP_CONTEXT_CAP` outside 2 to
-  `native.SessionContextsMaxIDs`, the shared mailbox-header limit, naming the setting, in its
-  environment reader and in hand-built settings alike. It refuses to start unless the provisioned
+  It bounds a context change's landing wait by `ENVOY_CATCHUP_LANDING_WAIT`, and refuses an
+  `ENVOY_CATCHUP_CONTEXT_CAP` outside 2 to `native.SessionContextsMaxIDs`, the shared
+  mailbox-header limit, naming the setting, in its environment reader and in hand-built settings
+  alike. It refuses to start unless the provisioned
   `catchup-retirements` durable is pulled with explicit acknowledgement, filters only
   `notifications.envoy.retire.*`, and has MaxAckPending 1, AckWait 30 seconds and unlimited
   MaxDeliver (-1); its startup checks never create or change the durable. The program binds no
@@ -25,7 +23,9 @@ body: |-
   with `bus.WithoutReconnect`: nats.go does not reconnect it in place, the bus dials no
   replacement on a call and runs no token keeper on it (`bus.WithCredential`), and the replica
   ends it `natscred.ServiceRenewBefore` before the token it presented lapses, or when a hub reload
-  closes it, and then dials its replacement. Every attempt that writes
+  closes it, and then dials its replacement, only with a token whose own end is still to come:
+  until the kubelet has rewritten the file the pin is unavailable and the replica reads the file
+  again each second. Every attempt that writes
   `envoy_context_records` makes all its calls on the storage streams on that pinned connection as
   it stands at the attempt's start; once that connection ends, each call answers
   `bus.ErrConnectionEnded` and sends nothing, the attempt answers `unavailable` with its retry, and
@@ -59,9 +59,8 @@ body: |-
 
   After a restore of `envoy_context_records`, a head value counts as landed through the consumer of
   every epoch from the bucket's restore to the one ENVOY_NOTIFICATIONS's source names. No reader
-  confirms or witnesses the registration of a head that carries `lost` or is a retirement, an
-  owner's retirement over a lost head keeps `lost`, and a registration's admission reserves its
-  confirmation with the witness it writes.
+  confirms or witnesses the registration of a head that carries `lost` or is a retirement, and an
+  owner's retirement over a lost head keeps `lost`.
 
   `contextstate.ReadSourceOrigin` reads a head record's `Nats-Stream-Source` header in both forms
   nats-server writes, with `contextstate.SourceHash` (nats-server's `getHash`). The direct form,
@@ -70,9 +69,7 @@ body: |-
   `KV_envoy_context_records:<prefix hash>:C=<consumer hash>`, is taken only where the prefix hash is
   that of the external API prefix that ENVOY_NOTIFICATIONS's source of the bucket is configured
   with, read from the stream's STREAM.INFO. Any other prefix hash, a `C=` part that is no hash, and
-  a revision of 0 or one that does not parse are refused. Each write the source copies is charged
-  at the cross-account form's header, 9 bytes longer than the direct form's, so a charge is never
-  below the stored size if the bucket moves between the charge and the store.
+  a revision of 0 or one that does not parse are refused.
 time: 2026-12-21T14:00:00Z
 custom:
     Issue: INFRA-8632

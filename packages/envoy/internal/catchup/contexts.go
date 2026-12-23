@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contextstate"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -106,13 +105,11 @@ func (s *Service) inForce(ctx context.Context, conn *bus.Client, sid, cid string
 	}
 }
 
-// changePosition is where h's newest change took effect on its head subject: the landing of h
-// itself when h is that change's own record (contextstate.OwnRecord), else the change's own record,
-// 0 when the stream holds none of it.
-func (s *Service) changePosition(ctx context.Context, conn *bus.Client, h head, landed landing) (uint64, error) {
-	if contextstate.OwnRecord(h.value, h.revision) && landed.seq != 0 {
-		return landed.seq, nil
-	}
+// changePosition is where h's newest change took effect on its head subject: the change's own record,
+// the first record of it from the registration in force's position on (ownRecordOf), 0 when the
+// stream holds none of it. h's own landing is no answer: after a restore of ENVOY_NOTIFICATIONS the
+// new epoch's source lands h again, later than the first copy that the stream still holds.
+func (s *Service) changePosition(ctx context.Context, conn *bus.Client, h head) (uint64, error) {
 	_, subject, err := headSubjects(h.sid, h.cid)
 	if err != nil {
 		return 0, err
@@ -595,9 +592,8 @@ func (s *Service) storeRegistration(ctx context.Context, conn *bus.Client, h hea
 
 // createHead stores the creation record in h's key, which holds no value, through the guard
 // (createIfAbsent): at 0 or at the delete marker's revision the leader reads, and answers the head
-// it then holds. It is an ordinary write, admitted once the guard has read the key at its record's
-// stored size at the largest revision a key can take, as writeHead charges a write that does not
-// know its revision. A count of the session's registered contexts at the cap first refuses the
+// it then holds. It is an ordinary write, which the full bucket's refusal answers unavailable
+// (fullBucket). A count of the session's registered contexts at the cap first refuses the
 // registration, so a registration that cannot take a slot writes nothing. A value the guard finds,
 // a write refused or one whose acknowledgement does not come within recordAttemptWait is
 // errHeadMoved: the caller reads the key again. A key whose record the leader cannot read is
@@ -619,26 +615,16 @@ func (s *Service) createHead(ctx context.Context, conn *bus.Client, h head) (hea
 	if err != nil {
 		return head{}, err
 	}
-	charge, err := headCharge(h.sid, h.cid, uint64(native.JSONSequenceMax), body)
-	if err != nil {
-		return head{}, err
-	}
 	revision, err := s.createIfAbsent(ctx, conn, contextRecordsStream, keyPrefix()+key, kindCreation, func(ctx context.Context, expected uint64) (uint64, error) {
-		write, err := s.admit(ctx, softlimit.Ordinary, charge)
-		if err != nil {
-			return 0, err
-		}
 		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
 		defer cancel()
-		revision, err := conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, expected)
-		s.settleOrdinary(write, err, ordinaryWrite{key: key, after: expected, conditional: true, body: body}, revision)
-		return revision, err
+		return conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, expected)
 	})
 	if errors.Is(err, bus.ErrSubjectExists) || errors.Is(err, bus.ErrWrongLastSequence) || errors.Is(err, bus.ErrUnacknowledged) {
 		return head{}, errHeadMoved
 	}
 	if err != nil {
-		return head{}, fmt.Errorf("store the creation record of %s: %w", key, err)
+		return head{}, s.fullBucket(fmt.Errorf("store the creation record of %s: %w", key, err))
 	}
 	h.revision, h.marker, h.creation, h.value, h.body = revision, false, &creation, nil, body
 	return h, nil
@@ -685,7 +671,7 @@ func (s *Service) prepareAcceptedHeads(ctx context.Context, conn *bus.Client, si
 			return nil, errHeadMoved
 		}
 		if h.retiredHead() {
-			seq, err := s.changePosition(ctx, conn, h, landed)
+			seq, err := s.changePosition(ctx, conn, h)
 			if err != nil {
 				return nil, err
 			}
@@ -772,33 +758,9 @@ func registrationHead(h head, change, origin string, accepted []string, parts ui
 }
 
 // appendRegistration appends value, a registration's commit, to h's key, conditional on h's
-// revision and on G, the bucket stream's last sequence read before the count. Its one admission is
-// the stored size of the commit and of one confirmation, which then lands as a settling write: the
-// confirmation as confirmAt writes it at the commit's next record, each identity named by the
-// commit's revision and the witness at that pair, the largest a confirmation of this commit takes.
+// revision and on G, the bucket stream's last sequence read before the count, as an ordinary write.
 func (s *Service) appendRegistration(ctx context.Context, conn *bus.Client, h head, value listenerwire.CatchupContextHead, g uint64) (uint64, error) {
-	confirmed := value
-	status, err := conn.StreamStatus(ctx, bus.Stream, "")
-	if err != nil {
-		return 0, fmt.Errorf("read the state of %s: %w", bus.Stream, err)
-	}
-	stream, err := native.RegistrationStream(status.ID)
-	if err != nil {
-		return 0, fmt.Errorf("the registration_stream of %s's identity: %w", bus.Stream, err)
-	}
-	seq, revision := status.LastSequence+1, g+1
-	confirmed.Registration.Identity.Revision, confirmed.Change.Identity.Revision = &revision, &revision
-	confirmed.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: seq, Stream: stream}
-	confirmed.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: confirmed.Registration.Identity, ContextRetirementPair: *confirmed.Registration.ContextRetirementPair}
-	body, err := listenerwire.EncodeCatchup(confirmed)
-	if err != nil {
-		return 0, err
-	}
-	reserve, err := headCharge(h.sid, h.cid, g+2, body)
-	if err != nil {
-		return 0, err
-	}
-	return s.writeHead(ctx, conn, h, value, softlimit.Ordinary, &g, reserve)
+	return s.writeHead(ctx, conn, h, value, writeOrdinary, &g)
 }
 
 // registrationLookupEvidence obtains source progress only when an acknowledgement can authorize
@@ -1061,7 +1023,7 @@ func (s *Service) changeStep2(ctx context.Context, conn *bus.Client, sid, cid, c
 	if c.class.Kind == ClassRegistered {
 		resolved = &c.class.Pair
 	}
-	if commit, found, err := s.committedChange(ctx, conn, c.head, c.landed, change, resolved); err != nil || found {
+	if commit, found, err := s.committedChange(ctx, conn, c.head, change, resolved); err != nil || found {
 		return step2{commit: commit, answered: true}, err
 	}
 	if retirement && c.class.Kind == ClassUnknown {
@@ -1095,7 +1057,7 @@ func (s *Service) retirementOverLost(ctx context.Context, conn *bus.Client, h he
 	if err != nil || landed.stale {
 		return step2{again: landed.stale}, err
 	}
-	if commit, found, err := s.committedChange(ctx, conn, h, landed, change, nil); err != nil || found {
+	if commit, found, err := s.committedChange(ctx, conn, h, change, nil); err != nil || found {
 		return step2{commit: commit, answered: true}, err
 	}
 	return step2{c: classification{head: h, landed: landed, class: Class{Kind: ClassUnknown, Row: 2}}}, nil
@@ -1169,7 +1131,7 @@ func (s *Service) changeTopics(ctx context.Context, sid, cid string, kind listen
 		value.StatusBefore, value.Follows = value.Status, after
 		value.Change = listenerwire.CatchupHeadChange{ID: change, Identity: listenerwire.CatchupHeadIdentity{Origin: decided.c.landed.origin}, Kind: kind, Topics: touches(before, after, digests)}
 		value.Retirement, value.Collect = nil, nil
-		if commit, done, err := s.commitChange(ctx, conn, h, value, softlimit.Ordinary, &decided.c.class.Pair); err != nil || done {
+		if commit, done, err := s.commitChange(ctx, conn, h, value, writeOrdinary, &decided.c.class.Pair); err != nil || done {
 			return commit, err
 		}
 	}
@@ -1190,14 +1152,15 @@ func followsAfter(kind listenerwire.CatchupContextChangeKind, before, digests []
 // registration the commit repeats (foundAnswer), whose unknown or unavailable is the answer. done is
 // false when the caller decides again: another write came first, the write's answer was lost, or a
 // later value landed over it, in each of which the next step 2 finds the change where it committed.
-// A write whose connection has ended sent nothing, and ends the attempt with its error.
-func (s *Service) commitChange(ctx context.Context, conn *bus.Client, h head, value listenerwire.CatchupContextHead, class softlimit.Class, resolved *native.ContextRetirementPair) (native.ContextCommitAnswer, bool, error) {
+// A write whose connection has ended sent nothing, and ends the attempt with its error, as does an
+// ordinary write the full bucket refused (fullBucket).
+func (s *Service) commitChange(ctx context.Context, conn *bus.Client, h head, value listenerwire.CatchupContextHead, class writeClass, resolved *native.ContextRetirementPair) (native.ContextCommitAnswer, bool, error) {
 	_, subject, err := headSubjects(h.sid, h.cid)
 	if err != nil {
 		return native.ContextCommitAnswer{}, false, err
 	}
 	s.hooks.recordWrites(ctx, subject)
-	revision, err := s.writeHead(ctx, conn, h, value, class, nil, 0)
+	revision, err := s.writeHead(ctx, conn, h, value, class, nil)
 	if errors.Is(err, errHeadMoved) {
 		return native.ContextCommitAnswer{}, false, nil
 	}
@@ -1222,20 +1185,14 @@ func (s *Service) commitChange(ctx context.Context, conn *bus.Client, h head, va
 	return commitAnswer(value.Change.ID, landed.seq, *resolved, value.Registration.Watermark), true, nil
 }
 
-// committedChange is the commit answer of change when h's context committed it, at its own record
-// (contextstate.OwnRecord): h's own landing when h is that record, else the own record from the
-// stream's first sequence on. Its pair is the registration's resolved pair where step 2 resolved
-// h's registration to one, else the pair the resolver gives the registration the own record repeats
-// (foundAnswer), whose unknown or unavailable is the answer, found. A change whose own record the
-// stream no longer holds is found nowhere, and is applied again against the head in force.
-func (s *Service) committedChange(ctx context.Context, conn *bus.Client, h head, landed landing, change string, resolved *native.ContextRetirementPair) (native.ContextCommitAnswer, bool, error) {
-	if h.change() == change && contextstate.OwnRecord(h.value, h.revision) && landed.seq != 0 {
-		if resolved != nil {
-			return commitAnswer(change, landed.seq, *resolved, h.value.Registration.Watermark), true, nil
-		}
-		commit, err := s.foundAnswer(ctx, conn, h, change, landed.seq, h.value.Registration)
-		return commit, true, err
-	}
+// committedChange is the commit answer of change when h's context committed it, at its own record,
+// the first record of it from the stream's first sequence on (ownRecordOf): never h's own landing,
+// which after a restore of ENVOY_NOTIFICATIONS can be a later copy that the new epoch's source lands
+// again. Its pair is the registration's resolved pair where step 2 resolved h's registration to one
+// and h is the change's commit, else the pair the resolver gives the registration the own record
+// repeats (foundAnswer), whose unknown or unavailable is the answer, found. A change whose own record
+// the stream no longer holds is found nowhere, and is applied again against the head in force.
+func (s *Service) committedChange(ctx context.Context, conn *bus.Client, h head, change string, resolved *native.ContextRetirementPair) (native.ContextCommitAnswer, bool, error) {
 	_, subject, err := headSubjects(h.sid, h.cid)
 	if err != nil {
 		return native.ContextCommitAnswer{}, false, err
@@ -1243,6 +1200,9 @@ func (s *Service) committedChange(ctx context.Context, conn *bus.Client, h head,
 	record, found, err := s.ownRecordOf(ctx, conn, h, subject, change, 1)
 	if err != nil || !found {
 		return native.ContextCommitAnswer{}, false, err
+	}
+	if resolved != nil && h.change() == change && contextstate.OwnRecord(h.value, h.revision) {
+		return commitAnswer(change, record.seq, *resolved, h.value.Registration.Watermark), true, nil
 	}
 	commit, err := s.foundAnswer(ctx, conn, h, change, record.seq, record.value.Registration)
 	return commit, true, err
@@ -1285,7 +1245,7 @@ func (s *Service) unregistered(ctx context.Context, conn *bus.Client, h head, ch
 	if landed.stale {
 		return native.ContextCommitAnswer{}, refusedWith(listenerwire.CatchupRefusalUnavailable)
 	}
-	position, err := s.changePosition(ctx, conn, h, landed)
+	position, err := s.changePosition(ctx, conn, h)
 	if err != nil {
 		return native.ContextCommitAnswer{}, err
 	}
@@ -1304,8 +1264,8 @@ func (s *Service) unregistered(ctx context.Context, conn *bus.Client, h head, ch
 // commits, and is refused unknown over one that resolves unknown. Over a registered head that
 // carries lost it commits a retirement that keeps lost and confirms and witnesses nothing, and its
 // answer names the pair the resolver gives the registration the commit repeats. The commit is a
-// settling write from the reserve. Each turn of its loop is an attempt on the pinned connection
-// standing at the turn's start.
+// settling write. Each turn of its loop is an attempt on the pinned connection standing at the
+// turn's start.
 func (s *Service) retire(ctx context.Context, sid, cid, change string) (native.ContextCommitAnswer, error) {
 	for {
 		conn, err := s.pinned()
@@ -1328,7 +1288,7 @@ func (s *Service) retire(ctx context.Context, sid, cid, change string) (native.C
 		if decided.c.class.Kind == ClassRegistered {
 			resolved = &decided.c.class.Pair
 		}
-		if commit, done, err := s.commitChange(ctx, conn, h, value, softlimit.Settling, resolved); err != nil || done {
+		if commit, done, err := s.commitChange(ctx, conn, h, value, writeSettling, resolved); err != nil || done {
 			return commit, err
 		}
 	}

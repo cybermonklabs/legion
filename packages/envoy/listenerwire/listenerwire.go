@@ -38,6 +38,7 @@ package listenerwire
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 
 	"github.com/sjawhar/envoy/httpoutage"
 )
@@ -1138,9 +1139,11 @@ const (
 // ConsumerNames and ConsumerNamesUnknown, or MissingBuckets); a waiting answer carries Status,
 // Error and MissingBuckets; a not_ready answer carries Status, Error, Bucket, ConsumerNames,
 // Reason and, where they apply, Key and Cutover; every other answer carries the fields below that
-// apply to it. The fields are declared in the alphabetical order of their JSON names; a new field
-// keeps that order. A group of fields some answers carry at their zero values is an embedded
-// pointer, set on every answer that carries the group.
+// apply to it. A readiness body, which a service stores rather than serves, carries Status healthy,
+// Service, and Google and OIDC null; fan-out's carries Partitions and OwnerPhases too. The fields
+// are declared in the alphabetical order of their JSON names; a new field keeps that order. A group
+// of fields some answers carry at their zero values is an embedded pointer, set on every answer
+// that carries the group.
 type Health struct {
 	// Bucket names the selection bucket on a not_ready start answer or a stalled cutover marker
 	// read.
@@ -1176,16 +1179,69 @@ type Health struct {
 	// OIDC is the same for the issuer of the ENVOY_OIDC_ISSUER pair, which the listener's projected
 	// service-account tokens are checked against: null on a listener that takes none.
 	OIDC *bool `json:"oidc"`
+	// OwnerPhases is, on fan-out's readiness body alone, each slot's owner phase as fan-out's owner
+	// of partition 0 read the owner keys for the state batch that stored the body.
+	OwnerPhases []FanoutOwnerPhase `json:"owner_phases,omitempty"`
+	// Partitions is, on fan-out's readiness body alone, fan-out's partition count P.
+	Partitions int `json:"partitions,omitempty"`
 	// Reason names why a fresh start's selection state is not_ready.
 	Reason string `json:"reason,omitempty"`
 	// RoleClaimRepair is the role claim copy's last whole read, on the healthy answer and every
 	// degraded one that keeps its fields.
 	RoleClaimRepair *RoleClaimRepair `json:"role_claim_repair,omitempty"`
+	// Service names the logical identity of the service whose readiness body this is, such as
+	// envoy-fanout; a served answer leaves it unset.
+	Service string `json:"service,omitempty"`
 	// SessionCache is the session cache's state, on the healthy answer and every degraded one that
 	// keeps its fields.
 	*SessionCache
 	// Status is one of the Health constants.
 	Status string `json:"status"`
+}
+
+// The names of fan-out's readiness body: the Health that fan-out's owner of partition 0 stores
+// under the key readiness of the bucket envoy_fanout.
+const (
+	// FanoutReadinessService is fan-out's logical identity, the Service of its readiness body.
+	FanoutReadinessService = "envoy-fanout"
+	// FanoutRouterSlot is the slot token of the read-once layout's router.
+	FanoutRouterSlot = "router"
+	// FanoutReadinessActive is the one owner phase in which a slot counts as owned (fan-out's
+	// FanoutPhase active).
+	FanoutReadinessActive = "active"
+	// fanoutLongestPhase is the longest owner phase fan-out writes (its FanoutPhase acquiring),
+	// which the readiness body's encoded maximum takes for every slot.
+	fanoutLongestPhase = "acquiring"
+)
+
+// FanoutOwnerPhase is one slot of a readiness body's OwnerPhases: the slot's token, the partition
+// number as a decimal string from "0" to P-1 or FanoutRouterSlot, and its owner key's phase as
+// fan-out's FanoutPhase writes it.
+type FanoutOwnerPhase struct {
+	Slot  string `json:"slot"`
+	Phase string `json:"phase"`
+}
+
+// ReadinessHealthMaxBytes is the encoded size of the largest readiness body fan-out stores with
+// partitions partitions, and the router's slot where router is set: Status healthy, Service
+// FanoutReadinessService, Partitions, one OwnerPhases entry for each slot in fan-out's longest
+// phase, and Google and OIDC null.
+func ReadinessHealthMaxBytes(partitions int, router bool) int {
+	const entry = len(`{"slot":"","phase":""}`) + len(fanoutLongestPhase)
+	size := len(`{"google":null,"oidc":null,"owner_phases":[],"partitions":,"service":"","status":""}`) +
+		len(strconv.Itoa(partitions)) + len(FanoutReadinessService) + len(HealthHealthy)
+	slots := partitions
+	if router {
+		slots++
+		size += entry + len(FanoutRouterSlot)
+	}
+	for p := range partitions {
+		size += entry + len(strconv.Itoa(p))
+	}
+	if slots > 1 {
+		size += slots - 1
+	}
+	return size
 }
 
 // DurableLag is the durable consumer as its last info read gave it: the messages it has not

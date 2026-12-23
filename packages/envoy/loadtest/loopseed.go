@@ -56,10 +56,6 @@ const (
 	loopEmptyDocs   = 5
 )
 
-// loopCommentRows is what the seed writes as comments: one row per requirement id, which is one
-// thread, and one per superseding line, which is a reply in its id's thread.
-const loopCommentRows = loopIDs + loopReplyLines
-
 // The caps the plan is built under, each one a refusal in the Dispatch these records go to.
 const (
 	// loopMiB is the unit every document cap is a multiple of.
@@ -68,9 +64,6 @@ const (
 	// ever held (internal/dispatch/docs/growth.go:149-153); a write past it answers 413
 	// CAP_EXCEEDED.
 	loopMarginCap = loopMiB
-	// loopRecordCap is the most text one margin record - a comment and its replies, written whole
-	// at every change - may hold (internal/dispatch/docs/growth.go:155-160).
-	loopRecordCap = 256 << 10
 	// loopMarkdownCap and loopElementCap are what one document's markdown may hold
 	// (internal/dispatch/pmdoc/elements.go:292 and :29).
 	loopMarkdownCap = loopMiB
@@ -358,7 +351,7 @@ type loopThread struct {
 	Open     bool
 	// Bodies is the root's byte size first, then one per reply. The bodies the writer sends are
 	// ASCII, so a body's bytes are its UTF-16 units against loopBodyCap, and their sum is the
-	// thread's margin record against loopRecordCap.
+	// thread's margin record.
 	Bodies []int64
 }
 
@@ -442,8 +435,7 @@ func loopTextShare(text int64, i, k int, generated bool) int64 {
 }
 
 // loopReplies is how many superseding lines thread j of a proposal carries as replies: the row's
-// reply_lines spread over its ids, which keeps every thread's record far inside loopRecordCap. A
-// proposal with no id has no thread to ask it about.
+// reply_lines spread over its ids. A proposal with no id has no thread to ask it about.
 func loopReplies(j, ids, replies int) int {
 	return (j+1)*replies/ids - j*replies/ids
 }
@@ -459,7 +451,7 @@ func loopThreadOffset(j, ids, replies int) int {
 // at most 16 times the smallest, so the largest body of a proposal of C comment rows and B thread
 // bytes is at most B*16000/(16000+(C-1)*1000), which over this source file peaks at 29,879 bytes
 // on DS-calling-context, under loopBodyCap, and the largest thread record at 59,242, far under
-// loopRecordCap.
+// the 256 KiB margin-record cap.
 const (
 	loopBodySigma  = 0.55
 	loopWeightUnit = 4_000

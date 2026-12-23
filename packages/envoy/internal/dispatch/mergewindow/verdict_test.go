@@ -87,6 +87,7 @@ func newVerdictRig(t *testing.T) *verdictRig {
 	r := &verdictRig{h: h, store: mergebotstore.New(h.Store.Pool), results: &issueResults{failing: map[string]bool{}, rejected: map[string]bool{}}, base: h.Origin.SHA("main")}
 	bot := &mergebot.Bot{Modes: mergebot.Modes{mergewindowtest.Repo: mergebot.ModeStage}, Stagings: r.store, Results: r.results.at}
 	h.Evaluator.Bot = mergebot.View{Bot: bot, Store: r.store}
+	h.Evaluator.ClaimRepos = []string{mergewindowtest.Repo}
 	attributor := delivery.NewAttributor()
 	h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 		s, err := attributor.LoadEveryWindowSnapshot(ctx, h.Store.Pool, repo, now)
@@ -117,7 +118,11 @@ func (r *verdictRig) open(n int, issue string, approved bool, files ...string) s
 		change[f] = fmt.Sprintf("#%d\n", n)
 	}
 	head := r.h.Commit(r.base, fmt.Sprintf("#%d edits %s", n, strings.Join(files, " ")), change)
-	r.h.Open(n, issue, head, fmt.Sprintf("b%d", n), "main")
+	if issue == "" {
+		r.h.Open(n, issue, head, fmt.Sprintf("b%d", n), "main")
+	} else {
+		r.h.OpenLinked(n, issue, head, fmt.Sprintf("b%d", n), "main")
+	}
 	r.h.Settle(n, head)
 	if approved {
 		r.h.Approve(n, head)
@@ -305,6 +310,74 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 		}
 	})
 
+	t.Run("the explicit claim supplies both the holder rank and the results recheck", func(t *testing.T) {
+		t.Parallel()
+		r := newVerdictRig(t)
+		r.issue("ACME-1", "ACME", 1, "Z")
+		r.issue("ACME-2", "ACME", 1, "A")
+		r.issue("ACME-3", "ACME", 1, "M")
+		r.open(1, "ACME-1", true, "s.txt")
+		r.open(2, "ACME-3", true, "s.txt")
+		r.h.Exec(`update issue_external_links set issue_key = 'ACME-2' where url = $1`,
+			"https://github.com/"+mergewindowtest.Repo+"/pull/1")
+		r.results.fail("ACME-1")
+
+		r.pass(true)
+		r.requireFree(t, "the claimed issue has passing results", 1)
+		r.requireHeld(t, "the claimed issue outranks the conflicting pull request", 2, 1)
+
+		r.results.fail("ACME-2")
+		appendIssueEvent(t, r, "ACME-2", "result.recorded")
+		r.pass(false)
+		r.requireFree(t, "the claimed issue's failed results remove the holder", 2)
+	})
+
+	t.Run("only an unread claim leaves other pull requests unjudged", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, body, reason string
+			known, read        bool
+			other              mergewindow.VerdictKind
+		}{
+			{"missing issue", "NOPE-1", "dispatch_claim_unknown_issue", true, true, mergewindow.Free},
+			{"no declaration", "", "", true, true, mergewindow.Free},
+			{"claim not read", "", "fact_not_read", false, false, mergewindow.NotJudged},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				r := newVerdictRig(t)
+				r.issue("ACME-1", "ACME", 1, "A")
+				r.open(1, "", true, "s.txt")
+				r.open(2, "ACME-1", true, "s.txt")
+				if tc.read {
+					r.h.Exec(`insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
+						select repo, number, head_sha, event_at, $2, true
+						from pull_request_heads where repo = $1 and number = 1`, mergewindowtest.Repo, tc.body)
+				}
+				r.pass(true)
+				_, snapshot := r.last(t)
+				for _, pr := range snapshot.PullRequests {
+					if pr.Number != 1 {
+						continue
+					}
+					if pr.Rank.Known != tc.known || pr.Rank.HasIssue {
+						t.Errorf("#1 rank = %+v, want known=%t without an issue", pr.Rank, tc.known)
+					}
+					ready := mergebot.Ready(pr, mergewindow.Admission{Kind: mergewindow.Free}, mergebot.IssueResults{Read: true},
+						snapshot.RequiredChecks, snapshot.Rules.CheckApps, snapshot.DefaultBranch, snapshot.ApprovalCheck)
+					if got := string(ready.Reason); got != tc.reason || ready.Ready != (tc.reason == "") {
+						t.Errorf("#1 readiness = %+v, want reason %q", ready, tc.reason)
+					}
+					if verdict, ok := r.verdict(t, 2); !ok || verdict.Kind != tc.other {
+						t.Fatalf("#2 verdict = %+v (judged %t), want %v", verdict, ok, tc.other)
+					}
+					return
+				}
+				t.Fatal("#1 missing from the snapshot")
+			})
+		}
+	})
+
 	t.Run("a pull request whose results could not be read leaves a lower conflicting one unjudged", func(t *testing.T) {
 		t.Parallel()
 		r := newVerdictRig(t)
@@ -366,7 +439,7 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 			if at >= 0 {
 				admission = e.Admissions[at]
 			}
-			if ready := mergebot.Ready(pr, admission, mergebot.IssueResults{Read: true}, s.RequiredChecks, s.DefaultBranch, s.ApprovalCheck); ready.Ready {
+			if ready := mergebot.Ready(pr, admission, mergebot.IssueResults{Read: true}, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck); ready.Ready {
 				t.Fatalf("the bot takes #%d, whose rank was not read: %+v", n, ready)
 			}
 		}
@@ -511,7 +584,7 @@ func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing
 		r.results.reject("ACME-1")
 		step := uuid.NewString()
 		if err := pgx.BeginFunc(t.Context(), r.h.Store.Pool, func(tx pgx.Tx) error {
-			_, err := workflowstore.PutStep(t.Context(), tx, workflowstore.StepWrite{
+			_, _, err := workflowstore.PutStep(t.Context(), tx, workflowstore.StepWrite{
 				ID: step, Issue: "ACME-1", Project: new("ACME"), Task: new("default"), Place: new(4),
 				Kind: new(workflowstore.StepKindStep), Role: new("acceptance"), Generation: new(int64(1)),
 				Result: new(workflowstore.ResultFailed), EndedAt: new(r.h.Clock.Now()),
@@ -531,7 +604,7 @@ func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing
 		r.results.reject("ACME-1")
 		plan := uuid.NewString()
 		if err := pgx.BeginFunc(t.Context(), r.h.Store.Pool, func(tx pgx.Tx) error {
-			_, err := workflowstore.PutPlan(t.Context(), tx, workflowstore.PlanWrite{
+			_, _, err := workflowstore.PutPlan(t.Context(), tx, workflowstore.PlanWrite{
 				ID: plan, Issue: "ACME-1", Project: new("ACME"), Generation: new(int64(2)), Source: new(workflowstore.PlanSourceDefault),
 				Tasks: []workflowstore.PlanTask{{ID: "default", Steps: []string{"implementer", "reviewer", "acceptance:owner"}}},
 			}, model.Actor{Kind: "session", ID: "legion-daemon:ACME"}, r.h.Clock.Now())
@@ -650,6 +723,37 @@ func moveToTop(t *testing.T, r *verdictRig, issue string) int64 {
 		t.Fatalf("move %s to position 0 of the board: %v", issue, err)
 	}
 	return id
+}
+
+func TestMergeWindowJournalsOnlyTheExplicitIssueClaim(t *testing.T) {
+	t.Parallel()
+	r := newVerdictRig(t)
+	r.issue("ACME-1", "ACME", 1, "A")
+	r.issue("ACME-2", "ACME", 2, "M")
+	r.open(1, "ACME-1", true, "one.txt")
+	r.open(2, "", true, "two.txt")
+	r.open(3, "", true, "three.txt")
+	r.h.Exec(`update pull_request_heads set issue_key = 'ACME-2' where repo = $1 and number in (1, 3)`, mergewindowtest.Repo)
+	r.h.Exec(`insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
+		select repo, number, head_sha, event_at, case number when 2 then 'ACME-1' else '' end, true
+		from pull_request_heads where repo = $1 and number in (2, 3)`, mergewindowtest.Repo)
+	claimed := appendIssueEvent(t, r, "ACME-1", "result.recorded")
+	broad := appendIssueEvent(t, r, "ACME-2", "result.recorded")
+	r.pass(true)
+	for _, test := range []struct {
+		event int64
+		want  []int
+	}{{claimed, []int{1, 2}}, {broad, nil}} {
+		var got []int
+		if err := r.h.Store.Pool.QueryRow(t.Context(),
+			`select array_agg(number order by number) from merge_window_events where source = 'dispatch' and kind = 'result' and source_id = $1`,
+			fmt.Sprint(test.event)).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, test.want) {
+			t.Errorf("event %d journalled %v, want %v", test.event, got, test.want)
+		}
+	}
 }
 
 // requireJournalled fails the test unless the decision journal holds a Dispatch row of kind with

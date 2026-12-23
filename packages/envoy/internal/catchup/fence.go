@@ -66,14 +66,12 @@ func (s *Service) storeFenced(ctx context.Context, conn *bus.Client, sid, cid, k
 		if h.revision != headRevision {
 			return fmt.Errorf("store the key %s under the head at %d, now at %d: %w", key, headRevision, h.revision, errHeadMoved)
 		}
-		msg, err := conn.LastBySubject(ctx, contextRecordsStream, subject)
+		msg, read, err := s.readKey(ctx, conn, contextRecordsStream, subject, ReadMissKey)
 		data, empty := msg.Data, false
 		switch {
-		case errors.Is(err, bus.ErrNoMessage):
-			data, empty = value, true
 		case err != nil:
 			return fmt.Errorf("read the key %s: %w", key, err)
-		case markerMessage(msg):
+		case read != keyFound:
 			data, empty = value, true
 		case s.now().Sub(msg.Time) <= age:
 			return nil

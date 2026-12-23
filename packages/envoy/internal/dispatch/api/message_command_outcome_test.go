@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -85,7 +86,7 @@ func (f commandReplyFixture) fail(id, message, outcome string) model.MessageDeli
 	return receipt
 }
 
-func requireCommandAnswer(t *testing.T, items []model.SessionAnswer, message model.Message, want model.SessionAnswerCommandOutcome) {
+func requireCommandAnswer(t *testing.T, items []displaymodel.SessionAnswerWithTrees, message model.Message, want model.SessionAnswerCommandOutcome) {
 	t.Helper()
 	for _, item := range items {
 		if item.ID == message.ID {
@@ -98,13 +99,13 @@ func requireCommandAnswer(t *testing.T, items []model.SessionAnswer, message mod
 	t.Fatalf("no answer for %s in %+v", message.ID, items)
 }
 
-func (f commandReplyFixture) answers() []model.SessionAnswer {
+func (f commandReplyFixture) answers() []displaymodel.SessionAnswerWithTrees {
 	f.t.Helper()
 	response := dispatchRequest(f.t, f.handler, http.MethodGet, fmt.Sprintf("/api/v%d/agents/s1/answers?command_outcomes=true", f.version), nil, "alice")
 	if response.Code != http.StatusOK {
 		f.t.Fatalf("answers: status=%d body=%s", response.Code, response.Body.String())
 	}
-	return decodeBody[model.SessionAnswersResponse](f.t, response).Items
+	return decodeBody[displaymodel.SessionAnswersResponse](f.t, response).Items
 }
 
 func TestCommandReplyRecordsTerminalMetadata(t *testing.T) {
@@ -250,15 +251,15 @@ func TestCommandReplyOutcomeAppearsAtItsSettlementCut(t *testing.T) {
 		if err != nil {
 			t.Fatalf("answers at %s: %v", tc.at, err)
 		}
-		requireCommandAnswer(t, items, deferred, tc.deferred)
-		requireCommandAnswer(t, items, stopped, tc.stopped)
+		requireCommandAnswer(t, displaymodel.SessionAnswersWithTrees(items), deferred, tc.deferred)
+		requireCommandAnswer(t, displaymodel.SessionAnswersWithTrees(items), stopped, tc.stopped)
 		legacy, err := sessionanswers.List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.db.Pool, "s1", before.Add(-time.Hour), false)
 		if err != nil {
 			t.Fatalf("legacy answers at %s: %v", tc.at, err)
 		}
-		requireCommandAnswer(t, legacy, deferred, tc.deferred)
+		requireCommandAnswer(t, displaymodel.SessionAnswersWithTrees(legacy), deferred, tc.deferred)
 		if tc.stopped == "not_known" {
-			requireCommandAnswer(t, legacy, stopped, tc.stopped)
+			requireCommandAnswer(t, displaymodel.SessionAnswersWithTrees(legacy), stopped, tc.stopped)
 		} else {
 			for _, item := range legacy {
 				if item.ID == stopped.ID {
@@ -284,14 +285,14 @@ func TestCommandAnswersRequireCapabilityForFailedReceipts(t *testing.T) {
 			}); response.Code != http.StatusOK {
 				t.Fatalf("stopped command: status=%d body=%s", response.Code, response.Body.String())
 			}
-			read := func(query string) model.SessionAnswersResponse {
+			read := func(query string) displaymodel.SessionAnswersResponse {
 				t.Helper()
 				response := dispatchRequest(t, f.handler, http.MethodGet,
 					fmt.Sprintf("/api/v%d/agents/s1/answers%s", version, query), nil, "alice")
 				if response.Code != http.StatusOK {
 					t.Fatalf("answers %s: status=%d body=%s", query, response.Code, response.Body.String())
 				}
-				return decodeBody[model.SessionAnswersResponse](t, response)
+				return decodeBody[displaymodel.SessionAnswersResponse](t, response)
 			}
 			for _, query := range []string{"", "?command_outcomes=false"} {
 				legacy := read(query)

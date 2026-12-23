@@ -324,6 +324,11 @@ runs the Vite development server for interface work. `bun run test:web <file>` r
 test file; a bare `bun test <file>` loads no DOM, since the DOM comes from the preloads
 `test:web` names (`web/src/__tests__/register-dom.ts`).
 
+From the repository root, `bazel test //packages/dispatch:bun_test` runs the web unit tests
+in two targets. Run `//packages/dispatch:bun_test_web_inbox` for `Inbox.test.tsx` alone or
+`//packages/dispatch:bun_test_web_main` for the rest. Run the sign-out test separately with
+`//packages/dispatch:bun_test_web_sign_out`.
+
 `bun run typecheck` cleans the outputs of the package's four TypeScript programs with
 `tsc -b --clean`, then builds them with `tsc -b` over `tsconfig.json`: the app
 (`web/tsconfig.app.json`), its unit tests (`web/tsconfig.test.json`), the scripts and build
@@ -442,14 +447,15 @@ fake Envoy, so restart the command to reseed it. `bun run build:web` while it ru
 SPA, which the server reads from `web/dist` on each request. `docker rm -f -v dispatch-pg` removes
 the container, its anonymous data volume and every database in it.
 
-## Acceptance run against the deployed image
+## Acceptance run against an image built from this tree
 
 The `dispatch.acceptance.compose.yml` Compose file builds the `dispatchd-test` stage of
-`packages/envoy/docker/Dockerfile` from this tree, the server built with `-tags testhooks` (the
-release image's server has no test hooks), and runs it for Playwright with its own Postgres volume
-and database. It signs `alice` and `bob` in through
-the dev sign-in route, as the local harness does. It also uses an acceptance-only agent token,
-disabled NATS, and a private loopback fake Envoy with no token. `FAKE_ENVOY_PORT` and
+`packages/envoy/docker/Dockerfile` from this tree and runs it for Playwright with its own Postgres
+volume and database. It builds the server with `-tags testhooks` and the web app with
+`DISPATCH_TEST_HOOKS=1`, so browser rows can read the page's query activity. The release image sets
+neither. It signs `alice` and `bob` in through the dev sign-in route, as the local harness does. It
+also uses an acceptance-only agent token, disabled NATS, and a private loopback fake Envoy with no
+token. `FAKE_ENVOY_PORT` and
 `ENVOY_IMAGE_TAG` are its only required inputs: the acceptance service derives its `ENVOY_URL`
 from `FAKE_ENVOY_PORT`, so it is the one harness port this recipe sets, and `e2e:deployed` starts
 the fake listener on it. Before any row runs,
@@ -538,9 +544,11 @@ The rows draw the app's font stacks in faces committed under `e2e/fonts/` (each 
 its licence), the faces CI resolves for them: the root's
 `Inter` in DejaVu Sans, Tailwind's `--font-mono` and `--font-sans` (opened with them for the rows)
 in Liberation Mono and Liberation Sans, and the editor's `SF Mono` and the diagrams'
-`JetBrains Mono` in DejaVu Sans Mono. A reading fails if a face its page draws does not load, if
-the sheet that declares them never reached the page, or if the root's `Inter` text is not drawn
-in DejaVu Sans; it loads no face its page does not draw. The rows run
+`JetBrains Mono` in DejaVu Sans Mono. Each document a row loads makes those faces as `FontFace`s
+from the files' bytes, so it requests no font file, and the row routes none: a routed page has
+Chromium send every request through Playwright and keep none in its cache. A reading fails if a
+face is missing from its document or its bytes did not load, or if the sheet that opens the stacks
+with them never reached the page. The rows run
 in `en-US` and UTC, so a run on any machine measures the text CI measures.
 `e2e/layout-measure.stub.e2e.ts` draws each defect and each allowed
 case, and holds the instrument to reporting the one and not the other;

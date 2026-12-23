@@ -9,8 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+//nolint:paralleltest // the sizing census installs pmdoc's process-wide block schema.
 func TestTheAskCopyCensusCountsTheStoresWaitingTypes(t *testing.T) {
-	// Not parallel: the sizing census installs pmdoc's process-wide block schema.
 	var installed pmdoc.BlockSchema
 	if err := json.Unmarshal(pmdoc.SchemaJSON(), &installed); err != nil {
 		t.Fatalf("decode the installed block schema: %v", err)

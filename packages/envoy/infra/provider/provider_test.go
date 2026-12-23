@@ -85,9 +85,9 @@ func TestSchemaTypes(t *testing.T) {
 		"envoy-infra:aws:Authorization", "envoy-infra:aws:User", "envoy-infra:aws:TaskClient", "envoy-infra:nats:Rules", "envoy-infra:nats:AuthCallout",
 		"envoy-infra:gcp:NatsUser", "envoy-infra:gcp:Permissions", "envoy-infra:gcp:HubListener", "envoy-infra:gcp:SessionUser",
 		"envoy-infra:gcp:ClusteredHubTailnet", "envoy-infra:gcp:ClusteredHubListener", "envoy-infra:gcp:ClusteredHubRouteAuthorization", "envoy-infra:gcp:ClusteredHubWebsocket",
-		"envoy-infra:gcp:ClusteredHubCatchup", "envoy-infra:gcp:ClusteredHubCatchupIdentity",
+		"envoy-infra:gcp:ClusteredHubCatchup",
 		"envoy-infra:gcp:TailnetIdentity",
-		"envoy-infra:gcp:DispatchCluster", "envoy-infra:gcp:DispatchLegionStateToken",
+		"envoy-infra:gcp:DispatchCluster", "envoy-infra:gcp:DispatchLegionStateToken", "envoy-infra:gcp:DispatchEventStore",
 		"envoy-infra:aws:DispatchPeer", "envoy-infra:aws:DispatchDatabaseServer", "envoy-infra:aws:DispatchListener",
 		"envoy-infra:aws:DispatchTailnet", "envoy-infra:aws:DispatchPrivateDns", "envoy-infra:aws:DispatchSignIn",
 		"envoy-infra:aws:DispatchBroker",
@@ -173,6 +173,9 @@ func TestSchemaServesTheNatsHubComponentWithASecretAuthKey(t *testing.T) {
 	require.Contains(t, user.Properties, "dispatchMachineId")
 	require.Contains(t, user.Properties, "listenerMachineId")
 	require.Equal(t, "boolean", user.Properties["daemon"].Type)
+	// clickHouse is one kind among the others, so a user that names another kind leaves it unset.
+	require.Equal(t, "boolean", user.Properties["clickHouse"].Type)
+	require.NotContains(t, user.Required, "clickHouse")
 	// githubWebhook goes with listenerMachineId alone, so the schema takes it as an optional flag.
 	require.Equal(t, "boolean", user.Properties["githubWebhook"].Type)
 	require.NotContains(t, user.Required, "githubWebhook")
@@ -265,33 +268,26 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	for name, in := range route.Properties {
 		require.False(t, in.Secret, "routeAuthorization.%s is no secret", name)
 	}
-	// The catch-up service's identities are each a Secret's name and key, never a seed, so no
-	// property of either is a secret; the replicas, the context cap, the image and the three
-	// soft-limit settings are required, and the hub's resolver holds the replicas to at least two
-	// and the cap from two to native.SessionContextsMaxIDs.
+	// The catch-up service connects with a projected token of its own ServiceAccount for
+	// natsAudience, an audience and no secret, and holds no seed, so no property is a secret; the
+	// image, the replicas, the audience and the context cap are required, and the hub's resolver
+	// holds the replicas to at least two and the cap from two to native.SessionContextsMaxIDs.
+	// Dispatch's health address is an optional string.
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubCatchup", hub.InputProperties["catchup"].Ref)
 	catchup := s.Types["envoy-infra:gcp:ClusteredHubCatchup"]
 	require.ElementsMatch(t, []string{
-		"image", "replicas", "answerIdentity", "storeIdentity", "contextCap", "readBound", "maxQueueAge",
-		"responseThreshold", "pageBytes", "senderMessagesPerMinute", "senderMessageBurst",
-		"notificationsSoftLimit", "readingAge", "writerBytes", "landingWait",
+		"image", "replicas", "natsAudience", "contextCap", "readBound", "maxQueueAge",
+		"responseThreshold", "pageBytes", "senderMessagesPerMinute", "senderMessageBurst", "landingWait", "dispatchHealthUrl",
 	}, slices.Collect(maps.Keys(catchup.Properties)))
-	require.ElementsMatch(t, []string{"image", "replicas", "answerIdentity", "storeIdentity", "contextCap", "notificationsSoftLimit", "readingAge", "writerBytes"}, catchup.Required)
-	for _, input := range []string{"replicas", "contextCap", "pageBytes", "senderMessagesPerMinute", "senderMessageBurst", "notificationsSoftLimit", "writerBytes"} {
+	require.ElementsMatch(t, []string{"image", "replicas", "natsAudience", "contextCap"}, catchup.Required)
+	for _, input := range []string{"replicas", "contextCap", "pageBytes", "senderMessagesPerMinute", "senderMessageBurst"} {
 		require.Equal(t, "integer", catchup.Properties[input].Type, "catchup.%s", input)
+	}
+	for _, input := range []string{"natsAudience", "dispatchHealthUrl"} {
+		require.Equal(t, "string", catchup.Properties[input].Type, "catchup.%s", input)
 	}
 	for name, in := range catchup.Properties {
 		require.False(t, in.Secret, "catchup.%s is no secret", name)
-	}
-	for _, input := range []string{"answerIdentity", "storeIdentity"} {
-		require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubCatchupIdentity", catchup.Properties[input].Ref, "catchup.%s", input)
-	}
-	catchupIdentity := s.Types["envoy-infra:gcp:ClusteredHubCatchupIdentity"]
-	require.ElementsMatch(t, []string{"seedSecretName", "seedSecretKey"}, slices.Collect(maps.Keys(catchupIdentity.Properties)))
-	require.ElementsMatch(t, []string{"seedSecretName", "seedSecretKey"}, catchupIdentity.Required)
-	for name, in := range catchupIdentity.Properties {
-		require.Equal(t, "string", in.Type, "a catch-up identity's %s", name)
-		require.False(t, in.Secret, "a catch-up identity's %s is no secret", name)
 	}
 
 	require.ElementsMatch(t, []string{"serviceUrl", "podSelector", "statefulSetName", "tailnetNatsUrl", "tailnetEnvoyUrl"},
@@ -497,6 +493,23 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.False(t, databasePassword.Plain)
 	require.True(t, databasePassword.Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "databasePassword")
+	// eventStore, the ClickHouse Dispatch applies the event schema to, is an optional object, not
+	// secret, of type gcp:DispatchEventStore, whose three fields a consumer takes from the store's
+	// own outputs: url and schemaUser string Inputs, neither plain nor secret, and schemaPassword a
+	// secret string Input, all three required once the object is set (gcp's
+	// TestConstructTakesTheEventStoreFromAnotherResource).
+	eventStore := dispatch.InputProperties["eventStore"]
+	require.Equal(t, "#/types/envoy-infra:gcp:DispatchEventStore", eventStore.Ref)
+	require.False(t, eventStore.Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "eventStore")
+	store := s.Types["envoy-infra:gcp:DispatchEventStore"]
+	require.ElementsMatch(t, []string{"url", "schemaUser", "schemaPassword"}, slices.Collect(maps.Keys(store.Properties)))
+	require.ElementsMatch(t, []string{"url", "schemaUser", "schemaPassword"}, store.Required)
+	for field, secret := range map[string]bool{"url": false, "schemaUser": false, "schemaPassword": true} {
+		require.Equal(t, "string", store.Properties[field].Type, field)
+		require.False(t, store.Properties[field].Plain, field)
+		require.Equal(t, secret, store.Properties[field].Secret, field)
+	}
 	// region and hostname, which name every cloud resource, are the only inputs the schema
 	// requires: every other input configures Dispatch itself, which clusterOnly does not build.
 	require.ElementsMatch(t, []string{"region", "hostname"}, dispatch.RequiredInputs)

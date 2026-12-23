@@ -263,8 +263,8 @@ func (c *Client) requestBound(ctx context.Context) (context.Context, context.Can
 // anything is sent, and a message past the server's max payload is ErrTooLarge, which nats.go
 // refuses before it sends anything. A refusal of ENVOY_NOTIFICATIONS at its byte limit is
 // ErrStreamFull, which the same write is taken under once room frees, and any other refusal of the
-// stream is ErrStreamRefused, beside the stream's own answer, a *jetstream.APIError: nothing was
-// stored.
+// stream is ErrStreamRefused, beside the stream's own answer, a *jetstream.APIError, and beside
+// ErrBucketFull where that stream holds its byte limit: nothing was stored.
 //
 // It sends one request and never sends again by itself. A send that went out under a live ctx and
 // drew no answer, ctx's end before the answer among them, is ErrUnacknowledged: the stream may hold
@@ -376,7 +376,8 @@ func (c *Client) publishIfLast(ctx context.Context, stream string, msg SubjectWr
 // or for a duplicate of a message it holds under msg's Nats-Msg-Id that copy's sequence, Duplicate.
 // Each error is named by named: ErrWrongLastSequence beside the stream's refusal of a condition,
 // any other refusal as refusedWrite names it (ErrStreamFull for ENVOY_NOTIFICATIONS at its byte
-// limit, ErrDuplicateInProcess, ErrStreamRefused), ErrUnacknowledged for a send under a live ctx
+// limit, ErrBucketFull for another stream at its byte limit, ErrDuplicateInProcess,
+// ErrStreamRefused), ErrUnacknowledged for a send under a live ctx
 // that drew no answer, ErrReconnecting for a send nats.go refused while it reconnects, ErrTooLarge
 // for a message past the server's max payload, which nats.go refuses before it sends anything
 // (Client.refused), and ErrNoStreamResponder where no stream answers the subject. ctx bounds the

@@ -180,15 +180,10 @@ func (e headEpoch) lastSourced(ctx context.Context, conn *bus.Client) (revision 
 	return revision, landingAnchor{identity: e.notifications, seq: newest.Sequence}, nil
 }
 
-func (e headEpoch) restoredValue(h head, record headRecord, held bool) bool {
-	if !e.restored {
-		return false
-	}
-	if h.revision <= e.restoredThrough {
-		return true
-	}
-	// Reused revisions cannot prove a new commit or collection landed after the restore.
-	return h.value != nil && h.value.Lost != "" && h.value.Collect == nil &&
-		held && !record.marker && !e.current(record) &&
-		record.revision > e.restoredThrough && record.revision > h.revision
+// restoredValue reports whether h's value has landed by the bucket's restore: a value at or below
+// restored_through has, also when a record from before the restore names a higher revision. A value
+// above it, a restore's loss mark among them, lands only by a current-epoch record: the restore
+// reuses revisions, so an earlier epoch's record of a higher revision proves nothing about it.
+func (e headEpoch) restoredValue(h head) bool {
+	return e.restored && h.revision <= e.restoredThrough
 }

@@ -21,13 +21,6 @@ const (
 	ServedPresent
 )
 
-func (a ServedAnswer) String() string {
-	if a == ServedPresent {
-		return "present"
-	}
-	return "absent"
-}
-
 // ServedReader owns a client dedicated to Dispatch's read of catch-up's served key.
 type ServedReader struct {
 	client *Client

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Catch-up's reads of the newest pass record and of a repository key's set in force follow a
+  validation record that is the subject's newest message to the record it names once its claim is
+  settled, to the record the claim's scan found where it is a race write, and to no record where it
+  names 0; a pass record's `last_succeeded_seq` that names a validation record names no read.
+time: 2026-12-22T08:30:01Z
+custom:
+    Issue: INFRA-8632

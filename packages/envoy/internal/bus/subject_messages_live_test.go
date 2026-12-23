@@ -743,9 +743,9 @@ func TestAConditionalWritePastTheServersMaxPayloadIsTooLarge(t *testing.T) {
 // nats.go waits for that lock with nothing of ctx's to end the wait, so each request runs beside
 // the caller's wait (Bounded). The reads answer ctx's end. The write answers ErrUnacknowledged
 // beside it, since its send goes out once nats.go lets the lock go: once the hold is released, the
-// stream holds it. A StoreMessage reads the connection's max payload within ctx before it sends
-// (checkEnvelopePayload), so it too answers at the bound, and since ctx has ended by then it sends
-// nothing and answers no ErrUnacknowledged.
+// stream holds it. A StoreMessage reads the connection under nats.go's lock within ctx before it
+// sends, so it too answers at the bound, and since ctx has ended by then it sends nothing and
+// answers no ErrUnacknowledged.
 //
 // The controls: the read answers the stored message before the hold, and each answer comes while
 // the lock is still held (testnats.RequireLockHeld). The negative control is each request but

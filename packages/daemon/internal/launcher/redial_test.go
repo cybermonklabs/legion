@@ -48,7 +48,7 @@ func newRedialRig(t *testing.T) *redialRig {
 		cancel()
 		select {
 		case <-served:
-		case <-time.After(cleanupBeforeDeadline(t)):
+		case <-time.After(cleanupBound(t)):
 			t.Errorf("serveUntil did not return after its context ended; the role's log:\n%s", r.stderr.String())
 		}
 	})

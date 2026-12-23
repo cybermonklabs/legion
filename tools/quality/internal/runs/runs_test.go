@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/tools/quality/internal/textout"
 )
 
@@ -29,7 +30,7 @@ func TestMain(m *testing.M) {
 	if spec := os.Getenv("QUALITY_FAKE_GH"); spec != "" {
 		os.Exit(fakeGH(spec, os.Args[1:]))
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 func fakeGH(spec string, args []string) int {

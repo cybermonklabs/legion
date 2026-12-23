@@ -70,8 +70,8 @@ type catchupPodDeployment struct {
 // is the one envoy-catchup takes from that pod, its default where the pod renders none. Every
 // variable the pod renders must be a row of the program's table, since ReadSettings passes over a
 // name it does not list, and a misspelt ENVOY_CATCHUP_DRAIN_LIMIT would leave the default in
-// force. The pod's two seed files exist only in the pod, so each file row reads a seed this test
-// writes in their place.
+// force. The pod's projected token exists only in the pod, so its file row reads a token this test
+// writes in its place.
 func TestTheCatchupPodGraceCoversTheDrainLimit(t *testing.T) {
 	t.Parallel()
 	golden, err := os.ReadFile(catchupDeploymentRead)

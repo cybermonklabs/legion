@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contextstate"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -411,10 +410,10 @@ func (p *collectionPass) read(ctx context.Context, sid, cid string) (*collection
 
 // generationKey creates, on the pinned connection, the key of the bucket's current generation when
 // it holds no value: an empty body through the guard (createIfAbsent), at 0 or at a delete marker's
-// revision, with no admission, since the key matches neither filter of the bucket's source. A key
-// that holds a value is left as it is. A key whose record the leader cannot read, or whose create
-// ends unknown, is an error the pass logs before it goes on, and the next pass reads the key again.
-// Nothing writes it again or deletes it.
+// revision. The key matches neither filter of the bucket's source. A key that holds a value is left
+// as it is. A key whose record the leader cannot read, or whose create ends unknown, is an error the
+// pass logs before it goes on, and the next pass reads the key again. Nothing writes it again or
+// deletes it.
 func (p *collectionPass) generationKey(ctx context.Context) error {
 	s := p.c.s
 	conn, err := s.pinned()
@@ -736,16 +735,15 @@ func (p *collectionPass) landedByReads(ctx context.Context, conn *bus.Client, h 
 	return true, nil
 }
 
-// keyAgain reads k's key again at the leader: its revision and stored time now, and held false when
-// it holds no value any more.
+// keyAgain reads k's key again at the leader (readKey): its revision and stored time now, and held
+// false when it holds no value any more, or the leader's index no longer lists it, which leaves it
+// undeleted.
 func (p *collectionPass) keyAgain(ctx context.Context, conn *bus.Client, k collectedKey) (collectedKey, bool, error) {
-	msg, err := conn.LastBySubject(ctx, contextRecordsStream, k.subject)
+	msg, read, err := p.c.s.readKey(ctx, conn, contextRecordsStream, k.subject, ReadMissKey)
 	switch {
-	case errors.Is(err, bus.ErrNoMessage):
-		return collectedKey{}, false, nil
 	case err != nil:
 		return collectedKey{}, false, fmt.Errorf("read the key %s again: %w", k.key, err)
-	case markerMessage(msg):
+	case read != keyFound:
 		return collectedKey{}, false, nil
 	}
 	k.revision, k.at = msg.Sequence, msg.Time
@@ -967,7 +965,7 @@ func (p *collectionPass) record(ctx context.Context, conn *bus.Client, h head, k
 	if h.value != nil {
 		value := h.kept()
 		value.Collect = collect
-		recorded.revision, err = p.c.s.writeHead(ctx, conn, h, value, softlimit.Settling, nil, 0)
+		recorded.revision, err = p.c.s.writeHead(ctx, conn, h, value, writeSettling, nil)
 		recorded.value = &value
 	} else {
 		creation := listenerwire.CatchupContextCreation{Create: true, Collect: collect}
@@ -979,8 +977,8 @@ func (p *collectionPass) record(ctx context.Context, conn *bus.Client, h head, k
 
 // deleteKey deletes k by a deletion marker conditional on k's revision, and reports whether the
 // key's value is gone. A delete whose acknowledgement does not come within recordAttemptWait is
-// resolved by reading the key at the leader: still at that revision, it is sent again; at a later
-// one, a marker or a later write landed.
+// resolved by reading the key at the leader (readKey): still at that revision, it is sent again; at
+// a later one, a marker or a later write landed; a key the leader's index no longer lists is gone.
 func (p *collectionPass) deleteKey(ctx context.Context, conn *bus.Client, k collectedKey) (bool, error) {
 	for {
 		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
@@ -994,14 +992,14 @@ func (p *collectionPass) deleteKey(ctx context.Context, conn *bus.Client, k coll
 		case !errors.Is(err, bus.ErrUnacknowledged):
 			return false, fmt.Errorf("delete the key %s at %d: %w", k.key, k.revision, err)
 		}
-		msg, err := conn.LastBySubject(ctx, contextRecordsStream, k.subject)
+		msg, read, err := p.c.s.readKey(ctx, conn, contextRecordsStream, k.subject, ReadMissKey)
 		switch {
-		case errors.Is(err, bus.ErrNoMessage):
-			return true, nil
 		case err != nil:
 			return false, fmt.Errorf("read back the delete of %s at %d: %w", k.key, k.revision, err)
+		case read == keyUnlisted:
+			return true, nil
 		case msg.Sequence != k.revision:
-			return markerMessage(msg), nil
+			return read == keyMarker, nil
 		}
 	}
 }
@@ -1078,14 +1076,13 @@ func (p *collectionPass) sourcedThrough(ctx context.Context, revision uint64) (u
 	return sourced, err
 }
 
-// removeHead deletes a's head key on an attempt of its own, as a settling write charged at the
-// marker's record in ENVOY_NOTIFICATIONS. It reads the bucket's identity, then every key of the
-// context and each key's last message (emptyPrefix), then the head key, all at the leader, and
-// writes the marker conditional on the collection record's revision R alone, only when no key holds
-// a value and the head key still holds that record at R. A write of any other key between those
-// reads and the marker refuses nothing. A key that holds a value or a moved head keeps the head key
-// for a later pass. A refused marker starts again from new reads, never from the earlier ones; an
-// unacknowledged one is resolved by reading the head key.
+// removeHead deletes a's head key on an attempt of its own, as a settling write. It reads the
+// bucket's identity, then every key of the context and each key's last message (emptyPrefix), then
+// the head key, all at the leader, and writes the marker conditional on the collection record's
+// revision R alone, only when no key holds a value and the head key still holds that record at R. A
+// write of any other key between those reads and the marker refuses nothing. A key that holds a
+// value or a moved head keeps the head key for a later pass. A refused marker starts again from new
+// reads, never from the earlier ones; an unacknowledged one is resolved by reading the head key.
 func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
 	s := p.c.s
 	a.state = collectionDone
@@ -1104,10 +1101,6 @@ func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
 	if err != nil {
 		return err
 	}
-	charge, err := p.c.markerCharge(a.sid, a.cid)
-	if err != nil {
-		return err
-	}
 	for {
 		empty, err := p.emptyPrefix(ctx, conn, a)
 		if err != nil || !empty {
@@ -1115,9 +1108,6 @@ func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
 		}
 		h, err := s.readHead(ctx, conn, a.sid, a.cid)
 		if err != nil || h.revision != a.recorded.revision {
-			return err
-		}
-		if _, err := s.admit(ctx, softlimit.Settling, charge); err != nil {
 			return err
 		}
 		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
@@ -1140,10 +1130,11 @@ func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
 }
 
 // emptyPrefix reads at the leader of the bucket's stream every key under the context's <ckey>
-// (StreamStatus), then each key's last message, and reports whether no key holds a value: a delete
-// or purge marker holds none. A listed key whose read answers "no message" counts as holding one,
-// since the read proves no absence; one whose marker expired after the listing keeps the head until
-// a pass that no longer lists it.
+// (StreamStatus), then each key's last message (readKey), and reports whether no key holds a value:
+// a delete or purge marker holds none. A listed key whose read answers "no message" is read again
+// while the index lists it, and counts as holding a value once the index no longer lists it, since
+// that proves no absence; one whose marker expired after the listing keeps the head until a pass
+// that no longer lists it.
 func (p *collectionPass) emptyPrefix(ctx context.Context, conn *bus.Client, a *collection) (bool, error) {
 	ckey, err := native.ContextCkey(a.sid, a.cid)
 	if err != nil {
@@ -1154,14 +1145,11 @@ func (p *collectionPass) emptyPrefix(ctx context.Context, conn *bus.Client, a *c
 		return false, fmt.Errorf("read the keys of %s.%s: %w", a.sid, a.cid, err)
 	}
 	for subject := range status.Subjects {
-		msg, err := conn.LastBySubject(ctx, contextRecordsStream, subject)
-		if errors.Is(err, bus.ErrNoMessage) {
-			return false, nil
-		}
+		_, read, err := p.c.s.readKey(ctx, conn, contextRecordsStream, subject, ReadMissKey)
 		if err != nil {
 			return false, fmt.Errorf("read the key %s: %w", subject, err)
 		}
-		if !markerMessage(msg) {
+		if read != keyMarker {
 			return false, nil
 		}
 	}
@@ -1177,13 +1165,6 @@ func (c collector) writeCreation(ctx context.Context, conn *bus.Client, h head, 
 	}
 	key, err := native.ContextHeadKey(h.sid, h.cid)
 	if err != nil {
-		return 0, err
-	}
-	charge, err := headCharge(h.sid, h.cid, uint64(native.JSONSequenceMax), body)
-	if err != nil {
-		return 0, err
-	}
-	if _, err := c.s.admit(ctx, softlimit.Settling, charge); err != nil {
 		return 0, err
 	}
 	c.s.hooks.bucketWrites(ctx, keyPrefix()+key)
@@ -1202,22 +1183,6 @@ func (c collector) writeCreation(ctx context.Context, conn *bus.Client, h head, 
 // markerHeader is a deletion marker's headers: the key-value delete and its time to live.
 func (c collector) markerHeader() map[string][]string {
 	return map[string][]string{kvOperationHeader: {kvDeleted}, messageTTLHeader: {c.markerTTL}}
-}
-
-// markerCharge is the stored size of a head key's deletion marker in ENVOY_NOTIFICATIONS: the
-// source's record with no body and, beside the source's header, the marker's own header lines,
-// each counted as softlimit.StoredSize counts one.
-func (c collector) markerCharge(sid, cid string) (uint64, error) {
-	charge, err := headCharge(sid, cid, uint64(native.JSONSequenceMax), nil)
-	if err != nil {
-		return 0, err
-	}
-	for name, values := range c.markerHeader() {
-		for _, value := range values {
-			charge += uint64(len(name) + len(": ") + len(value) + len("\r\n"))
-		}
-	}
-	return charge, nil
 }
 
 // keyPrefix is the subject prefix of every key of envoy_context_records.

@@ -15,11 +15,8 @@ import {
   envoyToolSpecs,
   MessageMetadataSchema,
   messageMetadataShape,
-  NOT_SENT_GUIDE,
-  PUBLISHED_DELIVERY,
   parseEnvoyToolArguments,
   publishConfirmationText,
-  STORED_DELIVERY,
   sendConfirmationText,
   sessionsOnMachine,
   toMessageMetadata,
@@ -42,72 +39,7 @@ const GRACE_MINUTES = ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS / 60_000;
  *  minutes, and a change of the constant must change the text. */
 const LIVE_WINDOW_MINUTES = SESSION_LIVE_WINDOW_MS / 60_000;
 
-const schemaApi = zodSchemaApi(z);
-
 describe("envoyToolSpecs", () => {
-  test("defines the ten canonical Envoy tool names and slack_post", () => {
-    expect(envoyToolSpecs.map((spec) => spec.name)).toEqual([
-      "envoy_subscribe",
-      "envoy_unsubscribe",
-      "envoy_list",
-      "envoy_inbox",
-      "envoy_send",
-      "envoy_publish",
-      "envoy_role_set",
-      "envoy_role_get",
-      "envoy_whoami",
-      "envoy_sessions",
-      "slack_post",
-    ]);
-  });
-
-  test("maps every tool descriptor to its harness-neutral operation", () => {
-    expect(envoyToolSpecs.map((spec) => spec.operation)).toEqual([
-      "subscribe",
-      "unsubscribe",
-      "listInterests",
-      "inbox",
-      "send",
-      "publish",
-      "setRole",
-      "getRole",
-      "whoami",
-      "listSessions",
-      "slackPost",
-    ]);
-  });
-
-  test("exposes additive message metadata and listener session filters", () => {
-    const send = envoyToolSpecs.find((spec) => spec.name === "envoy_send");
-    const publish = envoyToolSpecs.find((spec) => spec.name === "envoy_publish");
-    const sessions = envoyToolSpecs.find((spec) => spec.name === "envoy_sessions");
-
-    expect(Object.keys(send?.arguments(schemaApi) ?? {}).sort()).toEqual([
-      "expects_reply",
-      "expires_at",
-      "idempotency_key",
-      "in_reply_to",
-      "message",
-      "session_id",
-      "supersedes",
-      "urgency",
-    ]);
-    expect(Object.keys(publish?.arguments(schemaApi) ?? {}).sort()).toEqual([
-      "expects_reply",
-      "expires_at",
-      "in_reply_to",
-      "message",
-      "supersedes",
-      "topic",
-      "urgency",
-    ]);
-    expect(Object.keys(sessions?.arguments(schemaApi) ?? {}).sort()).toEqual([
-      "dir",
-      "machine",
-      "title",
-    ]);
-  });
-
   test("names every Envoy topic subject, and none of the retired ones", () => {
     const subscribe = envoyToolSpecs.find((spec) => spec.name === "envoy_subscribe");
 
@@ -146,24 +78,6 @@ describe("envoyToolSpecs", () => {
     expect(subscribe?.description).toContain("envoy.exceptions.<original-topic>");
   });
 
-  // The texts that say what a subscription and a publish reach carry STORED_DELIVERY and
-  // PUBLISHED_DELIVERY whole, each naming the 200 a stored publish answers. Their lists of kinds
-  // are stream-topics.ts's STORED_TOPIC_KINDS, so no second list exists to hold.
-  test("carries the stored-delivery clause in the subscribe tool and the published-delivery clause in the publish tool", () => {
-    for (const [name, clause] of [
-      ["envoy_subscribe", STORED_DELIVERY],
-      ["envoy_publish", PUBLISHED_DELIVERY],
-    ] as const) {
-      expect(namesMissing(clause, ["200"]), name).toEqual([]);
-      const description = envoyToolSpecs.find((spec) => spec.name === name)?.description ?? "";
-      expect(description, name).toContain(clause);
-    }
-    // A subscribe is never refused for a topic no stream subject captures: the listener judges
-    // capture on the deployed stream's subjects and answers a warning, which the tool shows.
-    const subscribe = envoyToolSpecs.find((spec) => spec.name === "envoy_subscribe");
-    expect(subscribe?.description).not.toContain("refused by name");
-  });
-
   // R7 of dispatch://INFRA-3589: the listener's publish route refuses by name the agent topics,
   // Dispatch's and GitHub's lanes, every Legion wake subject and the listener's own lanes
   // (`publishHandler`). So the publish tool names each of them, and does not list every kind the
@@ -182,19 +96,6 @@ describe("envoyToolSpecs", () => {
 
     expect(namesMissing(publish, refused)).toEqual([]);
     expect(publish).not.toContain(STORED_TOPIC_KINDS.join(", "));
-  });
-
-  // The listener's 503 that says the message was not sent (`MESSAGE_NOT_SENT_PREFIX`): the bus
-  // refused it before anything went out, so it is temporary and a resend stores it once. Both
-  // tools carry NOT_SENT_GUIDE, the text that says so, so an agent neither waits on it as a send
-  // that may have arrived nor gives up on the message. What the guide says is prose for the agent,
-  // which no unit test holds.
-  test("carries the guide to a message the listener did not send in both tools that send", () => {
-    expect(NOT_SENT_GUIDE.trim()).not.toBe("");
-    for (const name of ["envoy_send", "envoy_publish"]) {
-      const description = envoyToolSpecs.find((spec) => spec.name === name)?.description ?? "";
-      expect(description, name).toContain(NOT_SENT_GUIDE);
-    }
   });
 
   // A text that tells a sender what a session's state means names the stopped and no_receiver
@@ -431,17 +332,6 @@ describe("publishConfirmationText", () => {
     expect(publishConfirmationText({ envelope, holder: "ses_holder" }, { senderNamed: true })).toBe(
       "published evt_1. Its role holder is ses_holder."
     );
-  });
-
-  // A topic publish from a listener that sends no count (one that cannot read the known-session
-  // bucket) is answered with the envelope alone, so the line names the event and nothing else.
-  test("says only that a topic publish was published", () => {
-    expect(
-      publishConfirmationText(
-        { envelope: { event_id: "evt_1", topic: "notifications.team.deploy-squad.all" } },
-        { senderNamed: true }
-      )
-    ).toBe("published evt_1.");
   });
 });
 

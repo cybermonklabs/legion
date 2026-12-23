@@ -1482,6 +1482,77 @@ func TestARetriedFollowWhoseRecordAgedOutUnderALaterRepeatCommitsAgain(t *testin
 	}
 }
 
+// landedAgain restores ENVOY_NOTIFICATIONS under a new identity that keeps every sequence, and gives
+// it the next epoch's source from c's head key's revision on, which lands that head again, as a
+// restore's new epoch takes again every current head. It returns the sequences of the head's first
+// copy and of that later copy.
+func landedAgain(t *testing.T, r *rig, c *contextClient) (first, again uint64) {
+	t.Helper()
+	h := r.writer.Head(c.sid, c.ctx)
+	first = r.writer.Landed(c.sid, c.ctx, h.Revision)
+	r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{RecoveryID: "test-written-landed-again", PreviousStreamID: r.writer.NotificationsIdentity(), StreamID: "an-identity-whose-epoch-lands-again", RestoredThrough: r.streamInfo(bus.Stream).State.LastSeq})
+	catchuptest.AttachHeadSource(t, r.cluster, nextHeadEpoch(t, r.streamInfo(bus.Stream).Config.Sources), h.Revision)
+	again = testwait.Until(t, "the new epoch's source to land the head again", func() (uint64, bool) {
+		for _, record := range r.writer.Records(c.sid, c.ctx) {
+			if record.Revision == h.Revision && record.Seq > first {
+				return record.Seq, true
+			}
+		}
+		return 0, false
+	})
+	return first, again
+}
+
+// A commit answer names the change's own record, the first copy, at which the change took effect,
+// never a later copy that repeats it. A restore of ENVOY_NOTIFICATIONS keeps every sequence under a
+// new identity, and its new epoch's source lands the head again, later than the first copy that the
+// restored stream still holds. A follow sent again under its own id, over a head that is its own
+// record, and a session's own retirement under a new change id over the retirement in force each
+// answer the first copy's sequence, the commit answer the change was first given, and write nothing.
+func TestACommitAnswerNamesTheFirstCopyOnceANewEpochLandsTheHeadAgain(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		// commit commits a change of c and returns its commit answer and a send of the change again,
+		// under its own id or a new one.
+		commit func(t *testing.T, c *contextClient) (native.ContextCommitAnswer, func() (*native.ContextCommitAnswer, *native.ContextRefusal))
+	}{
+		{"a follow sent again under its own id", func(t *testing.T, c *contextClient) (native.ContextCommitAnswer, func() (*native.ContextCommitAnswer, *native.ContextRefusal)) {
+			change := newChangeID()
+			result, refusal := c.followAs(change, betaTopic)
+			stored(t, "the follow", result, refusal)
+			return *result, func() (*native.ContextCommitAnswer, *native.ContextRefusal) { return c.followAs(change, betaTopic) }
+		}},
+		{"a retirement over the retirement in force", func(t *testing.T, c *contextClient) (native.ContextCommitAnswer, func() (*native.ContextCommitAnswer, *native.ContextRefusal)) {
+			result, refusal := c.retireAs(newChangeID())
+			stored(t, "the retirement", result, refusal)
+			return *result, func() (*native.ContextCommitAnswer, *native.ContextRefusal) { return c.retireAs(newChangeID()) }
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRig(t, rigConfig{})
+			r.start("a", 0, recoveryReplicaConfig())
+			c := r.contextOf(1, rigSession, 0)
+			c.registered(alphaTopic)
+			committed, send := row.commit(t, c)
+			first, again := landedAgain(t, r, c)
+			if first != committed.Seq {
+				t.Fatalf("the change's own record is at %d, want its commit answer's %d", first, committed.Seq)
+			}
+			revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+			result, refusal := send()
+			if got := stored(t, "the change sent again", result, refusal); got != first {
+				t.Errorf("the change sent again answered the sequence %d, want the first copy's %d, not the later copy's %d", got, first, again)
+			}
+			want := committed
+			want.Change = result.Change
+			if !sameCommit(*result, want) {
+				t.Errorf("the change sent again answered %+v, want the first commit answer %+v under its own change id", *result, want)
+			}
+			committedNothing(t, r, c, "the change sent again", revision, before)
+		})
+	}
+}
+
 // A retry of a change whose answer was lost answers the same commit answer after a restore of
 // ENVOY_NOTIFICATIONS changes its identity: the registration's registration_stream is the SHA-256 of
 // the identity its record landed under, which the recorded restore kept, so the retry of the
@@ -1961,7 +2032,8 @@ func TestNoReaderConfirmsOrWitnessesALostHeadAndEveryWriteKeepsLost(t *testing.T
 
 // A found change answers the sequence of its own record, the one that committed it, never that of a
 // later record that repeats its change id: a collection record repeats a retirement, and a loss mark
-// repeats a follow. While the change's own record is held, the change sent again under its id
+// repeats a follow, also one at the very revision it names, as a restore of the bucket that reuses
+// revisions writes it. While the change's own record is held, the change sent again under its id
 // answers that record; once that record has left ENVOY_NOTIFICATIONS, it names no repeat's
 // sequence: the retirement is refused retired and the follow over the lost head is refused
 // unknown, and neither writes.
@@ -1983,11 +2055,13 @@ func TestAFoundChangeAnswersItsOwnRecordAndNoRepeatOfIt(t *testing.T) {
 		}
 		return func() (*native.ContextCommitAnswer, *native.ContextRefusal) { return c.retireAs(change) }, *result, r.writer.Landed(c.sid, c.ctx, h.Revision)
 	}
-	follow := func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient) (func() (*native.ContextCommitAnswer, *native.ContextRefusal), native.ContextCommitAnswer, uint64) {
-		change := newChangeID()
-		result, refusal := c.followAs(change, betaTopic)
-		stored(t, "the follow", result, refusal)
-		return func() (*native.ContextCommitAnswer, *native.ContextRefusal) { return c.followAs(change, betaTopic) }, *result, markedLost(t, r, c, listenerwire.CatchupLostKept)
+	follow := func(mark func(t *testing.T, r *rig, c *contextClient, mark listenerwire.CatchupContextLossMark) uint64) repeat {
+		return func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient) (func() (*native.ContextCommitAnswer, *native.ContextRefusal), native.ContextCommitAnswer, uint64) {
+			change := newChangeID()
+			result, refusal := c.followAs(change, betaTopic)
+			stored(t, "the follow", result, refusal)
+			return func() (*native.ContextCommitAnswer, *native.ContextRefusal) { return c.followAs(change, betaTopic) }, *result, mark(t, r, c, listenerwire.CatchupLostKept)
+		}
 	}
 	for _, row := range []struct {
 		name    string
@@ -1997,8 +2071,9 @@ func TestAFoundChangeAnswersItsOwnRecordAndNoRepeatOfIt(t *testing.T) {
 	}{
 		{"a retirement a collection record repeats", retirement, false, ""},
 		{"a retirement a collection record repeats, whose own record has left", retirement, true, native.ContextRefusalRetired},
-		{"a follow a loss mark repeats", follow, false, ""},
-		{"a follow a loss mark repeats, whose own record has left", follow, true, native.ContextRefusalUnknown},
+		{"a follow a loss mark repeats", follow(markedLost), false, ""},
+		{"a follow a loss mark repeats, whose own record has left", follow(markedLost), true, native.ContextRefusalUnknown},
+		{"a follow a loss mark at the revision it names repeats, whose own record has left", follow(lossMarkAtItsRevision), true, native.ContextRefusalUnknown},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
@@ -2125,9 +2200,11 @@ func TestAFirstRegistrationPausedBeforeItsCommitIsNeitherRegisteredNorCounted(t 
 
 // With no partition owner writing, as in an outage of every owner, and ENVOY_NOTIFICATIONS'
 // retention shortened below that outage, the registered contexts of a session at the cap keep their
-// registration once every sourced head of theirs has expired: each tail check answers from the head
-// key that the context is registered, never unknown or retired, and admission's count still holds
-// each, so a registration past the cap is refused too_many_contexts and stores nothing.
+// registration once every sourced head of theirs has expired: the first tail check meets a wildcard
+// with no record, answers unavailable and puts its replica's sync, and once that sync lands each
+// tail check answers from the head key that the context is registered, never unknown or retired, and
+// admission's count still holds each, so a registration past the cap is refused too_many_contexts
+// and stores nothing.
 func TestARegisteredContextWhoseSourcedHeadsExpiredStaysRegisteredAndCounted(t *testing.T) {
 	const retention = 3 * time.Second
 	r := newRig(t, rigConfig{store: func(store *topology.Store) {
@@ -2150,6 +2227,8 @@ func TestARegisteredContextWhoseSourcedHeadsExpiredStaysRegisteredAndCounted(t *
 		}
 		return true, true
 	})
+	tailUnavailable(t, "the first tail check once every sourced head expired", contexts[0].tailCheck())
+	awaitSyncLanded(t, r)
 	for _, c := range contexts {
 		if tail := c.tailCheck(); tail.Result == nil {
 			raw, _ := json.Marshal(tail)
@@ -2244,6 +2323,23 @@ func markedLost(t *testing.T, r *rig, c *contextClient, mark listenerwire.Catchu
 	contextstate.NameRevisions(&v, h.Revision)
 	v.Lost = mark
 	return r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, v, h.Revision))
+}
+
+// lossMarkAtItsRevision writes, as a test identity, mark as the lost member of c's head over the
+// value it holds, in the shape a restore of the bucket gives a loss mark that it writes at the very
+// revision the mark names, which the restore reuses: each null revision named, and the change's
+// revision that of the mark itself. It returns the sequence the mark's record landed at.
+func lossMarkAtItsRevision(t *testing.T, r *rig, c *contextClient, mark listenerwire.CatchupContextLossMark) uint64 {
+	t.Helper()
+	h := r.writer.Head(c.sid, c.ctx)
+	v := *h.Value
+	contextstate.NameRevisions(&v, h.Revision)
+	next := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq + 1
+	v.Change.Identity.Revision, v.Lost = new(next), mark
+	if revision := r.writer.WriteHead(c.sid, c.ctx, v, h.Revision); revision != next {
+		t.Fatalf("the loss mark of %s took revision %d, want %d, the revision it names", c.ctx, revision, next)
+	}
+	return r.writer.Landed(c.sid, c.ctx, next)
 }
 
 // A change against a head with no registration in force stores nothing (case 23, first and fourth

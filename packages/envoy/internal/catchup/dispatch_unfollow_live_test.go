@@ -411,18 +411,27 @@ func TestDispatchsLookupThatCannotPlaceAHeadAnswersUnavailableAndWritesNothing(t
 
 // Dispatch's removal asked by the session itself names the session's own id: it commits. One whose
 // session asker names another session is refused bad_request by the codec, and one whose sid is *,
-// which another session's context would match, not_native by the endpoint, each for its request id,
-// before any read, and each writes nothing, although the session's second context and the other
-// session's context each follow the topic they name.
+// which another session's context would match, or legion-daemon:INFRA, a sid of the legacy path,
+// not_native by the endpoint, each for its request id, before any read, and each writes nothing,
+// although the session's second context and the other session's context each follow the topic
+// they name. A native sid of NativeSessionIDMaxBytes that holds / and =, past the legacy rule's
+// bound, is the endpoint's to remove: its session's context that follows the topic commits.
 func TestDispatchsRemovalRefusesASessionAskerThatIsNotTheSession(t *testing.T) {
 	const other = "ses_dispatch_other"
-	d := newDispatchCase(t, rigConfig{sessions: []string{other}}, replicaConfig{})
+	longest := "ses/=" + strings.Repeat("s", native.NativeSessionIDMaxBytes-len("ses/="))
+	d := newDispatchCase(t, rigConfig{sessions: []string{other, longest}}, replicaConfig{})
 	c := d.r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	o := d.r.contextOf(1, other, 0)
 	o.registered(alphaTopic)
-	request := removal(rigSession, newChangeID(), alphaTopic)
-	request.Asker = listenerwire.CatchupDispatchAsker{Kind: listenerwire.CatchupAskerSession, ID: rigSession}
+	l := d.r.contextOf(1, longest, 0)
+	l.registered(alphaTopic)
+	asked := func(sid string) listenerwire.CatchupDispatchUnfollowRequest {
+		request := removal(sid, newChangeID(), alphaTopic)
+		request.Asker = listenerwire.CatchupDispatchAsker{Kind: listenerwire.CatchupAskerSession, ID: sid}
+		return request
+	}
+	request := asked(rigSession)
 	answer := d.remove(request)
 	removedFrom(t, "the removal the session asked for", request, answer, 1, unfollowedBy(t, c, derivedOf(t, request.Change, c), []string{alphaTopic}, nil))
 
@@ -439,6 +448,7 @@ func TestDispatchsRemovalRefusesASessionAskerThatIsNotTheSession(t *testing.T) {
 	}{
 		{"a session asker that names another session", anotherSession, listenerwire.CatchupRefusalBadRequest},
 		{"a sid of *", wildcard, listenerwire.CatchupRefusalNotNative},
+		{"a sid of legion-daemon:INFRA", asked("legion-daemon:INFRA"), listenerwire.CatchupRefusalNotNative},
 	}
 	answers := make([]listenerwire.CatchupDispatchUnfollowAnswer, len(rows))
 	for i, row := range rows {
@@ -458,8 +468,18 @@ func TestDispatchsRemovalRefusesASessionAskerThatIsNotTheSession(t *testing.T) {
 		t.Errorf("the refused removals moved the other session's head from %d to %d", others.Revision, h.Revision)
 	}
 	for i, row := range rows {
-		refusedRemoval(t, row.name, row.request.RequestID, answers[i], row.code)
+		t.Run(row.name, func(t *testing.T) {
+			refusedRemoval(t, row.name, row.request.RequestID, answers[i], row.code)
+		})
 	}
+
+	longestRemoval := asked(longest)
+	answer = d.remove(longestRemoval)
+	if answer.Result == nil {
+		raw, _ := json.Marshal(answer)
+		t.Fatalf("the removal of the longest native session's follow was answered %s, want its result", raw)
+	}
+	removedFrom(t, "the removal of the longest native session's follow", longestRemoval, answer, 1, unfollowedBy(t, l, derivedOf(t, longestRemoval.Change, l), []string{alphaTopic}, nil))
 }
 
 // The dispatch kind serves unfollow alone. The replica's $SRV.INFO answer lists one endpoint under
@@ -664,34 +684,29 @@ func TestDispatchsRemovalChangesNoContextInARecoveryState(t *testing.T) {
 		unfollowedBy(t, registered, derivedOf(t, request.Change, registered), []string{alphaTopic}, nil))
 }
 
-// Dispatch's removal at the soft limit of ENVOY_NOTIFICATIONS answers unavailable with its retry and
-// commits nothing, since its commit is an ordinary write. Once the stream holds room again, the retry
-// commits once.
-func TestDispatchsRemovalAtTheSoftLimitAnswersUnavailableAndCommitsOnRetry(t *testing.T) {
-	d := newDispatchCase(t, rigConfig{}, replicaConfig{env: softLimitEnv()})
+// Dispatch's removal at a full bucket answers unavailable with its retry at the bucket's refusal and
+// commits nothing, since its commit is an ordinary write. Once room frees, the retry commits once.
+func TestDispatchsRemovalAtAFullBucketAnswersUnavailableAndCommitsOnRetry(t *testing.T) {
+	d := newDispatchCase(t, rigConfig{store: limitedContextRecords}, replicaConfig{env: []string{catchup.LandingWaitSetting + "=" + fullBucketLandingWait.String()}})
 	c := d.r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	headKey := catchuptest.HeadKey(t, c.sid, c.ctx)
-	fillTo(t, d.r, admissionSoftLimit+fillChunk)
-	admissionRead(t, d.a.service)
+	free := fillContextRecords(t, d.r)
 	last := d.bucketLast()
 	request := removal(rigSession, newChangeID(), alphaTopic)
-	refusedRemoval(t, "the removal at the soft limit", request.RequestID, d.remove(request), listenerwire.CatchupRefusalUnavailable)
+	sent := time.Now()
+	refusedRemoval(t, "the removal at a full bucket", request.RequestID, d.remove(request), listenerwire.CatchupRefusalUnavailable)
+	if waited := time.Since(sent); waited >= fullBucketLandingWait {
+		t.Errorf("the removal at a full bucket answered unavailable after %s, want it at the bucket's refusal, before landing_wait %s", waited, fullBucketLandingWait)
+	}
 	if after := d.bucketLast(); after != last || !following(t, c, alphaTopic) {
-		t.Errorf("the removal at the soft limit moved the bucket's last sequence from %d to %d", last, after)
+		t.Errorf("the removal at a full bucket moved the bucket's last sequence from %d to %d", last, after)
 	}
 
-	stream, err := d.r.js.Stream(testnats.Context(t), bus.Stream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSubject(fillSubject)); err != nil {
-		t.Fatalf("purge the fill: %v", err)
-	}
-	admissionRead(t, d.a.service)
+	free()
 	writes := d.a.count(t, headKey)
 	retry := again(request)
-	removedFrom(t, "the retry below the soft limit", retry, d.remove(retry), 1,
+	removedFrom(t, "the retry once room freed", retry, d.remove(retry), 1,
 		unfollowedBy(t, c, derivedOf(t, request.Change, c), []string{alphaTopic}, nil))
 	if n := d.a.count(t, headKey) - writes; n != 1 {
 		t.Errorf("the retry wrote the head key %d times, want its one commit", n)
@@ -778,6 +793,23 @@ func TestARetriedRemovalAfterAFollowAgainChangesNothing(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A retried removal whose context holds its derived unfollow D as the head's newest change, under a
+// later loss mark that repeats D at the very revision the mark names, as a restore of the bucket
+// that reuses revisions writes it, answers D's own record's sequence: a loss mark is no change's own
+// record, so its landing names no commit.
+func TestARetriedRemovalUnderALossMarkAtItsRevisionAnswersItsOwnRecord(t *testing.T) {
+	d := newDispatchCase(t, rigConfig{}, replicaConfig{})
+	c := d.r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic, betaTopic)
+	request := removal(rigSession, newChangeID(), alphaTopic)
+	answer := d.remove(request)
+	seq := unfollowedBy(t, c, derivedOf(t, request.Change, c), []string{alphaTopic}, []string{betaTopic})
+	removedFrom(t, "the removal", request, answer, 1, seq)
+	lossMarkAtItsRevision(t, d.r, c, listenerwire.CatchupLostKept)
+	retry := again(request)
+	removedFrom(t, "the retry under the loss mark at its revision", retry, d.remove(retry), 1, seq)
 }
 
 // Dispatch's removal matches each named topic in each of its forms (contracts.TopicForms), never as

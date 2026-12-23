@@ -146,6 +146,12 @@ function describe(
         : `gave the roles to ${event.payload.holders.map((holder) => `${holder.role} ${holder.session}`).join(", ")}`;
     case "deploy.recorded":
       return `recorded a deploy of ${event.payload.program} in ${event.payload.repo} at ${event.payload.commit}, deployed ${event.payload.deployed_at}.`;
+    case "deploy.written":
+      return `wrote the deploy of ${event.payload.program} in ${event.payload.repo} at ${event.payload.commit}, deployed ${event.payload.deployed_at}.`;
+    case "merge_bot.group_recorded":
+      return `recorded a merge bot group of ${event.payload.repo}: ${event.payload.members.length} pull requests, ${event.payload.waits.length} waiting for a lower layer`;
+    case "merge_window.stack_lending_changed":
+      return `changed the stack lending of ${event.payload.repo}: ${event.payload.lending.length} lending`;
     case "handoff.recorded":
       return `recorded the ${event.payload.phase} handoff, version ${event.payload.version}`;
     case "artifact.created":
@@ -392,6 +398,12 @@ function describe(
         ? `${head}: it was kept ${keeps} time${keeps === 1 ? "" : "s"} for an hour and no session took it`
         : `${head}: Envoy no longer held it after ${keeps} keep${keeps === 1 ? "" : "s"}`;
     }
+    // A record of a run is a row of the event log no issue owns, so no issue's events list holds
+    // one and no line of the tab reads it. The case answers the compiler, in the words a type this
+    // build does not know reads in.
+    case "step.recorded":
+    case "plan.recorded":
+      return `recorded event ${event.type}`;
   }
 }
 

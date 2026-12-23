@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestLoadIgnoresTheOldIssueCreateSettingWithAWarning: BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS, which
@@ -42,8 +43,9 @@ import (
 // as under its new one, in either order of the release and the deployment change. The control is
 // the same load with the setting unset, which logs no such line. That the old setting marks no
 // pod is kubernetes' TestLoadMarksIssueCreatePods.
+//
+//nolint:paralleltest // it captures the process's default logger (logtest.SetDefault).
 func TestLoadIgnoresTheOldIssueCreateSettingWithAWarning(t *testing.T) {
-	// Not parallel: it captures the process's default logger (logtest.SetDefault).
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	e := validEnv()
@@ -92,7 +94,7 @@ func runWithASignInSecretFile(m *testing.M) int {
 	if err := os.WriteFile(signInSecretFile, []byte("\n  "+signInSecret+"  \n"), 0o600); err != nil {
 		panic(err)
 	}
-	return m.Run()
+	return testwait.Run(m)
 }
 
 // validEnv is a complete, minimal valid environment: every test starts from a copy of this and

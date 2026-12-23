@@ -478,6 +478,10 @@ func (refusingRecorder) RecordSuite(context.Context, contracts.CIObservation) er
 	return fmt.Errorf("the delivery recorded a CI suite")
 }
 
+func (refusingRecorder) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
+	return nil, fmt.Errorf("the delivery recorded a held CI head")
+}
+
 // deliverGitHub hands body, a GitHub webhook payload of event, to the listener's own GitHub webhook
 // handler (webhook.GitHubHandler) signed as GitHub signs it under delivery, and returns each
 // envelope the handler published, as storingPublisher stored it.
@@ -691,8 +695,9 @@ func TestAStoredReadOfAnUnlistedPublicProjectFollowsTheNewestPassRecord(t *testi
 	refusedWith(t, "a read after a newer pass that names P's Cipher read failed and P private", read(), listenerwire.CatchupRefusalSubjectNotVisible)
 }
 
-// The set in force is the newest record of the repository's key, wherever the newest pass lies: a
-// set stored before the newest pass decides, and a set stored after it decides in its place.
+// The set in force is the record of the repository's key that the newest pass record's authority
+// index lists, wherever the newest pass lies: a set stored before the newest pass decides, and a set
+// stored after it decides in its place once a later pass record names an index that lists it.
 func TestASetOlderThanTheNewestPassStillDecides(t *testing.T) {
 	rc := newReadCase(t, catchup.Hooks{})
 	stored := rc.r.writer.Notification(githubSubject, widgetsEvent(t))
@@ -707,10 +712,11 @@ func TestASetOlderThanTheNewestPassStillDecides(t *testing.T) {
 	refusedWith(t, "a read of a project the set before the pass does not name", ops.storedRead(readAfter(githubSubject, rc.identity, 0, 10)), listenerwire.CatchupRefusalSubjectNotVisible)
 
 	rc.r.writer.AuthorityRecord(githubOwner, githubRepo, authority(otherProject))
-	refusedWith(t, "a read of a project the set after the pass no longer names", infra.storedRead(readAfter(githubSubject, rc.identity, 0, 10)), listenerwire.CatchupRefusalSubjectNotVisible)
-	page = pageOf(t, "a read under the set after the pass", ops.storedRead(readAfter(githubSubject, rc.identity, 0, 10)))
+	rc.r.writer.PassRecord(succeeded(catchuptest.CopyProject, otherProject))
+	refusedWith(t, "a read of a project the newer set no longer names", infra.storedRead(readAfter(githubSubject, rc.identity, 0, 10)), listenerwire.CatchupRefusalSubjectNotVisible)
+	page = pageOf(t, "a read under the newer set", ops.storedRead(readAfter(githubSubject, rc.identity, 0, 10)))
 	if got := seqsOf(page); !slices.Equal(got, []uint64{stored}) {
-		t.Errorf("a context of the set stored after the newest pass read %v, want %d", got, stored)
+		t.Errorf("a context of the set stored after the earlier pass, which the later pass's index lists, read %v, want %d", got, stored)
 	}
 }
 
@@ -779,6 +785,250 @@ func TestAStoredGitHubReadKeepsOnlyTheEventsOfTheRepositoriesItsKeyLists(t *test
 		if got := githubWithheld(t, rc.a.service, reason); got != want {
 			t.Errorf("%s{reason=%q} = %d, want %d", catchup.GitHubWithheldSeries, reason, got, want)
 		}
+	}
+}
+
+// indexCase is a read case whose replica tells each pass record it applies, for the reads of a
+// repository's set in force through the authority index that the applied pass record names: the
+// subject of acme/site_io's pushes, which holds one event of that repository, and the authority
+// subject of its key.
+type indexCase struct {
+	*readCase
+	passes  *passesApplied
+	subject string
+	key     string
+	event   uint64
+}
+
+func newIndexCase(t *testing.T) *indexCase {
+	t.Helper()
+	passes := &passesApplied{}
+	rc := newReadCase(t, catchup.Hooks{PassApplied: func(identity string, seq uint64) { passes.log.add(appliedPass{"a", identity, seq}) }})
+	key, err := native.RepositoryAuthoritySubject("acme", "site_io")
+	if err != nil {
+		t.Fatalf("the authority subject of acme/site_io: %v", err)
+	}
+	ic := &indexCase{readCase: rc, passes: passes, subject: contracts.GithubSubject("acme", "site_io", "push.branch.main"), key: key}
+	ic.event = rc.r.writer.Notification(ic.subject, repositoryEvent(t, ic.subject, "acme/site_io"))
+	return ic
+}
+
+// set stores an authority record of acme/site_io's key that lists acme/site_io for projects, or
+// lists no repository where projects is empty, and returns its sequence.
+func (ic *indexCase) set(projects ...string) uint64 {
+	ic.t.Helper()
+	record := listenerwire.CatchupRepositoryAuthorityRecord{Repositories: []listenerwire.CatchupAuthorityRepository{}}
+	if len(projects) > 0 {
+		record.Repositories = append(record.Repositories, listenerwire.CatchupAuthorityRepository{Owner: "acme", Repo: "site_io", Projects: projects})
+	}
+	return ic.r.writer.AuthorityRecord("acme", "site_io", record)
+}
+
+// listing is the authority index's entry of the key of owner/repo at seq.
+func listing(t *testing.T, owner, repo string, seq uint64) listenerwire.CatchupAuthorityIndexKey {
+	t.Helper()
+	subject, err := native.RepositoryAuthoritySubject(owner, repo)
+	if err != nil {
+		t.Fatalf("the authority subject of %s/%s: %v", owner, repo, err)
+	}
+	return listenerwire.CatchupAuthorityIndexKey{Key: strings.TrimPrefix(subject, native.AuthorityRecordPrefix), Seq: seq}
+}
+
+// index stores an authority index that lists keys, and returns its sequence.
+func (ic *indexCase) index(keys ...listenerwire.CatchupAuthorityIndexKey) uint64 {
+	ic.t.Helper()
+	return ic.r.writer.AuthorityIndex(listenerwire.CatchupAuthorityIndex{Keys: append([]listenerwire.CatchupAuthorityIndexKey{}, keys...)})
+}
+
+// pass stores a pass record that names the authority index at index and the lines, waits until
+// the replica has applied it, and returns its sequence.
+func (ic *indexCase) pass(index uint64, lines ...listenerwire.CatchupPassProject) uint64 {
+	ic.t.Helper()
+	seq := ic.r.writer.PassRecord(listenerwire.CatchupPassRecord{AuthorityIndexSeq: index, Projects: lines})
+	ic.passes.await(ic.t, "a", ic.identity, seq)
+	return seq
+}
+
+// read is c's stored read of the case's subject from its start.
+func (ic *indexCase) read(c *client) listenerwire.CatchupStoredReadAnswer {
+	ic.t.Helper()
+	return c.storedRead(readAfter(ic.subject, ic.identity, 0, 10))
+}
+
+// served fails the test unless answer is a page that holds the case's event alone.
+func (ic *indexCase) served(what string, answer listenerwire.CatchupStoredReadAnswer) {
+	ic.t.Helper()
+	if got := seqsOf(pageOf(ic.t, what, answer)); !slices.Equal(got, []uint64{ic.event}) {
+		ic.t.Fatalf("%s read %v, want acme/site_io's event %d", what, got, ic.event)
+	}
+}
+
+// publicCopy is a pass record's line that read catchuptest.CopyProject and names it public.
+var publicCopy = passLine(catchuptest.CopyProject, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic)
+
+// A stored read of a GitHub subject takes its key's set from the authority index that the
+// replica's applied pass record names: index I1 names A1, which lists acme/site_io for the public
+// project P that the reader's scope lists, and the read returns the subject's event. A2 of the same
+// key, which lists no repository, and then I2, which names A2, change nothing while no pass record
+// names I2; once a pass record that names I2 is applied, the read is refused subject_not_visible.
+func TestAStoredGitHubReadTakesTheSetThatTheAppliedPassRecordsIndexNames(t *testing.T) {
+	ic := newIndexCase(t)
+	ic.pass(ic.index(listing(t, "acme", "site_io", ic.set(catchuptest.CopyProject))), publicCopy)
+	c := ic.reader(catchuptest.CopyProject)
+	ic.served("a read under the pass record that names I1", ic.read(c))
+
+	a2 := ic.set()
+	ic.served("a read after A2 is stored", ic.read(c))
+	i2 := ic.index(listing(t, "acme", "site_io", a2))
+	ic.served("a read after I2 is stored, which no pass record names", ic.read(c))
+
+	ic.pass(i2, publicCopy)
+	refusedWith(t, "a read under the pass record that names I2", ic.read(c), listenerwire.CatchupRefusalSubjectNotVisible)
+}
+
+// caseN is the stored-read half of case (n) of the closing check: the authority record at older
+// lists acme/site_io for public project A, and the newer one at current, which the index at index
+// lists and the applied pass record names, lists it for private project P alone. N is a
+// public-scope context whose token lists A.
+func (ic *indexCase) caseN() (n *client, older, current, index uint64) {
+	ic.t.Helper()
+	older = ic.set(closingListed)
+	current = ic.set(closingP)
+	index = ic.index(listing(ic.t, "acme", "site_io", current))
+	ic.pass(index,
+		passLine(closingListed, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
+		passLine(closingP, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPrivate))
+	ctx, err := native.ContextID(rigSession, native.ProjectScopePublic, false, []string{closingListed})
+	if err != nil {
+		ic.t.Fatalf("the context id of N: %v", err)
+	}
+	record := ic.registration(ctx, closingListed)
+	record.Scope = native.ProjectScopePublic
+	ic.r.writer.ContextRecord(record)
+	return ic.r.client(1, ctx), older, current, index
+}
+
+// answerNewestSetWith answers each last-by-subject read of the case's authority subject on the
+// replica's storage connection with the message at older, as a leader that lost its quorum or a
+// copy that is behind can, and records every stream message get of that connection.
+func (ic *indexCase) answerNewestSetWith(older uint64) *recorder[bus.StreamRead] {
+	ic.t.Helper()
+	stale, err := (&bus.Client{Conn: ic.r.operator}).MessageAt(testnats.Context(ic.t), bus.Stream, older)
+	if err != nil {
+		ic.t.Fatalf("read the authority record at %d: %v", older, err)
+	}
+	reads := &recorder[bus.StreamRead]{}
+	ic.t.Cleanup(catchup.AnswerStoreReadsForTest(ic.a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		reads.add(read)
+		if read.Stream == bus.Stream && read.Subject == ic.key && read.Seq == 0 {
+			return stale, nil
+		}
+		return leader()
+	}))
+	return reads
+}
+
+// Case (n)'s stored read: while every last-by-subject read of acme/site_io's authority subject is
+// answered with the older set, which lists public project A, N's stored read of the subject takes
+// the current set that the applied pass record's index names, which lists private project P alone,
+// and is refused subject_not_visible.
+func TestAStoredGitHubReadTakesTheIndexedRecordOverTheKeysNewestRecord(t *testing.T) {
+	ic := newIndexCase(t)
+	n, older, _, _ := ic.caseN()
+	ic.answerNewestSetWith(older)
+	refusedWith(t, "N's stored read of acme/site_io's subject", ic.read(n), listenerwire.CatchupRefusalSubjectNotVisible)
+}
+
+// A stored read of a GitHub subject reads the authority index at the sequence the applied pass
+// record names and the key's authority record at the sequence the index gives, one read by
+// sequence each, and makes no read of the key's authority subject.
+func TestAStoredGitHubReadReadsTheIndexAndTheRecordBySequence(t *testing.T) {
+	ic := newIndexCase(t)
+	n, older, current, index := ic.caseN()
+	reads := ic.answerNewestSetWith(older)
+	ic.read(n)
+	var atIndex, atRecord, onKey int
+	for _, read := range reads.all() {
+		switch {
+		case read.Stream != bus.Stream:
+		case read.Subject == ic.key:
+			onKey++
+		case read.Subject == "" && read.Seq == index:
+			atIndex++
+		case read.Subject == "" && read.Seq == current:
+			atRecord++
+		}
+	}
+	if atIndex != 1 || atRecord != 1 || onKey != 0 {
+		t.Errorf("N's stored read made %d reads at the index's sequence %d, %d at the record's sequence %d and %d of the authority subject %s; want 1, 1 and none",
+			atIndex, index, atRecord, current, onKey, ic.key)
+	}
+}
+
+// A read by sequence that finds no record answers unavailable with its retry, never no set: the
+// read of the authority index at the applied pass record's sequence answered "no message"; the read
+// of the key's authority record at the index's sequence answered so; an applied pass record whose
+// authority_index_seq names a message of another subject; and an index that names, for the key, a
+// message of another subject.
+func TestAnIndexOrAuthorityRecordThatItsSequenceDoesNotFindAnswersUnavailable(t *testing.T) {
+	ic := newIndexCase(t)
+	record := ic.set(catchuptest.CopyProject)
+	index := ic.index(listing(t, "acme", "site_io", record))
+	ic.pass(index, publicCopy)
+	c := ic.reader(catchuptest.CopyProject)
+	ic.served("a read whose index and record are found", ic.read(c))
+
+	for _, run := range []struct {
+		what string
+		seq  uint64
+	}{
+		{"a read whose read of the index at its sequence finds no message", index},
+		{"a read whose read of the authority record at its sequence finds no message", record},
+	} {
+		restore := catchup.AnswerStoreReadsForTest(ic.a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+			if read.Stream == bus.Stream && read.Subject == "" && read.Seq == run.seq {
+				return bus.SubjectMessage{}, noMessage
+			}
+			return leader()
+		})
+		answer := ic.read(c)
+		restore()
+		readRefused(t, run.what, answer.Refusal, unavailableRead())
+	}
+
+	ic.pass(ic.event, publicCopy)
+	readRefused(t, "a read under a pass record whose authority_index_seq names a message of another subject", ic.read(c).Refusal, unavailableRead())
+	ic.pass(ic.index(listing(t, "acme", "site_io", ic.event)), publicCopy)
+	readRefused(t, "a read under an index that names a message of another subject for the key", ic.read(c).Refusal, unavailableRead())
+}
+
+// A key that the applied index does not list has no set, whatever its authority subject holds: an
+// authority record of acme/site_io lists it for the reader's project, and the index lists only
+// acme/widgets' key, whose subject the reader reads. The read of acme/site_io's subject is refused
+// subject_not_visible alone, the same answer as a repository whose key holds no record.
+func TestAKeyTheIndexDoesNotListHasNoSet(t *testing.T) {
+	ic := newIndexCase(t)
+	widgets := ic.r.writer.Notification(githubSubject, widgetsEvent(t))
+	unknown := contracts.GithubSubject("acme", "unknown", "push.branch.main")
+	ic.r.writer.Notification(unknown, repositoryEvent(t, unknown, "acme/unknown"))
+	ic.set(catchuptest.CopyProject)
+	ic.pass(ic.index(listing(t, githubOwner, githubRepo, ic.r.writer.AuthorityRecord(githubOwner, githubRepo, authority(catchuptest.CopyProject)))), publicCopy)
+	c := ic.reader(catchuptest.CopyProject)
+	if got := seqsOf(pageOf(t, "a read of the listed key's subject", c.storedRead(readAfter(githubSubject, ic.identity, 0, 10)))); !slices.Equal(got, []uint64{widgets}) {
+		t.Fatalf("a read of %s, whose key the index lists, read %v, want %d", githubSubject, got, widgets)
+	}
+
+	requestID := newRequestID()
+	var answers []string
+	for _, subject := range []string{ic.subject, unknown} {
+		request := readAfter(subject, ic.identity, 0, 10)
+		request.RequestID = requestID
+		answer := c.storedRead(request)
+		refusedWith(t, "a read of "+subject, answer, listenerwire.CatchupRefusalSubjectNotVisible)
+		answers = append(answers, encoded(answer))
+	}
+	if answers[0] != answers[1] {
+		t.Errorf("the read of a key the index does not list answered %s and that of a key with no record %s, which differ", answers[0], answers[1])
 	}
 }
 

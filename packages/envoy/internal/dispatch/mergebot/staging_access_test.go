@@ -153,29 +153,3 @@ func TestMergeBotRefDeletesTakeThePlainAccess(t *testing.T) {
 		t.Fatalf("ref delete requests %+v; want one carrying the access's token and proxy", deletes.requests)
 	}
 }
-
-// fetchRecorder is the conflict worker as an order's forward-merge proof reaches it.
-type fetchRecorder struct {
-	requests []conflicts.ForwardMergeRequest
-}
-
-func (f *fetchRecorder) ForwardMerges(_ context.Context, req conflicts.ForwardMergeRequest) (conflicts.ForwardMergeResponse, error) {
-	f.requests = append(f.requests, req)
-	return conflicts.ForwardMergeResponse{Answers: []conflicts.ForwardMergeAnswer{{Pair: req.Pairs[0], BaseMergesOnly: true}}}, nil
-}
-
-// The forward-merge proof fetches and pushes nothing, so it takes the plain access, and its fetch
-// carries that access's token through its proxy.
-func TestMergeBotForwardMergeFetchTakesThePlainAccess(t *testing.T) {
-	tokens := &accessRecorder{}
-	worker := &fetchRecorder{}
-	if covered, err := personOrderHeadCovered(t.Context(), "cybermonklabs/legion", "base", "a", "b", worker, tokens); err != nil || !covered {
-		t.Fatalf("covered = %v, %v; want true", covered, err)
-	}
-	if len(tokens.asked) != 1 || tokens.asked[0] {
-		t.Fatalf("forward-merge fetch asked for access %v; want one plain access", tokens.asked)
-	}
-	if len(worker.requests) != 1 || worker.requests[0].FetchToken != "placeholder" || worker.requests[0].Proxy == nil || worker.requests[0].Proxy.CA != "authority" {
-		t.Fatalf("forward-merge requests %+v; want one carrying the access's token and proxy", worker.requests)
-	}
-}

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // guardFailureChildEnv makes this package's test binary the child of
@@ -35,7 +36,7 @@ func TestMain(m *testing.M) {
 		fixtureenv.RunGuardFailureAndExit()
 	}
 	fixtureenv.MustGuard()
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // A TestMain whose Guard fails prints the failure and ends the test process with status 1, so no

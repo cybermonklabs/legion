@@ -191,30 +191,61 @@ func TestAChangeRetryWhoseRecordAnswersNoMessageIsUnavailable(t *testing.T) {
 	}
 }
 
-func TestAFencedStoreWhoseHeadReadAnswersNoMessageStoresNothing(t *testing.T) {
+// fencedStoreFollow registers a context of the rig's session to alpha and answers the rig, its
+// replica, the context and the seam's count of the reads it answered "no message": from the
+// follow's second read of the head key, the fenced store's (its first decides the follow has a
+// registration), up to misses of them.
+func fencedStoreFollow(t *testing.T, misses int64) (*rig, *replica, *contextClient, *atomic.Int64) {
+	t.Helper()
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
-	headKey := catchuptest.HeadKey(t, c.sid, c.ctx)
-	var headReads atomic.Int64
-	// The follow's first read of the head key decides it has a registration; its second is the
-	// fenced store's, after G.
-	missed, _ := missPinnedReads(t, a, func(read bus.StreamRead) bool {
-		return read.Stream == catchuptest.ContextRecordsStream && read.Subject == headKey && headReads.Add(1) == 2
+	missed := &atomic.Int64{}
+	keySeam(t, a, catchuptest.ContextRecordsStream, catchuptest.HeadKey(t, c.sid, c.ctx), nil, func(n int64, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if n < 2 || missed.Load() >= misses {
+			return leader()
+		}
+		missed.Add(1)
+		return bus.SubjectMessage{}, bus.ErrNoMessage
 	})
+	return r, a, c, missed
+}
+
+// A fenced store whose read of the head key, which the leader's index lists, answers "no message"
+// once reads it again: it finds the head, stores the text once, and the follow commits, counting a
+// healed miss.
+func TestAFencedStoreWhoseHeadReadMissesOnceReadsItAgainAndStores(t *testing.T) {
+	r, a, c, missed := fencedStoreFollow(t, 1)
+	healed, persisting := keyMisses(t, a.service)
+	textStores := publishesOn(t, r, "$KV."+native.ContextRecordsBucket+"."+collectionTopic(t, c.ctx, betaTopic))
+	result, refusal := c.followAs(newChangeID(), betaTopic)
+	nowHealed, nowPersisting := keyMisses(t, a.service)
+	if missed.Load() != 1 || nowHealed-healed != 1 || nowPersisting != persisting {
+		t.Fatalf("the seam answered %d of the fenced store's reads of the head key, counting %d healed and %d persisting misses; want 1, read again and counted healed", missed.Load(), nowHealed-healed, nowPersisting-persisting)
+	}
+	stored(t, "the follow whose fenced store's head read missed once", result, refusal)
+	if n := textStores(); n != 1 {
+		t.Errorf("the follow whose fenced store's head read missed once stored beta's text %d times, want once", n)
+	}
+}
+
+// A fenced store whose read of the head key, which the leader's index lists, answers "no message"
+// on both of its reads stores nothing: the follow answers unavailable and commits nothing, counting
+// a persisting miss.
+func TestAFencedStoreWhoseHeadReadAnswersNoMessageStoresNothing(t *testing.T) {
+	r, a, c, missed := fencedStoreFollow(t, 2)
+	_, persisting := keyMisses(t, a.service)
 	revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 	result, refusal := c.followAs(newChangeID(), betaTopic)
-	if result != nil || refusal == nil {
-		t.Fatalf("the follow whose fenced store read no head was answered %+v, %+v; want a refusal", result, refusal)
-	}
-	if missed.Load() != 1 {
-		t.Fatalf("%d reads of the head key answered no message, want the fenced store's one", missed.Load())
+	contextRefusedAs(t, "the follow whose fenced store's head read missed twice", native.ContextRefusalUnavailable, result, refusal)
+	if _, now := keyMisses(t, a.service); missed.Load() != 2 || now-persisting != 1 {
+		t.Errorf("the seam answered %d of the fenced store's reads of the head key, counting %d persisting misses; want 2, counting 1", missed.Load(), now-persisting)
 	}
 	if msg, held := collectionKey(t, r, collectionTopic(t, c.ctx, betaTopic)); held {
-		t.Fatalf("the fenced store whose head read answered no message stored the text: %+v", msg)
+		t.Fatalf("the fenced store whose head read answered no message twice stored the text: %+v", msg)
 	}
-	committedNothing(t, r, c, "the follow whose fenced store read no head", revision, before)
+	committedNothing(t, r, c, "the follow whose fenced store's head read missed twice", revision, before)
 }
 
 func TestAnOwnerRetirementWhoseHeadReadsNoMessageOrALowerRevisionIsRetried(t *testing.T) {
@@ -584,35 +615,71 @@ func TestATouchedReadThatStopsBelowTheLastRecordKeepsTheText(t *testing.T) {
 	collectionPresent(t, r, collectionTopic(t, c.ctx, betaTopic))
 }
 
+// A head delete whose read of a key stored after the scan answers "no message" keeps the head. With
+// the key still listed by the leader's index, the read goes again once, and "no message" again
+// leaves the context to the next pass with a persisting miss counted, the key in place. With the key
+// gone from the index at that read, the key still counts as holding a value, since nothing proves it
+// absent, and the pass keeps the head with no error, counting nothing.
 func TestAHeadDeleteWhoseKeyReadAnswersNoMessageKeepsTheHead(t *testing.T) {
-	r := newRig(t, rigConfig{})
-	clock := &collectionClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now})
-	c := r.contextOf(1, rigSession, 0)
-	c.registered("notifications.test.absence.retired")
-	c.retired()
-	clock.advance(73 * time.Hour)
-	attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}), c.ctx)
-	if err := attempt.Collect(testnats.Context(t)); err != nil {
-		t.Fatal(err)
+	for _, unlisted := range []bool{false, true} {
+		name := "listed"
+		if unlisted {
+			name = "unlisted"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, rigConfig{})
+			clock := &collectionClock{}
+			a := r.start("a", 0, replicaConfig{now: clock.now})
+			c := r.contextOf(1, rigSession, 0)
+			c.registered("notifications.test.absence.retired")
+			c.retired()
+			clock.advance(73 * time.Hour)
+			attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}), c.ctx)
+			if err := attempt.Collect(testnats.Context(t)); err != nil {
+				t.Fatal(err)
+			}
+			collected := r.writer.Head(c.sid, c.ctx)
+			if collected.Value == nil || collected.Value.Collect == nil {
+				t.Fatalf("the collection left the head %+v, want its collection record", collected)
+			}
+			r.writer.Landed(c.sid, c.ctx, collected.Revision)
+			key := orphanText(t, r, c.ctx, "notifications.test.absence.stored.after.the.scan")
+			subject := "$KV." + native.ContextRecordsBucket + "." + key
+			var failed atomic.Pointer[error]
+			var missed atomic.Int64
+			_, persisting := keyMisses(t, a.service)
+			_, restore := keySeam(t, a, catchuptest.ContextRecordsStream, subject, nil, func(n int64, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+				if unlisted && n > 1 {
+					return leader()
+				}
+				missed.Add(1)
+				if unlisted {
+					if err := purgeKey(testwait.Context(t), r, catchuptest.ContextRecordsStream, subject); err != nil {
+						failed.Store(&err)
+						return bus.SubjectMessage{}, err
+					}
+				}
+				return bus.SubjectMessage{}, bus.ErrNoMessage
+			})
+			err := attempt.DeleteHeads(testnats.Context(t))
+			restore()
+			if removeErr := failed.Load(); removeErr != nil {
+				t.Fatalf("take the key out of the index: %v", *removeErr)
+			}
+			if h := r.writer.Head(c.sid, c.ctx); h.Marker || h.Revision != collected.Revision {
+				t.Fatalf("the head delete whose read of a held key answered no message left the head %+v, want the collection record at %d", h, collected.Revision)
+			}
+			_, nowPersisting := keyMisses(t, a.service)
+			if unlisted {
+				if err != nil || missed.Load() != 1 || nowPersisting != persisting {
+					t.Errorf("the head delete whose key left the index at its read answered %v after %d reads, counting %d persisting misses; want the head kept with no error, counting none", err, missed.Load(), nowPersisting-persisting)
+				}
+				return
+			}
+			if !catchup.ReadMissPersistingForTest(err) || missed.Load() != 2 || nowPersisting-persisting != 1 {
+				t.Errorf("the head delete whose read of a listed key missed twice answered %v after %d reads, counting %d persisting misses; want the persisting miss after two reads, counting 1", err, missed.Load(), nowPersisting-persisting)
+			}
+			collectionPresent(t, r, key)
+		})
 	}
-	collected := r.writer.Head(c.sid, c.ctx)
-	if collected.Value == nil || collected.Value.Collect == nil {
-		t.Fatalf("the collection left the head %+v, want its collection record", collected)
-	}
-	r.writer.Landed(c.sid, c.ctx, collected.Revision)
-	key := orphanText(t, r, c.ctx, "notifications.test.absence.stored.after.the.scan")
-	missed, _ := missPinnedReads(t, a, func(read bus.StreamRead) bool {
-		return read.Stream == catchuptest.ContextRecordsStream && read.Subject == "$KV."+native.ContextRecordsBucket+"."+key
-	})
-	if err := attempt.DeleteHeads(testnats.Context(t)); err != nil {
-		t.Fatal(err)
-	}
-	if missed.Load() == 0 {
-		t.Fatal("the head delete read none of the key stored after the scan")
-	}
-	if h := r.writer.Head(c.sid, c.ctx); h.Marker || h.Revision != collected.Revision {
-		t.Fatalf("the head delete whose read of a held key answered no message left the head %+v, want the collection record at %d", h, collected.Revision)
-	}
-	collectionPresent(t, r, key)
 }

@@ -273,6 +273,18 @@ func landSync(t *testing.T, r *rig) {
 	})
 }
 
+// awaitSyncLanded waits until ENVOY_NOTIFICATIONS holds the record of the newest put of h.sync, as
+// a tail check's retry needs after its replica's shared sync over a wildcard with no current-epoch
+// record.
+func awaitSyncLanded(t *testing.T, r *rig) {
+	t.Helper()
+	put := syncPut(t, r)
+	testwait.Until(t, "the newest sync's record to land", func() (uint64, bool) {
+		sourced := sourcedSync(t, r)
+		return sourced, sourced >= put
+	})
+}
+
 // registrationAnswers sends c's registration again under its own change id, as a library retries one
 // whose answer was lost, and a registration of the same accepted set under a new change id, and fails
 // t unless each answers registration's change at pair, with seq that pair's sequence, and commits
@@ -394,8 +406,10 @@ func TestEveryReaderAnswersEachResolutionCaseThatIsUnknown(t *testing.T) {
 // unavailable with its retry, writes no confirmation and no witness record, nothing but the landing
 // wait's sync, and writes no position. Each of the four unknown histories gives the tail check the
 // unknown challenge whose binding names the head as it stands and refuses both reads unknown, with
-// no write but that sync. The reads come after the tail check, whose sync proves the landing of a
-// head whose records have all expired, since a read proves it by reads alone.
+// no write but that sync. The reads come after the tail check, since a read proves landing by reads
+// alone. Once every record has expired, the restarted replica's first tail check meets a wildcard
+// with no record, answers unavailable and puts its replica's sync, and its retry once that sync
+// lands answers the pair.
 func everyReaderAnswers(t *testing.T, cases []resolutionCase) {
 	for _, row := range cases {
 		firstReaderWrites := false
@@ -465,6 +479,8 @@ func everyReaderAnswers(t *testing.T, cases []resolutionCase) {
 				}
 				r.start("restarted", 1, recoveryReplicaConfig())
 				what := "the restarted tail check of " + row.name + " after every record expired"
+				tailUnavailable(t, what+" before its replica's sync lands", c.tailCheck())
+				awaitSyncLanded(t, r)
 				answersRegistration(t, what, registeredTail(t, what, c.tailCheck()).Registration, prior, pair, prior.Watermark.Seq, prior.Watermark.At)
 				for _, read := range readersOf(t, r, n) {
 					what := "the restarted " + read.name + " of " + row.name
@@ -522,7 +538,10 @@ func everyReaderAnswers(t *testing.T, cases []resolutionCase) {
 // a restore of the bucket that writes the loss mark on a registration no reader confirmed
 // (restoredHeadHistory), the tail check answers a challenge that binds the head, retired naming the
 // retirement record's seq and stream or unknown, and the merged read and the stored read are
-// refused, retired naming that seq or unknown; none writes anything but the landing wait's sync.
+// refused, retired naming that seq or unknown; none writes anything but the landing wait's sync. The
+// restore's loss mark lies above the bucket's restored_through and the new epoch's source is paused,
+// so no read proves it: the first tail check answers unavailable and puts its replica's sync, and
+// once the source resumes and that sync's record lands, the next answers the challenge.
 func TestNoReaderConfirmsOrWritesAWitnessOnARetiredOrLostHead(t *testing.T) {
 	over24d := func(t *testing.T, state func(v *listenerwire.CatchupContextHead)) (*rig, *contextClient, uint64) {
 		r := newRig(t, rigConfig{})
@@ -535,6 +554,7 @@ func TestNoReaderConfirmsOrWritesAWitnessOnARetiredOrLostHead(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		retired bool
+		paused  bool
 		build   func(t *testing.T) (*rig, *contextClient, uint64)
 	}{
 		{name: "(24d) retired", retired: true, build: func(t *testing.T) (*rig, *contextClient, uint64) {
@@ -546,7 +566,7 @@ func TestNoReaderConfirmsOrWritesAWitnessOnARetiredOrLostHead(t *testing.T) {
 		{name: "(24d) lost", build: func(t *testing.T) (*rig, *contextClient, uint64) {
 			return over24d(t, func(v *listenerwire.CatchupContextHead) { v.Lost = listenerwire.CatchupLostKept })
 		}},
-		{name: "(24j) a restore of the bucket with its loss mark", build: func(t *testing.T) (*rig, *contextClient, uint64) {
+		{name: "(24j) a restore of the bucket with its loss mark", paused: true, build: func(t *testing.T) (*rig, *contextClient, uint64) {
 			r, c := restoredHeadHistory(t, true)
 			return r, c, 0
 		}},
@@ -559,6 +579,15 @@ func TestNoReaderConfirmsOrWritesAWitnessOnARetiredOrLostHead(t *testing.T) {
 			reason := native.ContextChallengeUnknown
 			if row.retired {
 				reason = native.ContextChallengeRetired
+			}
+			if row.paused {
+				tailUnavailable(t, what+" while the new epoch's source is paused", c.tailCheck())
+				resumed := r.streamInfo(bus.Stream).State.LastSeq
+				resumeHeadSource(t, r, 2)
+				testwait.Until(t, "the new epoch's record of the tail check's sync", func() (uint64, bool) {
+					msg, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), bus.Stream, native.ContextSyncSubject)
+					return msg.Sequence, err == nil && msg.Sequence > resumed
+				})
 			}
 			challenge := tailChallenge(t, what, reason, c.tailCheck())
 			bindsHead(t, r, c, what, challenge)
@@ -584,19 +613,22 @@ func TestNoReaderConfirmsOrWritesAWitnessOnARetiredOrLostHead(t *testing.T) {
 // whose own record has left ENVOY_NOTIFICATIONS, and a retired head a collection has deleted. At a
 // replica clock past the deletion age, so every key the context holds is old enough for a
 // collection, each tail check answers the unknown challenge that binds the head, and leaves the head
-// key and the topic's text as they were, with no write but the landing wait's sync.
+// key and the topic's text as they were, with no write but the landing wait's sync. Where the
+// retirement's own record has left, every record of the bucket's source has, so the first tail check
+// answers unavailable and puts its replica's sync, and its retry once that sync lands answers.
 func TestATailCheckAnswersUnknownAndCollectsNothingAfterEachRetirementOf25g(t *testing.T) {
 	for _, row := range []struct {
-		name  string
-		build func(t *testing.T, r *rig, c *contextClient)
+		name    string
+		expired bool
+		build   func(t *testing.T, r *rig, c *contextClient)
 	}{
-		{"a retirement over a registration that resolves unknown", retiredOverUnresolved},
-		{"a retirement whose own record has left ENVOY_NOTIFICATIONS", func(t *testing.T, r *rig, c *contextClient) {
+		{"a retirement over a registration that resolves unknown", false, retiredOverUnresolved},
+		{"a retirement whose own record has left ENVOY_NOTIFICATIONS", true, func(t *testing.T, r *rig, c *contextClient) {
 			c.registered(alphaTopic)
 			c.retired()
 			(resolutionState{c: c, expireThrough: r.streamInfo(bus.Stream).State.LastSeq}).expireRecords(t, r)
 		}},
-		{"a retired head a collection has deleted", func(t *testing.T, r *rig, c *contextClient) {
+		{"a retired head a collection has deleted", false, func(t *testing.T, r *rig, c *contextClient) {
 			c.registered(alphaTopic)
 			c.retired()
 			forgetContextKey(t, r, catchuptest.HeadKey(t, c.sid, c.ctx))
@@ -613,6 +645,10 @@ func TestATailCheckAnswersUnknownAndCollectsNothingAfterEachRetirementOf25g(t *t
 			textBefore, textHeld := collectionKey(t, r, text)
 			revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 			what := "the tail check after " + row.name
+			if row.expired {
+				tailUnavailable(t, what+" before its replica's sync lands", c.tailCheck())
+				awaitSyncLanded(t, r)
+			}
 			bindsHead(t, r, c, what, tailChallenge(t, what, native.ContextChallengeUnknown, c.tailCheck()))
 			committedNothing(t, r, c, what, revision, before)
 			if textAfter, held := collectionKey(t, r, text); held != textHeld || textAfter.Sequence != textBefore.Sequence {
@@ -624,9 +660,10 @@ func TestATailCheckAnswersUnknownAndCollectsNothingAfterEachRetirementOf25g(t *t
 
 // A tail check over an unconfirmed head whose registration resolves unknown writes no confirmation
 // ((25m)'s tail half): the head names no position, a witness under an identity no recorded restore
-// reaches, and every record of its subject has expired. The tail check classifies before any write,
-// answers the unknown challenge that binds the head, and writes nothing but the landing wait's
-// sync, so the registration stays unconfirmed.
+// reaches, and every record of its subject has expired. The tail check classifies before any write:
+// the first meets a wildcard with no record, answers unavailable and puts its replica's sync, and
+// its retry once that sync lands answers the unknown challenge that binds the head. Neither writes
+// anything but that sync, so the registration stays unconfirmed.
 func TestATailCheckOverAnUnconfirmedUnknownHeadWritesNoConfirmation(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	c := r.contextOf(1, rigSession, 0)
@@ -639,6 +676,8 @@ func TestATailCheckOverAnUnconfirmedUnknownHeadWritesNoConfirmation(t *testing.T
 	r.start("a", 0, replicaConfig{})
 	before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 	const what = "the tail check of the unconfirmed head that resolves unknown"
+	tailUnavailable(t, what+" before its replica's sync lands", c.tailCheck())
+	awaitSyncLanded(t, r)
 	bindsHead(t, r, c, what, tailChallenge(t, what, native.ContextChallengeUnknown, c.tailCheck()))
 	committedNothing(t, r, c, what, revision, before)
 	if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Registration.ContextRetirementPair != nil {
@@ -653,8 +692,8 @@ func TestATailCheckOverAnUnconfirmedUnknownHeadWritesNoConfirmation(t *testing.T
 // identity's revision written as the revision it names, and the retirement's record expires too.
 // Its registration holds neither a witness nor a birth pair, so it resolves by the fifth row's fourth
 // way once the bucket's source holds a current record: the first tail check meets a source that
-// holds none and answers unavailable, its landing wait storing h.sync, and the next answers the
-// unknown challenge, with no write but the landing wait's sync and no confirmation. The
+// holds none, answers unavailable at once and puts its replica's sync, and once that sync lands the
+// next answers the unknown challenge, with no write but that sync and no confirmation. The
 // registration sent again without acknowledges commits nothing, and only the registration sent with
 // acknowledges equal to the tail check's binding in every field but at commits.
 func TestATailCheckOverARetirementOfAnExpiredUnconfirmedRegistrationAnswersUnknown(t *testing.T) {
@@ -675,6 +714,7 @@ func TestATailCheckOverARetirementOfAnExpiredUnconfirmedRegistrationAnswersUnkno
 	if syncPut(t, r) <= before {
 		t.Fatalf("%s over a source that holds no record stored no h.sync", what)
 	}
+	awaitSyncLanded(t, r)
 	from := time.Now()
 	answer := c.tailCheck()
 	challenge := tailChallenge(t, what, native.ContextChallengeUnknown, answer)
@@ -797,7 +837,9 @@ func restoreBucketFrom(t *testing.T, r *rig, c *contextClient, s bucketSnapshot)
 // the witness decides. A restored head that holds its registration's first physical record, with
 // null revisions, whose newest record before the restore is its collection record with those
 // revisions written and collect added, is proved unchanged ((24i)): no loss mark is written and the
-// tail check answers the registration's own record.
+// tail check answers the registration's own record. A loss mark lies above the bucket's
+// restored_through and lands only by the new epoch's record of it, so a test-written sync lands
+// before each tail check: the tail check then proves every restored write by reads alone.
 func TestARestoreOfTheBucketWritesTheLossMarkItsComparisonCallsFor(t *testing.T) {
 	witnessed := func(t *testing.T, r *rig, c *contextClient) native.ContextRetirementPair {
 		t.Helper()
@@ -842,6 +884,7 @@ func TestARestoreOfTheBucketWritesTheLossMarkItsComparisonCallsFor(t *testing.T)
 			r := newRig(t, rigConfig{})
 			c, s, pair := row.build(t, r)
 			restoreBucketFrom(t, r, c, s)
+			landSync(t, r)
 			r.start("after-restore", 1, recoveryReplicaConfig())
 			what := "the tail check after the restore from " + row.name
 			answer := c.tailCheck()
