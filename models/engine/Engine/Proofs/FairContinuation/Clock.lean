@@ -24,9 +24,32 @@ private theorem tickTiming (s : RuleRunner.State) (rules : Rules) (quiet : s.nat
   · split <;> trivial
   · exact ⟨by simp [RuleRunner.Rules.allowsNormal, quiet], trivial⟩
 
-private theorem normal (s : RuleRunner.State) (rules : Rules) (quiet : s.native.pendingInput = none) (e) :
-    RuleRunner.NativeUrgency.permits rules s e :=
-  Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))
+private theorem normal (s : RuleRunner.State) (rules : Rules) (quiet : s.native.pendingInput = none)
+    (e : RuleRunner.Event) (ordinary : ∀ id, e ≠ .redeliverReady id) :
+    RuleRunner.NativeUrgency.permits rules s e := by
+  unfold RuleRunner.NativeUrgency.permits
+  split
+  · split
+    · exact (ordinary _ rfl).elim
+    · exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))
+  · exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))
+
+private theorem permitsHandler (s : RuleRunner.State) (rules : Rules) {e : RuleRunner.Event}
+    (item : RuleRunner.Ingress) (buffered : s.native.pendingInput = some item)
+    (handler : RuleRunner.NativeUrgency.handles item e) :
+    RuleRunner.NativeUrgency.permits rules s e := by
+  have ordinary : s.native.limits = none ∨ rules.allowsNormal s.native ∨
+      ∃ item, s.native.pendingInput = some item ∧ RuleRunner.NativeUrgency.handles item e :=
+    Or.inr (Or.inr ⟨item, buffered, handler⟩)
+  unfold RuleRunner.NativeUrgency.permits
+  split
+  · cases item with
+    | ready id => rcases handler with rfl | rfl | rfl <;> exact ordinary
+    | stopFeed stop =>
+      change e = .applyStop stop at handler
+      subst e
+      exact ordinary
+  · exact ordinary
 
 /-- These moves consume no new external input. An urgent handler only
 handles the item already present in the input buffer. -/
@@ -52,7 +75,7 @@ theorem coherentLocalClockAction (rules : Rules) (s : RuleRunner.State) (sender 
   cases buffered : s.native.pendingInput with
   | some item =>
     obtain ⟨e, t, handles, step, _, _⟩ := RuleRunner.NativeUrgency.sameItemExit (rules := rules) s item buffered
-    exact finish step (.finishInput item buffered handles) (Or.inr (Or.inr ⟨item, buffered, handles⟩))
+    exact finish step (.finishInput item buffered handles) (permitsHandler s rules item buffered handles)
   | none =>
     have keptTick : s.keepsMode (afterTick s.fleet) := coherent
     cases tracked : s.gap with
@@ -61,7 +84,7 @@ theorem coherentLocalClockAction (rules : Rules) (s : RuleRunner.State) (sender 
         (RuleRunner.State.keepsModeAtOfKeepsMode keptTick) tracked
         trivial (Or.inr (by simp [ParentCapacityControls.removedRule]))
         (tickTiming s rules buffered) (tickDrain s rules)
-      exact finish edge .tick (normal s rules buffered _)
+      exact finish edge .tick (normal s rules buffered _ (by intro _ impossible; cases impossible))
     | some cursor =>
       cases online : cursor.connected with
       | false =>
@@ -72,7 +95,7 @@ theorem coherentLocalClockAction (rules : Rules) (s : RuleRunner.State) (sender 
           (RuleRunner.State.keepsModeAtOfKeepsMode coherent) trivial
           (by unfold RuleRunner.Rules.permitsNativeGap; split <;> trivial)
           (by unfold RuleRunner.Rules.permitsDrainGap; split <;> trivial)
-        exact finish edge (.reconnect _) (normal s rules buffered _)
+        exact finish edge (.reconnect _) (normal s rules buffered _ (by intro _ impossible; cases impossible))
       | true =>
         let prior := cursor.withFleet s.fleet
         have tick : GapControls.Step rules.gap prior .daemon (.fleet .tick)
@@ -91,7 +114,7 @@ theorem coherentLocalClockAction (rules : Rules) (s : RuleRunner.State) (sender 
         have edge := RuleRunner.Step.gap (rules := rules) s tracked tick
           (RuleRunner.State.keepsModeAtOfKeepsMode keptTick)
           (Or.inr (by simp [ParentCapacityControls.removedRule])) schedule drain
-        exact finish edge .trackedTick (normal s rules buffered _)
+        exact finish edge .trackedTick (normal s rules buffered _ (by intro _ impossible; cases impossible))
 
 #print axioms coherentLocalClockAction
 
