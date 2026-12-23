@@ -20,7 +20,7 @@ exports_files(
 genrule(
     name = "typescript",
     srcs = ["@bun_deps//:node_modules/typescript/lib/typescript.js"],
-    outs = ["typescript.js"],
+    outs = ["typescript.cjs"],
     cmd = "cp -L $< $@",
     visibility = ["//visibility:public"],
 )

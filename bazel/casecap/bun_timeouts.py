@@ -83,12 +83,12 @@ def parse_sources(sources, compiler):
 
 def timeout_compiler():
     local = Path("node_modules/typescript/lib/typescript.js")
-    if local.is_file():
+    if os.environ.get("GITHUB_ACTIONS") != "true" and local.is_file():
         return local.resolve()
     bazel = os.environ.get("BAZEL", "bazel")
     subprocess.run([bazel, "build", "//bazel/bun:typescript"], check=True, stdout=sys.stderr)
     output = subprocess.check_output([bazel, "info", "bazel-bin"], text=True).strip()
-    return Path(output) / "bazel/bun/typescript.js"
+    return Path(output) / "bazel/bun/typescript.cjs"
 
 
 def tracked_files(base=None):
