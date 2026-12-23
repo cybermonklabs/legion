@@ -20,7 +20,14 @@ private theorem drainFleetFrame {s t f next p e} (move : NativeDrain.Step s f p 
 
 private theorem trainFleetFrame {s t f next p e} (move : NativeFinalization.Step s f p e t next)
     (fact : FleetFact) (other : p ≠ fact.owner) : next.read fact = f.read fact := by
-  cases move <;> first
+  cases move <;> try rfl
+  case record key result x found outcome fresh =>
+    by_cases selected : s.selected (key.issue, key.pr) = some key.revision
+    · simp only [NativeFinalization.recordFleet, ite_eq_left selected]
+      cases fact <;> first | rfl | exact (other rfl).elim | next field =>
+        cases field <;> first | rfl | exact (other rfl).elim
+    · simp [NativeFinalization.recordFleet, selected]
+  all_goals first
   | rfl
   | (cases fact <;> first | rfl | exact (other rfl).elim | next field =>
       cases field <;> first | rfl | exact (other rfl).elim)
@@ -32,8 +39,7 @@ private theorem dutyFleetFrame {s t f next z z' p e} (move : NativeDuties.Step s
     cases ‹NativeDuties.Duty› <;>
       (cases fact <;> first | rfl | exact (other rfl).elim)
   case finalized =>
-    rename_i key result owed after x found recorded fresh
-    refine Eq.trans ?_ (trainFleetFrame recorded fact other)
+    refine Eq.trans ?_ (trainFleetFrame (by assumption) fact other)
     cases fact <;> first | rfl | exact (other rfl).elim | next field =>
       cases field <;> first | rfl | exact (other rfl).elim
   all_goals
@@ -61,8 +67,9 @@ private theorem modeFleetFrame (s : RuleRunner.State) (i : IssueId) {t p e}
       funext j
       by_cases h : j = i
       · subst j
-        simp only [if_pos rfl, rowAt, Option.map_some, epoch, ← stamp, RuleRunner.modeIsA2, phase, ← mode]
-      · simp only [if_neg h]
+        simp only [ite_eq_left (rfl : i = i), rowAt, Option.map_some, epoch, ← stamp,
+          show RuleRunner.modeIsA2 t = RuleRunner.modeIsA2 s.mode by unfold RuleRunner.modeIsA2; rw [phase], ← mode]
+      · exact ite_eq_right h
 
 private theorem fleetOwnership {s t : RuleRunner.State} {p e} (move : RuleRunner.Step Original s p e t)
     (fact : FleetFact) (other : p ≠ fact.owner) : t.fleet.read fact = s.fleet.read fact := by
@@ -84,7 +91,13 @@ private theorem fleetOwnership {s t : RuleRunner.State} {p e} (move : RuleRunner
     · exact observationFrame observed fact other
   case acceptReady =>
     cases fact
-    case core f => exact everyWriteUsesFactOwner (by assumption) f other
+    case core f =>
+      unfold TimedFleet.State.read NativeTiming.acceptReady
+      split
+      · cases f <;> first
+        | exact (other rfl).elim
+        | exact everyWriteUsesFactOwner (by assumption) _ other
+      · exact everyWriteUsesFactOwner (by assumption) f other
     all_goals first | rfl | exact (other rfl).elim
   case applyStop =>
     cases fact <;> first | rfl | exact (other rfl).elim | next f =>
@@ -158,24 +171,25 @@ private theorem modeEffectOwner {s t p e} (move : OpaqueModeDrain.Step .original
       · exact (changed (by simp [OpaqueModeDrain.State.recordCommit, put, eq])).elim
 
 private theorem laneFrames {s t p e} (move : RuleRunner.Step Original s p e t) : LaneFrames s t p e := by
-  cases move <;> try (simp [LaneFrames]; done)
+  cases move
   case mode =>
     expose_names
     obtain ⟨queue, commit⟩ := modeEffectOwner move
     have control := modeControlFrame move
-    have landing : t.landed ≠ s.mode.landed → ∃ id, RuleRunner.Event.mode e = .mode (.landAuthorizedMerge id) ∧ p = .agent := by
+    have landing : t.landed ≠ s.mode.landed → ∃ id, e = .landAuthorizedMerge id ∧ p = .agent := by
       cases move <;> first | exact fun bad => (bad rfl).elim | exact fun _ => ⟨_, rfl, rfl⟩
-    cases gap : s.gap <;> simp [LaneFrames, gap, control, queue, commit, landing]
+    cases gap : s.gap <;> simp [LaneFrames, gap] <;> grind
   case gap =>
     expose_names
     cases move <;> simp [LaneFrames, tracked, GapControls.State.afterFleet, GapControls.State.reconcile,
       GapControls.State.cursor, GapControls.Cursor.withFleet] <;> grind
   case request =>
     expose_names
-    cases move <;> simp [LaneFrames, tracked, RequestTransport.Cursor.retryValid] <;> grind
+    cases move <;> simp [LaneFrames, tracked] <;> grind
   case drain =>
     expose_names
-    cases marked : s.gap <;> simp [LaneFrames, marked]
+    cases marked : s.gap <;> simp [LaneFrames, marked] <;> grind
+  all_goals simp [LaneFrames] <;> grind
 
 theorem singleOwner (r : Runner Original) : singleOwnership r := by
   intro n
@@ -189,7 +203,7 @@ theorem singleOwner (r : Runner Original) : singleOwnership r := by
   | some action =>
     obtain ⟨label, same, _⟩ := (r.senderMoveAt n action).mp tag
     rw [same, label]
-    simp
+    simp <;> grind
 
 theorem r9Ownership : R9Ownership := fun r _ _ _ _ => singleOwner r
 
