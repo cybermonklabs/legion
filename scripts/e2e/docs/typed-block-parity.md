@@ -34,7 +34,6 @@ Each item below names an input and its default, then what it means.
 - `TYPED_BLOCK_PARITY_EVIDENCE_DIR` — unset
 
   the directory that keeps `record.json`, the driver's record of every row, and `logs/dispatch.log`, the server's log.
-  `.github/workflows/e2e.yaml` sets it to the directory its upload step takes, as the row's `evidence_variable` names it.
   Unset, the run's work directory keeps both
 
 The script drops every inherited `DISPATCH_*`, `ENVOY_*` and `NATS_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.

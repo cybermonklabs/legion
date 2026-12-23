@@ -193,74 +193,10 @@ require (
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 )
 
-// The fork of ygo keeps the upstream module path. Consume its published tag through a remote
-// versioned replacement. Releases are cut on cybermonklabs/ygo with knives as
-// release/v1.55.1/<date> on the v1.55.1 series, each tagged v1.55.1-legion.<n>, and never on a
-// personal account. RELEASE_NOTES.md in the tagged fork lists the current members and describes
-// their features.
-//
-// This fork requires github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4 (the fix
-// for GO-2026-6278), so the replacement below holds it even though require selects a later version.
-// A later gorilla version causes ygo's closing handshake to end on a reset (see the fork's
-// RELEASE_NOTES.md).
-//
-// Runtime constraints relied on by Dispatch:
-// - A commit never waits on a room's persistence worker while that worker runs; an update that
-//   cannot pass at once queues for a feeder, and a wait on that queue covers only earlier work.
-// - A room answers a SyncStep1 in Update frames of about 64 KiB and then a SyncStep2
-//   (stateFrameBytes), which the document sockets' bounds weigh
-//   (internal/dispatch/docs/write_queue.go) and the test peer passes frame by frame (docstest's
-//   Peer.Answers, from which AnswerDoc builds the state).
-// - After ygo writes a close frame for a cancel cause, it waits up to 5 s for the WebSocket
-//   closing handshake before closing the connection (closeHandshakeTimeout). When a queued-frame
-//   write fails while input is still accepted, ygo stops writing and keeps reading for at most
-//   5 s (failedWriteReadWait); failed close-frame writes close the connection immediately.
-// - Doc.SetJudgedOrigins applies only the origins it selects through a rollback journal and the
-//   document's apply check, whose ApplyView.Inserted names what the apply integrated under a
-//   parent, so a room judges a page's update by what it inserts
-//   (internal/dispatch/docs/page_update_check.go). Doc.SetGuardedParking keeps a judged apply's
-//   parked structs out of every state encode until a later commit supplies their predecessors;
-//   the landing is judged in its own transaction, reports what it dropped through
-//   Doc.OnGuardedRefused, reaches every peer once, and drains the ordinary parked structs it
-//   unblocked in its own commit. Server.OnRoomReady runs once persistence is registered, and a
-//   PeerClose's Stateless payload goes out before the refusal's SyncStatus and close.
-// - Under Server.AnswerOnceStored, a frame is answered 1 only once every commit the room made
-//   before the answer was decided is stored, numbered from the document's update log under its
-//   lock; a frame that only parks is answered as one that commits nothing. The update log also
-//   holds a commit whose observer events could not be built, marked LoggedUpdate.Unobserved: no
-//   OnUpdate runs for it, so the room's drain queues no store for it and fails the room
-//   (internal/dispatch/docs/websocket.go, classifyDrained).
-//
-// packages/daemon/go.mod, packages/envoy/infra/go.mod and tools/go.mod hold this replace for their
-// builds with no workspace; moving the fork's version changes all four lines: Go refuses a
-// workspace whose modules disagree on a replace.
 replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.26
 
-// The ygo fork's websocket version holds whatever another module of the root go.work requires (the
-// daemon's k8s.io/client-go requires a later one). The root go.work holds it for every build in the
-// workspace; this line holds it for a build with no workspace: the server image
-// (docker/Dockerfile copies no root go.work) and .github/scripts/build-envoy-command.sh's GOWORK=off
-// builds. The hold ends when a ygo fork release fixes the closing handshake for the later version.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 
-// nats-server from the nats-server fork's release release/v2.15/2026-12-21.1 (sjawhar/nats-server
-// 9e6ca93e: v2.15.4 with its interest-retention, file-store, WebSocket and monitoring fixes, bound
-// upstream), the release whose binary the nats-hub image (//bazel/images/nats-hub) runs: every
-// in-process server and the build below run it.
-// packages/daemon/go.mod and infra/go.mod hold the same line for their builds with no workspace,
-// and MODULE.bazel's nats_hub_server_linux_* archives are that release's binaries: move all of
-// them together. Go refuses a workspace whose modules disagree on a replace, and
-// //bazel/images/nats-hub:nats_hub_image_test fails where the three replaces disagree or the
-// image's server announces another commit.
 replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f
 
-// The nats-server built at this module's pin, here, with `GOWORK=off go build
-// github.com/nats-io/nats-server/v2`: by scripts/e2e/lib/nats-server.sh's build_nats_server (the e2e
-// scripts, the load test's stack and packages/claude-envoy/scripts/smoke-session-title.sh), the
-// natslive tests of infra/gcp and the build packages/envoy/scripts/clickhouse-identity-rig.sh
-// names for RIG_NATS_SERVER. The build reads the module the replace above names for the version the
-// require above names, the checksums of go.sum, and no list of versions from the module proxy (`go
-// install <package>@<version>` loads the newest release's go.mod, and fails while a release is on
-// the proxy and not yet in the checksum database). This directive keeps go mod tidy from dropping
-// a checksum the command's own imports need beyond the server package's.
 tool github.com/nats-io/nats-server/v2

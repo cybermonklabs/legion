@@ -4,8 +4,8 @@ load("//bazel/sh:defs.bzl", "harness_test")
 exports_files(
     [
         "bazel_patterns.py",
-        "cache-fill.sh",
         "ci-tools-excerpt.sh",
+        "fetch-main-history.sh",
     ],
     visibility = ["//visibility:public"],
 )
