@@ -23,21 +23,6 @@ import {
   SubscriptionRemovedEventPayloadSchema,
 } from "./dispatch-api";
 
-/**
- * What the inbound parsers accepted, refused and kept on the day the payload types were still
- * hand-written beside them, recorded frame by frame.
- *
- * The schemas below this comment are a copy of those parsers as they stood then, taken verbatim
- * from `dispatch-api.ts`. Every sample is parsed twice - once by the copy, once by the parser the
- * package exports today - and the two answers are compared: the same verdict, and, where both
- * accept, the same value. A bus frame is untrusted and retained for 72 hours, so a parser that
- * starts refusing a frame it used to keep, or that stops keeping a field, silently drops events
- * that are already on the wire; this test is what makes that a failure rather than a surprise.
- *
- * It is deliberately a copy and not an import: the point is to hold the old behaviour still while
- * the exported parsers are rewritten against the exact payload schemas.
- */
-
 const OldDispatchEventSchema = z.object({
   issue_key: z.string().nullable(),
   artifact_id: z.string().nullish(),
@@ -134,12 +119,6 @@ const oldAskEventPayloadFields = {
     .optional(),
   resolution: z
     .object({
-      // The three kinds the server wrote the day this copy was taken. No sample in this file
-      // resolves an ask with `declined`, and none carries the `dispatch_words` Dispatch writes
-      // beside one: this copy refuses that kind and strips those words, today's parser takes
-      // both, and a sample is only a sample here where the two read it alike. A person's
-      // decline is covered against today's parser in `dispatch-api.test.ts` ("parses an ask a
-      // person declined to answer, note and Dispatch's words apart").
       kind: z.enum(["retracted", "resolved", "withdrawn"]).optional(),
       reason: z.string().optional(),
       actor: z
@@ -379,14 +358,9 @@ const targetedDeliveryFixture = JSON.parse(
   await Bun.file(new URL("../fixtures/dispatch-targeted-delivery.json", import.meta.url)).text()
 ) as { readonly event: Frame; readonly delivery: Frame };
 
-/** The actor every recorded frame below was written by. */
 const USER = { kind: "user", id: "alice" };
 const SESSION = { kind: "session", id: "session-1" };
 
-/**
- * The frames the package's own tests read today: the targeted-delivery fixture and the literals
- * of `dispatch-api.test.ts`, each under the parser that test feeds it to.
- */
 const RECORDED: readonly Sample[] = [
   { parser: "event", name: "the targeted-delivery fixture", frame: targetedDeliveryFixture.event },
   {
@@ -939,17 +913,6 @@ const RECORDED: readonly Sample[] = [
   },
 ];
 
-/**
- * One whole frame per parser: every field both parsers declare, filled with a value each
- * accepts. The generated samples below are read off these, so a field added to a parser without
- * a value here is a field no generated sample covers.
- *
- * A field today's parser keeps and the copy above does not declare cannot take a value here at
- * all: the copy strips it, so the one frame would read two ways and every sample built from it
- * would be a disagreement. Those fields are covered where today's parser is read on its own, in
- * `dispatch-api.test.ts`; `resolution.dispatch_words` and the hand-on's `asked_of`,
- * `asked_of_by` and `asked_of_at` are the ask's fields that stand so today.
- */
 const WHOLE: Readonly<Record<ParserName, Frame>> = {
   artifactCreated: { artifact: { id: "artifact-1", slug: "spec", name: "spec.md" } },
   artifactHumanEdited: {
@@ -1200,12 +1163,6 @@ function generated(): Sample[] {
   return samples;
 }
 
-/**
- * Frames whose value the parsers take and the payload's exact type refuses: an ask kind or an
- * urgency the server no longer writes (JetStream keeps 72 hours of frames, so a renderer still
- * sees them), an actor kind that is none of the three, and an actor with no id. Each is the
- * reason its field stays an open string rather than an enum.
- */
 const LOOSER: readonly Sample[] = [
   {
     parser: "ask",
@@ -1278,7 +1235,6 @@ const LOOSER: readonly Sample[] = [
 
 const SAMPLES: readonly Sample[] = [...RECORDED, ...generated(), ...LOOSER];
 
-/** Where the two parsers disagree on `sample`, in words; empty when they agree. */
 function disagreement(sample: Sample): string | null {
   const old = OLD[sample.parser].safeParse(sample.frame);
   const now = NEW[sample.parser].safeParse(sample.frame);
