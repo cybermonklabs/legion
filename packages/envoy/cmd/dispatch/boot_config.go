@@ -60,7 +60,6 @@ type bootConfig struct {
 	NATSDisabled               bool
 	NATSReplicas               int
 	TestHooksEnabled           bool
-	// TestCutoverHoldDirectory lets the proof observe blocked reads while the cutover holds its lock.
 	TestCutoverHoldDirectory   string
 	BlockIndexTestWake         bool
 	CursorFillBatchSize        int

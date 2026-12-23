@@ -79,7 +79,6 @@ func (p *deliveryRankProof) scopeRefused() {
 	}
 }
 
-// makePrivateForDaemon keeps the browser owner as a separate control from the broker operator.
 func (r *rankProject) makePrivateForDaemon() {
 	r.t.Helper()
 	status, body := dispatchAnswerWith(r.t, r.baseURL, http.MethodGet, "/api/v1/whoami", nil, func(req *http.Request) {
@@ -90,8 +89,6 @@ func (r *rankProject) makePrivateForDaemon() {
 	}
 	path := "/api/v2/projects/" + r.cfg.Project + "/access/persons/" + url.PathEscape(scratchBrokerOperator)
 	dispatchCallAs(r.t, r.baseURL, http.MethodPut, path, nil, nil, asPerson)
-	// Grant access first so a running daemon never loses visibility. Dispatch cannot switch
-	// a project to private through the access route, so set visibility in the isolated store.
 	if _, err := r.board.pool.Exec(r.t.Context(), `update projects set visibility='private' where key=$1`, r.cfg.Project); err != nil {
 		r.t.Fatal(err)
 	}
@@ -106,7 +103,6 @@ func (p *deliveryRankProof) scopeHidden() {
 	e := a.file("Independent start", 2, nil)
 	hidden := q.file(hiddenTitle, 2, map[string]any{"blocked_by": []string{d.Key}})
 	board.order(hidden, e, d)
-	// The daemon's person can see Q, so the negative read checks token scope, not membership.
 	q.makePrivateForDaemon()
 	const hiddenSeq = 800001123
 	if _, err := board.pool.Exec(p.t.Context(), `update issues set last_seq=$1 where key=$2`, hiddenSeq, hidden.Key); err != nil {

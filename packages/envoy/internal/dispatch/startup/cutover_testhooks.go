@@ -21,8 +21,6 @@ func announcementTimeout(dir string) time.Duration {
 	return statementTimeout
 }
 
-// holdRankCutover gives the proof a chance to observe the earlier reader waiting on the
-// cutover's table lock. On failure, the announcement rolls back rather than passing the hold.
 func holdRankCutover(ctx context.Context, dir string) error {
 	if err := os.WriteFile(filepath.Join(dir, "arrived"), nil, 0o600); err != nil {
 		return fmt.Errorf("signal the delivery rank cutover hold: %w", err)
