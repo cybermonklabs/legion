@@ -19,7 +19,6 @@ ci_tools_excerpt(
 # airlock axioms script, the tool installer and the excerpt of the Quint row the validation reads
 # (:quint_pin_row). The stall-notice-envoy model's code paths are held by their packages' all_files.
 _MANIFEST_READS = [
-    ":dispatch_fence_manifest_paths",
     ":quint_pin_row",
     ":tree",
     "//.github/actions/install-model-tools:all_files",
@@ -30,6 +29,7 @@ _MANIFEST_READS = [
     "//packages/envoy/internal/dispatch/githubapp:all_files",
     "//packages/envoy/internal/fold:all_files",
     "//packages/envoy/internal/mergestate:all_files",
+    ":dispatch_fence_manifest_paths",
     "//packages/envoy/internal/webhook:all_files",
     "//packages/envoy/listenerwire/native:all_files",
     "//packages/envoy/modelreplay/deliverypromise:all_files",
