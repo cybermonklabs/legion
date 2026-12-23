@@ -92,6 +92,75 @@ func TestSessionListShowsStandingMarksAfterPresenceExpires(t *testing.T) {
 	check(path, read(path), "awake")
 }
 
+func TestDispatchRosterOnlyUsesScopeFromBrokerRegistrations(t *testing.T) {
+	t.Parallel()
+	d, _ := stalledSessionsRig(t)
+	register(t, d, "service", session.SessionEntry{MachineID: "test-machine"})
+	register(t, d, "unscoped", session.SessionEntry{MachineID: "test-machine", BrokerToken: true})
+	register(t, d, "scoped", session.SessionEntry{MachineID: "test-machine", BrokerToken: true, Projects: []string{"OUT"}})
+	handler := sessionsHandler(d.registry, d.sessions, nil, nil, sessionListingOptions{dispatchPrincipal: testDispatchPrincipal})
+	request := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request.WithContext(withVerifiedPrincipal(request.Context(), testDispatchPrincipal)))
+	var rows []listenerwire.SessionInfo
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &rows) != nil || len(rows) != 3 {
+		t.Fatalf("roster: %d %s", response.Code, response.Body.String())
+	}
+	if rows[0].SessionID != "scoped" || rows[0].Projects == nil || len(*rows[0].Projects) != 1 || (*rows[0].Projects)[0] != "OUT" {
+		t.Errorf("the scoped broker registration lost its projects: %s", response.Body.String())
+	}
+	if rows[1].SessionID != "service" || rows[1].Projects != nil {
+		t.Errorf("an unscoped service must not acquire a broker credential's empty project list: %s", response.Body.String())
+	}
+	if rows[2].SessionID != "unscoped" || rows[2].Projects == nil || len(*rows[2].Projects) != 0 {
+		t.Errorf("the broker registration with no projects must carry an explicit empty list: %s", response.Body.String())
+	}
+}
+
+func TestSuspendedRosterPreservesRegistrationAndSurvivesUnavailableMarks(t *testing.T) {
+	t.Parallel()
+	d, _ := stalledSessionsRig(t)
+	register(t, d, "session", session.SessionEntry{
+		MachineID: "test-machine", Title: "registered title", Dir: "/workspace",
+		Capabilities: []string{"steer"},
+	})
+	const stamp = "2026-12-22T08:09:10.123456789Z"
+	marks := fakeSessionMarks(t, map[string]string{
+		"session": `{"standing":{},"marked_at":"` + stamp + `","title":"mark title","visibility":{"projects":[]}}`,
+	})
+	bucketAvailable := true
+	handler := sessionsHandler(d.registry, d.sessions, nil, nil, sessionListingOptions{
+		marks: func(ctx context.Context, ids []string) ([]suspendedRegistration, error) {
+			if !bucketAvailable {
+				return nil, errors.New("marks unavailable")
+			}
+			return marks.read(ctx, ids)
+		},
+	})
+	read := func() listenerwire.SessionInfo {
+		t.Helper()
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/sessions?include=suspended", nil))
+		var rows []listenerwire.SessionInfo
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &rows) != nil || len(rows) != 1 {
+			t.Fatalf("roster: %d %s", response.Code, response.Body.String())
+		}
+		row := rows[0]
+		if row.Title != "registered title" || row.Dir != "/workspace" || row.MachineID != "test-machine" ||
+			len(row.Capabilities) != 1 || row.Capabilities[0] != "steer" || row.LastSeen == 0 {
+			t.Errorf("registration metadata lost: %+v", row)
+		}
+		return row
+	}
+	if row := read(); row.State != "suspended" || row.MarkedAt != stamp {
+		t.Errorf("marked registration: %+v", row)
+	}
+	bucketAvailable = false
+	if row := read(); row.State != "live" || row.MarkedAt != "" {
+		t.Errorf("registration without a readable marks bucket: %+v", row)
+	}
+}
+
 type sessionMarkFixture struct {
 	records map[string]string
 }

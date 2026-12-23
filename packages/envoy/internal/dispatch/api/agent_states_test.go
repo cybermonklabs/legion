@@ -142,6 +142,48 @@ func TestAgentsRosterHidesPrivateLiveAndSuspendedTitles(t *testing.T) {
 	}
 }
 
+func TestAgentReadsDiscardEndedMarksWithoutLosingHistory(t *testing.T) {
+	t.Parallel()
+	const stamp = "2026-12-22T08:09:10.123456789Z"
+	const id = "ses-suspend-accept"
+	const title = "marked-only-session-title"
+	rig := newStatesRig(t,
+		map[string]any{"session_id": id, "title": title, "projects": []string{}, "state": "suspended", "marked_at": stamp},
+		statesSession("ses-neighbor", statesSeen),
+	)
+	active := stamp
+	rig.served.deps.SessionSuspendedSince = func(context.Context, string) (string, error) { return active, nil }
+	states := []string{"/api/v1/agents/states?id=", "/api/v2/agents/states?id="}
+	known := []string{"/api/v1/agents/known?id=", "/api/v2/known-sessions?id="}
+	reads := []string{"/api/v1/agents"}
+	for _, prefix := range append(states, known...) {
+		reads = append(reads, prefix+id+"&id=ses-neighbor")
+	}
+	check := func(path string, showTitle, showID bool) {
+		t.Helper()
+		answer := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice")
+		body := answer.Body.String()
+		if answer.Code != http.StatusOK || strings.Contains(body, title) != showTitle ||
+			strings.Contains(body, id) != showID || !strings.Contains(body, "ses-neighbor") {
+			t.Errorf("%s: %d %s; want title=%t and marked ID=%t, with the ordinary neighbor", path, answer.Code, body, showTitle, showID)
+		}
+	}
+	for _, path := range reads {
+		check(path, true, true)
+	}
+	for _, value := range []string{"2026-12-22T10:11:12Z", ""} {
+		active = value
+		for _, path := range reads {
+			check(path, false, false)
+		}
+	}
+	seedExec(t, rig.served.deps.Store, "a historical conversation", `insert into messages (issue_key, author, body, target)
+		values (null, '{"kind":"user","id":"alice"}', 'Are you still there?', 'session:ses-suspend-accept')`)
+	for _, prefix := range known {
+		check(prefix+id+"&id=ses-neighbor", false, true)
+	}
+}
+
 // statesRig uses the stored roster rather than bypassing it. A listener change expires that
 // roster so the next read observes the change without waiting for routeRosterTTL.
 type statesRig struct {

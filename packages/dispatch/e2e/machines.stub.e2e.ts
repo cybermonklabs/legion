@@ -333,6 +333,9 @@ test.describe("@machines-honesty", () => {
     await expect(agentFilter(page, "machine")).toContainText("1");
     await expect(page.locator(`[data-agent-row="${scene.elsewhere}"]`)).toBeHidden();
     await expect(page.locator(`[data-agent-row="${scene.kubeOne}"]`)).toBeAttached();
+    const suspendedAgent = page.locator(`[data-agent-row="${honestyIds.kubeTwo}"]`);
+    await expect(suspendedAgent.getByTestId("agent-suspended")).toHaveText("Suspended");
+    await expect(suspendedAgent.locator('[data-state="running"]')).toHaveCount(0);
 
     markStands = false;
     await openMachine(page, host);

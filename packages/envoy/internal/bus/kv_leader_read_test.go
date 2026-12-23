@@ -35,6 +35,34 @@ func leaderReadBucket(t *testing.T, bucket string) (string, KeyValue) {
 	return uri, kv
 }
 
+func TestSessionMarkMustDecodeToDecideWhetherClaimIsHeld(t *testing.T) {
+	t.Parallel()
+	uri, kv := leaderReadBucket(t, "envoy_session_marks")
+	client, err := Connect([]string{uri})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+	const id = "test-session"
+	const stamp = "2026-12-22T08:09:10.123456789Z"
+	check := func(body, want string, unavailable bool) {
+		t.Helper()
+		if _, err := kv.Put("mark."+id, []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+		got, err := client.SessionSuspendedSince(ctx, id)
+		if got != want || (err != nil) != unavailable {
+			t.Errorf("%s: time = %q, err = %v; want %q, unavailable=%t", body, got, err, want, unavailable)
+		}
+	}
+	check(`{"state":{"standing":{}},"marked_at":"`+stamp+`"}`, stamp, false)
+	check(`{"state":{"standing":{},"ended":{}}}`, "", true)
+	check(`{"state":{"removing":{}}}`, "", true)
+	check(`{"state":{},"marked_at":"`+stamp+`"}`, "", true)
+	check(`{`, "", true)
+}
+
 // requestFor is the next message the subscription holds whose subject names stream, waited for up
 // to wait, and nil where none came: the requests of the other rows sharing this server, and of
 // this row's own setup, name another stream and are passed over. A row waiting for a request that
