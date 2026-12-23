@@ -59,6 +59,7 @@
       "INVALID_UTF8": 400,
       "NUL_CHARACTER": 400,
       "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "UNAUTHORIZED": 401
     }

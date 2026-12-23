@@ -758,8 +758,11 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 }
 
 func (route apiRoute) operationCodes() []apicode.Code {
+	// Every route can answer READ_ONLY_TOKEN: the limited-token gate (refuseLimitedToken) refuses
+	// the Legion publisher's credential on any route, and a read-only token on a row that writes or
+	// refuses it.
 	codes := slices.Concat(route.handlerRefusalCodes(),
-		[]apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8})
+		[]apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.ReadOnlyToken})
 	// The service-token gate in front of every route (decideServiceToken) answers a service-account
 	// token that no list admits, on a public route too.
 	if route.Auth == authPublic {
@@ -772,9 +775,6 @@ func (route apiRoute) operationCodes() []apicode.Code {
 		// ResultsScope (which no /api/v2 row states) nor CallerIntrospection (refuseLimitedToken).
 		if !route.ResultsScope {
 			codes = append(codes, apicode.ResultsOnlyToken)
-		}
-		if route.Read.Writes != readWritesNothing || route.Read.RefuseReadOnly {
-			codes = append(codes, apicode.ReadOnlyToken)
 		}
 		if route.Read.Writes == readWritesNothing && route.Read.AsOf == asOfNoHistory {
 			codes = append(codes, apicode.AsOfTokenNotServed)
