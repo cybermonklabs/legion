@@ -14,9 +14,13 @@ import (
 // chart takes a domain from a merge into the jetstream block (config.jetstream.merge) and from a
 // merge into the whole configuration (config.merge's jetstream), whose keys nats-server reads
 // without regard to case; a patch of either (config.patch, config.jetstream.patch), a merge that is
-// no map, and a template key ($tpl…) in a merge could set one too, and no value the hubs give uses
-// them, so each is refused as one the rule cannot read. Values with no config pass.
+// no map, and a template key ($tpl…) anywhere in the values (chartTemplateKey) could set one too,
+// and no value the hubs give uses them, so each is refused as one the rule cannot read. Values with
+// no config and no template key pass.
 func ChartJetStreamDomainRefusal(values map[string]any) error {
+	if err := chartTemplateKey(values, ""); err != nil {
+		return err
+	}
 	config, err := chartBlock(values, "config", "config")
 	if err != nil || config == nil {
 		return err
@@ -33,11 +37,11 @@ func ChartJetStreamDomainRefusal(values map[string]any) error {
 			return chartDomainErrorf(patch.path, "%s patches the nats configuration, which could set a JetStream domain the flow-control deny does not name; set no patch", patch.path)
 		}
 	}
-	jetstreamMerge, err := chartMerge(jetstream, "config.jetstream.merge")
+	jetstreamMerge, err := chartBlock(jetstream, "merge", "config.jetstream.merge")
 	if err != nil {
 		return err
 	}
-	configMerge, err := chartMerge(config, "config.merge")
+	configMerge, err := chartBlock(config, "merge", "config.merge")
 	if err != nil {
 		return err
 	}
@@ -88,19 +92,34 @@ func serverKeys(block map[string]any, key string) []string {
 	return keys
 }
 
-// chartMerge is block's merge (chartBlock), refused when one of its keys is a template, whose
-// result the rule cannot read.
-func chartMerge(block map[string]any, path string) (map[string]any, error) {
-	merge, err := chartBlock(block, "merge", path)
-	if err != nil {
-		return nil, err
-	}
-	for _, key := range slices.Sorted(maps.Keys(merge)) {
-		if strings.HasPrefix(key, "$tpl") {
-			return nil, chartDomainErrorf(path+"."+key, "%s.%s is a template, whose result the JetStream domain rule cannot read; merge plain values", path, key)
+// chartTemplateKey refuses a key of value, or of a map or list within it, that starts with $tpl,
+// at path: the first it meets, depth first in sorted key order. Before the bundled chart (2.15.1)
+// reads config, it runs each one-key $tplYaml or $tplYamlSpread map anywhere in its values as a
+// template over its whole context, and puts the result in the map's place or spreads it onto the
+// map's parent, the root included (templates/_helpers.tpl, tplYaml in _tplYaml.tpl).
+func chartTemplateKey(value any, path string) error {
+	switch value := value.(type) {
+	case map[string]any:
+		for _, key := range slices.Sorted(maps.Keys(value)) {
+			at := key
+			if path != "" {
+				at = path + "." + key
+			}
+			if strings.HasPrefix(key, "$tpl") {
+				return chartDomainErrorf(at, "%s is a template, whose result the JetStream domain rule cannot read; give plain values", at)
+			}
+			if err := chartTemplateKey(value[key], at); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for i, entry := range value {
+			if err := chartTemplateKey(entry, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+				return err
+			}
 		}
 	}
-	return merge, nil
+	return nil
 }
 
 // emptyChartValue reports whether value sets nothing: absent, or an empty list or map.
@@ -117,8 +136,9 @@ func emptyChartValue(value any) bool {
 }
 
 // ChartDomainError is a refusal of ChartJetStreamDomainRefusal: Path is the refused value's path in
-// the chart's values, each key as the values spell it. It is no InputError, since the component
-// builds those values itself: a refusal is a fault of its build, not of an input a user sets.
+// the chart's values, each key as the values spell it and a list's entry as [i]. It is no
+// InputError, since the component builds those values itself: a refusal is a fault of its build,
+// not of an input a user sets.
 type ChartDomainError struct {
 	Path string
 	Err  error

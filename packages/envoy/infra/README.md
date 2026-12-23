@@ -522,7 +522,8 @@ never echoing it.
 Before the chart registers, its values pass the JetStream domain rule
 (`core.ChartJetStreamDomainRefusal`): a value that could give the servers a JetStream domain, a
 domain in `config.jetstream.merge` or in `config.merge`'s `jetstream`, a `patch` of either block,
-or a value the rule cannot read, is refused, naming its path, and no chart registers. The
+a `$tpl…` template key anywhere in the values, which the chart runs before it reads `config`, or
+a value the rule cannot read, is refused, naming its path, and no chart registers. The
 flow-control deny names the domain token `_` that nats-server 2.15.4 writes for a server with no
 domain, so a server with a domain would answer flow control on a subject no deny names.
 
