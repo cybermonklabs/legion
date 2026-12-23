@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/pprof"
 	"slices"
 	"strings"
 	"testing"
@@ -442,6 +443,7 @@ func measureReadAndBlocksArms(t *testing.T, service *Service, serverURL, issueKe
 	}
 	afterBlocks := readHeapAlloc()
 	deltaBlocks = int64(afterBlocks) - int64(base)
+	heapProfileForScratch(t, docID, asks, "arm3")
 
 	peer.leave(t)
 	if err := service.Evict(context.Background(), docID); err != nil {
@@ -505,6 +507,7 @@ func measureEditedArm(t *testing.T, service *Service, serverURL, issueKey, docID
 
 	afterEdited := readHeapAlloc()
 	delta := int64(afterEdited) - int64(base)
+	heapProfileForScratch(t, docID, asks, "arm4")
 
 	peer.leave(t)
 	if err := service.Evict(ctx, docID); err != nil {
@@ -512,6 +515,23 @@ func measureEditedArm(t *testing.T, service *Service, serverURL, issueKey, docID
 	}
 	waitForNoLiveDocument(t, service, docID)
 	return delta, nextWeak
+}
+
+// SCRATCH: not for commit.
+func heapProfileForScratch(t *testing.T, docID string, asks int, arm string) {
+	dir := os.Getenv("ROOM_HEAP_PROFILE")
+	if dir == "" || asks < 2 {
+		return
+	}
+	runtime.GC()
+	f, err := os.Create(filepath.Join(dir, docID+"-"+arm+".heap"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := pprof.Lookup("heap").WriteTo(f, 0); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func checkBlocksRead(t *testing.T, service *Service, docID string) {
