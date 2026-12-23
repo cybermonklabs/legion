@@ -57,8 +57,9 @@ theorem Frame.tick (f : Frame) (rules : Rules) :
       (Or.inr (by simp [TimedFleet.ParentCapacityControls.removedRule])) ⟨trivial, trivial⟩ allowed
   have same : s.native.captureFleet s.fleet .tick t.fleet = t.native := by
     simp [s, t, Frame.state, RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet,
-      NativeDrain.captureBlank (e := .tick) .tick, NativeDuties.State.captureFleet, NativeChoice.observesFleet,
-      NativeTiming.meters]
+      NativeDrain.captureBlank (e := .tick) .tick, NativeDuties.State.captureFleet, NativeChoice.observesFleet]
+    funext id
+    rfl
   rw [same] at step
   exact step
 
