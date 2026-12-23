@@ -43,7 +43,10 @@ func TestAReopenedEarlierPullRequestOfAHeldParentsBranchLeavesItsMergeStanding(t
 	apply := applyFacts(t, pool, engine)
 	mustSpend(t, "the merge of #42", apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", Base: "main"}))
 	mustSpend(t, "the reopen of #41", apply("reopened-41", intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 41, Branch: claim.IssueBranch(key),
-		Base: "main", HeadSHA: "head-41", UpdatedAt: time.Now(), Reopened: true}))
+		Base: "main", HeadSHA: "head-41", UpdatedAt: stepClock.Add(time.Hour), Reopened: true}))
+	if pr := storedPullRequest(t, pool, "sjawhar/legion", 41); pr == nil || pr.State != record.PullRequestOpen {
+		t.Fatalf("premise: after its reopen sjawhar/legion#41 is %+v, want it recorded open", pr)
+	}
 	if pr := storedPullRequest(t, pool, "sjawhar/legion", 42); pr == nil || pr.State != record.PullRequestMerged || pr.MergeSHA != "merge-42" {
 		t.Fatalf("premise: after #41's reopen sjawhar/legion#42 is %+v, want it merged at merge-42", pr)
 	}

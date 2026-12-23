@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// DecodeEntry reads a stored record naming a key as the registration of the key it is stored
-// under only when it names that key, a machine, a registration time and its projects (the key
-// present, null or a list), and refuses every other such record with ErrEntryUnbound: one naming
-// another key, the empty key or null, and a session's own interest row, which names its key, its
-// machine and a time but no projects. A record naming no key is read as before, its entry naming
-// no key (SessionID empty), which the edge's scope test reads as no project's. A value that is not
-// JSON is the decode error itself, as it was before records named their key.
 func TestDecodeEntryReadsOnlyARecordBoundToItsKey(t *testing.T) {
 	t.Parallel()
 	updated := strconv.FormatInt(time.Now().UnixMilli(), 10)
@@ -31,8 +24,7 @@ func TestDecodeEntryReadsOnlyARecordBoundToItsKey(t *testing.T) {
 		unbound   bool
 		malformed bool
 		machine   string
-		// key is the SessionID the entry decodes with: "" for a record naming no key.
-		key string
+		key       string
 	}{
 		{name: "a record naming its key", value: `{"session_id":"ses_k","machine_id":"m","updated_at":` + updated + `,"projects":["PRIV"]}`, machine: "m", key: "ses_k"},
 		{name: "a record naming its key and null projects", value: `{"session_id":"ses_k","machine_id":"m","updated_at":` + updated + `,"projects":null}`, machine: "m", key: "ses_k"},
@@ -69,8 +61,6 @@ func TestDecodeEntryReadsOnlyARecordBoundToItsKey(t *testing.T) {
 	}
 }
 
-// putOlderBuildRecord stores at key the record a build that wrote no session id stores: a machine
-// and a registration time, and no key.
 func putOlderBuildRecord(t *testing.T, conn *natsgo.Conn, key string) {
 	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -90,11 +80,6 @@ func putOlderBuildRecord(t *testing.T, conn *natsgo.Conn, key string) {
 	}
 }
 
-// A record an older build wrote names no key, so a reader cannot tell it from a copy of another
-// session's record. Every registry reads it as its session's, as before, so a listener's sweeps,
-// reapers and role routes keep every session an earlier listener registered; its entry names no
-// key, which is what the edge's scope test (cmd/listener's edgeScope.shows) reads as no
-// project's. The control: a record this build wrote names its key.
 func TestARecordNamingNoKeyIsReadAsBeforeAndNamesNoKey(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -120,11 +105,6 @@ func TestARecordNamingNoKeyIsReadAsBeforeAndNamesNoKey(t *testing.T) {
 	}
 }
 
-// A1 and N1 at the store: the server answers a JetStream API request (a stream's info) and a pull
-// request (a 404 status with no data) onto two sessions' keys. The status answer is no JSON at
-// all, which the registry reads as no record. The info answer names no key, as an older build's
-// record does, so it is read as it always has been: a record naming no machine, no registration
-// time and no key, whose session is gone and of no project.
 func TestAJetStreamAnswerAndAnEmptyRecordReadAbsent(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -133,7 +113,6 @@ func TestAJetStreamAnswerAndAnEmptyRecordReadAbsent(t *testing.T) {
 		if err := registry.Put(key, SessionEntry{MachineID: "edge-a", Title: key, Projects: []string{"PRIV"}}); err != nil {
 			t.Fatalf("register %s: %v", key, err)
 		}
-		// The control: each reads live before the server writes over it.
 		if entry, err := registry.Refresh(context.Background(), key); err != nil || entry.MachineID != "edge-a" {
 			t.Fatalf("Refresh(%s) before the write = %+v, %v; want its record", key, entry, err)
 		}
@@ -154,9 +133,7 @@ func TestAJetStreamAnswerAndAnEmptyRecordReadAbsent(t *testing.T) {
 	}
 }
 
-// A newer build may add a field to the record. A reader that refused fields it does not know would
-// read every session that build registers as gone for the length of a rolling deploy, so a
-// record naming its key decodes live whatever else it carries.
+// If this test fails because it is brittle, delete it.
 func TestANewerBuildsFieldDoesNotHideARecord(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)

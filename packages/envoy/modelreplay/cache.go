@@ -26,8 +26,6 @@ import (
 // tests' fixtureenv.Guard environment cleanup.
 const TraceCacheEnv = "LEGION_TEST_MODEL_TRACE_CACHE"
 
-// cached serializes producers across processes and publishes, by rename, only a run whose
-// every trace decoded.
 func (q QuintRunner) cached(t testing.TB, cache string, opts RunOptions) []Trace {
 	t.Helper()
 	if err := os.MkdirAll(cache, 0o755); err != nil {
@@ -67,12 +65,6 @@ func (q QuintRunner) cached(t testing.TB, cache string, opts RunOptions) []Trace
 	return traces
 }
 
-// The lock file is stable: unlinking it would let callers lock different inodes. The wait ends
-// with the caller's test context, so a cancelled caller leaves it rather than waiting on a
-// producer that is still alive, and at the moment testwait gives up (the test binary's deadline
-// less its margin) at the latest: a caller inside its own test holds a context that ends only
-// once that test returns, which the call it is waiting in keeps it from doing, so that caller
-// would otherwise wait into go test's timeout panic instead of failing by name.
 func lockTraceCache(t testing.TB, lock *os.File) error {
 	t.Helper()
 	caller := t.Context()
@@ -82,8 +74,6 @@ func lockTraceCache(t testing.TB, lock *os.File) error {
 		defer cancel()
 		ctx = bound
 	}
-	// ended tells a caller that gave up on purpose, which reports its own cancellation, from a
-	// wait that ran out of time, which names the lock it waited for.
 	ended := func() error {
 		if errors.Is(caller.Err(), context.Canceled) {
 			return caller.Err()
@@ -97,7 +87,6 @@ func lockTraceCache(t testing.TB, lock *os.File) error {
 		}
 	}()
 	for {
-		// A free lock is taken even past the give-up moment: the bound ends a wait, not a call.
 		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
 			return nil
@@ -128,10 +117,8 @@ func hasTraces(dir string) bool {
 	return err == nil && len(files) > 0
 }
 
-// traceKey uses repository-relative paths so identical fault trees share an entry.
 func (q QuintRunner) traceKey(t testing.TB, cache string, opts RunOptions) (string, error) {
 	t.Helper()
-	// Only a key reads the executables, so a run without the cache reads neither.
 	q, err := q.withToolDigests()
 	if err != nil {
 		return "", err
@@ -160,19 +147,10 @@ func (q QuintRunner) traceKey(t testing.TB, cache string, opts RunOptions) (stri
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// source is a file the pinned parser reads for a model: its repository-relative name, which
-// identical fault trees share, and the digest of its contents.
 type source struct{ rel, digest string }
 
-// sourcesSuffix ends the name of a cache file holding a model's remembered source list.
 const sourcesSuffix = ".sources"
 
-// resolvedSources are the files the pinned parser reads for the main model, each with the digest
-// of its contents. Parsing costs about two seconds on the stall-notice model, so the list is
-// remembered beside the entries it keys, where every process of the run shares it, and the
-// parser runs again only once a file of the list has changed. The remembered list stays right
-// while they all hold their digests: Quint reads no file outside the list, and every path in it
-// is written as an import in one of them.
 func (q QuintRunner) resolvedSources(t testing.TB, cache, main string) ([]source, error) {
 	t.Helper()
 	path := filepath.Join(q.root, main)
@@ -211,9 +189,6 @@ func (q QuintRunner) resolvedSources(t testing.TB, cache, main string) ([]source
 	return sources, nil
 }
 
-// sourcesMemo names the memo of the sources main resolves to. Its name holds the main file's own
-// contents and the parser that read them, so an edit of the main file, or another Quint, reads
-// another memo; the digests in the memo cover the files that file imports.
 func (q QuintRunner) sourcesMemo(main string, content []byte) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "quint %s\nquint executable %s\nmain %s %d\n", q.version, q.binaryDigest, main, len(content))
@@ -221,8 +196,6 @@ func (q QuintRunner) sourcesMemo(main string, content []byte) string {
 	return hex.EncodeToString(h.Sum(nil)) + sourcesSuffix
 }
 
-// rememberedSources is the list memo holds, and whether every file of it still holds the contents
-// it was remembered with. A memo that is missing, unreadable or stale is no memo.
 func (q QuintRunner) rememberedSources(memo string) ([]source, bool) {
 	content, err := os.ReadFile(memo)
 	if err != nil || len(content) == 0 {
@@ -244,7 +217,6 @@ func (q QuintRunner) rememberedSources(memo string) ([]source, bool) {
 	return sources, true
 }
 
-// writeSourcesMemo publishes a memo by rename, so a caller in another process reads a whole list.
 func writeSourcesMemo(memo string, sources []source) error {
 	var text strings.Builder
 	for _, file := range sources {
@@ -274,9 +246,6 @@ func fileDigest(path string) (string, error) {
 	return hex.EncodeToString(digest[:]), nil
 }
 
-// quintSources reads the pinned parser's source map, not a second implementation of
-// Quint's comment, string, import, instance, and path-resolution grammar. It asks for the
-// source map alone: the intermediate representation is a 3 MB file this never reads.
 func (q QuintRunner) quintSources(t testing.TB, main string) ([]string, error) {
 	t.Helper()
 	sourceMap := filepath.Join(t.TempDir(), "sources.json")

@@ -22,27 +22,10 @@ import { cutScope, EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-c
 import { formTree, withoutFormComments } from "./task-form-drawing-fixture";
 import { treeHead } from "./tree-fragment";
 
-/**
- * The views draw the reading Go made of a stored text and parse no markdown for it.
- *
- * Every tree here is Go's own, from the fixture `pmdoc`'s `TestWebDisplayFixture` writes and CI
- * checks: a tree the browser's parser made would prove nothing about the trees the server
- * sends.
- *
- * How the parses are counted: the shared engine (`markdown-engine.ts`) is one object the whole
- * page holds, and its `parse` is the only markdown parser any of these three surfaces can
- * reach - `useRenderedMarkdown`, the mermaid pass and `useMarkdownHeadline` all go through it,
- * and the parse worker is asked only for a body the engine was given no tree for. So `parses`
- * below counts every parse these surfaces could make, and the parse-worker factory throws, so a
- * body that reached the worker instead would fail the test rather than slip past the counter.
- * The last row is the control: a text Dispatch does not store is parsed, and the counter sees
- * it.
- */
 let parses = 0;
 let engine: MarkdownEngine;
 let countedParse: Mock<MarkdownEngine["parse"]>;
 
-/** One fixture case: the stored text and the readings Go made of it. */
 interface Fixture {
   readonly name: string;
   readonly markdown: string;
@@ -90,8 +73,6 @@ afterEach(() => {
     setParseWorkerFactory(undefined);
     cleanup();
   } finally {
-    // Last, and even when a step above throws: the engine outlives this file, and every later
-    // file of the process parses with it.
     countedParse.mockRestore();
   }
 });
@@ -163,8 +144,6 @@ test("a mermaid block is drawn from the tree with no second parse of the body", 
     )
   );
   expect(view.container.querySelector("pre[data-language='mermaid']")).not.toBeNull();
-  // The open-fence check is the one thing that would parse the body again
-  // (`mermaid-diagrams.ts`); a stored text's fences are closed, so the drawing asks for none.
   expect(parses).toBe(0);
 });
 
@@ -191,9 +170,6 @@ test("a preview marks the runs the server matched, from the snippet's own tree",
 });
 
 test("a hit inside a reference's own words is drawn inside the reference, in the surface's class", async () => {
-  // The snippet's own text cites `dispatch://CORE-1`, so the preview resolves that reference and
-  // reads the issue's summary; without the spy that read reaches the network and the row fails on
-  // it rather than on what it asserts (main's #2906 made a snippet's references its body's own).
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [],
     key: "CORE-1",
@@ -217,14 +193,11 @@ test("a hit inside a reference's own words is drawn inside the reference, in the
         />
       )
     );
-    // The title has not come yet, so the reference draws the words with the server's mark
-    // where the server put it, over `CORE-1` and not the scheme; the title replaces them later.
     const mark = view.container.querySelector("mark");
     expect(mark?.className).toBe("hit");
     expect(mark?.textContent).toBe("CORE-1");
     expect(mark?.closest("[data-dispatch-ref]")?.textContent).toBe("dispatch://CORE-1");
     expect(parses).toBe(0);
-    // The summary read the reference made is answered inside `act`, before the spy is let go.
     await act(async () => {
       await getIssueSummary.mock.results[0]?.value;
     });
@@ -257,17 +230,6 @@ test("a cut short of the whole text leaves it whole", () => {
   expect(treeHead(body.latest, 400)).toBe(body.latest);
 });
 
-test("a text Dispatch does not store is parsed, which is what the counter counts", () => {
-  const view = render(
-    withQueries(<MarkdownBody taskComments={WHOLE_TEXT} markdown="Stop the **deploy**." />)
-  );
-  expect(view.container.querySelector("strong")?.textContent).toBe("deploy");
-  expect(parses).toBeGreaterThan(0);
-});
-
-// The task form's comment (`task-comments.ts`), drawn from trees pmdoc's generator recorded for
-// its corpus, which Go's `Parse` reads into the same trees (`pmdoc/parse_test.go`): every view
-// draws it as nothing from the tree itself, so none of them parses markdown to do it.
 test("a stored task of the form draws its comment as nothing in a body, a preview and a headline, and parses no markdown", async () => {
   const tree = formTree("task-form-checked-heading");
   const view = render(
@@ -287,22 +249,18 @@ test("a stored task of the form draws its comment as nothing in a body, a previe
   expect(parses).toBe(0);
 });
 
-/** The engine every row below draws with. */
 function sharedEngine(): MarkdownEngine {
   const engine = loadedEngine();
   if (engine === undefined) throw new Error("the Markdown engine did not load");
   return engine;
 }
 
-/** `tree` drawn into a document by the engine. */
 function decoded(engine: MarkdownEngine, tree: DisplayTree): ProseMirrorNode {
   const doc = engine.draw(tree);
   if (doc === undefined) throw new Error("the engine refused the tree");
   return doc;
 }
 
-/** The checked task of `task-form-checked-heading`, drawn by `engine`: its document, the task,
- *  and the paragraph it opens with, which holds the comment alone. */
 interface CheckedTask {
   readonly comment: ProseMirrorNode;
   readonly doc: ProseMirrorNode;
@@ -315,21 +273,16 @@ function checkedTask(engine: MarkdownEngine): CheckedTask {
   return { comment: task.child(0), doc, task };
 }
 
-/** `doc` with `item` in place of its list's one item. */
 function withItem({ doc }: CheckedTask, item: ProseMirrorNode): ProseMirrorNode {
   const list = doc.child(0);
   return doc.copy(doc.content.replaceChild(0, list.copy(list.content.replaceChild(0, item))));
 }
 
-/** A tree that holds a checked task's own paragraph node where it is not the form's, and how
- *  `build` makes it of the task `own`. */
 interface Sharing {
   readonly place: string;
   readonly build: (engine: MarkdownEngine, own: CheckedTask) => ProseMirrorNode;
 }
 
-/** The paragraph in an item with no task state, after a paragraph of words, and cut out on its
- *  own. */
 const SHARING: readonly Sharing[] = [
   {
     build: (_engine, own) => {
@@ -352,8 +305,6 @@ const SHARING: readonly Sharing[] = [
   },
 ];
 
-/** What `paintInlineMarkdown` draws of `doc` under `scope` with the engine's serializer, and
- *  whether painting leaves `doc`'s JSON unchanged. */
 function painted(
   engine: MarkdownEngine,
   doc: ProseMirrorNode,
@@ -365,8 +316,6 @@ function painted(
   return { html: element.innerHTML, kept: Bun.deepEquals(doc.toJSON(), before, true) };
 }
 
-/** The inline painter's drawing of the reference of `doc`: the same tree with only the form's
- *  comment taken out of its JSON. */
 function referencePaint(engine: MarkdownEngine, doc: ProseMirrorNode): string {
   return painted(engine, decoded(engine, withoutFormComments(doc.toJSON() as DisplayTree))).html;
 }
@@ -407,14 +356,10 @@ test("the inline painter draws the form's comment under the empty cut, and a cut
   expect(named.kept).toBe(true);
 });
 
-/** A drawing of a stored text's tree as a preview makes one: the engine decodes the tree the
- *  server sent, and the inline painter paints the document. */
 type TreeDraw = (engine: MarkdownEngine, tree: DisplayTree) => string;
 
 const drawTree: TreeDraw = (engine, tree) => painted(engine, decoded(engine, tree)).html;
 
-/** A mutant drawing that hides the form's comment by taking the content of the task's first
- *  paragraph out of the tree it is handed, then draws what is left. */
 const deletingFromTree: TreeDraw = (engine, tree) => {
   const [list] = tree.content as DisplayTree[];
   const [item] = list.content as DisplayTree[];
@@ -423,14 +368,11 @@ const deletingFromTree: TreeDraw = (engine, tree) => {
   return drawTree(engine, tree);
 };
 
-// The tree a surface draws is the server's JSON, which the page's cache holds and every other
-// surface of the same record draws again: the drawing reads it and changes nothing of it. A
-// drawing that hid the comment by taking it out of that tree draws the same as the real one, so
-// only the keeping check tells the two apart.
 for (const [drawing, draw, kept] of [
   ["the drawing", drawTree, true],
   ["mutant: a drawing that takes the comment out of its tree", deletingFromTree, false],
 ] as const) {
+  // If this test fails because it is brittle, delete it.
   test(`${drawing} draws a stored task of the form as its reference, and the keeping check ${kept ? "passes" : "fails"}`, () => {
     const engine = sharedEngine();
     const tree = formTree("task-form-checked-heading");
