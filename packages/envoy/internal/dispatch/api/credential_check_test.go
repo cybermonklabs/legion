@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -491,6 +492,41 @@ func TestASocketCheckPastItsBoundClosesTheSocketForAReopen(t *testing.T) {
 	pair.b.clock.Set(next)
 	if code, _ := client.closeCode(t); code != contracts.LiveSocketMaxAgeClose {
 		t.Fatalf("the live socket whose check waited on a held lookup past its bound closed with %d, want %d, on which the page reopens it", code, contracts.LiveSocketMaxAgeClose)
+	}
+}
+
+func TestOnlyACheckThatCannotFinishReopensASocket(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		refusal error
+		want    error
+	}{
+		{"credential expired", identity.ErrCredentialExpired, errCredentialExpired},
+		{"stale answer", identity.ErrStaleAnswer, errCredentialExpired},
+		{"check past bound", errCheckPastBound, errCredentialExpired},
+		{"no identity", identity.ErrNoIdentity, context.Canceled},
+		{"sign-in unavailable", identity.ErrSignInUnavailable, context.Canceled},
+		{"held person", heldRefusal(checkPerson, identity.Standing{Held: true}), context.Canceled},
+		{"revoked token", errorf(apicode.TokenRevoked, "agent token has been revoked"), context.Canceled},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			s := &server{deps: Deps{Clock: fake, CredentialCheck: defaultCredentialCheck}}
+			cause := make(chan error, 1)
+			handler := s.whileCallerResolves(func(*http.Request) error { return row.refusal }, nil, func(_ http.ResponseWriter, r *http.Request) {
+				<-r.Context().Done()
+				cause <- context.Cause(r.Context())
+			})
+			go handler(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/ws/live", nil))
+			first := fake.Now().Add(s.deps.CredentialCheck)
+			fake.AwaitArmedAt(t, "the socket's first credential check", first)
+			fake.Set(first)
+			if got := testwait.Receive(t, "the socket's cancellation cause", (<-chan error)(cause)); got != row.want {
+				t.Fatalf("credential check returned %v; socket canceled with %v, want %v", row.refusal, got, row.want)
+			}
+		})
 	}
 }
 

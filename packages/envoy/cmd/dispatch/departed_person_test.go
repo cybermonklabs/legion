@@ -89,6 +89,16 @@ func TestARevocationIsAnsweredBeforeAHold(t *testing.T) {
 	r.mintMachineLogin(ada)
 	r.mintBrokerToken(ada)
 
+	expired := *ada
+	expiredDSP, expiredID := departedMintedToken(t, r.cookieSend(ada, http.MethodPost, "/api/v1/me/agent-tokens", `{"name":"expired"}`))
+	expired.dsp = expiredDSP
+	if updated, err := r.people.pool.Exec(t.Context(), `update agent_tokens
+		set expires_at = clock_timestamp() - interval '1 second' where id = $1`, expiredID); err != nil || updated.RowsAffected() != 1 {
+		t.Fatalf("expire ada's token %s: %v (%v)", expiredID, updated, err)
+	}
+	bob := r.signIn(rigBob)
+	r.mintPersonalToken(bob)
+
 	revoked := *ada
 	minted := r.cookieSend(ada, http.MethodPost, "/api/v1/me/agent-tokens", `{"name":"revoked"}`)
 	revokedDSP, revokedID := departedMintedToken(t, minted)
@@ -104,6 +114,8 @@ func TestARevocationIsAnsweredBeforeAHold(t *testing.T) {
 	refuseDepartedSignIn(r, ada)
 	checkDepartedAnswer(t, "ada's live dsp_ token", r.personalTokenGet(ada, departedWhoami), 401, "MEMBERSHIP_HELD")
 	checkDepartedAnswer(t, "ada's revoked dsp_ token", r.personalTokenGet(&revoked, departedWhoami), 401, "TOKEN_REVOKED")
+	checkDepartedAnswer(t, "ada's expired dsp_ token while held", r.personalTokenGet(&expired, departedWhoami), 401, "TOKEN_EXPIRED")
+	checkDepartedOwner(t, r.personalTokenGet(bob, departedWhoami), bob.email)
 	checkDepartedAnswer(t, "ada's revoked broker token", r.brokerTokenGet(&revoked, token.AccessToken, departedWhoami), 401, "BROKER_TOKEN_NOT_ACTIVE")
 	checkDepartedAnswer(t, "ada's live broker token under the wrong key", r.brokerTokenGet(&revoked, ada.brokerToken, departedWhoami), 401, "BROKER_TOKEN_KEY_MISMATCH")
 	checkDepartedAnswer(t, "ada's live broker token under its own key", r.brokerTokenGet(ada, ada.brokerToken, departedWhoami), 401, "MEMBERSHIP_HELD")

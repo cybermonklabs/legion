@@ -88,6 +88,15 @@ func TestBrokerCredentialMintGuardTimesOutBeforeStoring(t *testing.T) {
 }
 
 func TestAPausedPersonalTokenMintRechecksExpiry(t *testing.T) {
+	checkPausedPersonalTokenMintExpiry(t, false)
+}
+
+func TestAPausedPersonalTokenMintAnswersExpiryBeforeAHold(t *testing.T) {
+	checkPausedPersonalTokenMintExpiry(t, true)
+}
+
+func checkPausedPersonalTokenMintExpiry(t *testing.T, holdPerson bool) {
+	t.Helper()
 	requireHoldDatabase(t)
 	handler, database, _ := newTestServer(t, testServerOptions{standing: standingAnswers{}})
 	const person = "alice"
@@ -125,6 +134,13 @@ func TestAPausedPersonalTokenMintRechecksExpiry(t *testing.T) {
 	if early != nil {
 		t.Fatalf("mint returned before waiting on the person row: %d %s", early.Code, early.Body)
 	}
+	if holdPerson {
+		if _, err := lock.Exec(ctx, `update people
+			set held_since = clock_timestamp(), signed_in_at = clock_timestamp() - interval '1 hour'
+			where email = $1`, person); err != nil {
+			t.Fatal(err)
+		}
+	}
 	hash := sha256.Sum256([]byte(token))
 	var expiry time.Time
 	if err := lock.QueryRow(ctx, `update agent_tokens set expires_at = clock_timestamp() + interval '1 second'
@@ -142,7 +158,7 @@ func TestAPausedPersonalTokenMintRechecksExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := testwait.Receive(t, "mint after expiry", answers); got.Code != 401 || gateRefusalOf(got).Code != "TOKEN_EXPIRED" {
-		t.Fatalf("the token expired while its mint waited: %d %s, want 401 TOKEN_EXPIRED", got.Code, got.Body)
+		t.Fatalf("mint admitted before expiry (hold set while waiting: %t): %d %s, want 401 TOKEN_EXPIRED", holdPerson, got.Code, got.Body)
 	}
 	var stored int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from agent_tokens where owner = $1 and name = 'paused mint'`, person).Scan(&stored); err != nil || stored != 0 {
