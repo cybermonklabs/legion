@@ -9,7 +9,15 @@ import {
   test,
 } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ArtifactBlock } from "@legion/contracts";
@@ -3688,13 +3696,11 @@ describe("the dispatch entry as its own process", () => {
       join(plugin, "package.json"),
       JSON.stringify({ name: "@example/host-plugin", version: "9.8.7" })
     );
-    const build = Bun.spawnSync([
-      "bash",
-      join(import.meta.dir, "..", "..", "scripts", "build-dispatch-cli.sh"),
-      join(plugin, "dist"),
-    ]);
-    expect(build.exitCode, build.stderr.toString()).toBe(0);
+    const dist = join(plugin, "dist");
+    mkdirSync(dist);
     const bundle = join(plugin, "dist", "dispatch.js");
+    const output = process.env.TEST_SRCDIR ? "dispatch_js" : "dist-cli";
+    copyFileSync(join(import.meta.dir, "..", "..", output, "dispatch.js"), bundle);
 
     for (const argv of [
       ["message", "--issue", "DSP-1", "--body", "hi"],

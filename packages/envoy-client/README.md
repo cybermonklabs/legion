@@ -490,9 +490,10 @@ the server's record and the client's sentence together. They share `test/dispatc
 the session a row names, with its exit status and both streams), `holdRoles` (an issue's role
 holders, published as the Legion daemon publishes them), the person's and the machine's writes,
 and the issue and document a row writes about; each file keeps the constants and the sentences
-that are its own. The CLI each row runs is this checkout's entry `bin/dispatch.ts`, or the built
-`dispatch` whose absolute path `DISPATCH_CLI_ENTRY` names, such as another tree's build for a
-negative control. A test that uses this stack runs only with `LEGION_E2E_DISPATCH_STACK=1`, and it
+that are its own. By default these tests call this checkout's command implementation in the test
+process. Set `DISPATCH_CLI_ENTRY` to the absolute path of an executable to run that executable
+instead, for example to check another tree's build. A test that uses this stack runs only with
+`LEGION_E2E_DISPATCH_STACK=1`, and it
 needs `DISPATCH_TEST_DATABASE_URL` and `go` on `PATH`; with the variable set it fails rather than
 skips. So, to run them here:
 

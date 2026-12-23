@@ -47,7 +47,6 @@ _RUNTIME_READS = {
         "test/ci-results-stack.ts",
         "test/dispatch-cli-live.ts",
     ]),
-    "scripts/build-dispatch-cli.sh": "src/__tests__/dispatch-cli.test.ts",
     "src/__tests__/fixtures/command-surface.json": "src/__tests__/dispatch-command-surface.test.ts",
     "src/process-exit.ts": "src/__tests__/process-exit.test.ts",
     ":ci_report_fixtures": "src/__tests__/ci-report.live.test.ts src/__tests__/ci-report-long-output.live.test.ts",
@@ -173,7 +172,7 @@ _DISPATCH_SUBCOMMANDS = [
             "45000",
         ] + ["./" + file for file in files],
         candidates = _TEST_SUPPORT,
-        data = _TEST_DATA,
+        data = _TEST_DATA + ([":dispatch_js"] if name == "bun_test_dispatch_cli" else []),
         reads = _RUNTIME_READS,
         script = None,
         tmpdir_left_empty = True,
@@ -242,11 +241,16 @@ bun_test(
 bun_script_test(
     name = "typecheck",
     size = "small",
+    command = [
+        "bunx",
+        "tsc",
+        "--noEmit",
+    ],
     data = _TEST_DATA + _TEST_SUPPORT + glob(["**/*.test.ts"]) + [
         "test/nats-wss.integration.ts",
         "test/session-stall.ts",
-        "//packages/contracts:api_documents",
     ],
+    overlay = API_GENERATED,
     tools = ["node"],
 )
 

@@ -3,6 +3,7 @@ import { writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { refusingOrigin } from "@legion/test-fixtures/refused-port";
+import { useHttpFixture } from "../../test/http-fixture";
 import { brokerCredential } from "../broker-credential";
 import { runDispatchCli } from "../dispatch-cli";
 import { NO_CREDENTIAL } from "../dispatch-envoy-credential-command";
@@ -11,7 +12,8 @@ import { type EnvoyEnvironment, envoySettings } from "../envoy-settings";
 import { createEnvoyClient, withoutCredentialOncePerSession } from "../transport";
 import { brokerStandIns } from "./broker-stand-ins";
 
-const { podEnvironment, servers, stubBroker, tempDir } = brokerStandIns("credential-less");
+const { podEnvironment, stubBroker, tempDir } = brokerStandIns("credential-less");
+const serve = useHttpFixture();
 
 afterEach(() => {
   mock.restore();
@@ -21,9 +23,7 @@ const SESSION = "implementer-g1";
 
 function stubListener(): { url: string; authorizations: string[] } {
   const authorizations: string[] = [];
-  const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
+  const url = serve({
     fetch: (request) => {
       authorizations.push(request.headers.get("Authorization") ?? "");
       return Response.json({
@@ -34,8 +34,7 @@ function stubListener(): { url: string; authorizations: string[] } {
       });
     },
   });
-  servers.push(server);
-  return { url: `http://127.0.0.1:${server.port}`, authorizations };
+  return { url, authorizations };
 }
 
 function unmintable(why: string) {

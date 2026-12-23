@@ -5,11 +5,15 @@ import { join, resolve } from "node:path";
 import { SUBJECT_TOKEN_TYPE_GITHUB } from "@legion/cipher-client/wire";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { useHttpFixture } from "../../test/http-fixture";
 import { runDispatchCli } from "../dispatch-cli";
 import { type ResultEntry, readResultsSince } from "../dispatch-session-state";
 import { brokerStandIns } from "./broker-stand-ins";
 
-const { servers, tempDir, stubBroker, podEnvironment } = brokerStandIns("dispatch-api");
+const { tempDir, stubBroker, podEnvironment } = brokerStandIns("dispatch-api");
+const serve = useHttpFixture();
+const serveRedirectTarget = useHttpFixture();
+const serveGitHub = useHttpFixture();
 
 const SESSION = "ses-1";
 
@@ -51,11 +55,12 @@ interface Sent {
   readonly body: string;
 }
 
-function stubDispatch(redirectTo = "http://127.0.0.1:9"): { url: string; sent: Sent[] } {
+function stubDispatch(
+  redirectTo = "http://127.0.0.1:9",
+  listen = serve
+): { url: string; sent: Sent[] } {
   const sent: Sent[] = [];
-  const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
+  const url = listen({
     fetch: async (request) => {
       const url = new URL(request.url);
       sent.push({
@@ -122,8 +127,7 @@ function stubDispatch(redirectTo = "http://127.0.0.1:9"): { url: string; sent: S
       }
     },
   });
-  servers.push(server);
-  return { url: `http://127.0.0.1:${server.port}`, sent };
+  return { url, sent };
 }
 
 function fileVersion(bytes: Uint8Array<ArrayBuffer>, type: string): Response {
@@ -381,7 +385,7 @@ describe("a request", () => {
 
   test("a redirect is not followed", async () => {
     const broker = stubBroker(300);
-    const elsewhere = stubDispatch();
+    const elsewhere = stubDispatch(undefined, serveRedirectTarget);
     const server = stubDispatch(elsewhere.url);
     const ran = await dispatch(
       ["api", "--path", "/api/v1/moved"],
@@ -1015,9 +1019,7 @@ function stubGitHub(): {
 } {
   const asked: { readonly authorization: string | null; readonly audience: string | null }[] = [];
   const answered: string[] = [];
-  const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
+  const origin = serveGitHub({
     fetch: (request) => {
       asked.push({
         authorization: request.headers.get("Authorization"),
@@ -1034,9 +1036,8 @@ function stubGitHub(): {
       return Response.json(body, { status: ACTIONS.answer.status });
     },
   });
-  servers.push(server);
   return {
-    requestUrl: `http://127.0.0.1:${server.port}/idtoken?api-version=example-api-version`,
+    requestUrl: `${origin}/idtoken?api-version=example-api-version`,
     asked,
     answered,
   };

@@ -7,6 +7,7 @@ import {
 } from "@legion/cipher-client/test/device-logins";
 import { TEXT_REFUSAL_HEADER } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { useHttpFixture } from "../../test/http-fixture";
 import { keyedLayer } from "../../test/keyed-layer";
 import { leastAnswerFor, routeAnswer } from "../../test/route-answers";
 import { forgetBrokerClients } from "../broker-credential";
@@ -17,6 +18,7 @@ import { deviceLoginStandIns } from "./broker-stand-ins";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const { servers, tempDir } = deviceLoginStandIns("dispatch-hostless");
+const serveDispatch = useHttpFixture();
 
 const SESSION = WHOAMI_NO_CUT.session;
 
@@ -142,9 +144,7 @@ function stubDispatch(answers: Readonly<Record<string, (body: string) => Respons
   readonly sent: Sent[];
 } {
   const sent: Sent[] = [];
-  const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
+  const url = serveDispatch({
     fetch: keyedLayer(async (request: Request) => {
       const { pathname } = new URL(request.url);
       const body = await request.text();
@@ -167,8 +167,7 @@ function stubDispatch(answers: Readonly<Record<string, (body: string) => Respons
       return Response.json(least.body, { status: least.status });
     }),
   });
-  servers.push(server);
-  return { url: `http://127.0.0.1:${server.port}`, sent };
+  return { url, sent };
 }
 
 interface Ran {

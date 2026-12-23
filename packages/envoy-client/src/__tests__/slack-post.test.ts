@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { useHttpFixture } from "../../test/http-fixture";
 import { postSlackReply, SLACK_BOT_TOKEN_SECRET, trailingPunctuationReads } from "../slack-post";
 
 const FAKE_AGENT_SECRETS = `#!/bin/sh
@@ -48,16 +49,11 @@ interface SlackCall {
 }
 
 const makeDirectory = temporaryDirectories("slack-post");
-const cleanups: (() => void)[] = [];
-afterEach(() => {
-  for (const cleanup of cleanups.splice(0)) cleanup();
-});
+const serve = useHttpFixture();
 
 function fakeSlack(answer: unknown): { readonly url: string; readonly calls: SlackCall[] } {
   const calls: SlackCall[] = [];
-  const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
+  const origin = serve({
     async fetch(request) {
       calls.push({
         path: new URL(request.url).pathname,
@@ -67,8 +63,7 @@ function fakeSlack(answer: unknown): { readonly url: string; readonly calls: Sla
       return Response.json(answer);
     },
   });
-  cleanups.push(() => server.stop(true));
-  return { url: `http://127.0.0.1:${server.port}/api`, calls };
+  return { url: `${origin}/api`, calls };
 }
 
 function reflectingSlack(answer: (authorization: string) => Response): {
@@ -76,16 +71,13 @@ function reflectingSlack(answer: (authorization: string) => Response): {
   readonly posts: () => number;
 } {
   let posts = 0;
-  const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
+  const origin = serve({
     fetch(request) {
       posts += 1;
       return answer(request.headers.get("authorization") ?? "");
     },
   });
-  cleanups.push(() => server.stop(true));
-  return { url: `http://127.0.0.1:${server.port}/api`, posts: () => posts };
+  return { url: `${origin}/api`, posts: () => posts };
 }
 
 async function outcome(env: Record<string, string>, timeoutMs?: number): Promise<string> {

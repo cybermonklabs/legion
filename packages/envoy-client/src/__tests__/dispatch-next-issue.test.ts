@@ -1,18 +1,16 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { join, resolve } from "node:path";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { join } from "node:path";
 import { IDEMPOTENCY_KEY_HEADER, type IssueSummary, type OpenAsk } from "@legion/contracts";
-import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { readStandinBody } from "@legion/test-fixtures/standin-body";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { settled } from "@legion/test-fixtures/wait";
 import { routeAnswer } from "../../test/route-answers";
+import { runDispatchCli } from "../dispatch-cli";
+import { resetAdviceMemory } from "../dispatch-execute";
+import { readFileText } from "../dispatch-file-text";
 import { AT, issueBody, UUID } from "./dispatch-command-surface-responses";
 
-const bun = hostTool("bun") ?? "bun";
-const ENTRY = resolve(import.meta.dir, "../../bin/dispatch.ts");
 const ROUTE = "/api/v1/delivery-rank";
 const SESSION = "next-issue-session";
 const TOKEN = fixtureSecret("dsp");
@@ -86,7 +84,6 @@ function ranked(keys: string[]): unknown {
 }
 
 beforeEach(() => {
-  requireHostTools("bun");
   home = makeDirectory();
   requests = [];
   issues = [summary("CORE-1")];
@@ -95,6 +92,10 @@ beforeEach(() => {
   failures = new Map();
   answer = ranked(["CORE-1"]);
   status = 200;
+  resetAdviceMemory();
+});
+
+beforeAll(() => {
   server = Bun.serve({
     hostname: loopbackHost(),
     port: 0,
@@ -132,44 +133,36 @@ beforeEach(() => {
     },
   });
 });
-afterEach(() => server?.stop(true));
+afterAll(() => server?.stop(true));
 
 async function run(
   flags: readonly string[] = [],
   options: { host?: "omp" | "claude" } = {}
 ): Promise<{ code: number; stdout: string; stderr: string }> {
-  const child = Bun.spawn([bun, ENTRY, "next-issue", ...flags], {
+  const env = {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, "config"),
+    PATH: process.env.PATH ?? "",
+    DISPATCH_URL: server.url.origin,
+    DISPATCH_TOKEN: TOKEN,
+    DISPATCH_STATE_DIR: home,
+    DISPATCH_HOST: options.host ?? "omp",
+    DISPATCH_SESSION_ID: SESSION,
+    CLAUDE_CODE_SESSION_ID: SESSION,
+  };
+  let stdout = "";
+  let stderr = "";
+  const code = await runDispatchCli(["next-issue", ...flags], env, {
     cwd: home,
-    env: {
-      ...bunCacheOff,
-      HOME: home,
-      XDG_CONFIG_HOME: join(home, "config"),
-      PATH: process.env.PATH ?? "",
-      DISPATCH_URL: server.url.origin,
-      DISPATCH_TOKEN: TOKEN,
-      DISPATCH_STATE_DIR: home,
-      DISPATCH_HOST: options.host ?? "omp",
-      DISPATCH_SESSION_ID: SESSION,
-      CLAUDE_CODE_SESSION_ID: SESSION,
+    readText: readFileText,
+    stdout: (text) => {
+      stdout += text;
     },
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
+    stderr: (text) => {
+      stderr += text;
+    },
   });
-  try {
-    const [code, stdout, stderr] = await settled(
-      "the dispatch process's exit and output",
-      Promise.all([
-        child.exited,
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-      ])
-    );
-    return { code, stdout, stderr };
-  } finally {
-    if (child.exitCode === null) child.kill();
-    await child.exited;
-  }
+  return { code, stdout, stderr };
 }
 
 function rankRequests(): RecordedRequest[] {

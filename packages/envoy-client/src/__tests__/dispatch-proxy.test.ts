@@ -14,6 +14,7 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
+import { useHttpFixture } from "../../test/http-fixture";
 import { bearerCredential } from "../bearer";
 import { cliRefusals, runDispatchCli } from "../dispatch-cli";
 import { commandName } from "../dispatch-command";
@@ -47,6 +48,10 @@ afterEach(async () => {
 const makeDirectory = temporaryDirectories("dp");
 
 const { podEnvironment, servers, stubBroker, projectedToken } = brokerStandIns("dispatch-proxy");
+const serveBroker = useHttpFixture();
+const serveRefusingBroker = useHttpFixture();
+const serveDispatch = useHttpFixture();
+const serveElsewhere = useHttpFixture();
 
 const SESSION = "ses-1";
 
@@ -453,7 +458,7 @@ interface BrokerTrade {
   readonly at: number;
 }
 
-function standInBroker(first: BrokerAnswer) {
+function standInBroker(first: BrokerAnswer, listen = serveBroker) {
   const broker = {
     url: "",
     answer: first,
@@ -461,9 +466,7 @@ function standInBroker(first: BrokerAnswer) {
     tokens: (): string[] =>
       broker.trades.flatMap((trade) => (trade.token === undefined ? [] : [trade.token])),
   };
-  const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
+  broker.url = listen({
     fetch: async (request) => {
       const form = new URLSearchParams(await request.text());
       const jwk = jwtPart(request.headers.get("DPoP") ?? "", 0).jwk;
@@ -490,8 +493,6 @@ function standInBroker(first: BrokerAnswer) {
       });
     },
   });
-  servers.push(server);
-  broker.url = `http://127.0.0.1:${server.port}`;
   return broker;
 }
 
@@ -532,7 +533,7 @@ const FORBIDDEN = {
 };
 const NOT_FOUND = { code: "NOT_FOUND", error: "issue DSP-404 not found" };
 
-function standInDispatch() {
+function standInDispatch(listen = serveDispatch) {
   const received: Received[] = [];
   const answered: Answered[] = [];
   const blob = randomBytes(BLOB_BYTES);
@@ -585,9 +586,7 @@ function standInDispatch() {
     if (path === "/api/v1/issues/DSP-404") return jsonAnswer(NOT_FOUND, 404);
     return jsonAnswer({ code: "NOT_FOUND", error: `no route for ${method} ${path}` }, 404);
   };
-  const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
+  url = listen({
     fetch: async (request) => {
       const { pathname, search } = new URL(request.url);
       const headers = Object.fromEntries(request.headers.entries());
@@ -603,9 +602,7 @@ function standInDispatch() {
       return answer;
     },
   });
-  servers.push(server);
-  url = `http://127.0.0.1:${server.port}`;
-  return { url, port: server.port, received, answered, blob };
+  return { url, port: Number(new URL(url).port), received, answered, blob };
 }
 
 function onTheWire(
@@ -774,7 +771,7 @@ test("refuses a socket path that exists, a regular file and a socket a killed pr
 test("exits 2, runs no command and names the cause", async () => {
   useRowGuard(20_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
-  const refusing = standInBroker({ kind: "refused" });
+  const refusing = standInBroker({ kind: "refused" }, serveRefusingBroker);
   const dispatch = standInDispatch();
   const pod = podProxyEnvironment(broker.url, dispatch.url);
   const tokenFile = join(makeDirectory(), "dispatch-token");
@@ -1092,7 +1089,7 @@ test("refuses a target in absolute form and one that starts with // with 400 PRO
   useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
-  const elsewhere = standInDispatch();
+  const elsewhere = standInDispatch(serveElsewhere);
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
   const body = JSON.stringify({ body: "To the wrong host." });
   const elsewhereHost = `127.0.0.1:${elsewhere.port}`;

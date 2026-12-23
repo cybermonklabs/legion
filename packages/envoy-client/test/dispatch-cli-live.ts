@@ -1,14 +1,11 @@
-import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { runDispatchCli } from "../src/dispatch-cli";
+import { resetAdviceMemory } from "../src/dispatch-execute";
+import { readFileText } from "../src/dispatch-file-text";
 import { dispatchCliEnvironment } from "./dispatch-child-environment";
 import { type DispatchStack, useDispatchStackDirectory } from "./dispatch-stack";
 
 const { PATH: SHELL_PATH, DISPATCH_CLI_ENTRY } = process.env;
-
-const COMMAND: readonly string[] =
-  DISPATCH_CLI_ENTRY === undefined || DISPATCH_CLI_ENTRY === ""
-    ? [process.execPath, join(import.meta.dir, "..", "bin", "dispatch.ts")]
-    : [DISPATCH_CLI_ENTRY];
 
 export interface CreatedIssue {
   readonly key: string;
@@ -113,14 +110,31 @@ export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLiv
     command: string,
     args: readonly string[]
   ): Promise<DispatchRun> => {
-    const child = Bun.spawn([...COMMAND, command, ...args], {
-      env: dispatchCliEnvironment({
-        path: SHELL_PATH,
-        state: directories.state,
-        session: actingSession,
-        url: server().url,
-        token: server().token,
-      }),
+    const env = dispatchCliEnvironment({
+      path: SHELL_PATH,
+      state: directories.state,
+      session: actingSession,
+      url: server().url,
+      token: server().token,
+    });
+    if (!DISPATCH_CLI_ENTRY) {
+      resetAdviceMemory();
+      let stdout = "";
+      let stderr = "";
+      const code = await runDispatchCli([command, ...args], env, {
+        cwd: process.cwd(),
+        readText: readFileText,
+        stdout: (text) => {
+          stdout += text;
+        },
+        stderr: (text) => {
+          stderr += text;
+        },
+      });
+      return { code, stdout, stderr };
+    }
+    const child = Bun.spawn([DISPATCH_CLI_ENTRY, command, ...args], {
+      env,
       stdout: "pipe",
       stderr: "pipe",
     });

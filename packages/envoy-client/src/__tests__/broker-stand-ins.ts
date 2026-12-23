@@ -10,6 +10,7 @@ import { thumbprintOf } from "@legion/cipher-client/test/sign-ins";
 import { HEADER_DPOP_HOLDER } from "@legion/cipher-client/wire";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { useHttpFixture } from "../../test/http-fixture";
 import { forgetBrokerClients } from "../broker-credential";
 import type { DispatchEnvironment } from "../dispatch-config";
 import { readEnvoyConfig } from "../envoy-config";
@@ -43,6 +44,8 @@ export interface Asked {
 
 export function brokerStandIns(prefix: string) {
   const { servers, tempDir } = standInScope(prefix);
+  const serveBroker = useHttpFixture();
+  const serveDispatch = useHttpFixture();
 
   async function noFile(env: DispatchEnvironment) {
     return readEnvoyConfig(path.join(tempDir(), "envoy.json"), env, { cwd: tempDir() });
@@ -50,9 +53,7 @@ export function brokerStandIns(prefix: string) {
 
   function stubBroker(seconds: number): { url: string; trades: Trade[] } {
     const trades: Trade[] = [];
-    const server = Bun.serve({
-      port: 0,
-      hostname: "127.0.0.1",
+    const url = serveBroker({
       fetch: async (request) => {
         const parts = (request.headers.get("DPoP") ?? "").split(".");
         const token = fixtureSecret("broker");
@@ -71,15 +72,12 @@ export function brokerStandIns(prefix: string) {
         });
       },
     });
-    servers.push(server);
-    return { url: `http://127.0.0.1:${server.port}`, trades };
+    return { url, trades };
   }
 
   function stubDispatch(): { url: string; asked: Asked[] } {
     const asked: Asked[] = [];
-    const server = Bun.serve({
-      port: 0,
-      hostname: "127.0.0.1",
+    const url = serveDispatch({
       fetch: (request) => {
         asked.push({
           authorization: request.headers.get("Authorization") ?? "",
@@ -88,8 +86,7 @@ export function brokerStandIns(prefix: string) {
         return Response.json([]);
       },
     });
-    servers.push(server);
-    return { url: `http://127.0.0.1:${server.port}`, asked };
+    return { url, asked };
   }
 
   const projectedToken = fixtureSecret("proj");
@@ -123,6 +120,7 @@ export interface Minted {
 
 export function natsBrokerStandIns(prefix: string) {
   const { servers, tempDir } = standInScope(prefix);
+  const serveBroker = useHttpFixture();
 
   function stubBroker(lifeSeconds: number) {
     const minted: Minted[] = [];
@@ -135,9 +133,7 @@ export function natsBrokerStandIns(prefix: string) {
       seconds: lifeSeconds,
       badProofs: 0,
     };
-    const server = Bun.serve({
-      port: 0,
-      hostname: "127.0.0.1",
+    const url = serveBroker({
       fetch: async (request) => {
         const form = new URLSearchParams(await request.text());
         if (new URL(request.url).pathname === "/v1/oauth/introspect") {
@@ -196,8 +192,7 @@ export function natsBrokerStandIns(prefix: string) {
         });
       },
     });
-    servers.push(server);
-    return { url: `http://127.0.0.1:${server.port}`, state };
+    return { url, state };
   }
 
   function projectedFile(): string {
