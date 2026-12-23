@@ -19,27 +19,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// skippedSaid is the sentence each text the roles read of a head's CI says once where it names a
-// check skipped (dispatch://INFRA-4135 R1), spelled out here so a change to it fails these tests.
 const skippedSaid = "a skipped check ran nothing on this head"
 
-// skippedRun is a check run as intake's decoder reads it from a settlement whose skipped group
-// names it and whose check_runs entry carries GitHub's word for it (decodeChecks): skipped, the
-// one conclusion the decoder puts on a run, with the word skipped.
 func skippedRun(name string, id int64) record.AttemptRun {
 	return record.AttemptRun{Name: name, ID: id, Conclusion: record.RunSkipped, GitHubConclusion: "skipped"}
 }
 
-// wordedRun is a check run as intake's decoder reads it from a settlement whose skipped group does
-// not name it: GitHub's word for it and no conclusion, which classify then takes from the failed
-// and cancelled groups (stampedRuns).
 func wordedRun(name string, id int64, word string) record.AttemptRun {
 	return record.AttemptRun{Name: name, ID: id, GitHubConclusion: word}
 }
 
-// neutralRun is a check run GitHub concluded neutral as intake's decoder reads it from a settlement
-// of a listener that groups it by the one table of conclusion classes: its skipped group names it,
-// so it has the conclusion skipped, and its check_runs entry carries the word neutral.
 func neutralRun(name string, id int64) record.AttemptRun {
 	return record.AttemptRun{Name: name, ID: id, Conclusion: record.RunSkipped, GitHubConclusion: "neutral"}
 }
@@ -97,8 +86,6 @@ func TestASettlementShapedAs4180NamesFortySixChecksSkipped(t *testing.T) {
 	if len(skipped) != 46 || len(failed) != 2 || len(succeeded) != 4 {
 		t.Fatalf("the head's runs are %d skipped, %d failure and %d success, want 46, 2 and 4", len(skipped), len(failed), len(succeeded))
 	}
-	// The settlement as the decoder reads it: the skipped group's runs skipped with their word,
-	// every other run with its word alone, and the failed group in Failing.
 	words := make(map[string]string, 52)
 	var runs []record.AttemptRun
 	for _, name := range skipped {
@@ -163,10 +150,6 @@ func TestASettlementWithASkippedGroupAndNoWordNamesThoseSkipped(t *testing.T) {
 		`CI settled at head: "build" succeeded, "envoy-go" skipped, "unit" failed; `+skippedSaid))
 }
 
-// settledOutcome is what a settlement of LEGION-208's head left beside what the CI message says:
-// the issue's phase, the implementer's pass, every outbox row but the role messages (the notices,
-// the supervise rows, the Dispatch statuses), each as its kind and payload in the order queued,
-// and the role topic of each role message, in order.
 type settledOutcome struct {
 	phase  phase.Phase
 	pass   int
@@ -174,7 +157,6 @@ type settledOutcome struct {
 	told   []string
 }
 
-// outcomeOf reads the settledOutcome pool holds.
 func outcomeOf(t *testing.T, pool *pgxpool.Pool) settledOutcome {
 	t.Helper()
 	outcome := settledOutcome{phase: issuePhase(t, pool), pass: implementerPass(t, pool), told: roleMessageTokens(t, pool)}
@@ -209,8 +191,7 @@ func TestAHeadWhoseOnlyNonSuccessRunsAreSkippedMovesNoIssueSkipped(t *testing.T)
 	for _, tc := range []struct {
 		from   phase.Phase
 		status string
-		// roles are the roles told, in the order tellChecks addresses them.
-		roles []claim.Role
+		roles  []claim.Role
 	}{
 		{phase.Admitted, "in_progress", []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
 		{phase.Implementing, "in_progress", []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
@@ -218,7 +199,6 @@ func TestAHeadWhoseOnlyNonSuccessRunsAreSkippedMovesNoIssueSkipped(t *testing.T)
 		{phase.Reviewing, "needs_review", []claim.Role{claim.RoleArchitect, claim.RoleReviewer, claim.RoleImplementer}},
 		{phase.Accepting, "needs_review", []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
 		{phase.Retro, "retro", []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
-		// In merging the implementer is not told (cybermonklabs/legion#4979).
 		{phase.Merging, "retro", []claim.Role{claim.RoleArchitect, claim.RoleMerger}},
 	} {
 		t.Run(string(tc.from), func(t *testing.T) {
@@ -292,33 +272,12 @@ func TestASettlementThatOnlyNamesARunSkippedIsToldAndMovesNothing(t *testing.T) 
 	}
 }
 
-// laneHold is the name of the check run that the hold job, ci-ok, of the Large PR lanes workflow
-// left where it skipped; #8936 deleted that workflow, and these recorded runs stay as an example
-// of a review run whose jobs all skip. GitHub leaves a skipped job's name unevaluated and posts
-// the text inside the delimiters of the job's name expression (the name: line of that workflow's
-// ci-ok job): on the head dce35fe6 of scratch pull request cybermonklabs/legion#5990, the skipped
-// review run 46121655040 left check run 140907301818 under this name.
 const laneHold = `github.event.review.state == 'approved' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'large-pr') && (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) || github.event.review.user.type == 'Bot') && 'ci-ok' || 'large-pr-lanes (not run)'`
 
-// laneLead is the name of the check run that the Large PR lanes workflow's lead job left where it
-// skipped, as laneHold is the hold's: the text inside the delimiters of the job's name expression
-// (the name: line of that deleted workflow's lead job). The same review run 46121655040 left check
-// run 140907302233 under this name.
 const laneLead = `github.event.review.state == 'approved' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'large-pr') && (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) || github.event.review.user.type == 'Bot') && 'lead' || 'large-pr-lanes lead (not run)'`
 
-// laneLabel is the name of the check run that the Large PR label workflow's job, which #8936 also
-// deleted, left where it skipped, as laneHold is the hold's: the text inside the delimiters of the
-// job's name expression (the name: of that workflow's label job), whose lines GitHub joins with a
-// space, as it folds a `>-` scalar. The job skipped at every title or body edit, so the first edit
-// of a labelled pull request, whose push ran the job under the name label, left a run under this
-// name new to the head: on scratch pull request cybermonklabs/legion#5990 the edit's run
-// 46120721451 left check run 140904411739 under it.
 const laneLabel = `(github.event.action != 'edited' || github.event.changes.base) && (github.event.pull_request.changed_files >= 100 || github.event.pull_request.additions >= 5000 || github.event.pull_request.deletions >= 5000 || contains(github.event.pull_request.labels.*.name, 'large-pr')) && 'label' || 'large-pr-label (not run)'`
 
-// lanesSkipped is the three check runs a Large PR lanes run left skipped on the head of a review
-// that was no trusted approval of a large pull request, as the decoder reads them: lead's under
-// laneLead, approval, and the hold's under laneHold, numbered from id. None of them is named lead
-// or ci-ok: review run 46121655040 left these three names and no other.
 func lanesSkipped(id int64) []record.AttemptRun {
 	return []record.AttemptRun{skippedRun(laneLead, id), skippedRun("approval", id+1), skippedRun(laneHold, id+2)}
 }
@@ -366,14 +325,10 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 	lead := strconv.Quote(laneLead)
 	first := []record.AttemptRun{wordedRun("build", 1, "success"), wordedRun("unit", 2, "success")}
 	const firstSaid = `CI settled at head: "build" success, "unit" success`
-	// titled is first with a pr-title run of id concluded success, as each title or body edit runs
-	// it again: a newer run that keeps its word.
 	titled := func(id int64) []record.AttemptRun {
 		return append(slices.Clone(first), wordedRun("pr-title", id, "success"))
 	}
 	const titledSaid = `CI settled at head: "build" success, "pr-title" success, "unit" success`
-	// toldAs is a pool whose LEGION-208 settled once at head, with runs, and was told so, in said,
-	// with the engine that applied it and the role messages that settlement queued.
 	toldAs := func(t *testing.T, runs []record.AttemptRun, said string) (*pgxpool.Pool, *Engine, []record.RoleMessage) {
 		t.Helper()
 		pool := migratedPool(t)
@@ -384,14 +339,10 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 		assertRoleMessages(t, pool, "LEGION-208", messages)
 		return pool, engine, messages
 	}
-	// toldOnce is toldAs of first.
 	toldOnce := func(t *testing.T) (*pgxpool.Pool, *Engine, []record.RoleMessage) {
 		t.Helper()
 		return toldAs(t, first, firstSaid)
 	}
-	// skippedOnce is toldOnce with (a) applied after it: a settlement of head, at generation 2, that
-	// adds beside first the three skipped runs of a review's Large PR lanes run, ids 3 to 5, and
-	// queues no role message.
 	skippedOnce := func(t *testing.T) (*pgxpool.Pool, *Engine, []record.RoleMessage) {
 		t.Helper()
 		pool, engine, messages := toldOnce(t)
@@ -399,7 +350,6 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 		assertRoleMessages(t, pool, "LEGION-208", messages)
 		return pool, engine, messages
 	}
-	// recordedRuns is the fence the record keeps after a settlement of first and lanesSkipped(id).
 	recordedRuns := func(id int64) []record.AttemptRun {
 		return []record.AttemptRun{
 			{Name: "approval", ID: id + 1, Head: "head", Conclusion: record.RunSkipped, GitHubConclusion: "skipped"},
@@ -462,9 +412,8 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		name string
-		runs []record.AttemptRun
-		// failing names the runs the settlement names failed.
+		name    string
+		runs    []record.AttemptRun
 		failing []string
 		said    string
 	}{
@@ -635,8 +584,6 @@ func TestTheWakeTaskNamesSkippedChecksSkipped(t *testing.T) {
 		rig := newWakeRig(t)
 		rig.apply("settled", settlement("head1"))
 		oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
-		// The task opens with today's text of what the settlement came to, and its list names no
-		// check skipped, so it says nothing a skipped check would.
 		task := wakeStarts(t, rig.pool)[0].Task
 		if today := strings.TrimSuffix(WakeTask(pods.WakeChecks, "head1 passed every check", StoppedByRelease), "."); !strings.HasPrefix(task, today) || strings.Contains(task, skippedRanNothing) {
 			t.Fatalf("the woken role's task = %q, want it to open with today's %q and say nothing of a skipped check", task, today)
@@ -682,7 +629,7 @@ func TestANeutralSkippedRunIsNamedNeutralInTheRolesText(t *testing.T) {
 		t.Errorf("settlementDetail = %q, want no %q: a neutral run ran", got, skippedSaid)
 	}
 	build := wordedRun("build", 1, "success")
-	build.Conclusion = record.RunSucceeded // the fence stamps the stored run before the text reads it
+	build.Conclusion = record.RunSucceeded
 	line := settledChecks(record.PullRequest{CheckedHead: "head1", CheckRuns: []record.AttemptRun{build, neutralRun("advice", 2)}})
 	if want := `CI settled at head1: "advice" neutral, "build" success`; line != want {
 		t.Errorf("settledChecks = %q, want %q: the run is named by its word and the line says nothing of skipped checks", line, want)

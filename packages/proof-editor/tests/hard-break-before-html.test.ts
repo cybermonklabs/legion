@@ -1,13 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 
 import { type DocumentJSON, type DocumentMarkJSON, documentFromJSON } from "../src/document-json";
 import { withoutLeafMarks } from "../src/editor/schema/leaf-marks";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
-import {
-  registerHardBreakGridTests,
-  withoutBlockIds,
-  withParagraph,
-} from "./hard-break-before-html-grid";
+import { withoutBlockIds, withParagraph } from "./hard-break-before-html-grid";
 import { withMarksEditor } from "./marks-editor";
 
 function inlines(node: DocumentJSON): string[] {
@@ -509,5 +505,3 @@ for (const [name, block, written] of blockRows) {
     });
   }
 }
-
-describe("Go's grid", () => registerHardBreakGridTests("first"));

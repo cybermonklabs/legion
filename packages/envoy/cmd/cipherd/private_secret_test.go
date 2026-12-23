@@ -1,7 +1,3 @@
-// private_secret_test.go is dispatch://INFRA-3862's R11 through the two real binaries: the broker
-// this package builds, with its project-access client pointed at a Dispatch stand-in, and the
-// agent-secrets client, asking for a private project's secret as the sessions and the pod that
-// name the project and the session that does not.
 package main
 
 import (

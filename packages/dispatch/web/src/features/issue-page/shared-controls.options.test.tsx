@@ -13,6 +13,7 @@ import {
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { COMPOSING, pressInputMethodKey } from "../../__tests__/input-method-keys";
@@ -1685,12 +1686,7 @@ function expectRefusedHoldingFocus(control: HTMLElement): void {
   expect(control.hasAttribute("disabled")).toBe(false);
 }
 
-function expectDisabledAsOnMain(control: HTMLElement): void {
-  expect(control.hasAttribute("disabled")).toBe(true);
-  expect(control.hasAttribute("aria-disabled")).toBe(false);
-}
-
-test("inside NoTooltips Approve pressed by Enter keeps the focus until the approval is read, then hands it to the chip", async () => {
+test("Approve pressed by Enter keeps the focus until the approval is read, then hands it on", async () => {
   const user = userEvent.setup();
   const approved = doc(SPEC_ID, "spec.md", { latest_version: 2, state: "approved", version: 2 });
   for (const surface of ["inside", "outside"] as const) {
@@ -1698,7 +1694,8 @@ test("inside NoTooltips Approve pressed by Enter keeps the focus until the appro
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
     const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
-    const view = draw(<ReadApprovalChip id={SPEC_ID} />, surface);
+    const header = <ReadApprovalChip id={SPEC_ID} />;
+    const view = draw(surface === "outside" ? <main>{header}</main> : header, surface);
     try {
       const scope = within(view.container);
       const approve = (await scope.findByRole("button", {
@@ -1717,22 +1714,18 @@ test("inside NoTooltips Approve pressed by Enter keeps the focus until the appro
         written.resolve(specReview("approved"))
       );
       expect(approve.isConnected).toBe(true);
-      if (surface === "inside") {
-        await user.keyboard("{Enter}");
-        await settleReads();
-        expect(createArtifactReview).toHaveBeenCalledTimes(1);
-        expectRefusedHoldingFocus(approve);
-      } else {
-        expect(approve.hasAttribute("aria-disabled")).toBe(false);
-        expect(approve.hasAttribute("disabled")).toBe(false);
-        expect(document.activeElement).toBe(approve);
-      }
+      await user.keyboard("{Enter}");
+      await settleReads();
+      expect(createArtifactReview).toHaveBeenCalledTimes(1);
+      expectRefusedHoldingFocus(approve);
 
       answerReread(approved);
       const chip = await scope.findByRole("button", { name: "Approved v2" });
       await settleReads();
       expect(approve.isConnected).toBe(false);
-      expect(document.activeElement).toBe(surface === "inside" ? chip : document.body);
+      expect(document.activeElement).toBe(
+        surface === "inside" ? chip : scope.getByRole("button", { name: "Request changes" })
+      );
       expect(createArtifactReview).toHaveBeenCalledTimes(1);
     } finally {
       written.reject(new Error("the connection dropped"));
@@ -1859,6 +1852,12 @@ test("inside NoTooltips the Request changes dialog keeps its focus until the cha
       await waitFor(() => expect(submit.textContent).toBe("Submitting…"));
       await settleReads();
 
+      expect(box).toHaveAttribute("aria-disabled", "true");
+      expect(box.hasAttribute("disabled")).toBe(false);
+      expect(box.hasAttribute("readonly")).toBe(true);
+      expect(requestChanges.getAttribute("aria-disabled")).toBe("true");
+      expect(requestChanges.hasAttribute("disabled")).toBe(false);
+      expectRefusedHoldingFocus(submit);
       if (surface === "outside") {
         for (const [control, name] of [
           [box, "the reason box"],
@@ -1868,28 +1867,19 @@ test("inside NoTooltips the Request changes dialog keeps its focus until the cha
         ] as const) {
           expect(heldNotDisabled(control as HTMLButtonElement, name)).toBe(true);
         }
-        expect(box.hasAttribute("readonly")).toBe(true);
-        expect(document.activeElement).toBe(submit);
-        expectRefusedHoldingFocus(submit);
         await user.keyboard("{Enter}");
         await settleReads();
         expect(createArtifactReview).toHaveBeenCalledTimes(1);
         expectRefusedHoldingFocus(submit);
         await user.keyboard("{Escape}");
         await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
+        expectRefusedHoldingFocus(requestChanges);
         continue;
       }
-
-      expect(box.hasAttribute("disabled")).toBe(false);
-      expect(box.hasAttribute("readonly")).toBe(true);
-      expect(dialog.queryByRole("button", { name: "Cancel" })).toBeNull();
       const close = dialog.getByRole("button", { name: "Close" });
       expect(close).toBe(cancel);
       expect(close.hasAttribute("aria-disabled")).toBe(false);
       expect(close.hasAttribute("disabled")).toBe(false);
-      expect(requestChanges.getAttribute("aria-disabled")).toBe("true");
-      expect(requestChanges.hasAttribute("disabled")).toBe(false);
-      expectRefusedHoldingFocus(submit);
       await user.keyboard("{Enter}");
       await settleReads();
       expect(createArtifactReview).toHaveBeenCalledTimes(1);
@@ -1985,14 +1975,6 @@ test("inside NoTooltips Escape closes the Request changes dialog while its chang
       await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
       await settleReads();
 
-      if (surface === "outside") {
-        for (const control of [approve, requestChanges]) {
-          expect(control.hasAttribute("disabled")).toBe(false);
-          expect(control.hasAttribute("aria-disabled")).toBe(false);
-        }
-        continue;
-      }
-
       expectRefusedHoldingFocus(requestChanges);
       await user.keyboard("{Enter}");
       await settleReads();
@@ -2004,6 +1986,7 @@ test("inside NoTooltips Escape closes the Request changes dialog while its chang
       await settleReads();
       expectRefusedHoldingFocus(approve);
       expect(createArtifactReview).toHaveBeenCalledTimes(1);
+      if (surface === "outside") continue;
 
       requestChanges.focus();
       const answerReread = await landHeld(stubs.getArtifact, artifactRead(SPEC_ID).queryKey, () =>
@@ -2256,17 +2239,13 @@ test("inside NoTooltips Request changes opens no dialog while Approve's write is
       await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
       await settleReads();
       const requestChanges = scope.getByRole("button", { name: "Request changes" });
-      if (surface === "outside") {
-        expect(heldNotDisabled(requestChanges as HTMLButtonElement, "Request changes")).toBe(true);
-        continue;
-      }
-
       requestChanges.focus();
       expectRefusedHoldingFocus(requestChanges);
       await user.keyboard("{Enter}");
       await settleReads();
       expect(scope.queryByRole("dialog")).toBeNull();
       expectRefusedHoldingFocus(requestChanges);
+      if (surface === "outside") continue;
 
       const answerReread = await landHeld(stubs.getArtifact, artifactRead(SPEC_ID).queryKey, () =>
         written.resolve(specReview("approved"))
@@ -2304,7 +2283,7 @@ function ReadWaitingApprovalChip({ id }: { id: string }): ReactNode {
   );
 }
 
-test("inside NoTooltips a change request whose read removes Request changes hands the focus to the chip", async () => {
+test("a change request whose read removes Request changes hands the focus to the chip", async () => {
   const user = userEvent.setup();
   const changesRequested = doc(SPEC_ID, "spec.md", {
     latest_version: 2,
@@ -2335,7 +2314,7 @@ test("inside NoTooltips a change request whose read removes Request changes hand
       await settleReads();
       expect(createArtifactReview).toHaveBeenCalledTimes(1);
       expect(scope.queryByRole("button", { name: "Request changes" })).toBeNull();
-      expect(document.activeElement).toBe(surface === "inside" ? chip : document.body);
+      expect(document.activeElement).toBe(chip);
     } finally {
       createArtifactReview.mockRestore();
       undraw(view);
@@ -2591,7 +2570,7 @@ const rebuiltReport: ArtifactRebuildReport = {
   validation_error: "decode live document: unexpected end of input",
 };
 
-test("inside NoTooltips Rebuild keeps its focus until the rebuilt document is read", async () => {
+test("Rebuild keeps its focus until the rebuilt document is read and hands it on", async () => {
   const user = userEvent.setup();
   const confirm = spyOn(window, "confirm").mockReturnValue(true);
   try {
@@ -2610,10 +2589,11 @@ test("inside NoTooltips Rebuild keeps its focus until the rebuilt document is re
           () => rebuilt.promise
         );
         const view = draw(
-          <>
+          <main>
             <button type="button">Elsewhere</button>
+            <button type="button">Version history</button>
             {proofDocument()}
-          </>,
+          </main>,
           surface
         );
         try {
@@ -2626,18 +2606,14 @@ test("inside NoTooltips Rebuild keeps its focus until the rebuilt document is re
           await waitFor(() => expect(rebuildArtifact).toHaveBeenCalledTimes(1));
           await waitFor(() => expect(rebuild.textContent).toBe("Rebuilding…"));
           await settleReads();
-          if (surface === "inside") {
-            expectRefusedHoldingFocus(rebuild);
-            await user.keyboard("{Enter}");
-            await settleReads();
-            expectRefusedHoldingFocus(rebuild);
-          } else {
-            expectDisabledAsOnMain(rebuild);
-            expect(document.activeElement).toBe(document.body);
-          }
+          expectRefusedHoldingFocus(rebuild);
+          await user.keyboard("{Enter}");
+          await settleReads();
+          expectRefusedHoldingFocus(rebuild);
           expect(confirm).toHaveBeenCalledTimes(1);
           expect(rebuildArtifact).toHaveBeenCalledTimes(1);
           const elsewhere = scope.getByRole("button", { name: "Elsewhere" });
+          const versionHistory = scope.getByRole("button", { name: "Version history" });
           if (reader === "moves on") elsewhere.focus();
 
           const answerReread = await landHeld(
@@ -2646,19 +2622,17 @@ test("inside NoTooltips Rebuild keeps its focus until the rebuilt document is re
             () => rebuilt.resolve(rebuiltReport)
           );
           expect(rebuild.isConnected).toBe(true);
-          if (surface === "inside" && reader === "waits") {
+          if (reader === "waits") {
             await user.keyboard("{Enter}");
             await settleReads();
             expect(confirm).toHaveBeenCalledTimes(1);
             expect(rebuildArtifact).toHaveBeenCalledTimes(1);
             expectRefusedHoldingFocus(rebuild);
-          }
-          if (surface === "inside") {
-            expect(rebuild.textContent).toBe("Rebuilding…");
           } else {
-            expect(rebuild.hasAttribute("disabled")).toBe(false);
-            expect(rebuild.textContent).toBe("Rebuild from the latest version");
+            expect(document.activeElement).toBe(elsewhere);
+            expect(rebuild).toHaveAttribute("aria-disabled", "true");
           }
+          expect(rebuild.textContent).toBe("Rebuilding…");
 
           answerReread({
             markdown: "The live document",
@@ -2668,7 +2642,7 @@ test("inside NoTooltips Rebuild keeps its focus until the rebuilt document is re
           });
           await waitFor(() => expect(rebuild.isConnected).toBe(false));
           await settleReads();
-          expect(document.activeElement).toBe(reader === "waits" ? document.body : elsewhere);
+          expect(document.activeElement).toBe(reader === "waits" ? versionHistory : elsewhere);
           expect(confirm).toHaveBeenCalledTimes(1);
           expect(rebuildArtifact).toHaveBeenCalledTimes(1);
         } finally {
@@ -3107,7 +3081,6 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
   },
   {
     again: pressEnter,
-    heldOutside: (_scope, pressed) => pressed,
     name: "Answer",
     press: async (scope, user) => {
       await user.click(await radioOf(scope, "Ship"));
@@ -3122,7 +3095,6 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
     again: pressEnter,
     ask: RECORDED_ANSWER,
     changing: true,
-    heldOutside: (_scope, pressed) => pressed,
     name: "Save answer",
     press: async (scope, user) => {
       const save = await scope.findByRole("button", { name: "Save answer" });
@@ -3150,7 +3122,6 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
   },
   {
     again: pressEnter,
-    heldOutside: (_scope, pressed) => pressed,
     keepsFocusOnLanding: true,
     name: "Ask back",
     press: async (scope, user) => {
@@ -3178,7 +3149,6 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
   {
     again: pressEnter,
     ask: { options: [] },
-    heldOutside: (_scope, pressed) => pressed,
     name: "Answer with it anyway",
     press: async (scope, user) => {
       const { anyway } = await offerToAskBack(scope, user);
@@ -3217,19 +3187,11 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
 ];
 
 function expectAskControlRefusedHoldingFocus(control: HTMLElement): void {
-  if (control instanceof HTMLTextAreaElement) {
-    expect(document.activeElement).toBe(control);
-    expect(control.hasAttribute("readonly")).toBe(true);
-    expect(control.hasAttribute("disabled")).toBe(false);
-    return;
-  }
-  if (control instanceof HTMLInputElement) {
-    expect(document.activeElement).toBe(control);
-    expect(control.closest("fieldset")?.getAttribute("aria-disabled")).toBe("true");
-    expect(control.hasAttribute("disabled")).toBe(false);
-    return;
-  }
   expectRefusedHoldingFocus(control);
+  if (control instanceof HTMLTextAreaElement) expect(control).toHaveAttribute("readonly");
+  if (control instanceof HTMLInputElement) {
+    expect(control.closest("fieldset")).toHaveAttribute("aria-disabled", "true");
+  }
 }
 
 function expectAskControlFree(control: HTMLElement): void {
@@ -3502,18 +3464,16 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
         expectAnswerBoxReadOnly(scope);
         expect(focus.moved).toHaveLength(0);
       } else {
-        expect(askBack.hasAttribute("disabled")).toBe(false);
-        expect(askBack.getAttribute("aria-disabled")).toBe("true");
+        expectRefusedHoldingFocus(askBack);
         expect(askBack.hasAttribute("readonly")).toBe(false);
         expect(askBack.closest("fieldset")?.hasAttribute("aria-disabled") ?? false).toBe(false);
-        expect(document.activeElement).toBe(askBack);
+        expect(focus.moved).toHaveLength(0);
       }
 
       answerReread(threadOf(ask));
       await waitFor(() => expect(askBack.getAttribute("aria-describedby")).not.toBeNull());
       await settleReads();
-      expect(askBack.hasAttribute("disabled")).toBe(false);
-      expect(askBack.getAttribute("aria-disabled")).toBe("true");
+      expectRefusedHoldingFocus(askBack);
       expect(
         document.getElementById(askBack.getAttribute("aria-describedby") ?? "")?.textContent
       ).toBe(ASK_FORM_WORDS.refused.empty);
@@ -3567,8 +3527,7 @@ test("inside NoTooltips Ask back instead keeps the focus until the ask is read a
         expect(focus.moved).toHaveLength(0);
       } else {
         expect(instead.isConnected).toBe(false);
-        expect(document.activeElement).toBe(row);
-        expect(focus.moved).toHaveLength(1);
+        expectOneMoveToRow(focus, row);
       }
 
       answerReread(threadOf(ask));
@@ -3580,6 +3539,68 @@ test("inside NoTooltips Ask back instead keeps the focus until the ask is read a
     } finally {
       createComment.mockRestore();
       focus.stop();
+      undraw(view);
+      unemulate();
+    }
+  }
+});
+
+test("inside NoTooltips `b` on Answer with it anyway hands the focus on once the ask is read again", async () => {
+  const user = userEvent.setup();
+  for (const attempt of ["first", "after a refused question back"] as const) {
+    const unemulate = emulateChromiumFocusFixup();
+    const ask = openAsk({ id: `ask-b-${attempt === "first" ? "first" : "retry"}`, options: [] });
+    const reads = askReads(ask);
+    const said = Promise.withResolvers<Comment>();
+    const createComment = answerIssueComments();
+    if (attempt === "first") createComment.mockImplementation(() => said.promise);
+    else {
+      createComment.mockRejectedValueOnce(
+        new ApiError(400, { error: "Dispatch refused this comment." })
+      );
+    }
+    const view = draw(
+      <KeymapProvider>
+        <main>
+          <AskRow ask={ask} getAskThread={reads.read} />
+        </main>
+      </KeymapProvider>,
+      "inside"
+    );
+    try {
+      const scope = within(view.container);
+      await settleReads();
+      const { anyway } = await offerToAskBack(scope, user);
+      await user.tab();
+      expect(document.activeElement).toBe(anyway);
+      if (attempt !== "first") {
+        await user.keyboard("b");
+        await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+        await scope.findByRole("alert");
+        await settleReads();
+        expect(anyway.getAttribute("aria-disabled")).toBe("true");
+        await user.click(answerBoxOf(scope));
+        act(() => anyway.focus());
+        createComment.mockImplementation(() => said.promise);
+      }
+      const sent = createComment.mock.calls.length;
+      await user.keyboard("b");
+      await waitFor(() => expect(createComment).toHaveBeenCalledTimes(sent + 1));
+      await settleReads();
+
+      const answerReread = await landHeld(reads.read, ["ask-thread", ask.id], () =>
+        said.resolve({} as Comment)
+      );
+      expect(anyway.isConnected).toBe(true);
+      expect(document.activeElement).toBe(anyway);
+
+      answerReread(threadOf(ask));
+      await waitFor(() => expect(anyway.isConnected).toBe(false));
+      await settleReads();
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(scope.getByRole("button", { name: "Answer" }));
+    } finally {
+      createComment.mockRestore();
       undraw(view);
       unemulate();
     }

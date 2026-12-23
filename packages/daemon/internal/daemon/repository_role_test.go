@@ -24,10 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 )
 
-// The head commits roleFileGitHub's branches stand at, each of its own: trunk is acme/widgets'
-// default branch, release/v7.1 a branch named with a slash, and main a branch the tests move from
-// mainHead to movedHead and on to thirdHead. earlierHead is a commit main stood at before mainHead,
-// which a push names as the commit it moved main from.
 const (
 	trunkHead   = "7a1c0de57a1c0de57a1c0de57a1c0de57a1c0de5"
 	releaseHead = "8b2d1ef68b2d1ef68b2d1ef68b2d1ef68b2d1ef6"
@@ -37,19 +33,6 @@ const (
 	earlierHead = "2f6b523a2f6b523a2f6b523a2f6b523a2f6b523a"
 )
 
-// roleFileGitHub is GitHub's REST API holding role files of repositories: GET
-// /repos/acme/widgets/git/ref/heads/<branch> answers the head commit heads names for the branch, or
-// 404 for a branch it holds none of; GET /repos/<owner>/<name>/contents/.legion/roles/<role>.md, and
-// the directory /contents/.legion/roles itself, answers files[path@ref] where it holds one, else
-// files[path] at any ref, raw, or 404 for a path it holds none of. refStatus and fileStatus stand in place of either answer while they are not
-// 200. GET /repos/acme/widgets answers the repository with defaultBranch. GET
-// /repos/acme/widgets/git/trees/<sha> answers trees[sha], or a tree holding nothing for a sha it
-// holds no tree of, and GET /repos/acme/widgets/git/blobs/<sha> answers blobs[sha] raw, or 404;
-// blobStatus stands in place of a blob's answer while it is not 200. It records every head read,
-// every contents read, with its ref and how it was asked, every tree read and every blob read.
-// duringHeadRead, where set, runs once, with mu held, as the next head read has its answer chosen
-// and before GitHub sends it. unserved counts, for each commit, the contents reads at it GitHub
-// still answers 404 for, as it may for a commit it has not stored yet.
 type roleFileGitHub struct {
 	url string
 
@@ -69,8 +52,6 @@ type roleFileGitHub struct {
 	truncatedPath         string
 }
 
-// roleFileRead is one contents read roleFileGitHub answered: its path, its ref, its Accept and its
-// Authorization.
 type roleFileRead struct{ path, ref, accept, authorization string }
 
 func newRoleFileGitHub(t *testing.T, files map[string]string) *roleFileGitHub {
@@ -166,22 +147,18 @@ func newRoleFileGitHub(t *testing.T, files map[string]string) *roleFileGitHub {
 	return g
 }
 
-// answer has GitHub answer status to every head read and contents read that follows.
 func (g *roleFileGitHub) answer(status int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.refStatus, g.fileStatus = status, status
 }
 
-// answerFiles has GitHub answer status to every contents read that follows, and its head reads as
-// before.
 func (g *roleFileGitHub) answerFiles(status int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.fileStatus = status
 }
 
-// moveBranch moves branch to the head commit head, as a merge into it does.
 func (g *roleFileGitHub) moveBranch(branch, head string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -200,28 +177,23 @@ func (g *roleFileGitHub) branchReads() []string {
 	return append([]string(nil), g.headReads...)
 }
 
-// answerBlobs has GitHub answer status to every blob read that follows.
 func (g *roleFileGitHub) answerBlobs(status int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.blobStatus = status
 }
 
-// treesAndBlobsRead are the shas of every tree read and every blob read GitHub answered, in order.
 func (g *roleFileGitHub) treesAndBlobsRead() (trees, blobs []string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return append([]string(nil), g.treeReads...), append([]string(nil), g.blobReads...)
 }
 
-// newTestRoleFiles is a repositoryRoles over github for project ACME, whose default repository
-// Dispatch lists as defaultRepo answers, logging to logs.
 func newTestRoleFiles(github *roleFileGitHub, defaultRepo func(context.Context, string) (string, error), logs *bytes.Buffer) *repositoryRoles {
 	branches := newDefaultBranches(roleTokens{}, nil, github.url, time.Minute, time.Now)
 	return newRepositoryRoles(roleTokens{}, nil, github.url, branches, "ACME", defaultRepo, time.Now, slog.New(slog.NewTextHandler(logs, nil)))
 }
 
-// roleLogLines is each line of logs at level (`INFO`, `WARN`), in the order it was logged.
 func roleLogLines(logs *bytes.Buffer, level string) []string {
 	var lines []string
 	for line := range strings.Lines(logs.String()) {
@@ -232,9 +204,6 @@ func roleLogLines(logs *bytes.Buffer, level string) []string {
 	return lines
 }
 
-// assertRoleFileLines holds lines to one line for each of want, in order, each naming the
-// repository acme/widgets, the role, the role file's path and the commit it was read at, and
-// anything else that row names.
 func assertRoleFileLines(t *testing.T, lines []string, want ...roleFileLine) {
 	t.Helper()
 	if len(lines) != len(want) {
@@ -250,8 +219,6 @@ func assertRoleFileLines(t *testing.T, lines []string, want ...roleFileLine) {
 	}
 }
 
-// roleFileLine is one line a role file's read logs: its role, the commit the file was read at, and
-// what else it carries.
 type roleFileLine struct {
 	role   claim.Role
 	commit string
@@ -677,7 +644,6 @@ func TestCustomRoleFileReadsStopAtTheSizeLimit(t *testing.T) {
 				dir + "/fuzzer.md":      front + exactPrompt,
 				dir + "/implementer.md": overlay,
 			})
-			// Reading past the overflow byte encounters a broken response, not EOF.
 			github.mu.Lock()
 			github.truncatedPath = dir + "/large.md"
 			github.mu.Unlock()
@@ -721,7 +687,6 @@ func TestCustomRoleFileReadsStopAtTheSizeLimit(t *testing.T) {
 	}
 }
 
-// hold has GitHub hold trees and blobs (roleFileGitHub's trees and blobs).
 func (g *roleFileGitHub) hold(trees, blobs map[string]string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

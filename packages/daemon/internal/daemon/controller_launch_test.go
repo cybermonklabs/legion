@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// controllerLaunched waits for the daemon's first launch of its controller and returns it.
 func controllerLaunched(t *testing.T, rt *fake.Runtime, token claim.Token) runtime.SpawnSpec {
 	t.Helper()
 	testwait.Eventually(t, "the daemon to launch its controller", func() bool {
@@ -38,9 +37,6 @@ func controllerLaunched(t *testing.T, rt *fake.Runtime, token claim.Token) runti
 	return lastLaunch(t, rt, token)
 }
 
-// registeredLaunch connects launch's shim to the daemon and registers its agent as session, as the
-// controller's pod does, and returns the shim the daemon prompts it on and the registration the
-// agent is answered with.
 func registeredLaunch(t *testing.T, d *daemon, record *built, launch runtime.SpawnSpec, session string) (*shim, api.ControllerRegisterResponse) {
 	t.Helper()
 	sh := dialShimUntilAcked(t, record.address, launch.BootToken)
@@ -61,13 +57,6 @@ func registeredLaunch(t *testing.T, d *daemon, record *built, launch runtime.Spa
 	return sh, registration
 }
 
-// Under `controller: daemon` the daemon launches the project's controller itself, with nobody
-// asking: a claim on the controller role, on no issue, with no repository. Its agent registers with
-// the launch's boot token — the credential the daemon minted for that launch, never one fetched
-// over the operator's bearer — and is answered as the operator's controller is, then recorded as
-// the project's controller (the state's controllerLocator, its grants). Once it says it is ready
-// the daemon hands it the start message, so every launch runs the skill's start procedure. The
-// operator's secret route refuses meanwhile: one controller runs per project.
 func TestTheDaemonLaunchesItsControllerAndHandsItTheStartMessage(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -114,8 +103,6 @@ func TestTheDaemonLaunchesItsControllerAndHandsItTheStartMessage(t *testing.T) {
 	if locator := state.ControllerLocator; locator == nil || locator.SessionID != "ses_controller" {
 		t.Fatalf("controllerLocator = %+v, want the daemon's controller's session", locator)
 	}
-	// The controller is the project's, never an issue's worker; the client's own parse of
-	// this shape is packages/contracts' state-controller-claim fixture.
 	if view, listed := state.Issues[""]; listed {
 		t.Fatalf("the state lists the controller's claim as an issue keyed \"\": %+v", view)
 	}
@@ -136,8 +123,6 @@ func TestTheDaemonLaunchesItsControllerAndHandsItTheStartMessage(t *testing.T) {
 	sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
 	sh.send(shimwire.AgentStart{})
 	sh.send(shimwire.AgentEnd{})
-	// What Oh My Pi writes behind the agent_end of the turn its prompt ran, and the only frame
-	// that names that prompt: the delivery's life ends on it.
 	sh.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
 	testwait.Eventually(t, "the start turn to end", func() bool {
 		c := d.claim(token)
@@ -145,8 +130,6 @@ func TestTheDaemonLaunchesItsControllerAndHandsItTheStartMessage(t *testing.T) {
 	})
 }
 
-// A daemon whose operator launches the controller (the default) launches none, and its secret
-// route still mints the operator's capability.
 func TestTheOperatorsDaemonLaunchesNoController(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -162,9 +145,6 @@ func TestTheOperatorsDaemonLaunchesNoController(t *testing.T) {
 	}
 }
 
-// reviewAppInstalledNowhere is the workflow's token source of a project whose review App, the App
-// the controller runs as, is installed on no account: the boot's proof of its key reads no
-// installation (proveAppKeys), while the implement App is installed on acme, as the recorder's is.
 type reviewAppInstalledNowhere struct{ *workflowTokenRecorder }
 
 func (reviewAppInstalledNowhere) InstalledOwners(_ context.Context, role appauth.AppRole) ([]string, error) {
@@ -174,21 +154,11 @@ func (reviewAppInstalledNowhere) InstalledOwners(_ context.Context, role appauth
 	return []string{"acme"}, nil
 }
 
-// A controller the daemon launches (`controller: daemon`) for a project whose review App is
-// installed on no account is told that it has no GitHub owner, under either runtime: the runtime
-// launches it on an empty gh bundle (runtime.ErrNoGitHubOwner), and its launch's addressing says
-// so, from the owners the boot's proof of the review App's key read (proveAppKeys,
-// plan.appOwners: under tmux the App's own, under Kubernetes the controller pod's), so it never
-// acts as nobody without a word (dispatch://INFRA-4401 A3, check a-go, item 12). Controls: with
-// the sentence taken out of the controller's addressing (controllerSpawnSpec's addressing without
-// RepositoriesSentence), or with its owners replaced by a non-empty list (RepositoriesSentence
-// given acme), the launch is not told.
 func TestADaemonLaunchedControllerWhoseReviewAppIsInstalledOnNoAccountIsToldItHasNoGitHubOwner(t *testing.T) {
 	t.Parallel()
 	const told = "Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."
 	for _, tc := range []struct {
-		name string
-		// runtime is the configuration's runtime block; nil keeps testConfig's, tmux.
+		name    string
 		runtime func(t *testing.T) config.Runtime
 	}{
 		{name: "tmux"},
@@ -217,7 +187,6 @@ func TestADaemonLaunchedControllerWhoseReviewAppIsInstalledOnNoAccountIsToldItHa
 	}
 }
 
-// controllerSpawns counts the runtime's spawns of the controller's claim.
 func controllerSpawns(rt *fake.Runtime, token claim.Token) int {
 	spawns := 0
 	for _, call := range rt.CallsOf("Spawn") {
@@ -250,9 +219,6 @@ func awaitOrphanSweeps(t *testing.T, rt *fake.Runtime, n int) {
 	})
 }
 
-// sendKeeperTick hands the controller keeper one tick (overrides.keeperTicks), which it takes only
-// once its pass before has returned, and fails by name where the keeper's loop no longer takes one
-// before the test binary's deadline.
 func sendKeeperTick(t *testing.T, ticks chan<- time.Time) {
 	t.Helper()
 	select {
@@ -262,12 +228,6 @@ func sendKeeperTick(t *testing.T, ticks chan<- time.Time) {
 	}
 }
 
-// A daemon-launched controller can fail forever when its stored session is lost with a reaped
-// volume. An operator can clear that stopped claim's recorded session; the keeper's next retry then
-// starts a fresh controller instead of resuming the abandoned session. The refused resumes fill
-// the controller's hour of failed launches, which the keeper's retry does not clear,
-// so the machines' clock moves an hour on when the keeper first finds
-// the claim failed, before its retry (keeperSawFailure.failed).
 func TestForgetSessionLetsTheControllerKeeperSpawnFresh(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -315,23 +275,14 @@ func TestForgetSessionLetsTheControllerKeeperSpawnFresh(t *testing.T) {
 	}
 }
 
-// keeperStoppedLine is what the controller keeper logs (controller.go, keep) the first time it
-// finds the controller's claim failed or retired, before it sends any retry.
 const keeperStoppedLine = "controller: the daemon's controller stopped; retrying it with fresh budgets"
 
-// keeperSawFailure is a log handler that records, once, how many times the runtime had spawned the
-// controller when the keeper logged its claim failed. The keeper logs that line on the sweep that
-// first finds the claim failed and sends its retry only on a later sweep, so the count is the one
-// the failure left, fixed for good however late the test reads it, where the claim's state and
-// the spawn count both move on at the retry.
 type keeperSawFailure struct {
 	slog.Handler
-	token  claim.Token
-	spawns func() int
-	// failedAt is that count, -1 until the line is logged.
+	token    claim.Token
+	spawns   func() int
 	failedAt *atomic.Int64
-	// failed, where set, runs once, when the line is first logged: before the keeper's retry.
-	failed func()
+	failed   func()
 }
 
 func (h keeperSawFailure) Handle(ctx context.Context, r slog.Record) error {
@@ -365,12 +316,6 @@ func (h keeperSawFailure) WithGroup(name string) slog.Handler {
 	return h
 }
 
-// A controller whose launches run out of their budget fails, as any claim does, and nothing in the
-// machine relaunches a failed claim. The keeper does: after its wait it retries the claim with fresh
-// budgets, so the project is never left without a controller for good. The refused launches fill
-// the controller's hour of failed launches, which the keeper's retry does not clear,
-// so the machines' clock moves an hour on when the keeper first finds
-// the claim failed, before its retry.
 func TestTheKeeperRetriesAControllerWhoseLaunchesRanOut(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -386,8 +331,6 @@ func TestTheKeeperRetriesAControllerWhoseLaunchesRanOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := claim.ControllerToken(project)
-	// The claim is failed only from the third refusal until the keeper's retry a controllerRetry
-	// later, a window a loaded machine's polls can miss; the keeper's own line marks it for good.
 	failedAt := &atomic.Int64{}
 	failedAt.Store(-1)
 	log := slog.New(keeperSawFailure{Handler: quietLogger().Handler(), token: token,
@@ -406,12 +349,6 @@ func TestTheKeeperRetriesAControllerWhoseLaunchesRanOut(t *testing.T) {
 	})
 }
 
-// A daemon that restarts finds its controller's claim in the store with the process it launched and
-// re-adopts it: the keeper launches no second controller over the one still running. The restarted
-// keeper passes on the test's ticks, and takes each only once its pass before has returned, so the
-// sixth tick is taken once five passes after its first have run. The orphan sweep, which could
-// launch it too, runs six more times, which span at least five of its intervals; what those passes
-// posted to the claim's machine is decided once the machine's inbox is drained.
 func TestARestartedDaemonReadoptsItsControllerAndLaunchesNoSecond(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -427,8 +364,6 @@ func TestARestartedDaemonReadoptsItsControllerAndLaunchesNoSecond(t *testing.T) 
 	}
 	token := claim.ControllerToken(project)
 	controllerLaunched(t, rt, token)
-	// Spawn returns before the machine saves the launched process: a stop in between leaves the
-	// claim stored with no locator, which the restart rightly relaunches.
 	testwait.Eventually(t, "the store to record the controller's launched process", func() bool {
 		return storedClaim(t, cfg, token).Locator != nil
 	})
@@ -454,10 +389,6 @@ func TestARestartedDaemonReadoptsItsControllerAndLaunchesNoSecond(t *testing.T) 
 	}
 }
 
-// A daemon restarted with `controller: operator` after a period under `controller: daemon` stops
-// the controller's claim it finds in the store, at boot and before anything relaunches it: its
-// process is released and the claim retires, so no pod of the daemon's contends with the operator's
-// `legion controller start` for the one controller record, and the operator's secret route mints.
 func TestADaemonSwitchedBackToTheOperatorStopsItsControllersClaim(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -502,12 +433,6 @@ func TestADaemonSwitchedBackToTheOperatorStopsItsControllersClaim(t *testing.T) 
 	}
 }
 
-// A daemon switched back to `controller: operator` registers no earlier launch of the controller it
-// stopped. Once the claim has relaunched, a restart forgets the earlier launch's boot token, which
-// then resolves to no launch and reaches the operator's capability path; registered there it would
-// sit outside the claim's generation fence and mint controller grants. Neither the capability the
-// launch registered under nor the one the stop mints in its place is a token anyone holds, and the
-// stop ends the record's registration, so the state names no dead pod's session.
 func TestASwitchedBackDaemonRegistersNoEarlierLaunchOfItsController(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -533,8 +458,6 @@ func TestASwitchedBackDaemonRegistersNoEarlierLaunchOfItsController(t *testing.T
 	}, false); status != http.StatusOK {
 		t.Fatalf("register the controller's first launch = %d; body %s", status, body)
 	}
-	// The pod dies and the machine resumes its session as a second launch, which has not
-	// registered when the daemon restarts.
 	rt.Emit(runtime.Observation{Locator: *d.claim(token).Locator, Kind: runtime.Gone, Detail: "pod gone"})
 	testwait.Eventually(t, "the controller's relaunch", func() bool {
 		c := d.claim(token)
@@ -561,12 +484,6 @@ func TestASwitchedBackDaemonRegistersNoEarlierLaunchOfItsController(t *testing.T
 	}
 }
 
-// A daemon switched back to `controller: operator` whose stop of the controller fails refuses to
-// boot with the controller record as it was, so a daemon switched to `controller: daemon` again
-// re-adopts a controller whose registration still mints its grants, and an operator's daemon whose
-// stop then succeeds completes the switch. Ending the registration ahead of a stop that then failed
-// would leave that pod running, re-adopted with its registration gone: every grant refused and
-// every wake dropped, with nothing to heal it until the pod died.
 func TestASwitchedBackDaemonWhoseStopFailsLeavesItsControllerRegistered(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -624,11 +541,6 @@ func TestASwitchedBackDaemonWhoseStopFailsLeavesItsControllerRegistered(t *testi
 	}
 }
 
-// A daemon switched back to `controller: operator` ends the registration the controller it stopped
-// still holds, and only that one. A claim `legion claims stop` retired under `controller: daemon`
-// keeps its session, which the record still names, so the switch back ends that registration even
-// though it stops nothing; once the operator's controller has registered, a later boot leaves the
-// operator's registration alone.
 func TestASwitchedBackDaemonEndsOnlyItsStoppedControllersRegistration(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -682,12 +594,6 @@ func TestASwitchedBackDaemonEndsOnlyItsStoppedControllersRegistration(t *testing
 	}
 }
 
-// A daemon switched back to `controller: operator` never replaces a capability the operator minted
-// and has not registered yet. A controller claim whose agent never registered retires with no
-// session, and the switch back reads it at every boot; a record whose capability `legion controller
-// start` minted has no session either until its controller registers. The two empty sessions must
-// not match, or a restart between the mint and the registration would replace the operator's
-// capability and refuse its controller.
 func TestASwitchedBackDaemonLeavesAnOperatorsUnregisteredCapability(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -730,9 +636,6 @@ func TestASwitchedBackDaemonLeavesAnOperatorsUnregisteredCapability(t *testing.T
 	}
 }
 
-// A launch of the controller a crash cut short, its claim stored launching with no process
-// recorded, is one of boot's unrecorded launches. A daemon that leaves the controller to its
-// operator stops that claim and never launches it again.
 func TestASwitchedBackDaemonNeverLaunchesAControllerLaunchACrashCutShort(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)

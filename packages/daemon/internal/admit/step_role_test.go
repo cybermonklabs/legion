@@ -18,12 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// checker is a role the issue's plan defines: no phase of Legion's is its, so a step of it runs as
-// the phase step, and the plan rows name it as the role of the issue's running step
-// (record.Issue.Running).
 const checker claim.Role = "checker"
 
-// A custom step needs plan rows before the phase seed can place its task and open its run.
 func runAtCheckerStep(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -137,7 +133,6 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 					}
 				}
 				member := promoteMemberOfTasks(t, pool, c.at, hold, put, roles...)
-				// effects omits task-less phase starts, which this case must count too.
 				startsByRole := make(map[claim.Role][]record.SuperviseRequest, len(roles))
 				for _, start := range memberStartRequests(t, pool, member) {
 					startsByRole[start.Role] = append(startsByRole[start.Role], start)
@@ -266,7 +261,6 @@ func TestTheStalledTextGivesTheTurnToTheRoleOfEachRunningStep(t *testing.T) {
 	}
 }
 
-// memberStartRequests is each `start` row queued for member (record.SuperviseRequest with Op start).
 func memberStartRequests(t *testing.T, pool *pgxpool.Pool, member string) []record.SuperviseRequest {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload from outbox where issue = $1 and kind = 'supervise'`, member)

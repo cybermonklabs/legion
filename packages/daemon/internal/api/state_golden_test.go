@@ -33,26 +33,6 @@ import (
 
 var updateGolden = flag.Bool("update", false, "rewrite the golden fixtures this package pins")
 
-// settingsFixtureFile is the maximal kubernetes legion.yaml the settings tests share with the state
-// fixtures composed over it, so a key added here moves them: internal/daemon's
-// TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds reads it from this file's source
-// (apiSettings) for state.json and the other fixtures whose seeds load it, and
-// state-narrowed-repositories.json (TestStateNarrowedRepositoriesGolden) is written from
-// populatedState, which reads state.json back. Every key the loader models is set but
-// `role_types` and `models`: settings_test.go appends both to this file where it pins them
-// (TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret), and pins `models` over
-// minimalSettingsFile too (TestSettingsOfServesTheListedModels);
-// and every value a credential, its source or its file could be is a planted fixture a test can
-// look for in the wire bytes (a PEM that is no key, a DSN password that
-// opens nothing, `*_file` paths, the kubeconfig, the session DSN secret's key, each provider key's
-// store key, the pod's env values, volume, Secret and ServiceAccount names, userinfo on `envoy_url`
-// and the first `nats_urls` entry, which the settings mask, and userinfo and a query on
-// `plugins.pi_envoy`'s tarball URL, which the settings mask and drop while `pi_legion` pins the
-// version form). Every path the settings emit
-// (`state_dir`, `instructions`, `plan_guidance`, `private_name_rules_file`, the hook's
-// `prompt_file`) is a fixed absolute literal, so the fixtures do not churn with the temporary
-// directory the file is written under.
-// Hosts are placeholders.
 const settingsFixtureFile = `project: LEGION
 port: 13370
 bind: 0.0.0.0
@@ -195,54 +175,36 @@ runtime:
       interval_seconds: 30
 `
 
-// minimalSettingsFile is the smallest tmux legion.yaml that loads: every other setting is a
-// default, which is what the Stage 3 and operator-claim fixtures and the defaults test show.
 const minimalSettingsFile = `project: LEGION
 postgres_dsn: postgres://legion:fixture-dsn-password@127.0.0.1:5432/legion
 state_dir: /var/lib/legion
 `
 
-// settingsFixtureConfig is settingsFixtureFile loaded.
 func settingsFixtureConfig(t *testing.T) config.Config {
 	t.Helper()
 	return apifixture.LoadSettings(t, settingsFixtureFile)
 }
 
-// minimalSettingsConfig is minimalSettingsFile loaded.
 func minimalSettingsConfig(t *testing.T) config.Config {
 	t.Helper()
 	return apifixture.LoadSettings(t, minimalSettingsFile)
 }
 
-// populatedState is the populated state as internal/daemon's state source composes it over its
-// seed (TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds), read back from state.json byte
-// for byte, so no field of it is lost or changed on the way into this package's tests. The file
-// carries no `contract` mark: the mark is the route's own (shaping's stateFor), and both of its
-// numbers name this daemon's own contract, which an entry moves, so the composition takes it out
-// before it writes, and every route this package's tests serve the state through writes it again.
 func populatedState(t *testing.T) State {
 	t.Helper()
 	return composedFixture(t, apifixture.Path("state.json"))
 }
 
-// pausedState is the state of the populated record ten seconds into a pause, as internal/daemon's
-// state source composes it, read back from its fixture byte for byte, which the tests of the
-// pause's keys read.
 func pausedState(t *testing.T) State {
 	t.Helper()
 	return composedFixture(t, apifixture.Path("state-paused.json"))
 }
 
-// operatorClaimState is the state of an operator's spawn on an issue the workflow keeps
-// no record of, read back from its fixture: its architect is the one claim of the fixtures in a
-// tmux pane.
 func operatorClaimState(t *testing.T) State {
 	t.Helper()
 	return composedFixture(t, apifixture.Path("state-operator-claim.json"))
 }
 
-// composedFixture is the state internal/daemon's state source composed at path, held to read back
-// byte for byte.
 func composedFixture(t *testing.T, path string) State {
 	t.Helper()
 	written, err := os.ReadFile(path)
@@ -259,8 +221,6 @@ func composedFixture(t *testing.T, path string) State {
 		t.Fatalf("%s does not read back as it was written (run %s): line %d holds %q, and the state read from it writes %q",
 			path, apifixture.StateFixturesRewrite, line, held, read)
 	}
-	// The composed fixture shows only the current wire shape. Its starting members are roots,
-	// whose own board place is also the legacy root place used by the serving-down tests.
 	for key, issue := range state.Issues {
 		if line := issue.WaitingLine; line != nil && line.RootKey == key {
 			line.LegacyRootRank = line.OwnRank
@@ -269,13 +229,6 @@ func composedFixture(t *testing.T, path string) State {
 	return state
 }
 
-// keepNullPriorities puts back each `priority` the file at path writes as null, on an issue and on
-// its waitingLine, and each issue's `resolvedPriority` it writes as null. Those are the three keys
-// of the state the daemon writes as null rather than leaving out: an issue the workflow records
-// with no Dispatch priority, a line member neither it nor its tree root has one for, and an issue
-// Dispatch resolves to a known none (PriorityView's MarshalJSON). encoding/json reads a null into
-// a pointer as no pointer at all, so a decode alone drops the key, and the read-back would fail on
-// a value the daemon serves. Only a key the file holds is put back; an absent one stays absent.
 func keepNullPriorities(t *testing.T, path string, written []byte, state State) {
 	t.Helper()
 	var held struct {
@@ -370,9 +323,6 @@ func TestHealthGolden(t *testing.T) {
 	golden(t, "health.json", Health{Status: "ok", Project: "legion"})
 }
 
-// stubPauses is a pause service that answers what a golden asks of it: the pause routes are held
-// to the real service by TestPauseRoutes, and these goldens pin what the routes write of each
-// answer and each refusal, through the routes themselves.
 type stubPauses struct {
 	pause, resumed      store.Pause
 	pauseErr, resumeErr error
@@ -401,8 +351,6 @@ func (s stubPauses) LastEndedPause(context.Context) (store.Pause, bool, error) {
 
 func (s stubPauses) Paused() (int64, bool) { return s.paused, s.paused != 0 }
 
-// operatorRouteAnswer checks the status and decodes the response strictly before it is written
-// to a fixture. Its caller supplies a pool only when the route reads a real record.
 func operatorRouteAnswer(t *testing.T, opts Options, target string, body any, want int, into any) {
 	t.Helper()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -486,17 +434,11 @@ func TestPauseRouteGoldens(t *testing.T) {
 	}
 }
 
-// golden pins one response's wire shape: Go writes it (`-update`), and
-// `packages/contracts/src/legion-api.test.ts` parses it through the schema of the response it is
-// and holds the parse equal to the file. A fixture that differs from what Go now writes is stale
-// (testgolden.Check).
 func golden(t *testing.T, name string, value any) {
 	t.Helper()
 	testgolden.Check(t, apifixture.Path(name), value, *updateGolden, "go test ./internal/api/ -run Golden -update")
 }
 
-// stateGolden is golden for a fixture written from the populated state, whose failure names the
-// two commands that write the state and the fixture, in order (apifixture.StateFixturesRewrite).
 func stateGolden(t *testing.T, name string, value any) {
 	t.Helper()
 	testgolden.Check(t, apifixture.Path(name), value, *updateGolden, apifixture.StateFixturesRewrite)
@@ -678,8 +620,6 @@ func TestControllerSecretResponseGolden(t *testing.T) {
 	})
 }
 
-// goldenRepositorySkills are the skill files of the default repository the controller goldens
-// carry: one skill of its `.omp/skills/`, its SKILL.md and a script git holds executable.
 var goldenRepositorySkills = []RepositorySkillFile{
 	{Path: ".omp/skills/filing/SKILL.md", Content: []byte("# Filing\n\nRun scripts/file.sh.\n")},
 	{Path: ".omp/skills/filing/scripts/file.sh", Content: []byte("#!/bin/sh\n"), Executable: true},
@@ -710,7 +650,6 @@ func TestErrorResponseGolden(t *testing.T) {
 	golden(t, "error.json", claim.SameAgentRefusal)
 }
 
-// operatorClaim carries every optional an operator's view of a claim has.
 func operatorClaim() OperatorClaim {
 	delivered := time.Date(2026, 9, 22, 9, 31, 4, 0, time.UTC)
 	lastSendFailure := time.Date(2026, 9, 22, 9, 31, 2, 0, time.UTC)
@@ -732,33 +671,20 @@ func operatorClaim() OperatorClaim {
 		Budgets:         BudgetsView{LaunchFailures: 1, Deaths: 1, PromptFailures: 0, PromptRetires: 0},
 		UncertainStreak: 0,
 		Pending: &DeliveryView{
-			ID:          "OVXA3ZC6BPIKTOQHKXHRZ7TYVB",
-			Task:        "Implement the plan recorded on the issue, which `dispatch handoff-read --issue LEGION-208 --phase plan` reads.",
-			QueuedAt:    time.Date(2026, 9, 22, 9, 30, 58, 0, time.UTC),
-			DeliveredAt: &delivered,
-			ConfirmedAt: &delivered,
-			Interrupted: true,
-			// The record of the sends that failed, carried here beside the confirmation the way
-			// this fixture carries every other optional at once. A live delivery shows one or
-			// the other: the send that confirms a task clears all three (supervise's
-			// confirmCarrying).
+			ID:                "OVXA3ZC6BPIKTOQHKXHRZ7TYVB",
+			Task:              "Implement the plan recorded on the issue, which `dispatch handoff-read --issue LEGION-208 --phase plan` reads.",
+			QueuedAt:          time.Date(2026, 9, 22, 9, 30, 58, 0, time.UTC),
+			DeliveredAt:       &delivered,
+			ConfirmedAt:       &delivered,
+			Interrupted:       true,
 			SendFailures:      2,
 			LastSendFailureAt: &lastSendFailure,
 			LastSendError:     "prompt the agent: context deadline exceeded",
 		},
 		SuspensionHeld: true,
-		// A plugin round an earlier daemon opened over this claim, whose process speaks a plugin
-		// contract this daemon does not. This release opens none — the stale-plugin lane asks
-		// its worker nothing and relaunches instead — and a boot takes every claim out of one it
-		// finds (daemon's endPluginRounds), so the shape is still on the wire in the moments
-		// before that pass reaches the claim, which is why the fixture pins it.
-		UpdateRound: "plugin:43",
-		UpdateHead:  "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",
-		// The role profile its launch ran, as that launch's claim_launches row names it.
-		LaunchProfile: "rebuilt",
-		// What the daemon last saw this agent do: an `eval` call whose start it received and
-		// whose end it has not, which is the shape a turn that stopped moving leaves behind. The
-		// arguments are measured and fingerprinted, never kept (supervise.StepRecord).
+		UpdateRound:    "plugin:43",
+		UpdateHead:     "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",
+		LaunchProfile:  "rebuilt",
 		Step: StepViewOf(supervise.StepRecord{
 			At:            time.Date(2026, 9, 22, 9, 31, 22, 0, time.UTC),
 			TurnStartedAt: time.Date(2026, 9, 22, 9, 31, 6, 0, time.UTC),
@@ -886,8 +812,6 @@ func TestTask310RouteGoldens(t *testing.T) {
 	golden(t, "fresh-session.json", FreshSessionResponse{})
 	golden(t, "compact.json", CompactResponse{Reason: "Nothing to hand off (already compacted)"})
 	golden(t, "agent-stop.json", AgentActionResponse{State: string(supervise.StateRetired), Claim: "legion-legion-legion-209-implementer"})
-	// The controller's retry of a failed tester whose phase's start waits for its issue's slot
-	// (dispatch://INFRA-5649 R1): the claim stays failed, and the sentence names the wait.
 	golden(t, "agent-retry.json", AgentActionResponse{
 		State:             string(supervise.StateFailed),
 		PhaseNotRestarted: "legion-legion-legion-209-tester stays failed, and the start of its phase testing waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state",

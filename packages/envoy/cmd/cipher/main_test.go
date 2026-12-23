@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/main_test.go
-//
-// These tests build the real agent-secrets binary and run it as a subprocess against a fake
-// broker: the "NAME... -- <command>" form ends in syscall.Exec, which replaces the calling
-// process image, so it cannot be exercised in-process the way an ordinary function call can.
 package main
 
 import (

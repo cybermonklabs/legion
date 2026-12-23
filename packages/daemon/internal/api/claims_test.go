@@ -28,10 +28,6 @@ func secretHash(secret string) []byte {
 	return sum[:]
 }
 
-// The registration answers who the agent is, a secret for its later calls, and the task agents
-// its role's prompts dispatch (Options.PromptAgents), and the secret's hash is on the claim row
-// before the answer is written: a daemon that restarts one instruction later still recognises
-// the agent.
 func TestRegisterIssuesASecretWhoseHashIsStoredBeforeTheResponse(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -59,8 +55,6 @@ func TestRegisterIssuesASecretWhoseHashIsStoredBeforeTheResponse(t *testing.T) {
 	}
 }
 
-// A claim's registration records the plugin contract it declared, shows it on the claim row, and
-// the operator's claim list shows it too; a claim never registered shows pluginContract 0.
 func TestRegisterRecordsThePluginContractAndTheOperatorViewShowsIt(t *testing.T) {
 	t.Parallel()
 	h := newHarnessUnrelaunchable(t)
@@ -109,8 +103,6 @@ func TestRegisterRecordsThePluginContractAndTheOperatorViewShowsIt(t *testing.T)
 	}
 }
 
-// A daemon given no task agents answers an empty `promptAgents` list, never null: the plugin's
-// reader takes an array, and a role whose prompts dispatch no agent measures none.
 func TestRegisterAnswersAnEmptyPromptAgentsListWhenTheDaemonHasNone(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -138,8 +130,6 @@ func TestRegisterRefusesABootTokenNoLaunchMinted(t *testing.T) {
 	wantRefusal(t, h.register("a token nothing minted", "ses_architect"), http.StatusForbidden, "Invalid boot token")
 }
 
-// A pane the daemon has already replaced registering with its own launch's token answers for a
-// generation the claim has left: the agent of that pane is not the one the claim runs now.
 func TestRegisterRefusesTheBootTokenOfALaunchTheClaimHasReplaced(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -152,9 +142,6 @@ func TestRegisterRefusesTheBootTokenOfALaunchTheClaimHasReplaced(t *testing.T) {
 	}
 }
 
-// A claim resumes the agent it recorded or none: another session arriving on its launch — on a
-// relaunch, or with the token a first registration already spent — is refused with the shipped
-// sentence the plugin exits on.
 func TestRegisterRefusesAnotherSessionOnAClaimThatRecordedOne(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -176,8 +163,6 @@ func TestRegisterRefusesAnotherSessionOnAClaimThatRecordedOne(t *testing.T) {
 	}
 }
 
-// The recorded session registering again — its plugin restarted inside the same pane, or the
-// resumed agent — is issued a new secret, and the old one stops working.
 func TestTheRecordedSessionRegisteringAgainIsReissuedASecret(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -201,8 +186,6 @@ func TestTheRecordedSessionRegisteringAgainIsReissuedASecret(t *testing.T) {
 	}
 }
 
-// The hash is persisted before the response or there is no response: a registration the store
-// would not take is a 500 that carries no secret, so no agent holds a secret the daemon forgot.
 func TestRegisterAnswers500AndNoSecretWhenTheStoreRefusesTheWrite(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -231,8 +214,6 @@ func TestRegisterAnswers500AndNoSecretWhenTheStoreRefusesTheWrite(t *testing.T) 
 	}
 }
 
-// A request the claim's state does not allow is refused with the machine's reason: a retired
-// claim — here a root its tree's close retired — registers nothing.
 func TestRegisterOnARetiredClaimIsRefusedWithTheMachinesReason(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -290,9 +271,6 @@ func TestReadyMakesTheRegisteredClaimReady(t *testing.T) {
 	}
 }
 
-// A ready the claim takes tells the workflow the claim's agent has booted and can be prompted
-// (Options.ClaimReady), once per ready, so a relaunched architect's waiting notices are released;
-// a ready it refuses, naming another session, tells it nothing.
 func TestReadyOfTheClaimsSessionTellsTheWorkflow(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -314,13 +292,6 @@ func TestReadyOfTheClaimsSessionTellsTheWorkflow(t *testing.T) {
 	}
 }
 
-// A ready that carries the session's capability report (LEGION-663) hands it to the daemon
-// (Options.CapabilityReported) once, normalised: a row the table has no live row for is dropped,
-// a live row the session did not report is open as "not reported by this session", a chatty
-// detail is cut at capabilities.MaxReportDetail, the rows are in the table's order, and the
-// report names the claim's process and the generation the ready ran at. Nothing in the report is
-// a reason to refuse the ready — the daemon runs the session and reports what it lacks — so the
-// route still answers 204.
 func TestReadyWithACapabilityReportTellsTheDaemonTheNormalisedReport(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -377,11 +348,6 @@ func TestReadyWithACapabilityReportTellsTheDaemonTheNormalisedReport(t *testing.
 	}
 }
 
-// The report is handed to the daemon on the handler's decision context, which outlives the agent's
-// connection (server.go, decision), never on the request's: a ready whose client hung up before
-// the route answered — the plugin's retry after a timeout, a pod dying mid-boot — still has its
-// report kept and persisted, where a request-scoped context would cancel the store write and
-// leave the session unreported after a restart (LEGION-663, review round 1).
 func TestReadyHandsTheCapabilityReportAContextTheAgentsDisconnectDoesNotCancel(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -398,7 +364,6 @@ func TestReadyHandsTheCapabilityReportAContextTheAgentsDisconnectDoesNotCancel(t
 		t.Fatal(err)
 	}
 	req := httptest.NewRequest(http.MethodPost, "/legion/v1/claims/ready", bytes.NewReader(encoded))
-	// The agent's connection is gone before the handler runs: its request context is already done.
 	hungUp, hangUp := context.WithCancel(context.Background())
 	hangUp()
 	recorder := httptest.NewRecorder()
@@ -415,8 +380,6 @@ func TestReadyHandsTheCapabilityReportAContextTheAgentsDisconnectDoesNotCancel(t
 	}
 }
 
-// A ready without a report — the controller's, or a plugin that measured nothing — tells the
-// daemon no report, while the ready itself is taken as before.
 func TestReadyWithoutACapabilityReportTellsTheDaemonNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -438,11 +401,6 @@ func TestReadyWithoutACapabilityReportTellsTheDaemonNothing(t *testing.T) {
 	}
 }
 
-// A boot's ready carries no capability report, and it is what sends the claim its first task
-// (supervise's sendPending, which the machine runs when it takes the ready). So the route queues
-// the publication of the issue's role sessions (Options.RoleHoldersChanged) before the machine
-// takes the ready: the hook is told of the claim once, while the claim is still registered, with
-// its issue and its role, and the ready is then taken as before.
 func TestABootReadyQueuesTheRolePublicationBeforeTheMachineTakesIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -469,8 +427,6 @@ func TestABootReadyQueuesTheRolePublicationBeforeTheMachineTakesIt(t *testing.T)
 	}
 }
 
-// A ready that carries a capability report is a live session's report at an idle tick, not a boot
-// and not a role-regain, so it queues no publication: the boot's ready already did.
 func TestAReadyWithACapabilityReportQueuesNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -493,10 +449,6 @@ func TestAReadyWithACapabilityReportQueuesNothing(t *testing.T) {
 	}
 }
 
-// A ready whose publication the daemon could not queue is refused with 503, before the machine
-// takes it: the claim stays registered and the task it holds is not sent, so no worker starts
-// before its role is on its way to Dispatch. The plugin tries the ready again, and the ready
-// after the store takes the queue is taken and sends the task.
 func TestAReadyWhoseQueueFailsIsRefusedAndTakesNoTask(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -538,8 +490,6 @@ func TestAReadyWhoseQueueFailsIsRefusedAndTakesNoTask(t *testing.T) {
 	}
 }
 
-// ready and exit are the agent's own requests: each carries the secret its registration issued,
-// the generation it runs at, and the session it is — and each refusal is the one that failed.
 func TestReadyAndExitRefuseWhatTheyCannotAuthenticateOrFence(t *testing.T) {
 	t.Parallel()
 	for _, route := range []string{"ready", "exit"} {
@@ -560,22 +510,17 @@ func TestReadyAndExitRefuseWhatTheyCannotAuthenticateOrFence(t *testing.T) {
 				http.StatusForbidden, "Invalid session secret")
 			wantRefusal(t, send(token, "ses_other", registered.Secret, 1), http.StatusConflict, claim.SameAgentRefusal.Message)
 
-			// The death revoked the first launch's secret: before the relaunch registers, the old
-			// process's secret authenticates nothing.
 			boot = h.relaunch(token)
 			wantRefusal(t, send(token, "ses_implementer", registered.Secret, 1), http.StatusForbidden, "Invalid session secret")
 			if stored := h.stored(token); stored.State != supervise.StateLaunching || stored.Generation != 2 {
 				t.Errorf("stored %s at generation %d, want the relaunch untouched by the refused %s", stored.State, stored.Generation, route)
 			}
-			// Once the relaunch registers, its secret with the first launch's generation is fenced.
 			relaunched := h.registered(boot, "ses_implementer")
 			wantRefusal(t, send(token, "ses_implementer", relaunched.Secret, 1), http.StatusConflict, "Stale generation")
 		})
 	}
 }
 
-// A worker's exit ends its claim, and the process with it: the claim is released at the process it
-// records.
 func TestAWorkerExitReleasesAndRetiresTheClaim(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -602,8 +547,6 @@ func TestAWorkerExitReleasesAndRetiresTheClaim(t *testing.T) {
 	}
 }
 
-// Nothing in the register flow depends on the shim's hello: an agent whose registration
-// overtakes its shim's hello still registers.
 func TestRegisterBeforeTheHelloRegisters(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

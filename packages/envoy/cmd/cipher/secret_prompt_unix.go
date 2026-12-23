@@ -1,7 +1,5 @@
 //go:build (linux || darwin) && (amd64 || arm64)
 
-// The value prompt's reader on Linux and macOS. The reader alone changes the terminal's settings;
-// the signal watcher reports each signal, and before a stop discards what the terminal holds unread.
 package main
 
 import (

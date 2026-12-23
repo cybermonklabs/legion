@@ -197,8 +197,7 @@ func ghGeneratedSpellings() []ghSpelling {
 // every call of ghroutetest.ReadCalls, which cmd/legion's TestLegionGhChecksAReadAndReadsNoVisibility
 // runs end to end. This is the test that holds the gh api grammar, -X/--method GET and -H/--header
 // among it, to the pinned check, and it starts no process. What a call outside the read grammar
-// costs end to end, against a stand-in check that reads it as the pinned check does, is
-// cmd/legion's TestLegionGhReadsOnlyWhatTheSharedCheckReadsAsARead.
+// costs end to end is the subject of the pinned check's own tests.
 func TestGhReadsOnlyWhatTheSharedCheckReadsAsARead(t *testing.T) {
 	t.Parallel()
 	spellings := ghGeneratedSpellings()

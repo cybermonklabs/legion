@@ -1,9 +1,5 @@
 package workflow
 
-// The run fencing: a tree's generation is what says which run a worker's task and its completion
-// belong to, and these are the transitions that turn a run over or refuse work from one that is
-// past.
-
 import (
 	"context"
 	"testing"
@@ -20,9 +16,6 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-// A human moving an in-flight child back to todo starts the child's next run. The worker of the
-// prior run stays live, but a handoff it reports is fenced to that previous generation. Re-entry
-// queues no suspension: roles stay live while the child remains in the workflow.
 func TestAnInFlightChildSetBackToTodoKeepsThePreviousRunsWorkerLive(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -78,9 +71,6 @@ func TestAnInFlightChildSetBackToTodoKeepsThePreviousRunsWorkerLive(t *testing.T
 	}
 }
 
-// A child taken back to todo re-enters at a new generation while its interrupted worker remains
-// live. The claim token is stable across runs, so the daemon names the completion's run from the
-// task the worker took; a completion of a generation the issue has left changes nothing.
 func TestACompletionFromAnInterruptedRunIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -123,7 +113,6 @@ func TestACompletionFromAnInterruptedRunIsRefused(t *testing.T) {
 		t.Fatalf("the child is in %s, want planning: the interrupted run's plan advanced the new one", got.Phase)
 	}
 
-	// The run the child is actually on reports the same phase, and it moves.
 	live, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "live-handoff", intake.HandoffComplete{
 		Issue: "LEGION-209", Role: claim.RolePlanner, Claim: planner, Summary: "the new run's plan",
 		HandoffRecord: "plan-of-generation-2", HandoffVersion: 2, Generation: 2,

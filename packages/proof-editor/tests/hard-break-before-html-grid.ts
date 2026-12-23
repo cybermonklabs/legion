@@ -71,7 +71,7 @@ const {
     "utf8"
   )
 );
-const grid: readonly GridRow[] = gridValues.flatMap((value) => {
+function rowsForValue(value: Grid["values"][number]): GridRow[] {
   const ending = gridEndings[value.ending ?? 0];
   if (ending === undefined) throw new Error(`the grid holds no ending ${value.ending}`);
   const html = { ...gridHtml, attrs: { ...gridHtml.attrs, value: value.html } };
@@ -112,33 +112,51 @@ const grid: readonly GridRow[] = gridValues.flatMap((value) => {
       asHeld: held,
     };
   });
-});
+}
+
+const gridLength = gridValues.length * gridContainers.length;
+
+function gridRows(from: number, to: number): GridRow[] {
+  const width = gridContainers.length;
+  const firstValue = Math.floor(from / width);
+  const lastValue = Math.ceil(to / width);
+  const offset = from % width;
+  return gridValues
+    .slice(firstValue, lastValue)
+    .flatMap(rowsForValue)
+    .slice(offset, offset + to - from);
+}
 
 const GRID_CHUNK = 500;
 
-export function registerHardBreakGridTests(half: "first" | "second"): void {
+export function registerHardBreakGridTests(shard: "first" | 0 | 1 | 2): void {
   let engine: HeadlessProofEditor;
   beforeAll(async () => {
     engine = await createHeadlessProof();
   });
 
-  const split = Math.floor(grid.length / (2 * GRID_CHUNK)) * GRID_CHUNK;
-  if (half === "first") {
+  const split = Math.floor(gridLength / (2 * GRID_CHUNK)) * GRID_CHUNK;
+  const tailChunks = Math.ceil((gridLength - split) / GRID_CHUNK);
+  const tailBoundary = (part: number) =>
+    Math.min(gridLength, split + Math.floor((tailChunks * part) / 3) * GRID_CHUNK);
+  if (shard === "first") {
     test("holds every row Go's test writes", () => {
-      expect(grid.length).toBeGreaterThanOrEqual(11000);
+      expect(gridLength).toBeGreaterThanOrEqual(11000);
     });
   }
 
-  const from = half === "first" ? 0 : split;
-  const to = half === "first" ? split : grid.length;
+  const from = shard === "first" ? 0 : tailBoundary(shard);
+  const to = shard === "first" ? split : tailBoundary(shard + 1);
+  const rows = gridRows(from, to);
   for (let start = from; start < to; start += GRID_CHUNK) {
-    const rows = grid.slice(start, start + GRID_CHUNK);
-    test(`both writers write rows ${start + 1} to ${start + rows.length} as Go's test says, and the engine reads that back`, async () => {
+    const offset = start - from;
+    const chunk = rows.slice(offset, offset + GRID_CHUNK);
+    test(`both writers write rows ${start + 1} to ${start + chunk.length} as Go's test says, and the engine reads that back`, async () => {
       const mismatches: string[] = [];
       await withMarksEditor(
         "",
         ({ handle: live }) => {
-          for (const row of rows) {
+          for (const row of chunk) {
             const written = row.bulleted ? `*${row.editor.slice(1)}` : row.editor;
             const tree = documentFromJSON(engine.schema, row.tree);
             live.setDocumentJSON(row.tree);

@@ -5,13 +5,18 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { onFakeClock } from "../../__tests__/fake-clock";
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { signedInClient } from "../../__tests__/reloaded-write";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ACTION_BOUND_MS, ARM_ON_PRESS } from "../../components/focus-place";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { useDetailsFocusKeeper } from "../margin/details-focus-keeper";
 import { DESKTOP_WIDTH, issue, stubViewport } from "../margin/margin-fixture";
 import { buildIssuePath } from "../refs/page-routes";
 import { standsFailed } from "../refs/reference-target";
+import { SendStoppedError } from "../writes/keyed-write";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { DetailsDrawerShell, detailsDrawerClient } from "./details-drawer-fixture";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
@@ -578,6 +583,112 @@ test("a Retry whose read failed again is answered: a read that answers on its ow
     await settled();
     expect(retry.isConnected, "the read that answered left the line").toBe(false);
     expect(focusName(), "a read the reader did not press for took Retry away").toBe(PAGE);
+  } finally {
+    box.unmount();
+    client.clear();
+    restore();
+  }
+});
+
+function KeepRow({
+  attempt,
+  shown,
+}: {
+  attempt: () => Promise<unknown>;
+  shown: boolean;
+}): ReactNode {
+  const keep = useKeyedWrite({
+    inline: true,
+    label: () => "Keep",
+    method: "POST",
+    write: () => attempt(),
+  });
+  return (
+    <div {...ARM_ON_PRESS}>
+      <button data-top={100} type="button">
+        Collapse
+      </button>
+      {shown ? (
+        <button
+          aria-disabled={keep.isPending || undefined}
+          data-top={140}
+          onClick={() => {
+            if (!keep.isPending) keep.mutate();
+          }}
+          type="button"
+        >
+          Keep
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+test("a Keep the reader pressed whose write may have been made, idle again, hands the focus on when a later read takes it away", async () => {
+  const restore = chromiumLayout();
+  const answer = Promise.withResolvers<never>();
+  const attempt = () => answer.promise;
+  const client = signedInClient();
+  const box = drawBox(true, true, (shown) => (
+    <QueryClientProvider client={client}>
+      <KeepRow attempt={attempt} shown={shown} />
+    </QueryClientProvider>
+  ));
+  try {
+    const keep = screen.getByRole("button", { name: "Keep" });
+    await take(keep, "key");
+    await settled();
+    expect(keep).toHaveAttribute("aria-disabled", "true");
+    await act(async () => answer.reject(new SendStoppedError()));
+    await box.frame();
+    await box.frame();
+    await settled();
+    expect(keep, "Keep still refuses a press after its write ended").not.toHaveAttribute(
+      "aria-disabled"
+    );
+    expect(focusName(), "Keep lost the focus as its write ended").toBe("Keep");
+
+    await box.change(false);
+    expect(keep.isConnected, "the later read left Keep").toBe(false);
+    expect(focusName()).toBe("Collapse");
+  } finally {
+    box.unmount();
+    client.clear();
+    restore();
+  }
+});
+
+test("guard: a Keep the reader pressed whose write may have been made, idle again, leaves the focus on the page's body when a read past its press's bound takes it away", async () => {
+  const restore = chromiumLayout();
+  const answer = Promise.withResolvers<never>();
+  const attempt = () => answer.promise;
+  const client = signedInClient();
+  const box = drawBox(true, true, (shown) => (
+    <QueryClientProvider client={client}>
+      <KeepRow attempt={attempt} shown={shown} />
+    </QueryClientProvider>
+  ));
+  try {
+    const keep = screen.getByRole("button", { name: "Keep" });
+    await onFakeClock(async () => {
+      act(() => keep.focus());
+      await userOnFakeClock().keyboard("{Enter}");
+      await tick(0);
+      expect(keep).toHaveAttribute("aria-disabled", "true");
+      await act(async () => answer.reject(new SendStoppedError()));
+      await box.frame();
+      await box.frame();
+      await tick(0);
+      expect(keep, "Keep still refuses a press after its write ended").not.toHaveAttribute(
+        "aria-disabled"
+      );
+      await tick(ACTION_BOUND_MS + 1_000);
+    });
+    expect(focusName(), "Keep lost the focus while it waited").toBe("Keep");
+
+    await box.change(false);
+    expect(keep.isConnected, "the later read left Keep").toBe(false);
+    expect(focusName()).toBe(PAGE);
   } finally {
     box.unmount();
     client.clear();
