@@ -128,9 +128,6 @@ func staleEndRows() []staleEndRow {
 		{"release_judged_admin_secret", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key := newJudgeFixture(t)
 			local := fixtureStore(m)
-			// The old process serves DEEL_API_KEY as an administrator's secret, listed for its
-			// owner as such a secret must be (deelAsAdmin), whose every release a person approves;
-			// the new one serves it listed and judged, without the admin tag.
 			retag(t, m, deelAsAdmin())
 			young := twoGenerations(t, m, plain, false, func() { local.Put(withoutTag(t, local, "DEEL_API_KEY", policy.TagAdmin)) })
 			req := pendingJudgeable(t, young, enr, key, "post the release notes", 600, "DEEL_API_KEY")
@@ -170,9 +167,6 @@ func staleEndRows() []staleEndRow {
 		{"release_old_judge_tag", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key := newJudgeFixture(t)
 			local := fixtureStore(m)
-			// The old process's judge tag gives the judge 300 seconds; the new one's 900, under
-			// which the judge granted 600. The old process's chain check refuses that grant and
-			// calls for its end (endJudgedGrant).
 			policytest.JudgeTags(t, local, m.Policy, "DEEL_API_KEY", 300, "")
 			young := twoGenerations(t, m, plain, false, func() { local.Put(retagged(t, local, "DEEL_API_KEY", policy.TagJudge, "900")) })
 			req := pendingJudgeable(t, young, enr, key, "post the release notes", 600, "DEEL_API_KEY")
@@ -183,10 +177,6 @@ func staleEndRows() []staleEndRow {
 			return m, dec.GrantID, releasing(m, dec.GrantID, enr)
 		}},
 		{"release_head_moves_during_the_read", func(t *testing.T) (*Machine, string, func(context.Context) error) {
-			// The old process is at the head when its release starts, and its preflight passes;
-			// while it reads the stored value, the new process starts at the next generation with
-			// the name typed, a source the grant's does not count as. The transaction that would
-			// write grant.used, and recheck the stored sources, finds that head first.
 			m, enr, key, _ := newFixture(t)
 			local := fixtureStore(m)
 			_, grantID := grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
@@ -232,9 +222,6 @@ func staleEndRows() []staleEndRow {
 			return m, grantID, asking(m, enr, signRequest(t, m, key, "read it again", "AUTO_TOKEN"))
 		}},
 		{"reuse_lower_max_grant", func(t *testing.T) (*Machine, string, func(context.Context) error) {
-			// The operator approved DEEL_API_KEY for nine hours under the new process's policy,
-			// which sets no max-grant; the old one's max-grant of an hour is over the grant's
-			// lifetime, while the covering ask's fifteen-minute default is within it.
 			m, enr, key, approver := newFixture(t)
 			local := fixtureStore(m)
 			retag(t, m, retagged(t, local, "DEEL_API_KEY", policy.TagMaxGrant, "1h"))
@@ -286,8 +273,6 @@ func staleEndRows() []staleEndRow {
 				t.Fatalf("the new process's release: %v", err)
 			}
 			placeholder := placeholderOf(t, release, "TEAM_TOKEN")
-			// TEAM turns private with a list that does not name the session, and the old process
-			// asks a fresh client, so no answer the new process's release cached stands in.
 			dispatch.SetRow(teamProject, privateTeam(otherPerson))
 			m.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
 			return m, grantID, func(ctx context.Context) error {
@@ -316,6 +301,7 @@ func (h readHook) Read(ctx context.Context, source string, options secretstore.R
 // the operation without ending or using a live grant. The current-policy cases
 // check that an invalid grant ends once its transaction can proceed, and that
 // reusing a valid grant writes nothing.
+// If this test fails because it is brittle, delete it.
 func TestAStaleReplicaCannotEndANewPolicyGrant(t *testing.T) {
 	t.Parallel()
 	for _, row := range staleEndRows() {
@@ -331,8 +317,6 @@ func TestAStaleReplicaCannotEndANewPolicyGrant(t *testing.T) {
 			if !errors.Is(err, policy.ErrPolicyStale) {
 				t.Fatalf("the old process's %s answered %v; want policy.ErrPolicyStale", row.name, err)
 			}
-			// The new process's own release, which made an airlock row's placeholders, is its
-			// grant.used row; the old process adds none.
 			if after := grantUsedDetails(t, old, grantID); len(after) != used {
 				t.Fatalf("grant %s has grant.used rows %+v, %d before the old process's call; want no new one", grantID, after, used)
 			}
@@ -345,8 +329,6 @@ func TestAStaleReplicaCannotEndANewPolicyGrant(t *testing.T) {
 		retag(t, m, retagged(t, fixtureStore(m), "AUTO_TOKEN", policy.TagRequesters, "bob@example.com"))
 		holder, _ := heldHead(t, m)
 		answered := onItsOwn(func() (Release, error) { return m.Values(t.Context(), grantID, enr, ReleaseCall{}) })
-		// The wait ends at whichever comes first, the release queued behind the head or its
-		// answer, so a release that never takes the head lock fails here rather than wait.
 		var early *callAnswer[Release]
 		testwait.Until(t, "the release to wait on the head the test holds, or to answer", func() ([]int32, bool) {
 			select {

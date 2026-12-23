@@ -15,16 +15,8 @@ import {
   TelemetryUnread,
 } from "./project-flow";
 
-/** The window the tab opens on: the last 7 days, Dispatch's own default. */
 const OPENING_WINDOW: WindowChoice = { kind: "preset", preset: "7d" };
 
-/**
- * The project page's Delivery tab: the project's lead times and CI runs over a window the reader
- * picks, each number as Dispatch's telemetry views served it. Its header's groups, in this order:
- * Window (the Window list, and the custom range's fields while it is picked) and Read (the window
- * Dispatch read and when it computed the answer). A header too narrow for both moves Read to the
- * next line whole. A read that fails after one answered keeps that answer under the failure.
- */
 export function ProjectDeliveryTab({ project }: { project: string }): ReactNode {
   const [chosen, setChosen] = useState<WindowChoice>(OPENING_WINDOW);
   const query = useQuery(projectDeliveryQuery(project, liveWindow(chosen)));

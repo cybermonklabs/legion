@@ -1,21 +1,3 @@
-// The writer the agent-secrets CLI writes GCP Secret Manager with: the Secret Manager calls its
-// secret forms make, under the Google credential of the first source the command finds present,
-// in the order newWriter gives (source.go): CLOUDSDK_AUTH_ACCESS_TOKEN,
-// GOOGLE_APPLICATION_CREDENTIALS, CLOUDSDK_ACTIVE_CONFIG_NAME or CLOUDSDK_CORE_ACCOUNT, the
-// well-known credentials file, the active gcloud account, the metadata server - whatever identity
-// that is, a person's or a machine's: Secret Manager's own IAM decides what it may read and write.
-// GCP, unlike AWS, needs no wrong-project read check: every call already names the project
-// explicitly, so the API itself refuses one in another project.
-//
-// GCP Secret Manager has no soft-delete-with-recovery-window the way AWS does. Instead Delete sets
-// the secret's own expire_time, which GCP uses as a TTL: the secret (and every version it holds)
-// stays readable and restorable - clear expire_time to bring it back - until that moment, and GCP
-// deletes it for good once it passes, with no further restore. Delete therefore sets expire_time
-// to now plus secretstore.RecoveryWindowDays (the window AWS's delete schedules too), and Restore clears it;
-// the moment Delete sets is both "when it is deleted" and "the last moment it can be restored",
-// unlike AWS's separate DeletedDate and 7-day minimum recovery window, so a listing's
-// EarliestPurge is left unset here (list and show print only the deletion moment).
-
 package gcp
 
 import (
@@ -234,8 +216,6 @@ const UserinfoURL = "https://www.googleapis.com/oauth2/v2/userinfo"
 // the error a refused refresh answers. It is Options.Userinfo's production default, so no form's
 // test makes a network call for it.
 func userinfo(_ context.Context, creds *google.Credentials) (string, error) {
-	// The read sends with creds' token over cipherclient's transport: the one SetTransport set,
-	// which in agent-secrets records each TLS handshake timeout, else http.DefaultTransport.
 	httpClient := &http.Client{Transport: &oauth2.Transport{
 		Base: cipherclient.HTTPClient().Transport, Source: oauth2.ReuseTokenSource(nil, creds.TokenSource),
 	}}
@@ -387,10 +367,6 @@ func (b *writer) signIn(ctx context.Context) error {
 	}
 	skip(sourceLentToken, "unset")
 
-	// The file holds a credential, so neither its refusal nor the phrase that names it in the
-	// "using" line and a store's refusal spells its path (credentialsFileRefusal). A command printed
-	// for running again does carry the path, as an absolute one (RerunPrefix): it is the file this
-	// sign-in read and signed in with, so it is no credential a person pasted.
 	if path := os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"); path != "" {
 		const file = "the credentials file GOOGLE_APPLICATION_CREDENTIALS names"
 		creds, err := b.opts.CredentialsFile(ctx, path)
@@ -406,9 +382,6 @@ func (b *writer) signIn(ctx context.Context) error {
 	skip(sourceCredentialsFile, "unset")
 
 	if config, account := os.Getenv("CLOUDSDK_ACTIVE_CONFIG_NAME"), os.Getenv("CLOUDSDK_CORE_ACCOUNT"); config != "" || account != "" {
-		// A configuration this machine does not hold is refused before anything reads or prints
-		// it: its name is the caller's text, and a variable meant for a name is where a pasted
-		// credential lands. A configuration it holds is a label, and prints as one.
 		if config != "" && !slices.Contains(gcloudConfigurations(), config) {
 			return fmt.Errorf("CLOUDSDK_ACTIVE_CONFIG_NAME names a gcloud configuration this machine does not hold (not printed; gcloud configurations here: %s)", gcloudConfigurationList())
 		}
@@ -458,8 +431,6 @@ func (b *writer) signIn(ctx context.Context) error {
 	case err != nil:
 		return fmt.Errorf("ask the metadata server for this machine's access token: %w", err)
 	default:
-		// The metadata server's answer prints only where it is a service account's: it is any
-		// text whoever answers at GCE_METADATA_HOST writes, line breaks included.
 		principal := b.opts.MetadataPrincipal(ctx)
 		if !cipherclient.ServiceAccountShaped(principal) {
 			principal = metadataGenericPrincipal
