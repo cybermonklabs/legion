@@ -137,12 +137,6 @@ func retiredTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Pr
 	return held.Pending, conn.Prompts()
 }
 
-// A `retire_task` row retires the stopped phase's task of a retired claim the supervisor no longer
-// holds in memory as it does one it holds: the row rebuilds the evicted machine (MachineOf), so
-// the store keeps no task of the stopped phase, and the worker the operator's retry brings back
-// after the parent's return to that phase is sent nothing of it. The evicted arm is the sequence
-// that sent "Continue Parent. Issue: LEGION-208. Phase: implementing." while the row looked the
-// claim up in memory alone.
 func TestARetireTaskRowMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, keep := range []bool{true, false} {
@@ -177,9 +171,6 @@ func retiredLookOutcome(t *testing.T, keep bool) supervise.Claim {
 	return held
 }
 
-// A reported `retire_look` row counts the look served by a retired claim the supervisor no longer
-// holds in memory, and starts its prompt budgets again, as it does for one it holds: the row
-// rebuilds the evicted machine (MachineOf) rather than finishing without acting.
 func TestARetireLookRowMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, keep := range []bool{true, false} {

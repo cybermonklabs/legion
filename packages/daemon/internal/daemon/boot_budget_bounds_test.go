@@ -273,27 +273,6 @@ func heldCatchUpsRestoreBound(write time.Duration) time.Duration {
 	return replayAcquire + write + pg.CommitSettleBound
 }
 
-// The restore of the catch-ups the previous daemon left held has a bound of its own, and a read of
-// them that does not answer fails the boot at that bound. The restore runs under
-// pg.BoundAfterAcquire (plan.heldCatchUpsRestore): its transaction waits at most replayAcquire for a
-// connection, and runs at most its bound from the moment it holds one. The test sets that bound to
-// 5 s (bootCall) and holds the outbox locked from the boot's orphan reconciliation on
-// (reconcileTakesLock), so the restore's read (record.Store.WaitingNotices), the statement after
-// its BEGIN, waits on that lock in Postgres. It keeps the lock until the boot has failed and never
-// cancels the read itself, and holds the read as each row of
-// TestBootBudgetEachClaimStepCallEndsAtItsOwnBound holds its blocked call (bootRow,
-// requireFailedAt): the read must end the restore's bound after it began, within half a second
-// before and a second and a half after, and the boot must fail no later than two and a half
-// seconds after that moment, by the `legion daemon stopping` line's time, with the read's error, a
-// deadline. The read's start and end are read from PostgreSQL (pg_stat_activity.query_start,
-// pg_blocking_pids), apart from the daemon's stop. bootCallBegan's report of the restore must give
-// its context the deadline pg.BoundAfterAcquire gives it with that bound
-// (heldCatchUpsRestoreBound).
-//
-// The control: the restore on main's bound of bootTimeout that ignores bootCall, or on no bound
-// bootCallBegan is told of. The read still waits 2 s past bootCall after its start, or the restore
-// has no report, and the test fails there.
-//
 //nolint:paralleltest // it holds the restore's read to end within half a second before and a second and a half after its bound, and the boot's failure to within two and a half seconds of it, windows of real time that the load of the package's parallel tests could push it past.
 func TestBootBudgetAHeldCatchUpReadThatDoesNotAnswerFailsTheBootAtTheRestoresBound(t *testing.T) {
 	const bound = 5 * time.Second
@@ -317,18 +296,6 @@ func TestBootBudgetAHeldCatchUpReadThatDoesNotAnswerFailsTheBootAtTheRestoresBou
 	b.requireFailedAt(t, ended, deadline, failed, "list waiting notices: ")
 }
 
-// A stop of the daemon while the restore of the held catch-ups waits ends the boot at once: the
-// restore's bound is a child of the daemon's context, which the stop cancels. The restore keeps its
-// production bound, bootTimeout once it holds a connection, so its deadline is more than 20 s off
-// when the test stops the daemon, while the read waits on the outbox the test holds locked; run
-// must return nil within 5 s, having stopped its boot short, never started, and needed none of its
-// stop's budget, and the read must no longer wait on the lock the test still holds. The restore's
-// report must give its context the deadline pg.BoundAfterAcquire gives it with bootTimeout
-// (heldCatchUpsRestoreBound).
-//
-// The control: the restore on a context the stop does not end, which waits out its bound and fails
-// the stop's 5 s guard; or on a bound bootCallBegan is not told of, which fails the report.
-//
 //nolint:paralleltest // it holds run to return within 5 s of the stop, a window of real time that the load of the package's parallel tests could push it past.
 func TestBootBudgetAStopWhileTheHeldCatchUpReadWaitsEndsTheBootAtOnce(t *testing.T) {
 	cfg, st := heldCatchUpBoot(t)
@@ -347,18 +314,6 @@ func TestBootBudgetAStopWhileTheHeldCatchUpReadWaitsEndsTheBootAtOnce(t *testing
 	}
 }
 
-// A stop of the daemon during a call of the boot's claim steps ends the boot at once: each call's
-// bound is a child of starting, which the stop cancels. Each subtest keeps the production bound,
-// bootCallBound, so the call's deadline is more than 20 s off when the test stops the daemon, while
-// the call waits: a suspension that waits on its context in the runtime (stallingRuntime's
-// stallsSuspend), and a write of a claim the restore repairs, which waits on the row lock the test
-// holds. run must return nil within 5 s, having stopped its boot short, never started, and needed
-// none of its stop's budget; the call's report must give it bootCallBound; and the write must no
-// longer wait on the lock the test still holds.
-//
-// The control: a call on a context the stop does not end fails the stop's 5 s guard; a call on a
-// bound bootCallBegan is not told of fails its report.
-//
 //nolint:paralleltest // each subtest holds run to return within 5 s of the stop, a window of real time that the load of the package's parallel tests could push it past.
 func TestBootBudgetAStopDuringAClaimStepEndsTheBootAtOnce(t *testing.T) {
 	t.Run("suspension", func(t *testing.T) {
@@ -394,37 +349,6 @@ func TestBootBudgetAStopDuringAClaimStepEndsTheBootAtOnce(t *testing.T) {
 	})
 }
 
-// No single fixed budget covers two or more of the boot's claim steps, nor a loop over claims:
-// each call has a bound of its own. In each subtest two calls each take hold, more than half of one
-// bound and less than all of it, so each ends inside its own bound and the two together outlast
-// one; the daemon must start, the two calls must have run one after the other, each waiting its
-// whole hold, and each call's report must give it its bound.
-//
-//   - two suspensions, at the production scale: the session-conflict loop suspends two claims,
-//     each of which waits 18 s (three fifths of bootTimeout) in the runtime on its context
-//     (heldSuspend), so the two pass 30 s together, each inside its own bootCallBound; the second
-//     must end more than bootTimeout after the first began, as heldSuspend times them.
-//   - two restore writes, at the production scale: the restore's loop writes two claims it
-//     repairs, one after the other (supervisor.restore's PutClaim), each held on a row lock of the
-//     test's for 18 s, well inside its own bootCallBound (28 s), so the two together outlast one
-//     budget of bootTimeout.
-//   - two restore writes, at the seam's scale (bootCall 5 s, hold 3 s): the same loop, each write
-//     held on a row lock of the test's.
-//   - two steps, at the seam's scale: holdRecordedSessions' insert waits on the test's uncommitted
-//     claim_sessions row of a name it inserts (TestARestoredClaimTakesNoSessionBeforeTheBootHoldsIt's
-//     seed), then the restore's write waits on the test's row lock of the claim it repairs.
-//
-// In the three subtests whose calls wait on the test's locks, the second call's statement must
-// begin only after the test let the first go, both moments read off the server's clock
-// (requireBeganAfterLetGo): with holdEachWrite's check that each still waited on its lock just
-// before the test let it go, that proves the two calls ran one after the other and each waited the
-// whole hold, more than one bound together. holdEachWrite reads which lock a call waits on from
-// the transaction pg_blocking_pids names, so no subtest needs an order of the claims.
-//
-// The control: one budget around both calls, or a fixed budget around the loop even with a bound
-// of its own on each call. The second call meets that budget's deadline, the boot fails, and the
-// subtest fails with run's error, a deadline that names the second call (`put claim <token>: …`
-// for a restore write); a call with no bound of its own fails its report.
 func TestBootBudgetEachCallOfALoopOrAStepHasItsOwnBound(t *testing.T) {
 	t.Parallel()
 	var rows sync.WaitGroup
@@ -887,45 +811,6 @@ func requireStored(t *testing.T, st *store.Store, token claim.Token, state super
 	}
 }
 
-// Each dependency call of the boot's claim steps has a bound of its own, and a call that does not
-// answer ends at that bound and fails the boot with its own error. This is the inventory of those
-// calls, one subtest (a row) for each: 1-7, 7a-7e, 8, 9, 10, 11a-11e and 12, each of which boots
-// its own daemon, lets every call before its row's answer, and makes that one call not answer, a
-// Postgres statement waiting on a lock the test holds (lockwaittest.Waiting and pg_blocking_pids
-// naming the test's own transaction) or a runtime call waiting on its context. Each reads the
-// call's deadline from bootCallBegan — rows 7b-7e and 11b-11e, the store calls inside a Handle,
-// read the Handle's own, row 7a's or 11a's — requires it to be the row's bootCall after the moment
-// its context was made, and measures the blocked operation's own end against it, apart from the
-// daemon's stop:
-//
-//   - rows 1-7, 7a-7d, 8-10 and 11a-11d keep their lock until the boot has failed: the operation
-//     ends within half a second before and a second and a half after its deadline, the boot fails
-//     no later than two and a half seconds after it with the row's error, a deadline, and the
-//     daemon never says it started; rows 7c and 11c also read that the let-go logged its activity
-//     read's failure before the boot failed on the claim write that met the passed deadline;
-//   - rows 7e and 11e, whose write only logs its failure: the write ends at the Handle's deadline
-//     and the warning that the delivery is still not written comes no later than a second and a
-//     half after it, with the lock still held; once the test lets the lock go, the daemon starts;
-//   - row 12: the boot's suspension of a claim recording a name it does not hold asks the store no
-//     hold (supervise.SuspendSessionNotHeld), so with claim_sessions locked in share mode, which
-//     that ask's insert waits on and no read does, the daemon starts within twice bootCall of the
-//     suspension's start, with the claim stored suspended by the operator.
-//
-// Rows 1-7, 7a, 8-10, 11a and 12 set bootCall to 5 s; rows 7b-7e and 11b-11e to 2 s, less than
-// half the store's own claim-write bound (5 s), so an end inside those windows is the Handle's
-// bound, never the store's or its retry. Every wait is guarded: a statement or runtime call still
-// waiting bootCall and 2 s after it began fails its row there.
-//
-// A row whose lock is taken inside an earlier call (lockOnCall), at an earlier call's start, or
-// before run, says in its comment why no write of the boot between that moment and the row's call
-// touches what it locks.
-//
-// The control: a boot whose claim steps share one budget of bootTimeout (bootBudget), with no call
-// bootCallBegan is told of, and whose suspensions ask the hold. Every row fails: its call has no
-// report, and its operation still waits at its guard (a statement or runtime call on the shared
-// budget, or a store call inside a Handle on the store's own 5 s bound); row 12's ask waits on the
-// lock through Machine.write's own two bounds, past twice bootCall.
-//
 //nolint:paralleltest // each row holds its blocked call to end within half a second before and a second and a half after its bound, and the boot's failure to within two and a half seconds of it, windows of real time that the load of the package's parallel tests could push it past. Its rows run beside each other while it holds those tests back: each boots a daemon of its own, on a database, a port and a state directory of its own, and spends most of its time waiting out its bound on the test's lock or a runtime call.
 func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 	const bound, inside = 5 * time.Second, 2 * time.Second

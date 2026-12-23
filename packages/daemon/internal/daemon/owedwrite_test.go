@@ -412,16 +412,6 @@ func (r *owedWriteRig) owedTurnStart(role claim.Role) {
 	}
 }
 
-// The claim-write deadline is what ends a decision's wait on a database that has stopped
-// answering. With a claim's write already owed and its store blocked — a pool on a listener that
-// never answers — the next decision's head is the repair, and the repair is the write: the
-// decision returns at the bound and not at the length of the outage, which has no end of its own
-// here. The write it could not make is still owed, because a write a deadline cut short is no
-// server's refusal, and it lands at the first decision after the database answers again.
-//
-// Without the bound the machine's lock is held for as long as the connection's own patience,
-// which is what every other claim's event and every read of this claim then waits for
-// (TestNoDecisionWaitsOnTheClaimWhoseWriteTheDatabaseHasNotTaken).
 func TestTheRepairDeadlineEndsADecisionsWaitOnADatabaseThatHasStoppedAnswering(t *testing.T) {
 	t.Parallel()
 	const claimWrite = 250 * time.Millisecond
@@ -465,14 +455,6 @@ func TestTheRepairDeadlineEndsADecisionsWaitOnADatabaseThatHasStoppedAnswering(t
 	}
 }
 
-// What the bound buys the rest of the daemon. One claim's writes never answer, so its machine is
-// in a decision for the whole of this test; everything else goes on inside the deadline. Another
-// claim's turn start is applied and reaches its own row, a read that waits on the held machine's
-// lock is answered rather than held for the outage, and the supervisor's stop returns.
-//
-// This is the whole worth of bounding the write: the machine's lock is what an event of this
-// claim, a read of it, and the stop all wait on, and a decision that waits out the connection's
-// own patience holds every one of them for the length of the outage.
 func TestNoDecisionWaitsOnTheClaimWhoseWriteTheDatabaseHasNotTaken(t *testing.T) {
 	t.Parallel()
 	const claimWrite = 500 * time.Millisecond
@@ -545,12 +527,6 @@ func TestNoDecisionWaitsOnTheClaimWhoseWriteTheDatabaseHasNotTaken(t *testing.T)
 	}
 }
 
-// The mark is memory and nothing else: a daemon that stops with a write owed loses it, and loses
-// the reports owed with it. That is the spec's own answer — the loss is exactly what a crash
-// between a decision and its write has always cost, and no part of this change makes a claim fact
-// durable that was not durable before — and the point of holding it is that nothing is wedged by
-// it. The next boot reads the stored row, takes the claim up from it, and the claim decides
-// again.
 func TestAnOwedWriteAcrossARestartIsLostAndTheStoredClaimIsTakenUp(t *testing.T) {
 	t.Parallel()
 	rig := newOwedWriteRig(t, unmeasuredClaimWrite, owedRole{claim.RoleArchitect, supervise.StateReady})
@@ -575,29 +551,6 @@ func TestAnOwedWriteAcrossARestartIsLostAndTheStoredClaimIsTakenUp(t *testing.T)
 	}
 }
 
-// No write that reaches the real database in this file is decided by a clock the rig sets, and
-// nothing else in the file pins that: every other row puts a store in the way that withholds its
-// answer, so the bound those rows name is measured against that store and never against the
-// database. Here the database is only slow — it answers, four times later than the bound the row
-// names — and the turn start whose write it takes must still be taken whole.
-//
-// This is the restart row with a slow database rather than a fresh rig with one, because that is
-// the shape CI met the defect in: the first decision write after a boot. The refusal, the stop
-// and the boot before the measured write cost a fifth of a second and leave the claim restored
-// ready, which a fresh rig would leave too.
-//
-// The row reads the clock as well as the claim, and that reading is the row's own guard: a turn
-// start that returns quickly never reached the slow database, so the write it made proves
-// nothing about a bound, and the row says so rather than passing. slowClaimWrite waits on all
-// three of a token's claim writes, so no decision of this shape can step past it, and the
-// reading catches a fourth path if one is ever added.
-//
-// The 250 ms is the incident's own figure, and this is the only row where it bounds a write a
-// real database takes: the 250 ms at unmeasuredClaimWrite is a figure nothing waits out, and the
-// one in TestTheRepairDeadlineEndsADecisionsWaitOnADatabaseThatHasStoppedAnswering is measured
-// against a store that never answers. It is what makes this row red with the detach removed,
-// whatever bound the other rows name. A row taking production's own 5 s default instead would
-// swallow the delay and prove nothing.
 func TestARealWriteTheDatabaseIsSlowToTakeIsNotCutShortByTheRowsBound(t *testing.T) {
 	t.Parallel()
 	const claimWrite = 250 * time.Millisecond
@@ -625,14 +578,6 @@ func TestARealWriteTheDatabaseIsSlowToTakeIsNotCutShortByTheRowsBound(t *testing
 	}
 }
 
-// The report a decision owed reaches the daemon itself, and not only the machine's callback. A
-// claim whose ready the store did not take tells the daemon nothing at the time — the fact the
-// daemon would act on is one the row does not hold — and once the repair has made the write, the
-// report travels the daemon's own path: Machine.OnDurableState to supervisor.durableState to
-// workflowRuntime.claimDurableState, which applies the claim's ready as a workflow fact
-// (applyTerminal). The fact's own row is what this reads, because that row is what the daemon
-// did with the report: written in the transaction that applies the fact, keyed on the claim and
-// the generation the report named (terminalEventID), and never written by anything else.
 func TestTheOwedReportsReachTheDaemonOnceTheRepairLands(t *testing.T) {
 	t.Parallel()
 	rig := newOwedWriteRig(t, unmeasuredClaimWrite, owedRole{claim.RoleArchitect, supervise.StateRegistered})

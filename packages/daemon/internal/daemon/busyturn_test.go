@@ -21,14 +21,6 @@ func aliveObservation(m *supervise.Machine) supervise.RuntimeObservation {
 	return supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *m.Claim().Locator, Kind: runtime.Alive, At: time.Now()}}
 }
 
-// A turn of the agent's own that the daemon never saw start, which the agent's busy answer to its
-// task's prompt records (supervise's recordBusyTurn), holds no task of another claim of the issue:
-// the tester's phase task goes at once beside it, since a send changes no working copy and waits for
-// no other claim. A sweep that finds the agent still streaming ends nothing. The turn ends
-// whichever way its end comes: the agent's own agent_end, or the sweep's ask finding the agent in
-// no prompt (supervise's askTurnOver), which reaches the machine on an observation rather than a
-// turn end. The implementer is idle then, its task of the phase it finished in that turn is not sent
-// again, and the tester is sent nothing more.
 func TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsEitherWay(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -99,13 +91,6 @@ func TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsEitherWay(t *testing.T) {
 	}
 }
 
-// The stall backstop takes every working claim whose last step is past its role's bound
-// (backstopStalledTurns). A busy answer records an idle worker working, and that worker's last
-// step is the one its previous turn left, which can be older than the bound: the record writes a
-// step of its own, the start of the turn it stands for (supervise's recordBusyTurn), so the next
-// minute's sweep leaves the claim alone, whether it reads the claims as the store holds them now or
-// read them before that step was written and leaves the machine to judge (supervise's
-// backstopStalledTurn).
 func TestABusyRecordedClaimIsNotBackstopped(t *testing.T) {
 	t.Parallel()
 	rig := newBackstopRig(t)
@@ -152,11 +137,6 @@ func TestABusyRecordedClaimIsNotBackstopped(t *testing.T) {
 	}
 }
 
-// A claim a busy answer recorded working holds its pod as any claim in a turn does: the idle rule
-// releases only a pod whose live claims are ready or idle (workflow.IdleRelease's IdleHoldInTurn),
-// and it reads the state the machine wrote to the store. The pod the rig leaves is one the rule
-// releases, which is the control; the same pod, once its implementer's task is answered busy, is
-// held in_turn, and the daemon's own pass queues none of a release's rows.
 func TestABusyRecordedClaimIsNotReleasedAsIdle(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)

@@ -1,9 +1,3 @@
-// handlers_operator_test.go drives the operator self-service routes (/v1/operator/*), which a
-// person's machine login calls with its launcher proof, on the same real broker api_test.go
-// mounts: the machine list answers the person's own machines' rows of Dispatch's machine-login
-// page and the grant list what Dispatch's Live grants page answers, each revoke acts as the
-// credential's operator and records the calling machine login as its actor, and a service's
-// login, which has no operator, is refused every one of them.
 package api_test
 
 import (

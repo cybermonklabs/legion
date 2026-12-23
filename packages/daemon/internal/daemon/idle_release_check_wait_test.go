@@ -50,12 +50,6 @@ func (r *idleRig) pendingCheck(t *testing.T) {
 	}
 }
 
-// A release's teardown waits until the release's own workspace check has left the outbox. A
-// decline that fails and a failed check authorization each leave that row queued while the role
-// stop and the teardown of the same pass go on, so each route must leave the pod and its workspace
-// alone: a teardown that ran ahead of the check would delete a disk whose workspace nobody read.
-// Once the check row leaves on a later pass, the teardown it held back finishes without a pod to
-// take (the check declined the release) or tears the pod down (the check found nothing).
 func TestATeardownWaitsForTheReleasesWorkspaceCheck(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

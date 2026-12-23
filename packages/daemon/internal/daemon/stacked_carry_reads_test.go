@@ -38,24 +38,6 @@ func (c *carriedReads) applied() []intake.StackedCarryReadDone {
 	return append([]intake.StackedCarryReadDone(nil), c.facts...)
 }
 
-// A stacked carry read asks GitHub's compare of the waiting merge's commit with the head of the
-// pull request that may carry it, in the issue's repository, and applies the status GitHub
-// answered (stackedCarryRead): the compare of a real repository behind the fake GitHub. The child
-// LEGION-209 is done and its check waits on legion/LEGION-208.b, where its change stands at commit
-// X. Each case:
-//   - held: the head is a later commit of that branch, so it holds X: ahead.
-//   - not_held: the head is a commit of main that X never reached: diverged.
-//   - unknown_commit: the waiting commit is none the repository holds, so each compare answers 404;
-//     the row reads again after each failed attempt and the last of mergeStateLadderReads applies
-//     the failure (Unread) with no status.
-//   - not_done: the issue is no longer done, so the row finishes without reading GitHub and
-//     applies nothing.
-//   - left_at_backlog: the issue left the workflow at the backlog, which keeps its phase at done
-//     and spends its waits, so the row finishes without reading GitHub and applies nothing.
-//
-// The fault it catches is a read that decides the carry without GitHub's compare, one that gives
-// up on a failed read without applying the failure in the fact (Unread), or one that asks GitHub's
-// compare for an issue whose waits a leave spent, even if the answer gets discarded.
 func TestAStackedCarryReadAppliesGitHubsCompareOfTheWaitingMerge(t *testing.T) {
 	t.Parallel()
 	const branch = "legion/LEGION-208.b"

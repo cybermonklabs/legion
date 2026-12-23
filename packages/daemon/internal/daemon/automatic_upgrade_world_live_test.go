@@ -1,13 +1,5 @@
 //go:build e2e
 
-// The world around the automatic-upgrade live proof (automatic_upgrade_live_test.go): the model
-// stand-in every pod's Oh My Pi reaches, which scripts the implementer's acts in its workspace —
-// a commit it does not push, a push, a read of which commits the workspace holds — and records
-// every request whole; the run's own https git server, the origin every clone, fetch and push of
-// the run reaches through the daemon's git_base_url and git_ca_file; and GitHub's REST stand-in,
-// which answers the repository, its branches, files, trees and blobs from that server. The
-// stand-in reads no word of a role prompt or a daemon message: which act a turn takes is the
-// driver's queue, and an act that waits for the daemon's refusal waits on the store's record of it.
 package daemon
 
 import (

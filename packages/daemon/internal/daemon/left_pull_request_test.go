@@ -23,35 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A correction that moves an issue to another repository (workflow's ApplyRepositoryChange) keeps
-// the issue's open pull request rows of the repository it left as they stood, and no GitHub fact of
-// such a row that the issue does not link applies to the issue (record.HoldsPullRequest).
-// Its close, merge and reopen still apply to the row alone, so the row's state stays GitHub's: each
-// launch of the issue names its open left rows (RepositoryCorrection), and the start would
-// otherwise read them at every start.
-//
-// So the close, the merge and the reopen GitHub sent write the row and nothing else: no outbox row,
-// no phase change, no issue marked moved. The start reads no row that is no longer open. It reads
-// an open left row of an issue in the workflow once per start, for its end alone: an end whose
-// webhook never came is applied and logged recovered once, and a head GitHub moved is neither
-// followed nor logged, and no merge state is read. A left row of an issue out of the workflow is
-// not read, and each start counts such rows in one line; once the issue links the row, the start
-// reads it as its issue's.
-//
-// A correction that brings the issue back to the row's repository, under either name of its rename
-// pair, or the issue's link of the pull request, sets the row open again where its end was written
-// alone, and asks one merge-state read of it, so the end applies in full: whether GitHub ended it
-// after the move or before it with the consumer applying it after (the end's clock decides nothing),
-// and however many repositories the issue worked on between. An end applied in full while the pull
-// request was the issue's is not applied again by a return, and GitHub's reopen of such an end while
-// the issue is away is not written: a return reads only open rows, and the start's read of the
-// issue's task branches finds such a pull request. A return, or a link, asks a read of a row that
-// stayed open too, so a head it moved while left is followed. A close GitHub redelivers after the
-// reopen that undid it changes nothing, so the row stays open as GitHub holds it. A row its issue's
-// record left before it carried that repository is left behind as one a correction left is: its
-// close applies to it, and the start reads it once and no more. A row whose issue's record names no
-// GitHub repository yet is read by no start, which counts it, since no fact or read applies to it
-// until the boot names it. CAPTURE-2's #87, its issue's own, is read at each start throughout.
 func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC().Truncate(time.Second)

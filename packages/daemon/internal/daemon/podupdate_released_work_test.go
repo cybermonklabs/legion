@@ -12,13 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The tester and reviewer register in P0. An idle release suspends them and keeps the volume,
-// and the tester wakes and registers in P, the next pod of that volume. The tester answers the
-// round. The implementer's first launch is refused for P. After the daemon restarts, P is
-// recreated, and the implementer's retry registers in the pod in P's place.
-//
-// At the end the reviewer's set is unknown, but the implementer's known set contains only the
-// pod in P's place. The end names the implementer only because it reads P's kept-volume mark.
 func TestARestartBetweenTheKeptPodRecordAndTheRoundsEndStillNamesTheRoles(t *testing.T) {
 	t.Parallel()
 	implementer, tester, reviewer := claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer
@@ -85,8 +78,6 @@ func TestARestartBetweenTheKeptPodRecordAndTheRoundsEndStillNamesTheRoles(t *tes
 	}
 }
 
-// Parking one role keeps the pod disk records because the issue can come back.
-// Closing the issue deletes both the marked and unmarked rows (forgetIdleRelease).
 func TestTheKeptPodRecordsGoWithTheIssuesWork(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

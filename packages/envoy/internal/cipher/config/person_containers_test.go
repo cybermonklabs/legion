@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/config/person_containers_test.go
 package config
 
 import (

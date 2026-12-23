@@ -177,12 +177,6 @@ func liveDispatchLabels(handed bool) []string {
 	return []string{}
 }
 
-// The outbox's status writes of one issue each go fenced on the sequence the board answers, and
-// each records its row at that reading (the outbox's ownWrite). The board moves the issue past each
-// write and each message, as Dispatch does, so neither the daemon's own earlier write nor a write
-// that never landed holds the next one for good. On a board whose sequence stood at 1, the second
-// write found the first's row at its reading, fenced it, read sequence 1 again, and gave up after
-// three reads: the retro-after-close proof's status writes and sign-offs failed so.
 func TestTheDaemonsStatusWritesOfOneIssueEachLandOnTheLiveBoard(t *testing.T) {
 	t.Parallel()
 	setUp := func(t *testing.T, issue string) (*liveDispatch, *outbox) {

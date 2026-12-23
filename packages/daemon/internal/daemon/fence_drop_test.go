@@ -22,11 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A merging member of a tree whose root is done holds its merge open while the close of the
-// root's linger hands it over (the hand-over's fence, workflow's mergeCanLand), even with its pull
-// request closed. Dispatch refuses the hand-over for good, or a person's move supersedes it, and
-// the outbox drops the fence: the merge can no longer land, so the drop settles as a fact does and
-// ends the merge stopped, once. A fact after it that writes the member ends nothing more.
 func TestADroppedHandOverFenceEndsTheMergeItHeldOpen(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -104,28 +99,6 @@ func TestADroppedHandOverFenceEndsTheMergeItHeldOpen(t *testing.T) {
 	}
 }
 
-// A re-admission cancels a hand-over's fence, and the hand-over row's check drops it
-// (handOverHolds). The drop matches the tree and the linger generation, not the cancel, so a fact
-// that put the fence again for the same linger between the check's read and its drop would lose
-// the fence it put. The read takes no fact lock, so here such a fact commits right after it; the
-// drop reads the fence again under the lock every fact applies under and deletes it only while it
-// is still cancelled, so the fence the fact put stands after the drop, not cancelled.
-//
-// The cancel is the one production makes: the root's linger at generation 1 ended and handed the
-// member over, and a re-admission then set the root todo at generation 2, its linger cleared, and
-// cancelled the generation-1 fence in that transaction. The put again at the cancelled fence's own
-// generation is a defence no production fact reaches today, for three reasons. The one writer of a
-// hand-over row, the linger's end (workflow's lingerExpired, through handOver), writes nothing
-// unless the root still stands at the fact's generation and lingers (workflow/linger.go:1245).
-// The only cancel (admit's endTreeGeneration) runs in readmit (admit/admit.go:2541) and in
-// continueChange (admit/merged_new_work.go:125), and both move the root past that generation in
-// the same transaction: readmit writes the root's next generation, and continueChange clears the
-// linger (merged_new_work.go:110) and starts the next change. And StartNextChange's one refusal,
-// of an issue on an open next change (workflow/next_change.go:95-99), which would leave the root
-// at its generation, is not reached there: StartRequestedChange clears the open change of a root
-// at done first (workflow/merge_read.go:339-341), and a merge clears it before verifying
-// (workflow/next_change.go:666). What the guard defends against is any future writer of a
-// hand-over row at a cancelled fence's generation.
 func TestAFenceAFactPutsAgainOutlivesTheDropOfTheCancelledOne(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

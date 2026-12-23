@@ -111,11 +111,6 @@ func (r *defaultChangeRig) issue(key string) record.Issue {
 	return *issue
 }
 
-// A change of the project's default repository moves every recorded issue that inherits it, and
-// the pass that reads it records each move on its own: one correction per issue, each naming the
-// repository that issue left and the moment of its own correction. The moments differ because
-// each is the engine's own read at that issue's correction, which is what a single-issue
-// correction does; nothing here is a batch with one moment for the group.
 func TestRepositoryCorrectionFollowsAChangeOfTheProjectsDefaultRepositoryForEveryIssueThatInheritsIt(t *testing.T) {
 	t.Parallel()
 	r := newDefaultChangeRig(t)
@@ -167,18 +162,6 @@ const (
 	defaultChangeSecondRound = "pod:" + defaultChangeSecondPod
 )
 
-// The pod replacements a default change asks for are the ordinary per-issue ones: the correction
-// writes records and nothing else, and the update-round sweep then reads each issue on its own —
-// its own pod, its own round, its own two repositories in the reasons. No batch path opens a
-// round over two issues, and no issue's round names another issue's pod.
-//
-// The sweep queues a claim's ask at the reading that finds its round recorded (askRound), so the
-// first wait runs the second issue's ask too only where the second machine recorded its round
-// before that wait's last sweep. Where the second machine records it after that sweep, its ask is
-// queued at a later sweep, after the lane last ran, and only a wait that runs the lane itself sees
-// that ask reach its session (awaitAskedOf). The second case makes that
-// order: it holds the second issue's round on that claim's feed until the first wait is over
-// (heldRoundPost). The first case holds nothing, so either order can come.
 func TestRepositoryCorrectionOpensAnOrdinaryRoundForEachIssueADefaultChangeMoved(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

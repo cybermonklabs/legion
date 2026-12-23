@@ -39,8 +39,6 @@ func (c *hourClock) AfterFunc(d time.Duration, f func()) supervise.Cancel {
 	return c.At(c.Now().Add(d), f)
 }
 
-// At records f, due at due, and keeps only the timers not yet stopped or run, so a long run holds
-// no more than the timers its machines still have armed.
 func (c *hourClock) At(due time.Time, f func()) supervise.Cancel {
 	c.mu.Lock()
 	defer c.mu.Unlock()

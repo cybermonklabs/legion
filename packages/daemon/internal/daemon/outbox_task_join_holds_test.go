@@ -49,18 +49,6 @@ func (rig *taskBranchRig) joinFailedNotices(t *testing.T) []string {
 	return notices
 }
 
-// A task's join holds the steps of that task alone, and a join that cannot end is told: task a
-// holds the issue's branch and is at work, and d, which needs c, waits for its join at its first
-// step. d's task_branch row is answered 500 and waits on its backoff, and the start of a's next
-// step, queued after it, is due at once, while d's step keeps its wait. Then GitHub has no branch of
-// c, so the row is answered 404 for it: its owner, the architect, is told once that d waits for the
-// join of its need c, whose branch GitHub lacks, and the row's next 404 tells
-// nobody again. Once c's branch is on GitHub, the row's next try joins it and applies the end of the
-// join.
-//
-// The faults it catches are one task's join that holds the starts of every task of the issue (its
-// control: the start's fence on each older task_branch row of its issue, so a's start waits), and
-// a join that cannot end, told to nobody (its control: the executor without its notice).
 func TestAJoinHoldsOnlyItsOwnTask(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

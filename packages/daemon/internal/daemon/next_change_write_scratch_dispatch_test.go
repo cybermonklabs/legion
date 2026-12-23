@@ -1,18 +1,3 @@
-// The whole-daemon tests of the event of a next change's own todo write (record.NextChangeStatusRow)
-// on the done-by-checks rig (done_by_checks_rig_test.go), booted with the seams of
-// next_change_write_rig_test.go, against the Dispatch binary this checkout builds, which serves the
-// marked status write (POST /api/v2/issues/{key}/status-writes): the daemon's consumer, workflow,
-// admission and outbox, and a real Dispatch between them. Each test walks the root ACME-1 to its
-// merge, files a child under it as a person files one, walks the child to its merge, and records a
-// fail of the child's check after the merge, which starts the child's next change. The rig's gate
-// (statusRowGate) holds the outbox's todo of that change before it reads Dispatch until admission has
-// promoted the change into planning, so the write's event comes back after the record moved on from
-// todo. Each test then puts the write, the proxy's answer to it (doneByChecksProxy) and the event in
-// the order its case names. Where Dispatch marks the write with its UUID, the event moves nothing: no
-// generation, change, phase, status, gate or hold of the child, and no re-entry notice. Where the
-// proxy answers the router's 404, as a Dispatch that does not serve the route does, the row writes on
-// PATCH at its read sequence with no UUID and waits for nothing, and the event takes the path of a
-// todo with no write id, which keeps the child's running change (the workflow's keepNextChange).
 package daemon
 
 import (
@@ -425,12 +410,6 @@ func (r *nextChangeWriteRig) keptRunningChange(event doneByChecksEvent) {
 		r.child, r.promoted.generation, r.promoted.phase, r.promoted.nextChange)
 }
 
-// On the real surface: admission's promotion of a child's next change comes before the event of the
-// change's own todo write. The gate holds the outbox's todo until the child stands promoted into
-// planning; the write then goes out on the marked route, and its event comes back carrying its UUID,
-// the only event that does. The consumer matches it, and the child keeps its generation, its change,
-// its phase and its status, and no architect is told of a re-entry. A passing read of its checks then
-// ends the change, which no read could end once main's re-entry had replaced the run.
 func TestANextChangesTodoHeldUntilPromotionLeavesItsChangeAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r := newNextChangeWriteRig(t, nil)

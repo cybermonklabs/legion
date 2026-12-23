@@ -25,11 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A delivery cannot resume the merger ahead of its queued marked start. An unconditional
-// workflow wake stays retryable while that start is queued or its marked launch is still owed.
-// An obsolete marked start can finish without acting, leaving the wake free to resume without a
-// phase fence. These cases run workflow starts and a queued hook delivery, then inspect the
-// runtime launches.
 func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 	t.Parallel()
 

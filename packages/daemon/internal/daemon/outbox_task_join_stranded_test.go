@@ -15,17 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A change that another issue's pull request merges into a task's join branch after the
-// task_branch row folded that join into the task's branch stays on the join. The row makes the join
-// and folds it in one run (joinBranchAt), and the row is queued only where a step of the task waits
-// for its join (workflow's waitForJoin): neither the push onto the join nor the merge of the pull
-// request queues another, so the task's branch, the task's own work built on it, and the branch of
-// task e, the task that merges, which starts from it, lack the change. The control is a start again
-// of the task, which joins again: the row folds the join once more (ghbranch.CreateAt leaves the
-// join as it stands) and carries the change.
-//
-// The fault it catches is a reading of a merge into a join branch as one that the task's branch
-// carries to the default branch, which opens a production check on a merge without the change.
 func TestAMergeIntoAJoinBranchAfterItsFoldStaysOnTheJoin(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

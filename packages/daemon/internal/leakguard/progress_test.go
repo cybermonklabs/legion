@@ -147,15 +147,15 @@ func TestACommitsIdentityReadInABloblessCloneFetchesNoFile(t *testing.T) {
 // times the stall bound, is still sending: the pack git receives grows the whole time
 // (objects/pack/tmp_pack_*), though the git that asked for the file answers nothing until it is
 // whole. The read takes the file and reads the line the commit adds, and nothing stops it. At a
-// bound of 30 s the promisor sends at most 4 KiB a second of a parent of about 560 KiB of text
-// that hardly compresses, about 420 KiB in the pack, and its upload-pack writes when its fetch
-// started and ended, so the row reads that the one fetch lasted more than 90 s. The watch's own
+// bound of 8 s the promisor sends at most 4 KiB each 0.2 s of a parent of about 690 KiB of text
+// that hardly compresses, about 515 KiB in the pack, and its upload-pack writes when its fetch
+// started and ended, so the row reads that the one fetch lasted more than 24 s. The watch's own
 // rule is the synctest rows' (progress_watch_test.go); this row shows that git writes a pack as a
 // lazy fetch receives it, and that the guard counts it.
 func TestAPushReadWhosePromisorSendsSlowlyIsNotStopped(t *testing.T) {
 	t.Parallel()
-	const stall = 30 * time.Second
-	noise := make([]byte, 416<<10)
+	const stall = 8 * time.Second
+	noise := make([]byte, 512<<10)
 	if _, err := rand.Read(noise); err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ exec 3>&1
 %[2]s "$@" | while :; do
 	said=$(dd bs=4096 count=1 2>&1 >&3)
 	case $said in "0+0 records in"*) break ;; esac
-	sleep 1
+	sleep 0.2
 done
 date +%%s%%N >> %[1]s
 `, shQuote(times), shQuote(uploadPack(fixture, req.Dir))))
@@ -210,7 +210,7 @@ date +%%s%%N >> %[1]s
 // promisor's process group.
 func TestAPushReadWhosePromisorNeverAnswersIsRefusedAtTheStallBound(t *testing.T) {
 	t.Parallel()
-	const stall, margin = 30 * time.Second, 15 * time.Second
+	const stall, margin = 8 * time.Second, 15 * time.Second
 	for _, row := range []struct {
 		name string
 		// failsFirst is whether the promisor fails its first call, the batch fetch, at once.

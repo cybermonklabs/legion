@@ -127,11 +127,6 @@ func answeredByChanges(r *mainPathRig) int64 {
 	return id
 }
 
-// The replay of dispatch://INFRA-3111. The root's wait was answered by a changes request of
-// version 13, and the person wrote version 19 and approved it before the resume was delivered. The
-// task the architect receives is written at its send, from the gate as it stands then, and the
-// changes request the approval followed is not named (classify.ReviewSuperseded): it names the
-// approval, and asks for no revision and no registration of version 13.
 func TestAResumeAnsweredByAChangesRequestAnApprovalSupersededNamesTheApproval(t *testing.T) {
 	t.Parallel()
 	r := newMainPathRig(t, true)
@@ -148,8 +143,6 @@ func TestAResumeAnsweredByAChangesRequestAnApprovalSupersededNamesTheApproval(t 
 	}
 }
 
-// The control of the replay: with no approval after it, the changes request is the person's
-// newest review, and the resume task written at its send names it and asks for the revision.
 func TestAResumeAnsweredByAChangesRequestStillStandingNamesIt(t *testing.T) {
 	t.Parallel()
 	r := newMainPathRig(t, true)
@@ -160,10 +153,6 @@ func TestAResumeAnsweredByAChangesRequestStillStandingNamesIt(t *testing.T) {
 		"not approved at version 13")
 }
 
-// The replay of dispatch://INFRA-2964. Two approval requests were made for version 13: the first
-// is still open on the person's turn in the ask mirror, the person approved the second. The resume
-// a person's answer of another question queued while the gate was closed is written at its send,
-// and names neither the request the approval answered nor an unapproved version.
 func TestAResumeAfterTheSecondOfTwoRequestsOfOneVersionIsApprovedNamesNeitherStaleRequestNorUnapprovedVersion(t *testing.T) {
 	t.Parallel()
 	r := newMainPathRig(t, true)
@@ -189,9 +178,6 @@ func TestAResumeAfterTheSecondOfTwoRequestsOfOneVersionIsApprovedNamesNeitherSta
 	mustNotName(t, "the resume task", task, first, second, "not approved", "approval request", "register_gate")
 }
 
-// A resume and the catch-up of the same launch, both queued while the gate stood closed at version
-// 13 and both delivered after the person wrote version 19 and approved it, state the same version:
-// each is composed where it is delivered.
 func TestAResumeAndTheCatchUpOfItsLaunchStateOneGateVersion(t *testing.T) {
 	t.Parallel()
 	r := newMainPathRig(t, true)
@@ -234,11 +220,6 @@ func TestAResumeAndTheCatchUpOfItsLaunchStateOneGateVersion(t *testing.T) {
 	mustNotName(t, "the resume task of the same launch", task, "version 13")
 }
 
-// The kept-approval sentence a start names (workflow.KeptDecisionsTask: approved at 2, now at 3,
-// request approval of 3) is asked again where the held task is sent: once the gate records the
-// person's approval of version 3, the record no longer supports it, and the task is sent with the
-// person's other decision and without it. With the gate as the re-admission left it, the sentence
-// is sent.
 func TestAKeptApprovalALaterApprovalSupersededIsDroppedFromTheHeldTask(t *testing.T) {
 	t.Parallel()
 	const sentence = "A person approved version 2 of the primary document"
@@ -272,14 +253,6 @@ func TestAKeptApprovalALaterApprovalSupersededIsDroppedFromTheHeldTask(t *testin
 	}
 }
 
-// The kept-approval sentence names as the latest version the higher of the pair's and the one the
-// step's gate records (workflow.KeptDecisionsTask), and the held task is written again at its send
-// where it no longer carries that sentence as the send writes it (the daemon's rootTask). In hash
-// mode the start is written while the step's gate holds the person's approval of 7, which
-// Dispatch reports not current for version 8, so the gate reads closed and the start names the
-// pair (7, 8): "now at version 8". Version 9 is then written before the task is sent, owing its
-// digest, so the gate stays closed on the approval of 7, and the task sent asks approval of
-// version 9. With the gate as the start found it, the task is sent as it was held, byte for byte.
 func TestAHeldTaskNamesTheKeptApprovalAtTheGatesLatestVersionWhenItIsSent(t *testing.T) {
 	t.Parallel()
 	const sentence = "A person approved version 7 of the primary document"
@@ -365,18 +338,6 @@ func readKeptApproval(t *testing.T, pool *store.Pool, root string) (keptApproval
 	return row, true
 }
 
-// A held start task that names the kept approval and is sent in a fill window is sent without it,
-// and its row stays kept. The start is written before the new generation registers the step, so
-// it names the pair (7, 8), and its delivery holds the pair's row while the task waits. The step
-// then registers in hash mode on the person's approval of 7, which Dispatch reports current for
-// version 8, and is told open; version 9 is written and owes its digest, which leaves the step
-// told open while its gate reads closed. There the told standing alone withholds the approval
-// (workflow.KeptApprovalWithheld): the task is sent without the sentence, as the person's other
-// decision and the root's own first task, or as that first task alone, and the send releases the
-// delivery's hold on the row (the daemon's rootTask). So after the confirmation, which deletes
-// every row the delivery holds, the row still stands, claimed and held by nothing. The digest of
-// version 9 then reports the approval not current and the step is told closed, and the catch-up
-// the architect's next ready writes names the pair at version 9.
 func TestAHeldTaskSentInAFillWindowKeepsTheKeptApprovalItWithholds(t *testing.T) {
 	t.Parallel()
 	const sentence = "A person approved version 7 of the primary document"
@@ -472,8 +433,6 @@ func TestAHeldTaskSentInAFillWindowKeepsTheKeptApprovalItWithholds(t *testing.T)
 	}
 }
 
-// A held task a daemon of an earlier release queued carries no resume mark
-// (supervise.Delivery.Resume): it is sent as the text it holds, whatever the gate says now.
 func TestAHeldTaskWithNoResumeMarkIsSentAsItsText(t *testing.T) {
 	t.Parallel()
 	r := newMainPathRig(t, true)

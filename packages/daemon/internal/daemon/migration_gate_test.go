@@ -14,22 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A7's first boot, for the root the release must not take a slot from: one whose architect is
-// still writing the spec. The slot such a root holds is read from its gate — record.AtWork gives
-// an admitted root work only while its design gate has never opened — so the migration's
-// backfill of design_gates.ever_opened decides it.
-//
-// The backfill reads a member of the tree standing in a phase other than admitted as proof that
-// the gate opened. A parked member is one: workflow's leave records any non-root member a person
-// moves to backlog, icebox, triage or done at phase.Done, whatever the gate was doing, and a
-// child of a live tree is recorded before any release (the daemon records every live-tree child).
-// So a tree whose architect has not yet had its spec approved, and one of whose filed children a
-// person parked, reads as a tree whose gate opened.
-//
-// What that costs after the upgrade: the first admission pass takes the root's slot back while
-// its architect works, the root is in neither part of the waiting line (its gate is not open, so
-// it is no first-phase candidate, and record.ran reads ever_opened, so it is no queued root),
-// and the cap under-counts a tree that is working.
 func TestTheMigrationLeavesAGateThatNeverOpenedUnopened(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

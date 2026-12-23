@@ -57,7 +57,6 @@ func (d *droppingDispatch) ListIssues(context.Context, string, []string) ([]disp
 	return slices.Clone(d.listed), nil
 }
 
-// IssueRow answers key's row as the listing shows the issue.
 func (d *droppingDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -78,8 +77,6 @@ func (d *droppingDispatch) IssueRow(_ context.Context, key string) (dispatch.Iss
 		Links: slices.Clone(d.links[key]), LinksKnown: true}, nil
 }
 
-// EventsAfter answers the events of key's log after after, as Dispatch's events route does, or
-// fails with the error logErrs holds for key.
 func (d *droppingDispatch) EventsAfter(_ context.Context, key string, after int64) ([]json.RawMessage, error) {
 	d.mu.Lock()
 	if d.logReads == nil {
@@ -340,10 +337,6 @@ func eventPath(t *testing.T, name, key string, path func(t *testing.T, rig *issu
 	return view
 }
 
-// A person's backlog of a running root whose event the intake gave up stops the root at once: the
-// give-up's wake has the refresher read that issue alone from Dispatch, and the root leaves the
-// workflow and gives back its slot, exactly as the delivered event leaves it, the repair logged
-// naming the issue and the field, and counted. The other issue is not read, nor is the listing.
 func TestALostBacklogMoveStopsTheIssueWhenTheIntakeGivesUpItsEvent(t *testing.T) {
 	t.Parallel()
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
@@ -371,11 +364,6 @@ func TestALostBacklogMoveStopsTheIssueWhenTheIntakeGivesUpItsEvent(t *testing.T)
 	rig.client.assertNoWrite(t)
 }
 
-// A person's removal of the legion label from a root waiting in the line, whose event the Dispatch
-// consumer created past a gap never delivered, stops the root once the gap's wake has the refresher
-// read every issue: its record loses the label as the delivered event leaves it, so the slot the
-// running root then frees does not start it. The control, with the label in place, starts it there,
-// so the check can fail.
 func TestALostLabelRemovalStopsTheWaitingRootOnTheConsumerGapsRead(t *testing.T) {
 	t.Parallel()
 	unlabel := func(summary *dispatch.IssueSummary) { summary.HandedOver = false }
@@ -415,9 +403,6 @@ func TestALostLabelRemovalStopsTheWaitingRootOnTheConsumerGapsRead(t *testing.T)
 	rig.client.assertNoWrite(t)
 }
 
-// A person's done of a running root whose event the intake gave up closes the root in the daemon's
-// record at once: done, out of the workflow, its slot given back, as the delivered event leaves it,
-// the repair logged and counted.
 func TestALostDoneClosesTheIssueInTheDaemonsRecord(t *testing.T) {
 	t.Parallel()
 	done := func(summary *dispatch.IssueSummary) { summary.Status = record.DoneStatus }
@@ -442,9 +427,6 @@ func TestALostDoneClosesTheIssueInTheDaemonsRecord(t *testing.T) {
 	rig.client.assertNoWrite(t)
 }
 
-// A read of every issue whose listing shows each record as it stands applies nothing: it reads the
-// listing once, and reads no event log, writes no record and no outbox row, and logs and counts no
-// repair.
 func TestAReconcileWithNothingChangedAppliesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newIssueReconcileRig(t)
@@ -472,11 +454,6 @@ func TestAReconcileWithNothingChangedAppliesNothing(t *testing.T) {
 	rig.client.assertNoWrite(t)
 }
 
-// A give-up's wake reads only the issue whose event was given up: with both issues' moves dropped,
-// the wake for the running root repairs it and leaves the waiting root's record as it stood, and
-// the gap's wake, which owes every issue, repairs the waiting root with one listing and one read of
-// the row of each record that listing has run past, the waiting root's. The boot's own listing
-// covers a gap its consumers' open found: after it, nothing is owed.
 func TestEachWakeReadsWhatItsLossOwes(t *testing.T) {
 	t.Parallel()
 	rig := newIssueReconcileRig(t)
@@ -507,10 +484,6 @@ func TestEachWakeReadsWhatItsLossOwes(t *testing.T) {
 	}
 }
 
-// A person's todo on a running root, whose event the daemon lost, is recorded once by the listing,
-// the boot's and the reconcile's alike: the record takes Dispatch's todo and its sequence and keeps
-// its running status, phase and slot, so a later read finds it level and reads the issue's log no
-// more.
 func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
 	t.Parallel()
 	todo := func(summary *dispatch.IssueSummary) { summary.Status = "todo" }
@@ -542,12 +515,6 @@ func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
 	})
 }
 
-// A closed child whose person's round trip away from the testing it last saw and back the daemon
-// lost shows that same testing at both ends, and the reconcile still takes it, as the boot's listing
-// does (TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange): the record's own done
-// differs from the Dispatch status it saw, so the listing's preparation reads the log, whose two
-// moves prove the person's testing. A gap's pass reads the row of each record its listing has run
-// past, so the stand-in answers the child's row as the listing shows it.
 func TestALostRoundTripOfAClosedChildReachesTheListingsProof(t *testing.T) {
 	t.Parallel()
 	w, client, _ := writeBoard(t, noIdentity, uuid.NewString(), "testing", 4,
@@ -570,10 +537,6 @@ func TestALostRoundTripOfAClosedChildReachesTheListingsProof(t *testing.T) {
 	}
 }
 
-// A session's backlog of a running root, whose event the daemon lost, is set back by the reconcile
-// as its delivered event is (workflow's sessionStatusWrite): the root keeps working, where a
-// person's backlog would stop it, and the set-back's own status write is queued through the outbox,
-// as the delivered event queues it. The reconcile itself calls no write of the Dispatch client.
 func TestALostSessionBacklogIsSetBackAsItsEventIs(t *testing.T) {
 	t.Parallel()
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
@@ -619,8 +582,6 @@ func reassertRows(t *testing.T, pool *store.Pool, issue string) []record.StatusW
 	return writes
 }
 
-// The attempt bound bounds each read of what Dispatch shows alone: a pass whose reads of the stale
-// issues' logs take longer than that bound together still reads each and commits its repair.
 func TestASlowLogReadDoesNotStarveTheReconcile(t *testing.T) {
 	t.Parallel()
 	rig := newIssueReconcileRig(t)
@@ -638,9 +599,6 @@ func TestASlowLogReadDoesNotStarveTheReconcile(t *testing.T) {
 	rig.assertRepaired(t, reconcileRunning, "status", "in_progress", "backlog")
 }
 
-// A repair is counted only when the listing's own transaction changed the record: where the lost
-// event arrives while the reconcile reads the issue's log, the event moves the record, the
-// listing's transaction changes nothing of it, and no repair is logged or counted.
 func TestARepairIsCountedOnlyWhenTheReconcileChangedTheRecord(t *testing.T) {
 	t.Parallel()
 	rig := newIssueReconcileRig(t)
@@ -664,12 +622,6 @@ func TestARepairIsCountedOnlyWhenTheReconcileChangedTheRecord(t *testing.T) {
 	}
 }
 
-// An issue behind its reading that the listing leaves out of admission's decision — its own event
-// log read answered with a 5xx (listedWriteLeftOut) — is owed again: no fact of it reached
-// admission, the given-up event is never delivered a second time, and no later read is due of its
-// own. A stale issue's pass says so at Info and logs the 5xx at Error; a level issue's (a lost
-// rename) logs the 5xx at Warn, since it moves nothing and the reconcile reads it again on its own
-// backoff. Neither counts a repair, and the read it owes applies the row once Dispatch answers.
 func TestAnIssueTheListingLeftOutIsOwedAgain(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -728,10 +680,6 @@ func TestAnIssueTheListingLeftOutIsOwedAgain(t *testing.T) {
 	}
 }
 
-// A read of one issue Dispatch does not answer at all says nothing of that issue, and every read
-// after it would meet the same outage and spend a bound of the refresher's one goroutine: the pass
-// stops there and owes that issue and every one after it. A read Dispatch answers with a refusal is
-// about its own issue, so the pass goes on to the next and repairs it.
 func TestAReadDispatchDoesNotAnswerStopsThePassAndOwesTheRest(t *testing.T) {
 	t.Parallel()
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
@@ -772,10 +720,6 @@ func TestAReadDispatchDoesNotAnswerStopsThePassAndOwesTheRest(t *testing.T) {
 	}
 }
 
-// A stale issue whose record the listing's own catch-up makes level before admission's decision —
-// here the lost backlog's event arrives while the catch-up reads the issue's log for a status write
-// the daemon asked for — is level, not left out: the pass neither owes it again nor says it left it
-// out. Only an issue the listing kept for admission's decision and then left out is owed.
 func TestAStaleIssueTheCatchUpMadeLevelIsNotOwedAgain(t *testing.T) {
 	t.Parallel()
 	rig := newIssueReconcileRig(t)
@@ -804,10 +748,6 @@ func TestAStaleIssueTheCatchUpMadeLevelIsNotOwedAgain(t *testing.T) {
 	}
 }
 
-// A pass that stopped at a read Dispatch did not answer starts its next pass after the key it
-// stopped on, so one issue whose read never answers does not keep every issue sorted after it
-// unread: the second pass reads and repairs the waiting root, then stops at the running root's
-// read again, which stays owed.
 func TestAPassStartsAfterTheKeyTheLastPassStoppedOn(t *testing.T) {
 	t.Parallel()
 	rig := newIssueReconcileRig(t)

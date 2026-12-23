@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// CensusIssue is one issue whose merge the census reads candidates of: its key, the repository its
-// record names, its default branch, which a merged candidate's base is judged over
-// (judgeCandidateBase), and what its rows show of its merge (record.MergeHistoryOf). The census
-// passes only PARTIAL and NONE issues: an ANSWERED one contacts no candidate source.
 type CensusIssue struct {
 	Key           string
 	Repo          string
@@ -27,9 +23,6 @@ type CensusIssue struct {
 	Evidence      record.MergeEvidence
 }
 
-// CensusProgress is what a census's candidate reads saved, which its next run resumes from: each
-// issue's merge read progress, by key, the passes its runs started, and the GET attempts
-// (MergeReadPassGETs says what one attempt sends), retries and token requests they made.
 type CensusProgress struct {
 	Passes        int                                 `json:"passes"`
 	Gets          int                                 `json:"gets"`
@@ -38,13 +31,6 @@ type CensusProgress struct {
 	Issues        map[string]record.MergeReadProgress `json:"issues"`
 }
 
-// CensusRead is what a census's candidate reads read with: Dispatch's client, the GitHub App tokens
-// and the GitHub API they are minted for (empty is api.github.com), the database whose merge read
-// slot every request takes, the workflow engine whose OtherIssueBase judges each merged candidate's
-// base on that database, as the daemon's merge read judges it (judgeCandidateBase), its clock, and
-// how many GET attempts this run may make (MaxGets, at most one pass's eight, and the pass's eight
-// where it is 0; MergeReadPassGETs says what one attempt sends). Save is called with the progress
-// after each change, before a request is sent and after its answer: what makes a run resumable.
 type CensusRead struct {
 	Dispatch  dispatch.Client
 	Tokens    appauth.Tokens
@@ -56,24 +42,10 @@ type CensusRead struct {
 	Save      func(CensusProgress) error
 }
 
-// CensusOutcome is where one issue's candidate read stands after a run: its merge answered
-// (Answering), its search completed with no answering candidate (Unread), or unfinished, where its
-// automatic retries stopped (Stopped) or not.
 type CensusOutcome struct {
 	Answering, Unread, Stopped bool
 }
 
-// ReadMergeCandidates runs one pass of the census's candidate reads over issues, in their order,
-// with the merge read's own stages (nextMergeRequest, mergeReader.send, applyMergeAnswer,
-// judgeCandidateBase, mergeReadFailed) and its bounds: one database-wide slot, at most one GET at a
-// time, and at most eight GET attempts a pass (MergeReadPassGETs says what one attempt sends). So a
-// candidate that merged into another issue's branch answers no issue here either. It applies no
-// fact and writes nothing to the record: the judge reads it in a read-only transaction, and
-// progress is the census's own, saved by read.Save. A stage whose retry is not due yet is passed
-// over and stays unfinished. An attempt reserved by a run that stopped before it saved the answer
-// is counted uncertain, and so is one whose judgment could not read the record, which ends the run
-// with the attempt still reserved. It answers the progress and the outcome, by key, of each issue
-// it reached: a run an error ends answers no outcome for an issue the error kept it from reaching.
 func ReadMergeCandidates(ctx context.Context, read CensusRead, issues []CensusIssue, progress CensusProgress) (CensusProgress, map[string]CensusOutcome, error) {
 	if progress.Issues == nil {
 		progress.Issues = map[string]record.MergeReadProgress{}

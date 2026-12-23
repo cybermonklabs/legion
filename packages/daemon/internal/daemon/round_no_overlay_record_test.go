@@ -36,11 +36,6 @@ func overlayMount(o *sandbox.Options, volume, file, subPath string, more ...stri
 	o.Pod.VolumeMounts = append(o.Pod.VolumeMounts, corev1.VolumeMount{Name: volume, MountPath: file, SubPath: subPath, ReadOnly: true})
 }
 
-// The pod was built under the operator's shared overlay and the implementer's own, and its
-// template carries no record. The deployment now names the project's overlay too, with the volume
-// and the mount that hold it, and lists another item in the shared overlay's volume. The pod's
-// drift holds no kind that breaks, and three sweeps over it open no round, queue no ask and
-// replace nothing; the API still runs the pod the build made.
 func TestAPodWithNoRecordGetsNoUpdateRoundForItsOverlays(t *testing.T) {
 	t.Parallel()
 	built := func(o *sandbox.Options) {

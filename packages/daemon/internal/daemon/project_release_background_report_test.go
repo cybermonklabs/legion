@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A pod where only the reviewer runs is read through no shim (read), and a reviewer in no turn
-// whose activity report names background work that runs holds it as any role's report does (asks,
-// background): the release asks the reviewer and, once it has answered, holds the pod at each of
-// its rereads while the report runs (wait), and deletes it once the session reports that nothing
-// runs, before the bound, its line naming the reviewer answered.
 func TestProjectReleaseAsksAndWaitsForALoneReviewerWhoseReportNamesBackgroundWork(t *testing.T) {
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -50,11 +45,6 @@ func TestProjectReleaseAsksAndWaitsForALoneReviewerWhoseReportNamesBackgroundWor
 	}
 }
 
-// Every asked role of a pod has answered and no turn of it runs, and a role still reports
-// background work running: the release holds the pod at each of its rereads while that report
-// runs (wait, background), and deletes it only once the report ends, or once the bound passes
-// where it does not end. The implementer is asked for its turn, answers at once and ends the
-// turn, and its report, read since its last turn started, still names a running subagent.
 func TestProjectReleaseHoldsAnAnsweredPodWhileARoleReportsBackgroundWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

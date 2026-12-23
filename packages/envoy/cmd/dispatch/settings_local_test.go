@@ -440,6 +440,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_RECONCILE_AT_START": "1"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_MIGRATE_WAIT_ONCE": func(t *testing.T) {
+		const name = "DISPATCH_TEST_MIGRATE_WAIT_ONCE"
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1"}); !boot.MigrateWaitOnce {
+			t.Errorf("%s=1: MigrateWaitOnce false", name)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "true"}); boot.MigrateWaitOnce {
+			t.Errorf("%s=true: MigrateWaitOnce true, want only 1 to set it", name)
+		}
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
 	"DISPATCH_TEST_HOLD_DECISIONS_STEP": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}); !boot.HoldDecisionsStep {
 			t.Error("DISPATCH_TEST_HOLD_DECISIONS_STEP=1: HoldDecisionsStep false")

@@ -12,32 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A start's task names a decision a person made while nobody in the root's tree could hear it, and
-// the root's architect takes it: its turn on that task starts, so the architect has been told. The
-// write recording that confirmation is the one that tells the decision (store.tellKeptDecisions),
-// and it can fail while the turn goes on. The daemon then cannot record that it told, so the
-// decision must be named again rather than lost: the tree's rule is that a person's decision is
-// never lost and that telling it twice is the lesser fault (the architect's decision on #2163,
-// review round cap, 31 October 2026). What this test holds is that the decision is told again,
-// never zero times, so a failed write cannot lose it.
-//
-// Here the server refuses the write (a trigger's SQLSTATE P0001), which the claim's machine sorts
-// as refused under fault.ClaimWrite: it reads the claim's row and builds itself again
-// over it, so the task stands unconfirmed and still holds the decision, and the claim's writes then
-// wait one probe interval. The prompt's result in that window retires the task in memory and owes
-// the retirement, and the claim's first decision after the window makes it (supervise's repair). A
-// retirement tells nothing and leaves what the task held KEPT (store.RetireDelivery), so the root's
-// next start names the decision again. Until that decision the task that holds the decision still
-// stands, unconfirmed, and a restart sends it again, so the decision is never lost in between
-// either. The machines' clock stands still, so the whole turn falls inside the window, and each row
-// moves it past the window's end before that decision.
-//
-// The rows differ in when the root's next generation comes. After the window, its first start names
-// the decision. Inside the window, the unconfirmed task still holds the decision, so a start
-// composed then names nothing (record's keptCounts); the generation's first start composed once the
-// repair retired that task, the first start nothing claims the decision for any more, names it. The
-// start composed inside the window is not run before the window ends: the claim's writes wait until
-// then, so its run would answer that wait rather than act.
 func TestADecisionToldInATurnWhoseConfirmationFailedIsToldAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("readmitted after the window", func(t *testing.T) {

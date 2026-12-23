@@ -1,18 +1,5 @@
 //go:build e2e
 
-// The Burstable issue pod live proof's driver (scripts/e2e/burstable-kind.sh, which builds it with
-// `-tags e2e`, owns the throwaway kind cluster it runs on, runs `legion config check` on
-// the files this writes, and reads the pods' QoS class back with kubectl). Two legion.yaml files,
-// one giving the issue pod a memory request below its limit and one with no `resources` block,
-// are each read by the daemon's own loader and translated by the daemon's own sandboxOptions, and
-// the Agent Sandbox runtime they configure launches one issue's root on the cluster, through Agent
-// Sandbox's controller and the gvisor runtime class (burstable_kind_test.go builds both). What the
-// proof stands in for lies outside the reservation path: the agent is a sleep stub (no model, no
-// Dispatch, no NATS), the store answers as the daemon's does for an issue's first launch, the
-// repository is a public one GitHub clones without a credential, the roles' gh files hold a
-// placeholder token, the project's providers Secret, which the driver creates as an operator does
-// (putLiveProvidersSecret), holds placeholders, and the shared public leak check is read from a
-// stand-in GitHub in this process (serveLiveLeakCheck).
 package daemon
 
 import (
@@ -43,12 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 )
 
-// TestABurstableIssuePodRendersLive launches an issue pod from each case's configuration
-// and holds it to the case's reservation, QoS class and stop-eviction annotations, as the API
-// server recorded them: the Burstable case's pod carries Karpenter's do-not-disrupt and no
-// safe-to-evict, and the Guaranteed case's carries both (checkBurstableLiveStopEviction). It
-// writes `<case> <namespace>/<pod> <legion.yaml>` per case to LEGION_E2E_RESULT for the script.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestABurstableIssuePodRendersLive(t *testing.T) {
 	fixtureenv.Live(t)

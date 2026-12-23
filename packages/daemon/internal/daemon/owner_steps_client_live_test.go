@@ -1,27 +1,5 @@
 //go:build e2e
 
-// The live proof of the owner's plan through the plugin's own daemon client: the calls the `legion`
-// tool makes for register_plan, stop_task and handoff_complete, made by createLegionDaemonClient
-// (packages/pi-shared/src/daemon-client.ts) under bun, with grants minted by mintClaimGrant and the
-// completion sent by the phase op itself (executePhaseOp, legion-phase-ops.ts), against the whole
-// daemon booted as the owner's steps driver boots it (newOwnerStepsRig over a Dispatch this
-// checkout builds). scripts/e2e/owner-steps-client.sh builds this driver with `-tags e2e`; each
-// call is one run of scripts/e2e/owner-steps-client.ts, which prints what the client answered or
-// threw.
-//
-// The second client uses a pinned archive. Its tester registers at this daemon's
-// contract. Before restart we set the claim to the older tree's own contract,
-// then read this daemon's answers with that tree's client and schemas.
-//
-// Each host's own `legion` tool and phase reminder finish a step with one call and declare a wait
-// on CI, over an issue of the host's own (hostChecks): Oh My Pi's (createLegionTool,
-// packages/pi-legion/src/tools.ts, with pi-shared's createPhaseReminder) and Claude Code's
-// (answerLegionTool, packages/claude-envoy/src/legion-tool.ts, with createPhaseHookEndpoint). Both
-// run the same phase op, and differ in their tool entry and in how their reminder keeps the wait
-// and reports news on it, so owner-steps-client.ts runs either by its host argument.
-//
-// Each check prints `== <name>`, what the client answered, and `ok <name>`; each control runs the
-// same check's predicate on an answer it must refuse, and fails the run unless it does.
 package daemon
 
 import (

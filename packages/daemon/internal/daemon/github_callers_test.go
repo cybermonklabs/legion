@@ -59,9 +59,6 @@ func (i *installations) callerKinds() []string {
 	return append([]string(nil), i.kinds...)
 }
 
-// The refresher's jobs read GitHub on a context tagged repository_refresh: its first job, the
-// boot's preparation of the repositories the records name, reads both role Apps' installations on
-// each under that kind, so none of the refresher's calls counts under other.
 func TestTheRefresherCountsUnderItsOwnKind(t *testing.T) {
 	t.Parallel()
 	github := newNamedGitHub(t, map[string]string{"acme/widgets": "acme/widgets@main"})
@@ -88,9 +85,6 @@ func TestTheRefresherCountsUnderItsOwnKind(t *testing.T) {
 	wantOnlyKind(t, "the refresher's first job", installs.callerKinds(), "repository_refresh")
 }
 
-// An intake fact's preparation reads GitHub for the repository Dispatch resolves its issue to on a
-// context tagged intake_prepare: here both role Apps' installations on a repository the issue's
-// record does not name, so none of its calls counts under other.
 func TestAnIntakePreparationCountsUnderItsOwnKind(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
@@ -116,8 +110,6 @@ func (k *kindLogins) InstalledOwners(ctx context.Context, role appauth.AppRole) 
 	return []string{"acme"}, nil
 }
 
-// The boot's two reads under each App's JWT count under kinds of their own: the logins read
-// (appLoginsAtBoot) under app_logins and the key proof (proveAppKeys) under app_key_proof.
 func TestTheBootsAppReadsCountUnderTheirOwnKinds(t *testing.T) {
 	t.Parallel()
 	logins := &kindLogins{}
@@ -132,9 +124,6 @@ func TestTheBootsAppReadsCountUnderTheirOwnKinds(t *testing.T) {
 	proof.seen.wantOnly(t, "the boot's key proof", "app_key_proof")
 }
 
-// The boot's rename pass (renameAtBoot) reads both role Apps' installations on a configured pair
-// whose `from` a stored row still names on a context tagged boot_rename, so none of its calls
-// counts under other.
 func TestTheBootsRenamePassCountsUnderItsOwnKind(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

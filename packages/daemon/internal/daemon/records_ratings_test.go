@@ -1,9 +1,3 @@
-// The two reads of a project's work after a walk of three issues, through the whole daemon over
-// the real Dispatch of this package's tests (ownerStepsRig, owner_steps_rig_test.go): the read of
-// each issue's steps, GET /api/v1/issues/{key}/steps, and the read of the project's finished
-// issues, GET /api/v1/projects/{key}/plans. A retro's rating is optional: each completion is taken,
-// with a rating or without one, and the reads hold the rating of each retro that gave one and no
-// other.
 package daemon
 
 import (
@@ -23,31 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// Check v-records of the Verification document (version 104): three issues of one project run to
-// done with one merge each, two on a plan their owner gives and one on the project's default
-// steps (vRecordsRows). The retro of one owner's plan gives no rating; each other retro gives a
-// rating with a reason, and the tester's completion of the other owner's plan, which is no retro,
-// carries a rating and a reason of the right form too. The default steps' issue walks one review
-// that requests changes, so its count of failed steps and its attempts after the first are read.
-// Each completion is taken: the walk fails at the first one the daemon refuses, naming its row and
-// its step, so bringing back either old refusal of a rating (PLAN_RATING_REQUIRED for a retro with
-// none, PLAN_RATING_UNEXPECTED for a rating on another completion) fails the walk there. Then the
-// read of each issue lists its plan's one task and each step that ran, with its role, type, agent,
-// model, attempt, start, end and result, the pull request it ran on and the generation of its plan,
-// and the retro's rating and reason where the retro gave one and on no other record; the read of
-// the project lists the three, newest close first, each with its plan, its time, its count of
-// failed steps and the rating of the retro that gave one, on that retro's record (vRecordsHold).
-// Every run but the planner's ran on its issue's pull request, which the implementer opens at its
-// completion, so the planner's record names none.
-//
-// The check runs one more case where the build carries several merges (p-several-merges): an owner
-// plan with two merges, one of whose retros gives no rating. It is one more row of vRecordsRows once
-// a plan can carry it; today plan.Supported refuses a plan with more than one task that no task
-// needs, or more than one task that merges.
-//
-// The control deletes the record of one step that ran, the rated tester's, from Dispatch's store,
-// its node and its tuples, and the same assertion must then fail on that issue's read, naming the
-// missing record.
 func TestTheTwoReadsHoldEachStepAndEachGivenRating(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), len(vRecordsRows), config.Project{})

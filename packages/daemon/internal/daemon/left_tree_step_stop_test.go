@@ -21,19 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The owner stops a child's task while the step of its implementer runs, and the child leaves its
-// tree before the outbox runs that stop: the root finishes, and its hand-over at the linger's expiry
-// carries the child into a tree of its own at its next generation. The role's process stops with its
-// session kept, the stopped step's run has its end in the step record, and the role does not run
-// again while its task stays stopped.
-//
-// The stop's row (step_stop) names the tree and the generation the child has left, so the outbox
-// finishes it without acting (the generation fence), and the role's process stops through the
-// suspend of the old tree that the move queues for every role (workflow.Engine.StopLeftTree), which
-// the outbox runs for a claim still standing there (stopInLeftTree). The hand-over's promotion then
-// queues a start of every role of the held member that has run, the stopped step's among them
-// (admit's startMidPhaseMembers), and that start finishes at the outbox, the one place every start
-// row of a role runs (workflow.StoppedStepRole).
 func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 	t.Parallel()
 	const rootKey, childKey = "LEGION-207", "LEGION-208"

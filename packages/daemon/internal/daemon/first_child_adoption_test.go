@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A queued root's unchanged Dispatch chain can become adoptable when its unrecorded parent
-// enters the live tree above it. That first recording must run admission in the parent's own
-// transaction: removing the queued root's parent before any timed pass must leave the adoption
-// in place.
 func TestAFirstChildRecordingAdoptsAQueuedRootWhoseAncestryHasNotChanged(t *testing.T) {
 	t.Parallel()
 	const tree, child, root = "LEGION-168", "LEGION-169", "LEGION-214"
@@ -99,8 +95,6 @@ func (s *childRecordingPassReads) LiveIssues(ctx context.Context, tx pgx.Tx, pro
 	return s.Store.LiveIssues(ctx, tx, project)
 }
 
-// A todo event that only changes an already-recorded child's status changes no parent or tree.
-// Its observation is recorded but still owes its admission pass without reading the project.
 func TestARecordedChildsStatusOnlyTodoStillOwesItsPass(t *testing.T) {
 	t.Parallel()
 	const tree, child = "LEGION-168", "LEGION-169"

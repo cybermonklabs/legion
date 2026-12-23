@@ -22,11 +22,6 @@ const unfinishedResumesFailure = "read the unfinished resumes of"
 
 const strandedReadFailure = "read the issue record to report the claims nothing will wake"
 
-// The state route answers over real HTTP while the daemon's pool holds one connection. The route
-// reads its whole state in one repeatable-read transaction, the released-claim rule's wakes among
-// them, so a read of those wakes that went to the pool would wait on the connection the route's
-// own transaction holds and the request would never be answered. The deadline on the request is
-// what makes that a failure here rather than a hung package.
 func TestTheStateRouteAnswersWhenThePoolHasOneConnection(t *testing.T) {
 	t.Parallel()
 	cfg := oneConnectionDaemonOfAReleasedPod(t)
@@ -53,12 +48,6 @@ func TestTheStateRouteAnswersWhenThePoolHasOneConnection(t *testing.T) {
 	}
 }
 
-// The boot's report of the claims nothing will wake finishes, and reads everything it needed,
-// while the daemon's pool holds one connection. The report runs its whole judgement in one
-// transaction, so a read of the released pods' wakes that went to the pool would wait on that
-// transaction's own connection until strandedReportTimeout cancelled it and the boot would log a
-// failed read instead of a report. The hook the daemon offers a test (strandedReported) is what
-// says the report has finished, and the deadline on waiting for it is the test's own.
 func TestTheBootReportAnswersWhenThePoolHasOneConnection(t *testing.T) {
 	t.Parallel()
 	cfg := oneConnectionDaemonOfAReleasedPod(t)

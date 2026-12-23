@@ -354,13 +354,6 @@ func retroReport() api.HandoffCompleteRequest {
 	return api.HandoffCompleteRequest{Summary: "the retro of the closed run", PlanRating: &rating, PlanReason: &reason}
 }
 
-// A retro start is a start the out-of-workflow guard and the lingering-root guard let through, as
-// a production check's look is (INFRA-5602's P3): it reaches the implementer the close or the
-// linger suspended, resumes it in the session it kept, and delivers the retro's task, where a
-// phase start of the same issue finishes without acting. The delivery names no phase, so nothing
-// drops it for the phase the issue has left, carries the run, and is the row's own; the same row
-// run again is that same delivery. It holds for a closed child whose tree the workflow still
-// runs and for a closed root whose tree lingers.
 func TestARetroStartResumesTheSuspendedImplementerOfAClosedIssue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -395,10 +388,6 @@ func TestARetroStartResumesTheSuspendedImplementerOfAClosedIssue(t *testing.T) {
 	}
 }
 
-// A retro start reaches an implementer that is retired: its agent's own exit retired it after the
-// run, or the tree's close did. The start provisions the workspace again, since the close may
-// have removed it, and relaunches the claim in the session it kept, as a check start relaunches
-// the role its check records (INFRA-5602's P3), and gives it the retro's task.
 func TestARetroStartRelaunchesTheRetiredImplementerInItsKeptSession(t *testing.T) {
 	t.Parallel()
 	closed := retroClosedChild()
@@ -420,9 +409,6 @@ func TestARetroStartRelaunchesTheRetiredImplementerInItsKeptSession(t *testing.T
 	heldRetroTask(t, machine, 72, closed, run)
 }
 
-// A retro start whose agent never launched in the run — the issue closed before its implementer
-// had a turn, as a parent that never started a phase of its own does (INFRA-5602's c9) — creates
-// the claim, provisions its workspace and spawns it, and gives it the retro's task.
 func TestARetroStartCreatesTheImplementerThatNeverLaunched(t *testing.T) {
 	t.Parallel()
 	closed := retroClosedChild()
@@ -446,13 +432,6 @@ func TestARetroStartCreatesTheImplementerThatNeverLaunched(t *testing.T) {
 	heldRetroTask(t, machine, 73, closed, run)
 }
 
-// A retro start is fenced on the record of the run it names (INFRA-5602's P2), where a phase start
-// is fenced on the generation and the phase: it finishes without acting, and starts, resumes,
-// creates and records nothing, when that record says the retro is not the one to run. A start of
-// a run with no record (an earlier run of the issue, whose record the later run replaced); a
-// retro its report ended; an issue set back to todo, which ended its retro and stands in the
-// workflow again; and a start of a role that is not the retro's agent. Every claim the issue
-// holds stays as it was, and no claim is made for a role that had none.
 func TestARetroStartFinishesWithoutActingWhenItsRetroIsNotOpen(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -507,17 +486,6 @@ func TestARetroStartFinishesWithoutActingWhenItsRetroIsNotOpen(t *testing.T) {
 	}
 }
 
-// The retro beside the merge goes on after the merge moves its issue from merging into verifying,
-// where the issue waits for its close, which the retro does not hold: the start of the retro's
-// task that names the run, given again there as the sign-off's start still queued at the merge,
-// reaches the implementer. The outbox's fence of the start (retroHolds) asks
-// record.RetroTaskHolds of the issue as the store holds it, and the issue in verifying at the
-// retro's run takes the task, so the start resumes the implementer an idle release released, in
-// the session it kept, and its claim holds the retro's task as the row's own delivery; once its
-// process is up the task is sent to it, past the send's own fence (the daemon's
-// retroAfterCloseHolds, which asks RetroTaskHolds too). Its control: RetroTaskHolds without
-// verifying, under which the start finishes without acting and the implementer stays released
-// with no task.
 func TestARetroStartReachesTheImplementerWhileTheIssueVerifies(t *testing.T) {
 	t.Parallel()
 	verifying := retroClosedChild()
@@ -543,11 +511,6 @@ func TestARetroStartReachesTheImplementerWhileTheIssueVerifies(t *testing.T) {
 	}
 }
 
-// A retro_bound row ends the retro after a close it bounds when it comes due (INFRA-5602's P5),
-// as a check_look row ends the look it bounds: it applies the bound's fact through the
-// workflow's handlers, under the event of the issue and the run, so the row run again is a
-// duplicate. A row whose retro its report already ended, and a row of a run the issue's later
-// run replaced, apply nothing.
 func TestARetroBoundRowEndsTheRetroAfterItsClose(t *testing.T) {
 	t.Parallel()
 	t.Run("the retro is open", func(t *testing.T) {
@@ -594,11 +557,6 @@ func TestARetroBoundRowEndsTheRetroAfterItsClose(t *testing.T) {
 	}
 }
 
-// The retro after a close survives a restart of the daemon (INFRA-5602's s11). The agent was given
-// the retro's task and worked a turn of it; the daemon that comes back builds the claim from the
-// store alone, and the claim still serves that retro, so the report its next turn makes is the
-// retro's: the completion route takes it, as the one report of that run, and the record of the
-// run is still open for the workflow to end with it.
 func TestARetroAfterACloseSurvivesARestart(t *testing.T) {
 	t.Parallel()
 	closed := retroClosedChild()
@@ -645,15 +603,6 @@ func TestARetroAfterACloseSurvivesARestart(t *testing.T) {
 	}
 }
 
-// One claim owes both a look of the production check and the retro after the close: a child
-// whose pull request merged before its done, under a check whose role is the implementer (which
-// only a check opened before its role was recorded holds, since `production_check` takes only
-// `off` or `tester`), where the close opens both for the implementer. Each start is delivered in
-// turn: the one queued behind the other's running turn waits until that turn ends, and the report
-// a turn makes is routed by what it names and what its claim serves: the look's report names its
-// check (checkOpenedAt, the one field that selects a check report) and gives the look id its task
-// gave (checkLookID), and goes to the check, the retro's names none and, from the claim serving
-// the retro, goes to the retro — whichever start came first.
 func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -728,17 +677,6 @@ func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
 	}
 }
 
-// A tree past its linger holds a retro owed (INFRA-5602's P8, s18): a root parked in the backlog
-// lingers, its linger's end retires every claim and confirms the tree's cleanup, and a person
-// then sets it done, whose run had no retro. The retro's start reopens the tree's lifecycle for
-// it, at the next epoch, provisions the workspace the linger removed and relaunches the retired
-// implementer in the session it kept. The retro is the tree's only open one: its agent publishes a
-// finding to the root architect's role topic and reports at once (P6). The report ends the retro
-// and retires its agent, and leaves the tree's close to the hour Envoy keeps the finding's message,
-// so the wake the listener reports for it relaunches the architect the linger's end retired, in its
-// kept session, in the reopened epoch, and the woken process is sent the wake's task. Once that
-// hour has passed the tree closes again: the architect is retired, the reopened epoch's cleanup is
-// confirmed and the workspace the retro ran in is removed.
 func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 	t.Parallel()
 	until := time.Now().Add(-time.Minute)
@@ -856,13 +794,6 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 	}
 }
 
-// The agent the close keeps for the retro is mid-turn in another phase (INFRA-5602's P3, s20): a
-// person sets a root done while its implementer's turn of implementing runs. The close keeps that
-// claim working, so its turn finishes, and the retro's start, which the outbox runs behind the
-// running turn, queues the retro's task on the claim rather than stopping or replacing the turn.
-// Once the turn ends the retro's task is sent, and the next turn is on it. The issue is recorded
-// mid-run, in planning, with its run's start on record, and the planner's completion moves it to
-// implementing, so the close reads that run as one that started and had no retro.
 func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -977,15 +908,6 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 	}
 }
 
-// A person sets the closed child back to `todo` while the task of its retro after the close waits
-// unsent on the agent's claim (INFRA-5602, the review of #5630): the todo takes the child into its
-// next run and ends that retro, stopped by the todo (workflow's EndOpenRetro), and it stops no
-// claim of the child. The task waits in either of two windows: for the ready of the process the retro's start
-// resumed, or behind a turn of the agent's own. When the window ends the task is dropped rather
-// than sent (workflowRuntime.retroAfterCloseHolds): its text says the issue is closed and the
-// retro moves it nowhere, which the todo made false, and the report it asks for would be refused.
-// No prompt reaches the agent, and the claim, in memory and in the store, holds no task, free for
-// the new run's.
 func TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1063,10 +985,6 @@ func TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent(t *testing.T) {
 	}
 }
 
-// A retro wake of a closed, lingering tree's root architect names no run and holds no decisions,
-// so supervise's asksRoot must not hold it behind Deps.RootHears while the tree lingers
-// (INFRA-5602's R2): once the outbox resumes the architect's suspended claim and its process comes
-// up ready, the wake task is sent to that process and its delivery names generation 0.
 func TestARetroWakeOfTheRootArchitectOfALingeringTreeIsSentNotHeld(t *testing.T) {
 	t.Parallel()
 	root := checkRoot()
@@ -1121,11 +1039,6 @@ func TestARetroWakeOfTheRootArchitectOfALingeringTreeIsSentNotHeld(t *testing.T)
 	}
 }
 
-// A retro wake of a root architect whose claim the step preparation suspended names no agent and
-// does not resume it (Claim.StepSuspended): the claim runs the session of the agent that holds it
-// and waits, suspended, for the start of its step's own agent, which leaves that session and begins
-// a new one. The fault: the wake resumed the step-suspended claim, running the other agent's session
-// for the work another agent owns.
 func TestARetroWakeLeavesAStepSuspendedArchitectSuspended(t *testing.T) {
 	t.Parallel()
 	root := checkRoot()
@@ -1162,14 +1075,6 @@ func retroWakeRow(t *testing.T, root record.Issue, id int64) record.OutboxRow {
 	return row
 }
 
-// The outbox's start of a root architect's wake for a retro's finding is fenced on the retros
-// after a close of its tree (INFRA-5602's P6): it resumes the architect while one is open, and for
-// the hour Envoy keeps the message after the tree's last one ended (pods.RetroWakeWindow), since
-// the retro's agent reports a moment after it publishes and its report can end that retro before
-// this row runs; in a tree past its linger too, whose close waits that hour out. It finishes
-// without acting, and starts and resumes nothing, once that hour has passed, and in a tree that
-// runs again. A root whose next change raised its own generation and left its tree's run still
-// takes the wake, which names that run.
 func TestARetroWakeStartIsFencedOnTheHourAfterTheTreesLastRetroEnded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1233,14 +1138,6 @@ func TestARetroWakeStartIsFencedOnTheHourAfterTheTreesLastRetroEnded(t *testing.
 	}
 }
 
-// s24: the retro after the close of a root is its tree's only open retro (INFRA-5602's P6, P7). Its
-// agent publishes a finding to the root architect's role topic and reports a moment later, so the
-// report ends the tree's last open retro either before the outbox has run the wake the listener's
-// report of that message queued, or after that wake resumed the architect. The wake stands either
-// way, for the hour Envoy keeps the message: the outbox's start of it resumes the architect's
-// suspended claim in its kept session, the report queues no suspension of the architect, which
-// would stand above the wake's start and stop it at its ready, and once its process is up the
-// architect is sent the wake's task and is not stopped.
 func TestARootArchitectWithAQueuedRetroWakeIsNotSuspended(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1294,12 +1191,6 @@ func TestARootArchitectWithAQueuedRetroWakeIsNotSuspended(t *testing.T) {
 	}
 }
 
-// s25: a root architect a retro's wake resumed is stopped again before it takes the wake's task,
-// which then waits on its suspended claim, as a task of no phase does. The task says a retro after
-// a close of the tree ran within the last hour and that somebody published a message to the
-// architect's role topic, which the tree's readmission makes stale: the architect comes back for
-// the readmission's own start, and the wake's task is dropped rather than sent
-// (workflowRuntime.retroWakeHolds), so its process gets the readmission's task alone.
 func TestARetroWakeTaskIsNotSentAtTheTreesReadmission(t *testing.T) {
 	t.Parallel()
 	root := checkRoot()
@@ -1414,21 +1305,6 @@ func resumedOnceInThePodThatStayed(t *testing.T, rig *idleRig) {
 	}
 }
 
-// The agent of a retro after a close, which an idle release released once its turn ended, works
-// in a pod the retro holds although its issue has left the workflow (retroHoldsPod). A release of
-// that pod can be cancelled, as any release can: here a production check's look of the tester is
-// queued once the release's rows stand, which is the pod given work, so the teardown cancels the
-// release as overtaken (store.IssueRelease). The cancel queues the agent's resume in the pod that
-// stayed (store.CancelIssueRelease). The outbox finishes a start of an issue that has left the
-// workflow without acting unless the retro's record fences the start (retroHolds), so the resume
-// carries the run of the retro: the cancel reads it from the issue's open retro after its close in
-// its own transaction, and not from a wake it dropped.
-//
-// The first row is a message that woke the agent after the release recorded it (wakeReleased): the
-// cancel drops that wake and its start, and its resume takes their place. In the second row no
-// wake of the agent was taken, so the cancel drops nothing of it. A resume with no run would leave
-// the agent `released` for as long as its retro runs, and while that resume is queued no wake of
-// the agent is taken (workflow's StartQueued).
 func TestACancelledReleaseResumesTheRetrosAgentWhetherOrNotItDroppedAWakeOfIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1473,15 +1349,6 @@ func TestACancelledReleaseResumesTheRetrosAgentWhetherOrNotItDroppedAWakeOfIt(t 
 	}
 }
 
-// A person sets the closed child back to `todo` while the release of its pod stands, and the
-// engine takes it into its next run (workflow.Engine.ReenterChild): its generation rises, and its
-// retro after the close ends, stopped by the todo. The release's teardown then reads the
-// generation moved on and cancels the release, and the pod is live again by the ordinary rule,
-// since the child runs again under a tree the workflow runs. So the cancel's resume of the
-// implementer, which a message had woken for the retro (wakeReleased), carries no mark of that
-// retro: it is a resume of the role in the new run. A resume that carried the run that closed would
-// be finished by the retro's fence ("the issue runs again", retroHolds) and leave the implementer
-// `released`, where this one brings it back in the pod that stayed.
 func TestACancelAfterTheRetrosIssueWentBackToTodoResumesTheRoleWithNoRetroMark(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1520,22 +1387,6 @@ func TestACancelAfterTheRetrosIssueWentBackToTodoResumesTheRoleWithNoRetroMark(t
 	resumedOnceInThePodThatStayed(t, rig)
 }
 
-// The same cancel of the root architect that a retro's finding woke and an idle release took
-// since: the wake the cancel dropped was a retro's wake of that architect (RetroWake), and the
-// cancel's resume carries it, with the dropped wake's kind and detail, which a retro's wake
-// carries (record's validation of it). The outbox fences that resume on the tree's retros
-// (retroWakeHolds) rather than on the root, which has left the workflow and lingers, and resumes
-// the architect in the session it kept.
-//
-// The resume carries the dropped start's task too, in the words of a release that did not finish
-// (workflow.TakenOverWakeTask), as a kept wake's start does: that is what makes the architect's
-// delivery a retro wake's (supervise.RetroWakeTaskID), which the claim holds until the turn that
-// takes it ends. The end of another retro of the tree reads that delivery as the wake still owed
-// (workflow's retroWakeOwed) and leaves the architect to the turn it works the finding in, where a
-// resume with no task would leave it nothing owed, and that end would suspend it.
-//
-// A root whose next change raised its own generation and left its tree's run is resumed the same
-// way: the resume names the run the architect's start serves (store.IssueRun.StartOf), the tree's.
 func TestACancelsResumeOfTheRootArchitectARetrosFindingWokeResumesIt(t *testing.T) {
 	t.Parallel()
 	nextChange := checkRoot()
@@ -1610,15 +1461,6 @@ func (w *retroWindow) deliver() {
 	testwait.Returns(w.t, "the machine's decisions in flight to end", w.machine.Wait)
 }
 
-// s26: the child's retro of run g was running at the close of run g (INFRA-5602's P4): the start
-// of its retro phase had run, so the close keeps the agent's claim and sends no task of its own,
-// and the task the claim holds is that start's, of the retro phase of run g, which the done issue
-// has left. While the retro after the close of run g is open that task is held, not dropped
-// (workflowRuntime.stepStands), in each window in which no turn has it at the close: the claim
-// booting after the resume, the task queued behind a turn of the agent's own, its send in a
-// backoff after the transport lost it, and a turn that took it before the close and ended in a
-// provider error after it, which takes the task back to be sent again. Each window ends with the
-// task sent and taken, and its completion is the retro's report, answered 200 with the rating.
 func TestARetroTaskOfTheClosedRunIsHeldNotDropped(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

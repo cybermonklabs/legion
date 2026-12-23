@@ -1,87 +1,5 @@
 //go:build e2e
 
-// The live proof's driver of the owning architect's done on a merged child held with its task
-// stopped. A child held from admitted for its stopped task (holdReason task-stopped), whose own pull
-// request merged in its current generation, stands in verifying at that merge in the move its
-// owning architect's done makes, and its checks then close it or keep it waiting; nothing else
-// changes. scripts/e2e/held-merge-close.sh builds this driver with `-tags e2e` and owns the
-// nats-server it runs against, through the run lib/live-daemon-proof.sh makes around every
-// whole-daemon live proof. The PostgreSQL is the one LEGION_TEST_PG_DSN names, and the script
-// starts none.
-//
-// One booted daemon runs one tree: a root implementing in its slot, whose architect's relaunched
-// claim registers over the daemon's own routes as the session that writes each done, and seven
-// children under it, one for each scenario. Each scenario is a subtest of its own, in the order
-// below, on its own child; it prints `== <subtest>`, what it drove and read back, and `ok
-// <subtest>`, or `FAIL <subtest> at <assertion>` at the first of its named assertions that does
-// not hold. Every wait in a subtest is bounded (heldMergeCloseWait) and fails that subtest alone,
-// so a scenario that fails leaves the others running: the negative controls read which subtests
-// failed, and at which assertion.
-//
-//   - a: the held child's pull request merges, and the root's architect writes done on it: in the
-//     move the done makes GET /legion/v1/state shows it in verifying at status testing and
-//     generation 1, with its stored wait (`closeWait`) waiting since the merge.
-//   - b: the same, on a child whose one check has a pass at its merge: its checks close it, and it
-//     reaches done with the status done, which the daemon writes; after Dispatch's echoes it is
-//     still done at generation 1.
-//   - c: the same, on a child whose one check has no result: it stays in verifying with no done
-//     written, and the close-wait.md the daemon uploads names that check.
-//   - e: the same, on a child whose one check has no result, read after Dispatch's echo of each
-//     status write the daemon posted for it: it still stands in verifying at status testing and
-//     generation 1, Dispatch shows testing, and so it stays over liveSettle.
-//   - g: the same, on a child whose one check has no result and whose first status write after
-//     its architect's done Dispatch refuses once, 409 ISSUE_CHANGED, as Dispatch does where an event
-//     that changes no status, the close-wait.md upload the move queues or a comment, lands between
-//     the outbox's read of the issue and its write: after the daemon's retry and Dispatch's echo of
-//     each status write the board took, Dispatch shows the child at testing, not done, and it
-//     stands in verifying at generation 1; the board must have made the refusal.
-//   - d: the held child's pull request merges and nobody writes done: over liveSettle it stays held
-//     from admitted for its stopped task, at the status todo and generation 1, and the daemon posts
-//     no status for it.
-//   - f: a child implementing, its task running at step 1 and holding a slot, whose own pull request
-//     opens and merges before it reached merging, and on which the root's architect writes done:
-//     the daemon writes the child's earlier status, in_progress, back over the done, and the child
-//     stays implementing at generation 1, never in verifying, after Dispatch's echoes too.
-//
-// Dispatch is the board the package's whole-daemon proofs share (liveDispatch), which echoes none
-// of the daemon's writes. So once the daemon's status writes of a child have run after its
-// architect's done, the driver feeds Dispatch's echo of each one the board took, in the order the
-// board took them, under the daemon's own session, each the next event of the child's own
-// sequence, as production's Dispatch would publish them (echo); a write an echo makes is echoed in
-// turn. The board answers the results read of a, b, c, e and g with their one check, an
-// after_merge check of the child's Verification document compared with the base branch at the
-// child's merge commit, which has a pass for b and no result for the others (verify), keeps the
-// close-wait.md the daemon uploads, and refuses g's first status write after its architect's done
-// (refuseNextStatusWrite).
-//
-// The proof's own setting is the project's production_check, off: a merged child's close then waits
-// for the checks of its Verification document alone, as the workflow's own tests of these
-// scenarios set it, so b closes on its read and no production check, which no agent here would
-// look at, holds the close. Every other setting is the package's test configuration.
-//
-// The daemon is the whole daemon: run, the function `legion start` calls, through this package's
-// whole-daemon harness (startDaemonLogging, by way of liveIssueProof's boot), so the proof exercises
-// the real configuration, the real store and its migrations, the real HTTP API, the real claim
-// supervision, the real openWorkflow, the real JetStream consumers, the real admission pass and the
-// real outbox lanes, which make each status write, each read of a child's checks and each upload of
-// its close-wait.md. Facts enter only as production's do: Dispatch's issue envelopes on the
-// ENVOY_NOTIFICATIONS stream for each done and each echo, GitHub's pull-request envelopes on the
-// same stream for the opening and the merge of each child's pull request, and the daemon's own HTTP
-// routes for the architect's registration and readiness. Every scenario is read back from GET
-// /legion/v1/state and from what the daemon wrote to the Dispatch stand-in; the driver reads the
-// store for the processed_events row of each event it waits on and for the outbox's status rows of
-// a child, which no route shows. It names no function of the change, so it builds and runs against
-// the daemon code of the change's merge base too.
-//
-// What the proof stands in for lies outside the change. The broker is a native nats-server the
-// script starts and names in LEGION_E2E_NATS_URL. Envoy's listener is the package's
-// noticeListener. GitHub is the harness's REST stand-in for the root's pull request (liveGitHub),
-// which answers the create of the issue branch a child that runs again makes. The two Apps' tokens
-// are workflowTokenRecorder's placeholders. No agent runs: every claim is launched by the package's
-// fake runtime, which provisions each workspace in the claim's own pod. The root, its pull request,
-// its slot, its approved design gate and its implementer's and architect's claims, and each child's
-// record, plan, hold, slot and claims, are seeded through the store, as every daemon test seeds its
-// fixture.
 package daemon
 
 import (
@@ -133,10 +51,6 @@ func (c *heldMergeChild) verification() string {
 	return "verification-" + c.key
 }
 
-// TestHeldMergeCloseLive drives the seven scenarios against one booted daemon, each on its own
-// child and each a subtest of its own, in the order of the checks they serve: a, b, c, e and g,
-// then d and f.
-//
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share, and its subtests watch liveSettle's 3 s for what must not happen.
 func TestHeldMergeCloseLive(t *testing.T) {
 	r := newHeldMergeCloseLive(t)

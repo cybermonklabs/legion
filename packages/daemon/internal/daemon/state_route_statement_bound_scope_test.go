@@ -27,7 +27,6 @@ func (s *settingState) State(ctx context.Context, tx pgx.Tx) (api.State, []super
 	return api.State{}, nil, s.read(ctx, tx)
 }
 
-// Record is the state's record of one issue, answered as State answers the whole state.
 func (s *settingState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
 	return s.State(ctx, tx)
 }
@@ -36,7 +35,6 @@ func (s *settingState) ObservedState(ctx context.Context, tx pgx.Tx) (api.State,
 	return api.State{}, nil, s.read(ctx, tx)
 }
 
-// Claim answers no claim: the state this source answers holds none.
 func (*settingState) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
 	return supervise.Claim{}, false, nil
 }
@@ -45,14 +43,6 @@ func (s *settingState) read(ctx context.Context, tx pgx.Tx) error {
 	return tx.QueryRow(ctx, "select current_setting('statement_timeout'), pg_backend_pid()").Scan(&s.bound, &s.backend)
 }
 
-// The state route's statement bound holds for the route's own transaction and for nothing else
-// (R3, spec version 5: "statement_timeout on that transaction alone"). Inside the route's read a
-// statement runs under the route's bound; the next caller of the pool, on the very connection the
-// route gave back, runs under the server's default, which is no statement bound at all. A bound
-// that outlived the route's transaction would stay on the pooled connection and cut whatever ran
-// on it next, a migration's long DDL among them (internal/store's apply), which is why the route
-// sets it for its transaction and the pool carries the idle bound instead. The observed view is
-// read under the same bound, and leaves the connection as the whole state does.
 func TestTheStateRoutesStatementBoundEndsWithItsTransaction(t *testing.T) {
 	t.Parallel()
 	const bound = 2 * time.Second

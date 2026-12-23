@@ -23,10 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fakeGitHub answers the App's installation lookup and token mint, and records every other read.
-// mint and read, when set, answer the token mint and every read in place of its own answers: a
-// test sets them to a handler of its own, to answering with a body (answering), or to a rate
-// limit (limitedAnswer.handle). lookups counts the installation lookups.
 type fakeGitHub struct {
 	mu            sync.Mutex
 	installations map[string]int64
@@ -37,7 +33,6 @@ type fakeGitHub struct {
 	expiresIn     time.Duration
 }
 
-// limitedAnswer is a rate-limited GitHub answer: its status and headers, with GitHub's body.
 type limitedAnswer struct {
 	status int
 	header http.Header
@@ -56,7 +51,6 @@ func (a *limitedAnswer) handle(w http.ResponseWriter, _ *http.Request) {
 	fmt.Fprint(w, `{"message":"API rate limit exceeded for installation."}`)
 }
 
-// answering answers a read 200 with body, as GitHub answers JSON.
 func answering(body string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -140,7 +134,6 @@ func errorCode(t *testing.T, response *httptest.ResponseRecorder) string {
 	return code
 }
 
-// errorBody is the code and the words of one of the proxy's own refusals.
 func errorBody(t *testing.T, response *httptest.ResponseRecorder) (code, message string) {
 	t.Helper()
 	var body struct {
@@ -153,8 +146,6 @@ func errorBody(t *testing.T, response *httptest.ResponseRecorder) (code, message
 	return body.Code, body.Error
 }
 
-// checkRunsAnswer is a commit's check runs as GitHub answers them, every member of a run included,
-// and checkRunsTrimmed the same answer as the proxy forwards it.
 const (
 	checkRunsAnswer = `{"total_count":1,"check_runs":[{"id":3,"name":"build","node_id":"CR_3","head_sha":"` + headSHA + `",` +
 		`"status":"completed","conclusion":"success","started_at":"2026-11-29T10:00:00Z","completed_at":"2026-11-29T10:05:00Z",` +
@@ -163,12 +154,8 @@ const (
 	checkRunsTrimmed = `{"check_runs":[{"id":3,"name":"build","status":"completed","conclusion":"success","app":{"id":15368},"check_suite":{"id":6}}]}` + "\n"
 )
 
-// headSHA is a full commit sha, the only commit a workflow-runs read may name.
 const headSHA = "0123456789abcdef0123456789abcdef01234567"
 
-// The web app's reads (a pull request or issue's state, a commit's checks and the workflow runs of
-// that commit) go to GitHub as the App installation that covers the repository, never as the
-// person reading.
 func TestProxyReadsTheRepositoryAsItsAppInstallation(t *testing.T) {
 	client, fake := newProxyRig(t)
 	for _, path := range []string{
@@ -207,9 +194,6 @@ func TestProxyReadsTheRepositoryAsItsAppInstallation(t *testing.T) {
 	}
 }
 
-// A workflow run carries its head commit's message and author, the actor and the repository; the
-// web app reads only each run's check suite, event and workflow name, and the proxy passes on
-// nothing else.
 func TestProxyPassesOnOnlyTheWorkflowRunFieldsTheWebAppReads(t *testing.T) {
 	client, fake := newProxyRig(t)
 	fake.read = answering(`{"total_count":2,"workflow_runs":[` +
@@ -247,8 +231,6 @@ func TestProxyRejectsAResponseLargerThanTheGitHubLimit(t *testing.T) {
 	}
 }
 
-// A full page of 100 workflow runs is more than the 1 MiB a pull request's read may be, since
-// GitHub writes each run's repository and head commit; the proxy reads it whole and trims it.
 func TestProxyTrimsAPageOfWorkflowRunsLargerThanTheGeneralLimit(t *testing.T) {
 	client, fake := newProxyRig(t)
 	padding := strings.Repeat("p", 12800)
@@ -288,7 +270,6 @@ func TestProxyRefusesEveryMethodButGET(t *testing.T) {
 	}
 }
 
-// The App can read more of a repository than the web app shows; the proxy reads only what it shows.
 func TestProxyRefusesAPathTheWebAppDoesNotRead(t *testing.T) {
 	client, fake := newProxyRig(t)
 	for _, path := range []string{
@@ -300,14 +281,11 @@ func TestProxyRefusesAPathTheWebAppDoesNotRead(t *testing.T) {
 		"repos/acme/web/pulls/7/../../contents/.env",
 		"repos/acme/../other/pulls/7",
 		"graphql",
-		// A pull request or an issue is read with no query, and a commit's check runs with no
-		// parameter but per_page and page.
 		"repos/acme/web/pulls/7?per_page=100",
 		"repos/acme/web/issues/8?state=all",
 		"repos/acme/web/commits/0123abcd/check-runs?filter=all",
 		"repos/acme/web/commits/0123abcd/check-runs?page=1&page=2",
 		"repos/acme/web/commits/0123abcd/check-runs?per_page=100&head_sha=" + headSHA,
-		// The workflow runs are read for one commit, by its full sha, and nothing deeper.
 		"repos/acme/web/actions/runs",
 		"repos/acme/web/actions/runs?per_page=100",
 		"repos/acme/web/actions/runs?branch=main",
@@ -350,10 +328,6 @@ func TestProxyWithoutTheAppIsUnavailable(t *testing.T) {
 	}
 }
 
-// A rate limit, met minting the installation token or answered to the read itself, is 503
-// GITHUB_RATE_LIMITED. Retry-After and the error message both give the wait in whole seconds
-// using ratelimit.RetryAfterSeconds. The proxy never answers with a 502 that reads as GitHub
-// failing, or GitHub's own 403, which reads as a refusal.
 func TestProxyAnswersARateLimitWithRetryAfter(t *testing.T) {
 	now := time.Date(2026, 11, 14, 12, 0, 0, 250_000_000, time.UTC)
 	for _, tc := range []struct {
@@ -376,7 +350,6 @@ func TestProxyAnswersARateLimitWithRetryAfter(t *testing.T) {
 		{"the read asked for more than the largest wait", nil, &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"9999999999"}}}, "9223372036", "9223372036s"},
 		{"the token mint answered 429", &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"45"}}}, nil, "45", "45s"},
 		{"the token mint answered 403 with a secondary limit and Retry-After", &limitedAnswer{http.StatusForbidden, http.Header{"Retry-After": {"45"}}}, nil, "45", "45s"},
-		// With no header GitHub asks for a minute.
 		{"the token mint answered 403 naming a secondary limit", &limitedAnswer{http.StatusForbidden, nil}, nil, "60", "60s"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -402,12 +375,8 @@ func TestProxyAnswersARateLimitWithRetryAfter(t *testing.T) {
 	}
 }
 
-// closedByClientLine is the one line accesslog.ClosedByClient writes for a request its client
-// closed.
 const closedByClientLine = `level=DEBUG msg="dispatch: request closed by its client"`
 
-// captureProxyLog sends the default logger's lines, debug ones included, to a buffer until the
-// test ends, through a text handler, the one cmd/dispatch installs.
 func captureProxyLog(t *testing.T) *logtest.Buffer {
 	t.Helper()
 	logged := &logtest.Buffer{}
@@ -415,8 +384,6 @@ func captureProxyLog(t *testing.T) *logtest.Buffer {
 	return logged
 }
 
-// behindTheAccessLog is the proxy with a private cache behind the access log, as the router
-// mounts ProxyREST, so the request writes its access-log line.
 func behindTheAccessLog(client *githubapp.Client) http.HandlerFunc {
 	cache := newResponseCache()
 	return accesslog.HandlerFunc(Prefix, func(w http.ResponseWriter, r *http.Request) {
@@ -424,7 +391,6 @@ func behindTheAccessLog(client *githubapp.Client) http.HandlerFunc {
 	})
 }
 
-// accessLine is the one access-log line logged holds.
 func accessLine(t *testing.T, logged *logtest.Buffer) string {
 	t.Helper()
 	lines := accesslogtest.Lines(logged.String())
@@ -434,12 +400,6 @@ func accessLine(t *testing.T, logged *logtest.Buffer) string {
 	return lines[0]
 }
 
-// A reader that closes its request while GitHub is asked (a closed tab) met no GitHub failure,
-// and nobody reads its answer: its access-log line says 499, and one debug line stands for it, with
-// no WARN, whether it left during the token mint or during the read. It is still answered as a
-// failure, which a client that only half-closed its side and still reads takes for what it is,
-// as the API's routes answer such a request (accesslog.ClosedByClient).
-//
 //nolint:paralleltest // it swaps the default logger (captureProxyLog, logtest.SetDefault).
 func TestProxyLogsAReaderThatLeftAs499WithNoWarning(t *testing.T) {
 	for _, stage := range []string{"token mint", "read"} {
@@ -489,15 +449,11 @@ func TestProxyLogsAReaderThatLeftAs499WithNoWarning(t *testing.T) {
 	}
 }
 
-// A GitHub failure for a reader still connected is logged at WARN and answered 502, at the token
-// mint and at the read alike, and its access-log line says 502: only a reader that left is quiet.
-//
 //nolint:paralleltest // it swaps the default logger (captureProxyLog, logtest.SetDefault).
 func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
 	for _, tc := range []struct {
 		stage, path, warning string
-		// cause is what the WARN line must say of why; answered, the words the reader is answered.
-		cause, answered string
+		cause, answered      string
 	}{
 		{stage: "token mint", path: "repos/acme/web/pulls/711", warning: `level=WARN msg="dispatch: GitHub proxy could not mint an installation token"`},
 		{
@@ -543,10 +499,6 @@ func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
 	}
 }
 
-// A repository the App is not installed on is answered 404 GITHUB_APP_NOT_INSTALLED without a
-// second installation lookup for proxyAbsentWindow, however often it is read, and is looked up
-// again once the window has passed, so an installation a person adds shows within it. A
-// repository the App is installed on is read as before.
 func TestProxyRemembersARepositoryWithNoInstallation(t *testing.T) {
 	client, fake := newProxyRig(t)
 	now := time.Now()

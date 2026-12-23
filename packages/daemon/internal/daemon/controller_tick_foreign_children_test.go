@@ -60,14 +60,6 @@ func (d *childrenListing) failLists() {
 	d.err = errors.New("Dispatch is restarting")
 }
 
-// The controller tick reads the children of each issue whose phases have started in every
-// project, so a child of another project, which sends this daemon no event, holds its parent as a
-// child of its own project does (record.ChildOpen): the tick writes its row of the copy with the
-// project and the parent Dispatch shows, and the same tick's admission pass moves the parent into
-// awaiting_children. The child's close, its move under another parent and its move to icebox each
-// reach the daemon at the next tick, which takes the parent back to testing (the start a held
-// accepting returns to). A failed list of the children ends nothing: the row and the wait stand,
-// and the tick logs one warning.
 func TestControllerTickReadsChildrenOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

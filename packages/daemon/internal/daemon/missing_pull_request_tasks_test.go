@@ -143,15 +143,6 @@ func listingStandIn(t *testing.T) (*httptest.Server, func() []string) {
 	}
 }
 
-// A missing pull request is the completing task's own. CAPTURE-1's task a stands at its review
-// with its pull request #86 open on legion/CAPTURE-1; its task b's implementer completed at
-// handoff-b, and GitHub lists no open pull request on b's branch legion/CAPTURE-1.b. The read of
-// b's pull request lists b's branch alone and tells the architect pull-request-missing naming
-// legion/CAPTURE-1.b and handoff-b.
-//
-// The fault it catches is a's open pull request read as b's, so b stays in implementing and
-// nobody is told: the read of the issue's branch, and the workflow's read of the row of the
-// issue's branch, a's #86, which lets the implementation move.
 func TestAMissingPullRequestIsOfTheCompletingTask(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -169,16 +160,6 @@ func TestAMissingPullRequestIsOfTheCompletingTask(t *testing.T) {
 	}
 }
 
-// The read a completion queues judges the pull request of the task whose step completed
-// (handoffCompleted's task), not the task the implementer's phases row runs. CAPTURE-1's task b
-// stands at its review with its pull request #87 open on legion/CAPTURE-1.b, while task a stands
-// at its implementer's step, which the implementer's row runs, with no pull request. When b's
-// reviewer completes, the read reads #87 once, and reads no other pull request and lists no
-// branch.
-//
-// The fault it catches is a reviewer's completion of one task whose read judges another task's
-// pull request, so the review's own pull request is not read when its next step is decided (its
-// control: the completion queued without its task).
 func TestTheReadAfterACompletionJudgesTheCompletingTasksPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -205,15 +186,6 @@ func TestTheReadAfterACompletionJudgesTheCompletingTasksPullRequest(t *testing.T
 	}
 }
 
-// The daemon's start reads the open pull request of each task of an issue (readIssuesAtStart), not
-// one pull request of the issue: GitHub can lose the deliveries of either task's pull request while
-// the daemon is down. CAPTURE-1's task a has its pull request #86 open on legion/CAPTURE-1, and its
-// task b its #87 open on legion/CAPTURE-1.b; the start reads each of them once, and the record each
-// read follows its head on is that pull request's own row (openRecord, by its repository and number).
-//
-// The fault it catches is a start read queued by the issue alone, which reads one pull request of
-// the issue and leaves the other as its lost webhooks left it, and a head followed on the row of
-// the issue's branch, a's, whatever task's pull request the read reads.
 func TestTheStartReadReadsTheOpenPullRequestOfEachTask(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -236,16 +208,6 @@ func TestTheStartReadReadsTheOpenPullRequestOfEachTask(t *testing.T) {
 	}
 }
 
-// The daemon's start looks up the branch of a task whose implementer handed off with no pull request
-// recorded on it, though another task of the issue has its pull request open: what the start reads
-// is chosen for each task (record.Store.HandedOffWithoutOpenOrMergedPullRequest), not for the
-// issue. CAPTURE-1's task a has its pull request #86 open on legion/CAPTURE-1, and its task b's
-// implementer completed at handoff-b with none recorded on legion/CAPTURE-1.b, where GitHub lists
-// none either. The start reads #86 once, lists b's branch once, and tells the architect
-// pull-request-missing for b.
-//
-// The fault it catches is an issue left out of the start's look-up because one of its tasks has a
-// pull request open, so another task's completion waits for one with nobody told.
 func TestTheStartReadLooksUpTheBranchOfEachTaskWhoseImplementerHandedOff(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -286,16 +248,6 @@ func TestTheStartReadLooksUpTheBranchOfEachTaskWhoseImplementerHandedOff(t *test
 	}
 }
 
-// The read applies a missing pull request (intake.PullRequestMissing) only for a task whose step
-// stands at implementing unheld: a held task waits on its owner, whose decision restarts its
-// implementer, and no step works on the pull request the fact would ask its architect for. The
-// read of the held task's pull request lists its branch, applies no fact and tells nobody: for
-// task b of CAPTURE-1's two, held while a stands at its review with #86 open on legion/CAPTURE-1,
-// and for the one task of a plan of one, held as the workflow holds it, with its issue held from
-// implementing. Each implementer completed with no pull request open on its task's branch.
-//
-// The fault it catches is a held step read as implementing, so the read applies a fact for a task
-// that waits on its owner.
 func TestAHeldTaskIsNotToldItsPullRequestIsMissing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -342,17 +294,6 @@ func TestAHeldTaskIsNotToldItsPullRequestIsMissing(t *testing.T) {
 	}
 }
 
-// The read of an issue's pull request judges, of a plan of any count of tasks, the task a
-// completion names, else the task of the implementer's run (implementerTask) where the plan holds
-// that task, else, for an implementer that ran no step, or ran one of a task a later version took
-// off the plan, the task that merges (record.StoredPlan.MergingTask); and the issue's own work, the
-// zero task, where the issue has no plan rows. A named task the plan does not hold judges none, and
-// so does an implementer that ran no task of a plan in which no task merges.
-//
-// The fault it catches is a plan of one task judged by its count of tasks rather than by the task
-// named, and an implementer that ran no step, or ran a task the plan no longer holds, judging none,
-// so the read of such an issue - an issue of one task among them - reads no pull request (its
-// control: the read with no fallback to the task that merges).
 func TestTheReadJudgesTheNamedTaskElseTheImplementersElseTheOneThatMerges(t *testing.T) {
 	t.Parallel()
 	one := &record.StoredPlan{Tasks: []record.PlanTask{{Task: "a"}}}
@@ -384,10 +325,6 @@ func TestTheReadJudgesTheNamedTaskElseTheImplementersElseTheOneThatMerges(t *tes
 	}
 }
 
-// Startup selection and the missing-PR notice both read the stored task's standing. A stale
-// copied issue hold must suppress neither the branch lookup nor the architect's notice.
-// Negative control: restore the copied-phase filter in handedOffSQL, or make implementing read
-// Issue.RunningAt again. Respectively the branch-list or notice assertion below receives none.
 func TestTheStartReadUsesTheStoredTaskDespiteStaleStandingCopies(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

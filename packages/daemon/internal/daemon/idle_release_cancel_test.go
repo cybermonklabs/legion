@@ -94,27 +94,6 @@ func (r *idleRig) wakePairs(t *testing.T, role claim.Role) []wakePair {
 	return pairs
 }
 
-// R4 of dispatch://INFRA-3589, the woken role's wake text is true. A cancel tells the wake's start
-// of each role its release stopped and no cancel resumes in the words of a release that did not
-// finish, and leaves the start of a role the release did not stop as it was.
-//
-// The first row is the test. The release's stop suspends the implementer as `released`, and its
-// record of that on the mark fails (ReleaseSuspendedClaim), so the mark names no role and
-// the stop's row stays queued. A role message wakes the implementer, and its start says that the
-// pod was released. The stop's retry reads that wake as a wake of a role outside the mark's set,
-// so the release is overtaken and cancelled. The pod never went away, so the start must say that
-// the release did not finish, with no word of a pod that went away. No cancel resumes a claim its
-// mark does not name while a start of it is queued, so that start is the implementer's one start,
-// and it brings the role back in the same pod. An earlier release of the pod is recorded, so the
-// wake's resume names that release. This release took no pod, so the cancel keeps the resume and
-// makes it name release 0. Before the cancel, the test reads the start's words of a released pod
-// and the resume's earlier release, so each check after the cancel can fail.
-//
-// The second row is the control. An earlier release left the architect `released`, and this
-// release did not stop it: its claim is no claim this release suspended, and its resume is no
-// resume of this release. A role message wakes it while the release stands, which cancels the
-// release. That earlier release did take the architect's pod, so its start's words that its pod
-// was released are true, and the cancel leaves that start's task exactly as it was.
 func TestACancelTellsTheWakeOfEachRoleItsReleaseStoppedInTheCancelsWords(t *testing.T) {
 	t.Parallel()
 	const cancelled = "An idle release of your issue's pod stopped your role, and that release did not finish, so your role goes on in the same pod. "
@@ -206,13 +185,6 @@ func TestACancelTellsTheWakeOfEachRoleItsReleaseStoppedInTheCancelsWords(t *test
 	})
 }
 
-// A cancel resumes the claims its own release suspended and no others, and the resume is a row
-// of the issue's lane rather than a relaunch held in memory: a release that did not finish is
-// undone by one transaction that queues those resumes and deletes the mark together.
-//
-// The pod here holds an architect an earlier release left released, which no wake has brought
-// back. Resuming it would put a role into a pod that has no work for it, with no wake and no
-// task saying why it is there.
 func TestACancelResumesOnlyTheRolesItsOwnReleaseSuspended(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -243,13 +215,6 @@ func TestACancelResumesOnlyTheRolesItsOwnReleaseSuspended(t *testing.T) {
 	}
 }
 
-// A release can be cancelled after a wake it lets run: a CI settlement woke the implementer after
-// the release recorded its claim as released, and then the issue's run moved on, so the teardown
-// cancels the release. The pod never went away, so the wake's resume and its start go, and the
-// cancel's own resume is the role's one start (store.CancelIssueRelease). A CI settlement reaches
-// its woken role only through the wake's task, so that start carries the settlement's text under
-// a preamble that says the release did not finish, built by the outbox's own builder
-// (releaseResume), and nothing in it says that the pod was released.
 func TestACancelAfterASettlementWakeTellsTheRoleTheSettlement(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -307,13 +272,6 @@ func TestACancelAfterASettlementWakeTellsTheRoleTheSettlement(t *testing.T) {
 	}
 }
 
-// The same wake and cancel while the project is paused (decision 12 of dispatch://INFRA-3759): the
-// CI settlement woke the implementer as a held wake of the pause, after the release recorded its
-// claim, and then the issue's run moved on, so the teardown cancels the release. The cancel keeps
-// that wake as the launch the pause owes the role, and the release took no pod. So the kept start's
-// task is the task of a wake of a role the pause stopped (workflow.PausedWakeTask, which the
-// outbox's cancel hands the store): the settlement's text under the pause's words, and no text
-// that says the pod was released. The woken role's wake text is true (dispatch://INFRA-3589).
 func TestACancelWhileThePausedProjectTellsTheKeptWakeThatThePauseStoppedTheRole(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -369,13 +327,6 @@ func TestACancelWhileThePausedProjectTellsTheKeptWakeThatThePauseStoppedTheRole(
 	}
 }
 
-// A cancel after a CI settlement's wake, as in TestACancelAfterASettlementWakeTellsTheRoleTheSettlement,
-// with a production check's look of the implementer queued beside the wake's start (the reviewer's
-// read-ahead of dispatch://INFRA-3589, finding 2). The look names no phase and waits for no slot,
-// as the wake's start does, but it carries no wake's kind (record.SuperviseRequest.WakeKind): it
-// is work the pod was given, not a wake. So the cancel deletes the wake's resume and the wake's
-// start and keeps the look as it was queued. The cancel's own start tells the role the
-// settlement, and nothing of the look's task.
 func TestACancelAfterASettlementWakeKeepsACheckLookQueuedForTheRole(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -430,18 +381,6 @@ func TestACancelAfterASettlementWakeKeepsACheckLookQueuedForTheRole(t *testing.T
 	}
 }
 
-// A release cancelled because its issue left the workflow queues no resume, and the issue's
-// close then deletes its Sandbox, which is what takes the pod's role Secrets — its launcher
-// tokens and its `gh` credentials — with it.
-//
-// The sequence is the one the lane runs. The release's workspace check and role stop have run, so
-// the implementer is suspended as `released`; the root is parked under the teardown's pod lock, so
-// the linger's own rows — the role suspends and the issue_suspend that deletes the Sandbox —
-// are queued above the release's; the teardown then reads the issue as no longer the workflow's
-// and cancels. A resume queued for the claim the release suspended would land above the close's
-// rows and supersede them: store.IssueSuspension would read a start newer than its own row,
-// finish the close without acting, and leave the roles of a parked issue running in a Sandbox
-// nothing deletes.
 func TestACancelOfAnIssueThatLeftTheWorkflowLetsItsCloseDeleteTheSandbox(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)

@@ -118,8 +118,6 @@ func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t
 	}
 }
 
-// A round can end after the task's turn ends but before its prompt result arrives. That result
-// must not certify a task the worker stopped in order to answer the round.
 func TestAnUpdateAnswerRemainsUnfinishedAfterTheRoundEnds(t *testing.T) {
 	t.Parallel()
 	rig, task := aWorkerWithItsPhasesTask(t)
@@ -150,8 +148,6 @@ func TestAnUpdateAnswerRemainsUnfinishedAfterTheRoundEnds(t *testing.T) {
 	}
 }
 
-// The API answer can arrive before the shim's turn-start frame. The task was already prompted,
-// so the later result cannot certify that it completed uninterrupted.
 func TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed(t *testing.T) {
 	t.Parallel()
 	rig, task := aWorkerWithItsPhasesTask(t)
@@ -212,8 +208,6 @@ func TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed(t *testing.T) {
 	})
 }
 
-// A completed assignment does not turn a worker waiting on another issue into a silent one,
-// and it does not stop the silence repair once that wait has ended.
 func TestCompletedAssignmentPreservesExternalWaitAndSilenceRepair(t *testing.T) {
 	t.Parallel()
 	rig, _ := aWorkerWithItsPhasesTask(t)

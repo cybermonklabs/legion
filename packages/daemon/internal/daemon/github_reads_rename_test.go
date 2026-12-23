@@ -18,20 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A record keeps the repository's name until the one-time rename pass, and GitHub, after a transfer, holds
-// the repository under the other name on the other owner's installation. Every GitHub call the
-// daemon makes for a recorded tree therefore reads the name GitHub serves (repositories.serving),
-// and the two reads of a pull request are no exception:
-//
-//   - readPullRequest, which the per-issue read and the merge-state read both go through, would
-//     otherwise GET /repos/<recorded>/pulls/<n> with a token minted on the installation the
-//     repository has left;
-//   - openPullRequestsOn, which also names an owner in its `head=` filter, would otherwise ask the
-//     old installation for heads of an owner that holds none, find nothing, and have its caller
-//     report the pull request missing to the architect.
-//
-// With no pair configured the same record is read under its own name, as a deployment that
-// configures no rename always did.
 func TestThePullRequestReadsOfATreeRecordedBeforeItsTransferAddressTheRepositoryGitHubServes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

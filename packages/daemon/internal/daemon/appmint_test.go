@@ -44,7 +44,6 @@ func (g *gitHubStandIn) Discoveries() map[string]int {
 	return maps.Clone(g.discoveries)
 }
 
-// Exchanges is how many installation tokens GitHub was asked to mint.
 func (g *gitHubStandIn) Exchanges() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -200,16 +199,6 @@ func bootsOrExitsOn(t *testing.T, cfg config.Config, tokens appauth.Source, gith
 	return nil
 }
 
-// A GitHub request at boot that does not answer within an attempt's bound is GitHub's trouble, not
-// the App's: the attempt the bound ended is transient, and the boot's proof of the App's key runs
-// again and comes up. Here the implement App's first read of its installations is held for half an
-// attempt's bound past the bound and then answered, so the first attempt ends on its own deadline
-// and the second, which joins the read still in flight (appauth.Manager.InstalledOwners), takes
-// its answer: one read of each App, two attempts, the first said once as transient. Before, the
-// one request ran until the boot budget ran out, and the daemon exited (a Stage 3 restart died
-// exactly so: "mint implement GitHub App token at boot: GitHub App installation discovery: ...
-// context deadline exceeded", #1347). Control: with appAttempt classing its own deadline as a
-// refusal, the boot exits on the first attempt's "context deadline exceeded".
 func TestABootRunsItsKeyProofAgainAfterAGitHubRequestOutlastsAnAttempt(t *testing.T) {
 	t.Parallel()
 	calls := quickAppMints()
@@ -240,8 +229,6 @@ func TestABootRunsItsKeyProofAgainAfterAGitHubRequestOutlastsAnAttempt(t *testin
 	}
 }
 
-// A definitive answer (the App's key refused) is refused at once, naming the App whose key GitHub
-// refused and GitHub's answer: no retry changes it.
 func TestABootRefusesADefinitiveGitHubAnswerAtOnce(t *testing.T) {
 	t.Parallel()
 	calls := quickAppMints()
@@ -350,11 +337,6 @@ func bootAndMintTheReviewSet(t *testing.T) {
 	}
 }
 
-// Both Apps' key proofs share one retry budget, so a boot waits at most the start's retry before it
-// refuses, however the failures fall between the two reads. Here the implement App's discovery
-// fails twice and then answers, and the review App's never does: the budget's three attempts are
-// spent before the review App's installations are asked for more than once. With a budget per App
-// the boot would wait both out, twice as long, which is what outlasted Stage 3's wait for /healthz.
 func TestABootGivesBothAppsKeyProofsOneRetryBudget(t *testing.T) {
 	t.Parallel()
 	calls := quickAppMints()
@@ -409,25 +391,6 @@ func linesBeforeServing(logged, msg string) []string {
 	return lines
 }
 
-// The boot proves each role App's key with GitHub's App-level read of its installations, GET
-// /app/installations under the App's JWT, once for each App, and mints no token for any owner.
-// A refusal of that read stops the boot, naming the App; an App with no installation
-// boots, and one WARN line names it, since an operator may install it once the daemon is up. The
-// token source here refuses every mint, of a write lease or a read lease, and the boot comes up
-// all the same.
-//
-// The first case boots over a live record on acme/widgets, an owner both Apps are installed on,
-// so a mint per owner put back into the boot has an owner to mint for. The record carries its
-// repository columns and no claim, and no `repository_renames` pair is configured, so neither the
-// backfill nor the rename pass reads GitHub and no worker is relaunched. The boot asks the token
-// source for no lease before it serves, counted up to its last stage line, the API's: once the API
-// serves, the refresher's preparation of acme/widgets asks for one to read its default branch
-// (prepareAtStart), which this source refuses as it refuses every other. GitHub is asked for no
-// installation token at all, since every lease the daemon asks goes to this source.
-//
-// The control is a mint per owner put back into the key proof (INFRA-4401 P4; dispatch://INFRA-4401
-// check a-go, item 8): proveAppKeys asking the token source for each role's token on acme. That
-// mint is refused and the boot stops.
 func TestTheBootProvesEachAppKeyWithItsInstallations(t *testing.T) {
 	t.Parallel()
 	t.Run("each App's key is proved and nothing is minted", func(t *testing.T) {
@@ -542,20 +505,6 @@ func (k *keyProofHolds) InstalledOwners(ctx context.Context, role appauth.AppRol
 	return k.Manager.InstalledOwners(ctx, role)
 }
 
-// A token_command still running when an attempt of the boot's key proof ends holds the boot
-// without ending it, however many attempt bounds it outlasts: a grant may wait on a person's
-// approval. Each such attempt is pending and spends no attempt of the start's retry
-// (appauth.ErrCommandPending, appAttempt), the next attempt joins the command's run still going
-// (appauth.Manager.InstalledOwners, whose token-mode read is runTokenCommand's), and once the
-// command prints its release the key proof passes and the boot serves. Here each App's
-// token_command holds each release of every installation the key proof asks for (keyProofHolds)
-// for twice the bounds of all the retry's attempts and writes the hold down, so each App's
-// command holds one run: the key proof's attempts join it. It holds no release the logins read
-// asked for; an attempt of the logins read may still outlast its bound on a loaded box, pending
-// or transient, which is the boot doing its job, so no line of the logins read is counted.
-// Control: with InstalledOwners answering its caller's bare ctx.Err() in token mode too, as it did
-// before INFRA-4401's review 5996655281, each attempt the bound ends is transient, and the boot
-// refuses once the three are spent, naming the key proof's context deadline exceeded.
 func TestABootWaitsForATokenCommandThatOutlastsEveryAttemptOfTheKeyProof(t *testing.T) {
 	t.Parallel()
 	calls := quickAppMints()
@@ -601,14 +550,6 @@ func TestABootWaitsForATokenCommandThatOutlastsEveryAttemptOfTheKeyProof(t *test
 	}
 }
 
-// The boot's logins read runs each App's token_command once across its attempts, since each run
-// asks the secrets broker for a release, which may wait on a person's approval of a grant. Here
-// GitHub answers the review App's first viewer read 502, after the logins read took both Apps'
-// releases. The next attempt reads the review App alone (appLoginsAtBoot), under the release it
-// kept (appauth's loginRelease), so each App's command runs twice in all for its release of every
-// installation: once for the logins read and once for the key proof, which never takes a release
-// the logins read was answered with. Before, the next attempt read both Apps again, each running
-// its command a second time for the logins read.
 func TestABootRunsEachAppsTokenCommandOnceForTheLoginsReadAcrossItsAttempts(t *testing.T) {
 	t.Parallel()
 	calls := quickAppMints()
@@ -642,13 +583,6 @@ func TestABootRunsEachAppsTokenCommandOnceForTheLoginsReadAcrossItsAttempts(t *t
 	}
 }
 
-// A token GitHub refuses on the boot's logins read (the review App's viewer read answered 401)
-// stops the boot at once, naming the App and GitHub's answer: a refusal is the App's answer, not
-// GitHub's trouble (appAttempt), so no attempt waits out the 401 to read the login again, and each
-// App's token_command, whose run may wait on a person's approval of a grant, runs once. The key
-// proof never starts. An attempt the test's 500 ms bound ends on a loaded box is transient and runs
-// again under the release it kept (appauth's loginRelease), which is the boot doing its job, so
-// the row reads the 401 in the waited-out attempts' lines, not the number of reads GitHub saw.
 func TestABootStopsAtOnceWhenGitHubRefusesAnAppsTokenOnTheLoginsRead(t *testing.T) {
 	t.Parallel()
 	calls := quickAppMints()
@@ -685,14 +619,6 @@ func TestABootStopsAtOnceWhenGitHubRefusesAnAppsTokenOnTheLoginsRead(t *testing.
 	}
 }
 
-// A token GitHub refuses under the release the logins read kept stops the boot at once too:
-// GitHub answers the review App's first viewer read 502, so the logins read keeps that App's
-// release (appauth's loginRelease) and its next attempt reads under it, and GitHub answers that
-// read, and every later one, 401. The boot stops naming the 401, waits out no attempt that carries
-// it, and runs each App's token_command once: the kept release served the second read. Found by
-// Tester4958-2: the row above refuses a fresh release, and a refusal made transient only for a
-// kept release, which production would wait out across its retry's attempts on the same
-// refused token, passed it.
 func TestABootStopsAtOnceWhenGitHubRefusesTheTokenTheLoginsReadKept(t *testing.T) {
 	t.Parallel()
 	calls := quickAppMints()

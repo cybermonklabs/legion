@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A wake brings a released pod back and tells the role why it came back; it hands the architect
-// no phase entry's work, so its start carries no entry (workflow's wakeRow) and the claim's two
-// entry numbers stand where the entry's own start left them, the turn that takes the wake's task
-// included (supervise.Claim.GivenEntry and ServedEntry). The architect's phases row stands with
-// them: the record still names the entry it was handed and the work of it.
-//
-// The resume of a cancelled idle release is the other start of this shape (releaseResume), which
-// carries no task at all and so delivers nothing to move either number.
 func TestTheArchitectEntryNumbersStandThroughAWakeStartTheArchitectConfirms(t *testing.T) {
 	t.Parallel()
 	r := newMainPathRig(t, true)

@@ -394,7 +394,7 @@ _DISPATCH_TEST_PARTS = [
     ),
     dict(
         args = ["-test.parallel=1"],
-        cases = ["TestMigrateWaitTimesOutNamingEveryMissingPrerequisite"],
+        cases = ["TestMigrateWaitNamesEveryMissingPrerequisite"],
         rule = dict(
             name = "dispatch_migrate_prerequisites_test",
             size = "medium",

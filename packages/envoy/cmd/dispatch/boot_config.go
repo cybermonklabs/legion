@@ -112,6 +112,7 @@ type bootConfig struct {
 	ReconcileAtStart           bool
 	PoolBudget                 int
 	PoolIdle                   time.Duration
+	MigrateWaitOnce            bool
 	// kept for one release: decisions-step
 	HoldDecisionsStep bool
 	// kept for one release: decisions-step

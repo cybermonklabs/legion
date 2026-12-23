@@ -26,15 +26,6 @@ import (
 
 const idleRigHoldBound = time.Minute
 
-// TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon drives on the real
-// daemon/listener/launcher stack the fences that
-// TestAnOpenCheckWakesOnlyItsWaitingClaimWithoutBypassingIndependentHolds isolates one at a time.
-// It observes completed listener reports and actual pod starts. Its running-again-open-look case
-// re-enters an issue whose change closes the earlier look, and the new run's idle pod still goes
-// through ordinary idle release (checkerWaitNewRunReleased). Its retro and running-again cases
-// message the role while it holds the turn of the retro's task or of the new run's, which keeps
-// its task and what it serves (checkerWaitTurnKept). Its paused case then stops the checker while
-// the pause holds the message's wake, and resumes the project (checkerWaitStoppedWhilePaused).
 func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 	t.Parallel()
 	names := []string{"operator", "controller", "failed", "retired", "closed-check", "other-role", "running-again", "running-again-open-look", "retro", "paused"}

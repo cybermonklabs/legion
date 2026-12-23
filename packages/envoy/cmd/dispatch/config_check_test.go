@@ -223,6 +223,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_EMBEDDER_OFF":                 {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_CREATE_STAGED":                {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_RECONCILE_AT_START":           {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
+	"DISPATCH_TEST_MIGRATE_WAIT_ONCE":            {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_HOLD_DECISIONS_STEP":          {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_CI_RECONCILE_AT_START":        {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},

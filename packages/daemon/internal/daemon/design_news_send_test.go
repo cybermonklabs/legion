@@ -136,16 +136,6 @@ func newsItem(issue string, audience record.DesignAudience, step record.DesignSt
 		Generation: 1, TreeGeneration: 1}
 }
 
-// The text of a task carrying news is rendered at its send from the record as it stands then.
-// An item stands while the gate's approved version of its step is still the version it tells and
-// its audience has not taken it; it renders with the change set recorded for its pair. An item the
-// gate approved past since is dropped, and so is one its audience already took, and one whose
-// change set is not recorded yet, each from the text and from the news the delivery goes on
-// carrying, and a send that drops one queues the reconcile of its tree's news once, which weighs
-// again what the tree is owed now. A phase start left with no news is sent as its own text; a task
-// queued for its news alone is left with nothing to say. And the gate sentence is said of the gate
-// at the send: a task composed while the gate stood open and sent after a later version closed it
-// says closed.
 func TestTheNewsATaskCarriesIsWhatTheRecordSaysAtItsSend(t *testing.T) {
 	t.Parallel()
 	r := newNewsRig(t)
@@ -210,15 +200,6 @@ func TestTheNewsATaskCarriesIsWhatTheRecordSaysAtItsSend(t *testing.T) {
 	}
 }
 
-// An item whose told row knows no version of its step carries no earlier version. At its send, an
-// item that carries no unread review history either (record.DeliveryNewsItem.HistoryUnread) is read
-// as a start reads the record: it is dropped, as one whose change set is not recorded is, until the
-// reconcile has recorded its review history unread (record.DesignHistoryUnread), and the send
-// queues its tree's reconcile, which asks the history again. An unread row recorded while that
-// reconcile is still to run tells nothing either, since the reconcile replaces it. Once the
-// reconcile has run and the history stands unread, the item stands: the text says the version the
-// holder last took could not be read, and why, never that the version is a first approval, and the
-// delivery goes on carrying the item with no earlier version and that unread history.
 func TestAnItemWhoseReviewHistoryIsRecordedUnreadIsSentSoAndOneNotYetReadIsDropped(t *testing.T) {
 	t.Parallel()
 	r := newNewsRig(t)
@@ -266,13 +247,6 @@ func TestAnItemWhoseReviewHistoryIsRecordedUnreadIsSentSoAndOneNotYetReadIsDropp
 	}
 }
 
-// An item a delivery carries with its review history unread is told by what it carries at every
-// send, never by whether the record still holds that history unread: a reconcile pending to read
-// it again holds back what a start attaches, not what a delivery already carries, so a re-send
-// tells the reason it was attached with. Once the told row has come to know a version of the step,
-// the item is re-keyed to it; while that pair's change set is not recorded, the item is still told
-// as unread, and once it is, as that pair, and the delivery goes on carrying the item from that
-// version with no unread history.
 func TestAResendTellsAnItemByTheUnreadHistoryItCarriesUntilItsPairIsRecorded(t *testing.T) {
 	t.Parallel()
 	r := newNewsRig(t)
@@ -326,10 +300,6 @@ func TestAResendTellsAnItemByTheUnreadHistoryItCarriesUntilItsPairIsRecorded(t *
 	}
 }
 
-// The root architect's summary names every member of its tree with its phase and what it is told
-// as the record stands at the send: the root's implementer owed the spec and told by the next start
-// of its phase, since no claim holds it; a reviewer told nothing because only the root's checks
-// changed for it; a member not started yet; and a tester owed news whose change set is not recorded.
 func TestTheRootArchitectsSummaryNamesEachMemberAsTheRecordStandsAtItsSend(t *testing.T) {
 	t.Parallel()
 	r := newNewsRig(t)
@@ -357,9 +327,6 @@ func TestTheRootArchitectsSummaryNamesEachMemberAsTheRecordStandsAtItsSend(t *te
 	}
 }
 
-// A member whose Dispatch status a person moved out of the workflow is owed nothing
-// (record.UntoldOutOfWorkflow), whatever version its holder took, and the root architect's summary
-// names it told nothing for that reason.
 func TestTheRootArchitectsSummaryNamesAMemberOutOfTheWorkflowAsToldNothing(t *testing.T) {
 	t.Parallel()
 	r := newNewsRig(t)
@@ -378,9 +345,6 @@ func TestTheRootArchitectsSummaryNamesAMemberOutOfTheWorkflowAsToldNothing(t *te
 	}
 }
 
-// A parent in awaiting_children is owed nothing while a Dispatch child of it is open
-// (record.UntoldAwaitingChildren), and the root architect's summary names it told nothing for that
-// reason: the admission pass's return brings it back, not a restart, as it does a member in held.
 func TestTheRootArchitectsSummaryNamesAParentAwaitingChildrenAsToldNothing(t *testing.T) {
 	t.Parallel()
 	r := newNewsRig(t)
@@ -405,10 +369,6 @@ func TestTheRootArchitectsSummaryNamesAParentAwaitingChildrenAsToldNothing(t *te
 	}
 }
 
-// A member whose owed news is ask blocks alone is told nothing, and the summary says so: the
-// reconcile raises what its holder took and sends nothing. A member whose holder row also owes the
-// opening is sent a task with it, which says nothing its issue holds changed, so the summary names
-// that member as owed and how its holder is told, never as told nothing.
 func TestTheRootArchitectsSummaryNamesADecisionOnlyMemberOwedTheOpeningAsTold(t *testing.T) {
 	t.Parallel()
 	summaryOfAMemberOwedNoWork(t, record.DesignChanges{
@@ -416,10 +376,6 @@ func TestTheRootArchitectsSummaryNamesADecisionOnlyMemberOwedTheOpeningAsTold(t 
 		DecisionOnly: true, ReadAt: time.Now()})
 }
 
-// A member whose owed version holds the same text as the one it took is told nothing, as an
-// ask-only one is, and the summary says so in words true of it: the approved version holds
-// the same text, and no ask block is said to have changed. A member whose holder row also owes
-// the opening is named as owed and how its holder is told, as an ask-only one is.
 func TestTheRootArchitectsSummaryNamesAnUnchangedMemberAsToldNothingAndOneOwedTheOpeningAsTold(t *testing.T) {
 	t.Parallel()
 	summaryOfAMemberOwedNoWork(t, record.DesignChanges{
@@ -468,10 +424,6 @@ func rootSummary() record.DeliveryNews {
 		Items: []record.DeliveryNewsItem{newsItem(newsRoot, record.AudienceArchitect, record.DesignStepSpec, "artifact-spec", 3, 5)}}
 }
 
-// A summary sent after a later version closed the gate again still tells the architect the
-// approval it names, which stands below the new version, but no member it was owed to is told
-// anything while the gate is closed, and no start will tell it: each such member is told nothing
-// yet, and why, and no line says a task or a start carries its news.
 func TestTheRootArchitectsSummarySentAfterTheGateClosedAgainTellsOwedMembersNothingYet(t *testing.T) {
 	t.Parallel()
 	r := newNewsRig(t)
@@ -502,9 +454,6 @@ func TestTheRootArchitectsSummarySentAfterTheGateClosedAgainTellsOwedMembersNoth
 	}
 }
 
-// Linger holds every member of a tree where it stood, and nothing goes to a lingering tree: a
-// summary queued for its news alone and sent once the root lingers has nothing to say, and the
-// machine retires it rather than sends it.
 func TestALingeringTreesSummaryIsLeftWithNothingToSay(t *testing.T) {
 	t.Parallel()
 	r := newNewsRig(t)

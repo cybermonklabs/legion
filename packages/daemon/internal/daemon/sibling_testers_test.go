@@ -167,8 +167,6 @@ func (r *tasksRig) siblingReadScoped(id, input, sib string) {
 	}
 }
 
-// w implements; t and v test w, each at a commit of its own; m needs t and v, implements, is
-// reviewed and merges.
 func TestSiblingTestersAtTheirOwnCommitsFinish(t *testing.T) {
 	t.Parallel()
 	r := siblingWalk(t, tasksPlan{order: []string{"w", "t", "v", "m"},
@@ -179,8 +177,6 @@ func TestSiblingTestersAtTheirOwnCommitsFinish(t *testing.T) {
 	r.siblingReadScoped("v", "w", "t")
 }
 
-// The rig's testers commit nothing: t tests w and x, v tests w alone, so v's head (w's) never holds
-// t's read head, the join of w and x.
 func TestSiblingTestersOfDifferentNeedsFinish(t *testing.T) {
 	t.Parallel()
 	r := siblingWalk(t, tasksPlan{order: []string{"w", "x", "t", "v", "m"},
@@ -190,9 +186,6 @@ func TestSiblingTestersOfDifferentNeedsFinish(t *testing.T) {
 	r.siblingReadScoped("v", "w", "t")
 }
 
-// The control: a task that implements keeps the fence. d implements and needs w; v tests w and x and
-// does not read d, so d's head must hold v's read head. d is returned to its implementer, which
-// merges v's branch; m, which needs d and v, merges only once d holds it.
 func TestAnImplementerKeepsTheAttestationHeadFence(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)

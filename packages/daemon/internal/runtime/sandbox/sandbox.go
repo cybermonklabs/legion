@@ -730,7 +730,7 @@ func (r *Runtime) start(ctx context.Context, c runtimeClients) error {
 	if err := r.startInformers(ctx, c); err != nil {
 		return err
 	}
-	go r.refreshGitHubCredentialsEvery(ctx, r.gitHubRefresh)
+	go r.refreshGitHubCredentialsEvery(ctx, r.clock.NewTimer(r.gitHubRefresh), r.gitHubRefresh)
 	return nil
 }
 

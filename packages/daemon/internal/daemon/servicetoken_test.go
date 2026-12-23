@@ -189,21 +189,6 @@ func requirePresentedTheFilesToken(t *testing.T, given []string, token string) {
 	}
 }
 
-// The workflow's own NATS connection presents the daemon's service token through the real NATS
-// auth service and does every NATS call the workflow's connect makes under the grant the service
-// answers, natsgrant.Daemon() under a daemon/-/* entry (the shape of
-// TestDaemonPermissionsOnRealServers' connectDaemonGrant, on testnatscallout's hub rather than a
-// server whose static user holds the grant). The credential nats_daemon_service_token_file names
-// (natsauth.DaemonCredential) is the connection's (chooseNATSConnection), and workflow.connect
-// dials it through natsauth.ConnectService: the auth service is given the file's token at every
-// CONNECT and admits it as daemon/<account>, under the name the daemon's connection carries
-// (natsauth.ConnectionName). On that connection the connect creates the project's three durable
-// consumers, subscribeNoticeExceptions receives the admin's role-lane exception, and neither the
-// daemon's log nor the server's names a refused permission but the earlier consumer's delete.
-//
-// The control is a connection with no credential (natsConnection{}): the hub sends it to the auth
-// service too, which refuses it as no_credential, and workflow.connect fails with the
-// authorization violation, as it does today.
 func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T) {
 	t.Parallel()
 	hub, admin, stream := tokenHub(t, readServiceToken)
@@ -299,18 +284,6 @@ func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T)
 	})
 }
 
-// A daemon booted with nats_daemon_service_token_file presents its service token on every NATS
-// connection it opens: the class "every NATS connection the daemon opens" (R1) at the booted
-// daemon, whose one dial is workflow.connect's, made by the boot's "connect Envoy NATS" probe. The
-// daemon boots against a hub whose clients the real NATS auth service admits and serves; the first
-// token the service was given is the one the file holds, and so is every other; the boot logs once
-// that it connects as the account the token names, as the token's user and not the pane user, from
-// the service token (`user=<account> paneUser=false seed=service-token`), and no line of its log
-// holds the token. Every connection the hub lists at /connz?auth=true&state=all, open or closed,
-// but its two static users' (the admin, and the auth service's own) is authorized as
-// daemon/<account>, one for each CONNECT that presented the token, and the service refused none as
-// no_credential: no connection of the daemon's presented no credential, or a seed in the token's
-// place.
 func TestABootedDaemonPresentsItsServiceTokenOnEveryConnectionThroughTheAuthService(t *testing.T) {
 	t.Parallel()
 	calls := quickAppMints()
@@ -352,19 +325,6 @@ func TestABootedDaemonPresentsItsServiceTokenOnEveryConnectionThroughTheAuthServ
 	}
 }
 
-// The boot waits out the NATS auth service's refusal of the daemon's service token (R4, at its
-// start), on the boot's own wait: the "connect Envoy NATS" probe gives bootprobe.Run the decision
-// of the credential the boot resolved (natsauth.Credential.WaitsOut) in place of
-// natsauth.Unreachable, which reads an authorization violation as a misconfiguration and stops the
-// boot. The service refuses a token while it cannot read the key set of the token's issuer, and
-// the server answers that refusal as every other, an authorization violation. Here the verifier
-// refuses the first three CONNECTs: the boot logs each refused attempt with the refusal, waits
-// readinessRetry (one second, two, four; the package's own, which this test leaves as it is) and
-// tries again, and /readyz answers no 200 before the fourth CONNECT has been presented, since the
-// daemon serves nothing while its boot runs; then the same boot, with no exit and no restart,
-// serves once the service admits the token. The control is no subtest but the R4 negative control
-// (a change never pushed): with the probe given natsauth.Unreachable alone, this boot exits at
-// the first refusal naming the authorization violation, and the test fails there.
 func TestTheBootWaitsOutARefusalOfItsServiceTokenThroughTheAuthService(t *testing.T) {
 	t.Parallel()
 	calls := quickAppMints()
@@ -423,13 +383,6 @@ func TestTheBootWaitsOutARefusalOfItsServiceTokenThroughTheAuthService(t *testin
 	requireLogsNoToken(t, out.String(), token)
 }
 
-// `legion config check`'s reading of what boot reads (CheckStart) names whom the daemon's own NATS
-// credential authenticates as, as the boot line does, and never the credential: for the service
-// token, by nats_daemon_service_token_file or by NATS_DAEMON_SERVICE_TOKEN_FILE, the account the
-// token names, beside the pane seed's user, which the pane seed's settings still give beside the
-// token; for a daemon seed, that seed's user by public key, beside the pane seed's user, as before.
-// The configuration has no project mapped and runs on tmux with LEGION_OMP_PATH naming an
-// executable, so it gets past every other read.
 func TestCheckStartNamesTheAccountOfTheDaemonsServiceToken(t *testing.T) {
 	// Not parallel: it calls t.Setenv (LEGION_OMP_PATH), since CheckStart resolves Oh My Pi from the process's own environment (os.Getenv), as `legion config check` does.
 	omp, err := os.Executable()

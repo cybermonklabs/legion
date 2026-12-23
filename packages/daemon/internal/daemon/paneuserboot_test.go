@@ -38,10 +38,6 @@ func standInPaneUser(cfg config.Config, account paneuser.Account, host paneuser.
 	}
 }
 
-// A boot under a pane user reads that user from runtime.tmux.pane_user, and `legion config check`
-// reads it the same way: the name rule runs over the pane user's account, so a pane variable
-// naming HOME, which the runtime gives every pane from that account, is refused by both in one
-// sentence. The same configuration with no pane user leaves HOME to the operator.
 func TestAPaneUserBootHoldsThePaneVariablesToThatUsersAccount(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -64,13 +60,6 @@ func TestAPaneUserBootHoldsThePaneVariablesToThatUsersAccount(t *testing.T) {
 	}
 }
 
-// A boot under a pane user makes every directory a pane uses itself, with that user's group and
-// the mode paneuser.Modes gives it: the state directory 0710, which the group passes through and
-// does not list; the secrets and the launcher directory 02750, which the daemon alone writes; and
-// the pane's own state directory, the directory its provisioning credentials are made in and the
-// layout above the workspaces and the clones 02770, which the pane user writes in as well.
-// Every directory is setgid, so a file either user makes in one keeps the group the other reads
-// it by.
 func TestAPaneUserBootGivesTheStateDirectoryToTheGroup(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)

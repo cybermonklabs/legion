@@ -24,24 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// The daemon's own retries of a claim in a new session meet the hold's refusal of that new session
-// (supervise's mayForget, review rounds 18 and 19 of #4220), and they log it by its cause. The
-// controller keeper asks for that new session when its retry's resume of the recorded session is
-// refused because another claim recorded that session first (claim.SessionHeldRefusal, R5 of
-// dispatch://INFRA-4508), which is how each keeper row here reaches the hold. While the Envoy
-// listener names the recorded session, which another claim's live process runs under, as the
-// claim's role holder, the retry waits until that process stops, which in the case the refusal
-// exists for is an operator's suspend of that claim: the controller keeper writes it once per
-// episode at Warn, naming the claim to suspend and the bound, and each later retry's Warn carries
-// the reason; a start row answers it as a wait (wait.ErrWaiting, the one wait contract), which
-// settle raises to Warn from waitWarnAttempts. A lookup the listener refuses the same way every
-// time, a wrong bearer's 401 among them, is a fault no suspend fixes: the keeper writes it once per
-// episode at Error with the listener's status, and a start row answers it as a failure. Neither
-// returns anything the keeper's loop logs at Error at each retry.
-//
-// The controls (the pull request records each run): the containment line written at Info fails
-// the Warn row; the refused lookup written at Warn, as a wait, fails the Error row; forgetWait not
-// matching wait.ErrWaiting fails the start row's wait.
 func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 	t.Parallel()
 	const taken = "ses-taken"
@@ -246,13 +228,6 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 	})
 }
 
-// The controller keeper asks for a new session in one case alone (controllerKeeper.keep, R5 of
-// dispatch://INFRA-4508): its retry's resume of the recorded session is refused because one of the
-// session's names is held for another claim or for none (supervise.IsSessionHeldElsewhere). A
-// retry whose resume is not refused resumes the recorded session, and one refused for another
-// cause — here a session file no hold can cover (claim.SessionNameUnheldRefusal), a 409 of the
-// same type as the held refusal — asks for no new session: that refusal is the retry's answer, as
-// before R5, and the claim keeps the session it records.
 func TestTheControllerKeeperAsksForANewSessionOnlyForASessionHeldElsewhere(t *testing.T) {
 	t.Parallel()
 	const recorded = "ses-controller"

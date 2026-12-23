@@ -98,10 +98,6 @@ func holdsOnlyItsNeeds(t *testing.T, rig *taskBranchRig) {
 	}
 }
 
-// The join's conflicts are written onto the task only where its step waits for that join: a later
-// version that changes the task's needs while the row joins them on GitHub starts the task again,
-// whose start waits for a join of its own, so the end of the row's join changes nothing, and the
-// next row joins the needs the task holds then. The control joins a later version taken before the row runs.
 func TestTheJoinsConflictsNameOnlyNeedsTheTaskHolds(t *testing.T) {
 	t.Parallel()
 	t.Run("control: the later version before the row", func(t *testing.T) {
@@ -146,13 +142,6 @@ func TestTheJoinsConflictsNameOnlyNeedsTheTaskHolds(t *testing.T) {
 	})
 }
 
-// The join's conflicts reach the generation the run goes on at: admission's re-admission of the
-// issue as an orphan root, which carries the run to a new generation in the same branches, lands
-// while the row joins, so the end of the row's join, of the generation the issue left, changes
-// nothing, and the row of the join the settle of the re-admission queues at the new generation
-// (the workflow core's joinCarried) writes what its join found onto the carried task. The controls: a
-// re-admission after the row carries the conflicts the row wrote, and a re-admission that starts
-// the plan from its start gets none, since its task's first start there joins its needs itself.
 func TestTheJoinsConflictsReachTheGenerationTheRunGoesOnAt(t *testing.T) {
 	t.Parallel()
 	next := taskBranchIssue.Generation + 1
@@ -205,12 +194,6 @@ func TestTheJoinsConflictsReachTheGenerationTheRunGoesOnAt(t *testing.T) {
 	})
 }
 
-// The end of the join applies under the lock every fact applies under, not merely again: a later
-// version whose fact holds that lock when the row comes to apply it is the version the end of the
-// join reads, so the row waits for the fact's commit, and its end changes nothing, since the task
-// no longer waits for that join; the row of the task's next join joins the needs the task holds
-// then. An end read beside the lock would read the version the fact has
-// not committed yet, and write c's conflict onto a task that no longer needs c.
 func TestTheJoinsConflictsAreJudgedUnderTheFactLock(t *testing.T) {
 	t.Parallel()
 	held := make(chan pgx.Tx, 1)

@@ -1,8 +1,3 @@
-// A later version of an owner's plan that changes only the text of a running task, through the
-// whole daemon over the real Dispatch of this package's tests (ownerStepsRig,
-// owner_steps_rig_test.go): Legion takes it, the task goes on where it stands, and every start
-// task Legion sends for the task afterwards holds the new text, while the agent at work is sent
-// nothing for the version.
 package daemon
 
 import (
@@ -139,26 +134,6 @@ func (r *ownerStepsRig) processEnds(c *stepClaimant, method string) {
 	})
 }
 
-// Check c-text-change. Issue A runs its owner's task a, `implementer reviewer`, with the text
-// "Text one". While the implementer works, the owner gives version 2, whose one change is the text
-// "Text two": register_plan answers 200 and names step 1, the implementer; task a keeps its state,
-// its place and its counts; and the implementer is sent nothing. Every start task Legion sends for
-// task a after version 2 holds "Text two": the send of the implementer's stored start task, which
-// still holds "Text one" as its start wrote it, does. The implementer's session is then lost, and
-// the fresh session's first task holds "Text two". The process ends again and resumes
-// its session, and the task sent to it again holds "Text two". So do the first reviewer's task, the
-// implementer's after the review's return, the second reviewer's and the retro's, which the second
-// approval gives beside the merge, and none holds "Text one". While the second reviewer works,
-// version 3 changes the steps of a, and Legion refuses it PLAN_REFUSED, naming task a and saying it
-// runs. The step records count the starts of a run with no version 2. Issue B runs the project's
-// default steps, and while its planner works the owner gives a plan.md whose one block, default,
-// names no steps and holds "Text three": register_plan answers 200, and B's implementer's task holds
-// "Text three" and the default steps.
-//
-// The two-task register_plan case changes a's text while a's implementer runs and b waits for a.
-// The answer still names a's step and no running step of b; both tasks keep their state, place and
-// counts, and b keeps its text, needs and steps. The running implementer receives nothing, no step
-// starts or ends for the version, and a's next reviewer receives the new text.
 func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.T) {
 	t.Parallel()
 	t.Run("two tasks through register_plan", func(t *testing.T) {

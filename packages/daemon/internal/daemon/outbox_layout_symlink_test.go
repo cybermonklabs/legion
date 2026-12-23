@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The layout above a clone and a workspace is made nowhere a pane user's symlink leads.
-// `workspaces` and `repos` are 02770 of that user's group with no
-// sticky bit, so a pane may rename away a name the daemon made under one of them and put a
-// symlink of its own in its place; a directory made through such a link is a directory of the
-// daemon's own, as the daemon's user, wherever that user chose — its home, the directory its
-// legion.yaml stands in. The provision may refuse, and nothing of the daemon's is made where the
-// symlink leads.
 func TestTheWorkspaceLayoutIsMadeNowhereAPaneUsersSymlinkLeadsTo(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{filepath.Join("workspaces", "acme"), filepath.Join("repos", "github.com")} {

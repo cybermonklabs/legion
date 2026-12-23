@@ -1,10 +1,3 @@
-// Package daemon: this file holds the deployment's capabilities — what the configuration alone
-// states (Deployment) and what a boot, a live session or a repository cache adds to it
-// (supervision.deploymentWith, supervision.caches) — and the live sessions' capability reports:
-// how they are kept (capabilityReportStore), taken from a session's ready
-// (supervision.capabilityReported), copied for the state route (supervision.capabilityReports),
-// read from the store at boot (reportsOfClaims), and logged when the open set changes
-// (supervision.reportCapabilities).
 package daemon
 
 import (
@@ -21,13 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Deployment is the deployment's capabilities as the configuration alone states them
-// (capabilities.Deployment): the decisions, the runtime, the pods that reserve no CPU and memory
-// (config.Reservation.Reserved) and the pods that request less cpu or memory than their limit
-// (config.Reservation.Burstable) — the issue pod, and the controller's pod when the daemon
-// launches it. What boot learns (the broker login, the probe, model fallback) is the
-// supervision's to add (supervision.deploymentWith); `legion config check` reports from this
-// alone.
 func Deployment(cfg config.Config) capabilities.Deployment {
 	d := capabilities.Deployment{Decided: cfg.Capabilities.Decided, Runtime: cfg.Runtime.Name}
 	k := cfg.Runtime.Kubernetes

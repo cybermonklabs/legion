@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/requests/reason_fan_out_test.go
-// The review of cybermonklabs/legion#4779: a stored reason naming the most projects a reason can
-// name is read inside the time Dispatch gives a list, its projects asked a few at a time and once
-// for the list, and a project Dispatch cannot answer for leaves off only the rows naming it.
 package requests
 
 import (

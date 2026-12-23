@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A finished root's hand-over of a child it leaves mid-run is one write to Dispatch, so the one
-// event Dispatch makes of it carries both the todo and the legion label, under the daemon's own
-// actor: that event is what admission takes the child in by as an orphan (LEGION-624). The labels
-// the child already carried are kept.
 func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)

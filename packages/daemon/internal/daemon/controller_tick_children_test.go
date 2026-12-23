@@ -25,20 +25,6 @@ const (
 	filedChild    = "CAPTURE-61"
 )
 
-// The controller tick's re-read reads the children of every issue whose phases have started
-// (dispatch://INFRA-3320 R13), in both branches of the read (readObserved), so a child filed and
-// not released reaches the daemon within one wake interval though it sends no event, and so does
-// its move to icebox. The admission pass of the same tick reads the mirror the re-read wrote:
-// the first tick moves the parent into awaiting_children, and the tick after the child's move to
-// icebox takes it back to the start it held.
-//
-// Below the single-read bound, where an issue has started a phase, the turn lists the project
-// once and takes from that listing the summary of each key of this project it waits on and of
-// each issue whose parent has started: the filed child alone at first, whose row the mirror never
-// held. Once the parent waits, its open child is a key the turn waits on, and it is still taken
-// from that one listing rather than read singly, since the listing holds every key of the project
-// with the same fields. Above the bound the one listing the turn makes already takes every
-// summary, the child's among them.
 func TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted(t *testing.T) {
 	t.Parallel()
 	parent := startedParent
@@ -132,13 +118,6 @@ func TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted(t *testing.T) 
 	})
 }
 
-// A parent held before its retro waits for a Dispatch child its architect filed and never
-// released (record.HoldForChildren, dispatch://INFRA-3320 R8). Such a child sends this daemon no
-// event, so its close in Dispatch reaches the copy only from a reading of Dispatch: the
-// controller tick's re-read reads the children of every parent held before its retro, as it does
-// for every started parent, and the admission pass of the same tick, reading the mirror the
-// re-read wrote, finds nothing holding the parent and starts its retro. The re-read takes the
-// child from its one listing of the project, as a key the turn waits on, and reads nothing singly.
 func TestTheTickRereadReadsTheChildrenOfAParentHeldBeforeItsRetro(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

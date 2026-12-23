@@ -25,18 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The last sentence of each task a reviewer is sent is the daemon's, whatever queued the task. A
-// task this release queued says so by a typed fact its outbox row carries
-// (record.SuperviseRequest.RoundNamed), and is sent as it stands. A task an earlier release queued
-// carries no such fact, though its text can end with sentences of the daemon's shape: here a held
-// reviewing phase's retry whose reason, as an architect wrote it before the upgrade, ends "Last
-// reviewed commit: <a commit no review recorded>. Review entry: 2", the two sentences that release
-// wrote. Text alone cannot tell the two apart, so the one place each prompt of a pending delivery
-// is composed (supervise's Delivery.message) gives the task with no fact the daemon's sentence
-// naming no commit at its end, and its reviewer reads the whole change.
-//
-// Each case runs the row through the outbox's start and the claim's send, as the daemon does, and
-// reads the prompt the reviewer's agent is sent.
 func TestTheLastSentenceOfEachTaskTheReviewerIsSentIsTheDaemons(t *testing.T) {
 	t.Parallel()
 	const (

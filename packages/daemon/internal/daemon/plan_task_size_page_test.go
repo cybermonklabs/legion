@@ -1,15 +1,5 @@
 //go:build e2e
 
-// The size driver's browser page (plan_task_size_live_test.go): the one connection to a
-// document's room that c-size-document's step "a Yjs update, as a page built at 6cece6d2631c sends
-// it" needs, and nothing more. It speaks the Hocuspocus framing Dispatch's room serves (the docs
-// service's HocuspocusFraming) as the envoy module's docspeer.Peer does: its message kinds,
-// DialContext and the frames it writes, SendAuthToken, and its reader. It does not import
-// docspeer: that is an internal package of the envoy module, which this module cannot import, and
-// its reader drops the frame this step waits for, the SyncStatus (kind 8) the room answers an
-// update with once its persistence has stored it (the docs service's AnswerOnceStored; the frame
-// is msgSyncStatus in github.com/cybermonklabs/ygo's provider/websocket, written by
-// sendSyncStatus). A change of the room's protocol changes docspeer and this file together.
 package daemon
 
 import (

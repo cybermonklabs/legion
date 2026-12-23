@@ -24,12 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The backfill keeps a repository's spelling where a shared clone already spells it: an upgrade of
-// a tmux daemon fills an issue it runs with the spelling of the shared clone whose owner and name
-// match Dispatch's resolution case-insensitively, so the issue's workspace, which that clone's
-// spelling named, is the one it keeps working in, its unpushed work there. With no clone, as under
-// Kubernetes, whose pods provision their own, the record takes GitHub's spelling. The default
-// branch is GitHub's either way.
 func TestTheBackfillKeepsTheSpellingOfAnExistingClone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -109,9 +103,6 @@ func backfillLogged(t *testing.T, pool *store.Pool, records record.Store, client
 	return left, logs.String()
 }
 
-// Two shared clones that spell one repository in two ways leave the backfill no spelling to keep,
-// so it leaves the record as it is and says why, naming both, rather than move an issue's
-// workspace onto either by guess; the boot goes on.
 func TestTheBackfillLeavesARecordTwoClonesOfOneRepositorySpell(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -145,12 +136,6 @@ func TestTheBackfillLeavesARecordTwoClonesOfOneRepositorySpell(t *testing.T) {
 	}
 }
 
-// A record written before the record carried its repository may already have a pull request,
-// which names the repository the issue worked in. The fill takes Dispatch's resolution only when
-// that pull request is on it, in any case: one on another repository (the issue's own repository
-// or an ancestor's, set in Dispatch since, outranking the project's default) leaves the record as
-// it is and says why, naming the issue, both repositories and the fix, since a record on the wrong
-// repository would create branches there and disarm a stranger's pull request; the boot goes on.
 func TestTheBackfillLeavesARecordWhosePullRequestIsOnAnotherRepository(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -196,13 +181,6 @@ func TestTheBackfillLeavesARecordWhosePullRequestIsOnAnotherRepository(t *testin
 	}
 }
 
-// A record written before the record carried its repository may have no pull request yet but a
-// workspace a tmux daemon provisioned, which names the repository the issue works in. The fill
-// leaves a record whose resolution is elsewhere as it is and says why, naming the workspace and
-// the fix, rather than provision the issue anew in another repository and strand its unpushed
-// work; a workspace under the resolved repository, in any case, fills, and so does a state
-// directory with no workspaces directory. Another issue's workspace, whose key starts with this
-// one's, is not this issue's. The boot goes on.
 func TestTheBackfillLeavesARecordWhoseWorkspaceIsInAnotherRepository(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -279,12 +257,6 @@ func TestTheBackfillLeavesARecordWhoseWorkspaceIsInAnotherRepository(t *testing.
 	}
 }
 
-// A repository GitHub renamed (acme/old, which GitHub answers with a 301 to acme/new) while
-// Dispatch still resolves an issue to its old name: with no shared clone the record takes GitHub's
-// new name; a shared clone under the old name, which the workspace would keep, leaves the record
-// as it is, the log naming what fixes it; and a record already on the old name with no GitHub
-// spelling, which no later boot can rename, is left as it is, the log naming why. Neither stops
-// the boot.
 func TestTheBackfillOfARepositoryGitHubRenamedNamesTheFix(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -359,20 +331,6 @@ func (t servedOwnerTokens) Token(ctx context.Context, role appauth.AppRole, owne
 	return t.roleTokens.Token(ctx, role, owner)
 }
 
-// A transfer the deployment configures as a pair (`repository_renames`) leaves no record: GitHub
-// holds the repository under cybermonklabs/legion, which the rename rule serves, while Dispatch still
-// resolves sjawhar/legion and the record keeps the name it was recorded under until the rename pass,
-// so the backfill writes the pair's spelling of that same name as GitHub's spelling of it. A
-// record's two repository columns must name one repository (record.Store.FillIssueRepository,
-// NameIssueRepository), which the name it moved to would not.
-//
-// Each backfill reads GitHub for the repository the rename rule serves the recorded one as
-// (defaultBranches, through repositories.serving), because only cybermonklabs' installation
-// covers it now: a read minted for sjawhar is refused, as this token source refuses it, and that
-// refusal would leave the record. Both backfills do it: the record written before the record
-// carried its repository, whose shared clone keeps the old name, and the record on the old name
-// with no GitHub spelling. The repository is then heard under both names, so the events GitHub
-// publishes under the name it moved to reach the record all the same.
 func TestTheBackfillOfAConfiguredRenameFillsTheRecordsOwnName(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

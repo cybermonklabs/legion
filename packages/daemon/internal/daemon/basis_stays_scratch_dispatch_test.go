@@ -380,37 +380,6 @@ func (r *personHandoverRig) openRun(held *outboxHold, names []string, opt stayin
 	return run
 }
 
-// k3 (dispatch://INFRA-3320, R3 and R2). A step that rests on an ancestor's approval behaves as an
-// approved step of the root's own document, and nothing done to the ancestor's document moves it.
-// Each run opens R's step on P's approval as k1 does, reads R's step in the state and in the
-// daemon's row, R's phase, R's whole catch-up, the catch-ups and the other notices queued for R's
-// architect, and holds every read after each act to its first read (stays), which must find the
-// step open on P's approval at the version registered (firstReads); the person then approves P
-// again and the reads are held once more.
-//
-//  1. P is labelled and in progress, recorded by no tree. The registration's gate seed is held back
-//     (outboxHold) while the person writes a new version of P's primary document and asks for
-//     changes on it; the seed then runs, and the daemon restarts on the same store.
-//  2. P holds an open approval request of a newer version when the daemon starts again.
-//  3. P is itself a live Legion root whose own gate names P's document: a new version closes P's
-//     own gate, the person's changes request on it reaches P's architect, and the approval opens
-//     it again, while R's step stays.
-//  4. R holds the person's approval of v2 of its own document when its step opens at v4 on the
-//     basis, and that approval's event is delivered again: its fact applied again under an id of
-//     its own (applyAsTheDaemon), since the consumer answers a redelivery under the event's own id
-//     as a duplicate before any handler reads it.
-//  5. R's architect writes a new version of R's Verification document that adds a check serving a
-//     requirement of G, the issue above P.
-//
-// Then, in fresh runs from an open step: a new version of R's primary document closes it; the
-// person's changes request on it closes it and reaches R's architect as design-changes-requested;
-// the person's approval of it leaves it open on that approval with no basis; a registration of it
-// with no basis leaves it closed until the person approves; and a new version of it followed by a
-// re-admission leaves R with no gate and a start task, the new generation's own delivery
-// (readmit), that keeps no approval of R's document at the version the basis opened or later,
-// neither as a kept approval nor as a kept decision, once with no earlier approval of R and once
-// from the fourth run's R, whose start task keeps the person's approval of v2 beside the latest
-// version.
 func TestBasisGateStaysOnTheRootDocument(t *testing.T) {
 	t.Parallel()
 	held := &outboxHold{}
@@ -975,52 +944,6 @@ func (r *personHandoverRig) basisChangesTold(run basisRun, asked scratchReview, 
 		asked.CreatedAt.Format(time.RFC3339Nano), run.basisVersion, run.parent.Key, run.root.Key, told)
 }
 
-// k11 (dispatch://INFRA-3320, R1, R2, R3 and R4). A root can wait on its ancestor's new version as
-// the daemon's own state, and the person's approval of that version alone opens its step. Each run
-// starts from P approved at v3, v4 of P's primary document adding the requirement block p4, the
-// person's approval request of v4 open, and R, a root that ran, under P with its one check serving
-// p4 (pendingWorld); R registers with P's v4 as a pending basis, and the proof reads R's record,
-// the state, R's phase and slot, R's catch-up and the notices for R's and P's architects
-// (pendingRegistered). The cap is 80, so that every run's roots hold slots of their own.
-//
-//   - The person approves v4: R's step opens as a registration on that approval would, with the
-//     design-approved notice naming P's v4, and so does the step of S, a sibling root registered
-//     on the same request; P's record reads treeRuns true.
-//   - Each other act ends R's wait (pendingEnded): the person's changes request on v4; v5; a
-//     session's close of the request; the person's close of it with no review; P set done; a new
-//     version of R's own document; P losing legion; P in Dispatch's retro, after the daemon refused
-//     P's sign-off, which the pending row holds (so the daemon never records P in retro while R
-//     waits on it); the daemon's move of P into merging; and a person's changes request on R's own
-//     document, told as design-changes-requested beside basis-ended.
-//   - The person's approval of R's own document opens the step on that approval with no basis,
-//     and sends both design-approved and basis-ended.
-//   - The pending registration and the approval again with R's step opened before on P's v3 and
-//     R implementing; with a member of R's tree in its planning; with P a member issue of another
-//     live tree; and with P a Legion root on the backlog the daemon has not recorded, whose
-//     admission by that approval hands its architect the start task of its first generation while
-//     the record names R as resting on P.
-//   - The daemon stopped after the pending registration and its seed, the person's approval of v4
-//     given while it is down and dropped from its consumer when it starts again: the boot's
-//     pending-basis read alone opens the step.
-//   - The approval inside the registration's window, the call held after its Dispatch reads until
-//     the daemon has applied the approval's event: the step registers pending, and the pending seed
-//     alone opens it.
-//   - With P a member issue of another live tree, and with P unrecorded: the approval, then the
-//     person's changes request on v4 from the document header; the step stays open, and R's
-//     architect and P's owning architect, where one runs, are told.
-//   - From P approved at v3 with no v4: R's registration on v3 held after its Dispatch read while
-//     the person asks for changes on v3 from the header and the daemon applies it; released, the
-//     step opens on v3 and stays open, and the gate seed tells both architects.
-//   - From P approved at v3 and R's step open on v3: P's architect changes only P's Verification
-//     document and requests approval with --include-verification, and the person answers Request
-//     changes; the step stays open, and both architects are told.
-//   - register_gate on P's v4 as a pending basis while v4 holds a changes request, and while no
-//     request is open: refused by name, recording nothing.
-//
-// What the rig does not build runs where it can: treeRuns of a lingering root, of one re-admitted
-// and waiting in the line, and of an answered root in the line, in
-// TestTreeRunsIsServedForEveryRootState (internal/api); R waiting on a person, in
-// TestAPendingBasisMeetsARootWaitingOnAPerson (internal/admit).
 func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	t.Parallel()
 	run, wait := subtestsAtOnce(t)

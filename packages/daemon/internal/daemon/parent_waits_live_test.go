@@ -1,53 +1,5 @@
 //go:build e2e
 
-// The live proof's driver for dispatch://INFRA-3320's check k14 (R9 to R12): a parent starts no
-// phase while a Dispatch child of it is open. A root implementing in its slot, whose architect
-// releases a child under it, stands in awaiting_children at the next admission pass, holding no
-// slot; its implementer, in the middle of the phase, is told on its own role topic that the phase
-// ended and why, and its architect gets one awaiting-children notice; a completion of the ended
-// phase is refused HANDOFF_NOT_CURRENT_PHASE while the root waits; and once the child's pull
-// request has merged and the child is done, the root goes back to the start it held,
-// implementing, and its implementer is started with a task that names the child that merged and
-// asks for no merge of the default branch.
-//
-// A second run, in parent_waits_close_live_test.go, closes the merged child through the daemon's
-// checks while its mirror still shows testing. Real admission passes and durable outbox history
-// must leave the running parent's slot, entry and confirmed task intact before and after the
-// close echo. A newer mirror reopen must hold it before and after that event reaches the record;
-// a filed child that was never released must still hold it too.
-// scripts/e2e/parent-waits.sh builds one driver binary with `-tags e2e` and gives each test a
-// fresh nats-server through lib/live-daemon-proof.sh. PostgreSQL is LEGION_TEST_PG_DSN's server.
-//
-// The daemon is the whole daemon: run, the function `legion start` calls, through this package's
-// whole-daemon harness (startDaemonLogging, by way of liveIssueProof's boot), so the proof exercises
-// the real configuration, the real store and its migrations, the real HTTP API, the real claim
-// supervision and its worker stream, the real openWorkflow, the real JetStream consumers, the real
-// admission pass and the real outbox lanes, the role-message lane that carries the phase-ended
-// message among them. Facts enter only as production's do: Dispatch's issue envelopes on the
-// ENVOY_NOTIFICATIONS stream for the child's moves, and GitHub's pull-request envelopes on the
-// same stream for the opening and the merge of the child's pull request; the daemon's own HTTP
-// routes for each role's registration, readiness, grants, the architect's release_children and the
-// implementer's completion; and the daemon's worker stream for the implementer's turns.
-// The second run also applies controller observations through the supervising hook, with the
-// daemon's own mirror, workflow and admission handlers.
-// Each step reads the state API, the Dispatch and listener stand-ins and the implementer's
-// connection; the close interval also reads persisted work and the complete committed outbox
-// history, including state changes whose effects have already run.
-//
-// What the proof stands in for lies outside the change. The broker is a native nats-server the
-// script starts and names in LEGION_E2E_NATS_URL. Dispatch is the board the package's whole-daemon
-// live proofs share (liveDispatch), which lists no issue at boot, so the child is in no mirror row
-// until its release's own event. Envoy's listener is the package's noticeListener. GitHub is the
-// harness's REST stand-in for the root's one pull request (liveGitHub), which answers the default
-// branch's ref and the create of the issue branch the child's first phase makes. The two Apps'
-// tokens are workflowTokenRecorder's placeholders. No agent runs: every claim is launched by the
-// package's fake runtime, which provisions each workspace in the claim's own pod, and each role
-// the proof acts as is driven over the daemon's own worker stream and HTTP routes. The root, its
-// pull request, its slot, its approved design gate and its implementer's and architect's claims
-// are seeded through the store, as every daemon test seeds its fixture. In the released-child
-// case, the daemon records the child from its release and envelope. The second run seeds the
-// child at merging, then drives GitHub's merge through the daemon to verifying and its real
-// checks close.
 package daemon
 
 import (
@@ -91,8 +43,6 @@ type parentWaitsLive struct {
 	seq     int64
 }
 
-// TestParentWaitsLive drives the released-child case's four steps, from the wait to the return.
-//
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share, and its steps watch liveSettle's 3 s for what must not happen.
 func TestParentWaitsLive(t *testing.T) {
 	r := newParentWaitsLive(t)

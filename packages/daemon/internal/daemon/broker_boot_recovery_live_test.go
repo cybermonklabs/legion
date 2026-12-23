@@ -1,21 +1,5 @@
 //go:build e2e
 
-// TestBrokerBootRecoveryLive is K9's reproduction of a daemon boot against the secrets broker,
-// which scripts/e2e/broker-boot-recovery.sh builds with -tags e2e and runs, once for each case,
-// against the daemon packages of the head and of the base: the same driver both times, with one
-// adapter for each side (bootRecoveryKeep), the same three external binaries, the same fixture and
-// the same resources but for the nginx sidecars' CPU quota and worker count. scripts/e2e/docs/
-// broker-boot-recovery.md says what each case drives and what each condition line holds.
-//
-// Nothing on the credential path is stood in for. The broker is two real cipherd processes on one
-// Postgres database, each behind a real nginx sidecar in Docker with its own CPU quota; the
-// identities are RS256 tokens of a real issuer (dev-oidc-issuer); Dispatch is the real server,
-// introspecting every broker token at the broker; the registrations are the daemon's own
-// registrar's (brokerRegistrar over cipher.Client), and every role trade is the real Go broker
-// client's (cipherclient.Client). The run's own pieces are the dialer that sends one origin's
-// calls directly to alternating TCP sidecars, the source-routed recording hop between each
-// sidecar and its cipherd, the pass-through that gives Dispatch's broker calls Dispatch's own
-// source address, and the clients that offer the fixture's load.
 package daemon
 
 import (

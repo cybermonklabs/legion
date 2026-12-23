@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A deployment that names no pane user leaves each directory of the layout above a clone and a
-// workspace at the mode the provision has always left it at: one that
-// stands keeps its mode, an operator's widening included, and one made fresh is the 0700, less
-// the umask, of the os.MkdirAll that has always made it. The row sets the umask itself, so the
-// mode a fresh directory takes is the one it reads.
-//
 //nolint:paralleltest // it sets the process umask, which every file and directory made beside it would take.
 func TestWithNoPaneUserTheWorkspaceLayoutKeepsTheModeItsWriterAlwaysLeft(t *testing.T) {
 	previous := syscall.Umask(0o022)

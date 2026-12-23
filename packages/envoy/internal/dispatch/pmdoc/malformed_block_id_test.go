@@ -24,7 +24,6 @@ func TestSetIDRepairsATypedBlocksMalformedID(t *testing.T) {
 	if _, err := Read(frag); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) || len(UnknownElements(err)) != 0 {
 		t.Errorf("Read = %v, unknown elements %v; want only %q", err, UnknownElements(err), refusal)
 	}
-	// Read refuses the document; read the block without validation to exercise SetID.
 	block, err := ReadBlockForRendering(element)
 	if err != nil {
 		t.Fatal(err)

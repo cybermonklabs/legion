@@ -14,15 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// An operator's stop of a claim whose launch an outbox start row runs cuts that launch short and
-// retires the claim, and the start row finishes without launching the claim again. Its cut launch
-// answers the row an error that names the stop (supervise.ErrStartStopped), which the row reads as
-// a start that ends with no launch owed. Read as any other failed launch, the row would be retried
-// at its backoff, find the claim retired, and relaunch it with fresh budgets: the stop would not
-// hold. Before stops cut a start, a stop waited for the row's launch to end, the row finished, and
-// the stop retired the claim; either way the claim stays retired and launches once. So a stop that
-// cuts nothing waits for the launch, which the test then lets through, and fails only the check
-// that it did not wait: the checks of the row and the relaunch hold either way.
 func TestAnOperatorsStopOfAClaimAnOutboxStartLaunchesHoldsWhenTheOutboxRunsAgain(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

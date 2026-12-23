@@ -20,14 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The start a transition queues for a step's worker carries the agent of the step
-// (record.SuperviseRequest.Agent, which the workflow reads from the walk), and the claim that start
-// reaches records it as the agent of its session (supervise.Claim.SessionAgent): so a start whose
-// session is another agent's starts in a session of its own, driven end to end from the workflow.
-// The root's plan runs its implementer at step 1, step:1:p, so its first phase's start names that
-// agent and the implementer's claim records it, where a release before the agent was named recorded
-// none. The fault: the start names no agent, so the claim records none and takes whatever session it
-// holds.
 func TestAWorkflowStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
