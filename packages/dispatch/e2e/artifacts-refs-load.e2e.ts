@@ -30,7 +30,7 @@ test("Artifacts reads reference counts before opening either disclosure", async 
     ), outgoing as (
       insert into comments (issue_key, author, body)
       select ${target}, '{"kind":"user","id":"alice"}'::jsonb,
-        string_agg('dispatch://' || ${source} || '/comments/' || picked.id, ' ')
+        string_agg('dispatch://' || ${source} || '/comment/' || picked.id, ' ')
       from (select id from incoming order by id limit ${OUTGOING}) picked returning id
     ), backlinks as (
       insert into refs (from_kind, from_id, to_kind, to_id)

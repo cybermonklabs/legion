@@ -470,8 +470,17 @@ function readsHoldingDocument(id: string): RefreshTarget[] {
     {
       queryKey: ["issue"],
       when: (data, query) => {
-        if (query.queryKey.length !== 3 || query.queryKey[2] !== "references") {
+        if (query.queryKey[2] !== "references") {
           return false;
+        }
+        // A count has no member IDs, and a partial page cannot rule out a matching row
+        // later in the list. A removal can change both totals and the page offsets.
+        if (
+          query.queryKey[3] === "out" ||
+          query.queryKey[3] === "in" ||
+          field(data, "references_count") !== undefined
+        ) {
+          return true;
         }
         const answer = data as IssueReferencesAnswer | undefined;
         return (

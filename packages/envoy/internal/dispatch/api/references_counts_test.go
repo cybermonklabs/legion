@@ -25,7 +25,7 @@ func referenceSectionsForTest(t *testing.T) (http.Handler, string, string) {
 	createReferenceAPIComment(t, handler, other.Key, "Incoming only: dispatch://"+issue.Key)
 	out := createReferenceAPIComment(t, handler, other.Key, "Outgoing only")
 	createReferenceAPIComment(t, handler, issue.Key,
-		"dispatch://"+other.Key+"/comments/"+both.ID+" dispatch://"+other.Key+"/comments/"+out.ID)
+		"dispatch://"+other.Key+"/comment/"+both.ID+" dispatch://"+other.Key+"/comment/"+out.ID)
 	return handler, issue.Key, both.ID
 }
 
