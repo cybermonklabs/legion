@@ -7,11 +7,13 @@ import {
   encodeCatchup,
   NATS_MSG_ID_HEADER,
 } from "@legion/contracts/envoy-native";
+import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { headers, type NatsConnection } from "@nats-io/nats-core";
-import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
+import { catchupRigMissing, catchupService } from "../../test/native/catchup-service";
 import {
+  type NativeSessionUser,
   NOTIFICATIONS_STREAM,
   nativeCluster,
   nativeClusterEnabled,
@@ -76,15 +78,17 @@ test("the contracts take an id as a catch-up request id, a publication id and a 
   expect(decoded?.ok && decoded.value.catchup_request_id).toBe(id);
 });
 
-// Ids no session can take, on the three-server cluster with the catch-up stand-in: a test session
-// takes first the ids a predicting library would give session A, and A's sends and catch-up
-// requests are still stored and served under their own. No case publishes a catch-up request into
-// a stream: the stand-in keeps each request it serves in memory, under the key the catch-up
-// service stores it under. Run it alone:
-// `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-ids.test.ts`.
+// Ids no session can take, on the three-server cluster with the catch-up service
+// (test/native/catchup-service.ts): a test session takes first the ids a predicting library would
+// give session A, and A's sends and catch-up requests are still stored and served under their own.
+// The service stores each catch-up read on its work queue under the authenticated session and
+// context of its subject with its request id, which the rig's observer of the queue reads. Run it
+// alone:
+// `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server LEGION_CATCHUP_RIG_BIN=<catchuprig> bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-ids.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-ids-host");
+const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
 
 /** Session A, whose ids the test session takes first. */
 const A_SEND = sessionUser("sess-ids-a-send");
@@ -93,8 +97,8 @@ const A_DRAWS = sessionUser("sess-ids-a-draws");
 /** The test session. */
 const TAKER = sessionUser("sess-ids-taker");
 
-/** How many of A's coming draws the test session takes: more than A draws between the take and
- *  the catch-up request the row reads, so that request's id is among them. */
+/** How many of A's coming draws the test session takes: more than A draws from its start to its
+ *  first catch-up read, so that read's id is among them. */
 const TAKEN = 32;
 
 /**
@@ -127,23 +131,22 @@ function readAhead(): { readonly random: RandomBytes; upcoming(count: number): s
   };
 }
 
-describe.skipIf(!nativeClusterEnabled)("ids no session can take", () => {
+(nativeClusterEnabled ? catchupGate.describe : describe.skip)("ids no session can take", () => {
+  const service = catchupService(clusterDirectory);
   const cluster = nativeCluster(clusterDirectory, {
     sessions: [A_SEND, A_CATCHUP, A_DRAWS, TAKER],
+    catchup: service,
   });
   const sessions: NativeSession[] = [];
   const inboxes: ContextInbox[] = [];
   let harness: NatsConnection;
-  let catchup: CatchupStandIn;
 
   const open = clusterHooks(cluster, {
     async ready(store) {
       harness = await store("harness");
-      catchup = await catchupStandIn({ connection: await store("catchup") });
     },
     async close() {
       await Promise.all(sessions.splice(0).map((session) => session.close()));
-      await catchup?.close().catch(() => {});
     },
   });
 
@@ -207,11 +210,54 @@ describe.skipIf(!nativeClusterEnabled)("ids no session can take", () => {
     ]);
   });
 
-  test("A's catch-up request and the test session's request with the same request id, sent first through the test session's own endpoint, are both served, each kept under its own authenticated session and context", async () => {
+  test("A's catch-up request and the test session's request with the same request id, sent first through the test session's own endpoint, are both served, each stored under its own authenticated session and context", async () => {
     const clock = drivenClock(START_MS);
     const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
     const source = readAhead();
     const periods = nativePeriods({ heartbeatMs: 60_000, presenceMs: 24 * 60 * 60 * 1000 });
+    const { plan } = await service.layout();
+    const queueOf = (user: NativeSessionUser) =>
+      plan.queue_subjects.replace("*.*", `${user.sid}.${user.ctx}`);
+
+    // The test session's context is registered first, by a session of its own that reads once and
+    // closes, so the service serves the test session's reads with a result.
+    const registering = await startSession({
+      cluster,
+      user: TAKER,
+      clock,
+      host: hostStandIn({ directory: hostDirectory(), now: () => clock.now() }),
+      periods,
+    });
+    sessions.push(registering);
+    await until("the test session's context registered and read", () =>
+      service.requestsOf("catchup", TAKER).some((read) => read.answer !== undefined)
+    );
+    await registering.close();
+
+    // The test session takes A's coming ids first, each a catch-up read of its own context, which
+    // the service stores on the work queue as it stores A's.
+    const ids = source.upcoming(TAKEN);
+    const taker = await takerClient();
+    const mailboxStreamId = await cluster.mailboxStreamId();
+    for (const id of ids) {
+      const outcome = await until("the test session's request served", async () => {
+        // The test session names an id of its choosing, which the library's own API never lets
+        // a caller do: only this cast makes one.
+        const sent = await taker.send("catchup", id as RandomId128, {
+          mailbox_stream_id: mailboxStreamId,
+          read_seq: 0,
+        });
+        // The context's one queue subject refuses a store while the read before it is not yet
+        // acknowledged, which the service answers unavailable.
+        const refused =
+          sent.type === "answer" &&
+          "refusal" in sent.value &&
+          sent.value.refusal.code === "unavailable";
+        return !refused && sent;
+      });
+      expect(outcome).toMatchObject({ type: "answer", value: { result: expect.any(Object) } });
+    }
+
     const session = await startSession({
       cluster,
       user: A_CATCHUP,
@@ -221,37 +267,33 @@ describe.skipIf(!nativeClusterEnabled)("ids no session can take", () => {
       random: source.random,
     });
     sessions.push(session);
-    await until("A's first read", () => catchup.requestsOf("catchup", A_CATCHUP).length > 0);
-    const tails = catchup.requestsOf("tail", A_CATCHUP).length;
-
-    // The test session takes A's coming ids first, each a tail request of its own context.
-    const ids = source.upcoming(TAKEN);
-    const taker = await takerClient();
-    for (const id of ids) {
-      // The test session names an id of its choosing, which the library's own API never lets
-      // a caller do: only this cast makes one.
-      const outcome = await settled(
-        "the test session's request",
-        taker.send("tail", id as RandomId128, {})
-      );
-      // The test session's context holds no registration, so its tail check is answered with the
-      // challenge of a missing head.
-      expect(outcome).toMatchObject({ type: "answer", value: { challenge: expect.any(Object) } });
-    }
-
-    clock.advance(periods.heartbeatMs);
-    const [heartbeat] = await until("A's heartbeat tail check", () => {
-      const next = catchup.requestsOf("tail", A_CATCHUP).slice(tails);
-      return next.length > 0 && next;
+    const read = await until("A's first read answered", () => {
+      const [first] = service.requestsOf("catchup", A_CATCHUP);
+      return first?.answer !== undefined && first;
     });
-    const id = heartbeat?.request?.request_id ?? "";
+    const id = read.requestId ?? "";
     expect(ids).toContain(id);
-    // A stand-in made with `storeKey: "request_id"`, the failing control, keeps a request under
-    // its request id alone, so A's request is a duplicate of the test session's and this fails.
-    expect(heartbeat?.duplicateOf).toBeUndefined();
-    expect(catchup.stored.filter((request) => request.requestId === id)).toEqual([
-      { verb: "tail", sid: TAKER.sid, ctx: TAKER.ctx, requestId: id },
-      { verb: "tail", sid: A_CATCHUP.sid, ctx: A_CATCHUP.ctx, requestId: id },
+    // An endpoint that stored a request under its request id alone would find A's store a
+    // duplicate of the test session's and answer A's read unavailable, which loses it.
+    expect(decodeCatchup("CatchupCatchupAnswer", read.answer ?? "")).toMatchObject({
+      request_id: id,
+      result: expect.any(Object),
+    });
+    expect(service.queued.filter((store) => store.requestId === id)).toEqual([
+      {
+        subject: queueOf(TAKER),
+        msgId: `${TAKER.sid}.${TAKER.ctx}.${id}`,
+        sid: TAKER.sid,
+        ctx: TAKER.ctx,
+        requestId: id,
+      },
+      {
+        subject: queueOf(A_CATCHUP),
+        msgId: `${A_CATCHUP.sid}.${A_CATCHUP.ctx}.${id}`,
+        sid: A_CATCHUP.sid,
+        ctx: A_CATCHUP.ctx,
+        requestId: id,
+      },
     ]);
   });
 

@@ -80,10 +80,12 @@ export interface ClusterHooks {
 
 /**
  * Registers the cluster's start and stop in the `describe` that calls it: a `beforeAll`, bounded
- * by NATS_START_HOOK_MS, that starts `cluster` and runs `hooks.ready`; and an `afterAll`, bounded
- * by CLOSE_MS and NATS_STOP_HOOK_MS, that runs `hooks.close`, closes every connection of the list
- * it returns and stops the cluster, whose stop fails while a client is still connected. Each
- * store connection `ready` opens is in that list, and a row adds each connection of its own.
+ * by NATS_START_HOOK_MS, that starts `cluster`, then its catch-up service where it has one
+ * (`catchup-service.ts`), and runs `hooks.ready`; and an `afterAll`, bounded by CLOSE_MS and
+ * NATS_STOP_HOOK_MS, that runs `hooks.close`, stops the catch-up service, closes every connection
+ * of the list it returns and stops the cluster, whose stop fails while a client is still
+ * connected, the service's own among them. Each store connection `ready` opens is in that list,
+ * and a row adds each connection of its own.
  */
 export function clusterHooks(cluster: NativeCluster, hooks: ClusterHooks): NatsConnection[] {
   const open: NatsConnection[] = [];
@@ -91,6 +93,7 @@ export function clusterHooks(cluster: NativeCluster, hooks: ClusterHooks): NatsC
   beforeAll(async () => {
     const deadline = natsHookDeadline(NATS_START_HOOK_MS);
     await cluster.start(deadline);
+    await cluster.catchup?.start(cluster, deadline);
     await hooks.ready(async (user) => {
       const connection = await cluster.connectStore(user, {
         timeout: Math.max(1, deadline - performance.now()),
@@ -102,8 +105,12 @@ export function clusterHooks(cluster: NativeCluster, hooks: ClusterHooks): NatsC
   afterAll(async () => {
     const deadline = natsHookDeadline(stopHookMs);
     await hooks.close();
-    await Promise.all(open.map((connection) => connection.close().catch(() => {})));
-    await cluster.stop(deadline);
+    try {
+      await cluster.catchup?.stop(deadline);
+    } finally {
+      await Promise.all(open.map((connection) => connection.close().catch(() => {})));
+      await cluster.stop(deadline);
+    }
   }, stopHookMs);
   return open;
 }

@@ -148,16 +148,6 @@ import {
  *   another pair, as a restore of ENVOY_NOTIFICATIONS makes the resolver give one, which its tail
  *   answers and its next marker name from then on, and whose sequence is the cut its merged view
  *   reads topic mail by;
- * - it keeps each request it serves under the id the service stores a queued request under, the
- *   authenticated session and context of its subject with its request id, so two contexts'
- *   requests that carry one request id are both kept and both served. Made with
- *   `storeKey: "request_id"` it keeps a request under its request id alone, as an endpoint that
- *   drops that prefix would: a request whose id another context's request holds is then a
- *   duplicate store, answered `unavailable` as the service answers one, and never served. That
- *   option is the switch of a failing control, which no test sets: native-ids.test.ts run with
- *   the stand-in made so fails its catch-up case, where a session's request is answered as a
- *   duplicate of the request with the same id another context sent first. It keeps them in
- *   memory, never in a stream;
  * - it keeps each sender reservation under its session and publication id, with the instance of
  *   128 random bits it draws from its random source each time it charges the reservation: a
  *   reservation again of a publication it holds reuses it and its instance and charges nothing
@@ -323,8 +313,6 @@ export interface CatchupRequestRecord {
   /** Why the stand-in answers nothing: an unserved verb, no reply subject, or the decoder's
    *  refusal. */
   readonly unanswered?: string;
-  /** The request whose stored id it duplicated: it was answered `unavailable` and not served. */
-  readonly duplicateOf?: StoredRequest;
 }
 
 /** The change id a request of a change (a registration, a follow, an unfollow or a retirement),
@@ -334,18 +322,6 @@ export function changeOf(record: CatchupRequestRecord | undefined): string | und
   if (record?.manifest !== undefined) return record.manifest.change;
   const request = record?.request;
   return request !== undefined && "change" in request ? request.change : undefined;
-}
-
-/** What a request is kept under: its authenticated session and context with its request id, as
- *  the catch-up service keeps it, or its request id alone. */
-export type StoreKey = "authenticated" | "request_id";
-
-/** A request the stand-in kept, which it then served. */
-export interface StoredRequest {
-  readonly verb: ServedVerb;
-  readonly sid: string;
-  readonly ctx: string;
-  readonly requestId: string;
 }
 
 /** A dead letter the stand-in kept: its record's sequence, the record, and the context's position
@@ -442,9 +418,6 @@ export interface CatchupStandInOptions {
   /** The stand-in's clock, milliseconds since the Unix epoch: its receive times and the times its
    *  answers return. `Date.now` unless given. */
   readonly now?: () => number;
-  /** What it keeps each request under: `authenticated` unless given. `request_id` is the failing
-   *  control's switch, which no test sets (above). */
-  readonly storeKey?: StoreKey;
   /** Whether it stores each new registration's marker in the context's mailbox before it
    *  answers, as fan-out applies the registration: yes unless given. */
   readonly markRegistrations?: boolean;
@@ -458,8 +431,6 @@ export interface CatchupStandIn {
   readonly requests: readonly CatchupRequestRecord[];
   /** The requests of `verb` from `user`'s context, in the order they arrived. */
   requestsOf(verb: string, user: NativeSessionUser): CatchupRequestRecord[];
-  /** Every request it kept, in the order it kept them. */
-  readonly stored: readonly StoredRequest[];
   /** The dead letters kept for `user`'s context, in the order they were kept. */
   deadLettersOf(user: NativeSessionUser): readonly StoredCatchupDeadLetter[];
   /** The reservations of session `sid`'s sends, in the order they were made. */
@@ -780,9 +751,6 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   const followSets = new Map<string, readonly string[]>();
   /** The contexts another instance registers again after the next refusal of a change. */
   const otherInstance = new Set<string>();
-  const storeKey = options.storeKey ?? "authenticated";
-  /** Each kept request, by the key `storeKey` names, in the order it was kept. */
-  const store = new Map<string, StoredRequest>();
   /** Each reservation, by `<sid>.<publication id>`. */
   const reservations = new Map<string, HeldReservation>();
   /** Each session's sender budget, for a session given a rate. */
@@ -1857,20 +1825,6 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       });
       return;
     }
-    const context = `${sid}.${ctx}`;
-    // A part request and a manifest name no request id, so only the change id finds them.
-    if ("request" in body || "inherited" in body) {
-      const requestId = requestIdIn(body);
-      const key = storeKey === "authenticated" ? `${context}.${requestId}` : requestId;
-      const holder = store.get(key);
-      if (holder !== undefined && (holder.sid !== sid || holder.ctx !== ctx)) {
-        // A duplicate store: the request is lost, and the service answers it `unavailable`.
-        requests.push({ ...base, ...body, duplicateOf: holder });
-        connection.publish(message.reply, unavailable(served, context, body).text);
-        return;
-      }
-      if (holder === undefined) store.set(key, { verb: served, sid, ctx, requestId });
-    }
     requests.push({ ...base, ...body, reply: message.reply });
     const entry: Deferred = { verb: served, sid, ctx, body, reply: message.reply };
     if (defers.take(served) !== undefined) {
@@ -1932,9 +1886,6 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       requests.filter(
         (record) => record.verb === verb && record.sid === user.sid && record.ctx === user.ctx
       ),
-    get stored() {
-      return [...store.values()];
-    },
     // A snapshot: Bun's toMatchObject writes its matchers into the object it reads, which would
     // change the stored record a later read of the row compares.
     deadLettersOf: (user) =>

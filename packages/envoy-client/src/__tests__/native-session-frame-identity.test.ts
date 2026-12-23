@@ -13,10 +13,12 @@ import {
   sessionLiveSubject,
   sessionMailboxSubject,
 } from "@legion/contracts/envoy-native";
+import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
+import { catchupRigMissing, catchupService } from "../../test/native/catchup-service";
 import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
 import {
   msgHeaders,
@@ -62,13 +64,15 @@ import type { AgentStreamControl, NativeSession } from "../native/session";
 // The identity a frame is taken under, on the three-server cluster with the catch-up and role
 // stand-ins built on the contracts' frame builder: live frames wait for a tail answer asked on
 // the connection they came on; a replaced ENVOY_MAILBOXES takes the stream_replaced path first; a
-// catch-up or role frame missing a contract header, a broken catch-up chain and a frame of an
-// identity the session does not hold are dropped and counted; and role copies reach the host in
-// their stored order. Run it alone:
-// `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-session-frame-identity.test.ts`.
+// catch-up or role frame missing a contract header and a broken catch-up chain are dropped and
+// counted; and role copies reach the host in their stored order. A frame of an identity the
+// session does not hold is dropped and counted on the catch-up service itself
+// (test/native/catchup-service.ts), in a cluster of its own. Run it alone:
+// `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server LEGION_CATCHUP_RIG_BIN=<catchuprig> bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-session-frame-identity.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-session-host");
+const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
 
 const FIRST = sessionUser("sess-identity-first");
 const RECONNECT = sessionUser("sess-identity-reconnect");
@@ -84,7 +88,7 @@ const ROLE = "reviewer";
 
 describe.skipIf(!nativeClusterEnabled)("the native session's frame identity cases", () => {
   const cluster = nativeCluster(clusterDirectory, {
-    sessions: [FIRST, RECONNECT, SERVICE, MIDDLE, LAST, OTHER, ROLES, REPLACED],
+    sessions: [FIRST, RECONNECT, SERVICE, MIDDLE, LAST, ROLES, REPLACED],
   });
   const periods = nativePeriods();
   const sessions: NativeSession[] = [];
@@ -487,39 +491,6 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
     expect(second.read_seq).toBeLessThanOrEqual(copies[1]?.seq ?? 0);
   });
 
-  test("(5) a frame naming an identity the session does not hold starts one tail read, is dropped and counted after its answer names the held identity, and valid frames then reach the host", async () => {
-    const { host, session } = await begin(OTHER);
-    const first = await storeCopy(cluster, harness, OTHER, { label: "first" });
-    await until("the first copy delivered", () => shown(host, OTHER.sid).length === 1);
-    const tails = catchup.requestsOf("tail", OTHER).length;
-    const forged = await copyHeaders(cluster, OTHER, { label: "other identity" });
-    const otherIdentity = "y".repeat(32);
-    harness.publish(
-      sessionLiveSubject(OTHER.sid, OTHER.ctx),
-      new TextEncoder().encode('{"label":"other identity"}'),
-      {
-        headers: msgHeaders(
-          republished(
-            forged.headers.map(([name, value]) =>
-              name === MAILBOX_STREAM_ID_HEADER ? [name, otherIdentity] : [name, value]
-            ),
-            BigInt(first.seq + 1_000),
-            BigInt(first.seq),
-            { mailbox: sessionMailboxSubject(OTHER.sid, OTHER.ctx) }
-          )
-        ),
-      }
-    );
-    await until("the wrong identity dropped", () => session.counters().frames.other_identity === 1);
-    const valid = [];
-    for (const label of ["valid one", "valid two"]) {
-      valid.push(await storeCopy(cluster, harness, OTHER, { label }));
-    }
-    await until("the valid frames delivered", () => shown(host, OTHER.sid).length === 3);
-    expect(shown(host, OTHER.sid)).toEqual([first.digest, ...valid.map((copy) => copy.digest)]);
-    expect(catchup.requestsOf("tail", OTHER).length).toBe(tails + 1);
-  });
-
   test("(6) role copies 20 and 30 whose live frames come as 30 then 20 reach the host as 20 then 30, and no receipt goes before the host has handled 20", async () => {
     // The committed position is the earlier copy's predecessor; the role catch-up read the later
     // frame asks for is recorded and never answered, so only the live frames bring the copies.
@@ -633,3 +604,67 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
     expect(steps.map((event) => event.item)).toEqual(["copy", "gap", "copy", "copy", "copy"]);
   });
 });
+
+(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
+  "the native session's frame identity case of a wrong identity, on the catch-up service",
+  () => {
+    const service = catchupService(clusterDirectory);
+    const cluster = nativeCluster(clusterDirectory, { sessions: [OTHER], catchup: service });
+    const sessions: NativeSession[] = [];
+    let harness: NatsConnection;
+
+    clusterHooks(cluster, {
+      async ready(store) {
+        harness = await store("harness");
+      },
+      async close() {
+        await Promise.all(sessions.splice(0).map((session) => session.close()));
+      },
+    });
+
+    test("(5) a frame naming an identity the session does not hold starts one tail read, is dropped and counted after its answer names the held identity, and valid frames then reach the host", async () => {
+      const clock = drivenClock(START_MS);
+      const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
+      const session = await settled(
+        "the native session's start",
+        startSession({ cluster, user: OTHER, clock, host })
+      );
+      sessions.push(session);
+      // The rig stores the registration's marker as fan-out does, after the service commits it, so
+      // the first copy is stored above it.
+      await until("the registration's marker", () => service.markersOf(OTHER).length > 0);
+      const first = await storeCopy(cluster, harness, OTHER, { label: "first" });
+      await until("the first copy delivered", () => shown(host, OTHER.sid).length === 1);
+      const tails = service.requestsOf("tail", OTHER).length;
+      const forged = await copyHeaders(cluster, OTHER, { label: "other identity" });
+      const otherIdentity = "y".repeat(32);
+      harness.publish(
+        sessionLiveSubject(OTHER.sid, OTHER.ctx),
+        new TextEncoder().encode('{"label":"other identity"}'),
+        {
+          headers: msgHeaders(
+            republished(
+              forged.headers.map(([name, value]) =>
+                name === MAILBOX_STREAM_ID_HEADER ? [name, otherIdentity] : [name, value]
+              ),
+              BigInt(first.seq + 1_000),
+              BigInt(first.seq),
+              { mailbox: sessionMailboxSubject(OTHER.sid, OTHER.ctx) }
+            )
+          ),
+        }
+      );
+      await until(
+        "the wrong identity dropped",
+        () => session.counters().frames.other_identity === 1
+      );
+      const valid = [];
+      for (const label of ["valid one", "valid two"]) {
+        valid.push(await storeCopy(cluster, harness, OTHER, { label }));
+      }
+      await until("the valid frames delivered", () => shown(host, OTHER.sid).length === 3);
+      expect(shown(host, OTHER.sid)).toEqual([first.digest, ...valid.map((copy) => copy.digest)]);
+      expect(service.requestsOf("tail", OTHER).length).toBe(tails + 1);
+    });
+  }
+);

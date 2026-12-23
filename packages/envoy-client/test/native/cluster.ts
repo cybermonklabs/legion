@@ -47,7 +47,6 @@ import {
   type PubAck,
   PubHeaders,
   type StoredMsg,
-  type StreamConfig,
 } from "@nats-io/jetstream";
 import { Kvm } from "@nats-io/kv";
 import {
@@ -66,6 +65,7 @@ import {
   NATS_REMOVAL_MS,
   reason,
 } from "../nats-server";
+import type { CatchupLayout, CatchupPlan, CatchupService, PlannedStream } from "./catchup-service";
 import { REGISTRATION_STREAM_ID } from "./frame-builders";
 
 /**
@@ -78,6 +78,12 @@ import { REGISTRATION_STREAM_ID } from "./frame-builders";
  * send and KV put of a session, and the direct get of a position key its grant names, crosses
  * into the store account through a same-name wildcard service import, and its live frames
  * through the stream import of `envoy.live.session.>`.
+ *
+ * Given the catch-up service (`NativeClusterOptions.catchup`, `catchup-service.ts`), the
+ * store account also holds the service's two users, and its stores are the ones the service's
+ * program plans (`catchuprig -plan`), made in the plan's order: the stand-ins' layout differs from
+ * the service's, which reads each of its stores at its start. A file whose rows run on the
+ * stand-ins gives no service and keeps that layout.
  *
  * A test file makes one cluster, at the scope that uses it, starts it in a `beforeAll` bounded by
  * NATS_START_HOOK_MS and stops it in an `afterAll` bounded by NATS_STOP_HOOK_MS (both from
@@ -145,15 +151,18 @@ const CLUSTER_SERVERS = 3;
 const SERVER_INDEXES = [0, 1, 2] as const;
 
 /**
- * The configuration the rig creates a bucket with. The position bucket keeps 64 revisions of a
- * key: a row's watch (`watchPosition`) is a consumer of the bucket's stream, and with one revision
- * a write that the next write replaces before the consumer delivers it is gone from the stream, so
- * the row never sees it. The library reads only a key's latest revision and writes on the key's
- * last sequence, so the history changes nothing it does.
+ * The revisions the position bucket keeps of a key: a row's watch (`watchPosition`) is a consumer
+ * of the bucket's stream, and with one revision a write that the next write replaces before the
+ * consumer delivers it is gone from the stream, so the row never sees it. The library reads only a
+ * key's latest revision and writes on the key's last sequence, so the history changes nothing it
+ * does, and neither does it change what the catch-up service reads.
  */
+const POSITION_HISTORY = 64;
+
+/** The configuration the rig creates a bucket with. */
 function bucketConfig(bucket: string): { replicas: number; history?: number } {
   return bucket === ENVOY_POSITIONS_BUCKET
-    ? { replicas: CLUSTER_SERVERS, history: 64 }
+    ? { replicas: CLUSTER_SERVERS, history: POSITION_HISTORY }
     : { replicas: CLUSTER_SERVERS };
 }
 
@@ -236,6 +245,8 @@ export interface NativeClusterOptions {
   /** ENVOY_NOTIFICATIONS' `max_msg_size`, the source admission limit, in bytes: none unless
    *  given. */
   readonly notificationsMaxMsgSize?: number;
+  /** The catch-up service, whose layout the cluster takes: none unless given. */
+  readonly catchup?: CatchupService;
 }
 
 /**
@@ -253,13 +264,18 @@ export interface NativeCluster {
    * after one; under Docker they stay.
    */
   readonly urls: readonly string[];
+  /** The session contexts the cluster has a user for. */
+  readonly sessions: readonly NativeSessionUser[];
+  /** The catch-up service the cluster was made with, which `clusterHooks` starts and stops. */
+  readonly catchup: CatchupService | undefined;
   /**
    * Writes each server's configuration, starts the three servers, waits until each answers its
    * monitor's /healthz, and creates ENVOY_MAILBOXES (R3, a new identity), ENVOY_NOTIFICATIONS
-   * and the position and presence buckets in the store account. It returns once each of them
-   * serves: a leader elected, every replica current, writes routed from every server, and the
-   * position bucket answering a direct get through the session account's import on every server.
-   * A start that fails leaves what it got to for `stop`.
+   * and the position and presence buckets in the store account, or with a catch-up service the
+   * stores of its plan and the presence bucket. It returns once each of them serves: a leader
+   * elected, every replica current, writes routed from every server to the four the rig writes,
+   * and the position bucket answering a direct get through the session account's import on every
+   * server. A start that fails leaves what it got to for `stop`.
    */
   start(deadline: number): Promise<void>;
   /**
@@ -295,7 +311,8 @@ export interface NativeCluster {
   replaceMailboxes(): Promise<string>;
   /**
    * Deletes ENVOY_NOTIFICATIONS and creates it again under a new identity, as a restore does: every
-   * registration record is gone. It returns the new identity once the new stream serves.
+   * registration record is gone. With a catch-up service, the stream's durable is made again and
+   * the head source attached again. It returns the new identity once the new stream serves.
    */
   replaceNotifications(): Promise<string>;
   /**
@@ -327,19 +344,19 @@ export function useNativeClusterDirectory(): string {
 }
 
 /** The milliseconds left before `deadline`, at least 1, for a call that takes a timeout. */
-function remaining(deadline: number): number {
+export function remaining(deadline: number): number {
   return Math.max(1, Math.ceil(deadline - performance.now()));
 }
 
 /** A probe's failure that ends the poll at once rather than at its deadline. */
-class Abandoned extends Error {}
+export class Abandoned extends Error {}
 
 /**
  * The first value `probe` gives that is not undefined, asked every 100 ms until `deadline` (a
  * `performance.now()` reading). A probe that throws is asked again, and its error is the reason a
  * poll that runs out names; one that throws {@link Abandoned} ends the poll with that error.
  */
-async function poll<T>(
+export async function poll<T>(
   what: string,
   deadline: number,
   probe: () => Promise<T | undefined> | T | undefined
@@ -509,37 +526,62 @@ export function publishFanout(
   return write;
 }
 
+/** A copy of the plan's stream `name`. */
+function plannedStream(plan: CatchupPlan, name: string): PlannedStream {
+  const planned = plan.stores.find((entry) => entry.stream.name === name);
+  if (planned === undefined) throw new Error(`the catch-up service's plan holds no stream ${name}`);
+  return structuredClone(planned.stream);
+}
+
 /** ENVOY_MAILBOXES under `identity`: R3, every mailbox family, `Nats-TTL` allowed and no age
- *  limit, and the session mailboxes republished to their live subjects. */
-function mailboxesConfig(identity: string): Partial<StreamConfig> & { name: string } {
+ *  limit, or the plan's stream where a plan is given; and the session mailboxes republished to
+ *  their live subjects, the rig's live path, which the plan's stream leaves to fan-out. */
+function mailboxesConfig(identity: string, plan: CatchupPlan | undefined): PlannedStream {
   return {
-    name: ENVOY_MAILBOXES_STREAM,
-    subjects: [
-      `${ENVOY_SESSION_MAILBOX_PREFIX}>`,
-      `${ENVOY_ROLE_MAILBOX_PREFIX}>`,
-      `${ENVOY_MAILBOX_FENCE_PREFIX}>`,
-    ],
-    num_replicas: CLUSTER_SERVERS,
-    allow_msg_ttl: true,
-    max_age: 0,
+    ...(plan === undefined
+      ? {
+          name: ENVOY_MAILBOXES_STREAM,
+          subjects: [
+            `${ENVOY_SESSION_MAILBOX_PREFIX}>`,
+            `${ENVOY_ROLE_MAILBOX_PREFIX}>`,
+            `${ENVOY_MAILBOX_FENCE_PREFIX}>`,
+          ],
+          num_replicas: CLUSTER_SERVERS,
+          allow_msg_ttl: true,
+          max_age: 0,
+        }
+      : plannedStream(plan, ENVOY_MAILBOXES_STREAM)),
     republish: { src: `${ENVOY_SESSION_MAILBOX_PREFIX}>`, dest: `${ENVOY_SESSION_LIVE_PREFIX}>` },
     metadata: { [STREAM_ID_METADATA_KEY]: identity },
   };
 }
 
-/** ENVOY_NOTIFICATIONS under `identity`: R3, the send subjects, and the source admission limit
- *  `maxMsgSize` when one is given. The catch-up stand-in's registrations name the first identity,
- *  REGISTRATION_STREAM_ID. */
+/** ENVOY_NOTIFICATIONS under `identity`: R3 and the send subjects, or the plan's stream where a
+ *  plan is given, with the send subjects it does not carry (role mail); and the source admission
+ *  limit `maxMsgSize` when one is given. The catch-up stand-in's registrations name the first
+ *  identity, REGISTRATION_STREAM_ID. */
 function notificationsConfig(
   identity: string,
-  maxMsgSize: number | undefined
-): Partial<StreamConfig> & { name: string } {
+  maxMsgSize: number | undefined,
+  plan: CatchupPlan | undefined
+): PlannedStream {
+  const base =
+    plan === undefined
+      ? { name: NOTIFICATIONS_STREAM, subjects: [...SENDS], num_replicas: CLUSTER_SERVERS }
+      : plannedStream(plan, NOTIFICATIONS_STREAM);
   return {
-    name: NOTIFICATIONS_STREAM,
-    subjects: [...SENDS],
-    num_replicas: CLUSTER_SERVERS,
+    ...base,
+    subjects: [...new Set([...base.subjects, ...SENDS])],
     ...(maxMsgSize === undefined ? {} : { max_msg_size: maxMsgSize }),
     metadata: { [STREAM_ID_METADATA_KEY]: identity },
+  };
+}
+
+/** The plan's position bucket, keeping POSITION_HISTORY revisions of a key. */
+function positionsConfig(plan: CatchupPlan): PlannedStream {
+  return {
+    ...plannedStream(plan, kvStream(ENVOY_POSITIONS_BUCKET)),
+    max_msgs_per_subject: POSITION_HISTORY,
   };
 }
 
@@ -577,11 +619,22 @@ interface Credentials {
 }
 
 /** The accounts block every server of the cluster carries. The catch-up export's response
- *  threshold is the program's setting R at its default. */
+ *  threshold is the program's setting R at its default. A catch-up service's two users connect
+ *  as natscred's CONNECT user of their kind with the token as the password, as the service's own
+ *  cluster's auth callout admits them, each with the grant that callout gives it. */
 function accountsBlock(
   store: ReadonlyMap<StoreUser, Credentials>,
-  sessions: ReadonlyMap<string, Credentials & NativeSessionUser>
+  sessions: ReadonlyMap<string, Credentials & NativeSessionUser>,
+  catchup: CatchupLayout | undefined
 ): string {
+  const catchupUsers =
+    catchup === undefined
+      ? []
+      : catchup.plan.users.map(({ name, grant }) => ({
+          user: name,
+          password: catchup.token,
+          permissions: grant,
+        }));
   const catchupExports = CATCHUP_SESSION_EXPORTS.map((entry) => entry.subject);
   const otherServices = [
     `${ENVOY_ROLE_SERVICE_PREFIX}>`,
@@ -603,7 +656,10 @@ function accountsBlock(
   const accounts = {
     [STORE_ACCOUNT]: {
       jetstream: "enabled",
-      users: [...store.values()].map(({ user, pass }) => ({ user, password: pass })),
+      users: [
+        ...[...store.values()].map(({ user, pass }) => ({ user, password: pass })),
+        ...catchupUsers,
+      ],
       exports: [
         ...catchupExports.map((subject) => ({
           service: subject,
@@ -705,7 +761,10 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
     if (sessions.has(key)) throw new Error(`session context ${key} is declared twice`);
     sessions.set(key, { ...session, user: `session-${index}`, pass: randomId128() });
   }
-  const accounts = accountsBlock(store, sessions);
+  // The service's layout is read at the start: Bun runs a describe body for a file it skips too,
+  // and that body starts no program.
+  let layout: CatchupLayout | undefined;
+  let accounts = accountsBlock(store, sessions, undefined);
   const servers: Server[] = SERVER_INDEXES.map(() => ({ starts: 0 }));
   // The port the first native server's one route names, held bound and never listening (start).
   let seedRoute: RefusedPort | undefined;
@@ -1008,27 +1067,35 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
   }
 
   async function createStreams(deadline: number): Promise<void> {
-    admin = await connect({
+    const connection = await connect({
       ...storeOptions("harness"),
       name: "native-cluster",
       timeout: remaining(deadline),
     });
+    admin = connection;
     const jsm = await manager(remaining(deadline));
-    // The four creates are independent, and so are the four waits until each serves.
-    const kvm = new Kvm(jetstream(admin, { timeout: remaining(deadline) }));
-    await Promise.all([
-      created(ENVOY_MAILBOXES_STREAM, deadline, () =>
-        jsm.streams.add(mailboxesConfig(randomId128()))
-      ),
-      created(NOTIFICATIONS_STREAM, deadline, () =>
-        jsm.streams.add(
-          notificationsConfig(REGISTRATION_STREAM_ID, options.notificationsMaxMsgSize)
-        )
-      ),
-      ...[ENVOY_POSITIONS_BUCKET, ENVOY_PRESENCE_BUCKET].map((bucket) =>
-        created(bucket, deadline, () => kvm.create(bucket, bucketConfig(bucket)))
-      ),
-    ]);
+    const kvm = new Kvm(jetstream(connection, { timeout: remaining(deadline) }));
+    if (layout === undefined) {
+      // The four creates are independent, and so are the four waits until each serves.
+      await Promise.all([
+        created(ENVOY_MAILBOXES_STREAM, deadline, () =>
+          jsm.streams.add(mailboxesConfig(randomId128(), undefined))
+        ),
+        created(NOTIFICATIONS_STREAM, deadline, () =>
+          jsm.streams.add(
+            notificationsConfig(REGISTRATION_STREAM_ID, options.notificationsMaxMsgSize, undefined)
+          )
+        ),
+        ...[ENVOY_POSITIONS_BUCKET, ENVOY_PRESENCE_BUCKET].map((bucket) =>
+          created(bucket, deadline, () => kvm.create(bucket, bucketConfig(bucket)))
+        ),
+      ]);
+    } else {
+      await createPlanned(connection, layout.plan, deadline);
+      await created(ENVOY_PRESENCE_BUCKET, deadline, () =>
+        kvm.create(ENVOY_PRESENCE_BUCKET, bucketConfig(ENVOY_PRESENCE_BUCKET))
+      );
+    }
     await Promise.all(
       [
         ENVOY_MAILBOXES_STREAM,
@@ -1041,17 +1108,53 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
   }
 
   /**
-   * Waits until `stream` serves: its info names a leader and each of its other replicas current,
-   * and a write sent on each server reaches the leader. Only a clustered stream's leader
-   * subscribes to its subjects, and a server learns that interest over its route to the leader's
-   * server, so a leader the info names can still leave a writer on another server with no
-   * responder for a while after a start, a create or a change of leader. A stream a create has
-   * just made, or made again, answers a publish or a read with no responder until then, which a
-   * slow host's cluster shows for a while (a CPU-capped container).
+   * Makes the plan's stores through `connection` as `catchuptest.CreateStores` makes them on the
+   * service's own cluster: each stream in the plan's order, led before its consumers are made;
+   * then atomic batches on the atomic stream; then the head source; then fan-out's readiness
+   * entry, which the service's start check reads. The streams the rig writes take its overlays.
    */
-  async function serving(stream: string, deadline: number): Promise<void> {
+  async function createPlanned(connection: NatsConnection, plan: CatchupPlan, deadline: number) {
     const jsm = await manager(remaining(deadline));
-    await poll(`stream ${stream} of NATS cluster ${name} serving`, deadline, async () => {
+    for (const { stream, consumers } of plan.stores) {
+      const config =
+        stream.name === ENVOY_MAILBOXES_STREAM
+          ? mailboxesConfig(randomId128(), plan)
+          : stream.name === NOTIFICATIONS_STREAM
+            ? notificationsConfig(randomId128(), options.notificationsMaxMsgSize, plan)
+            : stream.name === kvStream(ENVOY_POSITIONS_BUCKET)
+              ? positionsConfig(plan)
+              : stream;
+      await created(config.name, deadline, () => jsm.streams.add(config));
+      await led(config.name, deadline);
+      for (const consumer of consumers) {
+        await created(`${config.name}'s consumer ${consumer.durable_name}`, deadline, () =>
+          jsm.consumers.add(config.name, consumer)
+        );
+      }
+    }
+    const atomic = await jsm.streams.info(plan.atomic_stream);
+    await jsm.streams.update(plan.atomic_stream, { ...atomic.config, allow_atomic: true });
+    await led(plan.atomic_stream, deadline);
+    await attachHeadSource(plan, deadline);
+    await jetstream(connection).publish(plan.fanout_key, JSON.stringify(plan.fanout));
+  }
+
+  /** Makes the plan's head source consumer where it is not yet made, and gives the target stream
+   *  its source in place of any it had, as `catchuptest.AttachHeadSource` does. */
+  async function attachHeadSource(plan: CatchupPlan, deadline: number): Promise<void> {
+    const jsm = await manager(remaining(deadline));
+    const { stream, consumer, target, source } = plan.head_source;
+    await created(`${stream}'s head source consumer`, deadline, () =>
+      jsm.consumers.add(stream, consumer)
+    );
+    const info = await jsm.streams.info(target);
+    await jsm.streams.update(target, { ...info.config, sources: [source] });
+  }
+
+  /** Waits until `stream`'s info names a leader and each of its other replicas current. */
+  async function led(stream: string, deadline: number): Promise<void> {
+    const jsm = await manager(remaining(deadline));
+    await poll(`stream ${stream} of NATS cluster ${name} led`, deadline, async () => {
       const { cluster } = await jsm.streams.info(stream);
       const replicas = cluster?.replicas ?? [];
       if (cluster?.leader === undefined || cluster.leader === "") {
@@ -1062,6 +1165,18 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
       }
       return true;
     });
+  }
+
+  /**
+   * Waits until `stream` serves: it is led, and a write sent on each server reaches the leader.
+   * Only a clustered stream's leader subscribes to its subjects, and a server learns that interest
+   * over its route to the leader's server, so a leader the info names can still leave a writer on
+   * another server with no responder for a while after a start, a create or a change of leader. A
+   * stream a create has just made, or made again, answers a publish or a read with no responder
+   * until then, which a slow host's cluster shows for a while (a CPU-capped container).
+   */
+  async function serving(stream: string, deadline: number): Promise<void> {
+    await led(stream, deadline);
     for (const index of SERVER_INDEXES) await writesReachLeader(stream, index, deadline);
   }
 
@@ -1138,11 +1253,18 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
 
   /** Creates the position bucket and waits until it serves. */
   async function createPositions(deadline: number): Promise<void> {
-    if (admin === undefined) throw new Error(`NATS cluster ${name} has not started`);
-    const kvm = new Kvm(jetstream(admin, { timeout: remaining(deadline) }));
-    await created(ENVOY_POSITIONS_BUCKET, deadline, () =>
-      kvm.create(ENVOY_POSITIONS_BUCKET, bucketConfig(ENVOY_POSITIONS_BUCKET))
-    );
+    const connection = admin;
+    if (connection === undefined) throw new Error(`NATS cluster ${name} has not started`);
+    const plan = layout?.plan;
+    if (plan === undefined) {
+      const kvm = new Kvm(jetstream(connection, { timeout: remaining(deadline) }));
+      await created(ENVOY_POSITIONS_BUCKET, deadline, () =>
+        kvm.create(ENVOY_POSITIONS_BUCKET, bucketConfig(ENVOY_POSITIONS_BUCKET))
+      );
+    } else {
+      const jsm = await manager(remaining(deadline));
+      await created(ENVOY_POSITIONS_BUCKET, deadline, () => jsm.streams.add(positionsConfig(plan)));
+    }
     await serving(kvStream(ENVOY_POSITIONS_BUCKET), deadline);
     await positionsServing(deadline);
   }
@@ -1150,10 +1272,16 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
   return {
     mode,
     name,
+    sessions: options.sessions,
+    catchup: options.catchup,
     get urls() {
       return urls();
     },
     async start(deadline) {
+      if (options.catchup !== undefined) {
+        layout = await options.catchup.layout();
+        accounts = accountsBlock(store, sessions, layout);
+      }
       if (mode === "native") {
         const bin = SERVER_BIN as string;
         try {
@@ -1264,7 +1392,7 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
       await jsm.streams.delete(ENVOY_MAILBOXES_STREAM);
       const identity = randomId128();
       await created(ENVOY_MAILBOXES_STREAM, deadline, () =>
-        jsm.streams.add(mailboxesConfig(identity))
+        jsm.streams.add(mailboxesConfig(identity, layout?.plan))
       );
       await serving(ENVOY_MAILBOXES_STREAM, deadline);
       return identity;
@@ -1274,10 +1402,23 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
       const jsm = await manager(remaining(deadline));
       await jsm.streams.delete(NOTIFICATIONS_STREAM);
       const identity = randomId128();
+      const plan = layout?.plan;
       await created(NOTIFICATIONS_STREAM, deadline, () =>
-        jsm.streams.add(notificationsConfig(identity, options.notificationsMaxMsgSize))
+        jsm.streams.add(notificationsConfig(identity, options.notificationsMaxMsgSize, plan))
       );
       await serving(NOTIFICATIONS_STREAM, deadline);
+      if (plan !== undefined) {
+        // The service reads its durable of the stream, and the context heads the source brings.
+        const planned = plan.stores.find((entry) => entry.stream.name === NOTIFICATIONS_STREAM);
+        for (const consumer of planned?.consumers ?? []) {
+          await created(
+            `${NOTIFICATIONS_STREAM}'s consumer ${consumer.durable_name}`,
+            deadline,
+            () => jsm.consumers.add(NOTIFICATIONS_STREAM, consumer)
+          );
+        }
+        await attachHeadSource(plan, deadline);
+      }
       return identity;
     },
     async storeInterestRouted(connection, subject) {

@@ -92,18 +92,28 @@ bun_test(
     tmpdir_left_empty = True,
 )
 
+# The catch-up service's test-only program, which test/native/catchup-service.ts runs on the
+# native cluster for the rows that count only against the service, not its stand-in.
+_CATCHUP_RIG = "//packages/envoy/internal/catchup/catchuptest/cmd/catchuprig"
+
 # Job test-arm64: the test script's third run (`bun run test:native`), the native session library's
 # tests on the two-account three-server cluster of test/native/cluster.ts, which LEGION_E2E runs from
 # //bazel/images under the test's Docker, so the result is cached. Its moderate timeout ends a run
-# that stalls with its log while the job's own deadline still has room.
+# that stalls with its log while the job's own deadline still has room. The catch-up rig runs on the
+# runner and dials the cluster's published ports; the test reads it at its rlocationpath
+# (LEGION_TEST_CATCHUP_RIG), and the BUN_RUNNER_RUNFILE_ONLY_ twin keeps it out of the test's copy
+# of the tree (bazel/bun/runner.sh). It stays out of _TEST_DATA, which targets that are no test
+# share, since the program is testonly.
 bun_test(
     name = "bun_test_native",
     timeout = "moderate",
     srcs = _NATIVE,
     before = _SAME_TEST_SCRIPT,
-    data = _TEST_DATA,
+    data = _TEST_DATA + [_CATCHUP_RIG],
     env = {
+        "BUN_RUNNER_RUNFILE_ONLY_CATCHUP_RIG": "$(rlocationpath %s)" % _CATCHUP_RIG,
         "LEGION_E2E": "1",
+        "LEGION_TEST_CATCHUP_RIG": "$(rlocationpath %s)" % _CATCHUP_RIG,
         "LEGION_TEST_NATIVE_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
     },
     images = ["//bazel/images:ci_nats_2_15_4_alpine"],
