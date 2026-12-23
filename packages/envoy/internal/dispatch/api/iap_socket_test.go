@@ -168,11 +168,6 @@ func TestALiveSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong(t *testing
 			rig := newLiveSocketRig(t, testServerOptions{
 				store: database, credentialCheck: check, identity: switched, clock: fake, liveSocketClock: clocktest.Held(),
 			}, nil)
-			// A withdrawn key's verifier reads its key set first at the socket's check, and the
-			// test's arm lets that read run to the test's give-up (testwait.BoundArm), past oidc's
-			// fetch bound. The server's own bound on a check (defaultSocketCheckBound, on the real
-			// clock) would end a slow read first and close the socket for a reopen, so this bound
-			// runs to the test binary's deadline, past the give-up (runLeft).
 			rig.served.socketCheckBound = runLeft(t)
 			expiring := iap.expiring(t, time.Second)
 			socket := rig.dialBuild(t, "dev", expiring)
@@ -201,9 +196,7 @@ type iapDocumentRig struct {
 	database   *store.Store
 	artifactID string
 	check      time.Duration
-	// served is the server register mounted, whose socketCheckBound a row sets before it opens a
-	// socket.
-	served *server
+	served     *server
 }
 
 type servedDocuments struct {
@@ -333,9 +326,6 @@ func TestADocumentSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong(t *tes
 			opened := fake.Now()
 			judged := clocktest.New(time.Now())
 			rig := newIAPDocumentRig(t, check, fake, judged)
-			// As in TestALiveSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong, the socket's
-			// check reads the withdrawn key's set, which the arm lets wait past the server's own
-			// bound on a check; at that bound the document socket would close with its reopen code.
 			rig.served.socketCheckBound = runLeft(t)
 			expiring := rig.iap.expiring(t, 2*time.Second)
 			peer := rig.openDocument(t, expiring)
