@@ -58,8 +58,10 @@ theorem nativeReportObligationFork {s : RuleRunner.State} {t : TimedFleet.State}
     .dropsReportObligation s.fleet t w.request w.id w.report rfl queued fresh stored commit
   refine ⟨accepted s w.request t, accepted s w.request dropped, ?_, ?_, stored, duty, untaken,
     stored, fresh, configured⟩
-  · exact .fleet s (.native commit) (mode _) ungapped trivial (Or.inl rfl) (native _ _) guard
-  · exact .fleet s faulty (mode _) ungapped trivial (Or.inl rfl) (native _ _) (answerCaptureUnaffected guard)
+  · exact .fleet s (.native commit) (RuleRunner.State.keepsModeAtOfKeepsMode (mode _))
+      ungapped trivial (Or.inl rfl) (native _ _) guard
+  · exact .fleet s faulty (RuleRunner.State.keepsModeAtOfKeepsMode (mode _))
+      ungapped trivial (Or.inl rfl) (native _ _) (answerCaptureUnaffected guard)
 
 #print axioms nativeReportObligationFork
 

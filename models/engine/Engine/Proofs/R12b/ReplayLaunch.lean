@@ -22,7 +22,7 @@ private theorem trackedNative {s : RuleRunner.State} {t : TimedFleet.State} {e :
     (native : Original.permitsNativeFleet s e t) (v : GapControls.Variant) (cursor : GapControls.Cursor) :
     (gapRules v).permitsNativeFleet (track s cursor) e t := by
   cases configured : s.native.limits with
-  | none => simp only [RuleRunner.Rules.permitsNativeFleet, track, configured]
+  | none => simp only [RuleRunner.Rules.permitsNativeFleet, track, configured, gapRules] <;> trivial
   | some limits =>
     simp only [RuleRunner.Rules.permitsNativeFleet, track, configured] at native ⊢
     refine ⟨native.1, ?_⟩
@@ -56,7 +56,7 @@ theorem originalFleetCanTrack {s t : RuleRunner.State} {p : Part} {e : TimedFlee
     RuleRunner.Step (gapRules v) (track s cursor) p (.gap (.fleet e))
       (track t ((cursor.withFleet s.fleet).afterFleet p t.fleet).cursor) := by
   have lift {f : TimedFleet.State} (real : TimedFleet.Step s.fleet p e f)
-      (mode : s.keepsMode f) (parent : Original.parent.keeps e)
+      (mode : s.keepsModeAt (.gap (.fleet e)) f) (parent : Original.parent.keeps e)
       (native : Original.permitsNativeFleet s e f) (drain : Original.permitsDrainFleet s e f) :
       RuleRunner.Step (gapRules v) (track s cursor) p (.gap (.fleet e))
         (track { s with fleet := f, native := s.native.captureFleet s.fleet e f }
@@ -72,18 +72,22 @@ theorem originalFleetCanTrack {s t : RuleRunner.State} {p : Part} {e : TimedFlee
       (GapControls.Step.native (v := v) (cursor.withFleet s.fleet) real connected (Or.inl current))
       mode parent nativeGap drainGap
     simpa only [track, RuleRunner.NativeState.captureGap, configured, GapControls.State.afterFleet] using edge
+  have trackedMode {event : TimedFleet.Event} {next : TimedFleet.State}
+      (kept : s.keepsModeAt (.fleet event) next) : s.keepsModeAt (.gap (.fleet event)) next := by
+    cases event <;> exact kept
   cases move with
-  | fleet actual mode _ _ parent native drain => exact lift (Audit.originalStep actual) mode parent native drain
+  | fleet actual mode _ _ parent native drain =>
+    exact lift (Audit.originalStep actual) (trackedMode mode) parent native drain
   | admission actual mode _ _ parent native drain =>
     cases actual with
-    | native real => exact lift real mode parent native drain
+    | native real => exact lift real (RuleRunner.State.keepsModeAtOfKeepsMode mode) parent native drain
     | observed o => cases o <;> exact (nativeOnly trivial).elim
     | missesProtectedVerdict => contradiction
     | ignoresGrantRevision => contradiction
     | startsWithoutReservation => contradiction
   | parent actual mode _ _ native drain =>
     cases actual with
-    | native real original => exact lift real mode original native drain
+    | native real original => exact lift real (RuleRunner.State.keepsModeAtOfKeepsMode mode) original native drain
     | observed o => cases o <;> exact (nativeOnly trivial).elim
     | dropsOverdueChildDuty => contradiction
 

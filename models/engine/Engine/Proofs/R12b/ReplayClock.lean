@@ -75,7 +75,7 @@ theorem settledClockEdge (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) :
       cases checkpoint
       cases noQueue
       rfl
-  have mode : s.keepsMode f := by
+  have mode : s.keepsModeAt (.gap (.fleet .tick)) f := by
     intro _ impossible
     cases impossible
   have native : (gapRules (selectedGap faulty)).permitsNativeGap s (.fleet .tick) f := by

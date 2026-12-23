@@ -49,8 +49,10 @@ theorem answeredWaitWakeFork (s : RuleRunner.State) (key : EscalationKey) (id : 
       · rintro i ⟨kind, index⟩ committed
         cases kind <;> cases committed
   refine ⟨captured s key.issue (wakeFleet s key.issue), captured s key.issue s.fleet, ?_, ?_, ?_, held, waitAt, held⟩
-  · exact .fleet s (.native actual) (mode _) unguarded trivial (Or.inl rfl) (native _ _) (permit _ _ rfl)
-  · exact .fleet s (.dropsWake _ _ _ rfl actual) (mode _) unguarded trivial (Or.inl rfl) (native _ _) (permit _ _ rfl)
+  · exact .fleet s (.native actual) (RuleRunner.State.keepsModeAtOfKeepsMode (mode _))
+      unguarded trivial (Or.inl rfl) (native _ _) (permit _ _ rfl)
+  · exact .fleet s (.dropsWake _ _ _ rfl actual) (RuleRunner.State.keepsModeAtOfKeepsMode (mode _))
+      unguarded trivial (Or.inl rfl) (native _ _) (permit _ _ rfl)
   · change put (world s).daemon.personWaits key.issue none key.issue = none
     simp [put]
 

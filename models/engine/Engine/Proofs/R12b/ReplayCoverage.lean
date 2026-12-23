@@ -374,9 +374,9 @@ private theorem nativeQuiet (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat
   case choice key =>
     obtain ⟨_, rfl⟩ := selected
     cases step
-    have ready : NativeChoice.ready (settledAt merge n).fleet key := by assumption
-    obtain ⟨_, id, _, found⟩ := ready
-    exact noArchitect (id := id) found
+    have idle : NativeChoice.idleScope (settledAt merge n).fleet key := by assumption
+    obtain ⟨res, listed, _, _⟩ := idle.2.1
+    cases listed
 
 private theorem scopedQuiet (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) {selects}
     (need : ScopedNeed selects) :

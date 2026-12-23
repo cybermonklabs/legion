@@ -93,7 +93,7 @@ private theorem trackedFleet {s : RuleRunner.State} {t : TimedFleet.State} {curs
     RuleRunner.Step (gapRules v) s p (.gap (.fleet e)) (captured s e t cursor p) := by
   have step : GapControls.Step v (cursor.withFleet s.fleet) p (.fleet e)
       ((cursor.withFleet s.fleet).afterFleet p t) := .native _ actual online (Or.inl guard)
-  have mode : s.keepsMode t := by
+  have mode : s.keepsModeAt (.gap (.fleet e)) t := by
     intro _ h
     rw [unattached] at h
     cases h
@@ -448,7 +448,7 @@ private theorem consumeSettledSnapshot (merge : OpaqueMerge.State) (faulty : Boo
     cases faulty <;> exact .receive gap rfl rfl
   have tracked : s.gap = some cursor := by cases faulty <;> rfl
   have unattached : s.modeIssue = none := by cases faulty <;> rfl
-  have mode : s.keepsMode gap.reconcile.fleet := by
+  have mode : s.keepsModeAt (.gap (.receive 6)) gap.reconcile.fleet := by
     intro _ present
     rw [unattached] at present
     cases present

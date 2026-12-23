@@ -29,7 +29,7 @@ theorem exactReconnectFork {s : RuleRunner.State} {cursor : GapControls.Cursor} 
       b.observed.issues issue ≠ (GapControls.Snapshot.read s.fleet).issues issue := by
   let source := cursor.withFleet s.fleet
   let event : GapControls.Event := .reconnect cursor.published
-  have keeps (f : TimedFleet.State) : s.keepsMode f := by
+  have keeps (f : TimedFleet.State) : s.keepsModeAt (.gap event) f := by
     intro i found
     rw [unattached] at found
     cases found
