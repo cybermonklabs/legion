@@ -60,19 +60,21 @@ for pair in "${envs[@]}"; do
   case "${pair%%=*}" in
     LEGION_TEST_PG_DSN|LEGION_E2E_PG_DSN|LEGION_GO_JOB_ARTIFACTS|LEGION_TEST_NATS_URL|LEGION_TEST_NATS_MONITOR_URL|LEGION_PREPUSH_STRACE|LEGION_TEST_NATS_IMAGE_HELPER)
       refuse 'runner-owned names: LEGION_TEST_PG_DSN LEGION_E2E_PG_DSN LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL LEGION_PREPUSH_STRACE LEGION_TEST_NATS_IMAGE_HELPER' ;;
+    LEGION_TEST_FIXTURE_*) refuse "runner-owned environment variable: ${pair%%=*}" ;;
   esac
 done
 root=$(cd "$here/../.." && pwd)
 # daemon_go_tools_tar <tar>: the Job's tools.tar: the checkout that makes REF's tree, the runner,
 # the reader of the bucket's shared copies, the port reporter the runner sources, and
-# daemon-go-job-envoy.py with the name lists, build tags, Bazel patterns and database skips it
-# reads, in their layout from the root. The Job runs these from the tar and not from REF, which may
+# the Bazel readers used for Go test selection and fixture setup, and the database skip checker,
+# in their layout from the root. The Job runs these from the tar and not from REF, which may
 # hold older copies or none.
 # lib/daemon-go-job.test.ts stages its runner and checkout with this function.
 daemon_go_tools_tar() {
   tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh report-port.sh \
     -C "$root" .github/scripts/go_name_lists.py .github/scripts/go_build_tags.py bazel/bazel_patterns.py \
-    scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh
+    scripts/e2e/lib/daemon-go-job-envoy.py scripts/e2e/lib/daemon-go-job-fixtures.py \
+    packages/envoy/scripts/database-skips.sh
 }
 # daemon_go_pg_stat_tests: the tests that the go_test_part targets of the BUILD.bazel text on stdin
 # run on //bazel/postgres:server_pg_stat, one a line: a target that sets
@@ -123,6 +125,10 @@ if [ -n "$patch" ]; then
   patch=$(realpath "$patch")
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" apply --cached "$patch" || refuse 'patch does not apply to the ref'
 fi
+daemon_module=''
+if daemon_mod=$(GIT_INDEX_FILE="$work/tree.index" git -C "$root" show ':packages/daemon/go.mod' 2>/dev/null); then
+  daemon_module=$(awk '$1 == "module" {gsub(/(^"|"$)/, "", $2); print $2; exit}' <<<"$daemon_mod")
+fi
 step_json='[]'
 for step in "${steps[@]}"; do
   [[ $step != *$'\n'* && $step != *$'\r'* && $step == *:*:* && ${step//[^:]/} == '::' ]] || refuse "invalid step: $step"
@@ -146,13 +152,22 @@ for step in "${steps[@]}"; do
   # CI runs its tests on: a step that names tests of both is split in two, the pg_stat tests
   # second, since one test binary reads one server. A package is read by its directory, with or
   # without a trailing slash, `.` being the module's own; a pattern names no one BUILD.bazel to read.
+  legion_fixtures=false
+  package_dirs=()
   for name in "${package_list[@]}"; do
     [[ $name != *...* ]] || refuse "invalid package in $step: $name is a pattern, so no BUILD.bazel says which server CI runs its tests on; name the packages"
+    case "$name" in
+      .|..|./*|../*) package_dir=$(realpath -ms --relative-to="$root" -- "$root/$dir/$name") ;;
+      /*) package_dir=$(realpath -ms --relative-to=/scratch/src -- "$name") ;;
+      *) package_dir=''
+        if [[ -n $daemon_module && ${name%/} = "$daemon_module/cmd/legion" ]]; then
+          package_dir=packages/daemon/cmd/legion
+        fi ;;
+    esac
+    [[ $package_dir != packages/daemon/cmd/legion ]] || legion_fixtures=true
+    package_dirs+=("${package_dir:-$dir/${name%/}}")
   done
-  pg_stat_tests=$(for name in "${package_list[@]}"; do
-    build=$dir/${name#./}
-    build=${build%/}
-    [ "$name" != . ] || build=$dir
+  pg_stat_tests=$(for build in "${package_dirs[@]}"; do
     if GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files --error-unmatch -- "$build/BUILD.bazel" >/dev/null 2>&1; then
       GIT_INDEX_FILE="$work/tree.index" git -C "$root" show ":$build/BUILD.bazel" || exit 1
     fi
@@ -160,8 +175,11 @@ for step in "${steps[@]}"; do
   pg_stat_tests=$(jq -Rsc '[splits("\n") | select(length > 0)]' <<<"$pg_stat_tests")
   # Linux caps one argument or environment string at 128 KiB (MAX_ARG_STRLEN), and the step list
   # of a whole package's tests passes it, so the list travels on stdin and in files, never as one.
-  step_json=$(printf '%s' "$tests" | jq -c -R --arg dir "$dir" --arg pkgs "$pkgs" --argjson pg_stat "$pg_stat_tests" --slurpfile list <(printf '%s' "$step_json") '
-    {dir:$dir, packages:($pkgs|split(","))} as $step | split(",") as $tests |
+  step_json=$(printf '%s' "$tests" | jq -c -R --arg dir "$dir" --arg pkgs "$pkgs" \
+    --argjson pg_stat "$pg_stat_tests" --argjson legion_fixtures "$legion_fixtures" \
+    --slurpfile list <(printf '%s' "$step_json") '
+    ({dir:$dir, packages:($pkgs|split(","))} |
+      if $legion_fixtures then . + {legion_fixtures:true} else . end) as $step | split(",") as $tests |
     $list[0] + (if $tests == ["*"] then
       [$step + {whole_package:true, tests:[], pg_stat_tests:$pg_stat}]
     else

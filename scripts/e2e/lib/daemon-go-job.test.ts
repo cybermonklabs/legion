@@ -181,6 +181,7 @@ function checkout(
     "daemon-go-job.yaml",
     "lib/daemon-go-job-run.sh",
     "lib/daemon-go-job-envoy.py",
+    "lib/daemon-go-job-fixtures.py",
     "lib/daemon-go-job-checkout.sh",
     "lib/daemon-go-job-shared.sh",
     "lib/report-port.sh",
@@ -432,6 +433,7 @@ test("the client refuses a runner-owned environment name", () => {
     ["LEGION_TEST_PG_DSN", "LEGION_TEST_PG_DSN"],
     ["LEGION_PREPUSH_STRACE", "LEGION_PREPUSH_STRACE"],
     ["LEGION_TEST_NATS_IMAGE_HELPER", "LEGION_TEST_NATS_IMAGE_HELPER"],
+    ["LEGION_TEST_FIXTURE_EXTRA", "LEGION_TEST_FIXTURE_EXTRA"],
   ]) {
     const result = run(
       "--ref",
@@ -4270,6 +4272,52 @@ test("a package named with a trailing slash or as . routes its pg_stat tests, an
   }
 });
 
+test("the client selects CLI fixtures for normalized package paths and imports", () => {
+  const dir = scratch();
+  const repo = checkout(dir, { "packages/daemon/cmd/legion/BUILD.bazel": "# no pg_stat tests\n" });
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "kubectl"), "#!/bin/sh\nprintf kueue.x-k8s.io/multikueue\n", {
+    mode: 0o755,
+  });
+  const out = join(dir, "out");
+  const result = client(
+    repo,
+    [
+      "--ref",
+      "HEAD",
+      "--session",
+      "abc",
+      "--dry-run",
+      "--out",
+      out,
+      "--step",
+      "packages/daemon:./internal/intake:TestFixture",
+      "--step",
+      "packages/daemon/:../daemon/cmd//legion/:TestFixture",
+      "--step",
+      "packages/envoy:example.test/daemon/cmd/legion:TestFixture",
+    ],
+    { LEGION_BUILD_JOB_SETTINGS: validSettings(dir), PATH: `${bin}:${process.env.PATH}` }
+  );
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(JSON.parse(readFileSync(join(out, "config.json"), "utf8")).steps).toEqual([
+    { dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestFixture"] },
+    {
+      dir: "packages/daemon",
+      packages: ["../daemon/cmd//legion/"],
+      tests: ["TestFixture"],
+      legion_fixtures: true,
+    },
+    {
+      dir: "packages/envoy",
+      packages: ["example.test/daemon/cmd/legion"],
+      tests: ["TestFixture"],
+      legion_fixtures: true,
+    },
+  ]);
+});
+
 test("the client routes a pg_stat step whose environment comes from dict() in the tested patch", () => {
   const dir = scratch();
   const buildFile = "packages/daemon/internal/admit/BUILD.bazel";
@@ -5612,7 +5660,7 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"T
   );
 });
 
-test("the runner sets the CLI fixture paths from the tested checkout's Bazel target", () => {
+function runLegionFixtureJob(scenario: string, value: string) {
   const dir = scratch();
   const bin = join(dir, "bin");
   const remote = join(dir, "remote");
@@ -5623,6 +5671,25 @@ test("the runner sets the CLI fixture paths from the tested checkout's Bazel tar
   const fixture = join(dir, "exec/bin/fixture");
   mkdirSync(dirname(fixture), { recursive: true });
   writeFileSync(fixture, "#!/bin/sh\nprintf 'test fixture\\n'\n", { mode: 0o755 });
+  const fixtureRule = JSON.stringify({
+    type: "RULE",
+    rule: {
+      name: "//packages/daemon/cmd/legion:legion_test",
+      ruleClass: "sh_test",
+      attribute: [
+        {
+          name: "env",
+          stringDictValue:
+            scenario === "empty"
+              ? []
+              : [
+                  { key: "LEGION_TEST_FIXTURE_BASE", value: "$(rlocationpath :new_fixture)" },
+                  { key: "LEGION_TEST_FIXTURE_EXTRA", value },
+                ],
+        },
+      ],
+    },
+  });
   writeFileSync(
     join(bin, "bazel"),
     `#!/bin/bash
@@ -5630,9 +5697,19 @@ set -eu
 [[ "$PWD" = "$REPO" ]]
 shift
 case "$1" in
-  query) echo '{"rule":{"attribute":[{"name":"env","stringDictValue":[{"key":"LEGION_TEST_FIXTURE_EXTRA","value":"$(rlocationpath :new_fixture)"}]}]}}' ;;
-  build) [[ "\${@: -1}" = //packages/daemon/cmd/legion:new_fixture ]]; echo built >> "$REPO/builds" ;;
-  cquery) printf '//packages/daemon/cmd/legion:new_fixture\\tbin/fixture\\n' ;;
+  query)
+    subject="\${@: -1}"
+    if [[ "$subject" = --query_file=* ]]; then subject=$(cat "\${subject#*=}"); fi
+    [[ "$subject" = //packages/daemon/cmd/legion:legion_test ]]
+    printf '%s\\n' "$FIXTURE_RULE" ;;
+  build)
+    if [[ "$SCENARIO" = build ]]; then echo 'fixture compilation failed' >&2; exit 1; fi
+    [[ "$*" = *"//packages/daemon/cmd/legion:new_fixture"* ]]
+    if [[ "$SCENARIO" = race ]]; then [[ " $* " = *" --config=race "* ]]; fi
+    echo built >> "$REPO/builds" ;;
+  cquery)
+    printf '@@//packages/daemon/cmd/legion:new_fixture\\tbin/fixture\\n'
+    if [[ "$SCENARIO" = ready || "$SCENARIO" = race ]]; then printf '@@//other/path:path\\tbin/fixture\\n'; fi ;;
   info) printf '%s\\n' "$EXEC_ROOT" ;;
   *) exit 3 ;;
 esac`,
@@ -5643,10 +5720,12 @@ esac`,
     `#!/bin/bash
 set -eu
 if [[ "$3" = mod ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
-if [[ "\${@: -1}" = ./internal/intake ]]; then
-  [[ -z "\${LEGION_TEST_FIXTURE_EXTRA-}" ]]
+echo ran >> "$REPO/go-tests"
+if [[ "\${@: -1}" = ./internal/intake || "$SCENARIO" = empty ]]; then
+  [[ -z "\${LEGION_TEST_FIXTURE_EXTRA-}\${LEGION_TEST_FIXTURE_BASE-}" ]]
 else
   [[ -x "\${LEGION_TEST_FIXTURE_EXTRA-}" && $("$LEGION_TEST_FIXTURE_EXTRA") = 'test fixture' ]]
+  [[ -x "\${LEGION_TEST_FIXTURE_BASE-}" && $("$LEGION_TEST_FIXTURE_BASE") = 'test fixture' ]]
 fi
 echo '{"Action":"pass","Package":"example.test/daemon","Test":"TestFixture"}'`,
     { mode: 0o755 }
@@ -5659,12 +5738,13 @@ echo '{"Action":"pass","Package":"example.test/daemon","Test":"TestFixture"}'`,
       ...postgresConfig,
       env: {},
       nats: false,
-      race: false,
+      race: scenario === "race",
       timeout: "60m",
-      steps: ["./cmd/legion", "./internal/intake", "./cmd/legion/"].map((pkg) => ({
+      steps: ["./internal/intake", "./cmd/legion", "./cmd/legion/"].map((pkg) => ({
         dir: "packages/daemon",
         packages: [pkg],
         tests: ["TestFixture"],
+        legion_fixtures: pkg !== "./internal/intake",
       })),
     })
   );
@@ -5678,16 +5758,54 @@ echo '{"Action":"pass","Package":"example.test/daemon","Test":"TestFixture"}'`,
         PATH: `${bin}:${process.env.PATH}`,
         REPO: repo,
         EXEC_ROOT: join(dir, "exec"),
+        FIXTURE_RULE: fixtureRule,
+        SCENARIO: scenario,
       },
       stdout: "pipe",
       stderr: "pipe",
     }
   );
+  return { result, repo, remote };
+}
+
+test.each([
+  ["ready", "$(rlocationpath //other/path)"],
+  ["race", "$(rlocationpath @//other/path:path)"],
+])(
+  "the runner sets the CLI fixture paths from the tested checkout's Bazel target (%s)",
+  (scenario, value) => {
+    const { result, repo, remote } = runLegionFixtureJob(scenario, value);
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
+      "1\tTestFixture\tPASS\t.\n2\tTestFixture\tPASS\t.\n3\tTestFixture\tPASS\t.\n"
+    );
+    expect(readFileSync(join(repo, "builds"), "utf8")).toBe("built\n");
+  }
+);
+
+test.each([
+  ["plural", "$(rlocationpaths :new_fixture)", "LEGION_TEST_FIXTURE_EXTRA"],
+  ["execpath", "$(execpath :new_fixture)", "LEGION_TEST_FIXTURE_EXTRA"],
+  ["missing", "$(rlocationpath :not_an_executable)", "LEGION_TEST_FIXTURE_EXTRA"],
+  ["build", "$(rlocationpath :new_fixture)", "fixture compilation failed"],
+] as const)(
+  "the runner stops before any tests on CLI fixture setup failure (%s)",
+  (scenario, value, message) => {
+    const { result, repo, remote } = runLegionFixtureJob(scenario, value);
+    expect(result.exitCode, result.stderr.toString()).toBe(3);
+    expect(result.stderr.toString()).toContain(message);
+    expect(result.stderr.toString()).toContain("cmd/legion fixture setup failed");
+    expect(existsSync(join(repo, "go-tests"))).toBe(false);
+    expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
+  }
+);
+
+test("the runner reports an empty CLI fixture inventory without building", () => {
+  const { result, repo, remote } = runLegionFixtureJob("empty", "");
   expect(result.exitCode, result.stderr.toString()).toBe(0);
-  expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
-    "1\tTestFixture\tPASS\t.\n2\tTestFixture\tPASS\t.\n3\tTestFixture\tPASS\t.\n"
-  );
-  expect(readFileSync(join(repo, "builds"), "utf8")).toBe("built\n");
+  expect(result.stderr.toString()).toContain("declares no LEGION_TEST_FIXTURE_ variables");
+  expect(existsSync(join(repo, "builds"))).toBe(false);
+  expect(existsSync(join(remote, "verdict.tsv"))).toBe(true);
 });
 
 test.each([

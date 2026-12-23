@@ -64,6 +64,7 @@ scripts/e2e/daemon-go-job.sh --ref HEAD \
 
 Repeat `--step` to run steps in order in one pod.
 Each step is `<module directory>:<comma-separated packages>:<comma-separated top-level test names>`.
+The module directory is relative to the repository root.
 A named step is one argument, which Linux caps at 128 KiB, so a longer explicit list must be split across steps.
 To run a whole package, use a quoted step such as `--step 'packages/envoy:./internal/dispatch/api:*'`.
 This form names one package, not a package pattern.
@@ -71,9 +72,14 @@ The Job reads the inventory of tests, fuzz seeds and examples that `go test -lis
 It does not run benchmarks.
 It uses the default Go build or the race build with `--race`; tests that need a target-specific build tag are not in that inventory.
 It records those names in `run.json` even if one does not produce a result.
-When a step includes `packages/daemon/cmd/legion`, the Job builds the executable fixtures declared by `//packages/daemon/cmd/legion:legion_test` with Bazel from the tested checkout.
-The Job builds them once and passes their absolute paths to Go for those steps.
-The directory is relative to the repository root.
+
+If any step includes `packages/daemon/cmd/legion`, the Job uses Bazel to build the fixtures declared by that checkout's `//packages/daemon/cmd/legion:legion_test`.
+It builds them once before any Go test step, and passes their absolute paths only to steps that include the command package.
+An unreadable fixture declaration, a missing executable, or a failed fixture build stops the Job before the first step, with no test verdict.
+The fixture build leaves the tested checkout's Bazel lockfile unchanged.
+`--race` builds the fixtures with Bazel's race configuration as well as running the Go tests with the race detector.
+A cold fixture build takes about two to three minutes and can download Bazel dependencies, including its Go toolchain and external repositories, separately from the Go module cache staged by the client.
+
 The Job runs the checkout script and the runner (`lib/daemon-go-job-run.sh`) from the client's tree, not from the commit under test.
 The Job reads its staged inputs from the build bucket.
 A test that reads a file of another commit can still fetch it from GitHub.
@@ -130,9 +136,11 @@ A server that does not build stops the client with exit 2 before it uploads the 
 `--env LEGION_NAME=value` exports a value to each step and records it in `run.json`.
 Do not pass credentials through `--env`.
 The values are stored in the Job specification, the bucket's input `config.json` and `run.json`, and the output directory's `job.yaml`, `config.json` and `run.json`.
-The runner owns `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL`, `LEGION_PREPUSH_STRACE` and `LEGION_TEST_NATS_IMAGE_HELPER`; `--env` refuses those names.
+The runner owns `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL`, `LEGION_PREPUSH_STRACE`, `LEGION_TEST_NATS_IMAGE_HELPER` and every variable starting with `LEGION_TEST_FIXTURE_`; `--env` refuses those names.
 Tests may write files to `LEGION_GO_JOB_ARTIFACTS` for collection.
 `--image` selects a worker image by digest.
+A custom image for a `cmd/legion` step must provide Bazel for the tested checkout's `.bazelversion`.
+The default image uses its preinstalled Bazel rather than downloading Bazel itself.
 `--timeout` sets the Go test timeout for each package's test binary (default `60m`).
 `--deadline` sets the Job deadline in seconds (default `7200`).
 The client waits at most the Job deadline plus `LEGION_DAEMON_GO_JOB_WAIT_SLACK` seconds, including queue time.
@@ -145,6 +153,8 @@ The client does not forward this setting to the Job.
 `--cpu`, `--memory` and `--disk` set the test container's requests and limits.
 The defaults are `8`, `32Gi` and `20Gi`.
 `--disk` is the container's ephemeral storage, in whole GiB from `3Gi` to `9999Gi`; the `/scratch` volume gets it less 2 GiB.
+The Bazel output base and download cache for CLI fixtures also use scratch space.
+Raise `--disk` if a job that builds the fixtures exhausts its ephemeral storage.
 The defaults come from the runs that took them, 2026-12-14 to 2026-12-20.
 Disk is their largest use, 17.6 GiB, plus a tenth, rounded up to a whole GiB.
 Memory is the pod's high-water mark: without `--race` it reached 28.6 GiB, which plus a tenth gives 32 GiB.
