@@ -66,7 +66,7 @@ theorem trackedWorkerUsesJointWindow {s t : RuleRunner.State} {cursor : GapContr
       change (if decide (id = id ∧ key.issue = key.issue ∧ s.fleet.starts id = none) &&
           (t.fleet.starts id).any (fun start => decide (start.key = key)) then
         ((NativeDrain.world s.fleet).dispatch.issues key.issue).map
-          (fun x => ⟨id, .start, NativeDrain.issueMode x, x.modeEpoch⟩) else none) = _
+          (fun x => (⟨id, .start, NativeDrain.issueMode x, x.modeEpoch⟩ : OpaqueModeDrain.Effect)) else none) = _
       simp [missing, wrote, found]
     have captures : s.native.drain.permitsFleet s.fleet (.worker key id) t.fleet .original := by
       simpa only [RuleRunner.Rules.permitsDrainGap, RuleRunner.Rules.permitsDrainFleet, configured] using drain
@@ -79,7 +79,11 @@ private theorem crashedRequiresControl (s : RuleRunner.State) (issue : IssueId)
   intro missing
   unfold NativeDrain.State.ledger at crashed
   rw [missing] at crashed
-  cases (NativeDrain.world s.fleet).dispatch.issues issue <;> cases crashed
+  have running : ((((NativeDrain.world s.fleet).dispatch.issues issue).map (fun x =>
+      ({ phase := .active (NativeDrain.issueMode x), epoch := x.modeEpoch } : NativeDrain.Control))).getD {}).process
+      = .running := by
+    cases (NativeDrain.world s.fleet).dispatch.issues issue <;> rfl
+  exact (by decide : OpaqueModeDrain.Process.running ≠ .crashed) (running.symm.trans crashed)
 
 /-- A real tracked send of an already-written ticket needs the same two
 services. In the untracked-effect arm, a crashed ledger itself supplies the

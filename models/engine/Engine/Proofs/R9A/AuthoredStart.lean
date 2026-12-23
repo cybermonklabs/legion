@@ -63,8 +63,8 @@ private theorem ownsGap {s t : RuleRunner.State} {p label key id role limits}
     (configured : s.native.limits = some limits) (launch : StartEvent label key id role)
     (step : RuleRunner.Step Original s p (.gap (.fleet label)) t) : OwnsLaunch s key id role := by
   cases step
-  have allowed : Original.permitsNativeGap s (.fleet label) _ := by assumption
-  apply nativeOwns configured launch
+  obtain ⟨next, allowed⟩ : ∃ next, Original.permitsNativeGap s (.fleet label) next := ⟨_, by assumption⟩
+  apply nativeOwns (t := next) configured launch
   simpa only [RuleRunner.Rules.permitsNativeGap, configured] using allowed
 
 private theorem ownedAtLabel (r : Runner Original) (n : Nat) {label key id role limits}

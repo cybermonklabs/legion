@@ -148,7 +148,20 @@ theorem activeReleaseHasActor (r : Runner Original) (boot : Boots r) (n episode 
 private theorem changedReleaseKeepsMode {rules : Rules} {s t : RuleRunner.State} {p event}
     (move : RuleRunner.Step rules s p event t) (changed : (fleet t).release ≠ (fleet s).release) :
     t.keepsMode t.fleet := by
-  cases move <;> first | assumption | exact (changed rfl).elim
+  cases move <;> first | assumption | exact (changed rfl).elim | skip
+  case fleet =>
+    expose_names
+    cases e <;> try exact keepsMode
+    cases move
+    cases ‹TimedFleet.Step _ _ .tick _›
+    exact (changed rfl).elim
+  case gap =>
+    expose_names
+    cases e <;> try exact keepsMode
+    cases ‹TimedFleet.Event› <;> try exact keepsMode
+    cases move
+    cases ‹TimedFleet.Step _ _ .tick _›
+    exact (changed rfl).elim
 
 /-- The actual begin edge establishes the mode frame used by subsequent handlers. -/
 theorem activeReleaseKeepsMode (r : Runner Original) (boot : Boots r) (n episode : Nat)

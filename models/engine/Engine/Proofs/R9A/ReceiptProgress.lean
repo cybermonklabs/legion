@@ -33,7 +33,7 @@ private theorem modeFromAnyIssue {rules : Rules} {s t : RuleRunner.State} {p e}
       have checked := keepsMode i attached
       have notTick : (RuleRunner.Event.fleet e).isFleetTick = false := by
         cases e <;> first | rfl | contradiction
-      simpa only [notTick, Bool.false_eq_true, if_false] using checked
+      simpa only [notTick, Bool.false_eq_true, ite_false] using checked
   case gap =>
     expose_names
     by_cases tick : e = .fleet .tick
@@ -54,7 +54,7 @@ private theorem modeFromAnyIssue {rules : Rules} {s t : RuleRunner.State} {p e}
       have notTick : (RuleRunner.Event.gap e).isFleetTick = false := by
         cases e <;> try rfl
         cases ‹TimedFleet.Event› <;> first | rfl | contradiction
-      simpa only [notTick, Bool.false_eq_true, if_false] using checked
+      simpa only [notTick, Bool.false_eq_true, ite_false] using checked
   case mode =>
     expose_names
     intro _

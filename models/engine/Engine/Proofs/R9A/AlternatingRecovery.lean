@@ -22,7 +22,7 @@ private theorem addTracking {s t : RuleRunner.State} {p e}
     (knownNative : ∀ u, AdmissionControls.DispatchObservation s.fleet e u → False) :
     RuleRunner.Step Original (tracked s cursor) p (.gap (.fleet e)) (tracked t (published cursor p)) := by
   have lift {next : TimedFleet.State} (took : TimedFleet.Step s.fleet p e next)
-      (keeps : s.keepsMode next) (native : Original.permitsNativeFleet s e next)
+      (keeps : s.keepsModeAt (.fleet e) next) (native : Original.permitsNativeFleet s e next)
       (drain : Original.permitsDrainFleet s e next) :
       RuleRunner.Step Original (tracked s cursor) p (.gap (.fleet e))
         (tracked { s with fleet := next, native := s.native.captureFleet s.fleet e next } (published cursor p)) := by
@@ -33,12 +33,17 @@ private theorem addTracking {s t : RuleRunner.State} {p e}
     | none => simp [cfg] at configured
     | some limits =>
       have nn : Original.permitsNativeGap (tracked s cursor) (.fleet e) next := by
-        simpa only [RuleRunner.Rules.permitsNativeGap, RuleRunner.Rules.permitsNativeFleet,
-          RuleRunner.Rules.permitsCompetingStart, RuleRunner.Rules.permitsReleaseBegin,
-          RuleRunner.State.protectedReady, RuleRunner.State.validReady, tracked, cfg] using native
+        simp only [RuleRunner.Rules.permitsNativeGap, tracked, cfg]
+        cases e <;> try exact native
+        all_goals
+          cases ‹Fleet.Action› <;> try exact native
+          all_goals
+            cases ‹Engine.V7.Action› <;> try exact native
+            all_goals cases ‹Engine.V6.Event› <;> exact native
       have dd : Original.permitsDrainGap (tracked s cursor) (.fleet e) next := by
         simpa only [RuleRunner.Rules.permitsDrainGap, RuleRunner.Rules.permitsDrainFleet, tracked, cfg] using drain
-      have mode : (tracked s cursor).keepsMode (gap.afterFleet p next).fleet := keeps
+      have mode : (tracked s cursor).keepsModeAt (.gap (.fleet e)) (gap.afterFleet p next).fleet := by
+        cases e <;> exact keeps
       simpa [tracked, published, gap, GapControls.State.afterFleet, GapControls.State.cursor,
         GapControls.Cursor.withFleet, RuleRunner.NativeState.captureGap, cfg] using
         (RuleRunner.Step.gap (tracked s cursor) (e := .fleet e) (t := gap.afterFleet p next)
@@ -47,12 +52,13 @@ private theorem addTracking {s t : RuleRunner.State} {p e}
   | fleet => exact lift (Audit.originalStep (by assumption)) (by assumption) (by assumption) (by assumption)
   | admission =>
     cases ‹AdmissionControls.MoveWith _ _ _ _ _› with
-    | native actual => exact lift actual (by assumption) (by assumption) (by assumption)
+    | native actual => exact lift actual (RuleRunner.State.keepsModeAtOfKeepsMode (by assumption))
+        (by assumption) (by assumption)
     | observed o => exact (knownNative _ o).elim
     | _ => contradiction
   | parent =>
     rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with actual | ⟨_, o⟩
-    · exact lift actual (by assumption) (by assumption) (by assumption)
+    · exact lift actual (RuleRunner.State.keepsModeAtOfKeepsMode (by assumption)) (by assumption) (by assumption)
     · exact (knownNative _ o).elim
 
 private theorem addTrackingEligibility {s t : RuleRunner.State} {verdict}
@@ -120,7 +126,7 @@ private theorem trackedDaemon {s : RuleRunner.State} {cursor e next}
     simpa [trackedFleet, gap, GapControls.State.cursor, GapControls.Cursor.withFleet, GapControls.State.afterFleet,
       RuleRunner.NativeState.captureGap, limits] using
       (RuleRunner.Step.gap s (e := .fleet e) (t := gap.afterFleet .daemon next)
-        tracks actual keep (Or.inl rfl) nn dd)
+        tracks actual (RuleRunner.State.keepsModeAtOfKeepsMode keep) (Or.inl rfl) nn dd)
 
 private def paused (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := atGrant merge
@@ -183,13 +189,15 @@ private theorem disconnectEdge {s : RuleRunner.State} {c : GapControls.Cursor}
     (found : s.gap = some c) (unattached : s.modeIssue = none) (up : c.connected = true) :
     RuleRunner.Step Original s .daemon (.gap .disconnect) (disconnected s c) := by
   obtain ⟨native, drain⟩ := gapRepairGuard (s := s) (Or.inl rfl)
-  exact .gap s found (.disconnect _ up) (by simp [RuleRunner.State.keepsMode, unattached]) trivial native drain
+  exact .gap s found (.disconnect _ up)
+    (RuleRunner.State.keepsModeAtOfKeepsMode (by simp [RuleRunner.State.keepsMode, unattached])) trivial native drain
 
 private theorem reconnectEdge {s : RuleRunner.State} {c : GapControls.Cursor}
     (found : s.gap = some c) (unattached : s.modeIssue = none) (down : c.connected = false) :
     RuleRunner.Step Original s .daemon (.gap (.reconnect c.published)) (reconnected s c) := by
   obtain ⟨native, drain⟩ := gapRepairGuard (s := s) (Or.inr ⟨c.published, rfl⟩)
-  exact .gap s found (.reconnect _ (Or.inl down)) (by simp [RuleRunner.State.keepsMode, unattached]) trivial native drain
+  exact .gap s found (.reconnect _ (Or.inl down))
+    (RuleRunner.State.keepsModeAtOfKeepsMode (by simp [RuleRunner.State.keepsMode, unattached])) trivial native drain
 
 private def processState (s : RuleRunner.State) (process : OpaqueModeDrain.Process) : RuleRunner.State :=
   let control := { (s.native.drain.ledger s.fleet 0).toControl with process }
@@ -236,6 +244,7 @@ private theorem offlineNotJoint {s : RuleRunner.State} {c : GapControls.Cursor}
     (found : s.gap = some c) (down : c.connected = false) : ¬ jointlyUp s :=
   fun up => Bool.noConfusion (down.symm.trans (up.1 c found))
 
+set_option maxHeartbeats 800000 in
 /-- A real configured release gap admits production-shaped alternating
 disconnect/reconnect/crash/boot edges without any joint launch window. -/
 theorem trackedReleaseAlternation (merge : OpaqueMerge.State) :
@@ -421,10 +430,10 @@ private def nextOffline (w : OfflineWindow) : OfflineWindow where
     simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put]
   active := by
     change (((lostState w).native.drain.setControl 0 _).ledger _ 0).phase = .active .a2
-    simpa only [NativeDrain.State.ledger, NativeDrain.State.setControl, put, ite_true] using (lostMode w).1
+    exact (lostMode w).1
   epoch := by
     change (((lostState w).native.drain.setControl 0 _).ledger _ 0).epoch = 0
-    simpa only [NativeDrain.State.ledger, NativeDrain.State.setControl, put, ite_true] using (lostMode w).2
+    exact (lostMode w).2
   others := fun i other => by
     change (put (lostState w).native.drain.control 0 _) i = none
     simpa [put, other] using
@@ -1030,7 +1039,8 @@ theorem alternatingSenderServices (merge : OpaqueMerge.State) (p : Part) (action
   cases step <;> first
   | exact (blocked _ (by assumption) (by assumption)).elim
   | (have absent := settledAtGrant ‹RuleRunner.RequestRef›
-     exact (Option.noConfusion (absent.symm.trans ‹grantRead.offered _ = some ()›) : False).elim)
+     have impossible : none = some () := absent.symm.trans ‹grantRead.offered _ = some ()›
+     cases impossible)
 
 theorem alternatingDutyServices (merge : OpaqueMerge.State) (duty : NativeDuties.Duty) (id : SessionId) :
     DutyService (alternatingSettledTail merge) duty id := by
