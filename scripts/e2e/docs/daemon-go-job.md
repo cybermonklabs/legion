@@ -76,16 +76,21 @@ The directory is relative to the repository root; optional `.` and empty path co
 Before the steps run, the Job reads the Go test rules of those packages in the tested checkout.
 It builds the declared standalone fixtures for the `legion`, `dispatch`, and `quality` commands, the stock GitHub CLI programs, and the pinned database programs for `ompsessions`.
 The Job passes `--config=race` to Bazel for a `--race` Job.
-It sets the fixture variables for the steps that use them, unless the caller sets those variables with `--env`.
-If the Job cannot supply a fixture, it still runs the tests. It writes one notice to the client output and to `step-<n>.stderr.log` for the affected steps.
+It sets fixture variables for the steps that use them, unless the caller sets a `LEGION_` fixture variable with `--env`.
+If the Job cannot supply a fixture, it still runs the tests.
+It writes one notice to the client output and to `step-<n>.stderr.log` for the affected steps.
 For a tested branch, the Job supplies the merge base with its fetched `origin/main` to the migration fixture, as `.github/scripts/edited-migrations-base.sh` does for a branch dispatch.
 A commit already on main has no change base unless the caller sets `LEGION_BASE_SHA`.
 The Job does not run a test if all its selected Bazel targets require Docker, an unprivileged user namespace, or a service the Job does not provide.
 It uses the targets' `requires-docker` and `requires-userns` tags and their declared Bazel service labels.
 The Job provides the `postgres` and `postgres_pg_stat` services.
 It also provides the ordinary NATS services unless you pass `--no-nats`.
-It does not provide event-store NATS or ClickHouse.
+It does not provide `postgres_bun`, `seaweedfs`, `nats_event_store`, `clickhouse`, `clickhouse_claims`, `clickhouse_replicas`, or `clickhouse_volume`.
+On the current Bazel targets, all tests in `packages/daemon/internal/answer` and `packages/envoy/internal/dispatch/files` are CI only because those targets require `postgres_bun` and `seaweedfs`, respectively.
+This includes pure tests when their only target declares one of those services.
+Older checkouts whose NATS grant target declares `requires-docker` also report those tests as CI only.
 The client prints `CI only, not run here` with the test name and what the Job lacks.
+If selection fails for a step, the Job names that step in the client output and runs all its requested tests.
 The Job runs the checkout script and the runner (`lib/daemon-go-job-run.sh`) from the client's tree, not from the commit under test.
 The Job reads its staged inputs from the build bucket.
 A test that reads a file of another commit can still fetch it from GitHub.
@@ -207,7 +212,8 @@ The Job still reports skipped tests and counts skipped subtests, but a skipped s
 
 The runner reads the top-level test events from `go test -json`.
 For a named step, the runner reports the worst result among packages that emitted an event: fail, then skip, then pass.
-A name with no terminal event is missing unless it was CI-only. `verdict.tsv` records those names as `NOT_RUN`.
+A name with no terminal event is missing unless it was CI-only.
+`verdict.tsv` records CI-only names as `NOT_RUN`.
 A whole-package step requires one terminal result per inventoried test from Go's own package import path, except tests recorded as CI-only in `run.json`.
 An empty whole-package inventory or an extra, duplicate, or wrong-package result stops the Job without a verdict.
 The client checks the returned step and inventory before writing `verdict.tsv` to the output directory.

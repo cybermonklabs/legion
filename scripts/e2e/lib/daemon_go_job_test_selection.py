@@ -5,7 +5,7 @@ from functools import cache
 from pathlib import Path
 
 from bazel_patterns import flag_value, path_of
-from go_name_lists import go_code_only, go_tests, matched, problems, tests_of
+from go_name_lists import go_code_only, go_tests, problems, select_go_names, tests_of
 from targets import JOB_HOST_NEEDS
 
 CI_ONLY = set(JOB_HOST_NEEDS)
@@ -21,13 +21,12 @@ def tests_in_source(path):
 
 
 def missing_requirements(graph, label, provided):
-    missing = CI_ONLY.intersection(graph.values(label, "tags"))
+    tags = CI_ONLY.intersection(graph.values(label, "tags"))
     service = label
     if graph.rules[label].kind == "timed_service_test":
         service, = graph.values(label, "service")
-    if graph.rules[service].kind == "service_test":
-        missing.update(set(graph.values(service, "services")) - provided)
-    return missing
+    services = set(graph.values(service, "services")) - provided if graph.rules[service].kind == "service_test" else set()
+    return {"tags": sorted(tags), "services": sorted(services)}
 
 
 def selectors(graph, *, nats):
@@ -35,7 +34,7 @@ def selectors(graph, *, nats):
     by_package = defaultdict(list)
     tests = go_tests(graph=graph)
     missing = {label: missing_requirements(graph, label, provided) for label in tests}
-    affected = {test.package for label, test in tests.items() if missing[label]}
+    affected = {test.package for label, test in tests.items() if any(missing[label].values())}
     for label, test in tests.items():
         if test.package not in affected:
             continue
@@ -46,7 +45,7 @@ def selectors(graph, *, nats):
         try:
             declared = sorted(set().union(*(tests_in_source(path) for path in sources if path is not None)))
         except OSError:
-            if missing[label]:
+            if any(missing[label].values()):
                 continue
             declared = None
         by_package[f"//{test.package}"].append({
@@ -54,7 +53,7 @@ def selectors(graph, *, nats):
             "run": flag_value(test.args, "-test.run"),
             "skip": flag_value(test.args, "-test.skip"),
             "tests": declared,
-            "requires": sorted(missing[label]),
+            "requires": missing[label],
         })
     if problems:
         raise ValueError("; ".join(problems))
@@ -69,11 +68,8 @@ def select(routes, names):
         runnable, denied = set(), defaultdict(list)
         for rule in rules:
             selected = candidates if rule["tests"] is None else candidates.intersection(rule["tests"])
-            if rule["run"]:
-                selected = matched(rule["run"], selected)
-            if rule["skip"]:
-                selected = selected - matched(rule["skip"], selected)
-            if rule["requires"]:
+            selected = select_go_names(selected, rule["run"], rule["skip"])
+            if any(rule["requires"].values()):
                 for test in selected:
                     denied[test].append({"label": rule["label"], "requires": rule["requires"]})
             else:

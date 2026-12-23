@@ -585,10 +585,13 @@ done <<<"$check_steps"
 jq -r '.fixture_notice // empty' "$out/run.json"
 jq -r '
   (.ci_only // [])[] |
-  ([.targets[].requires[]] | unique |
-    map(if . == "requires-docker" then "Docker"
-        elif . == "requires-userns" then "an unprivileged user namespace"
-        else "the Bazel service \(.)" end) | join(" and ")) as $need |
+  ([
+    (.targets[].requires.tags[] |
+      if . == "requires-docker" then "Docker"
+      elif . == "requires-userns" then "an unprivileged user namespace"
+      else "the Bazel tag \(.)" end),
+    (.targets[].requires.services[] | "the Bazel service \(.)")
+  ] | unique | join(" and ")) as $need |
   "CI only, not run here: \(.test) in \(.package). This Job lacks \($need)."
 ' "$out/run.json"
 ci_only_count=$(jq '(.ci_only // []) | length' "$out/run.json")
@@ -598,8 +601,7 @@ while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   subtest_key=$number:$name
   printf 'RESULT %s %s packages=%s skipped_subtests=%s\n' "$name" "${job_verdict,,}" "$packages" "${subtest_skips[$subtest_key]:-0}"
   case "$job_verdict" in
-    PASS) ;;
-    NOT_RUN) [ "$result" != 0 ] || result=4 ;;
+    PASS|NOT_RUN) ;;
     SKIP)
       if [[ ${checked_envoy_steps[$number]:-} ]]; then
         [[ ${envoy_skips[$subtest_key]:-} ]] || { echo "step $number: no Envoy skip detail for $name" >&2; exit 3; }

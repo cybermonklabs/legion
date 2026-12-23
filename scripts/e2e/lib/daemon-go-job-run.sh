@@ -201,10 +201,10 @@ daemon_go_module_downloads() {
 }
 
 daemon_go_fixtures() {
-  local directory=$1 config=$2
+  local directory=$1 config=$2 daemon_helper=${3:-}
   mkdir -p "$directory" || return
   if ! env -u OUTPUT -u INPUT python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
-    "$directory" "$config" >"$directory/stderr" 2>&1; then
+    "$directory" "$config" "$daemon_helper" >"$directory/stderr" 2>&1; then
     printf '%s\n' 'The Job could not prepare the test fixtures. It still runs the tests.' >"$directory/notice"
     : >"$directory/setup_failed"
   fi
@@ -212,10 +212,13 @@ daemon_go_fixtures() {
 }
 
 daemon_go_select_tests() {
-  local routes=$1 names=$2 step=$3 errors=$4
-  if [ -f "$routes" ] && env -u OUTPUT -u INPUT python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
-    --select "$routes" <<<"$names" 2>>"$errors"; then
-    return 0
+  local routes=$1 names=$2 step=$3 errors=$4 notice=$5 n=$6
+  if [ -f "$routes" ]; then
+    if env -u OUTPUT -u INPUT python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
+      --select "$routes" <<<"$names" 2>>"$errors"; then
+      return 0
+    fi
+    printf 'CI-only test selection failed for step %s. The Job runs every requested test in that step instead.\n' "$n" >>"$notice" || return 3
   fi
   jq -c --slurpfile names <(printf '%s' "$names") \
     '{groups: [{packages: .packages, tests: $names[0]}], ci_only: {}}' <<<"$step"
@@ -271,9 +274,9 @@ daemon_go_main() {
     package_parallel=(-p 1)
     daemon_go_nats_server "$scratch/bin" "$config" || return 3
     if jq -e 'any(.steps[]; .dir == "packages/daemon")' "$config" >/dev/null; then
-      install -m 0755 "$(dirname "$0")/daemon-go-nats-image.py" "$scratch/bin/natsimage" || return 3
-      export JOB_NATS_SERVER="$scratch/bin/nats-server"
       daemon_helper="$scratch/bin/natsimage"
+      install -m 0755 "$(dirname "$0")/daemon-go-nats-image.py" "$daemon_helper" || return 3
+      export JOB_NATS_SERVER="$scratch/bin/nats-server"
     fi
     : >"$out/nats.log"
     "$scratch/bin/nats-server" -js -a 127.0.0.1 -p -1 -m -1 -sd "$scratch/nats" >>"$out/nats.log" 2>&1 &
@@ -309,13 +312,13 @@ daemon_go_main() {
   : >"$actual_skips"
   : >"$database_checks"
   : >"$actual_ci_only"
-  daemon_go_fixtures "$fixtures_dir" "$config" || true
+  daemon_go_fixtures "$fixtures_dir" "$config" "$daemon_helper" || true
   while IFS= read -r step; do
     n=$((n + 1))
     dir=$(jq -r '.dir' <<<"$step")
     runfiles=()
     if [ "$dir" = packages/daemon ] && [ -n "$daemon_helper" ]; then
-      runfiles=("RUNFILES_DIR=$scratch/bin" "LEGION_TEST_NATS_IMAGE_HELPER=$daemon_helper")
+      runfiles=("RUNFILES_DIR=${daemon_helper%/*}" "LEGION_TEST_NATS_IMAGE_HELPER=${daemon_helper##*/}")
     elif [ "$dir" != packages/daemon ] && [ -n "$go_helper" ]; then
       runfiles=("LEGION_TEST_NATS_IMAGE_HELPER=$go_helper")
     fi
@@ -330,7 +333,6 @@ daemon_go_main() {
     : >"$errors"
     if [ -f "$fixtures_dir/$n.env" ]; then
       mapfile -d '' -t fixture_env <"$fixtures_dir/$n.env"
-      # The NATS helper has an absolute path. Bazel fixtures may need a different runfiles root.
       runfiles+=("${fixture_env[@]}")
       cat "$fixtures_dir/stderr" >>"$errors"
     elif [ -f "$fixtures_dir/setup_failed" ]; then
@@ -363,7 +365,8 @@ daemon_go_main() {
       import_path=$(jq -r '.package' <<<"$inventory")
       names=$(jq -c '.names' <<<"$inventory")
     fi
-    selection=$(daemon_go_select_tests "$fixtures_dir/$n.routes" "$names" "$step" "$errors") || return 3
+    selection=$(daemon_go_select_tests "$fixtures_dir/$n.routes" "$names" "$step" "$errors" \
+      "$fixtures_dir/notice" "$n") || return 3
     ci_only=$(jq -c '.ci_only' <<<"$selection")
     printf '%s\n' "$ci_only" >>"$actual_ci_only"
     runnable_names=$(jq -c '[.groups[].tests[]] | unique' <<<"$selection")
