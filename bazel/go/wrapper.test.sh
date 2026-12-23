@@ -22,6 +22,7 @@ SH
 cat > "$work/check" <<'SH'
 #!/usr/bin/env bash
 touch "$WRAPPER_TEST_WORK/check-ran"
+exit "${WRAPPER_CHECK_STATUS:-0}"
 SH
 cat > "$work/late-inner" <<'SH'
 #!/usr/bin/env bash
@@ -68,3 +69,12 @@ cmp "$work/expected" "$work/out"
 cmp "$work/expected" "$work/outputs/inner.log"
 [ "$(cat "$work/child")" = child-term ]
 [ ! -e "$work/check-ran" ]
+
+for want in 0 7; do
+  rm -f "$work/check-ran"
+  status=0
+  TEST_TIMEOUT=30 WRAPPER_CHECK_STATUS=$want TEST_UNDECLARED_OUTPUTS_DIR=$work/outputs \
+    "$wrapper" --check "$work/check" "$work/inner" || status=$?
+  [ -f "$work/check-ran" ]
+  [ "$status" = "$want" ]
+done

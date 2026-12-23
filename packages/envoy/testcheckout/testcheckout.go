@@ -9,10 +9,9 @@
 // real files with-tools.sh copies the target's declared files into when the target names the
 // source_tree tool (bazel/tools/defs.bzl), joined with the package of the test target Bazel runs
 // ($TEST_TARGET). Such a target runs in the sandbox, and a file it does not declare is absent from
-// the tree. A target that names no source_tree reads the live checkout instead: the directory of
-// the checkout's .bazelversion, which every test's runfiles link to (//:bazel_pins). Every Envoy
-// target that reads its sources names source_tree; the daemon's targets that still read the
-// checkout run outside the sandbox until they do. A copy of the test binary the test starts
+// the tree. A target that names no source_tree resolves this library's source file in the
+// runfiles to find the live checkout. Targets that read that checkout run outside the sandbox.
+// A copy of the test binary the test starts
 // inherits the variables, wherever it runs.
 package testcheckout
 
@@ -75,11 +74,11 @@ func Find() (string, error) {
 		return filepath.Join(tree, strings.TrimPrefix(pkg, "//")), nil
 	}
 	root := filepath.Join(srcdir, workspace)
-	pins, err := filepath.EvalSymlinks(filepath.Join(root, ".bazelversion"))
+	anchor, err := filepath.EvalSymlinks(filepath.Join(root, "packages/envoy/testcheckout/testcheckout.go"))
 	if err != nil {
 		return "", fmt.Errorf("%s names no source_tree tool and its runfiles %s link to no checkout: %w", target, root, err)
 	}
-	return filepath.Join(filepath.Dir(pins), strings.TrimPrefix(pkg, "//")), nil
+	return filepath.Join(filepath.Dir(anchor), "../../..", strings.TrimPrefix(pkg, "//")), nil
 }
 
 // Runfile is path as a file in a test's runfiles tree: path unchanged when it is absolute (under

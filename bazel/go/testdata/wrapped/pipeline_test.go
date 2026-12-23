@@ -45,8 +45,10 @@ func TestTools(t *testing.T) {
 			t.Fatalf("inherited user env = %q, want %q", got, want)
 		}
 	}
-	// The real post-test checker requires this line in the inner's retained output.
-	println("declared tool and user env reached the inner")
+	proof := filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "declared-tool")
+	if err := os.WriteFile(proof, []byte("ok"), 0600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestNoTools(t *testing.T) {
@@ -83,7 +85,6 @@ func TestFixedServiceVariables(t *testing.T) {
 	}
 }
 
-// TestDocker starts an image with pulling disabled.
 func TestDocker(t *testing.T) {
 	userEnv(t)
 	if got := os.Getenv("TESTCONTAINERS_RYUK_DISABLED"); got != "true" {
@@ -98,7 +99,6 @@ func TestDocker(t *testing.T) {
 	}
 }
 
-// TestFullDeadline verifies that the wrapper supplies the Go runner's timeout before execution.
 func TestFullDeadline(t *testing.T) {
 	userEnv(t)
 	if got := os.Getenv("TEST_TIMEOUT"); got != "45" {
@@ -117,7 +117,6 @@ func TestServicesTools(t *testing.T) {
 	}
 }
 
-// TestServicesDocker exercises the container and PostgreSQL in the same wrapper.
 func TestServicesDocker(t *testing.T) {
 	TestDocker(t)
 	requirePostgres(t)
@@ -138,7 +137,6 @@ func requirePostgres(t *testing.T) {
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	// PostgreSQL SSLRequest: eight bytes, with request code 80877103.
 	if _, err := conn.Write([]byte{0, 0, 0, 8, 4, 210, 22, 47}); err != nil {
 		t.Fatal(err)
 	}
