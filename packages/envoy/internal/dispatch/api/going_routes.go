@@ -415,6 +415,20 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := request.ID
+	author := request.Author
+	login := author.Kind + ":" + author.ID
+	switch {
+	case author.Kind == "user":
+		login = model.CanonicalLogin(author.ID)
+	case author.Owner != nil:
+		login = model.CanonicalLogin(*author.Owner)
+	}
+	release, refusal := s.goingReaders.admit(id, login)
+	if refusal != "" {
+		writeError(w, r, apicode.GoingRunReadersFull, refusal)
+		return
+	}
+	defer release()
 	after := goingResumeFrom(r)
 
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -429,12 +443,16 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	if soonest := s.clock().Now().Add(goingStreamGrace); until.Before(soonest) {
 		until = soonest
 	}
-	ctx, done := s.clock().WithDeadline(r.Context(), until)
+	reading, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	stopShutdown := context.AfterFunc(s.lifetime, cancel)
+	defer stopShutdown()
+	ctx, done := s.clock().WithDeadline(reading, until)
 	defer done()
 	polls := cmp.Or[clock.Clock](s.deps.GoingStreamPollClock, clock.Real())
 	for {
 		frames, state, err := s.readGoingStream(ctx, id, after)
-		if err != nil {
+		if err != nil || ctx.Err() != nil {
 			return
 		}
 		if state.Withdrawn {

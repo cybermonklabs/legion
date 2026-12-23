@@ -21,7 +21,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"nothing. Any pod serves it, since the frames are rows: a run that stored no ending a second past its "+
 			"ends_at is ended by the reader itself, with the error %s. A run whose window ends while no model call waits on a "+
 			"reply, such as one whose call the model's capacity could not fit into the time left, ends with the "+
-			"error %s, Dispatch too busy to finish it. A server that shuts down ends its outstanding cards with %s. "+
+			"error %s, Dispatch too busy to finish it. A server that shuts down ends cards it runs with %s and closes its readers. "+
+			"A reader can reconnect to another server. The server allows four streams per run and twenty per person. "+
 			"Once a comment or an issue message whose text the run gave "+
 			"its model is deleted, every read of the stream gives none of the run's frames and only the error %s, "+
 			"under the id of the run's ending, and nothing to a reader that already holds that id. A run the record "+
@@ -38,7 +39,8 @@ var _ = declareRow(func(s *server) routeRow {
 			Opaque:             "the run's answer is a text/event-stream of hand-written id:/event:/data: frames, not one JSON body",
 			OpaqueContentTypes: []string{"text/event-stream"},
 		},
-		IDs:      &idRoute{Reason: "a going request's run id, which the route reads for its own author alone and answers for itself"},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, goingRequestMissingRefusal},
+		IDs: &idRoute{Reason: "a going request's run id, which the route reads for its own author alone and answers for itself"},
+		Refusals: []apicode.Refusal{undeclaredKeyRefusal, goingRequestMissingRefusal,
+			{Condition: apicode.GoingStreamsFull, Code: apicode.GoingRunReadersFull}},
 	}
 })
