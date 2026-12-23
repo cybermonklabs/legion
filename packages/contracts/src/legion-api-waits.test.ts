@@ -28,6 +28,19 @@ test("a review or acceptance wait names the specific Dispatch record it follows"
   }
 });
 
+test("a session fact wait names an exact Dispatch request and state", () => {
+  const type = "session.fact_recorded";
+  const request_id = "00000000-0000-4000-8000-000000000022";
+  const predicate = { type, request_id, state: "running" };
+  expect(LegionWaitEnd.parse(predicate)).toEqual(predicate);
+  expect(LegionWaitEnd.safeParse({ type, state: "running" }).success).toBe(false);
+  expect(LegionWaitEnd.safeParse({ type, request_id }).success).toBe(false);
+  expect(LegionWaitEnd.safeParse({ ...predicate, request_id: "not-a-uuid" }).success).toBe(false);
+  expect(LegionWaitEnd.safeParse({ ...predicate, state: "ready" }).success).toBe(false);
+  const review = { type: "review.ready_changed", id: request_id, state: "running" };
+  expect(LegionWaitEnd.safeParse(review).success).toBe(false);
+});
+
 test("an architect wait has no legacy task, while an A1 wait keeps a named task", () => {
   const wait = {
     id: "request-report",
