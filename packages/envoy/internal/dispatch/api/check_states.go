@@ -461,6 +461,8 @@ func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 	return time.Now().Add(wait)
 }
 
+const checkStateIssueBasisOwed = `basis_owed is not null or verification_serial <> serial`
+
 // owedIssues is up to batch issues to settle: those that hold a due mark, the issue of the oldest
 // mark first, then those that hold a row of check_states or check_state_sets no event published
 // (event_seq 0), in key order. Such a row needs no mark: a release that withheld the event stored
@@ -470,8 +472,8 @@ func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 // so it holds no place of the batch that another issue's unpublished row could take. The partial
 // indexes check_states_unpublished and check_state_sets_unpublished hold those rows alone.
 //
-// A published set computed from another Verification approval or superseded
-// by a legacy publisher also needs no mark.
+// Separate partial indexes hold sets an older build wrote without a stamp, and issue serials
+// owed after an approval change or a legacy publication. Neither needs an ordinary mark.
 func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 	rows, err := c.pool.Query(ctx, `
 		select issue_key from (
@@ -481,8 +483,9 @@ func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 			union all
 			select issue_key, null from check_state_sets where event_seq = 0 and not issue_key = any($2)
 			union all
-			select stale.issue_key, null from (`+staleVerificationCheckSetsSQL+`) stale
-				where not stale.issue_key = any($2)
+			select issue_key, null from check_state_sets where verification_serial is null and not issue_key = any($2)
+			union all
+			select issue_key, null from check_state_serials where (`+checkStateIssueBasisOwed+`) and not issue_key = any($2)
 		) owed
 		group by issue_key order by min(first) nulls last, issue_key limit $1`, c.schedule.batch, c.refused.list())
 	if err != nil {
@@ -539,8 +542,9 @@ func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, fai
 
 // settleRound is one round of a settle: it reads the issue's due marks, computes the issue's
 // states, publishes each change in one transaction that deletes the marks it read, and answers
-// whether a due mark is left. A round with no due mark runs where the issue holds a state no event
-// published (holdsUnpublishedStates), and does nothing otherwise. A mark is drawn its id at its
+// whether a due mark is left. A round with no due mark runs where the issue has unpublished
+// rows or owes a Verification repair (holdsCheckStatesToPublish), and does nothing otherwise.
+// A mark is drawn its id at its
 // insert and not at its commit, so a mark of a lower id can commit after the round read: the round
 // deletes the marks it read by id, never a range of ids, and a mark it did not read stays for the
 // next round. Where Postgres refuses a row the compute made for good (checkStateRefusal), the next
@@ -566,8 +570,15 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		c.hooks.afterMarks(issue)
 	}
 	var exists bool
-	if err := c.pool.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, issue).Scan(&exists); err != nil {
-		return false, fmt.Errorf("read whether %s exists: %w", issue, err)
+	var basisOwed *string
+	var legacySerialMoved bool
+	if err := c.pool.QueryRow(ctx, `
+		select i.key is not null, s.basis_owed::text, coalesce(s.verification_serial <> s.serial, false)
+		from (values ($1::text)) target(issue_key)
+		left join issues i on i.key = target.issue_key
+		left join check_state_serials s on s.issue_key = target.issue_key
+	`, issue).Scan(&exists, &basisOwed, &legacySerialMoved); err != nil {
+		return false, fmt.Errorf("read the issue and Verification repair stamp of %s: %w", issue, err)
 	}
 	var published []model.Event
 	if !exists {
@@ -583,6 +594,8 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		if err != nil {
 			return false, err
 		}
+		computed.basisOwed = basisOwed
+		computed.legacySerialMoved = legacySerialMoved
 		if c.hooks.afterCompute != nil {
 			c.hooks.afterCompute(issue)
 		}
@@ -649,7 +662,8 @@ func holdsCheckStatesToPublish(ctx context.Context, q queryer, issue string) (bo
 	if err := q.QueryRow(ctx, `
 		select exists (select 1 from check_states where issue_key = $1 and event_seq = 0)
 			or exists (select 1 from check_state_sets where issue_key = $1 and event_seq = 0)
-			or exists (select 1 from (`+staleVerificationCheckSetsSQL+`) stale where stale.issue_key = $1)`, issue).Scan(&held); err != nil {
+			or exists (select 1 from check_state_sets where issue_key = $1 and verification_serial is null)
+			or exists (select 1 from check_state_serials where issue_key = $1 and (`+checkStateIssueBasisOwed+`))`, issue).Scan(&held); err != nil {
 		return false, fmt.Errorf("read whether %s has check states to publish: %w", issue, err)
 	}
 	return held, nil
@@ -691,12 +705,13 @@ type checkStateAt struct {
 // (subjects). expiresAt is the earliest expiry after which a settle must read a record again with
 // no write to mark it (recordCIExpiry), zero for none.
 type checkStatesComputed struct {
-	artifact        *string
-	approvalVersion int
-	heads           []headStates
-	retry           bool
-	expiries        []checkStateExpiry
-	expiresAt       time.Time
+	artifact          *string
+	basisOwed         *string // approval or project change's transaction read before compute
+	legacySerialMoved bool
+	heads             []headStates
+	retry             bool
+	expiries          []checkStateExpiry
+	expiresAt         time.Time
 }
 
 // checkStateExpiry is the expiry of the records one read of a subject found: the subject's
@@ -731,7 +746,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	var doc checkapply.Doc
 	if held {
 		computed.artifact = &artifact.ID
-		if checks, doc, computed.approvalVersion, err = c.beforeMergeChecks(ctx, artifact); err != nil {
+		if checks, doc, err = c.beforeMergeChecks(ctx, artifact); err != nil {
 			return computed, err
 		}
 	}
@@ -887,19 +902,19 @@ func verificationOf(ctx context.Context, q queryer, issue string) (model.Artifac
 // beforeMergeChecks reads the effective Verification, then returns its before_merge
 // checks with their results and retractions. The applicability document includes
 // checks of every when because each can name a branch.
-func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact model.Artifact) ([]displaymodel.CheckBlock, checkapply.Doc, int, error) {
-	all, version, err := checkBlocksOf(ctx, c.pool, c.docs, artifact, nil)
+func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact model.Artifact) ([]displaymodel.CheckBlock, checkapply.Doc, error) {
+	all, err := checkBlocksOf(ctx, c.pool, c.docs, artifact, nil)
 	if err != nil {
-		return nil, checkapply.Doc{}, 0, err
+		return nil, checkapply.Doc{}, err
 	}
 	doc := checkapply.DocOf(checkapplyChecks(all))
 	recorded, err := loadCheckResults(ctx, c.pool, artifact.ID)
 	if err != nil {
-		return nil, checkapply.Doc{}, 0, err
+		return nil, checkapply.Doc{}, err
 	}
 	retracted, err := loadCheckResultRetractions(ctx, c.pool, artifact.ID)
 	if err != nil {
-		return nil, checkapply.Doc{}, 0, err
+		return nil, checkapply.Doc{}, err
 	}
 	checks := make([]displaymodel.CheckBlock, 0, len(all))
 	for _, check := range all {
@@ -917,7 +932,7 @@ func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact mod
 		}
 		checks = append(checks, check)
 	}
-	return checks, doc, version, nil
+	return checks, doc, nil
 }
 
 // ownRepository is the repository issue resolves to, lower-cased, and "" where it resolves to none
@@ -1173,8 +1188,9 @@ type publishedCheckState struct {
 // publishedCheckSet is one row of check_state_sets as the settler compares it: the head's set of
 // checks, and the seq of the event that carried it, 0 where no event did.
 type publishedCheckSet struct {
-	checks   []string
-	eventSeq int64
+	checks    []string
+	eventSeq  int64
+	unstamped bool
 }
 
 // sameState reports whether the published row holds the state computed: a change of the state,
@@ -1275,6 +1291,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		return int64(event.Seq), nil
 	}
 	kept, keptSets := map[checkStateKey]bool{}, map[checkSetKey]bool{}
+	var stampLegacy bool
 	for _, head := range computed.heads {
 		var setEventSeq int64
 		set := checkSetKey{head.repo, head.head}
@@ -1320,6 +1337,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		}
 		keptSets[set] = true
 		if sameSet && setRow.eventSeq != 0 {
+			stampLegacy = stampLegacy || setRow.unstamped
 			continue
 		}
 		// The head's set of checks moved, the head is new, or no event carried the set stored. A
@@ -1339,7 +1357,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				return nil, err
 			}
 		}
-		if err := upsertCheckStateSet(ctx, tx, issue, set, artifact, head, setEventSeq); err != nil {
+		if err := upsertCheckStateSet(ctx, tx, issue, set, artifact, head, setEventSeq, serial); err != nil {
 			return nil, err
 		}
 	}
@@ -1361,21 +1379,23 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			return nil, fmt.Errorf("delete the published set of checks at %s of %s: %w", set.head, issue, err)
 		}
 	}
-	if len(keptSets) > 0 {
+	if stampLegacy {
 		if _, err := tx.Exec(ctx, `
-			update check_state_sets set check_artifact_id = $2,
-				approved_verification_version = $3, verification_serial = $4
-			where issue_key = $1 and (check_artifact_id, approved_verification_version, verification_serial)
-				is distinct from ($2::uuid, $3::integer, $4::bigint)`,
-			issue, artifact, computed.approvalVersion, serial); err != nil {
-			return nil, fmt.Errorf("store the Verification basis of %s's check sets: %w", issue, err)
+			update check_state_sets set verification_serial = $2
+			where issue_key = $1 and verification_serial is null`, issue, serial); err != nil {
+			return nil, fmt.Errorf("stamp %s's legacy check sets: %w", issue, err)
 		}
 	}
-	if len(events) > 0 {
+	if len(events) > 0 || stampLegacy || computed.legacySerialMoved || computed.basisOwed != nil {
+		// A review or gate change may have committed after compute started.
+		// Clear the stamp only if it is still the one the computation saw.
 		if _, err := tx.Exec(ctx, `
-			insert into check_state_serials (issue_key, serial) values ($1, $2)
-			on conflict (issue_key) do update set serial = excluded.serial`, issue, serial); err != nil {
-			return nil, fmt.Errorf("store the check states serial of %s: %w", issue, err)
+			insert into check_state_serials as held (issue_key, serial, verification_serial) values ($1, $2, $2)
+			on conflict (issue_key) do update set serial = excluded.serial,
+				verification_serial = excluded.verification_serial,
+				basis_owed = case when held.basis_owed = $3::text::xid8 then null else held.basis_owed end
+		`, issue, serial, computed.basisOwed); err != nil {
+			return nil, fmt.Errorf("store the check states serial and Verification stamp of %s: %w", issue, err)
 		}
 	}
 	if _, err := tx.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
@@ -1444,7 +1464,9 @@ func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[che
 	if err := rows.Err(); err != nil {
 		return nil, nil, fmt.Errorf("read the published check states of %s: %w", issue, err)
 	}
-	setRows, err := tx.Query(ctx, `select repo, head_sha, checks, event_seq from check_state_sets where issue_key = $1`, issue)
+	setRows, err := tx.Query(ctx, `
+		select repo, head_sha, checks, event_seq, verification_serial is null
+		from check_state_sets where issue_key = $1`, issue)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the published sets of checks of %s: %w", issue, err)
 	}
@@ -1453,7 +1475,7 @@ func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[che
 	for setRows.Next() {
 		var key checkSetKey
 		var row publishedCheckSet
-		if err := setRows.Scan(&key.repo, &key.head, &row.checks, &row.eventSeq); err != nil {
+		if err := setRows.Scan(&key.repo, &key.head, &row.checks, &row.eventSeq, &row.unstamped); err != nil {
 			return nil, nil, fmt.Errorf("read the published sets of checks of %s: %w", issue, err)
 		}
 		sets[key] = row
@@ -1504,14 +1526,15 @@ func upsertCheckState(ctx context.Context, tx pgx.Tx, issue string, key checkSta
 	return nil
 }
 
-func upsertCheckStateSet(ctx context.Context, tx pgx.Tx, issue string, set checkSetKey, artifact *string, head headStates, seq int64) error {
+func upsertCheckStateSet(ctx context.Context, tx pgx.Tx, issue string, set checkSetKey, artifact *string, head headStates, seq, serial int64) error {
 	if _, err := tx.Exec(ctx, `
-		insert into check_state_sets (issue_key, repo, head_sha, check_artifact_id, checks, pull_requests, event_seq)
-		values ($1, $2, $3, $4::uuid, $5, $6, $7)
+		insert into check_state_sets (issue_key, repo, head_sha, check_artifact_id, checks, pull_requests, event_seq, verification_serial)
+		values ($1, $2, $3, $4::uuid, $5, $6, $7, $8)
 		on conflict (issue_key, repo, head_sha) do update set
 			check_artifact_id = excluded.check_artifact_id, checks = excluded.checks,
-			pull_requests = excluded.pull_requests, event_seq = excluded.event_seq`,
-		issue, set.repo, set.head, artifact, nonNilStrings(head.checks), nonNilInts(head.pullRequests), seq); err != nil {
+			pull_requests = excluded.pull_requests, event_seq = excluded.event_seq,
+			verification_serial = coalesce(check_state_sets.verification_serial, excluded.verification_serial)`,
+		issue, set.repo, set.head, artifact, nonNilStrings(head.checks), nonNilInts(head.pullRequests), seq, serial); err != nil {
 		return refusedForGood(fmt.Errorf("store the published set of checks at %s of %s: %w", set.head, issue, err), checkStateKey{repo: set.repo, head: set.head})
 	}
 	return nil

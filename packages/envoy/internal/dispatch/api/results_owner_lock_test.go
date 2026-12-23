@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -363,6 +364,55 @@ func TestResultForChildCheckSkipsUnindexedApprovedAncestor(t *testing.T) {
 	if recorded.CheckIssueKey != child.Key {
 		t.Errorf("result attaches to %s, want the child's own check on %s", recorded.CheckIssueKey, child.Key)
 	}
+
+	for _, tc := range []struct {
+		name     string
+		markdown *string
+		missing  bool
+		code     int
+		refusal  string
+	}{
+		{"newer content", new(tourNewerContentVersion), false, http.StatusConflict, apicode.DocNewerContent.V1Name()},
+		{"missing Markdown", nil, false, http.StatusInternalServerError, ""},
+		{"missing version", nil, true, http.StatusInternalServerError, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.markdown == nil {
+				if _, err := database.Pool.Exec(t.Context(), `
+					delete from artifact_version_forms f using artifact_versions v
+					where f.version_id = v.id and v.artifact_id = $1 and v.number = 1
+				`, document); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.missing {
+				if _, err := database.Pool.Exec(t.Context(), `
+					delete from artifact_versions where artifact_id = $1 and number = 1
+				`, document); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := database.Pool.Exec(t.Context(), `
+				update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1
+			`, document, tc.markdown); err != nil {
+				t.Fatal(err)
+			}
+			body := resultBody("parent", "pass", headCommit, nil)
+			for _, got := range []*httptest.ResponseRecorder{
+				dispatchRequest(t, handler, http.MethodGet, owner+"/results", nil, "alice"),
+				recordResult(t, handler, parent.Key, body),
+			} {
+				if got.Code != tc.code || !strings.Contains(got.Body.String(), tc.refusal) ||
+					strings.Contains(got.Body.String(), apicode.BlockIndexOwed.V1Name()) {
+					t.Errorf("unusable approval: status=%d body=%s, want %d %s, not block index owed",
+						got.Code, got.Body.String(), tc.code, tc.refusal)
+				}
+			}
+			written := recordStored(t, handler, child.Key, "child", headCommit)
+			if written.CheckIssueKey != child.Key {
+				t.Errorf("result attaches to %s, want child's own check on %s", written.CheckIssueKey, child.Key)
+			}
+		})
+	}
 }
 
 func TestResultWriteRetriesAfterTheEffectiveApprovalChanges(t *testing.T) {
@@ -447,7 +497,7 @@ func TestResultsAndSettlementUseApprovedVerificationSkippedByTheBlockIndex(t *te
 	rig.verification = first.Artifact.ID
 	approveVersion(t, rig.handler, rig.verification, "alice", 1)
 	draft := uploadDocument(t, rig.handler, owner, "verification.md",
-		checkStatesBlock(check, ciCheckOrdinary+` when="after_merge"`, "The command prints a receipt.")+"\n"+
+		checkStatesBlock(check, ciCheckOrdinary+` branches="legion/receipt"`, words)+"\n"+
 			checkStatesBlock("draft-only", ciCheckOrdinary, "The receipt identifies the command.")+padding)
 	if draft.Version.Number != 2 {
 		t.Fatalf("the draft is version %d, want 2", draft.Version.Number)
@@ -463,7 +513,7 @@ func TestResultsAndSettlementUseApprovedVerificationSkippedByTheBlockIndex(t *te
 	`, rig.verification).Scan(&approvedIndexed); err != nil || approvedIndexed {
 		t.Fatalf("the approved version was indexed = %t (%v), want only the draft indexed", approvedIndexed, err)
 	}
-	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	writeSettlerBranchHead(t, rig, ciJobRepository, 70, "legion/receipt", "", eachHeadH1, formerSecond(0))
 
 	t.Run("read", func(t *testing.T) {
 		read := readResults(t, rig.handler, rig.issue)
@@ -482,13 +532,52 @@ func TestResultsAndSettlementUseApprovedVerificationSkippedByTheBlockIndex(t *te
 			t.Errorf("settlement published %+v, want version 1", events[0].Payload)
 		}
 	})
+	var fallbackDigest string
 	t.Run("record", func(t *testing.T) {
 		written := recordStored(t, rig.handler, rig.issue, check, eachHeadH1)
 		if written.CheckVersion != 1 || written.CheckSHA256 == "" {
 			t.Fatalf("recorded result = %+v, want the approved check's version and digest", written)
 		}
+		fallbackDigest = written.CheckSHA256
 		events := settleBy(t, rig, rig.settler)
 		wantEvents(t, "the result of the approved check", events, stateWant{check, eachHeadH1, "yes", ""})
+	})
+	t.Run("branch-only approval keeps the pass", func(t *testing.T) {
+		approveVersion(t, rig.handler, rig.verification, "alice", 2)
+		current := checkOf(t, readResults(t, rig.handler, rig.issue), check)
+		if current.Version != 2 || len(current.Results) != 1 || current.Results[0].CheckWordsMoved == nil ||
+			*current.Results[0].CheckWordsMoved {
+			t.Errorf("v2 check = %+v, want the stored v1 pass with unchanged words", current)
+		}
+		events := settleOwed(t, rig)
+		if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, check); !held || row.state != "yes" {
+			t.Errorf("branch-only edit left state %+v (found %t), want yes; events %v", row, held, eventLines(events))
+		}
+	})
+	t.Run("a different digest cannot borrow the stored words", func(t *testing.T) {
+		// Keep the version and block but give the result a stamp the stored bytes cannot prove.
+		rig.exec(t, `update check_results set check_sha256 = repeat('a', 64) where check_artifact_id = $1`, rig.verification)
+		defer func() {
+			rig.exec(t, `update check_results set check_sha256 = $2 where check_artifact_id = $1`, rig.verification, fallbackDigest)
+		}()
+		current := checkOf(t, readResults(t, rig.handler, rig.issue), check)
+		if len(current.Results) != 1 || current.Results[0].CheckWordsMoved == nil || !*current.Results[0].CheckWordsMoved {
+			t.Errorf("check = %+v, want a mismatched digest to count as changed words", current)
+		}
+	})
+	t.Run("reworded approval invalidates the pass", func(t *testing.T) {
+		uploadDocument(t, rig.handler, owner, "verification.md",
+			checkStatesBlock(check, ciCheckOrdinary+` branches="legion/receipt"`, "The command prints a receipt."))
+		approveVersion(t, rig.handler, rig.verification, "alice", 3)
+		current := checkOf(t, readResults(t, rig.handler, rig.issue), check)
+		if current.Version != 3 || len(current.Results) != 1 || current.Results[0].CheckWordsMoved == nil ||
+			!*current.Results[0].CheckWordsMoved {
+			t.Fatalf("v3 check = %+v, want the stored v1 pass with changed words", current)
+		}
+		settleOwed(t, rig)
+		if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, check); !held || row.state != "no" || row.reason != "no_result" {
+			t.Errorf("wording edit left state %+v (found %t), want no/no_result", row, held)
+		}
 	})
 }
 

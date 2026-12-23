@@ -67,6 +67,7 @@ type checkBlockRef struct {
 type indexedCheck struct {
 	Version                 int
 	SHA256                  string
+	approvalCandidate       int // selected approval, even if this block fell back to the live index
 	approvedDocumentVersion int
 }
 
@@ -480,7 +481,6 @@ func (s *server) recordResultWithFreshWords(
 		check.BlockID, resolutionAttempts)
 	refusal.retryAfter = checkContendedRetryAfter
 
-	var basisUnderOwnerLocks indexedCheck
 	resolved := false
 	return resolveThenLock(ctx,
 		func(ctx context.Context) (checkResolution, error) {
@@ -490,19 +490,21 @@ func (s *server) recordResultWithFreshWords(
 			}
 			// Approval may have moved or been withdrawn. Resolve the same block
 			// again and let the next locked attempt confirm both stamps.
-			basis, err := indexedCheckBlock(ctx, s.deps.Store.Pool, check.checkBlockRef, input.Check, basisUnderOwnerLocks)
+			basis, err := readCheckBasis(ctx, s.deps.Store.Pool, check.checkBlockRef, input.Check)
 			if err != nil {
 				return checkResolution{}, err
 			}
-			if basis.approvedDocumentVersion != 0 {
-				approved, found, err := approvedCheckResolution(ctx, s.deps.Store.Pool, check.checkBlockRef, basis.approvedDocumentVersion)
+			if basis.approvalCandidate != 0 {
+				approved, found, err := approvedCheckResolution(ctx, s.deps.Store.Pool, check.checkBlockRef, basis.approvalCandidate)
 				if err != nil {
 					return checkResolution{}, err
 				}
-				if !found {
-					return checkResolution{}, unknownCheck(input.Check)
+				if found {
+					return approved, nil
 				}
-				return approved, nil
+			}
+			if basis.Version == 0 {
+				return checkResolution{}, unknownCheck(input.Check)
 			}
 			attributes, err := s.checkBlockAttributes(ctx, check.ArtifactID, check.BlockID)
 			if err != nil {
@@ -511,10 +513,7 @@ func (s *server) recordResultWithFreshWords(
 			return checkResolution{indexedCheck: basis, Attributes: attributes}, nil
 		},
 		func(ctx context.Context, resolution checkResolution) (recordedCheckResult, error) {
-			written, found, err := s.recordResultUnderOwnerLocks(
-				ctx, issueKey, check.checkBlockRef, resolution, input, linkedCommitRepo, actor)
-			basisUnderOwnerLocks = found
-			return written, err
+			return s.recordResultUnderOwnerLocks(ctx, issueKey, check.checkBlockRef, resolution, input, linkedCommitRepo, actor)
 		},
 		refusal)
 }
@@ -525,15 +524,14 @@ func (s *server) recordResultWithFreshWords(
 // confirm, writes the row and its event and commits.
 //
 // A resolution the locks contradict is errStaleResolution, with the transaction's deferred
-// rollback run before the error reaches resolveThenLock and nothing written; the version and
-// digest the locks found come back beside it, for the redo to read the words of.
+// rollback run before the error reaches resolveThenLock and nothing written.
 func (s *server) recordResultUnderOwnerLocks(
 	ctx context.Context, issueKey string, check checkBlockRef, resolved checkResolution,
 	input checkResultInput, linkedCommitRepo *string, actor model.Actor,
-) (recordedCheckResult, indexedCheck, error) {
+) (recordedCheckResult, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
-		return recordedCheckResult{}, indexedCheck{}, err
+		return recordedCheckResult{}, err
 	}
 	defer tx.Rollback(ctx)
 
@@ -545,32 +543,32 @@ func (s *server) recordResultUnderOwnerLocks(
 	// lockIssueOwners is the one key order every writer of two issues takes. It is the owner
 	// lock and not the issue rows, so this read phase holds no transaction id.
 	if _, err := lockIssueOwners(ctx, tx, issueKey, check.IssueKey); err != nil {
-		return recordedCheckResult{}, indexedCheck{}, err
+		return recordedCheckResult{}, err
 	}
 	recordingOpen, checkOpen, err := issuesOpenForResult(ctx, tx, issueKey, check.IssueKey)
 	if err != nil {
-		return recordedCheckResult{}, indexedCheck{}, err
+		return recordedCheckResult{}, err
 	}
 	indexed, err := indexedCheckBlock(ctx, tx, check, input.Check, resolved.indexedCheck)
 	if err != nil {
-		return recordedCheckResult{}, indexedCheck{}, err
+		return recordedCheckResult{}, err
 	}
 	if indexed != resolved.indexedCheck {
-		return recordedCheckResult{}, indexed, errStaleResolution
+		return recordedCheckResult{}, errStaleResolution
 	}
 	// Asked again under the locks: a document write can have given the block a ci_check since the
 	// resolve, and a result recorded since takes the block back from CI. Both are read in this
 	// transaction, so whichever of a racing result and a racing ci_check commits, every reader
 	// reads the block as one kind of check.
 	if err := refuseCheckProvedByCI(ctx, tx, resolvedCheck{checkBlockRef: check, checkResolution: resolved}); err != nil {
-		return recordedCheckResult{}, indexedCheck{}, err
+		return recordedCheckResult{}, err
 	}
 	// A closed issue takes a result only for a check that runs after the merge or on the default
 	// branch: such a check can only be proved once the issue has closed, so refusing it would make
 	// the production check unrecordable. A result for a pre-merge check stays refused there, as a
 	// document version does; a comment and a message are the other writes a closed issue takes.
 	if (!recordingOpen || !checkOpen) && resolved.Attributes.When != checkWhenAfterMerge && resolved.Attributes.When != checkWhenDefaultBranch {
-		return recordedCheckResult{}, indexedCheck{}, errorf(apicode.IssueClosed,
+		return recordedCheckResult{}, errorf(apicode.IssueClosed,
 			"issue is closed: only a result for a check whose when is after_merge or default_branch is recorded there, and %s is %s", check.BlockID, resolved.Attributes.When)
 	}
 	// A control must break the behaviour proved, not merely fail on unrelated invalid input.
@@ -579,16 +577,16 @@ func (s *server) recordResultUnderOwnerLocks(
 	// before this rule reads back as it was stored. It is judged after the closed-issue refusal,
 	// so a closed issue answers ISSUE_CLOSED whatever the result states.
 	if err := refuseMissingNegativeControl(check.BlockID, resolved.Attributes.When, input); err != nil {
-		return recordedCheckResult{}, indexedCheck{}, err
+		return recordedCheckResult{}, err
 	}
 	if err := s.refuseResultScreenshots(ctx, tx, issueKey, check.IssueKey, input.Screenshots); err != nil {
-		return recordedCheckResult{}, indexedCheck{}, err
+		return recordedCheckResult{}, err
 	}
 	// Read the role under the issue's owner lock in the transaction that writes the result so no
 	// publication of the set lands between the read and the write.
 	role, err := readIssueActorRole(ctx, tx, issueKey, actor)
 	if err != nil {
-		return recordedCheckResult{}, indexedCheck{}, err
+		return recordedCheckResult{}, err
 	}
 	result := displaymodel.CheckResult{
 		ID: uuid.NewString(), IssueKey: issueKey, CheckIssueKey: check.IssueKey,
@@ -607,22 +605,22 @@ func (s *server) recordResultUnderOwnerLocks(
 		When: resolved.Attributes.When, Verdict: result.Verdict, Role: result.Role, CommitSHA: result.CommitSHA,
 	}))
 	if err != nil {
-		return recordedCheckResult{}, indexedCheck{}, err
+		return recordedCheckResult{}, err
 	}
 	seq := int64(event.Seq)
 	result.EventSeq = &seq
 	if err := insertCheckResult(ctx, tx, &result); err != nil {
-		return recordedCheckResult{}, indexedCheck{}, err
+		return recordedCheckResult{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return recordedCheckResult{}, indexedCheck{}, err
+		return recordedCheckResult{}, err
 	}
 	return recordedCheckResult{
 		result: result,
 		event:  event,
 		check:  resolvedCheck{checkBlockRef: check, checkResolution: resolved},
 		role:   role,
-	}, indexed, nil
+	}, nil
 }
 
 // issueCheckResults is the body GET /api/v1/issues/{key}/results answers, and the read GET
@@ -729,7 +727,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 	if atCut {
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
 	} else {
-		checks, _, err = checkBlocksOf(ctx, s.deps.Store.Pool, s.deps.Docs, artifact, trees)
+		checks, err = checkBlocksOf(ctx, s.deps.Store.Pool, s.deps.Docs, artifact, trees)
 	}
 	if err != nil {
 		return issueCheckResults{}, nil, 0, err
@@ -907,9 +905,10 @@ func unknownCheck(value string) error {
 		"%s is no check of this issue's Verification document or of one above it", value)
 }
 
-func indexedCheckBlock(ctx context.Context, q queryer, check checkBlockRef, named string, prior indexedCheck) (indexedCheck, error) {
+// readCheckBasis finds the possible approved version and the live index stamp without
+// reading any document text. The selected version still has to be checked for the block.
+func readCheckBasis(ctx context.Context, q queryer, check checkBlockRef, named string) (indexedCheck, error) {
 	var live indexedCheck
-	var approvedVersion int
 	err := q.QueryRow(ctx, `
 		select coalesce(approved.version, 0), coalesce(d.changed_version, 0), coalesce(d.text_sha256, '')
 		from artifacts a
@@ -919,35 +918,39 @@ func indexedCheckBlock(ctx context.Context, q queryer, check checkBlockRef, name
 		left join document_blocks d on d.artifact_id = a.id
 		    and d.block_id = $2 and d.type = 'check'
 		where a.id = $1
-	`, check.ArtifactID, check.BlockID).Scan(&approvedVersion, &live.Version, &live.SHA256)
+	`, check.ArtifactID, check.BlockID).Scan(&live.approvalCandidate, &live.Version, &live.SHA256)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return indexedCheck{}, unknownCheck(named)
 	}
 	if err != nil {
 		return indexedCheck{}, fmt.Errorf("read the check %s of document %s: %w", check.BlockID, check.ArtifactID, err)
 	}
-	if approvedVersion != 0 {
-		// The previous resolution already confirmed this block's type in
-		// this version. The index can confirm its stamp without parsing it again.
-		if approvedVersion == prior.approvedDocumentVersion {
-			var blockID string
-			indexed := indexedCheck{approvedDocumentVersion: approvedVersion}
-			err := q.QueryRow(ctx, approvedCheckIndexSQL, check.ArtifactID, approvedVersion, []string{check.BlockID}).
-				Scan(&blockID, &indexed.Version, &indexed.SHA256)
-			if err == nil {
-				return indexed, nil
-			}
-			if !errors.Is(err, pgx.ErrNoRows) {
-				return indexedCheck{}, fmt.Errorf("read the check %s of document %s: %w", check.BlockID, check.ArtifactID, err)
-			}
+	return live, nil
+}
+
+func indexedCheckBlock(ctx context.Context, q queryer, check checkBlockRef, named string, prior indexedCheck) (indexedCheck, error) {
+	live, err := readCheckBasis(ctx, q, check, named)
+	if err != nil {
+		return indexedCheck{}, err
+	}
+	if live.approvalCandidate != prior.approvalCandidate {
+		// Give back the locks and read the new version before retrying.
+		return live, nil
+	}
+	if prior.approvedDocumentVersion != 0 {
+		// This immutable version already supplied the block's words. If its
+		// index is still absent, the stamp made from the stored text still stands.
+		indexed := prior
+		var blockID string
+		err := q.QueryRow(ctx, approvedCheckIndexSQL, check.ArtifactID, prior.approvedDocumentVersion, []string{check.BlockID}).
+			Scan(&blockID, &indexed.Version, &indexed.SHA256)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return prior, nil
 		}
-		approved, found, err := approvedCheckResolution(ctx, q, check, approvedVersion)
 		if err != nil {
-			return indexedCheck{}, err
+			return indexedCheck{}, fmt.Errorf("read the check %s of document %s: %w", check.BlockID, check.ArtifactID, err)
 		}
-		if found {
-			return approved.indexedCheck, nil
-		}
+		return indexed, nil
 	}
 	if live.Version == 0 {
 		return indexedCheck{}, unknownCheck(named)
