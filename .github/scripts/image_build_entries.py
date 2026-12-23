@@ -78,8 +78,6 @@ OPENAPI_GENERATOR = [
     ("bundle", "packages/contracts", "scripts/gen-api.ts", ["--target", "bun"]),
 ]
 STAGES = [
-    ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "bun packages/contracts/scripts/gen-api.ts",
-     OPENAPI_GENERATOR),
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "dist/envoy.js", PI_ENVOY_BUILDS),
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "dist/legion.js", PI_LEGION_BUILDS),
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "scripts/build.ts --out", CLAUDE_ENVOY_BUILDS),
@@ -91,6 +89,5 @@ STAGES = [
 ]
 
 STAGE_COPIES = [
-    ("packages/daemon/docker/worker.Dockerfile", "plugin", "openapi", "/out/", "packages/contracts/generated/"),
     ("packages/envoy/docker/Dockerfile", "web", "openapi", "/out/", "packages/contracts/generated/"),
 ]

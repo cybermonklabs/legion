@@ -5,7 +5,7 @@
 **/build
 **/.lake
 **/coverage
-# Each image generates its own Dispatch API artifacts.
+# Dispatch OpenAPI documents and their generated TypeScript modules are not image inputs.
 packages/contracts/generated/
 packages/contracts/src/dispatch-api.generated.ts
 packages/contracts/src/dispatch-api-v2.generated.ts
@@ -50,11 +50,9 @@ packages/envoy/**/*_test.go
 packages/envoy/internal/integration/
 packages/envoy/internal/smoke/
 packages/envoy/deploy/
-# The worker's OpenAPI generator uses the module pins from go.work, but no worker
-# stage compiles envoy-infra. Keep only its manifests; the Envoy image keeps its sources.
-packages/envoy/infra/*
-!packages/envoy/infra/go.mod
-!packages/envoy/infra/go.sum
+# The worker does not compile the envoy-infra module. The Envoy image uses its own ignore file
+# and keeps the module to build envoy-infra.
+packages/envoy/infra/
 
 # Every package's changelog fragments, which no build reads: a pull request writes its changelog
 # entry as a fragment under packages/<pkg>/.changes/unreleased/, where it stays, and the release
