@@ -1,9 +1,13 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -145,3 +149,101 @@ func wtobWB67Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 	}
 	return nil
 }
+
+// ---- WB-68: B'' token answers carry projects ----
+
+// wtobWB68Mint is the projects a mint's body names, sorted and each once, as tokenProjects gives
+// them to the token, and [] for a body that names none (api/agent_tokens.go:434-438 at 298a7f84).
+func wtobWB68Mint(c *identifierWToBCase) []any {
+	var body struct {
+		Projects []string `json:"projects"`
+	}
+	_ = json.Unmarshal(c.Request.Body, &body)
+	out := []any{}
+	for _, project := range slices.Compact(slices.Sorted(slices.Values(body.Projects))) {
+		out = append(out, project)
+	}
+	return out
+}
+
+// wtobWB68Body takes projects out of each token of B's agent-token answer, an object with a prefix,
+// where W's object at the same place lacks it: every token answer is a model.AgentToken, which
+// carries projects with no omitempty (model/model.go:472-482 at 298a7f84), read from
+// agent_tokens.projects, and [] for a read-only token (agentTokenColumns, agentReadTokenColumns,
+// api/agent_tokens.go:37-38). The root of a mint's answer lists mint, the mint body's projects; every
+// other token lists none, since no mint of the case's names any.
+func wtobWB68Body(mint []any) func(left, right any) (any, any, bool, error) {
+	var strip func(l, r any, root bool) (any, error)
+	strip = func(l, r any, root bool) (any, error) {
+		switch rv := r.(type) {
+		case map[string]any:
+			lv, _ := l.(map[string]any)
+			if lv == nil {
+				return r, nil
+			}
+			o := maps.Clone(rv)
+			if projects, bHas := rv["projects"]; bHas && rv["prefix"] != nil {
+				if _, wHas := lv["projects"]; wHas {
+					return nil, errors.New("W's token carries projects, which W's answers never carry")
+				}
+				want, from := []any{}, "the case's mints name none"
+				if root && mint != nil {
+					want, from = mint, "its mint's body names "+wtobFxShownJSON(mint)
+				}
+				if !jsonEqualExact(projects, want) {
+					return nil, fmt.Errorf("B's token lists projects %s, where %s", wtobFxShownJSON(projects), from)
+				}
+				delete(o, "projects")
+			}
+			for _, k := range slices.Sorted(maps.Keys(o)) {
+				le, ok := lv[k]
+				if !ok {
+					continue
+				}
+				e, err := strip(le, o[k], false)
+				if err != nil {
+					return nil, err
+				}
+				o[k] = e
+			}
+			return o, nil
+		case []any:
+			la, _ := l.([]any)
+			if len(la) != len(rv) {
+				return r, nil
+			}
+			o := make([]any, len(rv))
+			for i := range rv {
+				e, err := strip(la[i], rv[i], false)
+				if err != nil {
+					return nil, err
+				}
+				o[i] = e
+			}
+			return o, nil
+		}
+		return r, nil
+	}
+	return func(left, right any) (any, any, bool, error) {
+		o, err := strip(left, right, true)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		return left, o, false, nil
+	}
+}
+
+// wtobWB68Answer permits B's projects in its agent-token answers (wtobWB68Body), on WB-55's routes.
+func wtobWB68Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if !wtobWB55Route(c.Request.Pattern) || !wtobFxSucceeded(c.B) || len(c.B.Body) == 0 {
+		return nil
+	}
+	var mint []any
+	if strings.EqualFold(c.Request.Method, http.MethodPost) && slices.Contains(wtobWB55Prefixes, c.Request.Pattern) {
+		mint = wtobWB68Mint(c)
+	}
+	out.Paths = append(out.Paths, wtobFxPath("WB-68", "$", wtobWB68Body(mint)))
+	return nil
+}
+
+func wtobWB68Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
