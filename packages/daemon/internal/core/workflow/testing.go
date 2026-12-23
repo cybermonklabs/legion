@@ -37,13 +37,10 @@ func statesDecide(r Report) bool {
 // TestedHeadOf is the head the check states of r's step are read at: the commit r named, else the
 // head of t's own pull request while it is open, "" where neither is known.
 func TestedHeadOf(t Task, r Report) string {
-	if r.Commit != "" {
-		return r.Commit
-	}
-	if t.PullState == PullRequestOpen {
+	if t.PullState == PullRequestOpen && t.PullHead != "" {
 		return t.PullHead
 	}
-	return ""
+	return r.Commit
 }
 
 // judgeStates judges the states held at the tested head of each check of its set, in the set's
