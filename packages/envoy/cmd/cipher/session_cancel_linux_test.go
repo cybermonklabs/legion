@@ -8,6 +8,8 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -26,7 +28,17 @@ func TestASignInListsOtherSessionsWithoutJoiningOrCancellingThem(t *testing.T) {
 		return rig.machine.run(args...)
 	}
 
-	rig.machine.env["ENVOY_SESSION_TITLE"] = titleA
+	rig.machine.env["ENVOY_SESSION_TITLE"] = ""
+	state := t.TempDir()
+	rig.machine.env["DISPATCH_STATE_DIR"] = state
+	rig.machine.env["DISPATCH_SESSION_ID"] = "session-a"
+	titleDir := filepath.Join(state, "sessions", "session-a")
+	if err := os.MkdirAll(titleDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(titleDir, "title"), []byte(titleA), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	code, stdout, stderr := as("session-a", "request", "TEST_SECRET", "--reason", reasonA, "--ttl", "10m", "--json")
 	if code != exitPending {
 		t.Fatalf("session A's request: exit %d, stdout %q, stderr %q; want %d", code, stdout, stderr, exitPending)
@@ -45,6 +57,10 @@ func TestASignInListsOtherSessionsWithoutJoiningOrCancellingThem(t *testing.T) {
 		!strings.Contains(stdout, "session: session-b (this session)\n") ||
 		!strings.Contains(stdout, "reason: read the invoices\n") || strings.Contains(stdout, reasonA) {
 		t.Fatalf("session B's own card: exit %d, stdout %q, stderr %q; want B's session and reason only", code, stdout, stderr)
+	}
+	if code, stdout, stderr = as("session-b", "request", "TEST_SECRET", "--reason", "retry B's request", "--ttl", "10m"); code != 1 ||
+		!strings.Contains(stderr, "(REQUEST_PENDING)") || !strings.Contains(stderr, second.RequestID) || strings.Contains(stderr, titleA) {
+		t.Fatalf("B's retry with A's Dispatch environment: exit %d, stdout %q, stderr %q; want B's pending request and no title from A", code, stdout, stderr)
 	}
 	rig.machine.env["ENVOY_SESSION_TITLE"] = "A title from the later ask"
 	code, stdout, stderr = as("session-a", "request", "TEST_SECRET", "--reason", reasonA, "--ttl", "15m")

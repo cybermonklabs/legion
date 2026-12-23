@@ -1401,13 +1401,7 @@ func (m *Machine) createDeciding(ctx context.Context, enr enrollmentRow, enrollm
 			existing.Coalesced = true
 			return existing, err
 		}
-		var title string
-		if kept.RecordBody != nil && kept.RecordCreatedAt != nil && kept.SessionID != "" {
-			if _, pending, err := m.verifiedRequest(*kept.RecordBody, *kept.RecordCreatedAt); err == nil {
-				title = pending.SessionLabel.TitleFor(kept.SessionID)
-			}
-		}
-		refused = &SessionRefusal{RequestID: kept.ID, SessionID: kept.SessionID, SessionTitle: title, Reason: kept.Reason, ThisSession: true}
+		refused = &SessionRefusal{RequestID: kept.ID, SessionID: kept.SessionID, SessionTitle: kept.SessionTitle, Reason: kept.Reason, ThisSession: true}
 		referredTo = kept.ID
 	} else if e.state == "pending" {
 		if name, oldest := fullPendingName(pending, sorted); oldest != "" {
@@ -1553,7 +1547,15 @@ func (m *Machine) endSignedForAnotherBroker(ctx context.Context, tx pgx.Tx, scop
 	sessionID := scope.session.id()
 	var ended []endedRequest
 	for _, p := range pending {
-		if p.SessionID != sessionID || !m.signedForAnotherBroker(p) {
+		if p.SessionID != sessionID {
+			kept = append(kept, p)
+			continue
+		}
+		obj, err := m.pendingSignedRequest(p)
+		if !errors.Is(err, record.ErrAudienceMismatch) {
+			if err == nil {
+				p.SessionTitle = obj.SessionLabel.TitleFor(p.SessionID)
+			}
 			kept = append(kept, p)
 			continue
 		}

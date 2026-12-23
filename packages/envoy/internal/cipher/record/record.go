@@ -390,13 +390,15 @@ type SessionLabel struct {
 	Title string `json:"title"`
 }
 
+const MaxSessionTitleBytes = 200
+
 // TitleFor returns a printable title only for the session the broker actually matched.
 func (label *SessionLabel) TitleFor(sessionID string) string {
 	if label == nil || sessionID == "" || label.ID != sessionID {
 		return ""
 	}
 	title := strings.TrimSpace(label.Title)
-	if len(title) > 200 || strings.IndexFunc(title, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+	if len(title) > MaxSessionTitleBytes || strings.IndexFunc(title, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
 		return ""
 	}
 	return title

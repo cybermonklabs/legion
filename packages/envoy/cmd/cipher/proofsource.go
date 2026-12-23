@@ -21,9 +21,12 @@ import (
 	"crypto/ecdsa"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
@@ -93,17 +96,48 @@ func (f *fileSigner) SignRequestObject(audience cipheraddr.Address, names []stri
 }
 
 func requestSessionLabel() *record.SessionLabel {
+	id := requestSessionID()
 	title := os.Getenv("ENVOY_SESSION_TITLE")
 	if title == "" {
-		return nil
+		title = dispatchSessionTitle(id)
 	}
-	id := requestSessionID()
 	label := record.SessionLabel{ID: id, Title: title}
 	label.Title = label.TitleFor(id)
 	if label.Title == "" {
 		return nil
 	}
 	return &label
+}
+
+// Oh My Pi names or renames a session after startup, so its Dispatch plugin writes a live
+// title file. Never use the file of an inherited Dispatch session that is not this requester.
+func dispatchSessionTitle(id string) string {
+	dir := os.Getenv("DISPATCH_STATE_DIR")
+	if dir == "" || id == "" || id != os.Getenv("DISPATCH_SESSION_ID") ||
+		len(id) > 128 || id == "." || id == ".." || strings.IndexFunc(id, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-')
+	}) >= 0 {
+		return ""
+	}
+	path := filepath.Join(dir, "sessions", id, "title")
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > record.MaxSessionTitleBytes {
+		return ""
+	}
+	f, regular, _, err := openNoWait(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !regular || !os.SameFile(info, opened) {
+		return ""
+	}
+	data, err := io.ReadAll(io.LimitReader(f, record.MaxSessionTitleBytes+1))
+	if err != nil || len(data) > record.MaxSessionTitleBytes {
+		return ""
+	}
+	return string(data)
 }
 
 // helperSigner asks agent-secrets-helper, over its unix socket, to sign for this process's
