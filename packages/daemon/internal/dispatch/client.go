@@ -24,7 +24,6 @@ import (
 
 const requestTimeout = 10 * time.Second
 
-// unstampedUserAgent is the User-Agent of a client given no release (Release).
 const unstampedUserAgent = "legion-daemon/(devel)"
 
 const dispatchServer = "Dispatch"
@@ -34,18 +33,10 @@ type HTTPClient struct {
 	userAgent  string
 	timeout    time.Duration
 	httpClient *http.Client
-	// readBack is httpClient's transport under a client that follows no redirect, for IssueEvent
-	// and ProjectEvent: httpClient follows one before its caller reads the status, so a redirect to
-	// an answer of `[]` would hide the failed read.
-	readBack *http.Client
-	// session is the session every write names as its actor (WritesAs). It is empty for a client
-	// made with no option, whose writes name the session of the key's project (DaemonSession).
-	session string
-	// log takes the Warn line IssueRow and IssueChildren log before each read of an issue's
-	// detail (Logs).
-	log *slog.Logger
-	// contract is the daemon API contract every request states in DaemonContractHeader (New).
-	contract string
+	readBack   *http.Client
+	session    string
+	log        *slog.Logger
+	contract   string
 }
 
 type Option func(*HTTPClient)
@@ -134,8 +125,6 @@ func (b bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return b.base.RoundTrip(presented)
 }
 
-// firstRequest is the request the caller made that r is a redirect of, or r itself: Go's client
-// sets each redirect's Response to the answer that redirected it, whose Request is the one before.
 func firstRequest(r *http.Request) *http.Request {
 	for r.Response != nil && r.Response.Request != nil {
 		r = r.Response.Request
@@ -160,8 +149,6 @@ func (c *HTTPClient) ListChildren(ctx context.Context, parent string) ([]IssueSu
 	return c.listIssues(ctx, query, nil)
 }
 
-// listIssues reads GET /api/v1/issues with query, and keeps the summaries whose status is one of
-// statuses, all of them for none, in Dispatch's order.
 func (c *HTTPClient) listIssues(ctx context.Context, query url.Values, statuses []string) ([]IssueSummary, error) {
 	var response []issueSummaryResponse
 	if err := c.request(ctx, http.MethodGet, "/api/v1/issues?"+query.Encode(), nil, &response); err != nil {
@@ -255,8 +242,6 @@ func (c *HTTPClient) IssueRow(ctx context.Context, key string) (Issue, error) {
 // IssueChildren is Client.IssueChildren over HTTP, its reads made as IssueRow makes its own.
 func (c *HTTPClient) IssueChildren(ctx context.Context, key string) ([]IssueChild, error) {
 	var response struct {
-		// Children is nil where the answer has no `children` member, and a slice, empty for an
-		// issue with no child, where it has one.
 		Children *[]IssueChild `json:"children"`
 	}
 	path, err := c.readIssue(ctx, key, childrenReads[:], issueChildrenFallback, &response)
@@ -269,17 +254,11 @@ func (c *HTTPClient) IssueChildren(ctx context.Context, key string) ([]IssueChil
 	return *response.Children, nil
 }
 
-// issueRowFallback and issueChildrenFallback are the Warn lines IssueRow and IssueChildren log
-// before each read they make past their first (readIssue).
 const (
 	issueRowFallback      = "Dispatch does not serve the issue row read; reading the issue's whole detail"
 	issueChildrenFallback = "Dispatch does not serve the issue children read; reading the issue's whole detail"
 )
 
-// readIssue makes reads of the issue key in their order and decodes into into the answer of the
-// last read it makes, whose path it returns with that read's error. It moves to the next read
-// only on a refusal issueReadNotServed names, and logs fallback before it, with the issue, the
-// refusal and the read it makes next; it returns every other answer of a read as it is.
 func (c *HTTPClient) readIssue(ctx context.Context, key string, reads []issueRead, fallback string, into any) (string, error) {
 	escaped := url.PathEscape(key)
 	path := reads[0].path(escaped)
@@ -295,25 +274,16 @@ func (c *HTTPClient) readIssue(ctx context.Context, key string, reads []issueRea
 	return path, c.request(ctx, http.MethodGet, path, nil, into)
 }
 
-// issueRead is one read IssueRow or IssueChildren makes of an issue: the route its key follows,
-// and the query after the key.
 type issueRead struct{ route, query string }
 
 func (r issueRead) path(escaped string) string { return r.route + escaped + r.query }
 
-// issueReads are the reads IssueRow makes of one issue, in its order: the row alone, then the
-// /api/v2 detail, which every Dispatch that serves /api/v2 answers, then the /api/v1 detail, for a
-// Dispatch with no /api/v2. The /api/v2 detail comes before the /api/v1 detail because it reads an
-// issue with many documents in a fraction of the /api/v1 detail's time.
 var issueReads = [...]issueRead{
 	{route: "/api/v2/issues/", query: "?exclude=artifacts"},
 	{route: "/api/v2/issues/"},
 	{route: "/api/v1/issues/"},
 }
 
-// childrenReads are the reads IssueChildren makes of one issue, in IssueRow's order, each one
-// asking for the children: the /api/v2 reads answer them only where include=children asks for
-// them, and the /api/v1 detail lists them unasked.
 var childrenReads = [...]issueRead{
 	{route: "/api/v2/issues/", query: "?exclude=artifacts&include=children"},
 	{route: "/api/v2/issues/", query: "?include=children"},
@@ -337,7 +307,6 @@ func (c *HTTPClient) IssueResultsAt(ctx context.Context, key, commit string) (Is
 	return c.issueResults(ctx, key, commit)
 }
 
-// issueResults is the results read of key, at commit where one is named.
 func (c *HTTPClient) issueResults(ctx context.Context, key, commit string) (IssueResults, error) {
 	path := "/api/v1/issues/" + url.PathEscape(key) + "/results"
 	if commit != "" {
@@ -353,13 +322,6 @@ func (c *HTTPClient) issueResults(ctx context.Context, key, commit string) (Issu
 	return response, nil
 }
 
-// issueReadNotServed is IssueRow's rule: whether err is Dispatch refusing a read of one issue as a
-// read it does not serve, and that refusal. Such a refusal is a Dispatch *Error whose status is a
-// 4xx other than a 404 IssueNotFound, a 408 and a 429: a 400 QUERY_KEY_UNKNOWN from a Dispatch
-// older than the row read, a router's 404 for a path it does not serve, a codeless 4xx from a
-// proxy, and a 401 or a 403 the row read gives a credential. A 404 IssueNotFound is the issue
-// missing, and a 5xx, a 408 and a 429 (httpoutage.Is) say to come back later, as a transport
-// failure and a deadline do: another read does not answer any of them.
 func issueReadNotServed(err error) (*Error, bool) {
 	var refusal *Error
 	if !errors.As(err, &refusal) {
@@ -373,8 +335,6 @@ func issueReadNotServed(err error) (*Error, bool) {
 	return refusal, true
 }
 
-// refusalName is a refusal as the Warn line of IssueRow and IssueChildren names it: its status and
-// its code, or its status alone where Dispatch's answer carried no code.
 func refusalName(refusal *Error) string {
 	if refusal.Code == "" {
 		return strconv.Itoa(refusal.Status)
@@ -449,7 +409,6 @@ func (c *HTTPClient) SetStatusAtKeyed(ctx context.Context, issue Issue, status, 
 	return c.setStatus(ctx, issue, status, key)
 }
 
-// setStatus is the PATCH of SetStatusAt and SetStatusAtKeyed, under key, "" for none.
 func (c *HTTPClient) setStatus(ctx context.Context, issue Issue, status, key string) (Issue, error) {
 	var response issueResponse
 	if err := c.requestKeyed(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(issue.Key), key, daemonWrite{
@@ -837,7 +796,6 @@ func (c *HTTPClient) UploadArtifactOver(ctx context.Context, key, name, content,
 				Document string `json:"document"`
 			} `json:"current"`
 		}
-		// A body that does not decode names no standing token, which the caller reads as such.
 		_ = json.Unmarshal(payload, &stale)
 		return "", &StaleDocument{Current: stale.Current.Document, Err: refusal}
 	}
@@ -858,10 +816,6 @@ func (c *HTTPClient) UploadArtifactOver(ctx context.Context, key, name, content,
 	return response.Artifact.Slug, nil
 }
 
-// preconditionFailed is Dispatch's own spelling of the 409 a write answers when the token it names
-// is not the one that stands (packages/envoy/internal/dispatch/api/handler_errors.go,
-// preconditionBody). No mechanism shares a value between this module and Dispatch's, so the
-// spellings change together.
 const preconditionFailed = "PRECONDITION_FAILED"
 
 // EventsAfter reads the issue's Dispatch event log after sequence after, oldest first, every page
@@ -1113,14 +1067,10 @@ func (c *HTTPClient) NoticeBodiesSince(ctx context.Context, key string, since ti
 	}
 }
 
-// present is whether a payload member holds a value: it is there, and not null.
 func present(member json.RawMessage) bool {
 	return len(member) > 0 && string(member) != "null"
 }
 
-// commentBody is the whole stored body of comment id of issue key, read from GET
-// /api/v1/comments/{id}, whose answer is the comment with its thread (the Dispatch server's
-// commentRead). It is what an event carrying only the first part of a long body points at.
 func (c *HTTPClient) commentBody(ctx context.Context, key, id string) (string, error) {
 	var response struct {
 		Comment struct {
@@ -1136,10 +1086,6 @@ func (c *HTTPClient) commentBody(ctx context.Context, key, id string) (string, e
 	return response.Comment.Body, nil
 }
 
-// messageBody is the whole stored body of message id on issue key, read from
-// GET /api/v1/issues/{key}/messages/{id}, whose answer is the message with its deliveries and its
-// replies (the Dispatch server's messageRead): the body of a notice a daemon before comments
-// posted.
 func (c *HTTPClient) messageBody(ctx context.Context, key, id string) (string, error) {
 	var response struct {
 		Message struct {
@@ -1207,8 +1153,6 @@ func (c *HTTPClient) Approval(ctx context.Context, artifactID string) (Approval,
 	if response.Approval.By != nil {
 		approved.By = Actor(*response.Approval.By)
 	}
-	// Only an open request is named: Dispatch names the ask an older review answered too, which is
-	// no request anyone is asked to act on now.
 	if response.Approval.State == "awaiting" {
 		approved.AskID, approved.WaitingOn = deref(response.Approval.AskID), response.Approval.WaitingOn
 	}
@@ -1249,9 +1193,6 @@ func (c *HTTPClient) Reviews(ctx context.Context, artifactID string) ([]Review, 
 	return decodeReviews(artifactID, response)
 }
 
-// decodeReviews is the review list of artifactID as Dispatch answered it, each review's `kind` and
-// `carries_version` as Dispatch's record holds them; a review whose `carries_version` is no
-// version fails the read, naming the document.
 func decodeReviews(artifactID string, response []reviewResponse) ([]Review, error) {
 	reviews := make([]Review, len(response))
 	for i, review := range response {
@@ -1295,9 +1236,6 @@ func (c *HTTPClient) VersionBlocks(ctx context.Context, artifactID string, versi
 	return c.versionBlocks(ctx, artifactID, version, "blocks=true")
 }
 
-// versionBlocks is VersionBlocks with query as the version read's query. Only the plan read asks
-// for task identities: Dispatch derives them from the document's earlier versions, which the
-// gate's reads of one version do not need and must not fail on.
 func (c *HTTPClient) versionBlocks(ctx context.Context, artifactID string, version int, query string) ([]DocumentBlock, error) {
 	if version < 1 {
 		return nil, fmt.Errorf("read Dispatch document %s at version %d: a version is 1 or more", artifactID, version)
@@ -1343,8 +1281,6 @@ func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, versio
 		return DocumentVersion{}, err
 	}
 	document := DocumentVersion{ArtifactID: artifactID, Version: version, Blocks: blocks}
-	// The artifact read is decoded for its issue key alone, so no shape of its approval fails a
-	// plan read: the plan reads no approval.
 	var artifact struct {
 		IssueKey *string `json:"issue_key"`
 	}
@@ -1492,10 +1428,6 @@ func StoredHandoffBody(body string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\r", "\n")
 }
 
-// handoffNotOwn is how recorded is not the record write asked for, or "" where it is: its author
-// is the session the client writes as (actor), the daemon's own, and its step_session is
-// write.Session. Any other author is refused, and so is a record that names no step_session or
-// another one.
 func (c *HTTPClient) handoffNotOwn(write HandoffWrite, recorded handoffResponse) string {
 	writer := c.actor(write.Issue)
 	switch {
@@ -1523,15 +1455,10 @@ func (c *HTTPClient) request(ctx context.Context, method, path string, body, int
 	return c.requestKeyed(ctx, method, path, "", body, into)
 }
 
-// requestKeyed is request under key (IdempotencyKeyHeader), "" for none. A keyed answer's *Error
-// says whether it named the key back (Error.Echoed) and was replayed (Error.Replayed), and a 2xx
-// that names no key back is no answer of Dispatch's keyed layer: it is answered as such an *Error,
-// not decoded. Where into is not nil, a stored file's bytes answer ErrStoredFile (callKeyed).
 func (c *HTTPClient) requestKeyed(ctx context.Context, method, path, key string, body, into any) error {
 	return c.requestThrough(ctx, c.httpClient, method, path, key, body, into)
 }
 
-// requestThrough is requestKeyed sent through client, one of the HTTPClient's own.
 func (c *HTTPClient) requestThrough(ctx context.Context, client *http.Client, method, path, key string, body, into any) error {
 	payload, err := c.callThrough(ctx, client, method, path, key, body, into != nil)
 	if err != nil {
@@ -1546,24 +1473,14 @@ func (c *HTTPClient) requestThrough(ctx context.Context, client *http.Client, me
 	return nil
 }
 
-// call makes one request, bounded by the client's timeout, and answers the body Dispatch sent with
-// the error: nil for a 2xx answer, Dispatch's refusal (*Error) for any other, with the refusal's
-// own body beside it for a caller that reads more of it than its code (UploadArtifactOver), or a
-// failure of the transport, with no body.
 func (c *HTTPClient) call(ctx context.Context, method, path string, body any) ([]byte, error) {
 	return c.callKeyed(ctx, method, path, "", body, false)
 }
 
-// callKeyed is call under key (IdempotencyKeyHeader), "" for none. A refusal of a keyed request
-// says whether it named the key back (Error.Echoed) and was replayed (Error.Replayed), beside its
-// body as call answers it, and a 2xx that names no key back is answered as an *Error with no body.
-// decoded says the caller decodes a 2xx's body as Dispatch's JSON (requestKeyed): a stored file's
-// bytes then answer ErrStoredFile. call reads every 2xx as it came.
 func (c *HTTPClient) callKeyed(ctx context.Context, method, path, key string, body any, decoded bool) ([]byte, error) {
 	return c.callThrough(ctx, c.httpClient, method, path, key, body, decoded)
 }
 
-// callThrough is callKeyed sent through client, one of the HTTPClient's own.
 func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool) ([]byte, error) {
 	bounded, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
@@ -1591,10 +1508,6 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 		request.Header.Set(IdempotencyKeyHeader, key)
 	}
 
-	// A request that got no answer is named through redact.RequestError, before transportFailure
-	// reads its class: dispatch_url can carry a user name and a password, and a dial's or a
-	// resolver's error names the host, which is a password's tail when it holds an unencoded "@".
-	// The error unwraps to the request's own, so TransportRefusal and TransientError read it.
 	response, err := client.Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("call Dispatch %s %s: %w", method, path, transportFailure(redact.RequestError(dispatchServer, route, err)))
@@ -1602,10 +1515,6 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 	defer response.Body.Close()
 	echoed := key != "" && response.Header.Get(IdempotencyKeyHeader) == key
 	replayed := strings.TrimSpace(response.Header.Get(IdempotencyReplayedHeader)) == "?1"
-	// Dispatch names every stored file version's bytes an attachment (serveFileVersion), whatever
-	// their type, and none of its JSON answers, so the header and never the body tells a file
-	// saved as JSON from Dispatch's answer. A keyed 2xx that names no key back keeps its own answer
-	// below, as it is decoded by nobody.
 	if decoded && response.StatusCode/100 == 2 && (key == "" || echoed) && attachment(response.Header) {
 		return nil, fmt.Errorf("read Dispatch %s %s (%s): %w", method, path, response.Status, ErrStoredFile)
 	}
@@ -1632,9 +1541,6 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 // version again answers it again: only a version written as Markdown holds a document's text.
 var ErrStoredFile = errors.New("the answer is a stored file's bytes (Content-Disposition: attachment), not Dispatch's JSON")
 
-// attachment reports whether header's Content-Disposition names the disposition type attachment,
-// with or without parameters and in any letter case (RFC 6266), as envoy-client's isAttachment
-// reads it.
 func attachment(header http.Header) bool {
 	disposition, _, _ := strings.Cut(header.Get("Content-Disposition"), ";")
 	return strings.EqualFold(strings.TrimSpace(disposition), "attachment")
@@ -1693,8 +1599,6 @@ func (c *HTTPClient) actor(key string) actor {
 	return sessionActor(DaemonSession(key))
 }
 
-// sessionActor is the actor a write made in an agent's name carries: the agent's own session, as
-// the answer loop posts a stopped agent's answer (replies.go), where actor is the daemon's.
 func sessionActor(session string) actor {
 	return actor{Kind: "session", ID: session}
 }
@@ -1712,9 +1616,6 @@ func dispatchError(status int, statusText string, payload []byte) *Error {
 		response.Error = statusText
 	}
 	refusal := &Error{Status: status, Code: response.Code, Message: response.Error}
-	// Only the issues of the two refusals of an acceptance write are read: another refusal's list
-	// has a shape of its own. A list that does not decode leaves Issues empty, and the code and the
-	// message stand.
 	if len(response.Issues) == 0 {
 		return refusal
 	}
@@ -1730,10 +1631,6 @@ func dispatchError(status int, statusText string, payload []byte) *Error {
 		if json.Unmarshal(response.Issues, &holding) != nil {
 			return refusal
 		}
-		// A close is refused for the open issues below it: each open child, and the nearest open
-		// issue below each closed child (relation descendant). A create or a move names the closed
-		// parent instead, which holds no issue below the write: only the entries below are the
-		// issues that hold the close.
 		for _, issue := range holding {
 			if issue.Relation == "child" || issue.Relation == "descendant" {
 				refusal.Issues = append(refusal.Issues, ForeignChild{Key: issue.Key, Project: claim.ProjectOfKey(issue.Key), Status: issue.Status})

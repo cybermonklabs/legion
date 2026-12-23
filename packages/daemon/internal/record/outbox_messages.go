@@ -58,8 +58,6 @@ const MaxMessageArtifactBytes = 1 << 20
 
 func (MessagePost) OutboxKind() OutboxKind { return OutboxKindDispatchMessage }
 
-// The outbox marker closes every message the runner posts. It names the row, so a retried row
-// finds the post it already made instead of posting twice.
 const (
 	messageSeparator   = "\n\n"
 	messageMarkerOpen  = "<!-- legion-outbox:"
@@ -71,7 +69,6 @@ func MessageMarker(id int64) string {
 	return messageMarkerOpen + strconv.FormatInt(id, 10) + messageMarkerClose
 }
 
-// outboxKeyPrefix begins the dedupe key the runner publishes a row under.
 const outboxKeyPrefix = "legion-outbox:"
 
 // OutboxKey is the key of outbox row id within its own store, which the daemon keeps its own marks
@@ -107,14 +104,10 @@ func ParseOutboxKey(key string) (id int64, createdAt time.Time, ok bool) {
 	return parseRowAt(rest)
 }
 
-// rowAt is the part of a key that names a row and its created_at:
-// <row>:<createdAt in integer microseconds since the epoch> (OutboxPublishKey, UpdateAskKey).
 func rowAt(row int64, createdAt time.Time) string {
 	return strconv.FormatInt(row, 10) + ":" + strconv.FormatInt(createdAt.UnixMicro(), 10)
 }
 
-// parseRowAt is the row and the created_at, in UTC, of the part rowAt writes, and the row alone,
-// with the zero time, of a part that names no created_at, the form of a release before rowAt.
 func parseRowAt(part string) (row int64, createdAt time.Time, ok bool) {
 	digits, micros, timed := strings.Cut(part, ":")
 	if row, ok = keyNumber(digits); !ok {
@@ -144,25 +137,8 @@ func (m MessagePost) Posted(id int64) string {
 	return escapeParties(m.Body) + messageSeparator + MessageMarker(id)
 }
 
-// referenceSpan is a reference span as Dispatch's text reader finds one (referencePattern and
-// referenceEnd in packages/envoy/internal/dispatch/text/refs.go, which this module cannot import):
-// a `dispatch://` or `http(s)://` address up to the first whitespace, angle or square bracket,
-// quote, backtick or pipe. A `dispatch://` inside an `http(s)://` span is part of that URL.
 var referenceSpan = regexp.MustCompile("(?:dispatch://|https?://(?:\\[[0-9A-Fa-f:.]+\\])?)[^\t\n\f\r \\p{Z}<>\"'`\\[\\]|]+")
 
-// escapeParties writes `dispatch\://` for the scheme of each party address in body: an agent's
-// with nothing under its session, a role's and a person's (the party kinds of Dispatch's
-// references, text.Ref.IsParty), each read as Dispatch reads a reference (partyAddress). Dispatch
-// reads a party in a comment's body as a delivery to it, and an address it cannot route as a
-// refusal of the whole post, and a notice names a party only to say who acted. A reference to an
-// agent's document names no party, and stays a link. A reader of the rendered comment sees the
-// address, since markdown drops a backslash before punctuation.
-//
-// An escape can split a span Dispatch reads as one: a link's address and the address written
-// right after the link's `)` are one span, which reads as the link's party alone, and once the
-// link's address is escaped the address after it is a span of its own. So the escape passes over
-// its own text again until a pass finds no party. Each pass that finds one escapes a `dispatch://`
-// for good, so the passes end.
 func escapeParties(body string) string {
 	for {
 		escaped := escapePartiesOnce(body)
@@ -173,7 +149,6 @@ func escapeParties(body string) string {
 	}
 }
 
-// escapePartiesOnce is one pass of escapeParties over the spans Dispatch reads in body.
 func escapePartiesOnce(body string) string {
 	var escaped strings.Builder
 	last := 0
@@ -192,11 +167,6 @@ func escapePartiesOnce(body string) string {
 	return escaped.String()
 }
 
-// partyAddress is whether the reference span [start, end) of body names a party, read as
-// Dispatch's SpanReference reads it: a span that is an inline link's address ends at the link's
-// own `)` (linkAddress), and what is left drops the punctuation that trails it in prose
-// (trimReference). What is left names a party as Dispatch's parseDispatch reads one: an agent by
-// its session with nothing after it, a role by its token or a person by their login.
 func partyAddress(body string, start, end int) bool {
 	raw, dispatch := strings.CutPrefix(body[start:end], "dispatch://")
 	if !dispatch {
@@ -221,10 +191,6 @@ func partyAddress(body string, start, end int) bool {
 	return false
 }
 
-// maxTargetBytes, roleToken and personLogin are the bound of a reference's target and the forms a
-// role and a person take in one, as Dispatch reads them (MaxTargetBytes, roleTokenPattern and
-// personLoginPattern in packages/envoy/internal/dispatch/text/refs.go): an address past the bound
-// or of another form names nobody to Dispatch, and stays as written.
 const maxTargetBytes = 2048
 
 var (
@@ -232,9 +198,6 @@ var (
 	personLogin = regexp.MustCompile(`^[a-z0-9._%+'-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$`)
 )
 
-// sessionID is whether value names an agent, as Dispatch's text.IsSessionID reads one: not empty,
-// with no `/`, `?` or `#`, no character that ends a reference in text, no whitespace and no
-// control character. One with a `/` is a reference to what the agent's conversation owns.
 func sessionID(value string) bool {
 	return value != "" && !strings.ContainsFunc(value, func(r rune) bool {
 		return strings.ContainsRune(`/?#<>"'`+"`"+`[]|`, r) || r == '\ufeff' ||
@@ -242,8 +205,6 @@ func sessionID(value string) bool {
 	})
 }
 
-// linkAddress is raw cut at the first `)` that no `(` in it opened, where CommonMark ends a link's
-// address (Dispatch's text.linkAddress).
 func linkAddress(raw string) string {
 	depth := 0
 	for at := range len(raw) {
@@ -260,8 +221,6 @@ func linkAddress(raw string) string {
 	return raw
 }
 
-// trimReference is raw without the sentence punctuation, emphasis closers and unopened `)` that
-// trail it (Dispatch's text.trimReference).
 func trimReference(raw string) string {
 	opened, closed := strings.Count(raw, "("), strings.Count(raw, ")")
 	end := len(raw)

@@ -2801,11 +2801,6 @@ GROUPS = [
     ],
 ]
 
-# The plugin-pack tests (daemon_plugin_pack_test), which no group holds and the race legs skip
-# (daemon_test's -test.skip). They run the real Oh My Pi, and two of them
-# (TestTheAgentModelCheckOnTheRealOhMyPi, TestTheRealPluginsOnTheRealOhMyPi) pack the plugins
-# with Bun in the target's copy of its declared files (source_tree), which needs the declared Bun
-# install no other part holds.
 PLUGIN_PACK = [
     "TestTheAgentModelCheckOnTheRealOhMyPi",
     "TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName",
@@ -2813,31 +2808,20 @@ PLUGIN_PACK = [
     "TestTheRealPluginsOnTheRealOhMyPi",
 ]
 
-# The real-server grant rows (daemon_nats_grant_servers_test), which no group holds and the race
-# legs skip (daemon_test's -test.skip): they start nats-server containers of testnats.Release
-# through the image helper, so they run in a requires-docker part of their own, which loads that
-# release's image, with a Postgres service of their own and none of the NATS services daemon_test
-# and its race groups take.
 NATS_GRANT_SERVERS = [
     "TestDaemonPermissionsOnRealServers",
     "TestEachFreshGenerationsConnectionIsWatchedForItsReconnect",
     "TestEveryConnectionOfAFreshDaemonDialsAsItsOwn",
 ]
 
-# The kept-decision property test (daemon_kept_property_test), which no group holds and the race
-# legs skip (daemon_test's -test.skip): it alone reads LEGION_KEPT_PROPERTY_RUNS, which CI leaves
-# empty and a developer may set by hand, so only its target keys on that variable.
 KEPT_PROPERTY = [
     "TestKeptDecisionsReachTheCurrentArchitectOnce",
 ]
 
-# The cross-cluster move has its own serial action over the shared race binary.
 PROJECT_MOVE = [
     "TestAProjectMovesToAnotherClusterAndBack",
 ]
 
-# The step-models chain, the late-completion proof and the stand-ins' unit tests, all in
-# //go:build e2e files (daemon_step_models_chain_test).
 STEP_MODELS_CHAIN = [
     "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
     "TestStepModelsLive",

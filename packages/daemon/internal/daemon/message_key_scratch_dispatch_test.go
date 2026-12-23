@@ -30,8 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// messageKeyTransport hides the notice's event until a retry reaches Dispatch. It drops the first
-// committed post's reply when drop is set, while retaining the real server's replay header.
 type messageKeyTransport struct {
 	base            http.RoundTripper
 	mu              sync.Mutex
@@ -146,7 +144,6 @@ func TestALostMessageReplyPostsOnce(t *testing.T) {
 	if got := outboxRows(t, pool); got != 1 {
 		t.Fatalf("after lost reply: %d rows, want one", got)
 	}
-	// The real server committed before the proxy hid its event from the retry.
 	bodies, err := dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).NoticeBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil || len(bodies) != 1 || !strings.Contains(bodies[0].Body, record.MessageMarker(id)) {
 		t.Fatalf("direct read after dropped reply: %q, %v", bodies, err)
@@ -249,9 +246,6 @@ func TestAKeyInFlightAnswerIsTriedAgainWithTheSameKey(t *testing.T) {
 	}
 }
 
-// noticeRestart is a daemon whose Dispatch is a scratch server reached through a proxy that sends
-// each request through a transport of the test's, so the test reads every request the daemon
-// sends Dispatch, across a restart of the daemon.
 type noticeRestart struct {
 	cfg config.Config
 	o   overrides
@@ -305,9 +299,6 @@ func startNoticeRestart(t *testing.T, natsURL string, scratch *scratchDispatch, 
 	return &noticeRestart{cfg: cfg, o: o, raw: raw}
 }
 
-// postStopped starts the daemon with an outbox that fails the finish of issue's notice row, queues
-// payload on issue, and stops the daemon once that row was posted and its finish failed: the daemon
-// stops between the notice's post and its record. It answers the row's id.
 func (r *noticeRestart) postStopped(t *testing.T, issue string, payload record.OutboxPayload) int64 {
 	t.Helper()
 	failed := make(chan int64, 1)
@@ -328,8 +319,6 @@ func (r *noticeRestart) postStopped(t *testing.T, issue string, payload record.O
 	return id
 }
 
-// restart expires the lease of row id, starts the daemon again with an outbox whose finishes
-// succeed and its log on log, and waits until it has finished the row.
 func (r *noticeRestart) restart(t *testing.T, id int64, log *slog.Logger) {
 	t.Helper()
 	if _, err := r.raw.Exec(context.Background(), "update outbox set lease_until = now() - interval '1 minute' where id=$1", id); err != nil {
@@ -345,7 +334,6 @@ func (r *noticeRestart) restart(t *testing.T, id int64, log *slog.Logger) {
 	})
 }
 
-// requestLog sends each request on through base and records its method and path.
 type requestLog struct {
 	base     http.RoundTripper
 	mu       sync.Mutex
@@ -399,8 +387,6 @@ func TestANoticePostStoppedBeforeItsRowSettlesPostsOnceAfterARestart(t *testing.
 	}
 }
 
-// suggestNoText puts a document on issue and, as a person, a suggestion with no text on it, which
-// appends a comment.created event with no body to the issue's log.
 func suggestNoText(t *testing.T, baseURL, token, issue string) {
 	t.Helper()
 	var uploaded struct {
@@ -420,8 +406,6 @@ func suggestNoText(t *testing.T, baseURL, token, issue string) {
 	}
 }
 
-// endRequestKey deletes key from the scratch Dispatch's request keys, as Dispatch's sweep deletes
-// a key after its 24 hours, so a request sent under it again is a new request.
 func endRequestKey(t *testing.T, d *scratchDispatch, key string) {
 	t.Helper()
 	db, err := pgxpool.New(context.Background(), d.database)
@@ -435,9 +419,6 @@ func endRequestKey(t *testing.T, d *scratchDispatch, key string) {
 	}
 }
 
-// sentPosts is each POST of a comment the daemon sent through requests, and a failure of t for each
-// write it sent to a message route. A GET of a message is the whole-body read of a notice an
-// earlier daemon posted as a message, which is no write.
 func sentPosts(t *testing.T, requests *requestLog) []string {
 	t.Helper()
 	var posts []string
@@ -522,8 +503,6 @@ func TestALongNoticeIsFoundWholeInEitherEventKind(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	now := time.Now().UTC()
-	// Six paragraphs of 6,665 characters, 40,000 units in all: every block is far under
-	// Dispatch's own block bound and the body is far over the 32,000 units one event carries.
 	long := record.MessagePost{Body: strings.TrimSuffix(strings.Repeat(strings.Repeat("x", 6665)+"\n\n", 6), "\n\n")}
 	issues := map[string]string{}
 	first := createScratchDispatchIssue(t, d.base)
@@ -566,7 +545,6 @@ func TestALongNoticeIsFoundWholeInEitherEventKind(t *testing.T) {
 	}
 }
 
-// newestRowID is the id of the outbox row queued last.
 func newestRowID(t *testing.T, pool *store.Pool) int64 {
 	t.Helper()
 	var id int64
@@ -576,8 +554,6 @@ func newestRowID(t *testing.T, pool *store.Pool) int64 {
 	return id
 }
 
-// postAs posts body on issue's route as the daemon's client does, under key where it names one,
-// and requires Dispatch's 201.
 func postAs(t *testing.T, d *scratchDispatch, issue, route, body, key string) {
 	t.Helper()
 	response, err := http.DefaultClient.Do(daemonPostRequest(t, d, issue, route, body, key))
@@ -591,10 +567,6 @@ func postAs(t *testing.T, d *scratchDispatch, issue, route, body, key string) {
 	}
 }
 
-// daemonPostRequest is the request the daemon's client sends to post body on issue under key, to
-// the issue's route: its comments, or its messages, where a daemon before comments posted. Its
-// body's members stand in the client's order, so Dispatch reads it as the same request under key.
-// An empty key sends none.
 func daemonPostRequest(t *testing.T, d *scratchDispatch, issue, route, body, key string) *http.Request {
 	t.Helper()
 	type actor struct {

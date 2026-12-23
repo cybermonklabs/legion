@@ -52,9 +52,6 @@ func TestAStatusRowWritesNothingOverAnAcceptanceTheRecordHolds(t *testing.T) {
 	}
 }
 
-// lateLanding is outboxDispatch in front of which an act's request lands just before the
-// set-back's fence posts: the issue moves to landed at the next sequence, and the fence takes the
-// one after. With landed empty, nothing lands, and the fence alone moves the sequence.
 type lateLanding struct {
 	*outboxDispatch
 	landed string
@@ -268,8 +265,6 @@ func TestACloseRootsOwnDoneEventKeepsTheTreeThroughAdmission(t *testing.T) {
 		seedTickIssue(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 			Title: "Root", Tree: "LEGION-1", Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A",
 			HandedOver: true, LastDispatchSeq: 1})
-		// The root holds its slot and its tree runs, as an admitted root does, so admission's pass
-		// leaves it where it stands.
 		if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 			if err := record.NewStore().PutSlot(ctx, tx, record.Slot{Issue: "LEGION-1", Index: 0, AdmittedAt: time.Now()}); err != nil {
 				return err

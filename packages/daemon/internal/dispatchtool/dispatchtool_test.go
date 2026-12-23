@@ -25,19 +25,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// question and session are the answer every test's calls run in: the question's id and the
-// stopped agent's own session, which every call declares as its own.
 const (
 	question = "dispatch:m-1"
 	session  = "ses_tester"
-	// token is what the daemon's Dispatch token file holds, which no line the tool logs and no
-	// output it answers may carry.
-	token = "dsp-fixture-token-never-logged"
+	token    = "dsp-fixture-token-never-logged"
 )
 
 var bounds = config.AnswerBounds{GHCall: 20 * time.Second, GHOutputChars: 60000, GHCalls: 100}
 
-// fakeRecorder is answer_tool_calls as the tool writes it, with a hook that sees each start.
 type fakeRecorder struct {
 	mu      sync.Mutex
 	rows    map[int]store.AnswerToolCall
@@ -85,10 +80,6 @@ func (f *fakeRecorder) AnswerToolCall(_ context.Context, _ string, seq int) (sto
 	return row, ok, nil
 }
 
-// fixture is one answer's dispatch tool over a stand-in dispatch: a shell script in a directory
-// of the test's own that writes its arguments (each ended by a NUL), its standard input, the
-// environment it was started with (/proc's copy, which no shell adds to) and what its HOME holds
-// into the record directory, then prints a line and ends as the script's tail says.
 type fixture struct {
 	t      *testing.T
 	record string
@@ -100,7 +91,6 @@ type fixture struct {
 
 func newFixture(t *testing.T, tail string) *fixture { return newPlacedFixture(t, tail, Place{}) }
 
-// newPlacedFixture is newFixture's tool opened for an answer the loop posts at place.
 func newPlacedFixture(t *testing.T, tail string, place Place) *fixture {
 	t.Helper()
 	root := t.TempDir()
@@ -137,7 +127,6 @@ func newPlacedFixture(t *testing.T, tail string, place Place) *fixture {
 	return f
 }
 
-// args is argv as the model gives it, a JSON array of strings, [] for none.
 func args(argv ...string) string {
 	data, err := json.Marshal(append([]string{}, argv...))
 	if err != nil {
@@ -146,8 +135,6 @@ func args(argv ...string) string {
 	return string(data)
 }
 
-// run makes the call seq of the answer, its seq also its number among the answer's dispatch calls,
-// with argv and stdin, the stand-in's record cleared first.
 func (f *fixture) run(seq int, stdin string, argv ...string) Result {
 	f.t.Helper()
 	f.clear()
@@ -163,13 +150,11 @@ func (f *fixture) clear() {
 	}
 }
 
-// ran is whether the stand-in ran since the record was last cleared.
 func (f *fixture) ran() bool {
 	_, err := os.Stat(filepath.Join(f.record, "argv"))
 	return err == nil
 }
 
-// argv is the arguments the stand-in was last run with.
 func (f *fixture) argv() []string {
 	f.t.Helper()
 	data, err := os.ReadFile(filepath.Join(f.record, "argv"))
@@ -188,7 +173,6 @@ func (f *fixture) file(name string) string {
 	return string(data)
 }
 
-// logLines are the tool's log lines whose message is msg.
 func (f *fixture) logLines(msg string) []map[string]any {
 	f.t.Helper()
 	var lines []map[string]any
@@ -359,7 +343,7 @@ func TestAFileOfTheHostIsRefusedAndStdinIsTheCallsInput(t *testing.T) {
 // resolution run as they are given.
 func TestWhatTheToolPostsCarriesTheLoopsMark(t *testing.T) {
 	f := newFixture(t, "")
-	mark := "\n\n<!-- legion-answer:dispatch:m-1." // the call's seq and the marker's end follow
+	mark := "\n\n<!-- legion-answer:dispatch:m-1."
 	got := f.run(1, "", "comment", "--issue", "LEGION-12", "--body", "Plum.")
 	if want := []string{"comment", "--issue", "LEGION-12", "--body", "Plum." + mark + "1 -->"}; !got.Ran || !slices.Equal(f.argv(), want) {
 		t.Errorf("a comment ran with %q; want %q", f.argv(), want)
@@ -393,7 +377,7 @@ func TestWhatTheToolPostsCarriesTheLoopsMark(t *testing.T) {
 // counting the two units of its surrogate pair.
 func TestABodyTooLongForItsMarkIsRefused(t *testing.T) {
 	f := newFixture(t, "")
-	room := EventBodyMax - Units16(Mark(question, 1)) // every seq below makes a mark of one length
+	room := EventBodyMax - Units16(Mark(question, 1))
 	flag := func(f *fixture) string { return f.argv()[4] }
 	inline := func(f *fixture) string { return strings.TrimPrefix(f.argv()[3], "--body=") }
 	stdin := func(f *fixture) string { return f.file("stdin") }
@@ -681,8 +665,6 @@ func TestEachCallsLineSaysWhetherItWrote(t *testing.T) {
 	}
 }
 
-// The ids of the places TestAWriteWhereTheLoopPostsTheAnswerIsRefused aims at, and of the places
-// elsewhere a write of the same command may go.
 const (
 	theAsk         = "e10f5bb8-0000-4000-8000-000000000001"
 	theAskReply    = "c0000000-0000-4000-8000-0000000000a1"
@@ -721,8 +703,6 @@ func TestAWriteWhereTheLoopPostsTheAnswerIsRefused(t *testing.T) {
 		elsewhere []aimed
 	}{
 		{
-			// A person's reply on the agent's ask: the loop posts on the ask's thread (postOnAsk),
-			// where a reply to the person's own comment lands too, since Dispatch climbs it to the ask.
 			kind: "an ask reply", place: Place{Ask: theAsk, Comments: []string{theAskReply}},
 			refused: []aimed{
 				at("comment", "--issue", "ALP-8", "--reply-to-ask", theAsk, "--turn", "agent", "--body", "The flaky test is plum."),
@@ -749,7 +729,6 @@ func TestAWriteWhereTheLoopPostsTheAnswerIsRefused(t *testing.T) {
 			},
 		},
 		{
-			// A person's answer to the ask: the loop posts on its thread too.
 			kind: "an answer to the ask", place: Place{Ask: theAsk},
 			refused: []aimed{
 				at("comment", "--issue", "ALP-8", "--reply-to-ask", theAsk, "--body", "Plum."),
@@ -761,8 +740,6 @@ func TestAWriteWhereTheLoopPostsTheAnswerIsRefused(t *testing.T) {
 			},
 		},
 		{
-			// A reply in a comment thread: the loop replies in that thread (postInThread), and a reply
-			// naming any comment of it lands there, Dispatch climbing it to the thread's root.
 			kind: "a thread reply", place: Place{Comments: []string{theReply, theRoot}},
 			refused: []aimed{
 				at("comment", "--issue", "ALP-8", "--reply-to", theRoot, "--body-file", "-"),
@@ -779,8 +756,6 @@ func TestAWriteWhereTheLoopPostsTheAnswerIsRefused(t *testing.T) {
 			},
 		},
 		{
-			// A comment mentioning the agent in a thread: Dispatch's reply route puts the loop's
-			// reply to the mention in the mention's thread.
 			kind: "a mention", place: Place{Comments: []string{theMention, theRoot}},
 			refused: []aimed{
 				at("comment", "--issue", "ALP-8", "--reply-to", theMention, "--body", "Plum."),
@@ -792,7 +767,6 @@ func TestAWriteWhereTheLoopPostsTheAnswerIsRefused(t *testing.T) {
 			},
 		},
 		{
-			// A comment mentioning the agent under an ask: Dispatch puts the reply on that ask.
 			kind: "a mention under an ask", place: Place{Ask: theAsk, Comments: []string{theMention}},
 			refused: []aimed{
 				at("comment", "--issue", "ALP-8", "--reply-to-ask", theAsk, "--body", "Plum."),
@@ -803,9 +777,6 @@ func TestAWriteWhereTheLoopPostsTheAnswerIsRefused(t *testing.T) {
 			},
 		},
 		{
-			// A Dispatch message: the loop replies to it (its delivery's reply route), and Dispatch
-			// holds the message as a comment of the same id, so a comment replying to it lands where
-			// the loop's reply does.
 			kind: "a message", place: Place{Comments: []string{theMessage}},
 			refused: []aimed{
 				at("comment", "--issue", "ALP-8", "--reply-to", theMessage, "--body", "Plum."),
@@ -822,9 +793,6 @@ func TestAWriteWhereTheLoopPostsTheAnswerIsRefused(t *testing.T) {
 			},
 		},
 		{
-			// A post of the agent's direct conversation: the loop answers its delivery at the
-			// direct-reply route, which puts the reply in the post's thread, where a comment
-			// replying to any comment of that thread lands too.
 			kind: "a direct post", place: Place{Comments: []string{theDirectPost, theDirectRoot, theDirectReply}},
 			refused: []aimed{
 				at("comment", "--reply-to", theDirectReply, "--body", "Plum."),
@@ -839,8 +807,6 @@ func TestAWriteWhereTheLoopPostsTheAnswerIsRefused(t *testing.T) {
 			},
 		},
 		{
-			// Another agent's Envoy message: the loop sends its reply to that session, where a
-			// comment to the session lands too.
 			kind: "an Envoy message", place: Place{Session: theAsker},
 			refused: []aimed{
 				at("comment", "--session", theAsker, "--body", "Plum."),

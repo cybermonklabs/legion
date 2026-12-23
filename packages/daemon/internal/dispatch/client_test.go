@@ -69,8 +69,6 @@ func TestDeliveryRankDecodesDecisionAndUnread(t *testing.T) {
 			}},
 		},
 		{
-			// rank_revisions sits beside read_set, keyed by issue and by project, and read_set keeps
-			// its sequences for a daemon that reads no revision.
 			name:     "decision with rank revisions",
 			starting: []string{"LEGION-1"}, holding: []string{"LEGION-4"},
 			body:  `{"returned":[],"starting":["LEGION-1"],"holding":["LEGION-4"],"waiting":[]}`,
@@ -360,13 +358,10 @@ func TestBlockerEvidenceRequiresGenerationObserved(t *testing.T) {
 	}
 }
 
-// madeRead is one request a stand-in Dispatch was sent: its method, its path and its raw query.
 type madeRead struct {
 	method, path, query string
 }
 
-// issueRowAnswer is one answer a stand-in Dispatch gives a read of one issue: a status and a body
-// of a content type, or no answer at all, the read held until its request's context ends.
 type issueRowAnswer struct {
 	status      int
 	contentType string
@@ -374,7 +369,6 @@ type issueRowAnswer struct {
 	held        bool
 }
 
-// issueRowFixture is testdata/issue-row/<name>, as Dispatch served it, answered with status.
 func issueRowFixture(t *testing.T, status int, name string) issueRowAnswer {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("testdata", "issue-row", name))
@@ -384,16 +378,12 @@ func issueRowFixture(t *testing.T, status int, name string) issueRowAnswer {
 	return issueRowAnswer{status: status, contentType: "application/json", body: string(body)}
 }
 
-// loggedLine is one record a logger was handed: its level, its message and each attribute as text.
 type loggedLine struct {
 	level   slog.Level
 	message string
 	attrs   map[string]string
 }
 
-// keptRecords is a slog.Handler that keeps each record it is handed. The client logs through the
-// logger it is given and derives none, so a derived handler, which could drop an attribute from
-// what the test reads, is refused.
 type keptRecords struct {
 	mu    sync.Mutex
 	lines []loggedLine
@@ -439,7 +429,6 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 	warned := func(refused, read string) loggedLine {
 		return loggedLine{level: slog.LevelWarn, message: fallback, attrs: map[string]string{"issue": "ACME-1", "refused": refused, "read": read}}
 	}
-	// refused is whether err is Dispatch's answer of status with code.
 	refused := func(status int, code string) func(error) bool {
 		return func(err error) bool {
 			var refusal *Error
@@ -448,7 +437,6 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 	}
 	parent := "ACME-2"
 	level := 2
-	// acme1 is ACME-1 as row.json, detail-v2.json and detail-v1.json each serve it.
 	acme1 := Issue{
 		Key: "ACME-1", Project: "ACME", Title: "The issue the row read reads", Status: "triage", Parent: &parent, Rank: "U",
 		CreatedAt: time.Date(2026, 12, 1, 6, 49, 36, 460341000, time.UTC),
@@ -470,11 +458,9 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 		answers  []issueRowAnswer
 		requests []madeRead
 		want     Issue
-		// fails holds the error of a row that reads no issue; nil where the read answers want.
-		fails   func(error) bool
-		missing bool
-		warns   []loggedLine
-		// deadline bounds the caller's context; 0 is a context with none.
+		fails    func(error) bool
+		missing  bool
+		warns    []loggedLine
 		deadline time.Duration
 	}{
 		{name: "a. a Dispatch with the row read", answers: []issueRowAnswer{rowBody}, requests: []madeRead{row}, want: acme1},
@@ -846,7 +832,6 @@ func TestSetStatusAtSendsDaemonActorAndAnswersTheWrittenIssue(t *testing.T) {
 func TestSetAcceptanceStatusAsksForTheOpenChildCheckAndReadsItsRefusal(t *testing.T) {
 	var refuse, foreignShape bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Dispatch's keyed layer names the request's key back on every answer to a keyed write.
 		w.Header().Set(IdempotencyKeyHeader, r.Header.Get(IdempotencyKeyHeader))
 		var body map[string]json.RawMessage
 		decodeJSON(t, r, &body)
@@ -1377,9 +1362,6 @@ func TestAnUploadOverATokenNamesItAndAStaleTokenAnswersTheTokenThatStands(t *tes
 	}
 }
 
-// approvedAtLatestBody is the artifact read of a Dispatch that sends no hash-gate field: LEGION-6's
-// document approved at its latest version 3 by user:alice, the review at sequence 12.
-// TestHashGateApprovalReadsTheVerdict reads it as version mode too.
 var approvedAtLatestBody = map[string]any{"id": "artifact-6", "issue_key": "LEGION-6", "approval": map[string]any{
 	"state": "approved", "latest_version": 3, "version": 3, "at": "2026-10-23T18:00:00.123456Z", "seq": 12,
 	"by": map[string]any{"kind": "user", "id": "alice"}}}
@@ -2318,7 +2300,6 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 						if answer == "" {
 							answer = "{}"
 						}
-						// Dispatch's keyed layer names a keyed request's key back.
 						if key := r.Header.Get(IdempotencyKeyHeader); key != "" {
 							w.Header().Set(IdempotencyKeyHeader, key)
 						}

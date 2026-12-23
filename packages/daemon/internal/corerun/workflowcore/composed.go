@@ -26,24 +26,17 @@ func Event(issue string, event workflow.Event) composed.WorkflowEvent {
 	return composed.WorkflowCoreEvent(issue, event)
 }
 
-// composedCore adapts the owner's composed workflow step. Its project state is locked and stored
-// once per project, not once per issue. step is that composed step (stepWorkflow, or a test's
-// scripted step); its output's owed identities are bound (bindOwedIdentities) whatever step
-// produced it.
 type composedCore struct {
 	Core
 	step func(composed.WorkflowState, composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect)
 }
 
-// stepWorkflow is Runner's composed step: the owner's workflow core and obligation table under
-// the default limits.
 func stepWorkflow(s composed.WorkflowState, e composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect) {
 	return composed.StepWorkflow(composed.DefaultLimits(), s, e)
 }
 
 var _ corerun.Core[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] = composedCore{}
 
-// project is the project of subject, an issue the record holds.
 func (c composedCore) project(ctx context.Context, tx pgx.Tx, subject string) (string, error) {
 	issue, err := c.Core.issue(ctx, tx, subject)
 	if err != nil {
@@ -73,7 +66,6 @@ func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject st
 		return 0, fmt.Errorf("read the project obligation table: %w", err)
 	}
 	if !held {
-		// Recovering the point high-water mark reads spent events of all the project's issues.
 		if err := treelock.ProjectRead(ctx); err != nil {
 			return 0, err
 		}
@@ -146,9 +138,6 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 		return composed.WorkflowState{}, nil, fmt.Errorf("unknown composed event part %q", event.Part)
 	}
 	if event.Part == composed.PartWorkflow && event.Workflow.Kind == workflow.EventReport {
-		// The start the step owes on the report it applies reads it where the core read it
-		// (appliedRow): the step may clear the row it completes from it (a return to the place the
-		// task stands at), so the record holds no completion of it.
 		var site workflow.ReportSite
 		sited := false
 		for _, issue := range state.Issues {
@@ -219,9 +208,6 @@ func (c composedCore) SaveAt(ctx context.Context, tx pgx.Tx, subject string, at 
 				return fmt.Errorf("clear the ended obligation's start failure: %w", err)
 			}
 		}
-		// The ended obligation's points that no lane has claimed go with it. A point a lane is
-		// running is left to that run, which finds the obligation ended (PointEvent) and finishes
-		// its row with nothing done.
 		if _, err := tx.Exec(ctx, `delete from outbox where kind = $1 and project = $2 and lease_until is null
 			and payload @> jsonb_build_object('core', $3::text, 'obligation', jsonb_build_object('kind', $4::text, 'subject', $5::text, 'episode', $6::bigint))`,
 			string(record.OutboxKindCorePoint), project, Name, old.ID.Kind, old.ID.Subject, old.ID.Episode); err != nil {
@@ -291,8 +277,6 @@ func (c composedCore) Carry(ctx context.Context, tx pgx.Tx, subject string, at c
 	return fmt.Errorf("unknown composed effect part %q", effect.Part)
 }
 
-// startFailureReader is implemented by the store that records lease-fenced
-// failures for a specific generation and owed effect.
 type startFailureReader interface {
 	StartFailure(context.Context, pgx.Tx, string, string, int64, int64) (string, bool, error)
 }
@@ -308,8 +292,6 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 		if row.Project != project {
 			return fmt.Errorf("point issue %s belongs to %s, not %s", subject, row.Project, project)
 		}
-		// The point is queued whole on the outbox, due at its runner time, on the issue it is a
-		// point of: its lane runs it then (record.CorePoint, corerun.Runner.DeliverPoint).
 		queued, err := record.NewOutboxRow(subject, record.CorePoint{Core: Name, Project: project, ID: int64(effect.ID), Due: int64(effect.At),
 			Obligation: *ref, Point: string(effect.Point)}, time.UnixMilli(int64(effect.At)).UTC())
 		if err != nil {
@@ -320,9 +302,6 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 		return c.Core.flow.Enqueue(ctx, tx, subject, record.Notice{Kind: record.CoreObligationOwnerNotice, Claim: claim.Token(effect.To),
 			Reason: fmt.Sprintf("Obligation %s %s episode %d remains open after its work point.", ref.Kind, ref.Subject, ref.Episode), Obligation: ref})
 	case composed.IssueAlert:
-		// R7's alert point: the obligation still open there goes on its issue
-		// and to the deployment's alert route as one alert, both queued in this transaction, and
-		// no agent, the controller included, is told (record.ObligationAlert).
 		text := fmt.Sprintf("Obligation %s %s episode %d remains open at its alert point; no agent carries it, "+
 			"and it joins the project's outage item if it is still open at its outage point.", ref.Kind, ref.Subject, ref.Episode)
 		startError, found, err := c.startErrorOf(ctx, tx, project, subject, ref)
@@ -365,8 +344,6 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 	return fmt.Errorf("unknown table effect %q while applying %s", effect.Kind, subject)
 }
 
-// startErrorOf reads the error for this issue's exact obligation and generation.
-// A non-step obligation has no recorded step start error.
 func (c composedCore) startErrorOf(ctx context.Context, tx pgx.Tx, project, issue string, ref *record.ObligationRef) (string, bool, error) {
 	var generation int64
 	if err := tx.QueryRow(ctx, `select generation from core_live_obligations
@@ -396,10 +373,6 @@ func (c composedCore) readProject(ctx context.Context, tx pgx.Tx, project string
 	return state, nil
 }
 
-// decodeProjectState reads body, a project's saved composed state: its obligation table and no
-// issue state, as SaveAt writes it. A field that state does not hold is refused, not dropped, so a
-// state saved in another shape (the delivery route's Workflow, Delivery, Notices and Publishes)
-// never reads as an empty table.
 func decodeProjectState(body []byte) (composed.WorkflowState, error) {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()

@@ -73,9 +73,7 @@ func TestOneRoleEnvelopeHandedOffAgainAfterANewerSessionIsAnsweredOnce(t *testin
 	h := envoyHandoff(roleTopic, "ses_old", "evt-1", "publish.k1", "Which fruit did you test?")
 	r.receive(h)
 	r.drain()
-	// The role ran again and stopped again; its newer conversation is recorded.
 	r.conversation("ses_new", testerToken, 10)
-	// JetStream delivers the same envelope again after the daemon comes back.
 	r.restart()
 	r.receive(h)
 	r.drain()
@@ -184,7 +182,6 @@ func TestNoMoreConversationsAreAnsweredAtOnceThanTheBound(t *testing.T) {
 	}
 }
 
-// answersAtTheBound is that test at one bound.
 func answersAtTheBound(t *testing.T, bound int) {
 	r := newRig(t)
 	questions := 0
@@ -229,7 +226,6 @@ func answersAtTheBound(t *testing.T, bound int) {
 	done := make(chan struct{})
 	go func() { r.loop.Run(ctx); close(done) }()
 	defer func() { cancel(); testwait.Receive(t, "the loop's Run to end", done) }()
-	// Past the bound has failed already, at the answer's start; the wait ends there too.
 	atTheBound := testwait.Holds(testwait.Bounded(t, 5*time.Second, time.Second), testwait.Poll, func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -264,8 +260,6 @@ func TestAnswersAtOnceEachReachTheStoreOnAHoldMarkOfTheirOwn(t *testing.T) {
 		r.conversation(session, testerToken, 0)
 		r.receive(messageHandoff(session, "m-"+session, 1, "Q?"))
 	}
-	// Each session's steps, each closed once: entered as its answer starts, holding once its
-	// transaction is open or has failed to open, read once its read of the store has returned.
 	type steps struct{ entered, holding, read chan struct{} }
 	step := map[string]steps{}
 	for _, session := range []string{first, second} {
@@ -409,10 +403,6 @@ func TestEachAnswerIsPostedWhereItWasAskedAsTheAgent(t *testing.T) {
 	}
 }
 
-// directFrame is the comment.created frame release 1 of Dispatch sends for a post that names no
-// issue and no document, delivered through delivery: its event's id and sequence are eventID, 0
-// for a carried post, which has no stored event, so Dispatch builds its header from the comment
-// row.
 func directFrame(eventID int64, actor intake.DispatchActor, payload, delivery map[string]any) string {
 	encoded, _ := json.Marshal(map[string]any{
 		"event": map[string]any{"id": eventID, "seq": eventID, "type": "comment.created", "actor": actor, "issue_key": nil,
@@ -422,14 +412,6 @@ func directFrame(eventID int64, actor intake.DispatchActor, payload, delivery ma
 	return string(encoded)
 }
 
-// directPost is a person's post id with body in the direct conversation of owner, at its delivery
-// attempt, handed off for session, as release 1 of Dispatch frames it (directFrame): its payload
-// names owner in direct_session_id, beside extra, and its one mention and its one attempt have the
-// target session:<owner>. session is owner, or the session that took owner's place, to which the
-// listener gave owner's copy. An owner of "" is a carried post to the tester's role that no session
-// owns yet: its payload names no session, issue or document, its mention and its attempt have the
-// target role:<the tester's token>, and it is handed off on that role's topic. It answers the
-// hand-off and the path the loop posts the answer at, the post's direct-reply route.
 func directPost(session, owner, id string, eventID int64, attempt int, body string, extra map[string]any) (intake.Handoff, string) {
 	target, mentioned := "session:"+owner, any(owner)
 	if owner == "" {
@@ -474,7 +456,6 @@ func TestADirectPostABroadcastCopyAndASideQuestionAreAnsweredAtTheDirectReplyRou
 	directRoute := regexp.MustCompile(`^/api/v2/comments/([^/]+)/direct-replies$`)
 	replyRoute := regexp.MustCompile(`^/api/v1/(comments|messages)/[^/]+/reply$`)
 	var mu sync.Mutex
-	// stored is the body of each reply the direct-reply route stored, by its post and attempt.
 	stored := map[string]string{}
 	r.dispatch = newStandIn(t, func(w http.ResponseWriter, req request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -772,7 +753,6 @@ func TestAStartDuringTheAnswerForwardsTheQuestionAndPostsNothing(t *testing.T) {
 	t.Run("before the answer starts", func(t *testing.T) {
 		r := newRig(t)
 		r.conversation("ses_tester", testerToken, 0)
-		// The claim starts as the loop prepares the answer, after it read the claim stopped.
 		r.cfg.Issues = issuesFunc(func(string) IssueFacts {
 			r.gate.set(r.gate.started, "ses_tester", true)
 			return IssueFacts{Recorded: true, DispatchStatus: "done", Phase: "done", Repository: ghrepo.MustParse("acme/widgets")}
@@ -1031,8 +1011,6 @@ func TestAForwardIsHeldUntilTheRoleIsHeldAndReturnsWhenTheClaimStops(t *testing.
 	}
 }
 
-// forwardedText is the text a forward's publish gives the agent: the payload's text field, which
-// holds the question and the tool calls already run for it.
 func forwardedText(t *testing.T, publish request) string {
 	t.Helper()
 	encoded, ok := publish.Body["payload"].(string)
@@ -1117,19 +1095,12 @@ func TestOverTheDailyLimitTheDaemonRepliesAndPassesTheQuestionOn(t *testing.T) {
 	}
 }
 
-// unreachableURL is a session database URL no server listens at: a connect to it fails at once.
 const unreachableURL = "postgres://legion@127.0.0.1:1/none?sslmode=disable&connect_timeout=1"
 
-// cloudSQLDatabase is the database a cloudsql-iam conversation store names
-// (Answers.ConversationStore.Database), whose instance no test reaches: the loop reads only that
-// the store names one.
 var cloudSQLDatabase = ompsessions.Database{
 	Instance: "example-project:us-central1:example-instance", Name: "legion_sessions", User: "legion-daemon@example-project.iam",
 }
 
-// sessionTable is a session database of the test's own whose session table holds a row at each of
-// rows' paths, last written at its time (ompsessions.Import): dsn is its URL, and dsnFile a file
-// holding that URL, as the providers Secret's key holds the session database's.
 func sessionTable(t *testing.T, prefix string, rows map[string]time.Time) (dsn, dsnFile string) {
 	t.Helper()
 	dsn, dsnFile = testdb.DSNFile(t, prefix)
@@ -1151,9 +1122,6 @@ func sessionTable(t *testing.T, prefix string, rows map[string]time.Time) (dsn, 
 	return dsn, dsnFile
 }
 
-// postgresRig is a rig whose loop runs on postgres's conversation store: dsnFile and no database,
-// and so no URL of the loop's own (New), each lookup of a session's row connecting with what
-// dsnFile holds then (sessionStore).
 func postgresRig(t *testing.T, dsnFile string) *rig {
 	t.Helper()
 	r := newRig(t)
@@ -1162,8 +1130,6 @@ func postgresRig(t *testing.T, dsnFile string) *rig {
 	return r
 }
 
-// rowConversation records session's Oh My Pi conversation for the tester's token at location, a
-// session table row's path, as the daemon's history records a conversation a database store keeps.
 func (r *rig) rowConversation(session, location string) {
 	r.t.Helper()
 	if _, err := r.st.RegisterConversation(r.ctx, store.AgentConversation{
@@ -1258,8 +1224,6 @@ func TestUnderCloudSQLIAMTheSessionLookupOpensSessionTableURLAndHandsTheEngineTh
 	const session = "01a1f5de-4835-7667-b005-e99e3e17edd5"
 	row := "/home/legion/.omp/profiles/legion/agent/sessions/--state-workspaces-cybermonklabs-legion-legion-9--/2026-10-26T01-00-00-000Z_" + session + ".jsonl"
 	dsn, _ := sessionTable(t, "legion_answerloop_lookup_test", map[string]time.Time{row: testNow})
-	// The DSN file as the daemon writes it under cloudsql-iam, for a proxy socket that was never
-	// bound: a lookup that reads it reaches no database.
 	bunSpelled := filepath.Join(t.TempDir(), ompsessions.DSNFileName)
 	agentURL := ompsessions.Endpoint{SocketDir: t.TempDir(), Database: "sessions", User: "legion@example.iam"}.AgentURL()
 	if err := os.WriteFile(bunSpelled, []byte(agentURL), 0o600); err != nil {
@@ -1339,8 +1303,6 @@ func TestUnderPostgresEachSessionLookupReadsTheDSNFileAfresh(t *testing.T) {
 // the DSN file's path, nor the database.
 func TestNewTakesEachStoresSettingsAndRefusesEveryOtherCombination(t *testing.T) {
 	const dsnFile = "/run/legion/answers/OMP_SESSION_SQL_DSN"
-	// lookupURL is built at run time, so the source holds no credential-shaped URL for a push's
-	// leak check.
 	lookupURL := (&url.URL{Scheme: "postgres", User: url.UserPassword("legion", "hunter2"), Host: "127.0.0.1:5432", Path: "/sessions", RawQuery: "sslmode=disable"}).String()
 	const dsnFileSetting, databaseSetting, urlSetting = "Answers.ConversationStore.DSNFile", "Answers.ConversationStore.Database", "SessionTableURL"
 	for _, tc := range []struct {
@@ -1348,8 +1310,7 @@ func TestNewTakesEachStoresSettingsAndRefusesEveryOtherCombination(t *testing.T)
 		dsnFile  string
 		database ompsessions.Database
 		url      string
-		// refusal is the settings New's refusal names; nil is a config New takes.
-		refusal []string
+		refusal  []string
 	}{
 		{name: "the files store: none of the three"},
 		{name: "postgres: a DSN file alone", dsnFile: dsnFile},
@@ -1721,24 +1682,16 @@ func TestAReplyARetryMayPostIsKeptForALaterPass(t *testing.T) {
 	}
 }
 
-// issueMention is a person's comment id on LEGION-9 mentioning the tester, delivered to its stopped
-// session, and the path the loop posts its answer at (ReplyToComment).
 func issueMention(id string) (intake.Handoff, string) {
 	return dispatchHandoff("ses_tester", frame("comment.created", person, new("LEGION-9"),
 		map[string]any{"id": id, "issue_key": "LEGION-9", "body": "@tester why " + id + "?"},
 		map[string]any{"attempt": 1, "mode": "steer", "comment_id": id, "target": "role:" + string(testerToken)})), "/api/v1/comments/" + id + "/reply"
 }
 
-// noRouteAsked is the question, a person's post id in the stopped tester's direct conversation,
-// whose answer the no-route tests post to a Dispatch process that serves no route for it, and the
-// path the loop posts that answer at, the post's direct-reply route under /api/v2.
 func noRouteAsked(id string) (intake.Handoff, string) {
 	return directPost("ses_tester", "ses_tester", id, 7, 1, "Why "+id+"?", nil)
 }
 
-// jitterEnds are the random factors (Config.Rand) the no-route tests pin, the two ends of its range,
-// with the wait each makes of a delay of the schedule: three quarters of it at 0, and five quarters
-// at the largest float64 below 1, to float64's precision.
 var jitterEnds = []struct {
 	name   string
 	factor float64
@@ -1748,7 +1701,6 @@ var jitterEnds = []struct {
 	{"the factor just under 1", math.Nextafter(1, 0), func(delay time.Duration) time.Duration { return delay * 5 / 4 }},
 }
 
-// postsTo is how many times the rig's Dispatch was posted to at path.
 func postsTo(r *rig, path string) int {
 	n := 0
 	for _, post := range r.dispatch.posts() {
@@ -1759,7 +1711,6 @@ func postsTo(r *rig, path string) int {
 	return n
 }
 
-// waited are the waits the loop asked of the rig's clock (Config.Sleep).
 func waited(r *rig) []time.Duration {
 	r.mu.Lock()
 	defer r.mu.Unlock()

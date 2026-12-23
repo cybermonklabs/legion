@@ -1,11 +1,5 @@
 package record
 
-// A Dispatch status write is the one outbox payload whose retry is judged differently for each
-// thing a write can be for, so what it is for is a value of its own (StatusRowKind), stored in
-// the row and set by one constructor per kind. They live here rather than beside the other
-// payloads because they are a vocabulary in their own right: six kinds, six constructors and
-// the rule that every reader of the list is held to the same six.
-
 // StatusRowKind is what a status row is for, and the one thing that decides the rule the outbox
 // judges its retry by (the daemon's stillWanted). It is stored in the payload rather than worked
 // out from the row's other fields: while the kind was derived from a set of marks, a kind nobody
@@ -78,38 +72,14 @@ var StatusRowKinds = []StatusRowKind{OrdinaryStatusRow, PersonHandoverStatusRow,
 // the only places one is built, so no row reaches the outbox without a kind (validateOutboxPayload
 // refuses one that does).
 type StatusWrite struct {
-	Kind           StatusRowKind `json:"kind"`
-	Status         string        `json:"status"`
-	ObservedStatus string        `json:"observedStatus"`
-	// Reason is posted as a comment on the issue before the runner writes the status, so it is on
-	// the issue before the status lands: a done write's reason, and the reason of a workflow move
-	// nothing else on Dispatch explains (workflow's moveReason: a worker's backward move). Empty
-	// for a write with no reason to record.
-	Reason string `json:"reason,omitempty"`
-	// HandOverTree and HandOverLinger fence a hand-over (HandOverStatusRow): the runner writes it
-	// only while the issue is still that tree's and the tree's root still lingers at that
-	// generation (Issue.LingersAt), so a root re-admitted since keeps the issue as its child.
-	HandOverTree   string `json:"handOverTree,omitempty"`
-	HandOverLinger uint64 `json:"handOverLinger,omitempty"`
-	// CloseGeneration fences the daemon's own close (CloseStatusRow) on the run it closed: every
-	// attempt of the row writes done only while the record still holds that generation, so a
-	// person's reopen, which re-admits the issue in a generation of its own, drops a close that
-	// has not landed rather than closing the issue the person just took back. Zero in a row no generation is
-	// known for — one migration 20261102003600 gave its kind, queued by a release that fenced
-	// such a write on nothing — which writes as that release wrote it.
-	CloseGeneration uint64 `json:"closeGeneration,omitempty"`
-	// ObservedSeq is the Dispatch sequence of the write that a set-back undoes (ReassertStatusRow):
-	// a session's write, or the daemon's own hand-over todo that arrived stale (ReassertStatusWrite
-	// names each case). A set-back never writes over a status change that came after that write and
-	// that the daemon did not make (a person's, the owning architect's, or a session's next status,
-	// which a set-back of its own answers): the workflow drops the row as it applies such a change's
-	// event (SupersededSetBacks), and before each write the runner reads the issue's events after
-	// ObservedSeq and finishes the row without writing when one of them is such a change, which
-	// covers a change whose event the daemon has not applied. A row with zero, which an earlier
-	// release queued, writes as that release wrote it, and the workflow drops none such. That
-	// release decodes a payload strictly, so a rollback removes the key first (the way back of
-	// migration 20261120012547).
-	ObservedSeq int64 `json:"observedSeq,omitempty"`
+	Kind            StatusRowKind `json:"kind"`
+	Status          string        `json:"status"`
+	ObservedStatus  string        `json:"observedStatus"`
+	Reason          string        `json:"reason,omitempty"`
+	HandOverTree    string        `json:"handOverTree,omitempty"`
+	HandOverLinger  uint64        `json:"handOverLinger,omitempty"`
+	CloseGeneration uint64        `json:"closeGeneration,omitempty"`
+	ObservedSeq     int64         `json:"observedSeq,omitempty"`
 }
 
 func (StatusWrite) OutboxKind() OutboxKind { return OutboxKindDispatchStatus }

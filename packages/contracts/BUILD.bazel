@@ -157,17 +157,13 @@ filegroup(
         "fixtures/decision-blocks/**",
         "fixtures/live/**",
     ]) + [
-        ":files_fixtures_dispatch_api_all",
-        # The web client's captured approval reads and writes, also compiled by its typecheck.
+        "fixtures/agent-stream-stop.json",
         "fixtures/approval-readers/v1-artifact-trees.json",
         "fixtures/approval-readers/v1-reviews-trees.json",
         "fixtures/approval-readers/write-answers.json",
-        # The sign-ins' key label table the web app and the CLI share (signins.test.ts).
-        "fixtures/short-thumbprint.json",
-        # The stop control's stream fixture that web/src/features/agent-view/conversation.test.ts
-        # imports, which the web lane runs and the dashboard's typecheck compiles.
-        "fixtures/agent-stream-stop.json",
         "fixtures/rendered-answers.json",
+        "fixtures/short-thumbprint.json",
+        ":files_fixtures_dispatch_api_all",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )

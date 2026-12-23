@@ -63,14 +63,11 @@ func (asker OwnWriteAsker) Fence() string {
 		"this comment ends any chance that it lands later, and one that landed before it stands.", asker.Issue, asker.Status, asker.ReadingSeq, who)
 }
 
-// ownWriteAskerColumns are the columns a row is read by, and ownWriteAskerInserted those a write's
-// writer records, before any landed sequence is known.
 const (
 	ownWriteAskerColumns  = `issue, reading_seq, status, requester, person, operation, landed_seq`
 	ownWriteAskerInserted = `issue, reading_seq, status, requester, person, operation`
 )
 
-// scanOwnWriteAsker reads one row selected by ownWriteAskerColumns.
 func scanOwnWriteAsker(row pgx.Row) (OwnWriteAsker, error) {
 	var asker OwnWriteAsker
 	var requester string
@@ -88,13 +85,6 @@ func (s *Postgres) RecordOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker Own
 	case asker.Operation == "":
 		return OwnWriteAsker{}, false, fmt.Errorf("record the asker of the status write of %s at sequence %d: it names no operation", asker.Issue, asker.ReadingSeq)
 	}
-	// An insert that meets another transaction's uncommitted insert or delete at the reading waits
-	// for that transaction, and yields to the row that holds the reading once it ends. A read in the
-	// insert's own statement would read the rows as they stood when the insert began, before that
-	// commit: no row where that transaction recorded one, or a row deleted since. So the row is read
-	// in a statement after the insert, which at read committed begins once the insert has ended and
-	// reads the row that holds the reading then; where that row has been deleted since, it reads
-	// none, and the insert is made again.
 	for {
 		held, err := scanOwnWriteAsker(tx.QueryRow(ctx, `insert into own_write_askers (`+ownWriteAskerInserted+`) values ($1, $2, $3, $4, $5, $6)
 			on conflict (issue, reading_seq) do nothing returning `+ownWriteAskerColumns,

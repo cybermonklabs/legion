@@ -6,12 +6,6 @@ import (
 	"net/url"
 )
 
-// The answer loop's writes, each made as the stopped agent's own session (sessionActor) rather than
-// the daemon's (HTTPClient.actor): Dispatch accepts a reply to a delivery only from the session the
-// delivery went to (packages/envoy/internal/dispatch/api message_delivery.go replyMessage,
-// comment_delivery.go replyComment, and the direct-reply route of a direct conversation's post),
-// and an answer reads as the agent's.
-
 // Comment is a comment as an ask's or a thread's read lists it: its id, its author and its body.
 type Comment struct {
 	ID     string `json:"id"`

@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// fakeDispatchTools opens the rig's dispatch tool, recording the session and question each answer
-// opens it for, the place it hands it, and how many it closed; its calls answer with output
-// naming them.
 type fakeDispatchTools struct {
 	mu     sync.Mutex
 	opened []string
@@ -127,10 +124,7 @@ func TestTheDispatchToolIsHandedWhereTheAnswerIsPosted(t *testing.T) {
 	agent, someone := map[string]any{"kind": "session", "id": "ses_tester"}, map[string]any{"kind": "user", "id": person.ID}
 	r.thread["replies"] = []any{map[string]any{"id": "c-own", "author": agent, "body": "Tested B too."}, map[string]any{"id": "c-3", "author": someone, "body": "Why B?"}}
 	r.ask["replies"] = []any{map[string]any{"id": "c-ask-own", "author": agent, "body": "A failed first."}, map[string]any{"id": "c-2", "author": someone, "body": "Why A?"}}
-	// Dispatch holds no comment at an empty id: a thread read naming none reads nothing.
 	r.unreadable = map[string]bool{"/api/v1/comments/" + unreadRoot: true, "/api/v1/comments/" + unreadDirectRoot: true, "/api/v1/comments/": true}
-	// mention is a comment mentioning the agent: a reply in root's thread, a reply under ask, or,
-	// with neither, a thread's root.
 	mention := func(id, root, ask string) intake.Handoff {
 		payload := map[string]any{"id": id, "issue_key": "LEGION-9", "body": "@tester why?"}
 		if root != "" {
@@ -153,7 +147,6 @@ func TestTheDispatchToolIsHandedWhereTheAnswerIsPosted(t *testing.T) {
 		r.receive(h)
 	}
 	r.drain()
-	// The rig answers every thread read with its one thread, threadRoot's, the root mention c-8's too.
 	want := map[string]dispatchtool.Place{
 		"dispatch:c-3":           {Comments: []string{"c-3", threadRoot, "c-own"}},
 		"dispatch:c-2":           {Ask: askID, Comments: []string{"c-2", "c-ask-own"}},
@@ -173,7 +166,6 @@ func TestTheDispatchToolIsHandedWhereTheAnswerIsPosted(t *testing.T) {
 	if len(questions) != len(want) {
 		t.Fatalf("%d questions; want %d, one of each kind", len(questions), len(want))
 	}
-	// unread is the root each question whose thread read failed names, by the question's id.
 	unread := map[string]string{}
 	for _, q := range questions {
 		if q.State != store.QuestionPosted {

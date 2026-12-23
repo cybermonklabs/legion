@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
-// strictBody decodes r's body as Dispatch's handlers do (decodeJSON: unknown fields refused) into
-// into, and fails the test on a field the route does not take.
 func strictBody(t *testing.T, r *http.Request, into any) {
 	t.Helper()
 	if r.Header.Get("Content-Type") != "application/json" {

@@ -323,61 +323,28 @@ const (
 
 // Config is the loop's configuration and collaborators.
 type Config struct {
-	// Project is the Legion project token (claim.ProjectToken) the loop answers for.
-	Project string
-	// SessionTableURL is the URL the loop's own pgx client opens the session table at, to look up
-	// a session's row (sessionStore), under cloudsql-iam alone: given exactly when the conversation
-	// store names its database (Answers.ConversationStore.Database), and "" under postgres, where
-	// each lookup reads the URL from the DSN file afresh, and under the files store (New). Under
-	// cloudsql-iam the DSN file (Answers.ConversationStore.DSNFile) is the engine's, in the
-	// spelling Oh My Pi reads, which pgx cannot read: it names the session proxy's socket in a
-	// `path` parameter that only Bun's client reads, where pgx takes the URL for TCP to localhost
-	// (ompsessions.Endpoint.AgentURL), so this URL names that socket in the spelling pgx reads
-	// (ompsessions.Endpoint.ClientURL).
+	Project         string
 	SessionTableURL string
-	// Answers is `answers`: the bounds the loop keeps itself (concurrent, daily_usd) and names in
-	// its replies, and the conversation store an answer's session is resumed from under a
-	// database store (ConversationStore.DSNFile, sessionStore). The engine reads its own copy of
-	// the providers, the prices and the answer's bounds (answer.Config).
-	Answers   config.Answers
-	Store     Store
-	Dispatch  Dispatch
-	Envoy     Envoy
-	Gate      Gate
-	Issues    Issues
-	Tools     Tools
-	PassOn    PassOn
-	Decisions Decisions
-	Wakes     Wakes
-	// DispatchTools opens each answer's dispatch tool; nil is a daemon that found no dispatch
-	// command (or no bun for it), whose answers are offered gh alone.
-	DispatchTools DispatchTools
-	// WebSearchTools opens each answer's web_search tool; nil is a daemon whose answers configures
-	// none (config.Answers.WebSearchOff), whose answers are offered no web_search tool.
-	WebSearchTools WebSearchTools
-	// AppID is the configured id of a role's GitHub App (config.GitHubApps), which the gh tool's
-	// log line names.
-	AppID func(claim.Role) string
-	// Answer answers one question as its agent, on the agent's own session: the daemon's engine,
-	// (*answer.Engine).Answer.
-	Answer func(ctx context.Context, req answer.Request) (answer.Reply, error)
-	// Paused says whether the project is paused (the daemon's pause flag, pause.Service.Paused);
-	// nil is never paused. While it is, each answer is handed the flag, so its tools refuse every
-	// write (answer.Request.Paused), and a model call the provider fails keeps its question for
-	// the resume (keepForResume), whose Poke answers it.
-	Paused func() bool
-	Now    func() time.Time
-	// Sleep waits d, or until ctx ends, whose error it then answers: the wait before a reply that
-	// met a Dispatch process serving no route for it is sent again (noRouteRetryDelays). Nil waits
-	// on a timer.
-	Sleep func(ctx context.Context, d time.Duration) error
-	// Rand answers a random number from 0 up to 1, the jitter of each wait Sleep makes. Nil is
-	// math/rand/v2's Float64.
-	Rand func() float64
-	Log  *slog.Logger
-	// Sweep is how often the loop looks again at the questions it holds: a held forward, and a
-	// question an error left (30 s when zero).
-	Sweep time.Duration
+	Answers         config.Answers
+	Store           Store
+	Dispatch        Dispatch
+	Envoy           Envoy
+	Gate            Gate
+	Issues          Issues
+	Tools           Tools
+	PassOn          PassOn
+	Decisions       Decisions
+	Wakes           Wakes
+	DispatchTools   DispatchTools
+	WebSearchTools  WebSearchTools
+	AppID           func(claim.Role) string
+	Answer          func(ctx context.Context, req answer.Request) (answer.Reply, error)
+	Paused          func() bool
+	Now             func() time.Time
+	Sleep           func(ctx context.Context, d time.Duration) error
+	Rand            func() float64
+	Log             *slog.Logger
+	Sweep           time.Duration
 }
 
 // Loop is the daemon's question pipeline.
@@ -387,17 +354,10 @@ type Loop struct {
 
 	mu      sync.Mutex
 	running map[string]bool
-	// waiting is whether the last schedule left a conversation for want of a free worker.
 	waiting bool
-	// kept are the sessions whose question a model call the provider failed while the project was
-	// paused left for the resume (keepForResume): schedule starts no worker for one while the
-	// project is paused, and forgets them all once it reads the project running. It is the loop's
-	// memory alone, so a daemon restarted during the pause answers each such question once more.
 	kept    map[string]bool
 	workers sync.WaitGroup
 
-	// leftForSlot is a test hook, nil outside tests: schedule calls it, under mu, with the session
-	// it leaves waiting for want of a free worker.
 	leftForSlot func(session string)
 }
 
@@ -474,18 +434,8 @@ func (l *Loop) Poke() {
 	}
 }
 
-// paused is whether the project is paused (Config.Paused).
 func (l *Loop) paused() bool { return l.cfg.Paused != nil && l.cfg.Paused() }
 
-// schedule starts a worker for each conversation with open questions that has none, oldest
-// question first, while fewer than the bound run. A conversation the bound leaves waiting is
-// scheduled as soon as a worker ends. While the project is paused it starts none for a
-// conversation whose question a provider fault kept for the resume (kept), and once the project
-// runs it forgets every such conversation, which it schedules as any other. Each worker runs on a
-// hold mark of its own (pg.Worker, in the supervise class of the daemon's loops): the workers run
-// beside each other and beside the sweep, and on ctx's one mark a worker inside a store
-// transaction, or holding a cursor, would have the pool refuse every other worker's store call and
-// the sweep's (poolguard.ErrNestedAcquire).
 func (l *Loop) schedule(ctx context.Context) {
 	open, err := l.cfg.Store.OpenQuestions(ctx, l.cfg.Project)
 	if err != nil {
@@ -527,12 +477,6 @@ func (l *Loop) schedule(ctx context.Context) {
 	}
 }
 
-// work runs session's open questions one after another, in the order they were received, until
-// none is left to work now: a held forward is tried once a pass, and an error ends the pass, which
-// the next sweep tries again. A question a provider fault kept for the resume ends the pass too
-// (errKeptForResume), as does one whose answer the daemon ended or another writer of the session
-// stopped (errKept), and the questions after it wait with it, so its conversation is still
-// answered in the order it was asked.
 func (l *Loop) work(ctx context.Context, session string) {
 	tried := map[string]store.QuestionState{}
 	for ctx.Err() == nil {
@@ -617,7 +561,6 @@ func (l *Loop) Receive(ctx context.Context, h intake.Handoff, raw []byte) (dropp
 			return false, fmt.Errorf("pass on the decision %s of %s: %w", verdict.Decision.ID, h.Envelope.EventID, err)
 		}
 	}
-	// held is the decision a released agent's wake carries, with the relay's answer read once here.
 	var held *record.AgentMessageDecision
 	if released && verdict.Decision != nil {
 		relayed, err := l.cfg.Decisions.Relayed(ctx, *verdict.Decision)
@@ -634,7 +577,6 @@ func (l *Loop) Receive(ctx context.Context, h intake.Handoff, raw []byte) (dropp
 		}
 		l.cfg.Log.Info("answers: hand-off is no question; not answered", "event", h.Envelope.EventID, "issue", conv.Issue,
 			"role", conv.Role, "session", conv.Session, "because", verdict.Because)
-		// A decision passed on above is the hand-off's record; with none, nothing of it is kept.
 		return verdict.Decision == nil, nil
 	}
 	origin := verdict.Question
@@ -658,10 +600,6 @@ func (l *Loop) Receive(ctx context.Context, h intake.Handoff, raw []byte) (dropp
 	return false, nil
 }
 
-// wakeAgent gives text to conv's agent, whose claim the daemon released, through Wakes, keyed by
-// the message's identity and the agent's own claim token (QuestionID), so the message is given once
-// however often it is handed off; decision is the person's decision the message carries, nil for
-// none. because says what the message is, for the log.
 func (l *Loop) wakeAgent(ctx context.Context, conv store.AgentConversation, identity, text string, decision *record.AgentMessageDecision, because string) error {
 	key := QuestionID(l.cfg.Project, identity, string(conv.Token))
 	if err := l.cfg.Wakes.Wake(ctx, Wake{Key: key, Issue: conv.Issue, Role: conv.Role, Token: conv.Token, Session: conv.Session, Text: text, Decision: decision}); err != nil {
@@ -672,22 +610,10 @@ func (l *Loop) wakeAgent(ctx context.Context, conv store.AgentConversation, iden
 	return nil
 }
 
-// wakeMessage is a message as its released agent is told it through Wakes: who sent it, where and
-// under which reference, then the message word for word.
 func wakeMessage(o Origin) string {
 	return fmt.Sprintf("%s sent you, in %s (%s), while you were stopped:\n%s", o.Asker, o.Where, o.Ref, o.Text)
 }
 
-// handoffMessage is a hand-off that asks nothing as its released agent is told it (wakeMessage),
-// and the message's identity, the one a question of it would have (Origin.Identity), which the
-// same message carries at every delivery attempt. Only a Dispatch event and an agent session's
-// message are read by ReadOrigin, as Classify reads them, and a reply on, or an answer to, an ask
-// the agent follows and did not open (followed: the verdict's wakesFollower) is told as made on
-// an ask it follows (readOrigin), so the agent does not take another agent's ask, or a decision
-// made on it, for its own. A hand-off of any other source, and one ReadOrigin reads nothing of,
-// is told as its sender and where it was sent, then its words: a Dispatch event's actor, type and
-// issue, then the item's body, else the envelope's source and topic, then its payload; its
-// identity is the envelope's dedupe key.
 func handoffMessage(h intake.Handoff, followed bool) (identity, text string) {
 	env := h.Envelope
 	if env.Source == "dispatch" || env.Source == "agent" && env.SourceSession != "" {
@@ -715,31 +641,11 @@ func handoffMessage(h intake.Handoff, followed bool) (identity, text string) {
 	return env.DedupeKey, fmt.Sprintf("%s sent you, in %s, while you were stopped:\n%s", sender, where, words)
 }
 
-// answeredNote is the sentence a released agent is told after a message whose question the loop
-// answered (wakeMessage): where the answer was posted, so it does not answer it again.
 func answeredNote(o Origin) string {
 	return fmt.Sprintf("\n\nThe Legion daemon already answered the question in this message for you, from your conversation, which holds the answer, "+
 		"and posted that answer in your name in %s (%s): do not answer it again.", o.Where, o.Ref)
 }
 
-// keepForAsker gives the loop's own answer, handed back because the agent it was sent to was
-// stopped, to that agent's own session once more, for the listener to keep: the same text, from
-// the same sender (the answering agent's session) and in reply to the same envelope, now with
-// `"handoff": false` in the send's body (notify.Message's LiveOnly), which the listener never
-// hands to a daemon (optedOutOfHandoff in packages/envoy/cmd/listener/api.go). A session the
-// listener finds running takes it live; one it knows stopped has it stored, and reads it from its
-// own consumer when it runs again within the stream's 72 hours. Nothing is answered, billed or
-// posted for it, and nothing is written into the asker's conversation. Its idempotency key is the
-// envelope's dedupe key, the delivery's own identity (Origin.Identity), the same at every delivery
-// of the hand-off, so a hand-off delivered again and one the daemon is handed after a restart are
-// one message the stream keeps once; and it is not the first send's key, which the listener
-// answered as a hand-off, so a repeat under that key would be answered that hand-off again and
-// stored for nobody. An asker whose claim the daemon released is given the answer through Wakes
-// instead (Receive).
-//
-// A send the listener refuses for good (notify.ErrRefused: it knows no such session) is logged and
-// the message dropped, which keepForAsker answers (dropped): no later delivery of it would fare
-// better. Any other failure is an error, so the hand-off comes again.
 func (l *Loop) keepForAsker(ctx context.Context, h intake.Handoff, conv store.AgentConversation, d Origin) (dropped bool, err error) {
 	err = l.cfg.Envoy.Send(ctx, notify.Message{
 		Target: conv.Session, SourceSession: d.Sender, Text: d.Text, InReplyTo: h.Envelope.InReplyTo,
@@ -758,9 +664,6 @@ func (l *Loop) keepForAsker(ctx context.Context, h intake.Handoff, conv store.Ag
 	return false, nil
 }
 
-// conversationFor is the conversation a hand-off is answered from: for a message to a role, the
-// role's newest conversation; for one to a session, that session's, an older session of a role a
-// newer one replaced included. A conversation of another project is none of this daemon's.
 func (l *Loop) conversationFor(ctx context.Context, h intake.Handoff) (store.AgentConversation, bool, error) {
 	var conv store.AgentConversation
 	if token, isRole := strings.CutPrefix(h.OriginalTopic, notify.RoleTopicPrefix); isRole {
@@ -782,7 +685,6 @@ func (l *Loop) conversationFor(ctx context.Context, h intake.Handoff) (store.Age
 	return conv, conv.Project == l.cfg.Project, nil
 }
 
-// logState is a question's one line per transition.
 func (l *Loop) logState(q store.AnswerQuestion, reason Reason) {
 	attrs := []any{"question", q.ID, "issue", q.Issue, "role", q.Role, "session", q.Session, "state", q.State, "kind", q.Kind}
 	if reason != "" {
@@ -791,7 +693,6 @@ func (l *Loop) logState(q store.AnswerQuestion, reason Reason) {
 	l.cfg.Log.Info("answers: question", attrs...)
 }
 
-// move writes q in its new state, from one of from, and logs the transition.
 func (l *Loop) move(ctx context.Context, q *store.AnswerQuestion, to store.QuestionState, from ...store.QuestionState) error {
 	next := *q
 	next.State, next.UpdatedAt = to, l.cfg.Now().UTC()

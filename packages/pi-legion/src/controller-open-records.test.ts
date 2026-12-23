@@ -67,8 +67,6 @@ interface FakeIssue {
     readonly created_at: string;
     readonly body: string;
     readonly suggestion?: { readonly replace_with: string; readonly accepted: boolean | null };
-    /** Where Dispatch's comment list places the comment: the comment whose thread it replies in,
-     *  its anchor in a document, the ask whose thread holds it, or the document it is on. */
     readonly reply_to?: string;
     readonly anchor?: { readonly quote: string };
     readonly ask_id?: string;
@@ -417,7 +415,6 @@ describe("a read of the open records", () => {
       created_at: iso(START - 11 * 60 * 1_000),
       body: "done: the flag is gone.",
     });
-    // The last post before this close is a suggestion with no text, which is no outcome.
     const suggested = issue("ACME-9", "Rename the flag", "ses_old");
     suggested.status = "done";
     suggested.closed_at = closedAt;
@@ -430,8 +427,6 @@ describe("a read of the open records", () => {
         suggestion: { replace_with: "--cache-dir", accepted: null },
       }
     );
-    // The last post before this close is a reply in the thread of the daemon's comment: a reply
-    // counts, and its words are the outcome.
     const replied = issue("ACME-11", "Retire the old runner", "ses_old");
     replied.status = "done";
     replied.closed_at = closedAt;
@@ -443,8 +438,6 @@ describe("a read of the open records", () => {
         reply_to: "c-0",
       }
     );
-    // After the daemon's comment come an anchored comment, an ask-thread comment and a document
-    // comment, none of which is a close's reason: the daemon's comment stays the outcome.
     const placed = issue("ACME-12", "Share the cache", "ses_old");
     placed.status = "done";
     placed.closed_at = closedAt;

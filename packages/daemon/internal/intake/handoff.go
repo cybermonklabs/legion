@@ -246,9 +246,6 @@ func (h *Handoffs) Close() {
 	}
 }
 
-// failureSweep is the hand-off consumer's failure sweep. It reads the consumer's ack floor through
-// the naming (h.names.info): on fresh names from the consumer the record selects, on fixed names
-// from the fixed name on the stream (fixedNaming.info).
 func (h *Handoffs) failureSweep() *failureSweep {
 	return &failureSweep{spec: h.run.spec, pool: h.run.pool, info: h.names.info,
 		names: []string{handoffConsumerName(h.token)}}
@@ -266,8 +263,6 @@ func (h *Handoffs) Run(ctx context.Context, handle HandoffHandler) error {
 	return group.Wait()
 }
 
-// consume hands the consumer's hand-offs to handle one at a time, asking JetStream for
-// consumerFetchBatch of them at once as consumeConsumer does, until ctx ends.
 func (h *Handoffs) consume(ctx context.Context, handle HandoffHandler) error {
 	consuming, err := h.consumer.Consume(func(message jetstream.Msg) {
 		metadata, err := message.Metadata()
@@ -292,15 +287,6 @@ func (h *Handoffs) consume(ctx context.Context, handle HandoffHandler) error {
 	}
 }
 
-// consumeHandoff settles one delivery of the hand-off consumer as consumeMessage settles an intake
-// message's, on run, the consumer's: a hand-off that cannot be read, or that is not of project
-// token or not for the session its subject names (handoffOn), is given up at its first delivery as
-// a message that does not decode; one whose delivery before did not end is given up before handle
-// runs again once the bound is reached; one handle records, or drops, is acknowledged, its open
-// failure deleted; and one handle fails on is recorded and delivered again at the delay its
-// delivery count earns, or given up once the bound is reached or the stream would delete it
-// first (consumerRun.failed). handle runs within AckWait, reported in progress meanwhile. It
-// answers whether the message left its consumer.
 func consumeHandoff(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, token string, handle HandoffHandler) bool {
 	handoff, err := handoffOn(message.Subject(), token, message.Data())
 	if err != nil {
@@ -325,8 +311,6 @@ func consumeHandoff(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	return acknowledged(ctx, message, metadata, run, mayHaveFailed, false)
 }
 
-// handoffOn decodes data, a hand-off published on subject (DecodeHandoff), and holds it to that
-// subject: a hand-off of project token, for the session the subject names.
 func handoffOn(subject, token string, data []byte) (Handoff, error) {
 	handoff, err := DecodeHandoff(data)
 	if err != nil {
@@ -342,8 +326,6 @@ func handoffOn(subject, token string, data []byte) (Handoff, error) {
 	return handoff, nil
 }
 
-// handoffConsumerName is the name of the durable hand-off consumer of the Legion project whose
-// token is token (claim.ProjectToken), as its subjects name the project.
 func handoffConsumerName(token string) string {
 	return "legion-go-" + token + "-answers"
 }

@@ -1654,7 +1654,6 @@ describe("a read that did not answer", () => {
     expect(resolveReturn(ret, [confirming(ret.id, "1", false)]).class).toBe("against-R23");
   });
 
-  /** The daemon's notice of a merger's backward move, giving `reason`, posted at `at`. */
   const moved = (id: string, reason: string, at: string) => ({
     id,
     body: `Legion moved this issue from merging back to implementing at the merger's request: ${reason}`,
@@ -1662,7 +1661,6 @@ describe("a read that did not answer", () => {
     author: { kind: "session", id: "legion-daemon:ACME" },
   });
 
-  /** A Dispatch whose issue holds `comments` and `messages`. */
   const posted = (comments: unknown[], messages: unknown[]) => ({
     get: async <T>(path: string) => (path.endsWith("/comments") ? comments : messages) as T,
   });
@@ -1680,8 +1678,6 @@ describe("a read that did not answer", () => {
   });
 
   test("a backward move reason is read from a comment or a message", async () => {
-    // The daemon posts its notice of the move as a comment; a daemon before comments posted it as a
-    // message.
     const dispatch = posted(
       [moved("c-1", "the base moved.", "2026-11-21T09:00:00Z")],
       [{ message: moved("m-1", "the head conflicts.", "2026-11-19T09:00:00Z") }]

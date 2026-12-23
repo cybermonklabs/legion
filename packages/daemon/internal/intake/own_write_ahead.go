@@ -17,21 +17,10 @@ import (
 // a route's write for its caller (api's sendOwnWrite), an acceptance's request (api's
 // sendAcceptance), or an outbox row's write (the daemon's outbox ownWrite).
 type OwnWrite struct {
-	// Asker is the write's row: its issue, reading, status, who asked and its operation.
-	Asker record.OwnWriteAsker
-	// RetakesSameWrite sends the write again under a row of the same write that already holds the
-	// reading (record.OwnWriteAsker.SameWrite: its status and who asked, and for a writer that names
-	// no asker, its operation), as a route's repeated call and an outbox row's next attempt do.
-	// Without it any row at the reading holds the write.
+	Asker            record.OwnWriteAsker
 	RetakesSameWrite bool
-	// Send makes the write under row, the row that holds the reading, which this call recorded
-	// where recorded is true. It answers whether the write never lands, which deletes the row, since
-	// no event of the write comes to take it: Dispatch's answer that settles it, or a write Send
-	// never sent (an acceptance whose set-back could not be queued).
-	Send func(row record.OwnWriteAsker, recorded bool) (neverLands bool, err error)
-	// DropFailed is told a delete of row that failed. The row stands for the issue's next event
-	// past the reading, which takes it, and the write's answer is answered all the same.
-	DropFailed func(row record.OwnWriteAsker, err error)
+	Send             func(row record.OwnWriteAsker, recorded bool) (neverLands bool, err error)
+	DropFailed       func(row record.OwnWriteAsker, err error)
 }
 
 // ErrOwnWriteUnrecorded is WriteOwnStatus's answer, wrapped with the cause, where it could not

@@ -40,23 +40,12 @@ const (
 	KindEnvoy Kind = "envoy"
 )
 
-// answerMark is the marker every reply the loop posts for the question id closes with,
-// `<!-- legion-answer:<id> -->`: a hand-off carrying the loop's marker (intake.AnswerMarker) is
-// its own answer and is never answered (carriesLoopMark; on a Dispatch event, only where a session
-// wrote it), and the loop reads a thread for the reply carrying id's before posting there again
-// (holdsAnswer). The marker is intake's, the one constant, because the Dispatch decoder reads a
-// session's comment carrying it as no fact of the workflow's.
 func answerMark(id string) string { return intake.AnswerMarker + id + " -->" }
 
-// escapedAnswerMarker is intake.AnswerMarker as JSON escapes it, its `<` written \u003c, as an
-// Envoy payload carrying a Dispatch event's JSON holds it.
 var escapedAnswerMarker = `\u003c` + intake.AnswerMarker[1:]
 
-// answerDedupePrefix marks the loop's own Envoy publishes (a forward's dedupe key).
 const answerDedupePrefix = "legion-answer:"
 
-// outboxDedupePrefix marks the daemon's own notices, in both forms of their key
-// (record.OutboxPublishKey, and record.OutboxKey of a release before it).
 const outboxDedupePrefix = "legion-outbox:"
 
 // Origin is a question as its hand-off carries it: where it came from and its identity, its text,
@@ -70,24 +59,16 @@ type Origin struct {
 	Where         string
 	Ref           string
 	MayAskNothing bool
-	// MessageID and Attempt are a message's delivery; CommentID, Target and Attempt a mention's,
-	// and Thread or AskID the thread the mention is in, where Dispatch puts the reply to it: the
-	// root of its comment thread, or the ask that thread hangs under (none for a root comment).
-	// Direct is a mention Dispatch takes the answer to at its direct-reply route (directReply).
-	MessageID string
-	CommentID string
-	Target    string
-	Attempt   int
-	Direct    bool
-	// Issue and AskID are an ask reply's thread, and CommentID the reply on it (none for a
-	// person's answer to the ask); Issue, CommentID and Thread a thread reply's: the issue, the
-	// reply, and the root of its thread.
-	Issue  string
-	AskID  string
-	Thread string
-	// Sender and EventID are an Envoy message's: who to answer and the envelope answered.
-	Sender  string
-	EventID string
+	MessageID     string
+	CommentID     string
+	Target        string
+	Attempt       int
+	Direct        bool
+	Issue         string
+	AskID         string
+	Thread        string
+	Sender        string
+	EventID       string
 }
 
 // Verdict is what a hand-off is: a question to answer, an answer of the loop's own to give back to
@@ -95,42 +76,17 @@ type Origin struct {
 // on the agent's ask that also asks something is both), or neither, Because says why.
 type Verdict struct {
 	Question *Origin
-	// Delivery is the loop's own answer, sent in one stopped agent's name to an agent that is
-	// stopped too and so handed back to this daemon. It is never answered — no model call, no
-	// spend, nothing posted — and is sent to the asking agent's session again, for the listener
-	// to keep (keepForAsker), so that agent reads the answer when it runs again, as a running one
-	// reads what the listener delivered to it live. Its Identity, the envelope's dedupe key, is the
-	// delivery's own.
 	Delivery *Origin
 	Decision *Decision
 	Because  string
-	// wake is whom a hand-off that is no question and no decision wakes, of an agent whose claim
-	// the daemon released, and how the woken agent is told it (handoffWake).
-	wake handoffWake
+	wake     handoffWake
 }
 
-// handoffWake is whom a hand-off that asks nothing wakes, of an agent whose claim the daemon
-// released, and how the woken agent is told it (Receive, handoffMessage).
 type handoffWake string
 
 const (
-	// wakesNobody is a hand-off that is none of the agent's: the loop's own answers and
-	// publishes, the daemon's notices and posts, the broker's messages, an event the agent's own
-	// session made, its own act (a reply on its own thread, the hand-back of its own approval
-	// request: actedByAgent), and a person's review of the agent's own approval request, which
-	// the daemon's design gate relays to the agent's architect as the document's review
-	// (reviewForArchitect, the verdict's reason). A question and a decision wake nobody this way
-	// either: the loop answers the one and passes on or holds the other.
-	wakesNobody handoffWake = ""
-	// wakesAgent is a hand-off that is the agent's own: any Dispatch event that reached it and
-	// asks it nothing, such as a message, a comment or a reply, or the resolution or edit of an
-	// ask, and a message of a source no agent answers. The woken agent is told it as it would have
-	// read it running.
-	wakesAgent handoffWake = "agent"
-	// wakesFollower is a hand-off on an ask the agent follows and did not open: a reply on its
-	// thread that delivers no mention, or an answer to it. It asks the agent nothing, and the woken
-	// agent is told it as made on an ask it follows (handoffMessage), never on its own: what was
-	// decided there is another agent's.
+	wakesNobody   handoffWake = ""
+	wakesAgent    handoffWake = "agent"
 	wakesFollower handoffWake = "follower"
 )
 
@@ -178,13 +134,6 @@ func Classify(ctx context.Context, h intake.Handoff, conv store.AgentConversatio
 	env := h.Envelope
 	switch {
 	case strings.Contains(env.DedupeKey, answerDedupePrefix) || env.Source != "dispatch" && (carriesLoopMark(env.PayloadSummary) || carriesLoopMark(env.Payload)):
-		// The loop's own answer, however it carries the mark, is never answered. One that came
-		// as another agent's message is the answer this daemon sent in a stopped agent's name,
-		// handed back because the asker is stopped too: it is given back to the asker's session
-		// for the listener to keep. The loop's own publishes, which its dedupe key names (a question
-		// forwarded to a role topic), carry no answer and deliver nothing; the loop holds that
-		// question's own record already. A Dispatch event's mark is read with its writer
-		// (classifyDispatch).
 		if env.Source == "agent" && env.SourceSession != "" && !strings.Contains(env.DedupeKey, answerDedupePrefix) {
 			origin, err := ReadOrigin(h)
 			if err != nil {
@@ -210,18 +159,6 @@ func Classify(ctx context.Context, h intake.Handoff, conv store.AgentConversatio
 	}
 }
 
-// classifyDispatch is Classify of a Dispatch event. Every event it takes for no question and no
-// decision is still the agent's own, whatever it was not answered for (wakesAgent, and
-// wakesFollower on an ask the agent follows and did not open): Dispatch routed it to the agent,
-// which would have read it running, a resolution of an ask the agent follows as much as a
-// message. Its reasons say why the loop does not answer an event, not that the event is
-// another's. classifyDispatchEvent says whom each event it takes wakes, and this takes the wake
-// off a question, a decision, a read that failed, and an event the agent's own session made
-// (actedByAgent): a woken agent told of its own reply, or of its own hand-back of its approval
-// request, would be told what it did itself. The loop's own answer, a Dispatch event whose session
-// wrote the loop's marker or footer, and the daemon's own post wake nobody, nor does a person's
-// review of the agent's own approval request, which the daemon's workflow gives its architect
-// (reviewForArchitect).
 func classifyDispatch(ctx context.Context, h intake.Handoff, conv store.AgentConversation, reader Reader) (Verdict, error) {
 	event, err := intake.DispatchOf(h.Envelope)
 	if err != nil {
@@ -240,27 +177,14 @@ func classifyDispatch(ctx context.Context, h intake.Handoff, conv store.AgentCon
 	return verdict, err
 }
 
-// actedByAgent is whether event is an act of the session h is for, which ownAsk and commentSkip
-// compare an author to in the same way: the agent's own reply, edit, resolution or hand-back,
-// which reaches it through a route Dispatch sends its author too.
 func actedByAgent(h intake.Handoff, event intake.DispatchEvent) bool {
 	return event.Actor.Kind == "session" && event.Actor.ID == h.TargetSession
 }
 
-// reviewForArchitect is why a person's review of the agent's own approval request is neither
-// answered nor the agent's (wakesNobody): it arrives again as the document's review, which the
-// daemon's design gate relays to the agent's architect (workflow's dispatchAskClosed,
-// record.RelaysAskAnswer).
 const reviewForArchitect = "a review of the agent's document, which reaches its architect as the document's review"
 
-// asksNothing is the verdict on a Dispatch event the agent answers nothing of, for because, which
-// is the agent's own all the same (wakesAgent).
 func asksNothing(because string) Verdict { return Verdict{Because: because, wake: wakesAgent} }
 
-// classifyDispatchEvent is classifyDispatch of an event that is neither the loop's own answer nor
-// the daemon's own post. Each verdict it gives on an event that asks the agent nothing says whom
-// that event wakes: the agent (asksNothing), the agent as a follower of another's ask
-// (wakesFollower), or nobody, for a person's review of the agent's own approval request.
 func classifyDispatchEvent(ctx context.Context, h intake.Handoff, conv store.AgentConversation, reader Reader, event intake.DispatchEvent) (Verdict, error) {
 	ownAsk := func(askID string) (bool, error) {
 		ask, err := reader.AskThread(ctx, askID)
@@ -285,7 +209,6 @@ func classifyDispatchEvent(ctx context.Context, h intake.Handoff, conv store.Age
 			}
 			break
 		}
-		// A reply on an ask's thread can also mention the agent; it is a decision all the same.
 		own, err := ownAsk(*event.Payload.AskID)
 		if err != nil {
 			return Verdict{}, err
@@ -324,26 +247,11 @@ func classifyDispatchEvent(ctx context.Context, h intake.Handoff, conv store.Age
 		return Verdict{Decision: decision, Because: err.Error(), wake: wakesAgent}, nil
 	}
 	if decision != nil {
-		// What the person decided may ask the agent nothing besides.
 		origin.MayAskNothing = true
 	}
 	return Verdict{Question: &origin, Decision: decision}, nil
 }
 
-// commentSkip is why the agent h is for does not answer event, a comment on no ask's thread, or ""
-// when it answers it. A comment that mentions the agent is answered through its mention's
-// delivery; a root comment that does not is not answered. A reply in the comment thread of
-// event.Payload.ReplyTo that delivers no mention is answered by one agent alone, and only when a
-// person wrote it: an agent's reply there, the agent's own among them, is no question to the loop,
-// nor is a reply that mentions anyone, which is answered only as a mention by each agent it
-// mentions, nor one in a document's thread, which has no issue to answer on. Else
-// the thread is read, and its answerer is the author of the newest comment before the reply when
-// an agent wrote it, else the author of the thread's root when an agent wrote that, else nobody:
-// the loop's own answer, posted in the agent's session, is the agent's comment. Dispatch sends a
-// person's reply to every agent that wrote in the thread, each hand-off a question of its own, so
-// the answerer is the same on every agent's hand-off, and the agent answers only when it is that
-// answerer, compared as ownAsk compares an ask's author. A failed read is an error, so the
-// hand-off is tried again.
 func commentSkip(ctx context.Context, h intake.Handoff, event intake.DispatchEvent, reader Reader) (string, error) {
 	p := event.Payload
 	switch {
@@ -380,8 +288,6 @@ func commentSkip(ctx context.Context, h intake.Handoff, event intake.DispatchEve
 	return "", nil
 }
 
-// decisionFor is the decision a person's answer to the agent's ask, or their reply handing it back,
-// carries (readDecision), passed on for conv.
 func decisionFor(event intake.DispatchEvent, conv store.AgentConversation) (*Decision, error) {
 	decided, err := readDecision(event)
 	if err != nil {
@@ -390,12 +296,6 @@ func decisionFor(event intake.DispatchEvent, conv store.AgentConversation) (*Dec
 	return &Decision{AgentMessageDecision: decided, Conversation: conv}, nil
 }
 
-// readDecision is the decision a person's answer to the agent's ask, or their reply handing it
-// back, carries. Its id is the Dispatch event's for an answer (a person who changes their answer
-// makes a new decision, a new event) and the comment's for a reply. An answer carries the ask's
-// kind, which says whether the parked-decision relay sends it (Decision.AskKind); a comment event
-// names none. The issue the event names is carried as the ask's own (Decision.AskIssue), the issue
-// that relay reads, which is the agent's own only while its ask stands on it.
 func readDecision(event intake.DispatchEvent) (record.AgentMessageDecision, error) {
 	p := event.Payload
 	issue := eventIssue(event)
@@ -416,7 +316,6 @@ func readDecision(event intake.DispatchEvent) (record.AgentMessageDecision, erro
 	return d, nil
 }
 
-// decisionText is what a person decided: an answer's selected options and its text, a reply's body.
 func decisionText(event intake.DispatchEvent) string {
 	answer := event.Payload.Answer
 	if event.Type != "ask.answered" {
@@ -435,12 +334,8 @@ func decisionText(event intake.DispatchEvent) string {
 	return strings.Join(parts, "\n\n")
 }
 
-// dispatchEventIdentity is the identity of a Dispatch event that is neither a message nor a
-// comment, an ask's answer: its event id.
 func dispatchEventIdentity(id int64) string { return "dispatch:" + strconv.FormatInt(id, 10) }
 
-// eventIssue is the issue a Dispatch event's payload names, else the event's own, else "" (a
-// document's or the agent's conversation page's).
 func eventIssue(event intake.DispatchEvent) string {
 	switch {
 	case event.Payload.IssueKey != nil:
@@ -451,9 +346,6 @@ func eventIssue(event intake.DispatchEvent) string {
 	return ""
 }
 
-// itemRef is the Dispatch reference of an issue's ask, comment or message,
-// `dispatch://<KEY>/<kind>/<id>`, or `dispatch <kind> <id>` for one with no issue: a document's,
-// or a message on the agent's conversation page.
 func itemRef(issue, kind, id string) string {
 	if issue == "" {
 		return "dispatch " + kind + " " + id
@@ -461,20 +353,10 @@ func itemRef(issue, kind, id string) string {
 	return "dispatch://" + issue + "/" + kind + "/" + id
 }
 
-// directReply is whether Dispatch takes the answer to a comment delivery whose payload is p at its
-// direct-reply route (Dispatch.ReplyToDirectPost): p names the session whose direct conversation
-// holds the post (direct_session_id), as a direct post, a broadcast copy and an Ask Rewrite side
-// question do, or it names no owner at all, no session, issue or document, which marks a carried
-// post to a role that no session owns yet. An absent member reads as null. Every other comment
-// names its issue or its document, and its answer goes to the comment reply route.
 func directReply(p intake.DispatchPayload) bool {
 	return p.DirectSessionID != nil || p.IssueKey == nil && p.ArtifactID == nil
 }
 
-// directIdentity is the identity of a question a delivery attempt of a post asked that Dispatch
-// answers at its direct-reply route (directReply): the post and the attempt, which Dispatch keys
-// such a delivery by. A carried post's frame has no stored event, its event id and sequence 0, so
-// neither tells one such question from another.
 func directIdentity(comment string, attempt int) string {
 	return "dispatch:" + comment + "/attempt/" + strconv.Itoa(attempt)
 }
@@ -488,9 +370,6 @@ func directIdentity(comment string, attempt int) string {
 // follows, and no answer to one.
 func ReadOrigin(h intake.Handoff) (Origin, error) { return readOrigin(h, false) }
 
-// readOrigin is ReadOrigin, naming the ask a reply or an answer was made on as one the agent
-// follows and did not open where followed (askWhere): a verdict's wakesFollower, which a woken
-// follower is told (handoffMessage).
 func readOrigin(h intake.Handoff, followed bool) (Origin, error) {
 	env := h.Envelope
 	if env.Source != "dispatch" {
@@ -561,13 +440,11 @@ func readOrigin(h intake.Handoff, followed bool) (Origin, error) {
 		}
 		o.Kind, o.CommentID, o.AskID = KindAskReply, p.ID, *p.AskID
 		o.Where, o.Ref = "a reply on "+askWhere(*p.AskID, issue, followed), itemRef(issue, "comment", p.ID)
-		// A person's reply that hands the ask back to the agent is a decision, which may ask nothing.
 		o.MayAskNothing = event.HandsTurnBack()
 	case event.Type == "comment.created" && event.Delivery == nil && p.AskID == nil && p.ReplyTo != nil:
 		if issue == "" {
 			return Origin{}, fmt.Errorf("the reply %s is in a document's comment thread, which has no issue thread to answer on", p.ID)
 		}
-		// A reply in a thread may answer what came before it rather than ask: it may ask nothing.
 		o.Kind, o.CommentID, o.Thread, o.MayAskNothing = KindThreadReply, p.ID, *p.ReplyTo, true
 		o.Where, o.Ref = "a reply in the comment thread of "+*p.ReplyTo+" on "+issue, itemRef(issue, "comment", p.ID)
 	case event.Type == "ask.answered":
@@ -577,8 +454,6 @@ func readOrigin(h intake.Handoff, followed bool) (Origin, error) {
 		if event.ID <= 0 {
 			return Origin{}, fmt.Errorf("the Dispatch ask.answered of %s names no event id", env.EventID)
 		}
-		// A person's answer is a decision, which may ask nothing; what else it asks is answered on
-		// the ask's thread.
 		o.Kind, o.AskID, o.Identity, o.Text, o.MayAskNothing = KindAskReply, p.ID, dispatchEventIdentity(event.ID), decisionText(event), true
 		o.Where, o.Ref = "an answer to "+askWhere(p.ID, issue, followed), itemRef(issue, "ask", p.ID)
 	default:
@@ -590,10 +465,6 @@ func readOrigin(h intake.Handoff, followed bool) (Origin, error) {
 	return o, nil
 }
 
-// askWhere names ask, on issue, as Origin.Where names the ask a reply or an answer was made on:
-// the agent's own (`the agent's ask <id> on <issue>`), or, followed, an ask the agent follows and
-// did not open (`ask <id> on <issue>, which the agent follows but did not open`), which a woken
-// follower must not take for its own: what was asked or decided there is another agent's.
 func askWhere(ask, issue string, followed bool) string {
 	if followed {
 		return "ask " + ask + " on " + issue + ", which the agent follows but did not open"
@@ -601,11 +472,8 @@ func askWhere(ask, issue string, followed bool) string {
 	return "the agent's ask " + ask + " on " + issue
 }
 
-// legionFooter is a Legion footer, `<!-- legion: {…} -->`.
 var legionFooter = regexp.MustCompile(`<!--\s*legion:\s*(\{[^<>]*\})\s*-->`)
 
-// carriesLoopMark is whether text carries the loop's own marker, raw or as JSON escapes it, or a
-// Legion footer with an `answer` key (a gh comment or review the loop's tool posted).
 func carriesLoopMark(text string) bool {
 	if strings.Contains(text, intake.AnswerMarker) || strings.Contains(text, escapedAnswerMarker) {
 		return true
