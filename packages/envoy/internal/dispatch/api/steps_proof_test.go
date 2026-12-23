@@ -134,7 +134,7 @@ func checkStepRouteRequiresProof(t *testing.T, suffix string, facts map[string]a
 				rig := newBrokerTokenRigOn(t, testServerOptions{oidc: issuer.verifier(t)})
 				issue := createTestIssue(t, rig.handler, "LEG", "Daemon step proof")
 				if provenSessions {
-					changed := sessionRequest(t, rig.handler, http.MethodPut, "/api/v1/projects/LEG/proven-sessions", map[string]any{"actor": daemonSessionOf("LEG")})
+					changed := dispatchRequest(t, rig.handler, http.MethodPut, "/api/v1/projects/LEG/proven-sessions", nil, "alice")
 					if !answeredProvenSessions(t, "enable proven sessions", http.StatusOK, changed) {
 						t.Fatal("project still has proven_sessions disabled")
 					}

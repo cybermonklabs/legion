@@ -112,8 +112,7 @@ func TestPlanRecordRequiresProvenDaemonSession(t *testing.T) {
 func setDaemonWriteTestProvenSessions(t *testing.T, handler http.Handler, project string, enabled bool) {
 	t.Helper()
 	if enabled {
-		response := sessionRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/proven-sessions",
-			map[string]any{"actor": daemonSessionOf(project)})
+		response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/proven-sessions", nil, "alice")
 		if !answeredProvenSessions(t, "enable proven sessions", http.StatusOK, response) {
 			t.Fatal("project still has proven_sessions disabled")
 		}
