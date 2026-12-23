@@ -1,8 +1,3 @@
-// edge_test.go drives the broker's edge (api.RegisterEdge) against the real broker of
-// ciphertest.Rig, mounted on a second httptest.Server beside the Rig's own address: a machine
-// outside the deployment logs in at the edge, through the load balancer as it writes
-// X-Forwarded-For, and its person decides the login on the routes Dispatch relays to on the
-// broker's own address.
 package api_test
 
 import (
@@ -33,19 +28,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
-// userCodeShape is the shape of every user code the provider mints.
 var userCodeShape = regexp.MustCompile(`^[0-9A-Z]{4}-[0-9A-Z]{4}$`)
 
-// edgeBalancer is the address the edge's load balancer appends to X-Forwarded-For after the
-// client's: the same for every caller, which is why the edge never keys a bucket on it.
 const edgeBalancer = "35.191.0.1"
 
-// outsidePerson is a person outside the Workspace a Rig's edge names in a login.
 const outsidePerson = "outside@outside.example"
 
-// throughBalancer is a RoundTripper that sends each request on as the edge's load balancer
-// forwards it: X-Forwarded-For holding what the client sent (spoofed, none when empty), then the
-// client's address, then edgeBalancer.
 type throughBalancer struct {
 	client, spoofed string
 	next            http.RoundTripper
@@ -61,8 +49,6 @@ func (b throughBalancer) RoundTrip(req *http.Request) (*http.Response, error) {
 	return next.RoundTrip(out)
 }
 
-// forwardedFor is X-Forwarded-For as the load balancer writes it for client, after what the
-// client itself sent, spoofed.
 func forwardedFor(spoofed, client string) string {
 	if spoofed == "" {
 		return client + ", " + edgeBalancer
@@ -70,8 +56,6 @@ func forwardedFor(spoofed, client string) string {
 	return spoofed + ", " + client + ", " + edgeBalancer
 }
 
-// newEdgeMachine is a machine logging in at rig's edge through via: its OAuth client's endpoints
-// are the edge's, and each of its requests carries a DPoP proof of its key naming the edge's URL.
 func newEdgeMachine(t *testing.T, rig *ciphertest.Rig, via throughBalancer) *deviceMachine {
 	t.Helper()
 	key := newSigningKey(t)
@@ -89,15 +73,11 @@ func newEdgeMachine(t *testing.T, rig *ciphertest.Rig, via throughBalancer) *dev
 	}
 }
 
-// edgeLogin asks the edge for a device code naming loginHint, with a request object signed for
-// the edge's own address.
 func (m *deviceMachine) edgeLogin(t *testing.T, loginHint string) (*oauth2.DeviceAuthResponse, error) {
 	t.Helper()
 	return m.authorize(signMachineLoginRequest(t, m.key, m.rig.EdgeURL, loginHint, "example-host-devbox", ""), m.thumbprint(t))
 }
 
-// TestTheEdgeAcceptsADispatchSignIn holds the edge's preflight to the new device scope. Removing
-// dispatch from that preflight makes the broker serve it on its own address only.
 func TestTheEdgeAcceptsADispatchSignIn(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
@@ -114,8 +94,6 @@ func TestTheEdgeAcceptsADispatchSignIn(t *testing.T) {
 	}
 }
 
-// edgeDeviceForm is a device authorization's form naming loginHint, signed by a key of its own
-// for audience.
 func edgeDeviceForm(t *testing.T, audience, loginHint string) url.Values {
 	t.Helper()
 	key := newSigningKey(t)
@@ -129,7 +107,6 @@ func edgeDeviceForm(t *testing.T, audience, loginHint string) url.Values {
 	}
 }
 
-// postEdge posts form to path on base with headers and answers the status and the OAuth body.
 func postEdge(t *testing.T, base, path string, form url.Values, headers map[string]string) (int, map[string]any) {
 	t.Helper()
 	all := map[string]string{"Content-Type": "application/x-www-form-urlencoded"}
@@ -142,7 +119,6 @@ func postEdge(t *testing.T, base, path string, form url.Values, headers map[stri
 	return answer.status, body
 }
 
-// loginRows counts the rows a device login writes: its credential request and its device code.
 func loginRows(t *testing.T, rig *ciphertest.Rig) int {
 	t.Helper()
 	var n int
@@ -153,7 +129,6 @@ func loginRows(t *testing.T, rig *ciphertest.Rig) int {
 	return n
 }
 
-// refusedWith fails t unless err is an OAuth refusal with status and the broker's code.
 func refusedWith(t *testing.T, what string, err error, status int, code string) {
 	t.Helper()
 	var re *oauth2.RetrieveError
@@ -162,16 +137,6 @@ func refusedWith(t *testing.T, what string, err error, status int, code string) 
 	}
 }
 
-// TestTheEdgeKeysBucketsOnTheGoogleClientAddress: every bucket of the edge keys on the address
-// the load balancer appends for the client it accepted, the second-to-last X-Forwarded-For entry,
-// and on nothing the caller wrote: a client that spends its address's burst is refused the next
-// login whatever it puts in front of that entry, and however it writes its address, while another
-// client behind the same balancer is served from a bucket of its own. A request whose header
-// holds fewer than two entries did not come through the balancer, and is refused 400
-// REQUEST_INVALID before it writes anything.
-//
-// The named reverts: key the edge on the last entry (clientAddress), and the second client is
-// refused; key it on the first, and the spoofed request is served.
 // If this test fails because it is brittle, delete it.
 func TestTheEdgeKeysBucketsOnTheGoogleClientAddress(t *testing.T) {
 	t.Parallel()
@@ -210,16 +175,6 @@ func TestTheEdgeKeysBucketsOnTheGoogleClientAddress(t *testing.T) {
 	}
 }
 
-// TestTheEdgeRefusesMoreThanOneForwardedForLine: a login request that carries X-Forwarded-For as
-// more than one header line is refused 400 REQUEST_INVALID before it spends a bucket or writes a
-// row, whichever line holds the balancer's entries, since which line a balancer appends to is not
-// documented. One real client sends more than its burst of logins, each with the balancer's
-// entries on the first line and a line of its own after them: every one is refused, none is
-// served and none is rate-limited. The control is the same count sent as one line by another
-// client: the burst is served and the rest are 429 RATE_LIMITED, so the one-line edge is as before.
-//
-// The named revert: read the last line of several, and the client's own trailing line picks a
-// new bucket for each login, so all of them are served past the burst.
 // If this test fails because it is brittle, delete it.
 func TestTheEdgeRefusesMoreThanOneForwardedForLine(t *testing.T) {
 	t.Parallel()
@@ -267,15 +222,6 @@ func TestTheEdgeRefusesMoreThanOneForwardedForLine(t *testing.T) {
 	}
 }
 
-// TestTheEdgeGateReadsTheRequestObjectTheLoginIsMadeOf: a device authorization may carry its
-// request parameter twice, and the edge's Workspace gate reads the value the login is made of.
-// With a Workspace person's object first, the gate refuses it 400 EDGE_WORKSPACE_LOGIN; with an
-// outside person's object first and a Workspace person's after it, signed by the same key, no
-// login of the Workspace person is opened, and any login the broker opens is the outside
-// person's.
-//
-// The named revert: read the last request value in the gate, and the first row is served and
-// opens a login awaiting the Workspace person.
 // If this test fails because it is brittle, delete it.
 func TestTheEdgeGateReadsTheRequestObjectTheLoginIsMadeOf(t *testing.T) {
 	t.Parallel()
@@ -325,14 +271,6 @@ func TestTheEdgeGateReadsTheRequestObjectTheLoginIsMadeOf(t *testing.T) {
 	t.Logf("an edge login whose first request names %s and second %s: %d %v", outside, workspace, status, body)
 }
 
-// TestAnEdgeFloodLeavesTheTailnetLoginBucket: the edge's address and login buckets are its own.
-// A caller that spends a person's login bucket at the edge, and then its own address's bucket
-// there, under the very address the broker's own address keys the same caller on, leaves the
-// person and that address their whole bucket on the broker's own address: a person of the
-// deployment logging a machine in there is never slowed by what the internet sends the edge.
-//
-// The named revert: build the edge's server on the launcher limiter of the broker's own address,
-// and the login on the broker's own address is refused 429.
 // If this test fails because it is brittle, delete it.
 func TestAnEdgeFloodLeavesTheTailnetLoginBucket(t *testing.T) {
 	t.Parallel()
@@ -366,17 +304,6 @@ func TestAnEdgeFloodLeavesTheTailnetLoginBucket(t *testing.T) {
 	}
 }
 
-// TestTheEdgeRefusesAWorkspaceLoginHint: a device authorization at the edge naming a person of
-// the Workspace — an address on BROKER_SIGNIN_DOMAIN or a BROKER_SIGNIN_WORKSPACE_DOMAINS domain,
-// on a subdomain of one, in capitals, with a trailing dot, in fullwidth letters IDNA maps onto the
-// domain, with an empty label, or a login that is no address at all — is 400 EDGE_WORKSPACE_LOGIN.
-// None of them spends a bucket or writes a row: after them all the same client's whole burst of
-// logins for people outside the Workspace is served, and no row was written for the refused ones.
-// A body of any type but a form is refused 400 REQUEST_INVALID before it is read, since the
-// provider's library would read a multipart body the gate had not.
-//
-// The named revert: take the Workspace check out of the edge's device gate, and every row is
-// served 200.
 // If this test fails because it is brittle, delete it.
 func TestTheEdgeRefusesAWorkspaceLoginHint(t *testing.T) {
 	t.Parallel()
@@ -415,7 +342,6 @@ func TestTheEdgeRefusesAWorkspaceLoginHint(t *testing.T) {
 	}
 }
 
-// multipartForm is form as a multipart/form-data body, with its Content-Type.
 func multipartForm(t *testing.T, form url.Values) (*bytes.Buffer, string) {
 	t.Helper()
 	var body bytes.Buffer
@@ -431,16 +357,6 @@ func multipartForm(t *testing.T, form url.Values) (*bytes.Buffer, string) {
 	return &body, writer.FormDataContentType()
 }
 
-// TestTheEdgeTokenRouteRefusesPodAndWorkflowTrades: the edge's token route takes the device code,
-// a refresh token and the trade of one of the broker's own access tokens with no actor token, and
-// answers every other grant 400 unsupported_grant_type naming EDGE_GRANT_REFUSED: a pod's, a
-// workflow run's, a machine's and a person's Google trades, an access token traded with an actor
-// of either kind, a subject token type given twice or not at all, every other grant RFC 6749
-// names, and a grant_type given twice or as a list. The pod's trade, which the broker's own address
-// serves, is refused at the edge with a DPoP proof of its URL as well.
-//
-// The named revert: take the grant check out of the edge's token gate, and the pod's trade mints a
-// token at the edge.
 // If this test fails because it is brittle, delete it.
 func TestTheEdgeTokenRouteRefusesPodAndWorkflowTrades(t *testing.T) {
 	t.Parallel()
@@ -500,11 +416,6 @@ func TestTheEdgeTokenRouteRefusesPodAndWorkflowTrades(t *testing.T) {
 	}
 }
 
-// TestTheEdgeAnswersTheOutsideVerificationURI: a device authorization at the edge sends its person
-// to BROKER_EDGE_MACHINE_LOGIN_URL, the page a person outside the deployment can reach, and one on
-// the broker's own address goes on sending its person to BROKER_MACHINE_LOGIN_URL.
-//
-// The named revert: answer the provider's own verification URL at the edge.
 func TestTheEdgeAnswersTheOutsideVerificationURI(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
@@ -521,21 +432,6 @@ func TestTheEdgeAnswersTheOutsideVerificationURI(t *testing.T) {
 	}
 }
 
-// TestTheEdgeAnswersTheSameShapeForAKnownAndAnUnknownLoginHint: a device authorization at the edge
-// tells its caller nothing of whether the person it names is one the broker knows. A person whose
-// machine login the broker approved and who holds a launcher credential, and a person the broker
-// has never seen, are each answered 200 with the same members, the same page and polling
-// interval, a user code of the same shape, and the same lifetime: each device code's stored
-// expiry is the rig's device lifetime from a moment of its own request, truncated to a second as
-// the provider truncates it (askedDeviceLogin.storedLifetime), and each expires_in is one of the
-// values correct for that request's own moments (askedDeviceLogin.lifetimeWindow). The known
-// person's device code takes more than a second longer to be written than the unknown person's
-// (holdDeviceCodeWrites), as a write to a busy database can, so the two answers may differ by the
-// second that write crossed, and each is still read off its own stored expiry and nothing else.
-//
-// The named reverts: compare the two answers' expires_in with each other, which fails whenever one
-// write crosses a second boundary and the other does not; and store and answer a shorter lifetime
-// for the known person than for the unknown one.
 // If this test fails because it is brittle, delete it.
 func TestTheEdgeAnswersTheSameShapeForAKnownAndAnUnknownLoginHint(t *testing.T) {
 	t.Parallel()
@@ -589,15 +485,6 @@ func TestTheEdgeAnswersTheSameShapeForAKnownAndAnUnknownLoginHint(t *testing.T) 
 	}
 }
 
-// TestADeviceAuthorizationsLifetimeEndsByItsStoredExpiry: no device authorization answers a
-// lifetime that, counted from the moment its caller sent the request, outlasts the device code the
-// broker stored for it: expires_in is at most the whole seconds from the send to the stored expiry,
-// at the edge and on the broker's own address. Twelve requests are asked, none of them held, so a
-// lifetime one second too long passes only if every one of them crossed a second boundary between
-// its send and its answer.
-//
-// The named reverts: answer the configured lifetime (900 seconds), and answer one second more than
-// the time left.
 // If this test fails because it is brittle, delete it.
 func TestADeviceAuthorizationsLifetimeEndsByItsStoredExpiry(t *testing.T) {
 	t.Parallel()
@@ -618,9 +505,6 @@ func TestADeviceAuthorizationsLifetimeEndsByItsStoredExpiry(t *testing.T) {
 	}
 }
 
-// askedDeviceLogin is one answered device authorization: its answer, the moments just before
-// the request was sent and just after its answer was read, and the expiry the provider stored for
-// the one device code it wrote.
 type askedDeviceLogin struct {
 	base           string
 	answer         map[string]any
@@ -628,10 +512,6 @@ type askedDeviceLogin struct {
 	stored         time.Time
 }
 
-// askDeviceAuthorization posts form to base's device authorization endpoint with headers, reading
-// the clock just before it sends and just after the answer is read, and reads the stored expiry of
-// the device code the request wrote. It fails t unless the answer is 200 and the request wrote
-// exactly one device code.
 func askDeviceAuthorization(t *testing.T, rig *ciphertest.Rig, base string, form url.Values, headers map[string]string) askedDeviceLogin {
 	t.Helper()
 	before := deviceCodeExpiries(t, rig)
@@ -653,7 +533,6 @@ func askDeviceAuthorization(t *testing.T, rig *ciphertest.Rig, base string, form
 	return askedDeviceLogin{base: base, answer: body, sent: sent, answered: answered, stored: written[0]}
 }
 
-// deviceCodeExpiries is the stored expiry of every device code in rig's schema, by its signature.
 func deviceCodeExpiries(t *testing.T, rig *ciphertest.Rig) map[string]time.Time {
 	t.Helper()
 	rows, err := rig.Store.Pool.Query(context.Background(), `select signature, expires_at from oauth_device_codes`)
@@ -676,7 +555,6 @@ func deviceCodeExpiries(t *testing.T, rig *ciphertest.Rig) map[string]time.Time 
 	return expiries
 }
 
-// expiresIn is a's expires_in, failing t unless it is a whole number of seconds.
 func (a askedDeviceLogin) expiresIn(t *testing.T) int64 {
 	t.Helper()
 	seconds, ok := a.answer["expires_in"].(float64)
@@ -686,25 +564,14 @@ func (a askedDeviceLogin) expiresIn(t *testing.T) int64 {
 	return int64(seconds)
 }
 
-// lifetimeWindow is every expires_in correct for a: from the whole seconds left of its stored
-// expiry when its answer was read, to the whole seconds left when it was sent. The provider
-// answers the whole seconds left when it answers, a moment between the two, and no other value is
-// both read off that expiry and true of a moment in the request.
 func (a askedDeviceLogin) lifetimeWindow() (low, high int64) {
 	return int64(a.stored.Sub(a.answered) / time.Second), int64(a.stored.Sub(a.sent) / time.Second)
 }
 
-// storedLifetime is the span a's stored expiry must lie in when the provider gives its device code
-// lifetime: it stores that lifetime from a moment of the request, truncated to a whole second
-// (authelia.com/provider/oauth2 handler/rfc8628/device_authorize_handler.go:55), so from the
-// lifetime after the send, truncated, to the lifetime after the answer was read.
 func (a askedDeviceLogin) storedLifetime(lifetime time.Duration) (earliest, latest time.Time) {
 	return a.sent.Add(lifetime).Truncate(time.Second), a.answered.Add(lifetime)
 }
 
-// holdDeviceCodeWrites holds each device code the provider writes in rig's schema for hold, in a
-// trigger on oauth_device_codes, until the function it answers is called: that drops the trigger
-// and answers how many writes it held.
 func holdDeviceCodeWrites(t *testing.T, rig *ciphertest.Rig, hold time.Duration) func() int {
 	t.Helper()
 	ctx := context.Background()
@@ -731,14 +598,6 @@ func holdDeviceCodeWrites(t *testing.T, rig *ciphertest.Rig, hold time.Duration)
 	}
 }
 
-// TestTheEdgeLoginIsDecidedOnTheTailnetAndUsedAtTheEdge drives one outside person's machine
-// through the edge end to end. Its login is listed for that person and looked up and approved on
-// the routes Dispatch relays to on the broker's own address; its machine polls and refreshes at the
-// edge, and trades its access token there; and its launcher credential enrols a session on the
-// broker's own address, through the chain every credential is verified by. A proof at the edge
-// names the edge's URL: one naming the broker's own is refused there. A request object is signed
-// for the listener it is sent to: one signed for the broker's own address is refused at the edge,
-// and one signed for the edge on the broker's own address.
 // If this test fails because it is brittle, delete it.
 func TestTheEdgeLoginIsDecidedOnTheTailnetAndUsedAtTheEdge(t *testing.T) {
 	t.Parallel()
@@ -824,10 +683,6 @@ func TestTheEdgeLoginIsDecidedOnTheTailnetAndUsedAtTheEdge(t *testing.T) {
 	}
 }
 
-// tradeAt trades accessToken, one of the broker's own access tokens, at base through transport,
-// for a token of session, and answers what the broker answered. scope is the trade's scope
-// parameter, none when "", and header holds fields the request also carries, such as a read
-// trade's DPoP-Holder proof; the transport adds its own DPoP proof.
 func tradeAt(t *testing.T, base string, transport http.RoundTripper, accessToken, session, scope string, header map[string]string) answered {
 	t.Helper()
 	form := url.Values{
@@ -845,15 +700,6 @@ func tradeAt(t *testing.T, base string, transport http.RoundTripper, accessToken
 	return send(t, &http.Client{Transport: transport}, request(t, http.MethodPost, base+"/v1/oauth/token", strings.NewReader(form.Encode()), headers))
 }
 
-// TestTheEdgeRefusesAWorkspacePersonsMachineLoginOpenedOnTheTailnet: a machine login of a person
-// of the Workspace, opened and approved on the broker's own address, is used there alone. At the
-// edge, through the load balancer and with proofs of the edge's URL made by the login's own key,
-// its refresh and the poll of its device code are refused 400 invalid_grant EDGE_WORKSPACE_LOGIN,
-// and the trade of its access token 400 EDGE_WORKSPACE_LOGIN; the refused refresh moves nothing,
-// so the login refreshes and trades on the broker's own address afterwards as before.
-//
-// The named revert: drop edgeTokenHooks from RegisterEdge, and the edge refreshes the login and
-// trades its token for one acting as the Workspace person.
 // If this test fails because it is brittle, delete it.
 func TestTheEdgeRefusesAWorkspacePersonsMachineLoginOpenedOnTheTailnet(t *testing.T) {
 	t.Parallel()

@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// C1_ATTESTATION_CONTROL uses the tasks driver's input-control convention. Each nonempty value
-// must fail its named assertion, not a wait: early-start removes B from C's recorded needs;
-// failed-input-swapped reports B instead of A; old-test-pass retains the pre-fix read as A's
-// post-fix passing evidence. The positive walk uses real registration, handoff and review routes.
 func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T) {
 	t.Parallel()
 	control := os.Getenv("C1_ATTESTATION_CONTROL")

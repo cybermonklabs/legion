@@ -355,13 +355,6 @@ func TestAClosedTreeRetiresAReviewerWaitingForItsPullRequest(t *testing.T) {
 	}
 }
 
-// TestAWaitingReviewerTakesNoPacedWake holds that a reviewer whose launch waits for its issue's
-// first recorded pull request spends none of its project's paced wakes while it waits: each
-// 30-second retry asks the record before the wake gate (supervise's reviewPullRequestWaits). The
-// first launch takes its one paced wake; ten retries, five minutes of waiting, each log their try
-// and take no wake; the retry after the pull request is recorded takes one wake and starts the
-// reviewer. Where each retry went through the wake gate, the same five minutes took eleven paced
-// wakes, two of the shipped eight a minute for as long as the reviewer waited.
 func TestAWaitingReviewerTakesNoPacedWake(t *testing.T) {
 	t.Parallel()
 	_, sup, pool := runnerIn(t, phase.Implementing, "in_progress", &holderPublisher{}, quietLogger())
@@ -417,14 +410,6 @@ func TestAWaitingReviewerTakesNoPacedWake(t *testing.T) {
 	}
 }
 
-// TestAFirstMessageReviewersWaitEndsAtTheBound holds the bound of the one wait a first message's
-// reviewer takes: a reviewer that got its
-// claim from its first message waits for its issue's pull request only while its message can still
-// arrive, firstMessageKeepBound after the first-message start was queued
-// (workflowRuntime.firstMessageKeepEnds, supervise's firstMessageWaits). A minute inside the bound
-// the retry still waits, charging nothing; a minute past it the retry is refused and charged as on
-// main, and the claim fails once its launch budget runs out. Without the bound the reviewer waited
-// for good.
 func TestAFirstMessageReviewersWaitEndsAtTheBound(t *testing.T) {
 	t.Parallel()
 	_, sup, pool := runnerIn(t, phase.Implementing, "in_progress", &holderPublisher{}, quietLogger())
@@ -465,14 +450,6 @@ func nextChangeWithoutPullRequest(t *testing.T, pool *store.Pool, at phase.Phase
 	noReviewPullRequest(t, pool)
 }
 
-// TestAReviewerWokenInAProductionCheckGenerationFailsAsOnMain is the production-check generation
-// after the merge. A next change that changed nothing in the repository left the fixture issue verifying
-// at generation 2, its production check open on the merge its snapshot keeps, which the tester
-// checks (a check's role is the implementer or the tester), and no pull request recorded on its
-// branch (nextChangeWithoutPullRequest). The architect's message wakes the reviewer, which holds a
-// claim, released, from generation 1 (the wake's rule resume, internal/daemon's wake.go): a launch
-// no first message's start raised. The reviewer reviews only recorded commits, so its launch
-// is refused and charged, and the claim fails once its launch budget runs out, as on main.
 func TestAReviewerWokenInAProductionCheckGenerationFailsAsOnMain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -492,11 +469,6 @@ func TestAReviewerWokenInAProductionCheckGenerationFailsAsOnMain(t *testing.T) {
 	failsAsOnMain(t, sup, machine, launched)
 }
 
-// TestAReviewerOfAnIssueWithOnlyLinkedPullRequestsFailsAsOnMain is the issue with only linked pull
-// requests. The fixture issue links acme/gadgets#7, a pull request on a branch of its own, and records none
-// on its own issue branch, the one branch the launch reads (record.Postgres.MergePullRequestRow). Its
-// reviewer's step starts the reviewer, so its launch is refused and charged, and the claim fails
-// once its launch budget runs out, as on main.
 func TestAReviewerOfAnIssueWithOnlyLinkedPullRequestsFailsAsOnMain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -536,13 +508,6 @@ func TestAReviewerOfAnIssueWithOnlyLinkedPullRequestsFailsAsOnMain(t *testing.T)
 	failsAsOnMain(t, sup, machine, launched)
 }
 
-// TestARetriedReviewerOfANextChangeFailsAsOnMain is the case of a next change whose pull
-// request rows ClearChangeGeneration deleted. A reason found after the fixture issue's merge started its
-// next change, which works at generation 2 with no pull request recorded on its branch
-// (nextChangeWithoutPullRequest). The reviewer's claim failed when the record held none, and the
-// controller retries it (`resume_agent`, an asked retry, which gives the whole launch budget back):
-// a launch no first message's start raised, so its launch is refused and charged again, and the
-// claim fails once its launch budget runs out, as on main.
 func TestARetriedReviewerOfANextChangeFailsAsOnMain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -565,11 +530,6 @@ func TestARetriedReviewerOfANextChangeFailsAsOnMain(t *testing.T) {
 	}
 }
 
-// TestAClaimedReviewerWhoseStepHasComeFailsAsOnMain is the claimed reviewer whose own step has
-// come. The fixture issue's reviewer holds a claim, released, and its step's start resumes it for the
-// reviewing phase while no pull request is recorded. A launch for the reviewer's step is no
-// first message's (only a launch before the step waits), so it is
-// refused and charged, and the claim fails once its launch budget runs out, as on main.
 func TestAClaimedReviewerWhoseStepHasComeFailsAsOnMain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

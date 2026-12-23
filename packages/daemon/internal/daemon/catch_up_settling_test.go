@@ -183,12 +183,6 @@ func keepDecision(t *testing.T, pool *store.Pool, records record.Store, issue, r
 	}
 }
 
-// A ready's drop of the root's queued catch-ups (Store.DropCatchUps) leaves the one catch-up that
-// is publishing what it named: the drop would release its decisions and the fresh catch-up, written
-// in the same transaction, would name them again, telling the architect that already has the
-// publish in its hands a person's decision twice. A catch-up carrying kept decisions while a row of
-// its telling holds a claim is left for its own ending to settle — here the publish, which forgets
-// exactly what it named — and the fresh catch-up names only what nobody claims.
 func TestAReadyLeavesTheCatchUpThatIsPublishingWhatItNamed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -241,12 +235,6 @@ func TestAReadyLeavesTheCatchUpThatIsPublishingWhatItNamed(t *testing.T) {
 	}
 }
 
-// A catch-up whose receipt the architect's session never confirmed, and which a newer catch-up
-// superseded while it was publishing, is queued again by nothing (reholdNotice's superseded
-// branch): its copy would arrive after the fresh catch-up. What it named is handed over there, as a
-// superseded catch-up's own ending hands it over (supersededKept) — unclaimed, and named at once by
-// a fresh catch-up while the root has an architect to tell. Left to the row's deletion, those
-// decisions would wait unclaimed with nothing to name them while the architect worked the tree.
 func TestAReceiptTimeoutOnASupersededCatchUpHandsOverWhatItNamed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -299,13 +287,6 @@ func TestAReceiptTimeoutOnASupersededCatchUpHandsOverWhatItNamed(t *testing.T) {
 	}
 }
 
-// A catch-up whose last copy's receipt the architect's session never confirmed has spent its
-// re-holds (noticeReholdDelays), so no copy carries its claims on. Its architect still holds the
-// launch the catch-up was written for, so no ready of a new launch is coming to name what the row's
-// deletion would release. What it named is handed to a fresh catch-up of that launch instead
-// (spentKept): the decision waits in the outbox, claimed, and reaches the architect once it
-// confirms a delivery. Left to the row's deletion, the decision would wait unclaimed with nothing
-// to name it while the architect worked the tree.
 func TestACatchUpWhoseReholdsAreSpentHandsOverWhatItNamed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -351,11 +332,6 @@ func TestACatchUpWhoseReholdsAreSpentHandsOverWhatItNamed(t *testing.T) {
 	}
 }
 
-// An earlier listener reports the spent copy's failed forward after the row has finished: its
-// deletion released what it claimed, and no row is left to hand over from (spentKept's claims of
-// 0). What the tree is owed and nothing claims is named by a fresh catch-up while the root has an
-// architect to hear it, and waits KEPT, with nothing written, while it has none — a lingering
-// root's next start or ready names it.
 func TestALateReportOfASpentCatchUpNamesWhatItsRowReleased(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

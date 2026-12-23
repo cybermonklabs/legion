@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# base.sh <checkout> <commit> <change-base.sh> <out>: writes below <out>/files the files of the
-# commit that the lists' test compares: each go_sleeps.txt of its tree outside a testdata directory,
-# the seed and the repository's one list, sleeps.txt, each where the commit holds it. It lists the
-# commit's tree from the checkout's objects, or from a fetch of the commit alone from the checkout's
-# origin where the checkout lacks it, and reads the files with change-base.sh. base.bzl runs it at
-# fetch time, so the test reads no git.
-#
-# Exit codes: 0 done, 1 a read that failed (its reason on stderr), 2 a usage error.
 set -euo pipefail
 
 if [ "$#" -ne 4 ]; then
@@ -21,7 +13,6 @@ fail() {
   exit 1
 }
 
-# A variable that points git at another store, work tree or index would read another repository.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 export GIT_TERMINAL_PROMPT=0 LC_ALL=C
 

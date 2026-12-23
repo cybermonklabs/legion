@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The plan `implementer reviewer planner`: a daemon before this one asked the implementer in
-// reviewing (legacyRoundAsk), and a later read finds the head mergeable, which clears the record's
-// confirmed conflict and leaves the ask, which the implementer can still act on. The approval then
-// starts the planner, which is held, as the fence reads it: the owed ask decides, whatever GitHub
-// last answered for the head.
 func TestAPlannerStartedAfterAMergeableReadIsHeldWhileTheAskIsOwed(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictCheckNotGreen
@@ -48,10 +43,6 @@ func TestAPlannerStartedAfterAMergeableReadIsHeldWhileTheAskIsOwed(t *testing.T)
 	}
 }
 
-// On the default steps the implementer, asked in implementing, moves back into planning, which
-// stands before the implementer, where no merge forward stands: nobody is asked again, so the
-// implementer is told once that the merge is no longer its work, its ask is delivered no more,
-// the planner is not held, and the fence tells no worker to wait.
 func TestAnAskOfImplementingThatNoPhaseAsksAgainIsWithdrawn(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Implementing, "in_progress", settledGreen("lint"))
@@ -84,13 +75,6 @@ func TestAnAskOfImplementingThatNoPhaseAsksAgainIsWithdrawn(t *testing.T) {
 	}
 }
 
-// A conflict confirmed in merging, with a check the base requires not green, asks the merger. The
-// merger's move back out of merging leaves the merger's ask owed by nobody
-// (record.MergeForwardOwedAt). On the plan `implementer planner tester`, its move into the planning
-// after the implementer asks the implementer there, for R0's reason with no rules read at the move
-// (classify.ConflictNeedsMerge: record.ConflictRulesUnread), and holds the planner. On the default
-// steps its move into testing asks nobody and holds nobody, since no conflict interrupts the
-// tester's round (classify.ConflictDefersForRound), and the record keeps the merger's ask.
 func TestTheMergersMoveBackAsksTheRoleOfThePhaseItEntersOutsideARound(t *testing.T) {
 	t.Parallel()
 	unread := record.ConflictRulesUnread
@@ -151,12 +135,6 @@ func asksDelivered(t *testing.T, pool *pgxpool.Pool, launch uint64) {
 	seedPR(t, pool, pr)
 }
 
-// On the default steps a daemon before this one asked the implementer in testing and held the
-// tester (legacyRoundAsk), and the ask's row is delivered to the implementer's launch 1. The
-// implementer's claim fails: the merge is still owed to it, so the tester stays held, the failure
-// sends no merge-forward message, and the architect is told once, in the worker-died notice its
-// failure sends. The ready of the implementer's launch 2, which no row reaches, asks it again,
-// once, and the tester stays held; a merge that lands then tells the tester the new head.
 func TestAnAskOwedToAFailedClaimIsSentAgainAtItsNextLaunch(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
@@ -201,13 +179,6 @@ func TestAnAskOwedToAFailedClaimIsSentAgainAtItsNextLaunch(t *testing.T) {
 	}
 }
 
-// The worker-died notice of a role whose claim failed outside its issue's phase, while the merge
-// of the head is owed to it, names that merge after what main's notice says of the role
-// (owedAskClause): that the role does not work the phase and that nothing is held, for a claim
-// OpenAI's cyber-policy refusal failed as for any other, since the role starts again at the
-// phase's next start whatever failed it. So each "it" of the role's own clauses still names the
-// role, and the worker the merge holds is named last. The case is the implementer asked in testing,
-// with the tester held for its merge, by a daemon before this one (legacyRoundAsk).
 func TestTheWorkerDiedOfARoleTheMergeIsOwedToNamesTheMergeLast(t *testing.T) {
 	t.Parallel()
 	owed := ". The merge of main forward onto head " + conflictHead + " is owed to the implementer, and its ask is sent again " +
@@ -239,10 +210,6 @@ func TestTheWorkerDiedOfARoleTheMergeIsOwedToNamesTheMergeLast(t *testing.T) {
 	}
 }
 
-// On the default steps the merger is asked in merging, its row is delivered to its launch 1, and
-// the fixture seeds a stored hold for the merger's failed claim (heldByFailure). The architect's
-// retry starts the merger again but sends no ask. When launch 2 reports ready, the merger
-// receives the ask once.
 func TestAMergersAskIsSentAgainAtTheReadyOfItsRetriedLaunch(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
@@ -286,20 +253,6 @@ func mergingTaskOfTwo(t *testing.T, pool *pgxpool.Pool) {
 		wakeTokenOf(t, "LEGION-208", claim.RoleMerger), record.RunEntry{Entry: 1}, stepClock, true)
 }
 
-// The ready of the merger's later launch asks the merge owed to it again whatever the plan's count
-// of tasks, as it does on an issue with no plan rows (TestAMergersAskIsSentAgainAtTheReadyOfItsRetriedLaunch):
-// the issue stands in merging with the task that merges at its merge, a conflict two reads
-// confirm with a check the base requires not green asks the merger, and the ask's row is delivered
-// to the merger's launch 1. The ready of its launch 2 asks it again, once, on #42, the pull request
-// of the task that merges, and holds nobody; the record's ask stays told launch 1. In the row of
-// two tasks no task has a step of the merger's (mergingTaskOfTwo); in the twin the plan's one task,
-// `implementer tester`, stands at its merge (plannedConflictIssue).
-//
-// The fault is rejecting a merger's ready because no plan_steps row names the merger. A
-// readyStepOf-only rejection is not a sufficient control now: merging has its own stored run,
-// and claimReady independently falls back to RunOfClaim when readyStepOf returns works false.
-// Suppressing this ready would require changing that second reader too; no ineffective
-// single-reader control is claimed here.
 func TestAMergersReadyAsksTheOwedMergeAgainWhateverThePlansTasks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -330,9 +283,6 @@ func TestAMergersReadyAsksTheOwedMergeAgainWhateverThePlansTasks(t *testing.T) {
 	}
 }
 
-// One launch is told an owed ask once: a second ready of the launch the ask was last sent at, and
-// a ready of an earlier launch, send nothing. The daemon applies one ready for each launch, so this
-// holds the row still queued for launch 2, which no second ready writes again.
 func TestAReadyOfALaunchTheAskWasSentAtSendsItNoMore(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
@@ -351,10 +301,6 @@ func TestAReadyOfALaunchTheAskWasSentAtSendsItNoMore(t *testing.T) {
 	}
 }
 
-// A daemon before this one asked the implementer in testing (legacyRoundAsk), and its claim fails
-// before the ask's row is delivered: the row stays queued for the implementer, and its delivery
-// reaches the next launch. So the ready of the implementer's launch 2 writes no second row, and the
-// record keeps no launch it was sent at.
 func TestAReadyWhileTheAsksRowIsQueuedWritesNoSecondAsk(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
@@ -372,10 +318,6 @@ func TestAReadyWhileTheAsksRowIsQueuedWritesNoSecondAsk(t *testing.T) {
 	}
 }
 
-// A ready of the implementer's later launch asks it again only while the merge of the head is
-// owed to it: an ask that was withdrawn, and one that landed, are sent nothing at that ready. The
-// control's ask is owed, and is sent again.
-// The asks made in testing are the round's, which a daemon before this one made (legacyRoundAsk).
 func TestAReadyAsksAgainOnlyWhileTheMergeIsOwed(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictRequiresCurrent
@@ -422,10 +364,6 @@ func TestAReadyAsksAgainOnlyWhileTheMergeIsOwed(t *testing.T) {
 	}
 }
 
-// On the default steps the tester moves back into planning, which stands before the implementer,
-// while the implementer's ask made in testing by a daemon before this one (legacyRoundAsk) is owed:
-// the planner is held, a merge that lands tells it the new head, and its completion at the head
-// the merge replaced is refused.
 func TestAPlannerBeforeTheImplementerIsToldAndFencedWhileTheMergeIsOwed(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
@@ -451,14 +389,6 @@ func TestAPlannerBeforeTheImplementerIsToldAndFencedWhileTheMergeIsOwed(t *testi
 	}
 }
 
-// On the default steps a daemon before this one asked the implementer in testing (legacyRoundAsk)
-// and its merge lands, and then the branch moves back to the head the merge replaced, as a forced
-// push moves it: the record's ask has landed, and its confirmed conflict is of the head the pull
-// request stands at again. A landed ask is owed to nobody (record.OpenMergeForward), so the
-// tester's completion and the reviewer's approval at that head move the issue on with nobody held,
-// and the move into merging asks the merger to merge the base forward onto that head, once, and
-// holds it for no ask. A later read that finds the head still conflicting asks nothing more: the
-// merger owes the merge.
 func TestABranchBackAtTheHeadALandedMergeReplacedIsTheMergersToMergeForward(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))

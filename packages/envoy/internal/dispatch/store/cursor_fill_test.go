@@ -198,9 +198,10 @@ func TestEachCursorFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
 			const issueCount = 12
 			fill.seedLogged(t, ctx, database, issueCount)
 
-			// A pass of four issues a batch, which logs where it has got to after every batch.
+			// A pass of four issues a batch, using the same store override as the two-build tests.
+			database.CursorFillBatchSize = 4
 			paced := fill.fill
-			paced.batchSize, paced.progressEvery = 4, 0
+			paced.progressEvery = 0
 			records := &logtest.Recorder{}
 			logtest.SetDefault(t, records)
 
