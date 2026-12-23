@@ -2001,7 +2001,7 @@ func workerGitHub(t *testing.T, architectureURL string, pulls *mergedPullRequest
 		}
 		return httputil.NewSingleHostReverseProxy(target)
 	}
-	hookProxy, architectureProxy := proxy(webhook.URL()), proxy(architectureURL)
+	hookProxy, architectureProxy, ciProxy := proxy(webhook.URL()), proxy(architectureURL), proxy(ci.URL)
 	pullProxy := proxy(pulls.serve(t, "worker"))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		path := req.URL.Path
@@ -2014,7 +2014,7 @@ func workerGitHub(t *testing.T, architectureURL string, pulls *mergedPullRequest
 			path == "/installation/repositories" || path == serverCoreReadPath || path == "/rate_limit"):
 			rate.serve(w, req)
 		case strings.HasPrefix(strings.ToLower(path), "/repos/"+strings.ToLower(ciReconcileRepository)+"/"):
-			ci.Config.Handler.ServeHTTP(w, req)
+			ciProxy.ServeHTTP(w, req)
 		case path == "/repos/acme/deploy/actions/runs/500/jobs":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprint(w, `{"total_count":1,"jobs":[{"id":9001,"name":"production","status":"completed","conclusion":"success",
@@ -2208,7 +2208,7 @@ func TestEveryWorkerJobHasAWorkerAloneRow(t *testing.T) {
 func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 1)
-	binary := cmdtest.BuildStamped(t, "envoy-dispatch-worker-alone", workerAloneBuild)
+	binary := cmdtest.BuildStamped(t, "envoy-dispatch-worker-alone", workerAloneBuild, serverTag)
 	db := storetest.Open(t)
 	natsServer, natsURL := multiprocessNATS(t)
 	makeCIStateBucket(t, natsURL)
