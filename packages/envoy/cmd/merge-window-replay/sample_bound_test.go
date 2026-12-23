@@ -501,8 +501,11 @@ func TestBoundMode(t *testing.T) {
 			if c := got.WarmTarget.Git["merge-tree"]; c.Calls <= 0 || c.Seconds <= 0 {
 				t.Errorf("warm_target.git[merge-tree] = %+v, want the phase's merge-tree calls", c)
 			}
-			if c := got.WarmTarget.Git["pack-objects"]; c.Calls != 1 {
-				t.Errorf("warm_target.git[pack-objects] = %+v, want the placed pass's one roll-up", c)
+			// The placed pass rolls the clone's small fetch packs, where there are two or more. The
+			// blobs the merges fetched are in the comparison store, which no roll-up reads, so the
+			// warm target's clone can hold fewer, and the pass then runs no pack-objects.
+			if c := got.WarmTarget.Git["pack-objects"]; c.Calls > 1 {
+				t.Errorf("warm_target.git[pack-objects] = %+v, want at most the placed pass's one roll-up", c)
 			}
 			// A phase's one batch reaches one replica, whose first request of the phase moves its
 			// base: from none to the warm base, from the warm base to the target base, and from none
