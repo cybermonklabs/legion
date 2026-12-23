@@ -175,8 +175,8 @@ writes original session identifiers to a private file.
 
 Live mode sends one request at a time. A model refusal or invalid output gets one identical
 retry. If the retry fails, the affected kinds stay unknown. A gateway refusal, overload,
-or more than 2% of the last 200 completed windows with a refusal or invalid output stops
-the run. A malformed live JSON response saves a redacted body and the envelope parse status
+or more than 2% of the last 200 windows in recorded completion order with a refusal or invalid
+output stops the run. A malformed live JSON response saves a redacted body and the envelope parse status
 in the private run directory.
 
 ### Switch to Message Batches
@@ -197,7 +197,7 @@ review models. Then reserve the live slot without canceling a request:
 "$BATCH_ENV/bin/python" -B instruction_analysis.py review-unseen pause-for-batch --directory "$RUN"
 ```
 
-If a request is in progress, the pause makes no change. Wait for that request to finish.
+If a request or its retry is in progress, the pause makes no change. Wait for that stage to finish.
 After the live process exits, run in the same directory with `--mode batch` and the SDK
 environment. The first call submits the remaining stages. Later calls retrieve and collect
 that batch. The run will not submit another batch while a request is unresolved.

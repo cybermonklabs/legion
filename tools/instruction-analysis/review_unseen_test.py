@@ -106,7 +106,7 @@ class QuoteAndRateTest(unittest.TestCase):
             directory = Path(temp)
             (directory / 'cases').mkdir()
             entries = [{'id': 'case-001'}, {'id': 'case-002'}]
-            save_case(directory, {'id': 'case-001', 'status': 'done', 'decisions': []})
+            save_case(directory, {'id': 'case-001', 'status': 'done', 'decisions': [], 'completion_order': 1})
             save_case(directory, {'id': 'case-002', 'status': 'discover', 'rows': ROWS})
             args = SimpleNamespace(directory=directory, max_bytes=1000,
                                    discovery_model='claude-discovery', reader_model='claude-confirmation')
@@ -116,6 +116,7 @@ class QuoteAndRateTest(unittest.TestCase):
             self.assertEqual(gateway.submissions, [['case-002-discover'], ['case-002-confirm']])
             saved = case_state(directory, entries[1])
             self.assertEqual(saved['status'], 'done')
+            self.assertEqual(saved['completion_order'], 2)
             self.assertEqual(saved['decisions'][0]['decision'], 'confirmed')
 
     def test_gateway_refusal_does_not_retry_or_start_another_session(self):
@@ -284,15 +285,36 @@ class QuoteAndRateTest(unittest.TestCase):
             self.assertFalse((directory / 'live-inflight.json').exists())
 
     def test_rolling_refusal_limit_uses_distinct_latest_windows(self):
-        from collections import deque
-        from review_unseen import observe_window
+        from review_unseen import CompletionHistory, check_refusal_rate
         from unseen_gateway import GatewayStop
-        history = deque([False] * 196 + [True] * 3, maxlen=200)
-        observe_window(history, {'model_refusals': {'discover': {'attempts': 2}}})
-        self.assertEqual(sum(history), 4)
+        history = CompletionHistory(Path('.'), [])
+        history.flags.extend([False] * 196 + [True] * 3)
+        problem = {'discover': {'attempts': 2}}
+        history.record({'status': 'refused', 'model_refusals': problem})
+        check_refusal_rate(history.flags)
+        self.assertEqual(sum(history.flags), 4)
+        history.record({'status': 'refused', 'model_refusals': problem})
         with self.assertRaisesRegex(GatewayStop, 'refusal_rate'):
-            observe_window(history, {'model_refusals': {'discover': {'attempts': 2}}})
-        self.assertEqual((len(history), sum(history)), (200, 5))
+            check_refusal_rate(history.flags)
+        self.assertEqual((len(history.flags), sum(history.flags)), (200, 5))
+
+    def test_saved_refusal_rate_checks_latest_completions_not_draw_order(self):
+        from review_unseen import check_saved_refusal_rate, save_case
+        from unseen_gateway import GatewayStop
+
+        with TemporaryDirectory() as temp:
+            directory = Path(temp)
+            (directory / 'cases').mkdir()
+            entries = [{'id': f'case-{n:03d}'} for n in range(1, 206)]
+            refused = {'model_refusals': {'discover': {'attempts': 2}}}
+            for order, entry in enumerate([*entries[1:], entries[0]], 1):
+                save_case(directory, dict(entry, status='done', completion_order=order,
+                                          **(refused if entry == entries[0] else {})))
+            check_saved_refusal_rate(directory, entries)
+            for order, entry in enumerate(entries[1:5], 206):
+                save_case(directory, dict(entry, status='refused', completion_order=order, **refused))
+            with self.assertRaisesRegex(GatewayStop, 'refusal_rate'):
+                check_saved_refusal_rate(directory, entries)
 
     def test_refused_confirmation_leaves_only_candidate_kinds_unknown(self):
         from review_unseen import describe, refuse_window, summarize_windows
@@ -306,8 +328,7 @@ class QuoteAndRateTest(unittest.TestCase):
         self.assertEqual(result['per_kind']['value']['assessed_sessions'], 1)
 
     def test_legacy_ambiguous_retry_success_is_not_a_confirmed_refusal(self):
-        from collections import deque
-        from review_unseen import body_digest, live, observe_window, params, read_json, save_case
+        from review_unseen import body_digest, check_saved_refusal_rate, live, params, read_json, save_case
         from unseen_gateway import ReviewReply
 
         with TemporaryDirectory() as temp:
@@ -326,9 +347,7 @@ class QuoteAndRateTest(unittest.TestCase):
                 model.assert_called_once_with('case-001-discover', expected)
             receipt = read_json(directory / 'legacy-refusal-outcome.json')
             self.assertEqual(receipt['retry_outcome'], 'succeeded')
-            before = deque([False] * 49, maxlen=200)
-            observe_window(before, case)
-            self.assertEqual(sum(before), 0)
+            self.assertEqual(list(check_saved_refusal_rate(directory, [case]).flags), [False])
 
     def test_invalid_json_retries_once_then_keeps_window_unknown(self):
         from unittest.mock import Mock
@@ -354,16 +373,18 @@ class QuoteAndRateTest(unittest.TestCase):
             self.assertEqual(describe([unknown])['per_kind']['success']['unknown_sessions'], 1)
 
     def test_invalid_output_and_refusals_share_the_same_window_budget(self):
-        from collections import deque
-        from review_unseen import observe_window
+        from review_unseen import CompletionHistory, check_refusal_rate
         from unseen_gateway import GatewayStop
-        history = deque([False] * 196 + [True] * 3, maxlen=200)
-        observe_window(history, {'model_refusals': {'discover': {'attempts': 2, 'observed_model_refusals': 1,
-                                                               'observed_invalid_outputs': 1}}})
-        self.assertEqual(sum(history), 4)
+        history = CompletionHistory(Path('.'), [])
+        history.flags.extend([False] * 196 + [True] * 3)
+        history.record({'status': 'done', 'model_refusals': {
+            'discover': {'attempts': 2, 'observed_model_refusals': 1, 'observed_invalid_outputs': 1}}})
+        check_refusal_rate(history.flags)
+        self.assertEqual(sum(history.flags), 4)
+        history.record({'status': 'done', 'model_refusals': {
+            'discover': {'attempts': 1, 'observed_model_refusals': 0, 'observed_invalid_outputs': 1}}})
         with self.assertRaisesRegex(GatewayStop, 'refusal_rate'):
-            observe_window(history, {'model_refusals': {'discover': {'attempts': 1, 'observed_model_refusals': 0,
-                                                                   'observed_invalid_outputs': 1}}})
+            check_refusal_rate(history.flags)
 
     def test_batch_pause_preserves_an_inflight_request_then_blocks_the_next_live_send(self):
         from unittest.mock import Mock
@@ -389,6 +410,65 @@ class QuoteAndRateTest(unittest.TestCase):
             self.assertTrue((directory / 'batch-enabled.json').is_file())
             with self.assertRaisesRegex(SourceError, 'switched to Batches'):
                 bind_route(directory, 'live')
+
+    def test_live_retry_keeps_the_slot_reserved_until_its_stage_finishes(self):
+        from review_unseen import live, reserve_batch_pause, save_case
+        from sources import SourceError
+        from unseen_gateway import GatewayStop, ReviewReply
+
+        with TemporaryDirectory() as temp:
+            directory = Path(temp)
+            (directory / 'cases').mkdir()
+            entry = {'id': 'case-001'}
+            args = SimpleNamespace(directory=directory, max_bytes=1000, discovery_model='claude-a',
+                                   reader_model='claude-b')
+            save_case(directory, dict(entry, status='discover', rows=ROWS))
+            sends = []
+
+            def send(ident, body):
+                sends.append((ident, body))
+                if len(sends) == 1:
+                    raise GatewayStop('model_refusal')
+                return ReviewReply({'findings': []}, 'claude-a')
+
+            pending = directory / 'live-inflight.json'
+            unlink = Path.unlink
+            pauses = []
+
+            def pause_at_release(path, *args, **kwargs):
+                unlink(path, *args, **kwargs)
+                if path == pending:
+                    reserve_batch_pause(directory)
+                    pauses.append(len(sends))
+
+            with patch.object(Path, 'unlink', pause_at_release):
+                with self.assertRaisesRegex(GatewayStop, 'refusal_rate'):
+                    live(args, {}, [entry], SimpleNamespace(live=send))
+            self.assertEqual(sends, [sends[0]] * 2)
+            self.assertEqual(pauses, [2])
+
+    def test_cutover_refuses_a_pending_live_retry_before_binding(self):
+        from review_unseen import process, reserve_batch_pause, save_case
+        from sources import SourceError
+
+        with TemporaryDirectory() as temp:
+            directory = Path(temp)
+            (directory / 'cases').mkdir()
+            entry = {'id': 'case-001'}
+            save_case(directory, dict(entry, status='discover', rows=ROWS,
+                                      model_refusals={'discover': {'attempts': 1, 'batch_id': None}}))
+            reserve_batch_pause(directory)
+            args = SimpleNamespace(directory=directory, mode='batch', limit=None,
+                                   discovery_model='claude-a', reader_model='claude-b')
+            with (patch('review_unseen.select', return_value=({'sessions': [entry]}, [entry])),
+                  patch('review_unseen.require_batch_dependencies'),
+                  patch('unseen_gateway.ReviewGateway.from_environment') as gateway):
+                gateway.side_effect = AssertionError('batch reached the gateway before finishing the live retry')
+                with self.assertRaisesRegex(SourceError, 'live retry'):
+                    process(args)
+                gateway.assert_not_called()
+            self.assertFalse((directory / 'batch-enabled.json').exists())
+            self.assertFalse((directory / 'live-inflight.json').exists())
 
     def test_checkpoint_redaction_cannot_hide_a_complete_window(self):
         from review_unseen import snapshot

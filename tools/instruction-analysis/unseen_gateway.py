@@ -237,7 +237,7 @@ def _message_output(reply, *, allow_size_stop=False):
             raise GatewayStop('invalid_response')
         text.append(block['text'])
     if not text:
-        raise GatewayStop('invalid_response')
+        raise GatewayStop('invalid_output_schema')
     usage = reply.get('usage')
     counts = {} if not isinstance(usage, dict) else {
         name: count for name in _TOKEN_COUNTS if type(count := usage.get(name)) is int and count >= 0

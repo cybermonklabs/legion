@@ -405,6 +405,7 @@ class GatewayTest(WireTest):
             (200, b'not JSON', 'invalid_json'),
             (200, b'[]', 'invalid_response'),
             (200, message(content=[{'type': 'text', 'text': '[]'}]), 'invalid_output_schema'),
+            (200, message(content=[{'type': 'thinking', 'thinking': 'synthetic'}]), 'invalid_output_schema'),
             (200, message(content=[{'type': 'text', 'text': '{"did_not_finish": true}'}], stop_reason=None),
              'invalid_response'),
             (200, message(model='gpt-example'), 'invalid_model'),

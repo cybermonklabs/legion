@@ -183,7 +183,9 @@ def case_state(directory, entry):
     return case
 
 
-def save_case(directory, case):
+def save_case(directory, case, history=None):
+    if history is not None:
+        history.record(case)
     write_json(case_path(directory, case['id']), case, replace=True)
 
 
@@ -319,7 +321,7 @@ def request_id(case):
     return f"{case['id']}-{case['status']}"
 
 
-def apply_response(directory, case, reply):
+def apply_response(directory, case, reply, history=None):
     if getattr(reply, 'reason', None) in ('context_limit', 'max_tokens'):
         case.update(status='unknown', reason='model_' + reply.reason)
     elif case['status'] == 'discover':
@@ -337,7 +339,7 @@ def apply_response(directory, case, reply):
         case['status'] = 'done'
     else:
         raise ValueError('model response did not match a pending stage')
-    save_case(directory, case)
+    save_case(directory, case, history)
 
 
 def safe_case(case):
@@ -396,13 +398,41 @@ def register_refusal(part, body, *, batch_id=None, problem='model_refusal', diag
         refuse_window(part, problem)
 
 
-def observe_window(history, part):
+def window_has_invalid_output(part):
+    return any(receipt.get('observed_model_refusals', receipt['attempts']) > 0
+               or receipt.get('observed_invalid_outputs', 0) > 0
+               for receipt in part.get('model_refusals', {}).values())
+
+
+def check_refusal_rate(history):
     from unseen_gateway import GatewayStop
-    history.append(any(receipt.get('observed_model_refusals', receipt['attempts']) > 0
-                       or receipt.get('observed_invalid_outputs', 0) > 0
-                       for receipt in part.get('model_refusals', {}).values()))
     if sum(history) * 100 > REFUSAL_PERCENT * len(history):
         raise GatewayStop('model_refusal_rate')
+
+
+def window_finished(part):
+    return (part['status'] in ('done', 'refused', 'invalid_output')
+            or (part['status'] == 'unknown' and 'rows' in part))
+
+
+class CompletionHistory:
+    def __init__(self, directory, entries):
+        saved = []
+        for entry in entries:
+            for part in case_windows(directory, case_state(directory, entry)):
+                if window_finished(part):
+                    order = part.get('completion_order')
+                    # Old live checkpoints predate batch reordering; keep their draw order.
+                    saved.append((order or 0, window_has_invalid_output(part)))
+        saved.sort(key=lambda item: item[0])
+        self.last = saved[-1][0] if saved else 0
+        self.flags = deque((flag for _, flag in saved[-REFUSAL_WINDOW:]), maxlen=REFUSAL_WINDOW)
+
+    def record(self, part):
+        if window_finished(part) and 'completion_order' not in part:
+            self.last += 1
+            part['completion_order'] = self.last
+            self.flags.append(window_has_invalid_output(part))
 
 
 def retry_body(part, args):
@@ -438,17 +468,18 @@ def live(args, manifest, entries, gateway):
     pending = directory / 'live-inflight.json'
     if pending.exists():
         raise SourceError('an unresolved live request prevents another request')
-    history = deque(maxlen=REFUSAL_WINDOW)
+    history = check_saved_refusal_rate(directory, manifest.get('sessions', entries))
     for entry in entries:
         case = snapshot(directory, entry, manifest, args.max_bytes)
         for part in case_windows(directory, case):
+            retry_reserved = False
             while part['status'] in ('discover', 'confirm'):
                 ident = request_id(part)
                 body = retry_body(part, args)
                 previous = part.get('model_refusals', {}).get(part['status'], {})
                 try:
                     write_json(pending, {'request': ident, 'attempt': previous.get('attempts', 0) + 1,
-                                         'payload_sha256': body_digest(body)})
+                                         'payload_sha256': body_digest(body)}, replace=retry_reserved)
                 except FileExistsError:
                     if read_json(pending) != BATCH_PAUSE:
                         raise
@@ -470,36 +501,34 @@ def live(args, manifest, entries, gateway):
                             save_case(directory, part)
                         record_legacy_outcome(directory, ident, previous, error.reason, error)
                         raise
-                    save_case(directory, part)
+                    save_case(directory, part, history)
                     record_legacy_outcome(directory, ident, previous, error.reason, error)
                 else:
                     try:
-                        apply_response(directory, part, response)
+                        if previous:
+                            previous['retry_outcome'] = response.reason or 'succeeded'
+                        apply_response(directory, part, response, history)
                     except ValueError:
                         register_refusal(part, body, problem='invalid_output_schema')
-                        save_case(directory, part)
+                        save_case(directory, part, history)
                         record_legacy_outcome(directory, ident, previous, 'invalid_output_schema')
                     else:
-                        if previous:
-                            previous['retry_outcome'] = 'succeeded'
-                            save_case(directory, part)
                         record_legacy_outcome(directory, ident, previous, 'succeeded')
                 print(json.dumps({'request': ident, 'window_status': part['status']}), flush=True)
-                pending.unlink()
-            if 'rows' in part or part['status'] in ('done', 'refused', 'invalid_output'):
-                observe_window(history, part)
+                # Keep the live slot reserved for the identical retry of this stage.
+                retry_reserved = request_id(part) == ident
+                if not retry_reserved:
+                    pending.unlink()
+                check_refusal_rate(history.flags)
         print(json.dumps(safe_case(case_summary(directory, case if case['status'] == 'windows'
                                                else case_state(directory, entry)))), flush=True)
     return 0
 
 
 def check_saved_refusal_rate(directory, entries):
-    history = deque(maxlen=REFUSAL_WINDOW)
-    for entry in entries:
-        case = case_state(directory, entry)
-        for part in case_windows(directory, case):
-            if part['status'] in ('done', 'refused', 'invalid_output') or (part['status'] == 'unknown' and 'rows' in part):
-                observe_window(history, part)
+    history = CompletionHistory(directory, entries)
+    check_refusal_rate(history.flags)
+    return history
 
 
 def batch(args, manifest, entries, gateway):
@@ -508,6 +537,7 @@ def batch(args, manifest, entries, gateway):
     if (directory / 'live-inflight.json').exists():
         raise SourceError('an unresolved live request prevents a batch')
     by_id = {entry['id']: entry for entry in entries}
+    all_entries = manifest.get('sessions', entries)
     if pending.exists():
         ledger = read_json(pending)
         if not ledger.get('batch_id'):
@@ -519,6 +549,7 @@ def batch(args, manifest, entries, gateway):
         replies = gateway.batch_results(ledger['batch_id'])
         if set(replies) != set(ledger['requests']):
             raise SourceError('batch results do not match the complete submitted request list')
+        history = CompletionHistory(directory, all_entries)
         for ident, key in ledger['requests'].items():
             session_id = key.split('-w', 1)[0]
             if session_id not in by_id:
@@ -531,16 +562,16 @@ def batch(args, manifest, entries, gateway):
                     raise SourceError('batch result does not match the submitted model and prompt')
                 if reply.reason in ('model_refusal', 'invalid_json', 'invalid_output_schema'):
                     register_refusal(case, body, batch_id=ledger['batch_id'], problem=reply.reason)
-                    save_case(directory, case)
+                    save_case(directory, case, history)
                 else:
                     previous = case.get('model_refusals', {}).get(case['status'])
                     if previous:
                         previous['retry_outcome'] = reply.reason or 'succeeded'
                     try:
-                        apply_response(directory, case, reply)
+                        apply_response(directory, case, reply, history)
                     except ValueError:
                         register_refusal(case, body, batch_id=ledger['batch_id'], problem='invalid_output_schema')
-                        save_case(directory, case)
+                        save_case(directory, case, history)
             elif (ident == f'{key}-discover' and case['status'] in ('confirm', 'done', 'unknown', 'refused', 'invalid_output')) or (
                     ident == f'{key}-confirm' and case['status'] in ('done', 'unknown', 'refused', 'invalid_output')):
                 continue  # A prior invocation persisted part of this terminal result.
@@ -548,10 +579,10 @@ def batch(args, manifest, entries, gateway):
                 raise SourceError('batch result does not match the saved case stage')
         completed = directory / f"batch-{ledger['batch_id']}.json"
         pending.rename(completed)
-        check_saved_refusal_rate(directory, entries)
+        check_refusal_rate(history.flags)
         print(json.dumps({'batch_id': ledger['batch_id'], 'status': 'collected', 'requests': len(replies)}))
         return 0
-    check_saved_refusal_rate(directory, entries)
+    check_saved_refusal_rate(directory, all_entries)
     requests = []
     keys = {}
     phase = None
@@ -627,7 +658,7 @@ def pause(args):
     return 0
 
 
-def bind_route(directory, mode):
+def bind_route(directory, mode, entries=()):
     cutover = directory / 'batch-enabled.json'
     if mode == 'live':
         if cutover.exists():
@@ -638,6 +669,13 @@ def bind_route(directory, mode):
     if paused and read_json(pending) != BATCH_PAUSE:
         raise SourceError('resolve the pending live request before switching to Batches')
     if not cutover.exists():
+        for entry in entries:
+            for part in case_windows(directory, case_state(directory, entry)):
+                retry = part.get('model_refusals', {}).get(part['status'])
+                if retry and retry['attempts'] == 1 and retry.get('batch_id') is None:
+                    if paused:
+                        pending.unlink()
+                    raise SourceError('finish the pending live retry before switching to Batches')
         write_json(cutover, {'at': datetime.now(timezone.utc).isoformat()})
     if paused:
         pending.unlink()
@@ -655,7 +693,7 @@ def process(args):
         manifest, entries = select(args.directory, args.limit)
         if args.mode == 'batch':
             require_batch_dependencies()
-        bind_route(args.directory, args.mode)
+        bind_route(args.directory, args.mode, manifest['sessions'])
         gateway = ReviewGateway.from_environment(args.directory / 'model-trace.jsonl')
         try:
             return (live if args.mode == 'live' else batch)(args, manifest, entries, gateway)
