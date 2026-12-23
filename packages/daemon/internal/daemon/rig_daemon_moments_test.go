@@ -388,7 +388,6 @@ func newFakeMoment(t *testing.T, name string, steps ...string) (*rigDaemon, rigW
 }
 
 func testRigMoments(t *testing.T) {
-	t.Parallel()
 	run, wait := subtestsAtOnce(t)
 	for _, tc := range []struct {
 		world string
@@ -443,7 +442,6 @@ func testRigMoments(t *testing.T) {
 }
 
 func testRigCaseSteps(t *testing.T) {
-	t.Parallel()
 	run, wait := subtestsAtOnce(t)
 	for _, tc := range []struct {
 		moment string
@@ -649,7 +647,6 @@ func (r *rigDaemon) wantOpenRetroAfterClose() {
 }
 
 func testRigRetroAfterClose(t *testing.T) {
-	t.Parallel()
 	r, file := newFakeMoment(t, "retro-closed")
 	r.transfer(file, nil)
 	implementer := r.worker(claim.RoleImplementer)
