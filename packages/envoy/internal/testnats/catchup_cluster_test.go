@@ -5,9 +5,11 @@ package testnats
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -808,4 +810,31 @@ func requireCatchupPublishTaken(t *testing.T, conn *natsgo.Conn, subject string)
 	if err := conn.LastError(); err != nil {
 		t.Fatalf("after the publish on %s the connection's last error is %v, want none", subject, err)
 	}
+}
+
+// errorRecorder is t with each Errorf recorded rather than failing t.
+type errorRecorder struct {
+	testing.TB
+
+	mu     sync.Mutex
+	errors []string
+}
+
+func (r *errorRecorder) Errorf(format string, args ...any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.errors = append(r.errors, fmt.Sprintf(format, args...))
+}
+
+func (r *errorRecorder) Deadline() (time.Time, bool) {
+	if timed, ok := r.TB.(interface{ Deadline() (time.Time, bool) }); ok {
+		return timed.Deadline()
+	}
+	return time.Time{}, false
+}
+
+func (r *errorRecorder) recorded() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.errors...)
 }

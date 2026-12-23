@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// memoryRoot is the directory StartOnMemoryFilesystem makes its server's directory in: a tmpfs on
-// CI's Linux runners, the runner's own, and in a legion-remote-test.sh Job of the build cluster, a
-// 64 MiB one unless the Job mounts a larger one; gVisor on the dispatch cluster does not hold a test
-// to that size.
 const memoryRoot = "/dev/shm"
 
 // StartOnMemoryFilesystem runs a NATS server with JetStream, as Start does, whose directory, and
@@ -55,8 +51,6 @@ func (l FileStoreLimit) StartClusterWithCalloutOnMemoryFilesystem(t testing.TB, 
 	return l.startClusterWithCallout(t, memoryRoot, n, keys, static...)
 }
 
-// requireMemoryFilesystem fails t, naming path and what it found there, unless path is on a
-// memory filesystem, tmpfs or ramfs (memoryFilesystem).
 func requireMemoryFilesystem(t testing.TB, path string) {
 	t.Helper()
 	if err := memoryFilesystem(path); err != nil {

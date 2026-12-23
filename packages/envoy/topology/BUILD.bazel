@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:exclude testdata
+
 go_library(
     name = "topology",
     srcs = [
@@ -24,7 +26,6 @@ go_test(
         "fixed_infra-8632_test.go",
         "topology_test.go",
     ],
-    data = glob(["testdata/**"]),
     deps = [
         ":topology",
         "//packages/envoy/cievidence",

@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The stream stores the claim's initial record but the claimant loses its reply. The sweeper
-// finishes that record before the claimant reconnects. The claimant must still succeed, but its
-// resend must not make the finished record unfinished again.
 func TestATakeoverRecordResendCannotUndoAFinishedPass(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

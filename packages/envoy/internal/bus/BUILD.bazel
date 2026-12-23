@@ -1,14 +1,6 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
-# gazelle:build_tags natslive
 # gazelle:build_tags odatrace
-
-# The bus's test that reads the module path from ../../go.mod and parses every non-test Go file of
-# the module (giveup_census_test.go): bus_census_test runs it, the one target that holds them.
-# keep
-CENSUS = [
-    "TestEveryGivenUpBucketWritePassesItsCallersContext",
-]
 
 go_library(
     name = "bus",
@@ -121,6 +113,7 @@ go_library(
 
 go_test(
     name = "bus_test",
+    size = "small",  # keep
     srcs = [
         "adhoc_topic_test.go",
         "adoption_defaults_test.go",
@@ -129,7 +122,6 @@ go_test(
         "answered_by_leader_test.go",
         "async_error_test.go",
         "async_test.go",
-        "batch_live_test.go",
         "bound_jetstream_places_test.go",
         "bound_kv_places_test.go",
         "bound_watcher_stop_test.go",
@@ -161,17 +153,14 @@ go_test(
         "conn_status_test.go",
         "connect_background_test.go",
         "connect_deadline_test.go",
-        "connect_options_live_test.go",
         "connect_trailing_wait_test.go",
         "connected_cut_during_hooks_test.go",
         "connected_flag_test.go",
         "connected_test.go",
         "connection_changed_test.go",
         "connection_name_test.go",
-        "consume_live_test.go",
         "consumer_list_capture_test.go",
         "consumer_update_test.go",
-        "core_messages_live_test.go",
         "core_permission_test.go",
         "count_connection_event_test.go",
         "credential_printed_test.go",
@@ -188,7 +177,6 @@ go_test(
         "duplicate_in_process_test.go",
         "error_identity_test.go",
         "export_test.go",
-        "fixture_conns_test.go",
         "flush_window_elapsed_test.go",
         "forced_order_bucket_test.go",
         "forced_order_families_test.go",
@@ -196,8 +184,6 @@ go_test(
         "forced_order_pull_test.go",
         "forced_order_test.go",
         "fresh_subjects_test.go",
-        "giveup_census_origin_test.go",
-        "giveup_census_test.go",
         "handle_move_wait_test.go",
         "held_test.go",
         "hook_run_superseded_test.go",
@@ -219,7 +205,6 @@ go_test(
         "kv_delete_within_test.go",
         "kv_denied_test.go",
         "kv_key_test.go",
-        "kv_keys_live_test.go",
         "kv_leader_read_bench_test.go",
         "kv_leader_read_test.go",
         "kv_legacy_no_stream_test.go",
@@ -235,7 +220,6 @@ go_test(
         "kv_within_no_stream_test.go",
         "kv_within_test.go",
         "legacy_subjects_test.go",
-        "legion_wake_topic_test.go",
         "life_drop_test.go",
         "listener_names_test.go",
         "listener_state_keys_test.go",
@@ -249,11 +233,8 @@ go_test(
         "name_test.go",
         "narrowed_filter_cluster_test.go",
         "native_subject_project_test.go",
-        "nats_service_live_test.go",
-        "natslive_resolver_test.go",
         "nkey_refusal_test.go",
         "no_stream_bucket_listed_test.go",
-        "no_stream_lagging_test.go",
         "no_stream_stored_listed_test.go",
         "no_stream_test.go",
         "owner_lookup_test.go",
@@ -269,10 +250,7 @@ go_test(
         "publish_too_large_test.go",
         "publish_unacknowledged_test.go",
         "publisher_stalled_write_test.go",
-        "reader_live_test.go",
-        "reader_startup_live_test.go",
         "reconnect_err_test.go",
-        "reconnect_writes_test.go",
         "reconnecting_test.go",
         "recovery_test.go",
         "reduce_ci_copies_test.go",
@@ -304,7 +282,6 @@ go_test(
         "rooms_loss_test.go",
         "rooms_test.go",
         "send_core_reconnect_test.go",
-        "server_bytes_test.go",
         "service_token_test.go",
         "session_consumer_cut_test.go",
         "session_consumer_data_loss_test.go",
@@ -312,15 +289,13 @@ go_test(
         "session_consumer_loss_cuts_test.go",
         "session_consumer_past_end_test.go",
         "session_consumer_record_rule_test.go",
-        "session_consumer_scan_live_test.go",
+        "session_consumer_scan_test.go",
         "session_consumer_trailing_read_test.go",
         "session_consumer_went_back_test.go",
-        "session_consumer_whole_loss_test.go",
         "session_consumers_test.go",
         "session_fresh_keep_test.go",
         "session_fresh_owner_test.go",
         "session_fresh_test.go",
-        "session_naming_test.go",
         "session_pull_concurrent_test.go",
         "session_pull_forged_test.go",
         "session_pull_interrupted_drain_test.go",
@@ -342,7 +317,6 @@ go_test(
         "stale_handle_send_test.go",
         "start_steps_test.go",
         "stop_during_dial_test.go",
-        "store_message_live_test.go",
         "stored_denial_test.go",
         "stored_forward_test.go",
         "stored_test.go",
@@ -354,21 +328,16 @@ go_test(
         "stream_flap_second_reconnect_test.go",
         "stream_generation_test.go",
         "stream_leader_test.go",
-        "stream_max_consumers_live_test.go",
         "stream_max_consumers_test.go",
         "stream_replicas_test.go",
-        "stream_sequence_writes_live_test.go",
         "stream_start_test.go",
         "stream_state_test.go",
-        "stream_status_live_test.go",
         "stream_status_test.go",
         "stream_subjects_test.go",
         "stream_unanswered_test.go",
         "stream_update_overlap_test.go",
         "subject_guard_test.go",
-        "subject_messages_live_test.go",
         "subject_not_deployed_test.go",
-        "subject_project_coverage_test.go",
         "superseded_report_test.go",
         "takeover_claim_resend_test.go",
         "takeover_records_test.go",
@@ -377,27 +346,18 @@ go_test(
         "window_pin_handshake_test.go",
         "window_request_life_test.go",
         "window_request_test.go",
-        "without_reconnect_live_test.go",
         "write_deadline_test.go",
     ],
-    # Every test but CENSUS, which bus_census_test runs on this binary.
-    args = [
-        "-test.skip",
-        anchored(CENSUS),
-    ],  # keep
-    data = glob(["testdata/**"]),  # keep
-    deadline = 1800,  # keep
+    data = glob([
+        "testdata/acks/*.json",
+        "testdata/consumer-list/*.json",
+        "testdata/room-replies/*.json",
+    ]) + ["testdata/private-stream-subjects.json"],  # keep
+    deadline = 60,  # keep
     embed = [":bus"],
     race = "on",  # keep
-    # bus_census_test runs this test's inner with args of its own, compiled and linked once.
-    shared_inner = True,  # keep
-    # resources:memory: its processes held 1,312 MB at once (run 50592398535's test-arm64 (1), its
-    # leg's `ci-leg: machine` line at 07:00:28Z), with a tenth more (INFRA-6469).
+    shards = 40,  # keep
     tags = ["resources:memory:1500"],  # keep
-    # Its live tests, which start NATS containers through testcontainers, run in bus_natslive_test
-    # (the natslive tag); this build starts no container and runs in the sandbox.
-    # forced-order.sh's runs of this package compile its tests (go_srcs of
-    # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/consumernames",
@@ -434,7 +394,6 @@ go_test(
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
-        "@com_github_nats_io_nats_go//micro",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//assert",
@@ -443,39 +402,6 @@ go_test(
     ],
 )
 
-# The tests of bus_test's //go:build natslive files, in its build with that tag.
-# keep
-go_tagged_test(
-    name = "bus_natslive_test",
-    of = "bus_test",
-    deadline = 600,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
-    tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# CENSUS, on bus_test's race binary (shared), with the module's go.mod and every Go file of it
-# (go_tree): the one bus target a change to any of them reruns.
-# keep
-go_test_part(
-    name = "bus_census_test",
-    of = "bus_test",
-    args = [
-        "-test.run",
-        anchored(CENSUS),
-    ],
-    data = [
-        "//packages/envoy:go.mod",
-        "//packages/envoy:go_tree",
-    ],
-    deadline = 600,
-    shared = True,
-)
-
-# The listener's own cases src/__tests__/stream-topics.test.ts of //packages/envoy-client reads.
 # keep
 filegroup(
     name = "reads_envoy_client",

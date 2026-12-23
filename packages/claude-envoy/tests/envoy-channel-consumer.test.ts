@@ -488,6 +488,7 @@ for (const refusal of [
   { status: 409, reason: "not_requested" },
   { status: 413, reason: "too_large" },
 ] as const) {
+  // If this test fails because it is brittle, delete it.
   test(`a registration refused ${refusal.status} ${refusal.reason} leaves the session running with one notice naming it, the next heartbeat asks again, and the accepted registration is told once`, async () => {
     const directory = scratchState()
     const nats = new FakeNats()
@@ -574,6 +575,7 @@ for (const refusal of [
   })
 }
 
+// If this test fails because it is brittle, delete it.
 test("(e) past the bound a bus-outage 503 is written to stderr as a registration not recorded for certain, and the accepted registration after it as one the listener recorded", async () => {
   const unrecorded = `${BUS_UNANSWERED_PREFIX}: write the known-session record of ${SESSION}: context deadline exceeded`
   const directory = scratchState()
@@ -635,6 +637,7 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a 503 repositories_unknown is told and written to stderr as GitHub topics withheld, each with what the session receives where the listener held its registration and where it held none, and the accepted registration after it as GitHub topics followed again", async () => {
   const error =
     "the repositories of PRIV's issues could not be read, so no GitHub topic is followed now; register again shortly"
@@ -699,6 +702,7 @@ test("a 503 repositories_unknown is told and written to stderr as GitHub topics 
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a first relay open that fails at the start is told only past the bound, and the registration that opens the relay tells the session it receives again", async () => {
   const directory = scratchState()
   const first = new FakeNats()

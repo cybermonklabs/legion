@@ -1,10 +1,3 @@
-// The one listing of a KV bucket's keys, beside its test: every key the bucket's stream holds a
-// message on (KeyValue.StoredKeys), and the value of each such key that holds one, taken from one
-// watch of the keys and read from the stream's leader for a key the watch left out or delivered as
-// a marker written after the list (KeyValue.HeldEntries). A key another client writes again while
-// the list is read is still listed, where nats.go's Keys and the jetstream watcher's first delivery
-// can leave it out, so a read that must see the whole bucket reads through here.
-
 package bus
 
 import (
@@ -33,10 +26,6 @@ var ErrIncompleteKeyList = errors.New("the bucket's key list did not add up to o
 // the list was asked through (StoredKeys).
 var ErrKeyListBehind = errors.New("the bucket's key list came from a copy of its stream that is not its leader, or is behind the sequence asked for")
 
-// subjectsPage is one STREAM.INFO answer with its subject list (nats-server v2.15.1
-// jetstream_api.go:503-507): the page's place in the whole list, when the stream was created and
-// its configuration, the stream's state with that page of its subjects, and the cluster the
-// answering copy names, with its leader.
 type subjectsPage struct {
 	Error   *jetstream.APIError    `json:"error,omitempty"`
 	Total   int                    `json:"total"`
@@ -138,13 +127,6 @@ func (kv KeyValue) HeldEntries(ctx context.Context, keys string) (StreamState, [
 	return state, entries, nil
 }
 
-// newestWatched is the last entry one watch of the KV key pattern keys delivers for each key in
-// its first delivery, delete and purge markers included, for HeldEntries: the watch (WatchKeys,
-// with no IgnoreDeletes) delivers the newest message each key holds when its consumer is created,
-// and nats.go ends that delivery with a nil entry. It reads that delivery through firstDelivery,
-// as ReadHistory reads its own. A watch whose updates close before the nil entry, because ctx
-// ended or its subscription did, is an error naming the bucket, as ReadHistory answers one, rather
-// than a delivery that may lack keys HeldEntries would then read from the leader one by one.
 func (kv KeyValue) newestWatched(ctx context.Context, keys string) (map[string]jetstream.KeyValueEntry, error) {
 	watched := make(map[string]jetstream.KeyValueEntry)
 	complete, err := kv.firstDelivery(ctx, keys, func(entry jetstream.KeyValueEntry) {
@@ -162,24 +144,12 @@ func (kv KeyValue) newestWatched(ctx context.Context, keys string) (map[string]j
 	return watched, nil
 }
 
-// watchedPut is a put the watch of HeldEntries delivered, as the nats.KeyValueEntry HeldEntries
-// answers: the two interfaces differ only in the package of the operation's type, and only a put
-// is answered (heldInListOrder).
 type watchedPut struct {
 	jetstream.KeyValueEntry
 }
 
 func (e watchedPut) Operation() nats.KeyValueOp { return nats.KeyValuePut }
 
-// heldInListOrder is HeldEntries' answer from listed, the keys StoredKeys listed through sequence
-// through, and watched, the last entry the watch delivered for each key it delivered
-// (newestWatched): each listed key that holds a value, in the list's order. A put the watch
-// delivered is taken from it, whatever its revision, and a marker it delivered at or below through
-// is left out, neither read. A key whose delivered marker is above through, one deleted after the
-// list, and a key the watch did not deliver are each read once (read, GetFromLeader for
-// HeldEntries) and left out where that read answers nats.ErrKeyNotFound, and any other error of a
-// read ends the answer with that error. A key watched holds that listed does not name is not
-// answered.
 func heldInListOrder(listed []string, through uint64, watched map[string]jetstream.KeyValueEntry, read func(key string) (nats.KeyValueEntry, error)) ([]nats.KeyValueEntry, error) {
 	var entries []nats.KeyValueEntry
 	for _, key := range listed {
@@ -280,14 +250,10 @@ func (kv KeyValue) StoredKeys(ctx context.Context, keys string, through uint64) 
 	return listed, nil
 }
 
-// subjectsPrefix is the prefix of every subject the stream of the bucket named bucket stores a
-// key under.
 func subjectsPrefix(bucket string) string {
 	return "$KV." + bucket + "."
 }
 
-// subjectsRequest is the STREAM.INFO request of one page of StoredKeys' list of the keys under the
-// pattern keys of the bucket named bucket, from offset on: the subject it is sent to and its body.
 func subjectsRequest(bucket, keys string, offset int) (string, []byte, error) {
 	body, err := json.Marshal(struct {
 		SubjectsFilter string `json:"subjects_filter"`
@@ -299,16 +265,6 @@ func subjectsRequest(bucket, keys string, offset int) (string, []byte, error) {
 	return jsAPI("STREAM.INFO", "KV_"+bucket), body, nil
 }
 
-// subjectsPageAt is the bucket's stream's STREAM.INFO with its subjects under the pattern keys
-// from offset on, one page of StoredKeys' list, asked within ctx through the request helper: the
-// owning client's requestConfirmed, and for a handle no client owns the form for its connection
-// (RequestConfirmedOnConn, on the handle's jetstream connection). The confirmed publish of either
-// ends the request at the server's refusal of it under the connection's grant, an error wrapping
-// ErrPublishDenied, as soon as that refusal arrives, rather than after ctx's own wait with a bare
-// "context deadline exceeded": a read makes one list, so this costs what a watch's create costs,
-// not what every key read would. The wait for the page ends at the loss of the connection the
-// request went out on, ErrRequestLostWithConnection, where nats.go's own request would wait out
-// ctx for an answer the drop lost. The helper names the answer's error (namedOn), once.
 func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) (subjectsPage, error) {
 	subject, request, err := subjectsRequest(kv.Bucket(), keys, offset)
 	if err != nil {
@@ -326,9 +282,6 @@ func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) 
 	return decodeSubjectsPage(answer.Data)
 }
 
-// decodeSubjectsPage decodes data, one STREAM.INFO answer to subjectsRequest, as a page of
-// StoredKeys' list: the server's error answer is that error, nats.ErrStreamNotFound for a stream
-// that is gone, and an answer with no state is refused.
 func decodeSubjectsPage(data []byte) (subjectsPage, error) {
 	var page subjectsPage
 	if err := json.Unmarshal(data, &page); err != nil {
@@ -346,8 +299,6 @@ func decodeSubjectsPage(data []byte) (subjectsPage, error) {
 	return page, nil
 }
 
-// storedKeys collects the keys under prefix that read's pages list, read from offset 0 on, each
-// page from a copy current with through, as StoredKeys documents.
 func storedKeys(prefix string, through uint64, read func(offset int) (subjectsPage, error)) ([]string, error) {
 	var keys []string
 	checked := func(offset int) (subjectsPage, error) {
@@ -385,8 +336,6 @@ func storedKeys(prefix string, through uint64, read func(offset int) (subjectsPa
 // lists again. read's error, a refusal of its page among them, ends the list with it.
 func everySubject(read func(offset int) (subjectsPage, error), incomplete error, take func(subject string, count uint64) error) error {
 	listed := map[string]struct{}{}
-	// last is the greatest subject taken so far, offset the page asked next, and back how far
-	// before the overlap the page is asked again when it starts past last.
 	var last string
 	// created and id are the first page's stream's, which every later page's must be.
 	var created time.Time
@@ -404,8 +353,6 @@ func everySubject(read func(offset int) (subjectsPage, error), incomplete error,
 		}
 		subjects := slices.Sorted(maps.Keys(page.State.Subjects))
 		if offset > 0 && (len(subjects) == 0 || subjects[0] > last) {
-			// Subjects at or before last have gone since the page before, so this page may start
-			// past one no page listed: ask again further back.
 			offset = max(0, offset-back)
 			back *= 2
 			continue
@@ -430,9 +377,6 @@ func everySubject(read func(offset int) (subjectsPage, error), incomplete error,
 	}
 }
 
-// current refuses page when the copy of the stream that answered it may lack a key that held a
-// record at sequence through (ErrKeyListBehind): a copy that is not the stream's leader, by the
-// cluster it names (answeredByLeader), or one behind through, as StoredKeys documents.
 func current(page subjectsPage, through uint64) error {
 	if err := answeredByLeader(page.Cluster); err != nil {
 		return fmt.Errorf("%w: %w", ErrKeyListBehind, err)

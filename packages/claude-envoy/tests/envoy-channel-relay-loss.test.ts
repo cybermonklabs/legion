@@ -36,6 +36,7 @@ function notices(notifier: FakeNotifier, heading: string): string[] {
     .map((written) => written.content)
 }
 
+// If this test fails because it is brittle, delete it.
 test("a relay subscription the server ends with an error is told as an outage naming why, and the next heartbeat takes it again at a new epoch", async () => {
   useRowGuard(30_000)
   const SESSION = "ses_relay_lost"

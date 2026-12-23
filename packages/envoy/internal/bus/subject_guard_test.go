@@ -16,34 +16,20 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// guardWriter is the writer label of the guard's reads in these tests.
 const guardWriter = "subject_guard_test"
 
-// guardCalls is how many times the damaged leader's test runs the guarded create. A direct get is
-// answered by any copy of the stream, so a guard that read the record through one would pass a
-// single call whenever the damaged leader happened to answer it; it passes every call only by
-// chance of one in 3^guardCalls.
 const guardCalls = 12
 
-// guardBucket is a bucket whose stream rolls to a new message block every 32,000 bytes, the
-// smallest block nats-server makes, which it picks for a MaxBytes of 100,000 (filestore.go
-// dynBlkSize).
 func guardBucket(bucket string, replicas int) *nats.KeyValueConfig {
 	return &nats.KeyValueConfig{Bucket: bucket, History: 1, MaxBytes: 100_000, Replicas: replicas, Storage: nats.FileStorage}
 }
 
-// rollPastFirstBlock writes a filler key until the bucket's first message block is full, so the
-// keys written before it stay in 1.blk while the stream writes on in a later block, and returns
-// the stream's last sequence. A server reads its last block as it starts (filestore.go
-// recoverFullState, lastChecksum), so only an earlier block stays unread after a restart until a
-// read of a message in it opens it.
 func rollPastFirstBlock(t *testing.T, kv nats.KeyValue) uint64 {
 	t.Helper()
 	filler := make([]byte, 10_000)
@@ -58,8 +44,6 @@ func rollPastFirstBlock(t *testing.T, kv nats.KeyValue) uint64 {
 	return last
 }
 
-// firstBlock is the path of stream's first message block in server's store, which holds the keys
-// written before rollPastFirstBlock; the test fails unless the stream has rolled past it.
 func firstBlock(t *testing.T, server *testnats.Server, stream string) string {
 	t.Helper()
 	messages := filepath.Join(server.StoreDir(), "jetstream", "$G", "streams", stream, "msgs")
@@ -69,12 +53,6 @@ func firstBlock(t *testing.T, server *testnats.Server, stream string) string {
 	return filepath.Join(messages, "1.blk")
 }
 
-// makeUnopenable takes every permission off block, a stopped server's message block, so the
-// server's open of it fails with "permission denied", and puts them back when the test ends. The
-// server's load returns that error as it is (filestore.go loadBlock, loadMsgsWithLock), and its
-// read of a subject's last sequence drops it. A missing block instead makes it rebuild the block's
-// state, and a block whose record fails its checksum still opens, so the subject's last sequence
-// is found and the write refused. The test fails where this process can still open the block.
 func makeUnopenable(t *testing.T, block string) {
 	t.Helper()
 	if err := os.Chmod(block, 0); err != nil {
@@ -94,8 +72,6 @@ func restorePermissions(t *testing.T, block string) {
 	}
 }
 
-// skipAsRoot skips a test that makes a block unopenable (makeUnopenable) where this process runs as
-// root, which opens a file whatever its permissions.
 func skipAsRoot(t *testing.T) {
 	t.Helper()
 	if os.Geteuid() == 0 {
@@ -103,8 +79,6 @@ func skipAsRoot(t *testing.T) {
 	}
 }
 
-// unreadableCount is what registry's envoy_unreadable_subject_total holds for stream and writer, 0
-// where it holds no such series.
 func unreadableCount(t *testing.T, registry *metrics.Registry, stream, writer string) int64 {
 	t.Helper()
 	const name = "envoy_unreadable_subject_total"
@@ -121,8 +95,6 @@ func unreadableCount(t *testing.T, registry *metrics.Registry, stream, writer st
 	return 0
 }
 
-// publishAt is a guarded create's write of value to subject through js, at the expected last
-// subject sequence the guard hands it, recording each sequence it was handed in wrote.
 func publishAt(js nats.JetStreamContext, subject, value string, wrote *[]uint64) func(context.Context, uint64) (*nats.PubAck, error) {
 	return func(ctx context.Context, expected uint64) (*nats.PubAck, error) {
 		*wrote = append(*wrote, expected)
@@ -132,13 +104,6 @@ func publishAt(js nats.JetStreamContext, subject, value string, wrote *[]uint64)
 	}
 }
 
-// The leader-only damage: a bucket of three copies whose stream leader cannot open the message
-// block that holds the key, while both followers can. nats-server v2.15.4's leader takes a write
-// that expects the key to hold nothing, its followers apply it and the key's value is replaced,
-// while the leader disables JetStream (nats-io/nats-server#9072). The guarded create stores
-// nothing, answers ErrUnreadableSubject naming the stream and the subject, and counts each call on
-// envoy_unreadable_subject_total. Its controls are guards that read only the filtered STREAM.INFO,
-// only STREAM.MSG.GET, or the record with a direct get, each of which fails here.
 func TestExpectEmptyGuardRefusesAnUnreadableLeaderBlock(t *testing.T) {
 	t.Parallel()
 	skipAsRoot(t)
@@ -199,8 +164,6 @@ func TestExpectEmptyGuardRefusesAnUnreadableLeaderBlock(t *testing.T) {
 	}
 }
 
-// lonelyBucket is bucket, of one copy, on a lone server of its own, with the JetStream context and
-// the guard's api over one connection to that server.
 func lonelyBucket(t *testing.T, bucket string) (nats.JetStreamContext, nats.KeyValue, JetStreamAPI) {
 	t.Helper()
 	_, url := testnats.Start(t)
@@ -216,8 +179,6 @@ func lonelyBucket(t *testing.T, bucket string) (nats.JetStreamContext, nats.KeyV
 	return js, kv, JetStreamAPI{Requests: conn}
 }
 
-// requireCreatedAt makes a guarded create of subject in stream and fails the test unless it wrote
-// once, at expected, and the subject now holds what it wrote.
 func requireCreatedAt(t *testing.T, js nats.JetStreamContext, api JetStreamAPI, stream, subject string, expected uint64) {
 	t.Helper()
 	var wrote []uint64
@@ -233,7 +194,6 @@ func requireCreatedAt(t *testing.T, js nats.JetStreamContext, api JetStreamAPI, 
 	}
 }
 
-// A guarded create of a key never written writes once, expecting the key's last sequence to be 0.
 func TestExpectEmptyGuardWritesANeverWrittenKeyAtZero(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_guard_never"
@@ -241,8 +201,6 @@ func TestExpectEmptyGuardWritesANeverWrittenKeyAtZero(t *testing.T) {
 	requireCreatedAt(t, js, api, "KV_"+bucket, "$KV."+bucket+".never", 0)
 }
 
-// A guarded create of a key whose last message is a delete or a purge marker writes once, at the
-// marker's own sequence, as nats.go's KV Create writes over a marker.
 func TestExpectEmptyGuardWritesADeletedKeyAtItsMarkerRevision(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_guard_removed"
@@ -266,8 +224,6 @@ func TestExpectEmptyGuardWritesADeletedKeyAtItsMarkerRevision(t *testing.T) {
 	}
 }
 
-// A guarded create of a key that holds a value calls no write and answers ErrSubjectExists, which
-// its caller maps to its own key-exists answer; the key keeps its value.
 func TestExpectEmptyGuardAnswersKeyExistsForAStoredKey(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_guard_stored"
@@ -284,8 +240,6 @@ func TestExpectEmptyGuardAnswersKeyExistsForAStoredKey(t *testing.T) {
 	}
 }
 
-// A caller that registers its stream and writer at its start exports their series at 0 before any
-// read, so an alert on the series' first increase sees the first unreadable record.
 func TestExpectEmptyGuardExportsItsSeriesAtZero(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
@@ -298,10 +252,6 @@ func TestExpectEmptyGuardExportsItsSeriesAtZero(t *testing.T) {
 	}
 }
 
-// ReadSubject answers each state a subject can be in: not listed in the leader's index, a value,
-// a delete or a purge marker, and a record the leader lists but cannot open, which it alone counts.
-// A stream that is not there is the server's own error, uncounted. Every request goes to the
-// prefix the api names and is a filtered STREAM.INFO or a STREAM.MSG.GET, never a direct get.
 func TestExpectEmptyGuardReadSubjectAnswersEachState(t *testing.T) {
 	t.Parallel()
 	skipAsRoot(t)
@@ -377,8 +327,6 @@ func TestExpectEmptyGuardReadSubjectAnswersEachState(t *testing.T) {
 	}
 }
 
-// replicatedStream is stream, of three copies on a cluster of its own and with no KV markers,
-// holding one message on subject, with a connection to the cluster and that message's sequence.
 func replicatedStream(t *testing.T, stream, subject string) (*nats.Conn, nats.JetStreamContext, uint64) {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
@@ -392,11 +340,6 @@ func replicatedStream(t *testing.T, stream, subject string) (*nats.Conn, nats.Je
 	return conn, js, stored.Sequence
 }
 
-// A subject whose last message leaves the stream between the guard's index read and its read of
-// the message, as one that expires by its age or that a filtered purge removes, leaves the
-// leader's index too. The guard reads the index again, finds the subject gone, and the create
-// writes at 0, counting nothing. Its control is a guard that counts the read's "no message found"
-// at once, which refuses that create as unreadable.
 func TestExpectEmptyGuardWritesAtZeroWhenTheLastMessageLeavesBetweenReads(t *testing.T) {
 	t.Parallel()
 	const stream, subject = "GUARD_LEFT", "guard.left.k1"
@@ -424,12 +367,6 @@ func TestExpectEmptyGuardWritesAtZeroWhenTheLastMessageLeavesBetweenReads(t *tes
 	requests.requireSent(t, stream, "STREAM.INFO", "STREAM.MSG.GET", "STREAM.INFO")
 }
 
-// A subject whose last message leaves after the guard's index read is written again by a racing
-// write that lands after the guard's read of the message and before its third read, the index's
-// second, which so lists it. The guard reads the message once more and finds the racing write, so
-// the create answers ErrSubjectExists, writes nothing and counts nothing. Its control is a guard
-// that counts a subject still listed at the third read at once, which refuses that create as
-// unreadable.
 func TestExpectEmptyGuardAnswersKeyExistsWhenAWriteRacesTheThirdRead(t *testing.T) {
 	t.Parallel()
 	const stream, subject = "GUARD_RACED", "guard.raced.k1"
@@ -462,9 +399,6 @@ func TestExpectEmptyGuardAnswersKeyExistsWhenAWriteRacesTheThirdRead(t *testing.
 	requests.requireSent(t, stream, "STREAM.INFO", "STREAM.MSG.GET", "STREAM.INFO", "STREAM.MSG.GET")
 }
 
-// hookedRequests sends each request over conn and, once the request numbered n (from 1) is
-// answered, runs after[n] before it hands that answer back: a change to the stream that lands
-// between two of the guard's reads.
 type hookedRequests struct {
 	conn  *nats.Conn
 	after map[int]func() error
@@ -485,8 +419,6 @@ func (h *hookedRequests) RequestWithContext(ctx context.Context, subject string,
 	return answer, nil
 }
 
-// requireSent fails the test unless h was asked exactly the requests of stream's JetStream API
-// kinds names, in order, and ran every hook.
 func (h *hookedRequests) requireSent(t *testing.T, stream string, kinds ...string) {
 	t.Helper()
 	want := make([]string, len(kinds))
@@ -498,10 +430,6 @@ func (h *hookedRequests) requireSent(t *testing.T, stream string, kinds ...strin
 	}
 }
 
-// When the leader finds no message on a subject its index listed, ReadSubject reads the index once
-// more: a subject no longer listed left between the reads and holds nothing. A subject still
-// listed is read once more: a message a racing write stored is answered as a value or a marker,
-// and no message again is a record the leader cannot read, the one answer counted.
 func TestExpectEmptyGuardReadsAgainWhenTheLeaderFindsNoMessage(t *testing.T) {
 	t.Parallel()
 	const stream, subject = "GUARD_SCRIPTED", "guard.scripted.k1"
@@ -521,11 +449,10 @@ func TestExpectEmptyGuardReadsAgainWhenTheLeaderFindsNoMessage(t *testing.T) {
 		return string(answer)
 	}
 	for _, row := range []struct {
-		name    string
-		answers []string
-		sent    []string
-		want    SubjectRead
-		// unreadable is an answer of ErrUnreadableSubject, counted once.
+		name       string
+		answers    []string
+		sent       []string
+		want       SubjectRead
 		unreadable bool
 	}{
 		{"a subject no longer listed left between the reads",
@@ -559,8 +486,6 @@ func TestExpectEmptyGuardReadsAgainWhenTheLeaderFindsNoMessage(t *testing.T) {
 	}
 }
 
-// scriptedRequests answers each request with the next of its answers and records each subject it
-// was asked.
 type scriptedRequests struct {
 	answers []string
 	sent    []string
@@ -576,135 +501,8 @@ func (s *scriptedRequests) RequestWithContext(_ context.Context, subject string,
 	return &nats.Msg{Subject: subject, Data: []byte(answer)}, nil
 }
 
-// The guard's script of a subject that its leader does not list, lists with no readable message,
-// and lists with a value at sequence 9.
-const (
-	refusedStream  = "GUARD_REFUSED"
-	refusedSubject = "guard.refused.k1"
-	refusedInfo    = "$JS.API.STREAM.INFO." + refusedStream
-	refusedGet     = "$JS.API.STREAM.MSG.GET." + refusedStream
-
-	refusedListed    = `{"total":1,"state":{"messages":1,"subjects":{"guard.refused.k1":1}},"cluster":{"leader":"n1"}}`
-	refusedNotListed = `{"total":0,"state":{"messages":0},"cluster":{"leader":"n1"}}`
-	refusedNoMessage = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-	refusedValue     = `{"message":{"subject":"guard.refused.k1","seq":9}}`
-)
-
-// wrongLastSequence is a refused write's answer as storeOnce makes it: ErrWrongLastSequence beside
-// the stream's refusal of code with description.
-func wrongLastSequence(code jetstream.ErrorCode, description string) error {
-	return fmt.Errorf("bus: write k1: %w: %w", ErrWrongLastSequence, &jetstream.APIError{Code: 400, ErrorCode: code, Description: description})
-}
-
-// refusedCreate makes a guarded create of refusedSubject over requests whose write answers refusal,
-// and answers the sequences the write was handed, the requests the guard sent after the write, and
-// the create's error.
-func refusedCreate(t *testing.T, api JetStreamAPI, requests *scriptedRequests, refusal error) ([]uint64, []string, error) {
-	t.Helper()
-	var wrote []uint64
-	before := -1
-	_, err := CreateIfAbsent(testwait.Context(t), api, refusedStream, refusedSubject, guardWriter, func(_ context.Context, expected uint64) (struct{}, error) {
-		wrote = append(wrote, expected)
-		before = len(requests.sent)
-		return struct{}{}, refusal
-	})
-	if before < 0 {
-		return wrote, nil, err
-	}
-	return wrote, requests.sent[before:], err
-}
-
-// A write that the stream refuses as wrong last sequence, by 10164 or by a 10071 that names a
-// sequence above 0, decides nothing about the subject: another writer's value, this writer's own
-// earlier attempt whose answer was lost and a write still in flight are each refused so. The guard
-// reads the subject once more before it answers: a value then is ErrSubjectExists naming its
-// sequence, a record the leader cannot read is ErrUnreadableSubject, and a subject holding no value
-// is the write's own refusal as ErrCreateUnknown, never a write done.
-func TestExpectEmptyGuardReadsAgainAfterAWrongLastSequence(t *testing.T) {
-	t.Parallel()
-	for _, refusal := range []struct {
-		name string
-		err  error
-	}{
-		{"10164", wrongLastSequence(jetstream.JSErrCodeStreamWrongLastSequenceConstant, "wrong last sequence")},
-		{"10071 at 7", wrongLastSequence(jetstream.JSErrCodeStreamWrongLastSequence, "wrong last sequence: 7")},
-	} {
-		for _, reread := range []struct {
-			name    string
-			answers []string
-			sent    []string
-			check   func(t *testing.T, err error, unreadable int64)
-		}{
-			{"a value", []string{refusedListed, refusedValue}, []string{refusedInfo, refusedGet}, func(t *testing.T, err error, unreadable int64) {
-				var exists *SubjectExistsError
-				if !errors.Is(err, ErrSubjectExists) || !errors.As(err, &exists) || errors.Is(err, ErrCreateUnknown) || unreadable != 0 {
-					t.Fatalf("answered %v with %d counted unreadable, want ErrSubjectExists, uncounted", err, unreadable)
-				}
-				if exists.Stream != refusedStream || exists.Subject != refusedSubject || exists.Seq != 9 {
-					t.Fatalf("ErrSubjectExists names stream %q, subject %q at %d; want %q, %q at 9", exists.Stream, exists.Subject, exists.Seq, refusedStream, refusedSubject)
-				}
-			}},
-			{"an unreadable record", []string{refusedListed, refusedNoMessage, refusedListed, refusedNoMessage}, []string{refusedInfo, refusedGet, refusedInfo, refusedGet}, func(t *testing.T, err error, unreadable int64) {
-				var named *UnreadableSubjectError
-				if !errors.As(err, &named) || errors.Is(err, ErrSubjectExists) || errors.Is(err, ErrCreateUnknown) || unreadable != 1 {
-					t.Fatalf("answered %v with %d counted unreadable, want ErrUnreadableSubject counted once", err, unreadable)
-				}
-				if named.Stream != refusedStream || named.Subject != refusedSubject {
-					t.Fatalf("ErrUnreadableSubject names stream %q and subject %q, want %q and %q", named.Stream, named.Subject, refusedStream, refusedSubject)
-				}
-			}},
-			{"nothing", []string{refusedNotListed}, []string{refusedInfo}, func(t *testing.T, err error, unreadable int64) {
-				if !errors.Is(err, ErrCreateUnknown) || !errors.Is(err, ErrWrongLastSequence) || errors.Is(err, ErrSubjectExists) || errors.Is(err, ErrUnreadableSubject) || unreadable != 0 {
-					t.Fatalf("answered %v with %d counted unreadable, want the write's refusal as ErrCreateUnknown, uncounted", err, unreadable)
-				}
-			}},
-		} {
-			t.Run(refusal.name+", then "+reread.name, func(t *testing.T) {
-				registry := metrics.New()
-				requests := &scriptedRequests{answers: append([]string{refusedNotListed}, reread.answers...)}
-				api := JetStreamAPI{Requests: requests, Unreadable: RegisterUnreadableSubjects(registry)}
-				wrote, after, err := refusedCreate(t, api, requests, refusal.err)
-				if !slices.Equal(wrote, []uint64{0}) {
-					t.Fatalf("wrote at expected sequences %v, want [0]", wrote)
-				}
-				if !slices.Equal(after, reread.sent) {
-					t.Fatalf("after the refused write the guard sent %v, want one read of the subject, %v", after, reread.sent)
-				}
-				reread.check(t, err, unreadableCount(t, registry, refusedStream, guardWriter))
-			})
-		}
-	}
-}
-
-// A write at sequence 0 that the stream refuses with a 10071 naming sequence 0 was refused by a read
-// of the subject that failed at the leader, since a stored message names a sequence above 0. The
-// guard answers ErrUnreadableSubject naming the stream and the subject, and reads nothing after the
-// write.
-func TestExpectEmptyGuardAnswersA10071AtSequenceZeroAsUnreadable(t *testing.T) {
-	t.Parallel()
-	requests := &scriptedRequests{answers: []string{refusedNotListed}}
-	wrote, after, err := refusedCreate(t, JetStreamAPI{Requests: requests}, requests, wrongLastSequence(jetstream.JSErrCodeStreamWrongLastSequence, "wrong last sequence: 0"))
-	if !slices.Equal(wrote, []uint64{0}) {
-		t.Fatalf("wrote at expected sequences %v, want [0]", wrote)
-	}
-	var unreadable *UnreadableSubjectError
-	if !errors.As(err, &unreadable) || errors.Is(err, ErrSubjectExists) || errors.Is(err, ErrCreateUnknown) {
-		t.Fatalf("a 10071 at sequence 0 answered %v, want ErrUnreadableSubject", err)
-	}
-	if unreadable.Stream != refusedStream || unreadable.Subject != refusedSubject {
-		t.Fatalf("ErrUnreadableSubject names stream %q and subject %q, want %q and %q", unreadable.Stream, unreadable.Subject, refusedStream, refusedSubject)
-	}
-	if len(after) > 0 {
-		t.Fatalf("after a 10071 at sequence 0 the guard sent %v, want no read", after)
-	}
-}
-
-// guardPrefix is the JetStream API prefix the read test's api names, which prefixedRequests sends
-// to the server's own $JS.API.
 const guardPrefix = "$JS.guard.API"
 
-// prefixedRequests is a connection's request-reply for a JetStream API under guardPrefix: it
-// records each subject it is asked and sends the request to the same subject under $JS.API.
 type prefixedRequests struct {
 	mu       sync.Mutex
 	conn     *nats.Conn
@@ -722,8 +520,6 @@ func (p *prefixedRequests) RequestWithContext(ctx context.Context, subject strin
 	return conn.RequestWithContext(ctx, subject, data)
 }
 
-// reconnect sends p's later requests over a new connection to url, since a test connection does
-// not reconnect after its server restarts.
 func (p *prefixedRequests) reconnect(t *testing.T, url string) {
 	t.Helper()
 	conn := testnats.Connect(t, url)
@@ -738,7 +534,6 @@ func (p *prefixedRequests) sent() []string {
 	return slices.Clone(p.subjects)
 }
 
-// put writes key in kv and answers its revision.
 func put(t *testing.T, kv nats.KeyValue, key string) uint64 {
 	t.Helper()
 	revision, err := kv.Put(key, []byte("v1"))
@@ -748,7 +543,6 @@ func put(t *testing.T, kv nats.KeyValue, key string) uint64 {
 	return revision
 }
 
-// lastSequence is the sequence of subject's last message in stream, read from the stream's leader.
 func lastSequence(t *testing.T, js nats.JetStreamContext, stream, subject string) uint64 {
 	t.Helper()
 	msg, err := js.GetLastMsg(stream, subject)

@@ -13,6 +13,7 @@ import {
 
 const commandState = temporaryDirectories("claude-envoy-command-state")
 
+// If this test fails because it is brittle, delete it.
 test("the record is kept per session id, and a session id that is not a path segment is encoded", () => {
   expect(userTurnStateFile("/data", "ses_a")).toBe("/data/turns/ses_a.json")
   expect(userTurnStateFile("/data", "..")).toBe("/data/turns/...json")

@@ -2,11 +2,6 @@ package bus
 
 import "sync/atomic"
 
-// firstConnectGate holds the channel the first-connect callback of a client that connects in the
-// background waits on, once it has recorded the connection's report for the connected flag
-// (Client.noteConnection) and before it logs the connection and runs onConnect
-// (connectInBackground). Only tests set it (HoldFirstConnectForTest); it is nil otherwise, and the
-// callback waits for nothing.
 var firstConnectGate atomic.Pointer[<-chan struct{}]
 
 // HoldFirstConnectForTest makes the first-connect callback of every client that connects in the
@@ -24,9 +19,6 @@ func HoldFirstConnectForTest(gate <-chan struct{}) (restore func()) {
 // HoldFirstConnectForTest.
 func (c *Client) AwaitingConnectionForTest() bool { return c.awaitingFirstConnection() }
 
-// severResetHook is called by Sever once it has reset every socket of the connection and before it
-// closes the connection. Only tests set it (AfterSeverResetForTest); it is nil otherwise, and Sever
-// calls nothing between the two.
 var severResetHook atomic.Pointer[func()]
 
 // AfterSeverResetForTest makes every Sever from here on call reset once it has reset every socket
@@ -96,10 +88,4 @@ const (
 	beforeConnected
 )
 
-// streamReadStepHook runs at the steps of the stream read and the connection wait (streamReadStep):
-// before the stream read and the connection wait take a lock, so a test can end a live context at
-// that step while holding the lock itself; and at the stream read's wait (streamReadWatch), before
-// it reads its request's answer and its listener's report, before and once its request puts its
-// answer where that wait reads it, and once the wait has taken a report, so a test can choose
-// which of the two the wait takes first. Only tests set it.
 var streamReadStepHook atomic.Pointer[func(*Client, streamReadStep)]

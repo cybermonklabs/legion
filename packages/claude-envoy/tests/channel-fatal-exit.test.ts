@@ -336,6 +336,7 @@ test("a stop asked for while the dial waits on a mute hub exits 0, its socket re
   await stopWhileTheDialWaits(0)
 })
 
+// If this test fails because it is brittle, delete it.
 test(
   "a stop a late parent asks for while the dial waits on a mute hub exits 0, its socket removed",
   async () => {

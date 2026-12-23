@@ -29,10 +29,8 @@ import (
 // this release. It is the case this change exists for, and the one a bound rather than a pin on
 // PodUpdateContract let through — with the constant left at 45 while the op moved to 46, such a
 // worker read as able to answer an op its plugin does not have, and neither this relaunch nor
-// the turn's-end answer ran, so every round of the first roll stalled. The relative form is
-// safe to write now because api's TestPodUpdateContractIsTheContractThatIntroducedTheOp pins the
-// constant to the contract that introduced the op, so PodUpdateContract-1 cannot name anything
-// but the released plugin.
+// the turn's-end answer ran, so every round of the first roll stalled. PodUpdateContract-1 names
+// the released plugin's contract.
 func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testing.T) {
 	t.Parallel()
 	t.Run("idle, so it is relaunched at once", func(t *testing.T) {
