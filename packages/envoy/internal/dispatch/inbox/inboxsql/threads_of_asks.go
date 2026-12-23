@@ -54,20 +54,32 @@ const CommentDeliveryColumns = `comment_id::text, target, attempt, delivery, ses
 // comment id, target, delivery and resolved session id by their places in this list.
 const CommentMentionColumns = `comment_id::text, target, null::integer, delivery, resolved_session_id, null::text, null::boolean, null::text, null::text, null::text, null::text, null::timestamptz`
 
+// CommentMentionAtCut keeps a mention written with its comment or added by an edit at or
+// before the cut ($2). A null cut keeps every mention.
+const CommentMentionAtCut = `($2::timestamptz is null or added_at is null or added_at <= $2)`
+
+// CommentSideTablesAtCut reads the same columns as CommentSideTables, filtering the mentions
+// by the cut ($2) but leaving the delivery attempts unchanged.
+const CommentSideTablesAtCut = commentSideTables + ` and ` + CommentMentionAtCut + commentSideTablesOrder
+
 // CommentSideTables reads the mentions and the delivery attempts of the comments $1 names, in
 // one statement. Both tables can have rows without a match in the other. Keep them separate so an
 // attempt neither duplicates a mention nor needs one to be returned: an attempt's row selects
 // CommentDeliveryColumns and a mention's CommentMentionColumns, and each ends with its kind, the
 // column named mention, false for an attempt and true for a mention, which scanCommentSideTables
 // finds by that name.
-const CommentSideTables = `
+const CommentSideTables = commentSideTables + commentSideTablesOrder
+
+const commentSideTables = `
 	select ` + CommentDeliveryColumns + `, false as mention
 	from comment_deliveries
 	where comment_id = any($1::uuid[])
 	union all
 	select ` + CommentMentionColumns + `, true
 	from comment_mentions
-	where comment_id = any($1::uuid[])
+	where comment_id = any($1::uuid[])`
+
+const commentSideTablesOrder = `
 	order by comment_id, target, attempt
 `
 

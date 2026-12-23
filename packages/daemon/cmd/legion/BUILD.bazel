@@ -363,6 +363,7 @@ go_test(
         "-test.parallel=4",
     ],  # keep
     data = glob(["testdata/**"]) + [
+        "troubleshooting_refusals_extract.txt",  # keep
         "//:.github/go-release-targets.json",  # keep
         "//:.github/workflows/release.yaml",  # keep
         "//:deploy/kubernetes/daemon/legion.yaml.example",  # keep
@@ -484,6 +485,7 @@ go_test(
         "//packages/envoy/programfile",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
         "//packages/envoy/testtransport",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",

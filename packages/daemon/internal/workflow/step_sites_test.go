@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -64,13 +65,26 @@ func stepRootOf(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase) re
 // mints, so such a root stands at generation 2 or more.
 func stepRootAt(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, generation uint64) record.Issue {
 	t.Helper()
+	root := stepRootIssue(t, pool, key, at, generation)
+	seedStepRootPullRequest(t, pool, root)
+	return root
+}
+
+// stepRootIssue is stepRootAt without its pull request.
+func stepRootIssue(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, generation uint64) record.Issue {
+	t.Helper()
 	root := record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key,
 		Project: "LEGION", Title: "root", Phase: at, Generation: generation, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 	seedIssue(t, pool, root)
 	seedTreeLifecycle(t, pool, root.Key)
+	return root
+}
+
+// seedStepRootPullRequest writes root's open pull request #42 on its own branch.
+func seedStepRootPullRequest(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
+	t.Helper()
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 		Branch: claim.IssueBranch(root.Key), HeadSHA: "head", Failing: []string{}})
-	return root
 }
 
 // stepChild is the child key of the root standing at at (seedAt), held where hold names a hold,
