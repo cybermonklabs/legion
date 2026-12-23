@@ -354,11 +354,16 @@ type Limits interface {
 // the message of the scope heldScope names, built by ratelimit.HoldOf with struck, the run of
 // strikes the write left (zero for a Record). Only a write calls it, so a client that only reads a
 // row reports nothing. A client with no Counter, or whose Counter takes no Accumulator, reports
-// nothing.
+// nothing. A hold that holds an installation's or a user's REST calls alone (ratelimit.Limit's
+// RESTOnly: a REST call's primary limit), which a query on the same token reads past
+// (Limits.SharedWait), stops the core resource, not every call of its scope.
 func (c *Client) reportHold(limit ratelimit.Limit, struck int) {
 	held, ok := c.heldScope(limit.Scope)
 	if !ok {
 		return
+	}
+	if limit.RESTOnly && held.Stops == githubrate.StopsAll && held.Kind != githubrate.ScopeApp {
+		held.Stops, held.StopsName = githubrate.StopsResource, githubrate.Core
 	}
 	c.addHold(limit, held, struck)
 }

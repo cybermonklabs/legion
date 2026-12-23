@@ -206,6 +206,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261222194902_agent_token_scopes_settings": {
 			"agent_tokens": {"AccessExclusiveLock"},
 		},
+		// The nullable column of github_rate_limits takes its ACCESS EXCLUSIVE. It is no held
+		// relation, as for 20261222194400.
+		"20261223003600_github_rate_limits_shared_started_at": {
+			"github_rate_limits": {"AccessExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

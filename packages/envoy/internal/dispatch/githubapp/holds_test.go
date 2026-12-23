@@ -222,7 +222,9 @@ func causeGitHub(t *testing.T, answer http.HandlerFunc) string {
 // github_rate_limits and in the hold the process reports: no request remaining is GitHub's primary
 // limit, and GitHub's secondary-limit wording, or a Retry-After or 429 with requests remaining, is
 // its secondary limit (githubrate.ClassifyLimit), for a REST read (restAnswer.primary) and for a GraphQL
-// query alike (recordGraphQLLimit). A query's primary limit, its RATE_LIMITED entry, holds the GraphQL
+// query alike (recordGraphQLLimit). A REST read's primary limit holds the installation's REST calls
+// alone, so its hold stops the core resource, not every call: a query reads past it
+// (Limits.SharedWait). A query's primary limit, its RATE_LIMITED entry, holds the GraphQL
 // points of the installation whose token met it; a query's secondary limit met with a token that
 // names no installation holds the App's GraphQL scope, which every query reads.
 func TestEachAnswerIsHeldForTheCauseGitHubNamed(t *testing.T) {
@@ -251,7 +253,7 @@ func TestEachAnswerIsHeldForTheCauseGitHubNamed(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"message":"API rate limit exceeded for installation ID 7."}`)
 		},
 		minted: true, scope: InstallationScope(7), key: "7", kind: githubrate.ScopeInstallation, id: "7",
-		stops: githubrate.StopsAll, cause: githubrate.CausePrimaryLimit,
+		stops: githubrate.StopsResource, stopsName: githubrate.Core, cause: githubrate.CausePrimaryLimit,
 	}, {
 		name:   "a REST read GitHub answers with its secondary-limit wording and a Retry-After",
 		answer: func(w http.ResponseWriter, _ *http.Request) { githubtest.WriteSecondaryLimit(w, "60") },

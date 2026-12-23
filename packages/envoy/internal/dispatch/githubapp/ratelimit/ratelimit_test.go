@@ -440,6 +440,67 @@ func TestSharedWaitLeavesOutOnlyTheRESTPrimaryPartOfAHold(t *testing.T) {
 	}
 }
 
+// Each of a row's two holds keeps its own cause and start: the hold a REST call's primary limit
+// set, which holds the scope's REST calls alone (until), and the hold that holds every transport
+// (shared_until). A's REST primary limit of an hour, then B's secondary strike of a minute and B's
+// secondary record of three minutes: the strike and the record each answer the hold they set or
+// extend, B's secondary limit from the strike's own start to its own end, and the row's REST hold
+// stays A's primary limit, set by A, from A's start to A's end. A record that then holds past the
+// REST hold makes the row one hold, which keeps the secondary limit's start: one continuous hold
+// has one id (githubrate.HoldID).
+func TestEachHoldOfARowKeepsItsOwnCauseAndStart(t *testing.T) {
+	const installation = "installation:7"
+	database := storetest.Open(t)
+	a := New(database.Pool, SetBy("dispatch-a/1"))
+	b := New(database.Pool, SetBy("dispatch-b/1"))
+	rest, err := a.RecordRESTPrimary(t.Context(), installation, time.Hour, githubrate.CausePrimaryLimit)
+	if err != nil {
+		t.Fatalf("A's REST primary limit: %v", err)
+	}
+	struck, err := b.Strike(t.Context(), installation, time.Minute, githubrate.CauseSecondaryLimit)
+	if err != nil {
+		t.Fatalf("B's strike: %v", err)
+	}
+	if struck.Cause != githubrate.CauseSecondaryLimit || !struck.StartedAt.After(rest.StartedAt) || !within(struck.Wait, time.Minute) {
+		t.Errorf("B's strike under A's REST primary limit answers %s from %s, waiting %s; want its own secondary_limit from a start after A's %s, waiting about a minute",
+			struck.Cause, struck.StartedAt, struck.Wait, rest.StartedAt)
+	}
+	recorded, err := b.Record(t.Context(), installation, 3*time.Minute, githubrate.CauseSecondaryLimit)
+	if err != nil {
+		t.Fatalf("B's record: %v", err)
+	}
+	if recorded.Cause != githubrate.CauseSecondaryLimit || !recorded.StartedAt.Equal(struck.StartedAt) || !within(recorded.Wait, 3*time.Minute) {
+		t.Errorf("B's record of the same secondary limit answers %s from %s, waiting %s; want secondary_limit from the strike's start %s, waiting about three minutes",
+			recorded.Cause, recorded.StartedAt, recorded.Wait, struck.StartedAt)
+	}
+	held, found, err := a.Get(t.Context(), installation)
+	if err != nil || !found {
+		t.Fatalf("read %s: found %t, %v", installation, found, err)
+	}
+	if held.Cause != githubrate.CausePrimaryLimit || !held.StartedAt.Equal(rest.StartedAt) || !within(held.Wait, time.Hour) {
+		t.Errorf("the REST hold of %s reads %s from %s, waiting %s; want A's primary_limit from %s, waiting about an hour",
+			installation, held.Cause, held.StartedAt, held.Wait, rest.StartedAt)
+	}
+	var restBy string
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(set_by, '<null>') from github_rate_limits where scope = $1`, installation).Scan(&restBy); err != nil {
+		t.Fatalf("read the process of %s: %v", installation, err)
+	}
+	if restBy != "dispatch-a/1" {
+		t.Errorf("the row of %s names %s as the process of its REST hold, want dispatch-a/1", installation, restBy)
+	}
+	longer, err := b.Record(t.Context(), installation, 2*time.Hour, githubrate.CauseSecondaryLimit)
+	if err != nil {
+		t.Fatalf("B's longer record: %v", err)
+	}
+	if longer.Cause != githubrate.CauseSecondaryLimit || !longer.StartedAt.Equal(struck.StartedAt) || !within(longer.Wait, 2*time.Hour) {
+		t.Errorf("B's record past A's REST hold answers %s from %s, waiting %s; want the same secondary_limit from %s, waiting about two hours",
+			longer.Cause, longer.StartedAt, longer.Wait, struck.StartedAt)
+	}
+	if one, _, err := a.Get(t.Context(), installation); err != nil || one.Cause != githubrate.CauseSecondaryLimit || !one.StartedAt.Equal(struck.StartedAt) {
+		t.Errorf("after B's record past A's REST hold the row reads %+v, %v; want one secondary_limit hold from %s", one, err, struck.StartedAt)
+	}
+}
+
 // Clear deletes a row only as it was read. Two writes in one transaction share its now(), and so
 // one updated_at, which is how each row here makes the write after the read land in the read's
 // microsecond: a strike of this release, a strike of the release before, which counts no writes,
