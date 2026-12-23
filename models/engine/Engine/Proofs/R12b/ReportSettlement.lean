@@ -26,7 +26,7 @@ private theorem shutdown (merge : OpaqueMerge.State) (faulty : Bool) :
 
 /-- The report fork does not settle by dropping a live worker or its slot.
 Both finite histories consume an actual stop and its corresponding receipts. -/
-def configuredReportShutdown (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (rules faulty) 39 :=
+noncomputable def configuredReportShutdown (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (rules faulty) 39 :=
   appendPrefix (configuredReportPrefix merge faulty) (RetryTrace.suffix (shutdown merge faulty))
     (configuredReportPrefixEnds merge faulty).symm (by cases faulty <;> rfl)
 
