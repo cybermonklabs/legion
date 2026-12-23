@@ -47,10 +47,7 @@ done
 path=${url#"repos/$GITHUB_REPOSITORY/"}
 query=${query//[[:space:]]/}
 key='' stream=false
-if [[ $path =~ ^commits/([0-9a-f]{40})/statuses\?per_page=100$ && $paginate = true ]]; then
-  key="statuses:${BASH_REMATCH[1]}"
-  stream=true
-elif [[ $url = graphql && $paginate = true && "$owner/$name" = "$GITHUB_REPOSITORY" &&
+if [[ $url = graphql && $paginate = true && "$owner/$name" = "$GITHUB_REPOSITORY" &&
         $query = *'refPrefix:"refs/heads/automation/merge-bot/"'* && $query = *'after:$endCursor'* &&
         $query = *'oidtree{oid}'* && $query = *'pageInfo{hasNextPageendCursor}'* ]]; then
   key='train:refs'
@@ -71,6 +68,24 @@ fi
 printf '%s\n' "$key" >> "$GH_TRACE"
 `
 
+const curlReceipts = `#!/bin/bash
+set -eu
+prefix="$LEGION_FULL_SUITE_RECEIPT_ORIGIN/v1/$GITHUB_REPOSITORY/commits/"
+url=${!#}
+path=${url#"$prefix"}
+if [[ $path == "$url" || ! $path =~ ^(main|groups)/([a-f0-9]{40})\.json$ ]]; then
+  printf '! unexpected receipt URL: %s\n' "$url" >> "$GH_TRACE"
+  exit 97
+fi
+key="receipt:${BASH_REMATCH[2]}"
+printf '%s\n' "$key" >> "$GH_TRACE"
+if body=$(jq -ce --arg key "$key" '.[$key]' "$GH_RECORDS"); then
+  printf '%s\n200' "$body"
+else
+  printf '\n404'
+fi
+`
+
 const dockerReads = `#!/bin/bash
 case "$*" in
   'buildx imagetools inspect --format {{.Manifest.Digest}} ghcr.io/cybermonklabs/legion/envoy:latest')
@@ -86,7 +101,7 @@ type gitReceipts struct {
 	path                           string
 	env                            map[string]string
 	seed, older, newest, divergent string
-	train, earlierTrain, outside    string
+	train, earlierTrain, outside   string
 	trainRefs                      []object
 }
 
@@ -113,6 +128,7 @@ func newGitReceipts(t *testing.T, w workflows) gitReceipts {
 	trace := filepath.Join(dir, "gh.trace")
 	api := filepath.Join(dir, "github.json")
 	must(t, os.WriteFile(gh, []byte(ghRecords), 0o700))
+	must(t, os.WriteFile(filepath.Join(bin, "curl"), []byte(curlReceipts), 0o700))
 	must(t, os.WriteFile(filepath.Join(bin, "docker"), []byte(dockerReads), 0o700))
 	must(t, os.WriteFile(api, []byte("{}"), 0o600))
 	must(t, os.WriteFile(trace, nil, 0o600))
@@ -128,6 +144,9 @@ func newGitReceipts(t *testing.T, w workflows) gitReceipts {
 	r.git(t, "init", "-q", "-b", "main")
 	r.git(t, "config", "user.name", "Release replay")
 	r.git(t, "config", "user.email", "replay@example.invalid")
+	must(t, os.Mkdir(filepath.Join(dir, ".github", "workflows"), 0o700))
+	must(t, os.WriteFile(filepath.Join(dir, ".github", "workflows", "release.yaml"), []byte("on:\n  push:\n"), 0o600))
+	r.git(t, "add", ".github/workflows/release.yaml")
 	r.seed = r.commit(t, "seed")
 	r.git(t, "tag", "legion-envoy-v1.0.0", r.seed)
 	r.older = r.commit(t, "older")
@@ -284,32 +303,44 @@ func (r gitReceipts) latest(t *testing.T, commit, current string) promotion {
 }
 
 type gateEvidence struct {
-	statuses         map[string][][]object // Each inner slice is one REST page, newest statuses first.
+	receipts         map[string]object // Explicit overrides to the fixture receipt; an empty map serves only 404s.
 	finished, marker object
 }
 
 func jobsKey(id, attempt any) string { return fmt.Sprintf("jobs:%v:%v", id, attempt) }
 
-func statusKey(sha string) string { return "statuses:" + sha }
+func receiptKey(sha string) string { return "receipt:" + sha }
 
 const trainRefsKey = "train:refs"
 
-func passingFullSuiteStatus() object {
-	return object{"state": "success", "context": fullSuiteContext, "creator": object{"id": fullSuiteStatusActorID},
-		"target_url": "https://checks.example.invalid/runs/full-suite"}
-}
-
-func (r gitReceipts) records(evidence gateEvidence) object {
-	statuses := evidence.statuses
-	if statuses == nil {
-		statuses = map[string][][]object{r.older: {{passingFullSuiteStatus()}}, r.train: {{passingFullSuiteStatus()}}}
+func (r gitReceipts) records(t *testing.T, evidence gateEvidence) object {
+	t.Helper()
+	receipts := evidence.receipts
+	if receipts == nil {
+		receipts = map[string]object{r.older: {}, r.train: {}}
 	}
 	records := object{}
-	for _, sha := range []string{r.seed, r.older, r.newest, r.divergent, r.train, r.earlierTrain, r.outside} {
-		records[statusKey(sha)] = [][]object{{}}
-	}
-	for sha, pages := range statuses {
-		records[statusKey(sha)] = pages
+	for sha, overrides := range receipts {
+		ref := "refs/heads/main"
+		if sha == r.train || sha == r.earlierTrain {
+			ref = "refs/heads/automation/merge-bot/replay/latest"
+			if sha == r.earlierTrain {
+				ref = "refs/heads/automation/merge-bot/replay/earlier"
+			}
+		}
+		row := object{
+			"schema": "legion/full-suite-receipt/v1", "repository": repository,
+			"protected_ref": "refs/heads/main", "tested_ref": ref, "tested_sha": sha,
+			"tested_tree": r.git(t, "rev-parse", sha+"^{tree}"), "base_sha": r.seed,
+			"source_event_at": "2026-01-01T00:00:00Z", "verdict": "success",
+			"attempt": object{"number": 1, "job_uid": "fixture-job",
+				"started_at": "2026-01-01T00:00:01Z", "completed_at": "2026-01-01T00:00:02Z",
+				"invocations": object{"compiler": "compile-1", "full_suite": "suite-1"},
+				"targets": object{"required": 4, "passed": 4, "failed": 0, "missing": 0,
+					"uncached_local": 1, "uncached_remote": 2}},
+		}
+		maps.Copy(row, overrides)
+		records[receiptKey(sha)] = row
 	}
 	records[trainRefsKey] = r.trainRefs
 	finished := []object{}
@@ -339,7 +370,7 @@ func (r gitReceipts) preflight(t *testing.T, root object, evidence gateEvidence)
 	t.Helper()
 	github := root["github"].(object)
 	commit := expressionText(github["sha"])
-	data, err := json.Marshal(r.records(evidence))
+	data, err := json.Marshal(r.records(t, evidence))
 	must(t, err)
 	must(t, os.WriteFile(r.env["GH_RECORDS"], data, 0o600))
 	must(t, os.WriteFile(r.env["GH_TRACE"], nil, 0o600))

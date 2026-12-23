@@ -1,7 +1,9 @@
 package release_test
 
 import (
+	"encoding/json"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -9,6 +11,35 @@ import (
 )
 
 var production = slot{group: "release-production", capacity: 1}
+
+func TestRequiredCIVerdictBlocksUntestedCutover(t *testing.T) {
+	w := loadWorkflows(t)
+	repo := newGitReceipts(t, w)
+	job := jobNamed(t, w.docs[ciFile], "ci-ok")
+	step := oneStep(t, job, "deployed full-suite receipt", func(step workflowStep) bool {
+		return step.Name == "Require a deployed full-suite receipt before release cutover"
+	})
+	for _, test := range []struct {
+		name, sha string
+		evidence  gateEvidence
+		want      int
+	}{
+		{"no deployed revision", "", gateEvidence{}, 1},
+		{"no immutable receipt", repo.older, gateEvidence{receipts: map[string]object{}}, 1},
+		{"verified receipt", repo.older, gateEvidence{}, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := w.context(t, finalPush.as(-3, "pull_request"), ciFile, nil)
+			ctx["vars"].(object)["LEGION_FULL_SUITE_CUTOVER_SHA"] = test.sha
+			want(t, "required verdict executes the cutover step", condition(t, step.If, evaluator{context: ctx}), true)
+			data, err := json.Marshal(repo.records(t, test.evidence))
+			must(t, err)
+			must(t, os.WriteFile(repo.env["GH_RECORDS"], data, 0o600))
+			status, _ := repo.shellStep(t, step, repo.newest, false, nil, ctx)
+			want(t, "cutover step exit", status, test.want)
+		})
+	}
+}
 
 func TestProductionSlotCoversAllPublishersBeforeAnyBuild(t *testing.T) {
 	w := loadWorkflows(t)
@@ -120,12 +151,12 @@ func TestProductionSlotCoversAllPublishersBeforeAnyBuild(t *testing.T) {
 		d := repo.preflight(t, prefixCtx, gateEvidence{})
 		want(t, "prefix intake result", d.status, "success")
 		want(t, "untested prefix receives no pin", expressionText(d.outputs["release_sha"]), "")
-		wantSlice(t, "no passing full-suite status for the prefix tree", repo.trace(t), []string{statusKey(repo.seed), trainRefsKey})
+		wantSlice(t, "no full-suite receipt for the prefix tree", repo.trace(t), []string{receiptKey(repo.seed), trainRefsKey})
 		wantNames(t, w.reachedBuilds(t, prefixCtx, gates, builds, d), nil)
 	})
 
-	t.Run("full-suite statuses", func(t *testing.T) {
-		checkFullSuiteStatuses(t, w, repo, gates, roots, builds)
+	t.Run("full-suite receipts", func(t *testing.T) {
+		checkFullSuiteReceipts(t, w, repo, gates, roots, builds)
 	})
 	t.Run("train status replacing a queued push", func(t *testing.T) {
 		replayTrainStatus(t, w, repo, gates, roots, builds)
@@ -165,7 +196,7 @@ func TestProductionSlotCoversAllPublishersBeforeAnyBuild(t *testing.T) {
 		want(t, "publisher still running", q.enter(s, activePublisher), "running")
 		verified := finalPush.at(older)
 		verifiedSlot, verifiedCtx := w.productionSlot(t, verified, nil)
-		onlyOlder := gateEvidence{statuses: map[string][][]object{older: {{passingFullSuiteStatus()}}}}
+		onlyOlder := gateEvidence{receipts: map[string]object{older: {}}}
 		want(t, "superseded tested pin", repo.preflight(t, verifiedCtx, onlyOlder).outputs["release_sha"], any(older))
 		want(t, "tested arrival waits", q.enter(verifiedSlot, verified.id), "pending")
 		stoppedSlot, stoppedCtx := w.productionSlot(t, abortedTip.at(latest), nil)
@@ -295,14 +326,10 @@ func TestProductionPushAndDispatchOverlap(t *testing.T) {
 	}
 }
 
-func checkFullSuiteStatuses(t *testing.T, w workflows, repo gitReceipts, gates, roots, builds names) {
+func checkFullSuiteReceipts(t *testing.T, w workflows, repo gitReceipts, gates, roots, builds names) {
 	t.Helper()
 	_, ctx := w.productionSlot(t, finalPush.at(repo.newest), nil)
-	mainRead, trainRead := statusKey(repo.newest), statusKey(repo.train)
-	pass := passingFullSuiteStatus()
-	fail := with(pass, "state", "failure")
-	wrongPoster := with(pass, "creator", object{"id": fullSuiteStatusActorID + 1})
-	wrongContext := with(pass, "context", "ci")
+	mainRead, trainRead := receiptKey(repo.newest), receiptKey(repo.train)
 	probe := func(t *testing.T, evidence gateEvidence, status, pin string, tested any, reads ...string) {
 		t.Helper()
 		d := repo.preflight(t, ctx, evidence)
@@ -317,69 +344,55 @@ func checkFullSuiteStatuses(t *testing.T, w workflows, repo gitReceipts, gates, 
 		}
 	}
 	t.Run("matching train ref on a later page pins the landed SHA", func(t *testing.T) {
-		probe(t, gateEvidence{statuses: map[string][][]object{repo.train: {{pass}}}},
+		probe(t, gateEvidence{receipts: map[string]object{repo.train: {}}},
 			"success", repo.newest, "true", mainRead, trainRefsKey, trainRead, "releases:success")
 	})
-	t.Run("main status authorizes exactly its SHA without reading train refs", func(t *testing.T) {
-		probe(t, gateEvidence{statuses: map[string][][]object{repo.newest: {{pass}}}},
+	t.Run("main receipt authorizes exactly its SHA without reading train refs", func(t *testing.T) {
+		probe(t, gateEvidence{receipts: map[string]object{repo.newest: {}}},
 			"success", repo.newest, "true", mainRead, "releases:success")
 	})
 	t.Run("different tree and same tree outside the train do not authorize", func(t *testing.T) {
 		want(t, "topic SHA differs from the receiving SHA", repo.outside != repo.newest, true)
 		want(t, "topic branch has the receiving tree", repo.git(t, "rev-parse", repo.outside+"^{tree}"), repo.git(t, "rev-parse", repo.newest+"^{tree}"))
-		probe(t, gateEvidence{statuses: map[string][][]object{repo.earlierTrain: {{pass}}, repo.outside: {{pass}}}},
+		probe(t, gateEvidence{receipts: map[string]object{repo.earlierTrain: {}, repo.outside: {}}},
 			"success", "", "false", mainRead, trainRefsKey, trainRead)
 	})
 	for _, tc := range []struct {
-		name  string
-		pages [][]object
+		name   string
+		fields object
 	}{
-		{"no status", [][]object{{}}},
-		{"only another context passed", [][]object{{wrongContext}}},
-		{"only another actor passed", [][]object{{wrongPoster}}},
-		{"poster ID must be numeric", [][]object{{with(pass, "creator", object{"id": expressionText(fullSuiteStatusActorID)})}}},
-		{"missing poster ID", [][]object{{with(pass, "creator", object{})}}},
-		{"pending status", [][]object{{with(pass, "state", "pending")}}},
-		{"errored status", [][]object{{with(pass, "state", "error")}}},
-		{"missing target URL", [][]object{{with(pass, "target_url", nil)}}},
-		{"empty target URL", [][]object{{with(pass, "target_url", "")}}},
-		{"non-HTTPS target URL", [][]object{{with(pass, "target_url", "http://checks.example.invalid/run")}}},
-		{"malformed HTTPS target URL", [][]object{{with(pass, "target_url", "https://")}}},
-		{"newer trusted failure invalidates an older trusted pass on a later page", [][]object{{fail}, {pass}}},
-		{"newer pass from another actor does not override the trusted failure", [][]object{{wrongPoster, fail, pass}}},
+		{"wrong repository", object{"repository": "other/repo"}},
+		{"wrong tested tree", object{"tested_tree": repo.seed}},
+		{"wrong tested ref", object{"tested_ref": "refs/heads/main"}},
+		{"failed suite", object{"verdict": "failure"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			probe(t, gateEvidence{statuses: map[string][][]object{repo.train: tc.pages}},
-				"success", "", "false", mainRead, trainRefsKey, trainRead)
+			probe(t, gateEvidence{receipts: map[string]object{repo.train: tc.fields}},
+				"failure", "", nil, mainRead, trainRefsKey, trainRead)
 		})
 	}
-	t.Run("non-array status page fails without a pin", func(t *testing.T) {
-		probe(t, gateEvidence{statuses: map[string][][]object{repo.newest: {nil}}},
-			"failure", "", nil, mainRead)
-	})
-	t.Run("latest trusted status can pass after a failure and ignores newer unrelated reports", func(t *testing.T) {
-		probe(t, gateEvidence{statuses: map[string][][]object{repo.train: {{with(wrongPoster, "state", "failure"), with(wrongContext, "state", "failure")}, {pass, fail}}}},
-			"success", repo.newest, "true", mainRead, trainRefsKey, trainRead, "releases:success")
-	})
-	t.Run("train can prove the same tree after a different verdict on main", func(t *testing.T) {
-		probe(t, gateEvidence{statuses: map[string][][]object{repo.newest: {{fail}}, repo.train: {{pass}}}},
-			"success", repo.newest, "true", mainRead, trainRefsKey, trainRead, "releases:success")
+	t.Run("a same-app status wakes the workflow but cannot authorize release", func(t *testing.T) {
+		_, cue := w.statusSlot(t, finalPush.at(repo.newest).as(-25, "status"), repo.train)
+		d := repo.preflight(t, cue, gateEvidence{receipts: map[string]object{}})
+		want(t, "no release pin", expressionText(d.outputs["release_sha"]), "")
+		wantSlice(t, "read only the independent receipts", repo.trace(t), []string{mainRead, trainRefsKey, trainRead})
+		wantNames(t, w.reachedBuilds(t, cue, gates, builds, d), nil)
 	})
 	t.Run("same-tree commit outside main is not a receiving SHA", func(t *testing.T) {
 		_, offMain := w.productionSlot(t, finalPush.at(repo.outside), nil)
-		d := repo.preflight(t, offMain, gateEvidence{statuses: map[string][][]object{repo.outside: {{pass}}, repo.newest: {{pass}}}})
+		d := repo.preflight(t, offMain, gateEvidence{receipts: map[string]object{repo.outside: {}, repo.newest: {}}})
 		want(t, "off-main intake result", d.status, "success")
 		want(t, "off-main check emits no output", len(d.steps["check"]), 0)
 		want(t, "off-main SHA receives no pin", expressionText(d.outputs["release_sha"]), "")
-		wantSlice(t, "off-main SHA reads no statuses", repo.trace(t), nil)
+		wantSlice(t, "off-main SHA reads no receipts", repo.trace(t), nil)
 		wantNames(t, w.reachedBuilds(t, offMain, gates, builds, d), nil)
 	})
-	t.Run("manual release fails without a full-suite status", func(t *testing.T) {
+	t.Run("manual release fails without a full-suite receipt", func(t *testing.T) {
 		_, manual := w.productionSlot(t, finalDispatch.at(repo.newest), nil)
-		d := repo.preflight(t, manual, gateEvidence{statuses: map[string][][]object{repo.newest: {{wrongContext}}}})
+		d := repo.preflight(t, manual, gateEvidence{receipts: map[string]object{}})
 		want(t, "manual intake result", d.status, "failure")
 		want(t, "no release pin", expressionText(d.outputs["release_sha"]), "")
-		wantSlice(t, "partial CI status does not count as a full-suite status", repo.trace(t), []string{mainRead, trainRefsKey, trainRead})
+		wantSlice(t, "manual dispatch reads independent receipts", repo.trace(t), []string{mainRead, trainRefsKey, trainRead})
 		wantNames(t, w.reachedBuilds(t, manual, gates, builds, d), nil)
 	})
 }
@@ -388,23 +401,22 @@ func replayTrainStatus(t *testing.T, w workflows, repo gitReceipts, gates, roots
 	t.Helper()
 	moved := finalPush.at(repo.newest).as(-8, "status")
 	movedSlot, movedCtx := w.statusSlot(t, moved, repo.earlierTrain)
-	pass := passingFullSuiteStatus()
 	holder := finalPush.at(repo.seed).as(-9, "push")
 	holderSlot, _ := w.productionSlot(t, holder, nil)
 	for _, tc := range []struct {
 		name, push, pin, tested string
-		statuses                map[string][][]object
+		receipts                map[string]object
 		reads                   []string
 	}{
-		{"tested receiver", repo.newest, repo.newest, "true", map[string][][]object{repo.earlierTrain: {{pass}}, repo.newest: {{pass}}},
-			[]string{statusKey(repo.newest), "releases:success"}},
-		{"untested receiver", repo.older, "", "false", map[string][][]object{repo.earlierTrain: {{pass}}},
-			[]string{statusKey(repo.newest), trainRefsKey, statusKey(repo.train)}},
+		{"tested receiver", repo.newest, repo.newest, "true", map[string]object{repo.earlierTrain: {}, repo.newest: {}},
+			[]string{receiptKey(repo.newest), "releases:success"}},
+		{"untested receiver", repo.older, "", "false", map[string]object{repo.earlierTrain: {}},
+			[]string{receiptKey(repo.newest), trainRefsKey, receiptKey(repo.train)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			push := finalPush.at(tc.push)
 			pushSlot, pushCtx := w.productionSlot(t, push, nil)
-			evidence := gateEvidence{statuses: tc.statuses}
+			evidence := gateEvidence{receipts: tc.receipts}
 			control := repo.preflight(t, pushCtx, evidence)
 			want(t, "queued push independently qualifies", control.outputs["release_sha"], any(push.sha))
 			wantNames(t, w.reachedBuilds(t, pushCtx, gates, roots, control), roots)
@@ -419,7 +431,7 @@ func replayTrainStatus(t *testing.T, w workflows, repo gitReceipts, gates, roots
 			want(t, "promoted status-triggered run finishes intake", d.status, "success")
 			want(t, "promoted status-triggered run pin", expressionText(d.outputs["release_sha"]), tc.pin)
 			want(t, "receiving tree independently tested", d.steps["check"]["tested"], any(tc.tested))
-			wantSlice(t, "only read statuses for the receiving tree", repo.trace(t), tc.reads)
+			wantSlice(t, "only read receipts for the receiving tree", repo.trace(t), tc.reads)
 			if tc.pin == "" {
 				wantNames(t, w.reachedBuilds(t, movedCtx, gates, builds, d), nil)
 			} else {

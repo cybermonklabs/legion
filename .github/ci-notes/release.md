@@ -14,10 +14,13 @@ Every job declares its own permissions; nothing runs under this
 workflow-level default, so it stays empty rather than becoming an unreviewed grant to a job
 added later with no block of its own.
 
-The intake accepts only a passing `legion/full-suite` status from the configured publisher for
-the receiving main commit or an identical Git tree the merge bot tested.
-A status event only wakes the workflow; it does not supply release source or artifacts.
+A `legion/full-suite` status can wake the workflow but never proves a release.
+The intake reads the immutable receipt from the protected `LEGION_FULL_SUITE_RECEIPT_ORIGIN`.
+It verifies the publisher's recorded suite attempt, tested commit and exact receiving Git tree.
 The intake pins the receiving main commit and skips it if all publishers have already finished on that commit.
+
+Until main uses this intake, the required `ci-ok` check verifies the deployed receipt for
+the landed main commit named by `LEGION_FULL_SUITE_CUTOVER_SHA`.
 
 Each package is built by a build job of its own and published by the one publish job. A build job
 versions, installs, packs, builds and tests: it runs the dependencies' code and every third-party

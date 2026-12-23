@@ -1211,7 +1211,7 @@ def gate_events(
         and holder is jobs.get(job_name)
         and "tree_tested" in ([needs] if isinstance(needs, str) else needs)
         and gate.get("uses") == f"./{gate_path}"
-        and gate.get("permissions") == {"actions": "read", "contents": "read", "statuses": "read"}
+        and gate.get("permissions") == {"actions": "read", "contents": "read"}
         and Path(gate_path) in documents
     )
     try:

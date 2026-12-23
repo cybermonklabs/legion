@@ -39,7 +39,7 @@
 #    a later step.
 # 4. Main pushes, trusted full-suite successes and main dispatches share one production queue.
 #    The packages workflow passes the exact verified intake pin and only the existing publisher
-#    scopes and secrets. The intake reads Git history, commit statuses and prior release jobs;
+#    scopes and secrets. The intake reads Git history, immutable receipts and prior release jobs;
 #    it holds no Environment, secret, triggering checkout, cache or artifact.
 # 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
 #    `needs.<X>.outputs` it reads; one that calls no `always()` belongs to a job with no skippable
@@ -983,7 +983,7 @@ def required_job(path: Path, name: str, must: str) -> tuple[Mapping, int] | None
 
 
 def check_production() -> None:
-    read_only = {"actions": "read", "contents": "read", "statuses": "read"}
+    read_only = {"actions": "read", "contents": "read"}
     pin = "${{ needs.tree_tested.outputs.release_sha }}"
     required_terms = {"needs.tree_tested.result == 'success'", "needs.tree_tested.outputs.release_sha != ''"}
     cue = (

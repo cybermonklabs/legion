@@ -15,7 +15,7 @@ type object = map[string]any
 
 var (
 	exprLex         = regexp.MustCompile(`^(?:('(?:[^']|'')*')|(-?(?:0[xX][0-9a-fA-F]+|[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?))|([A-Za-z_][A-Za-z0-9_-]*)|(==|!=|&&|\|\||<=|>=|[!<>()\[\],.]))`)
-	modelledContext = regexp.MustCompile(`(?i)^(?:github\.(?:event_name|ref|ref_name|sha|run_id|repository|workflow|actor|token|event\.(?:action|context|state|sha|sender\.id|repository\.default_branch|workflow_run\.(?:id|path|event|head_branch|head_sha|conclusion|head_repository\.full_name)))|vars\.LEGION_FULL_SUITE_STATUS_ACTOR_ID|inputs\.[\w-]+|(?:needs|steps|jobs)\.[\w-]+\.(?:result|outcome|outputs(?:\.[\w-]+)?))$`)
+	modelledContext = regexp.MustCompile(`(?i)^(?:github\.(?:event_name|ref|ref_name|sha|run_id|repository|workflow|actor|token|event\.(?:action|context|state|sha|sender\.id|repository\.default_branch|workflow_run\.(?:id|path|event|head_branch|head_sha|conclusion|head_repository\.full_name)))|vars\.LEGION_FULL_SUITE_(?:STATUS_ACTOR_ID|CUTOVER_SHA|RECEIPT_ORIGIN)|inputs\.[\w-]+|(?:needs|steps|jobs)\.[\w-]+\.(?:result|outcome|outputs(?:\.[\w-]+)?))$`)
 	numericText     = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$`)
 	formatPart      = regexp.MustCompile(`\{\{|\}\}|\{([0-9]+)\}|[{}]`)
 )

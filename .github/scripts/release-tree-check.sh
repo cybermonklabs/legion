@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Release only a main tree for which the configured merge bot published a full-suite pass.
+# Release only a main tree with an immutable, independently verified full-suite receipt.
 # The merge train can test the same Git tree under a different commit ID.
 set -euo pipefail
 
@@ -13,10 +13,10 @@ fi
 
 [[ ${GITHUB_REF:-} == refs/heads/main ]] || exit 0
 commit=${GITHUB_SHA:-}
-poster=${LEGION_FULL_SUITE_STATUS_ACTOR_ID:-}
+origin=${LEGION_FULL_SUITE_RECEIPT_ORIGIN:-}
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo '::error::Invalid receiving source SHA.' >&2; exit 2; }
-[[ $poster =~ ^[1-9][0-9]*$ ]] || {
-  echo '::error::Set LEGION_FULL_SUITE_STATUS_ACTOR_ID to the GitHub bot user ID.' >&2
+[[ $origin =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?$ ]] || {
+  echo '::error::Set LEGION_FULL_SUITE_RECEIPT_ORIGIN to the protected HTTPS receipt origin.' >&2
   exit 2
 }
 
@@ -38,14 +38,45 @@ tree=$(git rev-parse --verify "$commit^{tree}")
 repo=$GITHUB_REPOSITORY
 
 full_suite_passed() {
-  gh_read api --paginate "repos/$repo/commits/$1/statuses?per_page=100" |
-    jq -rs --arg poster "$poster" '
-      if length == 0 then error("missing commit status response") else . end
-      | [.[] | if type == "array" then .[] else error("invalid commit status page") end
-         | select(.context == "legion/full-suite" and (.creator.id | type == "number" and tostring == $poster))]
-      | first // {}
-      | .state == "success" and (.target_url | strings | test("^https://[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]+)?([/?#]|$)"))
-      // false'
+  local route=$1 sha=$2 response body code
+  response=$(curl --disable --silent --show-error --proto '=https' --max-redirs 0 \
+    --connect-timeout 5 --max-time 15 --max-filesize 65536 --write-out '\n%{http_code}' \
+    "$origin/v1/$repo/commits/$route/$sha.json") || return 1
+  code=${response##*$'\n'}
+  body=${response%$'\n'*}
+  case "$code" in
+    404) echo false; return ;;
+    200) ;;
+    *) echo "::error::Full-suite receipt endpoint returned HTTP $code." >&2; return 1 ;;
+  esac
+  if ! jq -es --arg repo "$repo" --arg route "$route" --arg sha "$sha" --arg tree "$tree" '
+    def natural: type == "number" and . >= 0 and floor == .;
+    def identifier: type == "string" and length > 0;
+    def commit_sha: type == "string" and test("^[a-f0-9]{40}$");
+    def timestamp:
+      if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$")
+      then sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601
+      else error("invalid receipt timestamp") end;
+    length == 1 and (.[0] |
+      .schema == "legion/full-suite-receipt/v1" and .repository == $repo and
+      .protected_ref == "refs/heads/main" and .tested_sha == $sha and .tested_tree == $tree and
+      (if $route == "main" then .tested_ref == "refs/heads/main"
+       else (.tested_ref | type == "string" and test("^refs/heads/automation/merge-bot/.+")) end) and
+      (.base_sha | commit_sha) and .verdict == "success" and
+      (.source_event_at | timestamp) <= (.attempt.started_at | timestamp) and
+      (.attempt.started_at | timestamp) <= (.attempt.completed_at | timestamp) and
+      (.attempt |
+        (.number | natural and . > 0) and (.job_uid | identifier) and
+        (.invocations.compiler | identifier) and (.invocations.full_suite | identifier) and
+        (.targets |
+          ([.required, .passed, .failed, .missing, .uncached_local, .uncached_remote] | all(natural)) and
+          .required > 0 and .passed == .required and .failed == 0 and .missing == 0 and
+          .uncached_local + .uncached_remote <= .passed))
+    )' <<< "$body" > /dev/null; then
+    echo '::error::Full-suite receipt does not prove a successful suite on the exact tree.' >&2
+    return 1
+  fi
+  echo true
 }
 
 accept_tree() {
@@ -53,13 +84,13 @@ accept_tree() {
   printf 'tested=true\nrelease_sha=%s\n' "$commit"
 }
 
-passed=$(full_suite_passed "$commit")
+passed=$(full_suite_passed main "$commit")
 if [[ $passed == true ]]; then
   accept_tree "$commit"
   exit 0
 fi
 
-# Ask only for commit and tree IDs. Read statuses separately, and only for matching trees.
+# Ask only for commit and tree IDs. Read group receipts only for matching trees.
 query='
   query($owner: String!, $name: String!, $endCursor: String) {
     repository(owner: $owner, name: $name) {
@@ -82,12 +113,12 @@ while IFS= read -r head; do
   [[ -n $head ]] || continue
   [[ $head =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid tested head.' >&2; exit 2; }
   [[ $head != "$commit" ]] || continue
-  passed=$(full_suite_passed "$head")
+  passed=$(full_suite_passed groups "$head")
   if [[ $passed == true ]]; then
     accept_tree "$head"
     exit 0
   fi
 done <<< "$candidates"
 
-printf 'No passing full-suite status found for tree %s.\n' "$tree" >&2
+printf 'No passing full-suite receipt found for tree %s.\n' "$tree" >&2
 echo tested=false

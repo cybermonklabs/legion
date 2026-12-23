@@ -1029,6 +1029,30 @@ jobs:
           echo "::error::ci-ok is failure on attempt $RUN_ATTEMPT of this merge-bot staging run, whatever its jobs did: the bot reads attempt 1 alone, so this attempt judges a tree it is not waiting on."
           exit 1
       - *checkout
+      - name: Require a deployed full-suite receipt before release cutover
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LEGION_FULL_SUITE_RECEIPT_ORIGIN: ${{ vars.LEGION_FULL_SUITE_RECEIPT_ORIGIN }}
+          LEGION_FULL_SUITE_CUTOVER_SHA: ${{ vars.LEGION_FULL_SUITE_CUTOVER_SHA }}
+        run: |
+          git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+          landed_workflow=$(git show refs/remotes/origin/main:.github/workflows/release.yaml)
+          # Once main uses the receipt, releases verify it themselves. Do not make future
+          # pull requests wait on the rollout's temporary evidence artifact.
+          if grep -qx '  status:' <<< "$landed_workflow"; then
+            exit 0
+          fi
+          if [[ ! "$LEGION_FULL_SUITE_CUTOVER_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::No deployed exact-main full-suite receipt is recorded for release cutover."
+            exit 1
+          fi
+          verdict=$(GITHUB_REF=refs/heads/main GITHUB_SHA="$LEGION_FULL_SUITE_CUTOVER_SHA" \
+            bash .github/scripts/release-tree-check.sh)
+          if [[ "$verdict" != $'tested=true\nrelease_sha='"$LEGION_FULL_SUITE_CUTOVER_SHA" ]]; then
+            echo "::error::The deployed full-suite receipt did not verify for the cutover commit."
+            exit 1
+          fi
       - if: github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check'
         uses: ./.github/actions/setup-bun
       - name: Account for every browser target's rows

@@ -157,11 +157,17 @@ func loadWorkflows(t *testing.T) workflows {
 		data, err := os.ReadFile(filepath.Join(root, ".github", "workflows", file))
 		must(t, err)
 		if file == ciFile {
-			var source struct{ Name string }
+			var source struct {
+				Name string
+				Jobs map[string]yaml.Node
+			}
 			if err := yaml.Unmarshal(data, &source); err != nil || source.Name == "" {
 				t.Fatalf("%s: could not read CI workflow name: %v", file, err)
 			}
-			w.docs[file] = workflow{Name: source.Name}
+			check := source.Jobs["ci-ok"]
+			var verdict workflowJob
+			must(t, check.Decode(&verdict))
+			w.docs[file] = workflow{Name: source.Name, Jobs: map[string]*workflowJob{"ci-ok": &verdict}}
 			continue
 		}
 		var doc workflow
@@ -199,7 +205,7 @@ func (w workflows) context(t *testing.T, run recordedRun, file string, source *r
 	ctx := object{"github": object{"workflow": w.doc(t, file).Name, "event_name": run.event, "ref": "refs/heads/" + run.branch,
 		"ref_name": run.branch, "sha": run.sha, "run_id": strconv.FormatInt(run.id, 10), "repository": repository, "event": event,
 		"token": "", "actor": "github-actions[bot]"}, "inputs": object{}, "needs": object{}, "source_name": sourceName,
-		"vars": object{fullSuiteStatusVar: strconv.Itoa(fullSuiteStatusActorID)}}
+		"vars": object{fullSuiteStatusVar: strconv.Itoa(fullSuiteStatusActorID), "LEGION_FULL_SUITE_RECEIPT_ORIGIN": "https://receipts.example.invalid"}}
 	if file == packagesFile {
 		ctx["inputs"] = workflowInputs(t, w.docs[file].On["workflow_dispatch"].Inputs, nil, ctx)
 	}
