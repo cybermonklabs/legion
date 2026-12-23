@@ -109,13 +109,12 @@ theorem nativeReceiptHasCapture (r : Runner Original) (boot : Boots r) (limits :
     rw [blank] at saved
     cases saved
   | succ n prior =>
-    have earlier (found : ((r.state n).native.drain.rows issue).receipts addr = some stamp) := by
-      obtain ⟨j, before, event, effect, label, taken, row, epoch⟩ := prior found
-      exact (show ∃ j < n + 1, ∃ event effect,
-          (r.event j).capturedFleet = some event ∧
+    have earlier (found : ((r.state n).native.drain.rows issue).receipts addr = some stamp) :
+        ∃ j < n+1, ∃ event effect, (r.event j).capturedFleet = some event ∧
           NativeDrain.captureCommit (timed (r.state j)) (timed (r.state (j+1))) event issue addr = true ∧
-          ((r.state j).native.drain.rows issue).effects addr = some effect ∧ effect.epoch = stamp from
-        ⟨j, Nat.lt_trans before (Nat.lt_succ_self _), event, effect, label, taken, row, epoch⟩)
+          ((r.state j).native.drain.rows issue).effects addr = some effect ∧ effect.epoch = stamp := by
+      obtain ⟨j, before, event, effect, label, taken, row, epoch⟩ := prior found
+      exact ⟨j, Nat.lt_trans before (Nat.lt_succ_self _), event, effect, label, taken, row, epoch⟩
     cases sender : r.senderEvent n with
     | some action =>
       rw [((r.senderMoveAt n action).mp sender).2.1] at saved

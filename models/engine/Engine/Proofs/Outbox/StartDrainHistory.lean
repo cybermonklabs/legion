@@ -54,7 +54,7 @@ theorem startReceiptHasExactSend (r : Runner Original) (input : InputTrace) (boo
     have guard : (decide (actual = id ∧ (timed (r.state (j+1))).sent id = some ()) &&
       (((world (r.state j)).daemon.attempts id).any fun a =>
         decide (a.key.issue = issue ∧ (world (r.state (j+1))).daemon.runtimeOutbox id = some a.key))) = true := taken
-    obtain ⟨identity, consumed⟩ := Bool.and_eq_true.mp guard
+    obtain ⟨identity, consumed⟩ := Bool.and_eq_true_iff.mp guard
     obtain ⟨rfl, _⟩ := of_decide_eq_true identity
     have seen : Seen r j (.send id) := capturedStartWasSent tag
     obtain ⟨ticket, pending, sent, _⟩ := Ownership.sendWrites r j id seen
