@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // Exercise the grant on an embedded JetStream server, not a deployed hub.
@@ -53,7 +54,7 @@ func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *test
 	}
 
 	calloutKeys := testnats.NewCalloutKeys(t)
-	adminSeed, adminKey := testnats.User(t)
+	adminSeed, adminKey := testnkeys.User(t)
 	server, url := testnats.StartWithCalloutServer(t, calloutKeys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
 	admin, err := testnats.ConnectSeed(t, url, adminSeed)
 	require.NoError(t, err)

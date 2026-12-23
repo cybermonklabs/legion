@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // failingReads is a Pool whose first reads fail with err, then read the pool it wraps: a store
@@ -82,7 +83,7 @@ func TestFixedNamesNeverStartOnACutoverMarkerTheyDidNotRead(t *testing.T) {
 			reads := &failingReads{Pool: pool, err: tc.err, fails: tc.fails}
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			err := refuseConvertedStore(ctx, reads, consumerSpec(&lockedBuffer{}).Project)
+			err := refuseConvertedStore(ctx, reads, consumerSpec(&logtest.Buffer{}).Project)
 			switch {
 			case tc.want == "" && err != nil:
 				t.Fatalf("refuseConvertedStore = %v, want the fixed names opened", err)
@@ -124,7 +125,7 @@ func TestFixedNamesNeverOpenOverAMalformedSentinel(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			err := refuseConvertedStore(ctx, pool, consumerSpec(&lockedBuffer{}).Project)
+			err := refuseConvertedStore(ctx, pool, consumerSpec(&logtest.Buffer{}).Project)
 			if !tc.malformed {
 				if err != nil {
 					t.Fatalf("refuseConvertedStore with no sentinel = %v, want the fixed names opened", err)

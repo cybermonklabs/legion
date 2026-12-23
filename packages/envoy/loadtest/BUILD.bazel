@@ -309,6 +309,7 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/testskip",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

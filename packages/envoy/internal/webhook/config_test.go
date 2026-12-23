@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/internal/bodybudget"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/ghrename"
 )
 

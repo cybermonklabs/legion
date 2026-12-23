@@ -19,6 +19,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -359,7 +361,7 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 	t.Run("a seed that reads a session's approval opens nothing and logs the line", func(t *testing.T) {
 		t.Parallel()
 		r := newSeedRig(t)
-		logs := &syncBuffer{}
+		logs := &logtest.Buffer{}
 		r.runner.log = slog.New(slog.NewJSONHandler(logs, nil))
 		r.put(record.DesignGate{Issue: seedRoot, Step: record.DesignStepSpec, ArtifactID: seedDoc, LatestVersion: 1})
 		r.since(seedRoot, 10)

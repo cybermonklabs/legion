@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
@@ -27,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -1165,7 +1166,7 @@ func TestALaneRenewsItsRunningRowsLeaseAndNoSweepClaimsItAgain(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var released sync.Once
 	client := &blockingDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "todo"}, entered: entered, release: release}
-	logs := &testlog.Buffer{}
+	logs := &logtest.Buffer{}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: slog.New(slog.NewJSONHandler(logs, nil)), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("in_progress", "todo", ""), clock.Now()))
 	runLanes(t, runner, clock, func() { released.Do(func() { close(release) }) })
@@ -1362,7 +1363,7 @@ func TestARunningLifecycleRowLogsEachRowHeldBehindItOnceItHasWaitedLong(t *testi
 		{name: "a row a pause held, due an hour before the running row began", due: time.Hour},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var logged syncBuffer
+			var logged logtest.Buffer
 			tree := startLaneTree(t, slog.New(slog.NewJSONHandler(&logged, nil)))
 			tree.holdArchitectStart(t)
 			implementer := tree.start(t, claim.RoleImplementer)

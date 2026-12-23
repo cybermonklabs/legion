@@ -9,11 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -51,7 +52,7 @@ func TestASecondDaemonDuringAReleaseLeavesItUnended(t *testing.T) {
 		t.Fatalf("record the live daemon's release: %v", err)
 	}
 
-	logs := &testlog.Buffer{}
+	logs := &logtest.Buffer{}
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.projectLockWait = &bootprobe.Retry{Initial: 100 * time.Millisecond, Max: 100 * time.Millisecond, Attempts: 301}
 	waiting := startBoot(t, secondOf(t, cfg), o, slog.New(slog.NewJSONHandler(logs, nil)))

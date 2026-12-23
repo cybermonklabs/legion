@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // runnerEventStore commits the handler, stream position and event identity together.
@@ -760,7 +761,7 @@ func TestRunnerConsumerUsesDispatchGrantWithoutDelete(t *testing.T) {
 	if _, err := pool.Exec(t.Context(), `create table runner_consumer_writes (run_id text not null, event text not null)`); err != nil {
 		t.Fatal(err)
 	}
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := natsgrant.Dispatch("runner-consumer-test")
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},

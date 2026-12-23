@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	publicgithubtest "github.com/sjawhar/envoy/githubtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -37,7 +39,7 @@ func TestProdRunRehearsalLive(t *testing.T) {
 	scratchProject(t, r.scratch.base, project, liveRepo)
 	board := &personHandoverRig{t: t, baseURL: r.scratch.base, cfg: r.cfg}
 	github := &tasksRig{repo: githubtest.GitRepository(t, "acme", "widgets", "main"), merged: map[int]string{}}
-	r.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, request *http.Request) {
+	r.githubAPI = publicgithubtest.Server(t, publicgithubtest.Spec{Handle: func(w http.ResponseWriter, request *http.Request) {
 		// The GitHub fixture handles ref reads and writes, but not the deletion route.
 		if request.Method == http.MethodDelete && request.URL.Path == "/repos/"+liveRepo+"/git/refs/heads/legion/"+key {
 			cmd := exec.CommandContext(request.Context(), "git", "-C", github.repo.Dir(), "update-ref", "-d", "refs/heads/legion/"+key)

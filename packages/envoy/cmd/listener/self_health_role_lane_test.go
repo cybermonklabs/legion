@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // roleLaneProbePeriod is the self-health period the tests here run the monitor at, in place of
@@ -56,8 +58,8 @@ type roleLaneHealthRig struct {
 	client           *bus.Client
 	caches           []listenerCache
 	received         chan string
-	logs             *lockedBuffer
-	busLogs          *lockedBuffer
+	logs             *logtest.Buffer
+	busLogs          *logtest.Buffer
 	probes           atomic.Int64
 	terminated       atomic.Bool
 	get              func() (int, map[string]any)
@@ -72,8 +74,8 @@ type roleLaneHealthRig struct {
 
 func newRoleLaneHealthRig(t *testing.T, consumer string) *roleLaneHealthRig {
 	t.Helper()
-	rig := &roleLaneHealthRig{received: make(chan string, 16), logs: &lockedBuffer{}, busLogs: &lockedBuffer{}}
-	rig.seed, rig.public = testnats.User(t)
+	rig := &roleLaneHealthRig{received: make(chan string, 16), logs: &logtest.Buffer{}, busLogs: &logtest.Buffer{}}
+	rig.seed, rig.public = testnkeys.User(t)
 	rig.granted = testnats.SubscribeGrantConfig(rig.public, "_INBOX.>", contracts.RoleTopicPrefix+">")
 	rig.revoked = testnats.SubscribeGrantConfig(rig.public, "_INBOX.>")
 	rig.server, rig.uri = testnats.StartConfig(t, rig.granted, []string{"-DV", "-js"}, false)

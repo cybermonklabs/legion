@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -146,7 +147,7 @@ func TestTheBootsRenamePassCountsUnderItsOwnKind(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	seedRenameRecords(t, pool, "LEGION", renameSeed{key: "LEGION-1", repo: renameFrom})
 	installs := &installations{}
-	var logged syncBuffer
+	var logged logtest.Buffer
 	w := renameRuntime(t, pool, installs, newNamedGitHub(t, map[string]string{renameTo: renameTo + "@main"}).url, &logged)
 
 	w.renameAtBoot(t.Context(), fake.NewRuntime())

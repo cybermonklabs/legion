@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/gcp"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // The event store as gcp:EventStore's outputs give it: its ClickHouse's HTTP interface in its own
@@ -132,7 +132,7 @@ func TestDispatchRefusesAnEventStoreMissingAnInput(t *testing.T) {
 // quotes the URL, which could carry a password, and a password refusal never quotes the password.
 func TestDispatchRefusesAnEventStoreValueDispatchWouldRefuse(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	lower := strings.ToLower(seed)
 	const (
 		notURL  = "eventStore.url must be an absolute http(s) URL, such as http://<name>.<namespace>.svc.cluster.local:8123, as Dispatch requires of DISPATCH_CLICKHOUSE_URL (not echoed)"
@@ -330,7 +330,7 @@ func TestConstructAcceptsAnUnknownEventStoreUnderPreview(t *testing.T) {
 // and never the value, and no child holds it, plainly or as a secret.
 func TestConstructRefusesASeedInTheEventStore(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	lower := strings.ToLower(seed)
 	url, user, password := property.New(eventStoreURL), property.New(eventStoreUser), property.New(eventStorePassword)
 	for _, row := range []struct {

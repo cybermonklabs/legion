@@ -11,8 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // TestARefusedDecisionSaysWhyItIsStillPending is round 6's m-f on cybermonklabs/legion#4135: a

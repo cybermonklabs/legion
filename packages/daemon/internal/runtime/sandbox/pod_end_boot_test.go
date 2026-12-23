@@ -8,6 +8,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -29,7 +31,7 @@ func TestAPodEndReadAtBootIsLoggedOnceItsClaimsAreAdopted(t *testing.T) {
 	g.update(g.pod(name), func(p *corev1.Pod) {
 		p.Status = endedPodStatus(evictedReason, disruptionTarget("TerminationByKubelet"))
 	})
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	secondRuntime(t, g, func(o *Options) {
 		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	})()
@@ -75,7 +77,7 @@ func TestAPodEndReadAtBootNamesEveryRoleOfThePodInItsOneLine(t *testing.T) {
 	g.update(g.pod(tester.Sandbox.Name), func(p *corev1.Pod) {
 		p.Status = endedPodStatus(evictedReason, disruptionTarget(corev1.PodReasonTerminationByKubelet))
 	})
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	secondRuntime(t, g, func(o *Options) {
 		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	})()

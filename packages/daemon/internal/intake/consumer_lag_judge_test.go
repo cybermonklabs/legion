@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -26,7 +28,7 @@ func TestConsumerLagJudgeNamesWhatNATSNoLongerHas(t *testing.T) {
 	}
 	ctx := context.Background()
 	js, stream := testJetStream(t)
-	spec := consumerSpec(&lockedBuffer{})
+	spec := consumerSpec(&logtest.Buffer{})
 	consumers, err := OpenConsumers(ctx, js, testpg.ForProject(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)

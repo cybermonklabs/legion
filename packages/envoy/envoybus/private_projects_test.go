@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -36,7 +37,7 @@ type privateProjectsHub struct {
 
 func startPrivateProjectsHub(t *testing.T, write bool) privateProjectsHub {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: dispatchGrant(write)})
 	admin := testnats.Connect(t, server.AdminURL)
 	t.Cleanup(admin.Close)

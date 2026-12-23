@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // readShapeField is the read_shape field of an access-log line as the log's text handler writes
@@ -33,7 +35,7 @@ func readShapeOf(t *testing.T, line string) (string, bool) {
 
 // lastAccessLine is the newest access-log line logged holds, which must be route's: the line of
 // the request a test just sent.
-func lastAccessLine(t *testing.T, logged *logBuffer, route string) string {
+func lastAccessLine(t *testing.T, logged *logtest.Buffer, route string) string {
 	t.Helper()
 	lines := accessLines(t, logged)
 	if len(lines) == 0 {

@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // printedRenewCommand is the command the enrolment named, taken out of its stderr line.
@@ -142,7 +143,7 @@ func TestThePrintedRenewalCommandRunsFromAnOutDirectory(t *testing.T) {
 	// until Wait, so it is the locked writer renew_test.go already keeps for exactly this and
 	// never a bare strings.Builder. A renewal the broker refuses 5xx makes the renewer print a
 	// retry line on every attempt, which is when the unlocked read raced the copy.
-	var renewErr syncWriter
+	var renewErr logtest.Buffer
 	renew.Stderr = &renewErr
 	if err := renew.Start(); err != nil {
 		t.Fatalf("run the printed command: %v", err)

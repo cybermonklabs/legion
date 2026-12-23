@@ -19,11 +19,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/testport"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -624,7 +625,9 @@ func TestTheReadFollowsGitHubsRedirectAndHandsTheDownloadHostNoToken(t *testing.
 				githubtest.Unexpected(t, w, r)
 				return
 			}
-			http.Redirect(w, r, "http://"+downloads+"/example-org/deployment/legacy.tar.gz/refs/tags/"+theTag, http.StatusFound)
+			// The download fake answers only under its own path, which the redirect keeps.
+			own := strings.TrimPrefix(download.URL, "http://"+download.Listener.Addr().String())
+			http.Redirect(w, r, "http://"+downloads+own+"/example-org/deployment/legacy.tar.gz/refs/tags/"+theTag, http.StatusFound)
 		}})
 	dialer := &net.Dialer{}
 	transport := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {

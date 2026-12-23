@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/githubtest"
 )
 
 // checkRunCommit is the commit the check runs below were made for.

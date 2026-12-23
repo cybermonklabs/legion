@@ -12,10 +12,10 @@ import (
 	"github.com/nats-io/nuid"
 
 	"github.com/sjawhar/envoy/testnatscallout"
+	"github.com/sjawhar/envoy/testnkeys"
 
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
 // A consumer create the daemon sends while its connection is cut never reaches the server, not even

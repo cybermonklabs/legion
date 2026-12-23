@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The messages of a pass's two lines (pass, passLine), and of the Warn line the loop writes for a

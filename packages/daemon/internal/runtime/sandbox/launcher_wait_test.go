@@ -10,6 +10,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -241,7 +243,7 @@ func TestALaunchReplacesAPodItsNodeNeverStartedOncePastTheBootTimeout(t *testing
 		{name: "unscheduled past the boot timeout, its node got it just before the next try", aged: 3 * boot, scheduledBefore: boot / 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logs := &lockedLog{}
+			logs := &logtest.Buffer{}
 			g := newRig(t, nil, withOptions(func(o *Options) {
 				o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 			}), withTestBootTimeout())
@@ -540,7 +542,7 @@ func TestAKeptVolumePodWaitsOutADetach(t *testing.T) {
 		{name: "a kept pod at a boot timeout of 600 s, 11 minutes after its creation", boot: infraBoot, aged: 11 * time.Minute, kept: true, bound: infraBoot, stuck: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logs := &lockedLog{}
+			logs := &logtest.Buffer{}
 			g := newRig(t, nil, withOptions(func(o *Options) {
 				keptVolumes(SandboxMicroVM, childIssue)(o)
 				o.BootTimeout = tc.boot

@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/infra/eventstore"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const (
@@ -472,7 +472,7 @@ func TestEventStoreRefusesAnInvalidInputBeforeRegistering(t *testing.T) {
 // there is refused first, before anything registers.
 func TestEventStoreRefusesASeedInTheComponentName(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	args := eventStoreArgs()
 	args.Namespace = "Invalid"
 	m, err := runEventStoreNamed(t, "store-"+strings.ToLower(seed), args, newRandomProvider)
@@ -522,7 +522,7 @@ func backupOf(a *gcp.EventStoreArgs) *gcp.EventStoreBackupArgs {
 // before any other refusal of that input could quote it.
 func TestEventStoreRefusesASeedInAnyPlainInput(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	for _, row := range eventStoreSeedRows() {
 		t.Run(row.path, func(t *testing.T) {
 			args := eventStoreArgs()
@@ -570,7 +570,7 @@ func TestEventStoreHasASeedRowForEveryStringInput(t *testing.T) {
 // reader is registered with it.
 func TestEventStoreRefusesAnInvalidNatsUrlOnceItResolves(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	for _, row := range []struct {
 		name string
 		urls []string
@@ -697,7 +697,7 @@ func TestConstructRefusesAnEventStorePlainFieldFromAnotherResource(t *testing.T)
 // value, and no provider is built from it.
 func TestConstructRefusesABlankOrSeededEventStoreKubeconfig(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	for _, row := range []struct{ name, value, want string }{
 		{"blank", " \n\t", "kubeconfig is blank, which no credential is"},
 		{"a seed inside it", kubeconfig + "# " + strings.ToLower(seed) + "\n", "kubeconfig holds an nkey seed (not echoed)"},

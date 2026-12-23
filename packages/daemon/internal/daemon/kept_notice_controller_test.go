@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -66,7 +68,7 @@ func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.
 			if tc.absent {
 				publisher.setAbsent(architectTopic(t, "LEGION-1"))
 			}
-			logs := &syncBuffer{}
+			logs := &logtest.Buffer{}
 			runner := &outbox{log: slog.New(slog.NewTextHandler(logs, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
 				supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			kept := record.Notice{Kind: record.WorkspaceKeptNotice, Role: claim.RoleArchitect,

@@ -15,7 +15,8 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/envoy/testtmp"
+
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 )
 

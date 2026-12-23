@@ -17,6 +17,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -219,7 +221,7 @@ func (d *droppingDispatch) assertNoWrite(t *testing.T) {
 type issueReconcileRig struct {
 	w      *workflowRuntime
 	client *droppingDispatch
-	logs   *syncBuffer
+	logs   *logtest.Buffer
 	stream jetstream.JetStream
 }
 
@@ -227,7 +229,7 @@ func newIssueReconcileRig(t *testing.T) *issueReconcileRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	consumers, stream := bootClaimConsumersOn(t, pool)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
 	records := record.NewStore()
 	putOutboxIssue(t, pool, records, record.Issue{Key: reconcileRunning, Tree: reconcileRunning, Project: "CAPTURE", Title: reconcileRunning,

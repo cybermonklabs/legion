@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/eventstore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // testPasswords are the logins' passwords the users.d golden holds the digests of.
@@ -206,7 +206,7 @@ func TestTheReaderRunsTelemetrysNkeyConfiguration(t *testing.T) {
 // is refused naming natsUrls and the URL's index, never quoting it.
 func TestReaderEnvRefusesAURLItCannotJoin(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	for _, row := range []struct {
 		name string
 		urls []string

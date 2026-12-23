@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // stderrOf is what log wrote on os.Stderr, read back from a pipe that stands in for os.Stderr while

@@ -113,7 +113,7 @@ bun_script_test(
 # its binaries there: the BUN_RUNNER_RUNFILE_ONLY_ entry names the bundle's runfile, which
 # bazel/bun/runner.sh then leaves out of $TEST_TMPDIR/ws, and the bundle stays in the data for the
 # test's key. Each runs outside the sandbox, so the natsd of every stack on the runner claims its
-# loopback address in the one claim directory under /tmp (packages/envoy/internal/testport), which
+# loopback address in the one claim directory under /tmp (packages/envoy/testport), which
 # a sandbox's own /tmp would hide from the others; the Dispatch stack reads the leg's Postgres
 # service through DISPATCH_TEST_DATABASE_URL, which the macros give each external target.
 _STALL_DATA = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"]

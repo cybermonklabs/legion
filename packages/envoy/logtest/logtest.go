@@ -3,8 +3,8 @@
 // slog.SetDefault also points the log package's output at that handler and clears its flags, and
 // setting the previous default logger back undoes neither, so the restore puts the log package's
 // output and flags back as well: without that, every log.Print after the test writes into its
-// finished buffer instead of stderr. Tests across this module capture the default logger this way,
-// so it lives here once; it is an ordinary package rather than a _test.go file because Go cannot
+// finished buffer instead of stderr. Tests across both Go modules capture the default logger this
+// way, so it lives here once; it is an ordinary package rather than a _test.go file because Go cannot
 // share test-only code across packages (see internal/cputest's identical reasoning). The locked
 // buffer those handlers write into lives here too, because a test that swaps the default logger
 // needs a sink the code under test and the test itself may hold at the same time.

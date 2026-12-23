@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -78,7 +80,7 @@ func TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug(t *testing.T) {
 				t.Fatalf("record the released architect's claim: %v", err)
 			}
 			publisher := &holderPublisher{}
-			logs := &syncBuffer{}
+			logs := &logtest.Buffer{}
 			now := time.Now().UTC()
 			runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: trees, notices: publisher,
 				project: "legion", now: func() time.Time { return now },

@@ -16,7 +16,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 

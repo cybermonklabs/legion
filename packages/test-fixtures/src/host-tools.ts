@@ -114,7 +114,7 @@ export interface HostGate {
 
 /**
  * The gate for tests that need host programs, under the repository's rule for a test a machine
- * cannot run (skipOutsideCI in packages/daemon/internal/launcher/rolenamespace_test.go). Where
+ * cannot run (SkipOutsideCI in packages/envoy/testskip/skip.go). Where
  * nothing it needs is missing, its `test` and `describe` are bun's. Where something is missing,
  * outside CI each gated test is skipped, with one warning naming what is missing and the file, as
  * `skipWithout` does; under GITHUB_ACTIONS each gated test fails, by its own name, with an error

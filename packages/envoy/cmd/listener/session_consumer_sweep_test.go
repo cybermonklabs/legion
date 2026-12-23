@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const (
@@ -777,7 +778,7 @@ func TestTheSweepKeepsItsCauseUntilAPassFinishes(t *testing.T) {
 	})
 	t.Run("a grant the server refuses", func(t *testing.T) {
 		t.Parallel()
-		seed, public := testnats.User(t)
+		seed, public := testnkeys.User(t)
 		allow := natsgrant.Listener("test-machine").Publish
 		grant := testnats.StartNkeyGranted(t, public, allow...)
 		// The relay counts every list the session-consumer connection sends, the ones the server

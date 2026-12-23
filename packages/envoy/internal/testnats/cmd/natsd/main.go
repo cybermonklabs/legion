@@ -55,8 +55,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // readyPace is how often the wait for the server to accept connections asks again; it bounds

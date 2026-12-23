@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -45,7 +47,7 @@ func TestACapPromptToARetiredRoleEndsAtOnceHeldOrEvicted(t *testing.T) {
 		t.Run(map[bool]string{false: "held", true: "evicted"}[evicted], func(t *testing.T) {
 			t.Parallel()
 			publisher := &holderPublisher{}
-			logs := &syncBuffer{}
+			logs := &logtest.Buffer{}
 			runner, sup, pool := runnerIn(t, phase.Reviewing, "in_progress", publisher, slog.New(slog.NewJSONHandler(logs, nil)))
 			holdSlot(t, pool, "LEGION-208")
 			token := mustClaimToken(t, "LEGION-208", claim.RoleTester)

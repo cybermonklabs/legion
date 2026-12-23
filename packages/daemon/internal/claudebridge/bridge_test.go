@@ -22,11 +22,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/envoy/fixtureenv"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testtmp"
+
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -782,7 +783,7 @@ type rig struct {
 	daemon  *io.PipeWriter
 	frames  chan map[string]any
 	record  string
-	log     *lockedBuffer
+	log     *logtest.Buffer
 	gate    string
 	done    chan int
 	stopped context.CancelFunc
@@ -829,7 +830,7 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	}
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
-	logged := &lockedBuffer{}
+	logged := &logtest.Buffer{}
 	cfg.Stdin, cfg.Stdout, cfg.Log, cfg.Clock = inR, outW, logged, clock
 	r := &rig{t: t, daemon: inW, frames: make(chan map[string]any, 100), record: record, gate: gate,
 		log: logged, done: make(chan int, 1)}
@@ -1823,7 +1824,7 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 	}
 	stdin, daemon := io.Pipe()
 	t.Cleanup(func() { _ = daemon.Close() })
-	logged := &lockedBuffer{}
+	logged := &logtest.Buffer{}
 	cfg := Config{Argv: []string{"/bin/sh", "-c", "cat " + shellprefix.Literal(stream) + "\nexec sleep 86400\n"}, Env: os.Environ(),
 		SessionID: sessionID, Stdin: stdin, Stdout: io.Discard, Log: logged}
 	done := make(chan int, 1)
@@ -1868,9 +1869,6 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 		t.Errorf("the bridge left %q in TMPDIR", left)
 	}
 }
-
-// lockedBuffer is a log the bridge's goroutines write while a test reads it.
-type lockedBuffer = testlog.Buffer
 
 // deadlineMargin is how long before the test binary's deadline the fake's gate closes (gateWait).
 // It is no longer than testwait.Margin: every wait of the rig (waitBound) ends by testwait.Margin

@@ -17,7 +17,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // accessField is the JSON field a token service names its access token in, built from parts so no

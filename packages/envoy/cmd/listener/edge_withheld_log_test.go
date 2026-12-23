@@ -9,11 +9,11 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // withheldPayloadMark is written into every withheld frame's payload, so a log line that held any
@@ -90,7 +90,7 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
 	t.Run("the session relay", func(t *testing.T) {
 		for _, tc := range withheldFrameCases(t) {
 			t.Run(tc.name, func(t *testing.T) {
-				logs, met := &cmdtest.LockedBuffer{}, metrics.New()
+				logs, met := &logtest.Buffer{}, metrics.New()
 				m := &sessionRelays{delivery: &sessionDelivery{}, logger: logging.NewWithWriter("test", logs),
 					repositories: newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), []string{"PRIV"},
 						newEdgeWithheldCounter(met), logging.NewWithWriter("test", logs))}
@@ -127,7 +127,7 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
 		}
 		for _, tc := range withheldFrameCases(t) {
 			t.Run(tc.name, func(t *testing.T) {
-				logs, met := &cmdtest.LockedBuffer{}, metrics.New()
+				logs, met := &logtest.Buffer{}, metrics.New()
 				socket := &relaySocket{sockets: &relaySockets{client: client, logger: logging.NewWithWriter("test", logs)}, session: payloadSession,
 					admitted: ciphertoken.Caller{Projects: []string{"PRIV"}},
 					repositories: newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), []string{"PRIV"},

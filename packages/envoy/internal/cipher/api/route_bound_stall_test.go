@@ -31,9 +31,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // callerMargin is how far below the timeout of each of its callers a bounded route must end,

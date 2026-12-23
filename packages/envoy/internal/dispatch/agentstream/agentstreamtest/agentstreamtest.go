@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // Hub starts NATS with Dispatch's user and one natsgrant.Session user per ID.
@@ -36,7 +37,7 @@ func Hub(t *testing.T, sessions ...string) (string, *nats.Conn, map[string]strin
 	seeds := map[string]string{}
 	entries := make([]string, 0, len(sessions))
 	for _, sessionID := range sessions {
-		seed, public := testnats.User(t)
+		seed, public := testnkeys.User(t)
 		seeds[sessionID] = seed
 		grant, err := natsgrant.Session(sessionID)
 		if err != nil {

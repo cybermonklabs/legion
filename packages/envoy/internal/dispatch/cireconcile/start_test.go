@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // pacedBound gives the pass a fake clock that its own pace moves: each pause the pass leaves
@@ -170,7 +171,7 @@ func TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadAndRecordsACIR
 
 	h.restart()
 	restarted := h.ciClock.Now()
-	h.logs = &syncBuffer{}
+	h.logs = &logtest.Buffer{}
 	h.reconciler.Logger = slog.New(slog.NewJSONHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	h.reconciler.Pace = backlogPace
 	h.reconciler.PassTimeout = Interval
@@ -367,7 +368,7 @@ func TestAProcessThatStartsBehindMoreRecordsThanItsBoundReadsRepairsTheOlderReco
 	}
 
 	h.restart()
-	h.logs = &syncBuffer{}
+	h.logs = &logtest.Buffer{}
 	h.reconciler.Logger = slog.New(slog.NewJSONHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	h.reconciler.Pace = backlogPace
 	h.reconciler.PassTimeout = Interval
@@ -525,7 +526,7 @@ func TestAProcessWhoseOnlyUnreadHeadIsCarriedAndWaitsOnAnEndReadsItInItsFirstPas
 	h.besideAListenerThatMarksRecords()
 
 	h.restart()
-	h.logs = &syncBuffer{}
+	h.logs = &logtest.Buffer{}
 	h.reconciler.Logger = slog.New(slog.NewJSONHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	carried := head(301)
 	h.staleHead(carried, longAgo, h.marked(h.runningRecord()))
@@ -594,7 +595,7 @@ func TestAProcessReadsAHeadWhoseFinishedMarkedRecordHidesANewerRunningRunInItsFi
 	h.besideAListenerThatMarksRecords()
 
 	h.restart()
-	h.logs = &syncBuffer{}
+	h.logs = &logtest.Buffer{}
 	h.reconciler.Logger = slog.New(slog.NewJSONHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	pull := head(311)
 	h.staleHead(pull, longAgo, h.marked(h.completedRecord()))

@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // CutProxy forwards every connection to its address (Addr) on to an upstream NATS server. Drop

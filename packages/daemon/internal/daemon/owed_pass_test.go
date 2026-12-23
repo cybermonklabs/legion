@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -46,7 +48,7 @@ type owedPassRig struct {
 	t       *testing.T
 	clock   *clocktest.Fake
 	timer   *owedPassTimer
-	logs    *syncBuffer
+	logs    *logtest.Buffer
 	applied chan owedPassApply
 	stop    context.CancelFunc
 	stopped chan struct{}
@@ -59,7 +61,7 @@ type owedPassRig struct {
 
 func newOwedPassRig(t *testing.T, boot string) *owedPassRig {
 	t.Helper()
-	r := &owedPassRig{t: t, clock: clocktest.New(owedPassStart), timer: newOwedPassTimer(), logs: &syncBuffer{},
+	r := &owedPassRig{t: t, clock: clocktest.New(owedPassStart), timer: newOwedPassTimer(), logs: &logtest.Buffer{},
 		applied: make(chan owedPassApply, 16), stopped: make(chan struct{})}
 	r.timer.clock, r.timer.apply = r.clock, r.apply
 	w := &workflowRuntime{dispatchProject: "LEGION", bootID: boot, log: jsonLogger(r.logs), owedPasses: r.timer}
@@ -689,7 +691,7 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	t.Parallel()
 	const root, boot = "LEGION-101", "owed-pass-test"
 	r := &admissionStateRig{stateRig: newStateRig(t)}
-	logged := &syncBuffer{}
+	logged := &logtest.Buffer{}
 	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, engine, 1, "LEGION", jsonLogger(logged))
 	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), engine, r.admission}
@@ -802,7 +804,7 @@ func TestATaskConfirmationOwesItsPass(t *testing.T) {
 	t.Parallel()
 	const root, token = "LEGION-208", "legion-legion-legion-208-architect"
 	r := &admissionStateRig{stateRig: newStateRig(t)}
-	logged := &syncBuffer{}
+	logged := &logtest.Buffer{}
 	clock := clocktest.New(owedPassStart)
 	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, engine, 1, "LEGION", jsonLogger(logged))

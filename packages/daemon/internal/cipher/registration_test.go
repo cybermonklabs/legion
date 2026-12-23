@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 )
 
@@ -292,7 +294,7 @@ func TestARegistrarNotListedRefusalIsRetried(t *testing.T) {
 	notListed := enrollAnswer{status: http.StatusForbidden, body: `{"code":"POD_REGISTRAR_NOT_LISTED","error":"system:serviceaccount:legion:legion-daemon is not listed to register pods of system:serviceaccount:legion:worker"}`}
 	broker, server := newRegistrationBroker(t, "pod-uid-1")
 	broker.answers = []enrollAnswer{notListed, notListed}
-	var logged lockedLog
+	var logged logtest.Buffer
 	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token"), Log: slog.New(slog.NewTextHandler(&logged, nil))}
 	timers := &manualTimers{}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -333,7 +335,7 @@ func TestARegistrarNotListedRefusalIsRetried(t *testing.T) {
 func TestAPermanentRefusalEndsTheRenewal(t *testing.T) {
 	broker, server := newRegistrationBroker(t, "pod-uid-2")
 	broker.answers = []enrollAnswer{{status: http.StatusForbidden, body: `{"code":"POD_ACCOUNT_NOT_LISTED","error":"not listed"}`}}
-	var logged lockedLog
+	var logged logtest.Buffer
 	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token"), Log: slog.New(slog.NewTextHandler(&logged, nil))}
 	timers := &manualTimers{}
 	stop, err := c.KeepPodSession(context.Background(), PodSessionRenewal{
@@ -434,7 +436,7 @@ func TestARegistrationAnsweredForAnotherPodIsNotRenewed(t *testing.T) {
 		other   = "pod-uid-other"
 	)
 	broker, server := newRegistrationBroker(t, other)
-	var logged lockedLog
+	var logged logtest.Buffer
 	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token"), Log: slog.New(slog.NewTextHandler(&logged, nil))}
 
 	timers := &manualTimers{}
@@ -526,7 +528,7 @@ func TestALateRenewalOfAnEarlierProcessStopsOnceSuperseded(t *testing.T) {
 		session = "ses_superseded"
 	)
 	broker, server := newRegistrationBroker(t, pod)
-	var logged lockedLog
+	var logged logtest.Buffer
 	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token"), Log: slog.New(slog.NewTextHandler(&logged, nil))}
 	timers := &manualTimers{}
 	stop, err := c.KeepPodSession(context.Background(), PodSessionRenewal{
@@ -583,7 +585,7 @@ func TestARegistrationAtAGenerationTheClaimNeverReachedIsLoggedAsForeign(t *test
 		session = "ses_foreign"
 	)
 	broker, server := newRegistrationBroker(t, pod)
-	var logged lockedLog
+	var logged logtest.Buffer
 	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token"), Log: slog.New(slog.NewTextHandler(&logged, nil))}
 	timers := &manualTimers{}
 	stop, err := c.KeepPodSession(context.Background(), PodSessionRenewal{

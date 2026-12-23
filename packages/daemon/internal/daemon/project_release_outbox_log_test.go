@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -22,7 +24,7 @@ import (
 // once, through an outbox that logs JSON at Debug into the buffer it returns, the row having made
 // attempts attempts before. The outbox holds no release mark, so the row runs: it stands for a row
 // that began before the release marked. The row is kept to run again.
-func releaseLogRow(t *testing.T, sup *supervisor, attempts int) *syncBuffer {
+func releaseLogRow(t *testing.T, sup *supervisor, attempts int) *logtest.Buffer {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -35,7 +37,7 @@ func releaseLogRow(t *testing.T, sup *supervisor, attempts int) *syncBuffer {
 		Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
 		t.Fatalf("create the implementer's claim: %v", err)
 	}
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	now := time.Now().UTC()
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion",
 		stateDir: t.TempDir(), now: func() time.Time { return now },

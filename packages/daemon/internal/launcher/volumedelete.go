@@ -530,8 +530,7 @@ const volumeDeleteFirstFD = 3
 
 // saidBuffer is what the deleter wrote to its standard error, which the parent reads while the
 // child is still running: exec copies into it from a goroutine of its own, so the two meet under
-// one lock. It is this package's own and not the tests' lockedBuffer, which is an alias for a
-// test helper's buffer (launcher_test.go).
+// one lock. It is this package's own and not the tests' logtest.Buffer, which is a test helper.
 //
 // It keeps the first volumeDeleteSaidBytes of it and drops the rest, saying that it did
 // (trailing): what it keeps goes into errRemoverGone's text, and from there into the sweep's

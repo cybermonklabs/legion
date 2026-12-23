@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	publicgithubtest "github.com/sjawhar/envoy/githubtest"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -61,9 +63,9 @@ func TestTheCloseReadNamesEachPassedHeadNoMergedHeadHolds(t *testing.T) {
 	h1 := repo.Commit(t, "a", map[string]string{"a.txt": "a at h1\n"}, "a's work after its merge")
 	hb := repo.Commit(t, "b", map[string]string{"b.txt": "b\n"}, "b's work, merged as #13")
 	hc := repo.Commit(t, "c", map[string]string{"c.txt": "c\n"}, "c's work, never merged")
-	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+	api := publicgithubtest.Server(t, publicgithubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if !repo.Handler(w, r) {
-			githubtest.Unexpected(t, w, r)
+			publicgithubtest.Unexpected(t, w, r)
 		}
 	}})
 	passed := map[string]string{"a0": first, "b": hb, "t": h1, "c": hc, "u": hc}
@@ -135,9 +137,9 @@ func TestTheCloseReadNamesAHeldCommitNoMergedHeadHolds(t *testing.T) {
 	hc := repo.Commit(t, "held", map[string]string{"h.txt": "h at hc\n"}, "h's held completion, never merged")
 	hk := repo.Commit(t, "h", map[string]string{"h.txt": "h at hk\n"}, "h's work before its merge")
 	hm := repo.Commit(t, "h", map[string]string{"h.txt": "h at hm\n"}, "h's work, merged as #14")
-	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+	api := publicgithubtest.Server(t, publicgithubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if !repo.Handler(w, r) {
-			githubtest.Unexpected(t, w, r)
+			publicgithubtest.Unexpected(t, w, r)
 		}
 	}})
 	read := func(t *testing.T, completed string) []unmergedHeadEvidence {
@@ -231,9 +233,9 @@ func TestTheCloseReadJoinsEachTaskToItsOwnPullRequestByID(t *testing.T) {
 		"a-b": repo.Commit(t, "a-b", map[string]string{"b.txt": "b at merge\n"}, "a-b's work, merged as #22"),
 	}
 	numbers := map[string]int{"a0": 21, "a-b": 22}
-	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+	api := publicgithubtest.Server(t, publicgithubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if !repo.Handler(w, r) {
-			githubtest.Unexpected(t, w, r)
+			publicgithubtest.Unexpected(t, w, r)
 		}
 	}})
 	for _, tc := range []struct {
@@ -308,9 +310,9 @@ func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 	included := repo.Commit(t, "task", map[string]string{"repair": "included\n"}, "Repair after the earlier task")
 	squashed := repo.Commit(t, "main", map[string]string{"task": "work\n", "repair": "included\n"}, "Squash the repair")
 	postSquash := repo.Commit(t, "later", map[string]string{"other": "more work\n"}, "Work after the squash")
-	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+	github := publicgithubtest.Server(t, publicgithubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		if !repo.Handler(w, req) {
-			githubtest.Unexpected(t, w, req)
+			publicgithubtest.Unexpected(t, w, req)
 		}
 	}})
 	for _, tc := range []struct {

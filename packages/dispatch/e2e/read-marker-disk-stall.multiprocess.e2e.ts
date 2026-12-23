@@ -38,7 +38,7 @@ import { asUser } from "./users";
  * GitHub Actions, where `GITHUB_ACTIONS` is "true" in every step: CI's multiprocess job names one,
  * and a run of it that lost the variable would skip the one row that holds it to the reset, and
  * pass, so there the row fails instead. `CI` is not read, since an agent's shell sets `CI=true`
- * too; this is the rule packages/envoy/internal/testpg/testdb/skip.go's `SkipOutsideCI` keeps.
+ * too; this is the rule packages/envoy/testskip/skip.go's `SkipOutsideCI` keeps.
  */
 
 const stallDir = diskStallDir();

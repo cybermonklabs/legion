@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatchtool"
@@ -16,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -82,7 +83,7 @@ func TestAnswerEndedAtOnce(t *testing.T) {
 			r.stand.then(step{during: func() { close(held) }, delay: 45 * time.Second, body: anthropicMessages.calls(standInUsage, firstReply)})
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			logs := &testlog.Buffer{}
+			logs := &logtest.Buffer{}
 			req := r.request()
 			req.Log = slog.New(slog.NewJSONHandler(logs, nil))
 			replies := make(chan Reply, 1)
@@ -133,7 +134,7 @@ func TestAnswerEndedAtOnce(t *testing.T) {
 // the abort could not be written), after which the engine closed the process whatever Oh My Pi did
 // (run.stop), and that warning's error. A log without the answer's own line (`answers: answered`)
 // cannot show how the answer ended, so it fails the test.
-func abortUnanswered(t *testing.T, logs *testlog.Buffer) (string, bool) {
+func abortUnanswered(t *testing.T, logs *logtest.Buffer) (string, bool) {
 	t.Helper()
 	answered, why, unanswered := false, "", false
 	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {

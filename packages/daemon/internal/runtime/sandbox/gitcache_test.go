@@ -19,6 +19,8 @@ import (
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -162,7 +164,7 @@ func spawnOnGitCache(t *testing.T, g *rig, ca []byte, keys ...string) ([]string,
 // Secret read.
 func TestTheRefreshKeepsAGitCachePodsCAAtTheConfigMaps(t *testing.T) {
 	t.Parallel()
-	logs := &logBuffer{}
+	logs := &logtest.Buffer{}
 	g := newRig(t, nil, withLog(logs))
 	pods, _ := spawnOnGitCache(t, g, newGitCacheCA(t), "LEGION-401", "LEGION-402")
 	configMaps := g.kube.CoreV1().ConfigMaps(testNamespace)

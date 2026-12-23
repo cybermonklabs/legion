@@ -65,12 +65,14 @@ import (
 	"k8s.io/client-go/tools/cache"
 	watchtools "k8s.io/client-go/tools/watch"
 
+	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -185,7 +187,7 @@ type markLive struct {
 	cfg       config.Config
 	o         overrides
 	log       *slog.Logger
-	logs      *syncBuffer
+	logs      *logtest.Buffer
 	d         *daemon
 	project   string
 	namespace string
@@ -242,7 +244,7 @@ func newMarkLive(t *testing.T) *markLive {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
 	t.Cleanup(cancel)
 	r := &markLive{t: t, ctx: ctx, control: control, cases: pick.cases, namespace: env["LEGION_E2E_NAMESPACE"], evidence: env["LEGION_E2E_EVIDENCE"],
-		resolved: env["LEGION_E2E_RESOLVED_ONLY"], logs: &syncBuffer{}, seq: map[string]int{}, high: map[string]bool{}, kept: map[string]podKept{},
+		resolved: env["LEGION_E2E_RESOLVED_ONLY"], logs: &logtest.Buffer{}, seq: map[string]int{}, high: map[string]bool{}, kept: map[string]podKept{},
 		deleted: map[string]bool{}, edits: map[string][]string{}, holds: newLaunchHolds()}
 	r.observed = evidenceFile(t, filepath.Join(r.evidence, "observations.txt"))
 	r.note("driver %q (control %q): cases %v, namespace %s", pick.project, control, pick.cases, r.namespace)

@@ -18,6 +18,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testnkeys"
+	"github.com/sjawhar/envoy/testtmp"
+
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -27,8 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -725,7 +727,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 			checkCfg, checkPanes := probedStandInPaneUser(checkCfg, account, helper, tc.proc)
 			o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 			o.paneUser = panes
-			var logged syncBuffer
+			var logged logtest.Buffer
 
 			checking := make(chan struct{})
 			var warnings []string
@@ -998,7 +1000,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		helper.answerWith(paneusertest.StandInStopping(t, account, paneusertest.Stops(mustJSON(t, clean))).Switch)
 		cfg, panes := probedStandInPaneUser(cfg, account, helper)
 		o := bootEnviron(cfg, overrides{getenv: getenv, paneUser: panes})
-		var logged syncBuffer
+		var logged logtest.Buffer
 
 		p, booted := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o)
 		if booted != nil {
@@ -1137,7 +1139,7 @@ func TestABootWithNoPaneUserLogsThatPanesShareTheDaemonsKeys(t *testing.T) {
 			if tc.paneUser != (paneuser.Account{}) {
 				cfg, o.paneUser = standInPaneUser(cfg, tc.paneUser, &paneUserSwitch{})
 			}
-			var logged syncBuffer
+			var logged logtest.Buffer
 			if _, err := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o); err != nil {
 				t.Fatalf("prepare: %v", err)
 			}

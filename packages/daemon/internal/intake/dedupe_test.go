@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -20,7 +22,7 @@ func TestARedeliveredGitHubDeliveryIsAppliedOnceByItsDedupeKey(t *testing.T) {
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
-	spec := consumerSpec(&lockedBuffer{})
+	spec := consumerSpec(&logtest.Buffer{})
 	// A hang guard, not the subject: the row counts the review handler's runs and the processed
 	// events, and AckWait bounds the one store read each review's handling makes before either,
 	// whether its pull request is recorded (recordedPullRequest, which cuts the read at AckWait).

@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // holderSignIns is the box's sign-ins, and with them the fake broker's rule about the name.
@@ -87,7 +88,7 @@ func TestAnEnrollRefusedSessionHeldBacksOffAndEnrolsWhenThePrincipalChanges(t *t
 	f.heldSessions = map[string]bool{heldName: true}
 	// The log goes to a buffer, because how OFTEN the refusal is written is part of what
 	// this measures.
-	var out syncBuffer
+	var out logtest.Buffer
 	log := slog.New(slog.NewJSONHandler(&out, nil))
 	// The machine's login was approved by ada, so an enrolment under it is ada's; the name is
 	// grace's, and grace is not signed in on this box yet.

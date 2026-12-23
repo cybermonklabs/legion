@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testskip"
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -36,7 +37,7 @@ type allHeadsDisk struct {
 func requireAllHeadsGit(t *testing.T) {
 	t.Helper()
 	if out, err := exec.Command("git", "--no-lazy-fetch", "version").CombinedOutput(); err != nil {
-		skipOutsideCI(t, "this git refuses --no-lazy-fetch, which every git of the all-head read runs with (git 2.44 and later take it): %v: %s",
+		testskip.SkipOutsideCI(t, "this git refuses --no-lazy-fetch, which every git of the all-head read runs with (git 2.44 and later take it): %v: %s",
 			err, strings.TrimSpace(string(out)))
 	}
 }

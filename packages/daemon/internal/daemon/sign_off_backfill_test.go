@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -65,7 +67,7 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	r := newSignOffWakeRig(t)
-	logged := &syncBuffer{}
+	logged := &logtest.Buffer{}
 	log := slog.New(slog.NewJSONHandler(logged, nil))
 	tables, err := r.st.PodRecordsOf("LEGION")
 	if err != nil {

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // A pause asked while either the boot round or a later round a wake started holds its publish
@@ -333,7 +334,7 @@ func TestTheTaskProgressWorkerHooksAreOffWithoutTheTestHooks(t *testing.T) {
 // hookedTaskProgressService is a document service with the test hooks and the worker options deps
 // names, on a pool of database of its own, each connection of which names itself
 // workerApplication, shut down when the test ends.
-func hookedTaskProgressService(t *testing.T, database *store.Store, deps Deps) (*Service, *storetest.LockedLog) {
+func hookedTaskProgressService(t *testing.T, database *store.Store, deps Deps) (*Service, *logtest.Buffer) {
 	t.Helper()
 	worker := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["application_name"] = workerApplication

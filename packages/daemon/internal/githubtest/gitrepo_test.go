@@ -14,15 +14,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/githubtest"
+
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 )
 
 // serveRepo is a fake GitHub that answers what g answers and fails the test on any other request.
 func serveRepo(t *testing.T, g *GitRepo) string {
 	t.Helper()
-	return Server(t, Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if !g.Handler(w, r) {
-			Unexpected(t, w, r)
+			githubtest.Unexpected(t, w, r)
 		}
 	}})
 }

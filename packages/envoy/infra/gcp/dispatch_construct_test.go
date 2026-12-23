@@ -14,7 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func dispatchConstructInputs() map[string]property.Value {
@@ -338,7 +338,7 @@ func TestConstructRefusesDispatchDisruptionInputsFromAnotherResource(t *testing.
 // the entry's path, before any child is registered with it.
 func TestConstructRefusesASeedInADispatchInput(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	// refused sends value as key, beside the inputs of a whole deployment, and requires the
 	// refusal to name path and never the value, and no child to hold the value.
 	refused := func(t *testing.T, key string, value property.Value, path string) {
@@ -465,7 +465,7 @@ func TestConstructTakesADatabasePasswordFromAnotherResource(t *testing.T) {
 // resolves, naming the input and never the value, and no child holds it, plainly or as a secret.
 func TestConstructRefusesASeedInTheDatabasePassword(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	inputs := dispatchConstructBaseInputs()
 	inputs["existingDatabaseInstance"] = property.New(replicaConnectionName)
 	inputs["databasePassword"] = property.New(strings.ToLower(seed)).WithSecret(true).WithDependencies([]resource.URN{upstream})
@@ -606,7 +606,7 @@ func TestConstructRefusesAnAzureMisconfigurationBeforeRegistering(t *testing.T) 
 // the value, so no child is registered with it.
 func TestConstructRefusesASeedInAnAzureInput(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	lower := strings.ToLower(seed)
 	for _, row := range []struct {
 		name, form, input, value string

@@ -21,8 +21,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-/** One `{status, headers, body}` provider fixture, as `packages/daemon/internal/githubtest` keeps
- *  its captures. */
+/** One `{status, headers, body}` provider fixture: an HTTP status, the response headers kept and
+ *  the body. */
 export interface ProviderFixture {
   readonly status: number;
   readonly headers: Readonly<Record<string, string>>;

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -26,7 +28,7 @@ type laterRig struct {
 	w       *workflowRuntime
 	direct  *store.Pool
 	fault   *testdb.CommitFault
-	logs    *syncBuffer
+	logs    *logtest.Buffer
 	mu      sync.Mutex
 	publish int
 }

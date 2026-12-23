@@ -16,10 +16,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // A missing copied bucket skips only the checks of the cache that reads it: /healthz answers 200
@@ -65,7 +65,7 @@ func TestAMissingBucketDoesNotHideAnotherFailureFromHealthz(t *testing.T) {
 	if err := client.JS().DeleteKeyValue(bus.SessionBucket); err != nil {
 		t.Fatalf("delete the session bucket: %v", err)
 	}
-	checkCopiedBuckets(context.Background(), logging.NewWithWriter("test-machine", &cmdtest.LockedBuffer{}), client.JS(), listenerCopiedBuckets(false), missing)
+	checkCopiedBuckets(context.Background(), logging.NewWithWriter("test-machine", &logtest.Buffer{}), client.JS(), listenerCopiedBuckets(false), missing)
 	if code, body := get(); code != http.StatusOK || body["status"] != "degraded" || !strings.Contains(body["error"].(string), bus.SessionBucket) {
 		t.Fatalf("/healthz with the session bucket missing and every other check passing = %d %v, want 200 degraded naming %s", code, body, bus.SessionBucket)
 	}
@@ -187,7 +187,7 @@ func TestAWatcherEndedByADeletedBucketIsAnsweredAsTheMissingBucket(t *testing.T)
 // full outage for a create the hub then refuses.
 func TestTheMissingBucketRepairIsTheRunbooksBreakGlassCreate(t *testing.T) {
 	t.Parallel()
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	missing := &missingBuckets{}
 	missing.observe(bucketReads{missing: []string{bus.SessionBucket}})
 	missing.report(logging.NewWithWriter("test-machine", logs))

@@ -19,13 +19,14 @@ import (
 	"testing"
 	"time"
 
+	publicfixtureenv "github.com/sjawhar/envoy/fixtureenv"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -312,7 +313,7 @@ type prepushResult struct {
 // buffer holds its own lock: merged is what a case reads while the push runs, and stdout is read
 // once the push has ended.
 type prepushOutput struct {
-	stdout, merged testlog.Buffer
+	stdout, merged logtest.Buffer
 }
 
 // streams are the writers of a command's standard output, which goes to both buffers, and of its
@@ -614,7 +615,7 @@ func TestPrepushRecorderRequiresAbsoluteTool(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.unset {
-				fixtureenv.Unset(t, leakguard.PrepushStraceVar)
+				publicfixtureenv.Unset(t, leakguard.PrepushStraceVar)
 			} else {
 				t.Setenv(leakguard.PrepushStraceVar, tc.value)
 			}
@@ -631,7 +632,7 @@ func TestPrepushRecorderRequiresAbsoluteTool(t *testing.T) {
 		t.Errorf("with %s=%s and another strace on PATH, prepushRecorderPath() = %q, %v; want %q", leakguard.PrepushStraceVar, explicit, recorder, err, explicit)
 	}
 
-	fixtureenv.Unset(t, leakguard.PrepushStraceVar)
+	publicfixtureenv.Unset(t, leakguard.PrepushStraceVar)
 	root := t.TempDir()
 	r := &prepushRig{kit: &prepushKit{bin: filepath.Join(root, "bin"), git: fixturegit.CompiledGit(t)}, root: root, home: filepath.Join(root, "home")}
 	r.setup = fixturegit.Isolated(t, r.home)

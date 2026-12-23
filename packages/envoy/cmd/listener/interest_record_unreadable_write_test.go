@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The routes that write a session's interest record answer over a record this build cannot decode
@@ -33,7 +34,7 @@ func TestTheInterestWriteRoutesAnswerOverAnUnreadableInterestRecord(t *testing.T
 	}
 	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1),
 		store.WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
 	if err != nil {

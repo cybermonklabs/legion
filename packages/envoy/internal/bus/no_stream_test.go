@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // noStreamRowWait is the noStreamWait the rows below give a bucket handle: a hang guard for a row
@@ -793,7 +794,7 @@ func listenerWithoutStreamNames(t *testing.T) (*testnats.Granted, string) {
 	if len(grant.Publish.Allow) != before-1 {
 		t.Fatalf("the listener grant fixture holds no %s to remove", jsAPI("STREAM.NAMES"))
 	}
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	return testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant}), seed
 }
 

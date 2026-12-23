@@ -11,8 +11,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // wantNamedNotPrinted fails t unless text names each of named and holds none of secrets.

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The rows of this file start copies of this test binary (os.Args[0], -test.run=^…$, docs/testing/a-go-test-that-starts-a-copy-of-its-own-test-binary.md
@@ -53,8 +54,8 @@ type rowChild struct {
 	// output is what the copy writes to stdout and to stderr, in the order it wrote it: one writer
 	// for both, so exec hands the copy one pipe for them, and TestMain's line on stderr and
 	// testing's === RUN on stdout keep the copy's order. A row reads it while the copy runs, so it
-	// is locked (LockedLog).
-	output LockedLog
+	// is locked (logtest.Buffer).
+	output logtest.Buffer
 	// exited is closed once the copy has exited, with err its exit's error.
 	exited chan struct{}
 	err    error

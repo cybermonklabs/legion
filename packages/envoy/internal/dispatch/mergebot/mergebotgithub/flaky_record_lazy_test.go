@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func mainRecordArtifact(id, run int64, created string, zipped []byte) map[string]any {

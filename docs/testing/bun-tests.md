@@ -110,7 +110,7 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   One that needs a program too, such as psql, keeps `skipWithout` for the program and `hostGate` for the service (`harness-stacks.test.ts`, `migration-tables.test.ts`).
 
 - A test under `scripts/e2e/lib` gates on a host program with `hostGate` from the same module instead, declaring its gated rows with the gate's own `test` and `describe`:
-  outside CI each gated row skips as with `skipWithout`, naming the program, and under `GITHUB_ACTIONS` each fails by its own name, naming the program, since the job that runs those tests carries every program they need, and a skip there would be a green job with the proof gone (`skipOutsideCI` in `packages/daemon/internal/launcher/rolenamespace_test.go` is the same rule).
+  outside CI each gated row skips as with `skipWithout`, naming the program, and under `GITHUB_ACTIONS` each fails by its own name, naming the program, since the job that runs those tests carries every program they need, and a skip there would be a green job with the proof gone (`SkipOutsideCI` in `packages/envoy/testskip/skip.go` is the same rule).
   Its `reason` takes a sentence of the caller's own (a library such as libpq), and its `never` names programs whose absence fails the rows on any host.
   A single row that never skips for a program calls `requireHostTools` in its body instead: the rows that run python3 do one or the other.
 

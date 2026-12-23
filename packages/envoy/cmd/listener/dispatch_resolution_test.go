@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
@@ -35,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // This file is the one proof that spans both services. Every other test of INFRA-249 exercises
@@ -122,7 +122,7 @@ type dispatchRig struct {
 	database *dispatchstore.Store
 	// deliveryLog is the warm listener's delivery log, which a test reads for the lines its
 	// delivery of a copy writes.
-	deliveryLog *cmdtest.LockedBuffer
+	deliveryLog *logtest.Buffer
 	// clock is the fake Dispatch's bounds and pauses run on when a test gave the rig one
 	// (newDispatchRigOn), and the cold listener's too with rigClock.cold, which the test moves
 	// (step); nil for a rig whose Dispatch runs on the real clock.
@@ -219,9 +219,9 @@ func listenerRigLogger(t *testing.T, name string) *logging.Logger {
 }
 
 // listenerRigLog is listenerRigLogger answering also the lines written, for a test that reads them.
-func listenerRigLog(t *testing.T, name string) (*logging.Logger, *cmdtest.LockedBuffer) {
+func listenerRigLog(t *testing.T, name string) (*logging.Logger, *logtest.Buffer) {
 	t.Helper()
-	lines := &cmdtest.LockedBuffer{}
+	lines := &logtest.Buffer{}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("%s log:\n%s", name, lines.String())
@@ -236,7 +236,7 @@ func listenerRigLog(t *testing.T, name string) (*logging.Logger, *cmdtest.Locked
 // exactly as the listener relays it, so a delivery is observed where the agent would receive it
 // rather than in a log line. It answers the delivery log, for a test that reads its lines, and
 // names the durable in d.consumer, as main does, for a test that reads what it acknowledged.
-func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func(*sessionRelays)) *cmdtest.LockedBuffer {
+func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func(*sessionRelays)) *logtest.Buffer {
 	t.Helper()
 	dedupeCache := dedupe.New(10 * time.Minute)
 	attemptCache := dedupe.New(5 * time.Minute)

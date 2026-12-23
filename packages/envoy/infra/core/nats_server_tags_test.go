@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // privateProjectsTagLines are the two lines core renders after the callout's ping lines with
@@ -104,7 +105,7 @@ func TestTheServerTagReachesTheAuthorizationRequest(t *testing.T) {
 // returns the server tags of the authorization request the server sent the service for it.
 func authorizationRequestTags(t *testing.T, private bool) jwt.TagList {
 	t.Helper()
-	serviceSeed, serviceKey := testnats.User(t)
+	serviceSeed, serviceKey := testnkeys.User(t)
 	issuer, err := nkeys.CreateAccount()
 	require.NoError(t, err)
 	issuerKey, err := issuer.PublicKey()

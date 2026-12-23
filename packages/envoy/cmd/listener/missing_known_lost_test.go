@@ -11,11 +11,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The known-session bucket deleted under a running listener, the one copied bucket a listener
@@ -58,7 +58,7 @@ func TestAKnownSessionBucketLostUnderARunningListenerIsNamedOnceAndFailsNoTick(t
 				t.Fatalf("delete the %s bucket under the running store: %v", row.bucket, err)
 			}
 
-			logs := &cmdtest.LockedBuffer{}
+			logs := &logtest.Buffer{}
 			logger := logging.NewWithWriter("test-machine", logs)
 			missing := &missingBuckets{}
 			for range 2 {

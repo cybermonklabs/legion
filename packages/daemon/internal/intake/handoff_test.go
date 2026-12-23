@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -54,7 +55,7 @@ func TestAHandoffIsAcknowledgedOnlyOnceTheLoopRecordedIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
-	run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(now))
+	run := productionRun(t, pool, &logtest.Buffer{}, clocktest.New(now))
 	consumer := handoffConsumerName(captureToken)
 	data := handoffJSON(t, captureToken, "ses_tester")
 	first := newDelivery(t, consumer, listenerwire.LegionHandoffSubject(captureToken, "ses_tester"), data, 41, now)
@@ -99,7 +100,7 @@ func TestAHandoffTheDaemonCannotTrustIsGivenUpAsUndecodable(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
-	run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(now))
+	run := productionRun(t, pool, &logtest.Buffer{}, clocktest.New(now))
 	consumer := handoffConsumerName(captureToken)
 	for i, row := range []struct {
 		name, session string
@@ -136,7 +137,7 @@ func TestAHandoffReachesTheLoopWhateverItsExpectsReply(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
-	run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(now))
+	run := productionRun(t, pool, &logtest.Buffer{}, clocktest.New(now))
 	for i, tc := range []struct {
 		expects listenerwire.ExpectsReply
 		wire    string
@@ -188,7 +189,7 @@ func TestAHandoffTheLoopAlwaysFailsOnIsGivenUpVisibly(t *testing.T) {
 	pool := migratedPool(t)
 	registerCaptureController(t, pool)
 	ctx := context.Background()
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	first := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	clock := clocktest.New(first)
 	run := productionRun(t, pool, logs, clock)
@@ -302,7 +303,7 @@ func TestAReplayedHandoffTheLoopDropsClosesAsNoFact(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := context.Background()
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
-	run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
+	run := boundRun(t, pool, &logtest.Buffer{}, clocktest.New(now))
 	consumer := handoffConsumerName(captureToken)
 	subject := listenerwire.LegionHandoffSubject(captureToken, "ses_tester")
 	data := handoffJSON(t, captureToken, "ses_tester")

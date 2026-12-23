@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 func init() {
@@ -335,7 +335,7 @@ func (k *keptServers) dump() string {
 	k.t.Helper()
 	program, err := exec.LookPath("pg_dump")
 	if err != nil {
-		testdb.SkipOutsideCI(k.t, "pg_dump is not on PATH, and this test dumps the database with it: install PostgreSQL 18's client (postgresql-client-18)")
+		testskip.SkipOutsideCI(k.t, "pg_dump is not on PATH, and this test dumps the database with it: install PostgreSQL 18's client (postgresql-client-18)")
 	}
 	path := filepath.Join(k.t.TempDir(), "dump")
 	if output, err := exec.Command(program, "--format=custom", "--file="+path, "--dbname="+k.database.Pool.Config().ConnString()).CombinedOutput(); err != nil {
@@ -351,7 +351,7 @@ func (k *keptServers) restore(path string) time.Time {
 	k.t.Helper()
 	program, err := exec.LookPath("pg_restore")
 	if err != nil {
-		testdb.SkipOutsideCI(k.t, "pg_restore is not on PATH, and this test restores the database with it: install PostgreSQL 18's client (postgresql-client-18)")
+		testskip.SkipOutsideCI(k.t, "pg_restore is not on PATH, and this test restores the database with it: install PostgreSQL 18's client (postgresql-client-18)")
 	}
 	output, err := exec.Command(program, "--clean", "--if-exists", "--dbname="+k.database.Pool.Config().ConnString(), path).CombinedOutput()
 	k.t.Logf("pg_restore --clean --if-exists: %v: %s", err, output)

@@ -12,6 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -289,7 +291,7 @@ func retiredNumberedConflictRole(t *testing.T, keep bool) string {
 	}
 	loadRetiredMachine(t, sup, token)
 	requireRetiredMachines(t, sup, keep)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	runner := &outbox{log: slog.New(slog.NewJSONHandler(logs, nil)), pool: pool, records: record.NewStore(), supervisor: sup,
 		project: "legion", now: time.Now}
 	payload := record.RoleMessage{Role: string(token), Conflict: &record.ConflictDelivery{Generation: 1, Phase: phase.Reviewing,

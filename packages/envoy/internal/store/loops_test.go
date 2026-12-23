@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // registryClockStart is where a fake clock a case hands the registry (WithClock, WithTimerClock),
@@ -136,7 +137,7 @@ func TestTheMarkerCollectorWaitsForItsScansHeldStopBeforeItEnds(t *testing.T) {
 		// The collector's ticks, its scan's idle bound and its retirement's drain run on a fake
 		// that nothing moves: the scan ends at the bucket's end, and the pass is the start's.
 		timers := clocktest.New(registryClockStart)
-		logs := &lockedBuffer{}
+		logs := &logtest.Buffer{}
 		registry := &Registry{
 			log:    slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 			now:    timers.Now,
@@ -181,7 +182,7 @@ func TestTheRoleClaimReaperWaitsForItsScansHeldStopBeforeItEnds(t *testing.T) {
 		// Released and closed whether the case passes or fails, as in the collector's case.
 		defer roles.end()
 		timers := clocktest.New(registryClockStart)
-		logs := &lockedBuffer{}
+		logs := &logtest.Buffer{}
 		registry := &Registry{
 			roleKV: roles.kv,
 			log:    slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),

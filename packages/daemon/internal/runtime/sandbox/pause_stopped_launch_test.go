@@ -31,6 +31,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -141,13 +143,13 @@ func failWorkspaceInit(g *rig, name string) {
 
 // withStoppedLaunch hands the runtime stops as its PauseStopCovers, has its log written as JSON to
 // logs, and has every fake launcher read the workspace and answer answer.
-func withStoppedLaunch(stops *pauseStops, logs *lockedLog, answer shimwire.WorkspaceWorkResult) []rigOption {
+func withStoppedLaunch(stops *pauseStops, logs *logtest.Buffer, answer shimwire.WorkspaceWorkResult) []rigOption {
 	return withStoppedLaunchOf(stops, logs, func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult { return answer })
 }
 
 // withStoppedLaunchOf is withStoppedLaunch with each launcher's answer made from the read it
 // answers (withWorkspaceReadOf).
-func withStoppedLaunchOf(stops *pauseStops, logs *lockedLog, answer func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult) []rigOption {
+func withStoppedLaunchOf(stops *pauseStops, logs *logtest.Buffer, answer func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult) []rigOption {
 	return []rigOption{withWorkspaceReadOf(answer), withOptions(func(o *Options) {
 		o.PauseStopCovers = stops.covers
 		o.Log = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -184,7 +186,7 @@ func readScopes(g *rig, tokens ...claim.Token) []bool {
 //     read, which names P's uid and the ordinary read and what it found.
 //   - No stop: the questions above, each answered no, the act's own reads, and no line of a covered
 //     pod.
-func wantStoppedRead(t *testing.T, g *rig, logs *lockedLog, stops *pauseStops, tc stoppedLaunchCase, issue, pod string, ordinary []bool, tokens ...claim.Token) {
+func wantStoppedRead(t *testing.T, g *rig, logs *logtest.Buffer, stops *pauseStops, tc stoppedLaunchCase, issue, pod string, ordinary []bool, tokens ...claim.Token) {
 	t.Helper()
 	asks := 1
 	if len(ordinary) > 0 && tc.stopAt != stopBefore {
@@ -313,7 +315,7 @@ func TestALaunchReplacesAPodAPauseStoppedARoleInForItsOwnReasonOnlyOverACleanRea
 			var stops pauseStops
 			var took tookLaunches
 			var recorded atomic.Int32
-			logs := &lockedLog{}
+			logs := &logtest.Buffer{}
 			g := newRig(t, nil, append(withStoppedLaunch(&stops, logs, tc.answer), withOptions(func(o *Options) {
 				o.LaunchTook = took.record
 				o.LaunchTakes = func(context.Context, runtime.TakenPod) error { recorded.Add(1); return nil }
@@ -392,7 +394,7 @@ func TestARelabelSuspendsAPodAPauseStoppedARoleInOnlyOverACleanReadOfEveryHead(t
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var stops pauseStops
-			logs := &lockedLog{}
+			logs := &logtest.Buffer{}
 			g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-old-tree", modeRunning, oldTree)},
 				withStoppedLaunch(&stops, logs, tc.answer)...)
 			g.eventually("the old tree's pod in the runtime's pod store", func() bool {
@@ -460,7 +462,7 @@ func TestALaunchKeepsAPodWhoseReplacementsRecordAPauseStopRefuses(t *testing.T) 
 			var stops pauseStops
 			var took tookLaunches
 			var recorded atomic.Int32
-			logs := &lockedLog{}
+			logs := &logtest.Buffer{}
 			g := newRig(t, nil, append(withStoppedLaunch(&stops, logs, oneCommitRead), withOptions(func(o *Options) {
 				o.LaunchTook = took.record
 				o.LaunchTakes = func(context.Context, runtime.TakenPod) error { recorded.Add(1); return tc.refusal }
@@ -507,7 +509,7 @@ func TestALaunchKeepsAPodWhoseReplacementsRecordAPauseStopRefuses(t *testing.T) 
 }
 
 // debugLog is a log written as JSON to logs from Debug up, so a test reads a keep's Debug line.
-func debugLog(logs *lockedLog) *slog.Logger {
+func debugLog(logs *logtest.Buffer) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
@@ -706,7 +708,7 @@ func TestALaunchKeepsAPodTheDaemonKeepsNowWithNoReadOfItsOwn(t *testing.T) {
 			t.Parallel()
 			stops := &stopAnswers{answers: tc.answers}
 			var recorded atomic.Int32
-			logs := &lockedLog{}
+			logs := &logtest.Buffer{}
 			act := tc.stage(t, []rigOption{withWorkspaceRead(unaffirmedRead), withOptions(func(o *Options) {
 				o.PauseStopCovers, o.PauseStopKept = stops.covers, stops.record
 				o.LaunchTakes = func(context.Context, runtime.TakenPod) error { recorded.Add(1); return nil }
@@ -774,7 +776,7 @@ func TestALaunchThatKeepsACoveredPodReadsItsDiskAgainOnlyOnceTheDaemonSaysItMayH
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			stops := &keptStops{}
-			logs := &lockedLog{}
+			logs := &logtest.Buffer{}
 			act := tc.stage(t, []rigOption{withWorkspaceRead(unbookmarkedRead), withOptions(func(o *Options) {
 				o.PauseStopCovers, o.PauseStopKept = stops.covers, stops.record
 				o.Log = debugLog(logs)

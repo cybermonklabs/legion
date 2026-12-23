@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/infra/eventstore"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const (
@@ -456,7 +456,7 @@ func TestConstructTakesTheEventStoreBackupBucketFromAnotherResource(t *testing.T
 // bucket; a bucket's name passes.
 func TestEventStoreRefusesAnInvalidBackupBucketOnceItResolves(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	for _, row := range []struct{ name, bucket, want string }{
 		{"an uppercase letter", "Example-Backups", `backup.bucket "Example-Backups" must be a Cloud Storage bucket's name`},
 		{"two characters", "ab", `backup.bucket "ab"`},

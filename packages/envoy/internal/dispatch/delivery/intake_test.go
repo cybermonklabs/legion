@@ -25,9 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -334,7 +334,7 @@ func streamLastSeq(t *testing.T, client *bus.Client) uint64 {
 // builds its intakes, which read their logger once they run.
 func captureIntakeLogs(t *testing.T) func() []map[string]any {
 	t.Helper()
-	var buffer lockedBuffer
+	var buffer logtest.Buffer
 	tuningFor(t).log = slog.New(slog.NewJSONHandler(&buffer, nil))
 	return func() []map[string]any { return loggedRecords(&buffer) }
 }
@@ -353,7 +353,7 @@ func captureTestLogs(t *testing.T) (logs func() []map[string]any, logger *slog.L
 
 // loggedRecords is every JSON record buffer holds, in the order written, skipping a line that does
 // not decode.
-func loggedRecords(buffer *lockedBuffer) []map[string]any {
+func loggedRecords(buffer *logtest.Buffer) []map[string]any {
 	var records []map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(buffer.String()), "\n") {
 		var record map[string]any
@@ -363,9 +363,6 @@ func loggedRecords(buffer *lockedBuffer) []map[string]any {
 	}
 	return records
 }
-
-// lockedBuffer is a buffer safe to write from one goroutine while another reads it.
-type lockedBuffer = logtest.Buffer
 
 // pathBaseForTest is the workflow file name a workflow subject carries, as intake derives it from
 // the configured workflow path.

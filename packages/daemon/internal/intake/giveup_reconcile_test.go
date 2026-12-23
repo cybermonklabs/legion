@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
@@ -47,7 +49,7 @@ func TestADispatchGiveUpTellsTheIssueReconcileItsIssueOnceItCommits(t *testing.T
 		t.Run(row.name, func(t *testing.T) {
 			var mu sync.Mutex
 			var told []string
-			run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
+			run := boundRun(t, pool, &logtest.Buffer{}, clocktest.New(now))
 			run.spec.DispatchGivenUp = func(issue string) {
 				mu.Lock()
 				defer mu.Unlock()
@@ -70,7 +72,7 @@ func TestADispatchGiveUpTellsTheIssueReconcileItsIssueOnceItCommits(t *testing.T
 		var told atomic.Int64
 		refusing := &failingRecordPool{TxPool: testpg.ForProject(pool)}
 		refusing.refuseNextCommit.Store(true)
-		run := boundRun(t, refusing, &lockedBuffer{}, clocktest.New(now))
+		run := boundRun(t, refusing, &logtest.Buffer{}, clocktest.New(now))
 		run.spec.DispatchGivenUp = func(string) { told.Add(1) }
 		delivery := newDelivery(t, dispatchConsumerName("CAPTURE"), "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t), 9104, now.Add(-time.Minute))
 		consumeDelivery(context.Background(), delivery, run, fails)
@@ -111,7 +113,7 @@ func TestTheDispatchConsumerCreatedPastAGapTellsTheDaemon(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			js, stream := testJetStream(t)
-			spec := consumerSpec(&lockedBuffer{})
+			spec := consumerSpec(&logtest.Buffer{})
 			if row.exists {
 				if _, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec); err != nil {
 					t.Fatalf("OpenConsumers before the counted open: %v", err)

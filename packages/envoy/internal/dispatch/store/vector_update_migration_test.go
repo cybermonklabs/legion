@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 // vectorUpdateVersion moves the extension vector to vectorUpdateTarget where the database holds an
@@ -67,7 +67,7 @@ func requireVectorTarget(t *testing.T, s *Store) {
 }
 
 // requireSuperuser skips the test where s's login is no superuser, and fails it on GitHub Actions,
-// whose login, postgres, is one (testdb.SkipOutsideCI). Only a superuser writes the system catalogs
+// whose login, postgres, is one (testskip.SkipOutsideCI). Only a superuser writes the system catalogs
 // these tests stage a database in, and runs a program on the server.
 func requireSuperuser(t *testing.T, s *Store) {
 	t.Helper()
@@ -76,7 +76,7 @@ func requireSuperuser(t *testing.T, s *Store) {
 		t.Fatalf("read whether the test login is a superuser: %v", err)
 	}
 	if !superuser {
-		testdb.SkipOutsideCI(t, "the test login is no superuser, and only one writes pg_extension and pg_description, as this test stages a database")
+		testskip.SkipOutsideCI(t, "the test login is no superuser, and only one writes pg_extension and pg_description, as this test stages a database")
 	}
 }
 
@@ -230,7 +230,7 @@ func TestTheVectorMigrationLeavesAVectorAnotherRoleOwns(t *testing.T) {
 	password := randomDatabaseSuffix(t)
 	if _, err := s.Pool.Exec(ctx, "create role "+login+" login password '"+password+"'"); err != nil {
 		if ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-			testdb.SkipOutsideCI(t, "the test server's login cannot create the login this test migrates as (it needs CREATEROLE or superuser): %v", err)
+			testskip.SkipOutsideCI(t, "the test server's login cannot create the login this test migrates as (it needs CREATEROLE or superuser): %v", err)
 		}
 		t.Fatalf("create the migrating login: %v", err)
 	}

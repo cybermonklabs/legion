@@ -85,8 +85,11 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/hosttool"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testtmp"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -95,7 +98,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -109,9 +111,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -424,7 +424,7 @@ func (r *roleProfileRun) startNATS() string {
 	bin := roleProfileEnv(t, rigNATSBinEnv)
 	logPath := filepath.Join(r.evidence, "nats.log")
 	log := evidenceFile(t, logPath)
-	output := &testlog.Buffer{}
+	output := &logtest.Buffer{}
 	cmd := exec.Command(bin, "-js", "-a", r.bind, "-p", "-1", "-sd", filepath.Join(r.work, "nats-store"))
 	cmd.Stdout = io.MultiWriter(log, output)
 	cmd.Stderr = cmd.Stdout

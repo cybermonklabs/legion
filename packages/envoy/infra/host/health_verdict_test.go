@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // healthResult is one read of a listener's /healthz: the HTTP code, and the status and error its

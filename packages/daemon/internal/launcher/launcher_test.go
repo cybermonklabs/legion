@@ -20,13 +20,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testtmp"
+
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -79,7 +80,7 @@ type rig struct {
 	// roleConn is the daemon end of the role's current connection, which accept replaces.
 	*roleConn
 	// stderr is what the launcher and its children wrote to Config.Stderr.
-	stderr *lockedBuffer
+	stderr *logtest.Buffer
 }
 
 // roleConn is the daemon end of one role's launcher connection: the frames it reads, the hello
@@ -92,9 +93,6 @@ type roleConn struct {
 	hello  shimwire.LauncherHello
 	latest shimwire.LauncherState
 }
-
-// lockedBuffer is a bytes.Buffer the launcher and its children can write while a test reads it.
-type lockedBuffer = testlog.Buffer
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
@@ -121,7 +119,7 @@ func newSessionRig(t *testing.T, cfg Config) *rig {
 	listener := listenForLauncher(t, token)
 	private := shortTempDir(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	g := &rig{t: t, listener: listener, private: private, cancel: cancel, result: make(chan error, 1), stderr: &lockedBuffer{}}
+	g := &rig{t: t, listener: listener, private: private, cancel: cancel, result: make(chan error, 1), stderr: &logtest.Buffer{}}
 	cfg.Connect, cfg.Token, cfg.Sandbox = "tcp://"+listener.Addr().String(), token, "legion-legion-legion-208"
 	cfg.Role, cfg.PodUID, cfg.PrivateDir, cfg.Stderr = "tester", "pod-1", g.private, g.stderr
 	go func() {
@@ -662,7 +660,7 @@ type fleet struct {
 	rolesDir, home, fixed string
 	cancel                context.CancelFunc
 	result                chan error
-	stderr                *lockedBuffer
+	stderr                *logtest.Buffer
 	conns                 map[string]*roleConn
 }
 
@@ -706,7 +704,7 @@ func newFleetDialedOf(t *testing.T, cfg Config, roles ...string) *fleet {
 	scratch := namespaceScratch(t, "")
 	f := &fleet{
 		t: t, rolesDir: filepath.Join(scratch, "roles"), home: filepath.Join(scratch, "home"),
-		fixed: filepath.Join(scratch, "fixed"), result: make(chan error, 1), stderr: &lockedBuffer{},
+		fixed: filepath.Join(scratch, "fixed"), result: make(chan error, 1), stderr: &logtest.Buffer{},
 		conns: map[string]*roleConn{}, tokens: map[string]string{},
 	}
 	for _, dir := range []string{f.home, filepath.Join(scratch, "home-mounts")} {
@@ -1059,7 +1057,7 @@ while :; do /bin/sleep 600 & wait; done
 // generation's first line starts a line of its own rather than finishing it (`fatalready`).
 func TestTheContainersLogKeepsEveryLineWholeAcrossGenerations(t *testing.T) {
 	t.Parallel()
-	out := &lockedBuffer{}
+	out := &logtest.Buffer{}
 	log := &roleLog{stdout: out, stderr: out}
 	_, own := log.writers("tester")
 	first, _ := log.writers("tester")
@@ -1111,7 +1109,7 @@ func TestALongRoleLineIsCutWhereTheURLRuleReadsEachURLWhole(t *testing.T) {
 	}} {
 		for _, size := range []int{4 << 10, 7, 1} {
 			t.Run(fmt.Sprintf("%s, in writes of %d bytes", tc.name, size), func(t *testing.T) {
-				out := &lockedBuffer{}
+				out := &logtest.Buffer{}
 				log := &roleLog{stdout: redact.Writer(out), stderr: redact.Writer(out)}
 				stdout, _ := log.writers("tester")
 				for chunk := range slices.Chunk([]byte(tc.line), size) {
@@ -1159,7 +1157,7 @@ func TestARoleInitThatFailsBeforeItsShimIsReportedAsASetupFailure(t *testing.T) 
 		{"the shim exited 1", 0, strconv.Itoa(1 << 8), shimwire.LauncherExit{Generation: 4, Code: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			out := &lockedBuffer{}
+			out := &logtest.Buffer{}
 			m := &manager{role: "tester", namespaced: true, log: &roleLog{stdout: out, stderr: out}, requests: map[string]request{}}
 			_, m.stderr = m.log.writers("tester")
 			stdout, stderr := m.log.writers("tester")

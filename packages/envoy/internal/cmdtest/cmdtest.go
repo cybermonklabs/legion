@@ -27,9 +27,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/goroutinetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/procgroup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -392,7 +392,7 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 // Process is a binary a test started, with its combined output.
 type Process struct {
 	Cmd    *exec.Cmd
-	Output *LockedBuffer
+	Output *logtest.Buffer
 	// Exited is closed once the process has exited, Cmd.ProcessState is set and the afterExit
 	// StartThen was given has returned.
 	Exited <-chan struct{}
@@ -420,7 +420,7 @@ func Start(t testing.TB, name string, cmd *exec.Cmd) *Process {
 func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Process {
 	t.Helper()
 	exited := make(chan struct{})
-	process := &Process{Cmd: cmd, Output: &LockedBuffer{}, Exited: exited, name: name}
+	process := &Process{Cmd: cmd, Output: &logtest.Buffer{}, Exited: exited, name: name}
 	cmd.Stdout, cmd.Stderr = process.Output, process.Output
 	// A process that leads a group of its own (procgroup.Leads) ends with that group, whose id is
 	// its pid, which names nothing else until the process is reaped. So the group is killed only
@@ -542,7 +542,7 @@ func (p *Process) Terminate(t testing.TB) time.Time {
 // reading is the output buffer itself, which only the failure copies.
 func (p *Process) WaitExit(t testing.TB, after string) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("%s to exit after %s", p.name, after), func() (*LockedBuffer, bool) {
+	testwait.Until(t, fmt.Sprintf("%s to exit after %s", p.name, after), func() (*logtest.Buffer, bool) {
 		select {
 		case <-p.Exited:
 			return p.Output, true
@@ -629,7 +629,3 @@ func (h *HeldPort) Pass(cmd *exec.Cmd, envName string) {
 	cmd.Env = append(cmd.Env, envName+"="+strconv.Itoa(3+len(cmd.ExtraFiles)))
 	cmd.ExtraFiles = append(cmd.ExtraFiles, h.file)
 }
-
-// LockedBuffer is a buffer a process's output, or a logger, writes from more than one goroutine
-// while a test reads it. Its body is logtest.Buffer's.
-type LockedBuffer = logtest.Buffer

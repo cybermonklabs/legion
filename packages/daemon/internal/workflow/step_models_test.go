@@ -15,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -22,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 const (
@@ -370,7 +371,7 @@ func TestAnEndKeepsALateCountOnlyForMissingFinalTotals(t *testing.T) {
 func TestAStaleLateCountIsDroppedWithALine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	logged := &testlog.Buffer{}
+	logged := &logtest.Buffer{}
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
 	const agent = "legion-legion-legion-208-planner"
 	stale := record.LateCount{Project: "LEGION", Issue: "LEGION-208",
@@ -429,7 +430,7 @@ func lateCountFixture() record.LateCount {
 func TestAStaleCountRecoversAfterItsCountTransactionRollsBack(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	logged := &testlog.Buffer{}
+	logged := &logtest.Buffer{}
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
 	count := lateCountFixture()
 	count.Spans = count.Spans[:1]
@@ -580,7 +581,7 @@ func TestALateCountKeepsItsOtherLaunchUntilItsFinalArrives(t *testing.T) {
 func TestAStaleCountReportsOnlyTheFinalTotalsStillMissing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	logged := &testlog.Buffer{}
+	logged := &logtest.Buffer{}
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
 	count := lateCountFixture()
 	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
@@ -619,7 +620,7 @@ func TestAStaleCountReportsOnlyTheFinalTotalsStillMissing(t *testing.T) {
 func TestALateCountUsesTheStoredFinalInsteadOfARepeatedFrame(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	logged := &testlog.Buffer{}
+	logged := &logtest.Buffer{}
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
 	count := lateCountFixture()
 	count.Spans, count.Awaits = count.Spans[:1], count.Awaits[:1]
@@ -687,7 +688,7 @@ func TestALateCountUsesTheFinalsSetModel(t *testing.T) {
 func TestAnUncountableLateFinalIsNotDroppedSilently(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	logged := &testlog.Buffer{}
+	logged := &logtest.Buffer{}
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
 	count := lateCountFixture()
 	count.Spans, count.Awaits = count.Spans[:1], count.Awaits[:1]
@@ -746,7 +747,7 @@ func TestACountPassRecoversAnUnrelatedStoredFinal(t *testing.T) {
 func TestAStartOfALateCountDropsAndReportsAnEarlierStaleCount(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	logged := &testlog.Buffer{}
+	logged := &logtest.Buffer{}
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
 	engine.cfg.ReadTotals = func(context.Context, []claim.Token) (FactReads, FactPendingFinals) { return nil, nil }
 	stale := lateCountFixture()
@@ -790,7 +791,7 @@ func TestAStartOfALateCountDropsAndReportsAnEarlierStaleCount(t *testing.T) {
 func TestAStaleCountWithUncountableStoredFinalIsReported(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	logged := &testlog.Buffer{}
+	logged := &logtest.Buffer{}
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
 	count := lateCountFixture()
 	count.Spans, count.Awaits = count.Spans[:1], count.Awaits[:1]

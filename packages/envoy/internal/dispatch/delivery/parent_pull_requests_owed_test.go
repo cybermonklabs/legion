@@ -15,11 +15,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // pullRequestMovesOwedMigration is the migration that makes pull_request_moves_owed, the trigger
@@ -316,7 +317,7 @@ func TestAWriteThatOwesTheMoveDuringItsReadStands(t *testing.T) {
 	servePulls(t, fake, &parentReads{}, map[string]map[string]any{
 		parentRepo + "#59": parentPullJSON(59, "the work", "legion/work", fmt.Sprintf("%040x", 59), "open"),
 	})
-	var buffer lockedBuffer
+	var buffer logtest.Buffer
 	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
 

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // repairBase is the moment the clock of every registry these tests open starts at, and so the
@@ -41,7 +42,7 @@ type repairRig struct {
 	waits     *kvwatchtest.Waits
 	roles     natsgo.KeyValue
 	interests natsgo.KeyValue
-	logs      *lockedBuffer
+	logs      *logtest.Buffer
 }
 
 // newRepairRig opens the rig's registry at repairBase, over a role bucket seed has written to when

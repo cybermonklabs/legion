@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -85,7 +87,7 @@ type basisSeedRow struct {
 func runBasisSeedRow(t *testing.T, row basisSeedRow) []string {
 	t.Helper()
 	rig := newBasisSeedRig(t)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	rig.runner.log = slog.New(slog.NewJSONHandler(logs, nil))
 	basis := basisSeedBasis(row.waits)
 	putOutboxGate(t, rig.pool, rig.records, record.PendOnBasis(record.DesignGate{Issue: basisSeedRoot, ArtifactID: basisSeedRootDoc, LatestVersion: 4}, basis, "ask-100"))

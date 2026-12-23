@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestDeadLetterVectors(t *testing.T) {
@@ -194,9 +195,9 @@ func TestDeadLetterGrantPatternsRefuseTheOtherForm(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sessionSeed, sessionPublic := testnats.User(t)
-	roleSeed, rolePublic := testnats.User(t)
-	watcherSeed, watcherPublic := testnats.User(t)
+	sessionSeed, sessionPublic := testnkeys.User(t)
+	roleSeed, rolePublic := testnkeys.User(t)
+	watcherSeed, watcherPublic := testnkeys.User(t)
 	grant := func(pattern string) string { return fmt.Sprintf("{ publish: { allow: [%q] } }", pattern) }
 	_, uri := testnats.StartNkeyUsers(t,
 		testnats.NkeyUser{Public: sessionPublic, Permissions: grant(sessionPattern)},

@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -77,7 +79,7 @@ func newPackClone(t *testing.T) *packClone {
 
 // sweep is the clone's sweep (lockClone.sweep) with the cover laid out for it, which the pack's
 // namespace is built over, as the launcher's own is built over the cover of its roles.
-func (c *packClone) sweep(log *lockedBuffer, proc string) *gitLockSweep {
+func (c *packClone) sweep(log *logtest.Buffer, proc string) *gitLockSweep {
 	c.t.Helper()
 	s := c.lockClone.sweep(log, proc)
 	s.cover = c.cover
@@ -149,7 +151,7 @@ func (c *packClone) listing() string {
 }
 
 // requireLoose fails the row unless refs/jj holds n loose refs.
-func (c *packClone) requireLoose(log *lockedBuffer, n int) {
+func (c *packClone) requireLoose(log *logtest.Buffer, n int) {
 	c.t.Helper()
 	if loose := c.looseJJ(); len(loose) != n {
 		c.t.Fatalf("refs/jj holds %d loose refs, want %d: %v; the sweep's log:\n%s", len(loose), n, loose, log.String())
@@ -157,7 +159,7 @@ func (c *packClone) requireLoose(log *lockedBuffer, n int) {
 }
 
 // requireListing fails the row unless every ref is where before had it.
-func (c *packClone) requireListing(log *lockedBuffer, before string) {
+func (c *packClone) requireListing(log *logtest.Buffer, before string) {
 	c.t.Helper()
 	if after := c.listing(); after != before {
 		c.t.Fatalf("the refs moved:\nbefore:\n%s\nafter:\n%s\nthe sweep's log:\n%s", before, after, log.String())
@@ -166,7 +168,7 @@ func (c *packClone) requireListing(log *lockedBuffer, before string) {
 
 // requireLineStarting fails the row unless the log holds a line that begins with prefix, for a line
 // whose end carries a duration the row cannot know.
-func requireLineStarting(t *testing.T, log *lockedBuffer, prefix string) {
+func requireLineStarting(t *testing.T, log *logtest.Buffer, prefix string) {
 	t.Helper()
 	if countLinesStarting(log, prefix) == 0 {
 		t.Fatalf("the log holds no line beginning %q; it holds:\n%s", prefix, log.String())
@@ -174,7 +176,7 @@ func requireLineStarting(t *testing.T, log *lockedBuffer, prefix string) {
 }
 
 // countLinesStarting is how many lines of the log begin with prefix.
-func countLinesStarting(log *lockedBuffer, prefix string) int {
+func countLinesStarting(log *logtest.Buffer, prefix string) int {
 	count := 0
 	for _, line := range strings.Split(log.String(), "\n") {
 		if strings.HasPrefix(line, prefix) {
@@ -214,7 +216,7 @@ func recordingGit(t *testing.T) (git, started string) {
 }
 
 // requireNoStart fails the row when the recording stand-in was started.
-func requireNoStart(t *testing.T, started string, log *lockedBuffer) {
+func requireNoStart(t *testing.T, started string, log *logtest.Buffer) {
 	t.Helper()
 	body, err := os.ReadFile(started)
 	if !errors.Is(err, fs.ErrNotExist) {
@@ -371,7 +373,7 @@ func TestRefPack(t *testing.T) {
 		others := []string{"refs/heads/one", "refs/heads/two", "refs/heads/three", "refs/tags/v1"}
 		c.writeRefs(append(keepRefs("k", 10), others...)...)
 		before := c.listing()
-		log := &lockedBuffer{}
+		log := &logtest.Buffer{}
 		s := c.sweep(log, procRoot(t, os.Getpid()))
 		s.pass(context.Background(), true)
 		c.requireLoose(log, 0)
@@ -402,7 +404,7 @@ func TestRefPack(t *testing.T) {
 			t.Fatal(err)
 		}
 		git, started := recordingGit(t)
-		log := &lockedBuffer{}
+		log := &logtest.Buffer{}
 		s := c.sweep(log, procRoot(t, os.Getpid()))
 		s.git = git
 		s.pass(context.Background(), false)
@@ -450,7 +452,7 @@ func TestRefPack(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer held.Close()
-		log := &lockedBuffer{}
+		log := &logtest.Buffer{}
 		s := c.sweep(log, procRoot(t, os.Getpid()))
 		s.pass(context.Background(), true)
 		requireKept(t, log, lock, "a process of the container holds it open")
@@ -496,7 +498,7 @@ func TestRefPack(t *testing.T) {
 			before := c.listing()
 			dir := namespaceScratch(t, "")
 			term, ready := filepath.Join(dir, "term"), filepath.Join(dir, "ready")
-			log := &lockedBuffer{}
+			log := &logtest.Buffer{}
 			s := c.sweep(log, procRoot(t, os.Getpid()))
 			s.git = ignoresTerm(t, term, ready)
 			bound := newStandInBound()
@@ -531,7 +533,7 @@ func TestRefPack(t *testing.T) {
 			c.writeRefs(keepRefs("k", 64)...)
 			dir := namespaceScratch(t, "")
 			term, ready := filepath.Join(dir, "term"), filepath.Join(dir, "ready")
-			log := &lockedBuffer{}
+			log := &logtest.Buffer{}
 			s := c.sweep(log, procRoot(t, os.Getpid()))
 			s.git = ignoresTerm(t, term, ready)
 			bound := newStandInBound()
@@ -562,7 +564,7 @@ func TestRefPack(t *testing.T) {
 		c.writeRefs(keepRefs("k", 10)...)
 		before := c.listing()
 		ready := filepath.Join(namespaceScratch(t, ""), "ready")
-		log := &lockedBuffer{}
+		log := &logtest.Buffer{}
 		s := c.sweep(log, procRoot(t, os.Getpid()))
 		s.interval = time.Hour
 		// The first pass's rule removes what no process holds at once; a recheck of an hour
@@ -611,7 +613,7 @@ func TestRefPack(t *testing.T) {
 			t.Parallel()
 			c := newPackClone(t)
 			left := c.lock("packed-refs.new", "", time.Second)
-			log := &lockedBuffer{}
+			log := &logtest.Buffer{}
 			c.sweep(log, procRoot(t, os.Getpid())).pass(context.Background(), true)
 			requireRemoved(t, log, left)
 		})
@@ -619,7 +621,7 @@ func TestRefPack(t *testing.T) {
 			t.Parallel()
 			c := newPackClone(t)
 			left := c.lock("packed-refs.new", "", time.Second)
-			log := &lockedBuffer{}
+			log := &logtest.Buffer{}
 			s := c.sweep(log, procRoot(t, os.Getpid()))
 			s.pass(context.Background(), false)
 			requireKept(t, log, left, "it is younger than the "+gitLockGuard.String()+" guard")
@@ -639,7 +641,7 @@ func TestRefPack(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer held.Close()
-			log := &lockedBuffer{}
+			log := &logtest.Buffer{}
 			c.sweep(log, procRoot(t, os.Getpid())).pass(context.Background(), true)
 			requireKept(t, log, left, "a process of the container holds it open")
 		})
@@ -652,7 +654,7 @@ func TestRefPackFirstPassWithNothingLooseStartsNoGit(t *testing.T) {
 	t.Parallel()
 	c := newPackClone(t)
 	git, started := recordingGit(t)
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	s := c.sweep(log, procRoot(t, os.Getpid()))
 	s.git = git
 	s.pass(context.Background(), true)
@@ -668,7 +670,7 @@ func TestRefPackReportsEachFailedPack(t *testing.T) {
 	t.Parallel()
 	c := newPackClone(t)
 	c.writeRefs(keepRefs("k", 64)...)
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	s := c.sweep(log, procRoot(t, os.Getpid()))
 	s.git = standInGit(t, "printf 'a pack that fails\\n' >&2\nexit 3\n")
 	s.pass(context.Background(), false)
@@ -735,7 +737,7 @@ func (r *roleDelete) prepared(t *testing.T) {
 
 // requireCommits fails the row where the sweep's pass removed the role's lock, or where the role's
 // commit after it fails or leaves the ref it deleted.
-func (r *roleDelete) requireCommits(t *testing.T, log *lockedBuffer) {
+func (r *roleDelete) requireCommits(t *testing.T, log *logtest.Buffer) {
 	t.Helper()
 	if swept(r.lock) || strings.Contains(log.String(), "removed the git lock "+strconv.Quote(r.lock)+",") {
 		t.Fatalf("the sweep removed the role's packed-refs.lock after the stopped pack; the log:\n%s", log.String())
@@ -765,7 +767,7 @@ func TestRefPackLeavesARolesPackedRefsLockAfterTheStoppedPackCommitted(t *testin
 	c.run.Run(c.clone, "git", "pack-refs", "--all")
 	c.writeRefs(keepRefs("k", 64)...)
 	ready := filepath.Join(namespaceScratch(t, ""), "ready")
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	s := c.sweep(log, procRoot(t))
 	// Its commit (packed-refs.new renamed over packed-refs) and its unlock, then a wait to be
 	// stopped that ignores SIGTERM: the pack killed in its prune phase by the stop's SIGKILL.
@@ -795,7 +797,7 @@ func TestRefPackLeavesARolesPackedRefsLockAfterTheStoppedPackDiedByTerm(t *testi
 	c.run.Run(c.clone, "git", "pack-refs", "--all")
 	c.writeRefs(keepRefs("k", 64)...)
 	ready := filepath.Join(namespaceScratch(t, ""), "ready")
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	s := c.sweep(log, procRoot(t))
 	// Its packed-refs.lock and a prune lock under refs/jj, then a wait to be stopped. Its TERM trap
 	// is git's handler: it removes packed-refs.lock, and the stand-in then dies by SIGTERM at once.
@@ -847,7 +849,7 @@ func TestRefPackRemovesItsLockLeftBetweenItsCommitAndItsUnlock(t *testing.T) {
 	c := newPackClone(t)
 	c.writeRefs(keepRefs("k", 64)...)
 	ready := filepath.Join(namespaceScratch(t, ""), "ready")
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	s := c.sweep(log, procRoot(t, os.Getpid()))
 	// The lock's mtime is set a second back, still after the pack's start less the sweep's
 	// margin, so packed-refs, written after it, is newer than it on any file clock. It ignores
@@ -872,7 +874,7 @@ func TestRefPackLeavesALockOlderThanItsStartToTheGuard(t *testing.T) {
 	c.writeRefs(keepRefs("k", 64)...)
 	older := c.lock("packed-refs.lock", "", 5*time.Minute)
 	ready := filepath.Join(namespaceScratch(t, ""), "ready")
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	s := c.sweep(log, procRoot(t, os.Getpid()))
 	s.git = standInGit(t, "trap '' TERM\n: > .git/packed-refs.new\n: > "+shellprefix.Literal(ready)+"\n"+waitForever)
 	bound := newStandInBound()
@@ -895,7 +897,7 @@ func TestRefPackCleansUpAfterADeathItDidNotCause(t *testing.T) {
 	c := newPackClone(t)
 	c.writeRefs(keepRefs("k", 64)...)
 	before := c.listing()
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	s := c.sweep(log, procRoot(t, os.Getpid()))
 	s.git = standInGit(t, leaveFiles(filepath.Join(namespaceScratch(t, ""), "ready"))+"kill -KILL $$\n")
 	s.pass(context.Background(), false)
@@ -917,7 +919,7 @@ func TestRefPackCleansUpAfterACrash(t *testing.T) {
 	c := newPackClone(t)
 	c.writeRefs(keepRefs("k", 64)...)
 	before := c.listing()
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	s := c.sweep(log, procRoot(t, os.Getpid()))
 	// ulimit -c 0 keeps a core file out of the clone, the stand-in's working directory.
 	s.git = standInGit(t, leaveFiles(filepath.Join(namespaceScratch(t, ""), "ready"))+"ulimit -c 0\nkill -ABRT $$\n")
@@ -945,7 +947,7 @@ func TestRefPackRemovesNothingWhenItCannotReadProc(t *testing.T) {
 	t.Parallel()
 	c := newPackClone(t)
 	c.writeRefs(keepRefs("k", 64)...)
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	s := c.sweep(log, filepath.Join(t.TempDir(), "no-proc"))
 	s.git = standInGit(t, leaveFiles(filepath.Join(namespaceScratch(t, ""), "ready"))+"kill -KILL $$\n")
 	s.pass(context.Background(), false)
@@ -968,7 +970,7 @@ func TestRefPackCleanupRemovesNothingWhereTheLayoutGuardRefuses(t *testing.T) {
 	t.Parallel()
 	c := newPackClone(t)
 	c.writeRefs(keepRefs("k", 64)...)
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	s := c.sweep(log, procRoot(t, os.Getpid()))
 	away := filepath.Join(namespaceScratch(t, ""), "away")
 	link := filepath.Join(c.gitDir, "refs", "jj")
@@ -996,7 +998,7 @@ func TestRefPackStoppedByTheContainersEndCleansUpInThatPass(t *testing.T) {
 	c := newPackClone(t)
 	c.writeRefs(keepRefs("k", 64)...)
 	ready := filepath.Join(namespaceScratch(t, ""), "ready")
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	s := c.sweep(log, procRoot(t, os.Getpid()))
 	s.git = standInGit(t, "trap '' TERM\n"+leaveFiles(ready)+waitForever)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1062,7 +1064,7 @@ func TestAMicroVMLaunchersPackEndsEveryProcessItsGitStarted(t *testing.T) {
 		c := newPackClone(t)
 		c.writeRefs(keepRefs("k", 10)...)
 		before := c.listing()
-		log := &lockedBuffer{}
+		log := &logtest.Buffer{}
 		s := c.sweep(log, "/proc")
 		s.microVM = true
 		s.pass(context.Background(), true)
@@ -1089,7 +1091,7 @@ func TestAMicroVMLaunchersPackEndsEveryProcessItsGitStarted(t *testing.T) {
 				shellprefix.Literal(filepath.Join(dir, "planted")), marker.name, shellprefix.Literal(report))
 		}
 		c.writeRefs(keepRefs("l", 64)...)
-		log := &lockedBuffer{}
+		log := &logtest.Buffer{}
 		s := c.sweep(log, "/proc")
 		s.microVM = true
 		self, started := stopMicroVMStandIn(t, s, probe.String())
@@ -1131,7 +1133,7 @@ func TestAMicroVMLaunchersPackEndsEveryProcessItsGitStarted(t *testing.T) {
 		}
 		c := newPackClone(t)
 		c.writeRefs(keepRefs("l", 64)...)
-		log := &lockedBuffer{}
+		log := &logtest.Buffer{}
 		s := c.sweep(log, "/proc")
 		s.microVM = true
 		s.sweepNamespace = func(*os.File) error { return nil }
@@ -1174,7 +1176,7 @@ func stopMicroVMStandIn(t *testing.T, s *gitLockSweep, probe string) (self, star
 }
 
 // standInPid is the pid a stand-in wrote to file, failing the row where it wrote none.
-func standInPid(t *testing.T, log *lockedBuffer, file string) int {
+func standInPid(t *testing.T, log *logtest.Buffer, file string) int {
 	t.Helper()
 	body, err := os.ReadFile(file)
 	if err != nil {
@@ -1196,7 +1198,7 @@ func TestRefPackThatCouldNotStartCountsAsFailed(t *testing.T) {
 		c := newPackClone(t)
 		c.writeRefs(keepRefs("k", 10)...)
 		git, started := recordingGit(t)
-		log := &lockedBuffer{}
+		log := &logtest.Buffer{}
 		s := c.sweep(log, procRoot(t, os.Getpid()))
 		s.interval, s.firstBound, s.git = time.Hour, 0, git
 		ctx, cancel := context.WithCancel(context.Background())
@@ -1219,7 +1221,7 @@ func TestRefPackThatCouldNotStartCountsAsFailed(t *testing.T) {
 		t.Parallel()
 		c := newPackClone(t)
 		c.writeRefs(keepRefs("k", 10)...)
-		log := &lockedBuffer{}
+		log := &logtest.Buffer{}
 		s := c.sweep(log, procRoot(t, os.Getpid()))
 		s.git = filepath.Join(t.TempDir(), "no-git")
 		s.pass(context.Background(), true)
@@ -1238,7 +1240,7 @@ func TestRefPackKeepsARefNamedPackedRefsNew(t *testing.T) {
 	c := newPackClone(t)
 	c.writeRefs("refs/heads/packed-refs.new")
 	ref := filepath.Join(c.gitDir, "refs", "heads", "packed-refs.new")
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	s := c.sweep(log, procRoot(t, os.Getpid()))
 	locks, _, err := workspace.GitLocksOf(s.ws)
 	if err != nil {
@@ -1271,7 +1273,7 @@ func TestRefPackNoPackWhereTheLayoutGuardRefuses(t *testing.T) {
 			c := newPackClone(t)
 			c.writeRefs(keepRefs("k", 30)...)
 			git, started := recordingGit(t)
-			log := &lockedBuffer{}
+			log := &logtest.Buffer{}
 			s := c.sweep(log, procRoot(t, os.Getpid()))
 			s.git = git
 			moved := c.gitDir + "-moved"
@@ -1323,7 +1325,7 @@ func TestRefPackCountFollowsNoLink(t *testing.T) {
 		t.Run(fmt.Sprintf("%d keep refs through the link", n), func(t *testing.T) {
 			c := newPackClone(t)
 			git, started := recordingGit(t)
-			log := &lockedBuffer{}
+			log := &logtest.Buffer{}
 			s := c.sweep(log, procRoot(t, os.Getpid()))
 			s.git = git
 			refs := filepath.Join(c.gitDir, "refs")
@@ -1382,7 +1384,7 @@ func TestRefPackGuardFollowsNoLink(t *testing.T) {
 				t.Run("a link to "+target, func(t *testing.T) {
 					c := newPackClone(t)
 					git, started := recordingGit(t)
-					log := &lockedBuffer{}
+					log := &logtest.Buffer{}
 					s := c.sweep(log, procRoot(t, os.Getpid()))
 					s.git = git
 					link := filepath.Join(c.gitDir, filepath.FromSlash(name))
@@ -1441,7 +1443,7 @@ func TestRefPackGuardFollowsNoLink(t *testing.T) {
 					t.Parallel()
 					c := newPackClone(t)
 					git, started := recordingGit(t)
-					log := &lockedBuffer{}
+					log := &logtest.Buffer{}
 					s := c.sweep(log, procRoot(t, os.Getpid()))
 					s.git = git
 					at := filepath.Join(c.gitDir, filepath.FromSlash(name))
@@ -1547,7 +1549,7 @@ func TestRefPackFollowsNoLink(t *testing.T) {
 				c.writeRefs(keepRefs("k", 64)...)
 				c.splitObjects()
 				git, started := recordingRealGit(t, realGit)
-				log := &lockedBuffer{}
+				log := &logtest.Buffer{}
 				s := c.sweep(log, procRoot(t, os.Getpid()))
 				s.git, s.interval, s.firstBound = git, time.Hour, followBound
 				bound := newStandInBound()
@@ -1743,7 +1745,7 @@ func recordingRealGit(t *testing.T, git string) (string, string) {
 }
 
 // lineHolding says one line of the log holds each of words.
-func lineHolding(log *lockedBuffer, words ...string) bool {
+func lineHolding(log *logtest.Buffer, words ...string) bool {
 	for _, line := range strings.Split(log.String(), "\n") {
 		if !slices.ContainsFunc(words, func(word string) bool { return !strings.Contains(line, word) }) {
 			return true
@@ -1762,7 +1764,7 @@ func TestRefPackKeepsRefsJJKeepWithItsDotFile(t *testing.T) {
 	t.Parallel()
 	c := newPackClone(t)
 	c.writeRefs(keepRefs("k", 10)...)
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	s := c.sweep(log, procRoot(t, os.Getpid()))
 	s.pass(context.Background(), true)
 	c.requireLoose(log, 0)
@@ -1799,7 +1801,7 @@ func TestRefPackWritesAnUnchangedCountOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	s := c.sweep(log, procRoot(t, os.Getpid()))
 	s.pass(context.Background(), false)
 	s.pass(context.Background(), false)
@@ -1921,7 +1923,7 @@ func TestRefPackReadsNoFileOfARole(t *testing.T) {
 				marker := markers[markerIndex]
 				before := fixturegit.Snapshot(t, filepath.Dir(marker.path))
 				git, started, said := recordingSaidGit(t, realGit)
-				log := &lockedBuffer{}
+				log := &logtest.Buffer{}
 				s := c.sweep(log, procRoot(t, os.Getpid()))
 				s.git = git
 				bound := newStandInBound()
@@ -1977,7 +1979,7 @@ func TestRefPackReadsNoFileOfARole(t *testing.T) {
 			fmt.Fprintf(&script, "if umount %s 2>/dev/null; then echo \"unmounted-%s\"; cat %s 2>&1; fi\n", shellprefix.Literal(marker.root), marker.name, shellprefix.Literal(marker.path))
 		}
 		script.WriteString("exit 3\n")
-		log := &lockedBuffer{}
+		log := &logtest.Buffer{}
 		s := c.sweep(log, procRoot(t, os.Getpid()))
 		s.git = standInGit(t, script.String())
 		bound := newStandInBound()

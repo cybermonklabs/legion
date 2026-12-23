@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -54,7 +56,7 @@ func TestTheBackfillUnderAPaneUserPassesWhatAPaneLeftBelowTheClones(t *testing.T
 				entered, _ := entry.leave(t, workspace.CloneRoot(state))
 				github := newNamedGitHub(t, map[string]string{"acme/widgets": "Acme/Widgets@main"})
 				client := &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-301", ResolvedRepo: "acme/widgets"}}}
-				var logs syncBuffer
+				var logs logtest.Buffer
 				acts := newPaneActs(nil, nil, "")
 				if paneUser {
 					acts = newPaneActs(paneUserOf(t, rigPaneUser, &paneUserSwitch{}), nil, "")

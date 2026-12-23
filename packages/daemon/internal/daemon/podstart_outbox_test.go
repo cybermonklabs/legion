@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -22,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -45,8 +46,8 @@ const waitsAtGateLine = "supervise: the launch waits for its issue pod's start"
 // (stillClock): a load the gate holds ends neither at its settle nor at its bound while the test
 // runs. It answers the JSON log the machines write, each line naming its claim. It is set before
 // any machine is made, since a machine takes the deps it is made with.
-func podGated(sup *supervisor) *testlog.Buffer {
-	logs := &testlog.Buffer{}
+func podGated(sup *supervisor) *logtest.Buffer {
+	logs := &logtest.Buffer{}
 	sup.deps.PodStarts = supervise.NewPodStarts(sup.deps.Clock)
 	sup.deps.Log = slog.New(slog.NewJSONHandler(logs, nil))
 	return logs
@@ -100,7 +101,7 @@ func loadingPair(t *testing.T, sup *supervisor, waiting supervise.ClaimState) po
 // written once, and its process asked of no runtime. The resume is asked on a goroutine of its own
 // and answered within podStopBound (actsPromptly), so a decision that waits at the gate fails the
 // test there rather than holding it until go test's own deadline.
-func parkedBehindALoad(t *testing.T, sup *supervisor, rt *fake.Runtime, logs *testlog.Buffer) podPair {
+func parkedBehindALoad(t *testing.T, sup *supervisor, rt *fake.Runtime, logs *logtest.Buffer) podPair {
 	t.Helper()
 	p := loadingPair(t, sup, supervise.StateSuspended)
 	resumed := make(chan error, 1)
@@ -124,7 +125,7 @@ func parkedBehindALoad(t *testing.T, sup *supervisor, rt *fake.Runtime, logs *te
 
 // testerLines is how many lines of the machines' log whose message starts with msg name the
 // tester's claim.
-func (p podPair) testerLines(t *testing.T, logs *testlog.Buffer, msg string) int {
+func (p podPair) testerLines(t *testing.T, logs *logtest.Buffer, msg string) int {
 	t.Helper()
 	n := 0
 	for _, line := range loggedMessages(t, logs.String(), msg) {
@@ -137,7 +138,7 @@ func (p podPair) testerLines(t *testing.T, logs *testlog.Buffer, msg string) int
 
 // wantStopped is wantNeverStarted with the tester's start taken out of the pod's gate, which its
 // launch writes once.
-func (p podPair) wantStopped(t *testing.T, rt *fake.Runtime, logs *testlog.Buffer, state supervise.ClaimState, by supervise.SuspendSource) {
+func (p podPair) wantStopped(t *testing.T, rt *fake.Runtime, logs *logtest.Buffer, state supervise.ClaimState, by supervise.SuspendSource) {
 	t.Helper()
 	p.wantNeverStarted(t, rt, state, by)
 	if cut := p.testerLines(t, logs, cutShortLine); cut != 1 {
@@ -190,7 +191,7 @@ type podStopRig struct {
 	sup    *supervisor
 	runner *outbox
 	rt     *fake.Runtime
-	logs   *testlog.Buffer
+	logs   *logtest.Buffer
 }
 
 func newPodStopRig(t *testing.T, issue record.Issue, tree bool) *podStopRig {

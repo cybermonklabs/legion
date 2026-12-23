@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const copyRetryRawTopic = "notifications.github.scrubbed-login-2.Hello-World.ci.workflow_job.completed"
@@ -42,7 +43,7 @@ func (p shortCICopyLifetime) PublishStoredEachWithin(ctx context.Context, item c
 
 func TestCICopyReceiptRefusalCanResumeAfterRawExpiry(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	user := testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: []string{">"}, Deny: []string{copyRetryReceiptTopic}},
 		Subscribe: testnats.GrantRules{Allow: []string{">"}},

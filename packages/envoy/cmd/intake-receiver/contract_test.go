@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 	"github.com/stretchr/testify/require"
 )
 
@@ -36,7 +37,7 @@ func TestTheBuiltReceiverStoresBeforeItAnswersAndRefusesUnderBackpressure(t *tes
 		"slack malformed", "slack null", "slack malformed bad signature", "slack null bad signature",
 	} {
 		t.Run(row, func(t *testing.T) {
-			seed, publicKey := testnats.User(t)
+			seed, publicKey := testnkeys.User(t)
 			grant := natsgrant.IntakeReceiver()
 			server := testnats.StartGranted(t, testnats.GrantedUser{Public: publicKey, Grant: testnats.Grant{
 				Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},

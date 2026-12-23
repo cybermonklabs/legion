@@ -153,8 +153,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // Case is a command line's commands and how its binary reaches a server, as Conformance checks

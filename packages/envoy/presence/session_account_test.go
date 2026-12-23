@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // sessionContext is the context of ses_a whose native position key the session's user may write.
@@ -81,8 +82,8 @@ type sessionAccounts struct {
 // startSessionAccounts starts the server of sessionAccounts and makes its connections.
 func startSessionAccounts(t *testing.T) *sessionAccounts {
 	t.Helper()
-	_, adminKey := testnats.User(t)
-	sessionSeed, sessionKey := testnats.User(t)
+	_, adminKey := testnkeys.User(t)
+	sessionSeed, sessionKey := testnkeys.User(t)
 	_, url := testnats.StartConfig(t, sessionAccountsConfig(adminKey, sessionKey, sessionPublish(t)), nil, true)
 	store := testnats.Connect(t, url)
 	t.Cleanup(store.Close)

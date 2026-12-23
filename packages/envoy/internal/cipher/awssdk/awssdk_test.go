@@ -11,7 +11,7 @@ import (
 	smithylogging "github.com/aws/smithy-go/logging"
 
 	"github.com/sjawhar/envoy/internal/cipher/awssdk"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // TestLoadConfigLogsThroughTheBrokersLogger: the AWS configuration the broker loads writes the

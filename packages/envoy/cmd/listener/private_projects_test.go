@@ -26,12 +26,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const (
@@ -705,9 +706,9 @@ func TestASendToAPrivateProjectsSessionIsRefusedToATokenThatDoesNotNameIt(t *tes
 // while a refused read is unknown. A synced listing gives its keys. A static user reads no bucket.
 func TestWhatTheCopyReadsFromEachBucketAHubCanHold(t *testing.T) {
 	t.Parallel()
-	writerSeed, writerPublic := testnats.User(t)
-	staticSeed, staticPublic := testnats.User(t)
-	calloutSeed, calloutPublic := testnats.User(t)
+	writerSeed, writerPublic := testnkeys.User(t)
+	staticSeed, staticPublic := testnkeys.User(t)
+	calloutSeed, calloutPublic := testnkeys.User(t)
 	static := natsgrant.Listener("private-reader")
 	callout := natsgrant.Listener("private-reader")
 	callout.Publish = append(callout.Publish, natsgrant.PrivateProjectsRead()...)

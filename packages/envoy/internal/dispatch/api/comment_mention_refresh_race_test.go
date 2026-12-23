@@ -16,9 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // A refresh whose statement has committed but whose result is not yet recorded loses to a keyed
@@ -640,7 +640,7 @@ func TestAHandOffAfterTheRetryCheckIsNotDropped(t *testing.T) {
 					sender.enqueue(context.Background(), handOff)
 				}
 			}
-			logs := &storetest.LockedLog{}
+			logs := &logtest.Buffer{}
 			logger := slog.New(logHook{next: slog.NewTextHandler(logs, nil), hook: func(r slog.Record) {
 				if tc.atLog && strings.Contains(r.Message, "waits behind an earlier event") {
 					doHandOff()

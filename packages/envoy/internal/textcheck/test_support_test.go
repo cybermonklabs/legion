@@ -255,7 +255,7 @@ var envoyRequiredTestSupport = []string{
 	"internal/dispatch/answerswindow",
 	"internal/dispatch/testlimits",
 	"internal/dispatch/horizontest",
-	"internal/githubtest",
+	"githubtest",
 	"internal/dispatch/legion/legiontest",
 	"internal/dispatch/api/apitest",
 	"internal/dispatch/pmdoc/pmdoctest/crafted",

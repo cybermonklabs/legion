@@ -14,10 +14,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // Missing and unsynced buckets are absent until a synced listing has been seen.
@@ -25,8 +26,8 @@ import (
 // unknown without waiting for the stale bound.
 func TestAMissingOrRefusedBucketAfterAListingIsAFailedRead(t *testing.T) {
 	t.Parallel()
-	writerSeed, writerPublic := testnats.User(t)
-	deniedSeed, deniedPublic := testnats.User(t)
+	writerSeed, writerPublic := testnkeys.User(t)
+	deniedSeed, deniedPublic := testnkeys.User(t)
 	denied := natsgrant.Listener("private-reader")
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: writerPublic, Publish: []string{">"}, Subscribe: []string{">"}},

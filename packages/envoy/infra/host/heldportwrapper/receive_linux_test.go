@@ -214,12 +214,11 @@ func threadRecordKept() error {
 	return err
 }
 
-// requireThreadRecord stops a row where the kernel keeps no thread record, under the rule the
-// daemon's launcher tests follow for a test this machine cannot run (skipOutsideCI): under
-// GITHUB_ACTIONS it fails, since CI's runners keep the record and a runner that keeps none is
-// broken, never a green job with the proof gone from it; anywhere else it skips, naming why. Any
-// other failure to read the record fails the row: then it has no answer, not a clean one. This
-// module cannot import the daemon's test helpers, so the rule is written here.
+// requireThreadRecord stops a row where the kernel keeps no thread record, following
+// packages/envoy/testskip's SkipOutsideCI rule inline: under GITHUB_ACTIONS it fails, since CI's
+// runners keep the record and a runner that keeps none is broken, never a green job with the
+// proof gone from it; anywhere else it skips, naming why. Any other failure to read the record
+// fails the row: then it has no answer, not a clean one. The CI and skip messages differ.
 func requireThreadRecord(t *testing.T) {
 	t.Helper()
 	err := threadRecordKept()

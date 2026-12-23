@@ -19,6 +19,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -392,7 +394,7 @@ func (r *rigDaemon) bootRig(o overrides) {
 		log = r.log()
 	}
 	if r.logs == nil {
-		r.logs = &syncBuffer{}
+		r.logs = &logtest.Buffer{}
 	}
 	logger := slog.New(slog.NewMultiHandler(log.Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLogging(t, r.cfg, o, logger)

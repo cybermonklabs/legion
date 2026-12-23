@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // taskKey is one claim's key in the task bucket, and taskStream the bucket's stream.
@@ -35,9 +36,9 @@ var taskBucketConfig = jetstream.KeyValueConfig{
 // The writer is a test-only user. DaemonPermissions names no task-bucket subject.
 func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	t.Parallel()
-	writerSeed, writerKey := testnats.User(t)
-	listenerSeed, listenerKey := testnats.User(t)
-	sessionSeed, sessionKey := testnats.User(t)
+	writerSeed, writerKey := testnkeys.User(t)
+	listenerSeed, listenerKey := testnkeys.User(t)
+	sessionSeed, sessionKey := testnkeys.User(t)
 	// The writer's grant: JetStream's account info, which nats.go asks before it creates or updates
 	// a bucket, then the bucket's writes, and the reply inboxes the listener's user subscribes too.
 	writerGrant := core.Permissions{

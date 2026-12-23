@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
 )
 
 // ENVOY_CONSUMER_NAMES is read once at the listener's start: fixed when unset, fresh when set so,

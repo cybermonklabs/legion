@@ -17,10 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testport"
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 )
 

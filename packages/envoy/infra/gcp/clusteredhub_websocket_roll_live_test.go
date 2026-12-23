@@ -36,7 +36,8 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/testnkeys"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // rollRoute is a test-owned L4 route to the cluster's rendered WSS listeners. Each dial is
@@ -356,9 +357,9 @@ func registerRollSession(t *testing.T, port int, session string) {
 func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	adminSeed, adminKey := testnats.User(t)
-	listenerSeed, listenerKey := testnats.User(t)
-	_, fallbackKey := testnats.User(t)
+	adminSeed, adminKey := testnkeys.User(t)
+	listenerSeed, listenerKey := testnkeys.User(t)
+	_, fallbackKey := testnkeys.User(t)
 	args := websocketArgs(t, keys, adminKey, fallbackKey)
 	machineID := clusteredHubListenerLiveMachineID
 	args.Users = append(args.Users, gcp.NATSUserArgs{Name: "roll-listener", NKey: listenerKey, ListenerMachineID: &machineID})

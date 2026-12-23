@@ -5,11 +5,12 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -26,7 +27,7 @@ func TestLoadFleetAlertsReadsTheOpenLinesOfItsOwnProject(t *testing.T) {
 		}
 	}
 
-	var logged testlog.Buffer
+	var logged logtest.Buffer
 	log := slog.New(slog.NewJSONHandler(&logged, redact.HandlerOptions(nil)))
 	alerts, err := loadFleetAlerts(ctx, log, st, "ACME")
 	if err != nil {
@@ -62,7 +63,7 @@ func TestADaemonThatBootsAgainWritesNoSecondLineOfACaseStillOpen(t *testing.T) {
 	var writers []*fleetalert.Writer
 	o.fleetAlerts = func(w *fleetalert.Writer) { writers = append(writers, w) }
 
-	var firstLog testlog.Buffer
+	var firstLog logtest.Buffer
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&firstLog, redact.HandlerOptions(nil))))
 	if len(writers) != 1 || writers[0] == nil {
 		t.Fatalf("writers after the first boot = %v, want one non-nil writer", writers)
@@ -80,7 +81,7 @@ func TestADaemonThatBootsAgainWritesNoSecondLineOfACaseStillOpen(t *testing.T) {
 	// The restart boots over a fresh runtime, as a restarted daemon's process starts with none.
 	restarted := fakeRuntime(fake.NewRuntime(), &built{})
 	restarted.fleetAlerts = o.fleetAlerts
-	var secondLog testlog.Buffer
+	var secondLog logtest.Buffer
 	startDaemonLogging(t, cfg, restarted, slog.New(slog.NewJSONHandler(&secondLog, redact.HandlerOptions(nil))))
 	if len(writers) != 2 || writers[1] == nil {
 		t.Fatalf("writers after both boots = %v, want one non-nil writer per boot", writers)

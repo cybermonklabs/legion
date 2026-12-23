@@ -15,6 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	publicgithubtest "github.com/sjawhar/envoy/githubtest"
+
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -230,9 +232,9 @@ func (g *closingGitHub) calls() []string {
 // pull request of its branch, open against main.
 func (rig *taskBranchRig) pullRequestsOnGitHub(t *testing.T, closing *closingGitHub, branches ...string) {
 	t.Helper()
-	api := githubtest.Server(t, githubtest.Spec{Record: closing.closed, Handle: func(w http.ResponseWriter, r *http.Request) {
+	api := publicgithubtest.Server(t, publicgithubtest.Spec{Record: closing.closed, Handle: func(w http.ResponseWriter, r *http.Request) {
 		if !closing.handle(w, r) && !rig.github.Handler(w, r) {
-			githubtest.Unexpected(t, w, r)
+			publicgithubtest.Unexpected(t, w, r)
 		}
 	}})
 	rig.runner.githubAPI = api

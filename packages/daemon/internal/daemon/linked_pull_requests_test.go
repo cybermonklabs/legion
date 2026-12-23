@@ -16,13 +16,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -289,7 +291,7 @@ type linkedRig struct {
 	pool     *store.Pool
 	github   *linkedGitHub
 	dispatch *linkDetails
-	logs     *syncBuffer
+	logs     *logtest.Buffer
 	clock    *heldClock
 	mu       sync.Mutex
 	heard    [][]ghrepo.Repository
@@ -299,7 +301,7 @@ type linkedRig struct {
 // configuration each of tune changes in turn.
 func newLinkedRig(t *testing.T, pool *store.Pool, github *linkedGitHub, tune ...func(*workflow.Config)) *linkedRig {
 	t.Helper()
-	rig := &linkedRig{pool: pool, github: github, dispatch: newLinkDetails(t), logs: &syncBuffer{}, clock: microClock()}
+	rig := &linkedRig{pool: pool, github: github, dispatch: newLinkDetails(t), logs: &logtest.Buffer{}, clock: microClock()}
 	log := slog.New(slog.NewJSONHandler(rig.logs, nil))
 	repos := newRepositories("CAPTURE", ghrepo.Renames{})
 	w := &workflowRuntime{
@@ -686,7 +688,7 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 		{repo: linkedDeploy, number: 7002, branch: "legion/CAPTURE-2", base: "main", head: "own-head", state: "open"}}}
 	github.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if pull, renamed := strings.CutPrefix(r.URL.Path, "/repos/"+legacy+"/pulls/"); renamed {
-			http.Redirect(w, r, "/repos/"+linkedDeploy+"/pulls/"+pull, http.StatusMovedPermanently)
+			http.Redirect(w, r, githubtest.URL(r, "/repos/"+linkedDeploy+"/pulls/"+pull), http.StatusMovedPermanently)
 			return
 		}
 		github.serve(w, r)

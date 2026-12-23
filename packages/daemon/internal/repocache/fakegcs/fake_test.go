@@ -27,10 +27,10 @@ import (
 
 	"cloud.google.com/go/storage"
 
-	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // testBucket is the bucket the tests' objects live in.

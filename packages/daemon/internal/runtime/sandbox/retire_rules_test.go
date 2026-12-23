@@ -26,7 +26,8 @@ import (
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -228,7 +229,7 @@ func checkProjectRulesRetirementHTTP(t *testing.T, apply bool, change func(*unst
 	opts.Now = func() time.Time { return rigNow }
 	opts.RetireProjectRulesConfigMap = retirementTestConfigMap
 	opts.RetireProjectRulesApply = apply
-	var logs testlog.Buffer
+	var logs logtest.Buffer
 	opts.Log = slog.New(slog.NewJSONHandler(&logs, nil))
 	r, err := configure(opts)
 	if err != nil {
@@ -313,7 +314,7 @@ func TestReconcileOrphansRedactsProjectRulesRetirementHTTPDiagnostics(t *testing
 			t.Parallel()
 			clean, legacy := retirementFixture(t)
 			held := retirementObject(t, clean, legacy)
-			var logs testlog.Buffer
+			var logs logtest.Buffer
 			log := slog.New(slog.NewJSONHandler(&logs, nil))
 			var patches atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -605,7 +606,7 @@ func TestReconcileOrphansResumesProjectRulesPreviewAfterTimeout(t *testing.T) {
 		}
 		return nil
 	}}
-	var logs testlog.Buffer
+	var logs logtest.Buffer
 	g := newRig(t, []k8sruntime.Object{second, first}, withoutController(), withClientLimiter(limiter), withJSONLog(&logs), withOptions(func(o *Options) {
 		o.RetireProjectRulesConfigMap = retirementTestConfigMap
 	}))

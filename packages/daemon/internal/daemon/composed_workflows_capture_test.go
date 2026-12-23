@@ -21,6 +21,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	publicgithubtest "github.com/sjawhar/envoy/githubtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -48,7 +50,7 @@ func composedRig(t *testing.T, board *scratchDispatch) *personHandoverRig {
 	}
 	rig := newProjectRigOn(t, board, nats, "ACME", "acme/widgets", 4)
 	repository := githubtest.GitRepository(t, "acme", "widgets", "main")
-	rig.github = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+	rig.github = publicgithubtest.Server(t, publicgithubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if repository.Handler(w, r) {
 			return
 		}
@@ -72,7 +74,7 @@ func composedRig(t *testing.T, board *scratchDispatch) *personHandoverRig {
 			}
 			return
 		}
-		githubtest.Unexpected(t, w, r)
+		publicgithubtest.Unexpected(t, w, r)
 	}})
 	listener := httptest.NewServer(newNoticeListener())
 	t.Cleanup(listener.Close)

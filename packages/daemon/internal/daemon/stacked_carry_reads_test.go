@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	publicgithubtest "github.com/sjawhar/envoy/githubtest"
+
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -87,12 +89,12 @@ func TestAStackedCarryReadAppliesGitHubsCompareOfTheWaitingMerge(t *testing.T) {
 			ctx := context.Background()
 			rig := &taskBranchRig{pool: isolatedOutboxPool(t), records: record.NewStore(), github: githubtest.GitRepository(t, "acme", "widgets", "main")}
 			var compares atomic.Int32
-			api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+			api := publicgithubtest.Server(t, publicgithubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 				if strings.Contains(r.URL.Path, "/compare/") {
 					compares.Add(1)
 				}
 				if !rig.github.Handler(w, r) {
-					githubtest.Unexpected(t, w, r)
+					publicgithubtest.Unexpected(t, w, r)
 				}
 			}})
 			reads := &carriedReads{}

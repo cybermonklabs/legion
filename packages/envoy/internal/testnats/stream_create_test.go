@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // A bucket create the connection's grant refuses fails the test naming the server's refusal after
@@ -14,7 +16,7 @@ import (
 // itself draws no answer.
 func TestARefusedBucketCreateFailsNamingTheRefusalAfterItsOneSend(t *testing.T) {
 	t.Parallel()
-	seed, public := User(t)
+	seed, public := testnkeys.User(t)
 	uri := StartNkeyDenied(t, public, "$JS.API.STREAM.CREATE.>")
 	conn, err := AwaitConnectSeed(t, uri, seed)
 	if err != nil {

@@ -50,7 +50,8 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/testport"
+
+	"github.com/sjawhar/envoy/testport"
 )
 
 const stream = "LOAD"

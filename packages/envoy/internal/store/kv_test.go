@@ -25,9 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // --- Unit Tests (no NATS needed — test Match() against pre-populated cache) ---
@@ -2452,12 +2452,10 @@ func assertInterestMissing(t *testing.T, reg *Registry, sessionID string) {
 // it writes: Open takes the logger through WithLogger, and a registry built without Open
 // (coldRegistry) in its log field, which WithLogger fills and Registry.logger reads. The test reads
 // the buffer, and the process's default logger stays as it was, so the test runs beside the others.
-func ownLogs() (*lockedBuffer, *slog.Logger) {
-	logs := &lockedBuffer{}
+func ownLogs() (*logtest.Buffer, *slog.Logger) {
+	logs := &logtest.Buffer{}
 	return logs, slog.New(slog.NewTextHandler(logs, nil))
 }
-
-type lockedBuffer = logtest.Buffer
 
 // Every honest hard claim of one role lands, however many of them are made at once. A hard claim
 // is last-claim-wins and has no refusal in its contract, so no claimant may be answered a failure

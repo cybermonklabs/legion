@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -161,7 +163,7 @@ func liveLaunches(t *testing.T, r *Runtime, want int, when string) {
 }
 
 // logged is every record of logs written with msg, each decoded whole.
-func logged(t *testing.T, logs *lockedLog, msg string) []map[string]any {
+func logged(t *testing.T, logs *logtest.Buffer, msg string) []map[string]any {
 	t.Helper()
 	var records []map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
@@ -188,7 +190,7 @@ func logged(t *testing.T, logs *lockedLog, msg string) []map[string]any {
 func TestTheDispatchTokenCountsFollowTheLaunches(t *testing.T) {
 	t.Parallel()
 	g, tester, implementer := beforeTheBroker(t)
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	r2 := restartedUnder(t, g, func(o *Options) {
 		dispatchBroker(testTransitionToken)(o)
 		o.Log = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))

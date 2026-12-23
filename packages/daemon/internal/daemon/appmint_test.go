@@ -24,10 +24,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -263,7 +265,7 @@ func TestABootRunsItsKeyProofAgainAfterAGitHubRequestOutlastsAnAttempt(t *testin
 		}
 		installed(w)
 	})
-	var logged syncBuffer
+	var logged logtest.Buffer
 	if err := bootsOn(t, workflowConfig(t, workflowNATS(t)), tokens, calls, 60*time.Second, slog.New(slog.NewJSONHandler(&logged, nil))); err != nil {
 		t.Fatalf("boot = %v, want the key proof run again after the attempt GitHub's request outlasted", err)
 	}
@@ -375,7 +377,7 @@ func bootAndMintTheReviewSet(t *testing.T) {
 				}
 				return true
 			})
-			var logged syncBuffer
+			var logged logtest.Buffer
 			if err := bootsOn(t, cfg, tokens, quickAppMints(), 60*time.Second, slog.New(slog.NewJSONHandler(&logged, nil))); err != nil {
 				t.Fatalf("boot = %v, want the daemon up", err)
 			}
@@ -496,7 +498,7 @@ func TestTheBootProvesEachAppKeyWithItsInstallations(t *testing.T) {
 	t.Run("each App's key is proved and nothing is minted", func(t *testing.T) {
 		calls := quickAppMints()
 		manager, standIn := appTokens(t, func(w http.ResponseWriter, _ *http.Request, _ string, _ int) { installed(w) })
-		var logged syncBuffer
+		var logged logtest.Buffer
 		tokens := &refusingMints{Manager: manager, log: &logged}
 		cfg := workflowConfigOn(t, workflowNATS(t), liveTreeBoard)
 		seedLiveTreeOn(t, cfg, "acme/widgets")
@@ -544,7 +546,7 @@ func TestTheBootProvesEachAppKeyWithItsInstallations(t *testing.T) {
 			}
 			installed(w)
 		})
-		var logged syncBuffer
+		var logged logtest.Buffer
 		if err := bootsOn(t, workflowConfig(t, workflowNATS(t)), &refusingMints{Manager: manager}, calls, 60*time.Second, slog.New(slog.NewJSONHandler(&logged, nil))); err != nil {
 			t.Fatalf("boot = %v, want the daemon up: an App installed on no account boots", err)
 		}
@@ -647,7 +649,7 @@ func TestABootWaitsForATokenCommandThatOutlastsEveryAttemptOfTheKeyProof(t *test
 		return fmt.Sprintf(`if [ -z "${%s}" ] && [ -e %q ]; then echo held >>%q; sleep %.3f; fi; `,
 			appauth.TokenCommandOwner, begun, held(role), hold.Seconds())
 	})
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	started := time.Now()
 	if err := bootsOn(t, workflowConfig(t, workflowNATS(t)), &keyProofHolds{Manager: manager, begun: begun}, calls, 60*time.Second, slog.New(slog.NewJSONHandler(logs, nil))); err != nil {
 		t.Fatalf("boot = %v, want it to wait for the token_command past every attempt of the key proof and serve", err)
@@ -744,7 +746,7 @@ func TestABootStopsAtOnceWhenGitHubRefusesAnAppsTokenOnTheLoginsRead(t *testing.
 	}, func(role appauth.AppRole) string {
 		return fmt.Sprintf(`[ -n "${%s}" ] || echo run >>%q; `, appauth.TokenCommandOwner, runs(role))
 	})
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	err := bootsOn(t, workflowConfig(t, workflowNATS(t)), tokens, calls, 60*time.Second, slog.New(slog.NewJSONHandler(logs, nil)))
 	if err == nil || !strings.Contains(err.Error(), "read the review App's login") || !strings.Contains(err.Error(), "(401)") {
 		t.Fatalf("boot = %v, want it refused, naming the review App's login read and GitHub's 401", err)
@@ -793,7 +795,7 @@ func TestABootStopsAtOnceWhenGitHubRefusesTheTokenTheLoginsReadKept(t *testing.T
 	}, func(role appauth.AppRole) string {
 		return fmt.Sprintf(`[ -n "${%s}" ] || echo run >>%q; `, appauth.TokenCommandOwner, runs(role))
 	})
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	err := bootsOn(t, workflowConfig(t, workflowNATS(t)), tokens, calls, 60*time.Second, slog.New(slog.NewJSONHandler(logs, nil)))
 	if n := reads.Load(); n < 2 {
 		t.Fatalf("GitHub was asked the review App's login %d times: the read under the kept release never came (boot = %v)", n, err)

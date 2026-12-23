@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/testport"
 	"github.com/sjawhar/envoy/tlsalert/tlsalerttest"
 )
 

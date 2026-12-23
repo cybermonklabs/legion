@@ -21,6 +21,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/githubtest"
 )
 
 // App is a GitHub App of the World, and the owners it is installed on.
@@ -374,7 +376,7 @@ func (w *World) handler(via string) http.Handler {
 			w.mu.Lock()
 			w.requests = append(w.requests, record)
 			w.mu.Unlock()
-			Unexpected(w.t, rw, r)
+			githubtest.Unexpected(w.t, rw, r)
 			return
 		}
 		record.Status = reply.status

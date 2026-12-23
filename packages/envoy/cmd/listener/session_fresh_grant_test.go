@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // A registration in the fresh naming mode whose user may not read the selection bucket is refused
@@ -22,7 +23,7 @@ import (
 func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 	// Not parallel: its row of a refused read sets an environment variable of the whole process
 	// (t.Setenv of NATS_NKEY_SEED), which Go refuses under a parallel parent.
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	stream := "KV_" + consumernames.SessionBucket
 	uri := testnats.StartNkeyDenied(t, public, "$JS.API.STREAM.MSG.GET."+stream, "$JS.API.DIRECT.GET."+stream+".>")
 	ctx := context.Background()

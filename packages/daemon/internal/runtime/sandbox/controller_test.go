@@ -22,12 +22,13 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -299,7 +300,7 @@ func TestAControllerLaunchFailsWhenItsCredentialMintRefuses(t *testing.T) {
 // nothing to refresh and logs nothing.
 func TestAControllerWithNoOwnerRunsWithAnEmptyGhDirectory(t *testing.T) {
 	t.Parallel()
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	options := withOptions(func(o *Options) {
 		o.ControllerCredential = noOwnerControllerCredential
 		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -1070,7 +1071,7 @@ func TestAControllerSandboxWrittenSinceItsDeleteWasDecidedStays(t *testing.T) {
 				},
 				afterGet: func(string) {},
 			}
-			logs := &lockedLog{}
+			logs := &logtest.Buffer{}
 			g = newRig(t, nil, withSandboxHooks(hooks), withOptions(func(o *Options) {
 				o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 			}))
@@ -1103,9 +1104,6 @@ func TestAControllerSandboxWrittenSinceItsDeleteWasDecidedStays(t *testing.T) {
 		})
 	}
 }
-
-// lockedLog is a log the runtime's goroutines write to while a test reads it.
-type lockedLog = testlog.Buffer
 
 // setResourceVersion stamps the Sandbox name in the tracker with version, as a write to it would:
 // the fake tracker keeps whatever version an object carries.

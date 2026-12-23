@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const forwardRepairAccount = "system:serviceaccount:example-ns:example-dispatch"
@@ -135,7 +136,7 @@ func startForwardRepairCallout(t *testing.T, binary, services string) *forwardRe
 	keys := testnats.NewCalloutKeys(t)
 	// The broker admits no client of the test's own, so the provisioning step's stand-in is a
 	// static user holding a listener's grant, the grant a deployed listener makes the stream under.
-	provisionerSeed, provisionerKey := testnats.User(t)
+	provisionerSeed, provisionerKey := testnkeys.User(t)
 	provisioner := natsgrant.Listener("forward-repair-provisioner")
 	server, hub := testnats.StartWithCalloutServer(t, keys, testnats.StaticUser{
 		NKey: provisionerKey, Publish: provisioner.Publish, Subscribe: provisioner.Subscribe,

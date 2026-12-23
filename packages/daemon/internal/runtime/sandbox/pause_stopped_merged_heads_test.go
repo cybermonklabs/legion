@@ -28,6 +28,8 @@ import (
 
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -66,7 +68,7 @@ var squashMergedLaunchCases = []struct {
 // launchers, the read of every head, sent the merged head the spec carries, and to its one line of
 // that read: the keep's where keeps, else the clean read's, naming P's uid, the scope allHeads,
 // what the read found and the merged head it was sent.
-func wantEveryHeadReadSentTheMergedHead(t *testing.T, g *rig, logs *lockedLog, pod string, keeps bool) {
+func wantEveryHeadReadSentTheMergedHead(t *testing.T, g *rig, logs *logtest.Buffer, pod string, keeps bool) {
 	t.Helper()
 	if sent := g.workspaceReadsSent(); len(sent) != 1 || !sent[0].AllHeads || !slices.Equal(sent[0].MergedHeads, []string{squashMergedHead}) {
 		t.Errorf("P's launchers were sent the reads %+v, want one read of every head sent the merged head %s", sent, squashMergedHead)
@@ -102,7 +104,7 @@ func TestALaunchReplacesAPodAPauseStoppedARoleInOnTheSquashMergedHeadForItsOwnRe
 			var stops pauseStops
 			var took tookLaunches
 			var recorded atomic.Int32
-			logs := &lockedLog{}
+			logs := &logtest.Buffer{}
 			act := stageOwnReplacement(t, append(withStoppedLaunchOf(&stops, logs, diskStandingOn(tc.onDisk)), withOptions(func(o *Options) {
 				o.LaunchTook = took.record
 				o.LaunchTakes = func(context.Context, runtime.TakenPod) error { recorded.Add(1); return nil }
@@ -152,7 +154,7 @@ func TestARelabelSuspendsAPodAPauseStoppedARoleInOnTheSquashMergedHead(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var stops pauseStops
-			logs := &lockedLog{}
+			logs := &logtest.Buffer{}
 			g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-old-tree", modeRunning, oldTree)},
 				withStoppedLaunchOf(&stops, logs, diskStandingOn(tc.onDisk))...)
 			g.eventually("the old tree's pod in the runtime's pod store", func() bool {

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -44,8 +45,8 @@ func TestClickHousePermissionsAreItsGrantAndGolden(t *testing.T) {
 // captures, and the stream stores nothing of it.
 func TestClickHousePermissionsReadTheirDurablesOnARealServer(t *testing.T) {
 	t.Parallel()
-	adminSeed, adminKey := testnats.User(t)
-	readerSeed, readerKey := testnats.User(t)
+	adminSeed, adminKey := testnkeys.User(t)
+	readerSeed, readerKey := testnkeys.User(t)
 	everything := core.Rules{Allow: []string{">"}}
 	grant := core.ClickHousePermissions()
 	config, err := core.Authorization{Users: []core.User{

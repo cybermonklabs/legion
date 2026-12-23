@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/githubtest"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -26,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -761,7 +761,7 @@ func newNamedGitHub(t *testing.T, repos map[string]string) *namedGitHub {
 			return
 		}
 		if renamed, moved := strings.CutPrefix(named, "301 "); moved {
-			http.Redirect(w, r, "/repos/"+renamed, http.StatusMovedPermanently)
+			http.Redirect(w, r, githubtest.URL(r, "/repos/"+renamed), http.StatusMovedPermanently)
 			return
 		}
 		name, branch, _ := strings.Cut(named, "@")

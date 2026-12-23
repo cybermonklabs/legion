@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -22,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -840,7 +841,7 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 		if !found {
 			t.Fatalf("no machine supervises %s", token)
 		}
-		logs := &testlog.Buffer{}
+		logs := &logtest.Buffer{}
 		runner := &outbox{log: slog.New(slog.NewJSONHandler(logs, nil)), pool: pool, dispatchProject: "LEGION", records: records,
 			notices: &holderPublisher{}, supervisor: sup, project: "legion", now: time.Now}
 		ctx := context.Background()
@@ -1145,7 +1146,7 @@ type lapsingCatchUp struct {
 	records   record.Store
 	clock     *heldClock
 	publisher *hookPublisher
-	logs      *testlog.Buffer
+	logs      *logtest.Buffer
 	runner    *outbox
 	// row is the catch-up as its lane lists it.
 	row record.OutboxRow
@@ -1168,7 +1169,7 @@ func newLapsingCatchUp(t *testing.T) *lapsingCatchUp {
 	if naming := catchUpsNaming(t, pool, "LEGION-1", 0, lapsingAsk); len(rows) != 1 || namingRef(naming) != 1 {
 		t.Fatalf("the catch-ups of LEGION-1 name %s: %v, want the one catch-up to name it", lapsingAsk, naming)
 	}
-	logs := &testlog.Buffer{}
+	logs := &logtest.Buffer{}
 	publisher := &hookPublisher{}
 	return &lapsingCatchUp{pool: pool, records: records, clock: clock, publisher: publisher, logs: logs, row: rows[0],
 		runner: &outbox{log: slog.New(slog.NewJSONHandler(logs, nil)), pool: pool, dispatchProject: "LEGION", records: records,

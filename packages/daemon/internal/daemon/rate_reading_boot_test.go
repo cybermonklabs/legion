@@ -14,14 +14,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -59,7 +59,7 @@ func TestADaemonBootLogsARateReadingOfEachInstallationWithItsOwnCalls(t *testing
 		return issue
 	}
 	putPreviousRun(t, cfg, previousRun{issues: []record.Issue{held("1", "acme/widgets")}})
-	var logs testlog.Buffer
+	var logs logtest.Buffer
 	if err := bootsOrExitsOn(t, cfg, nil, github.url, 60*time.Second, slog.New(slog.NewJSONHandler(&logs, nil)), quickAppMints()); err != nil {
 		t.Fatalf("boot = %v, want the daemon serving with a token manager of its own", err)
 	}
@@ -200,7 +200,7 @@ func TestTokenModeFailedInstallationListWritesARateError(t *testing.T) {
 type tokenModeBoot struct {
 	cfg       config.Config
 	githubURL string
-	logs      testlog.Buffer
+	logs      logtest.Buffer
 	mu        sync.Mutex
 	calls     []string
 }

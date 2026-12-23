@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -96,7 +98,7 @@ var stoppedReleaseCases = []stoppedReleaseCase{
 // (store.RecordPauseStoppedTx), the pause ended, and P's hold ended at a role's ready. The runtime
 // holds P as the issue's pod, its disk read through a podDisk, and logs of the outbox's acts go to
 // the buffer it answers. The case puts its disk on P.
-func stoppedInReleasePod(t *testing.T, rig *idleRig, c stoppedReleaseCase) *syncBuffer {
+func stoppedInReleasePod(t *testing.T, rig *idleRig, c stoppedReleaseCase) *logtest.Buffer {
 	t.Helper()
 	ctx := context.Background()
 	at := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Hour)
@@ -120,7 +122,7 @@ func stoppedInReleasePod(t *testing.T, rig *idleRig, c stoppedReleaseCase) *sync
 	if c.unaffirmed {
 		rig.rt.FailWorkspaceWork(rig.issue.Key, errNotAffirmed)
 	}
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	rig.runner.log = jsonLogger(logs)
 	return logs
 }
@@ -172,7 +174,7 @@ func (r *idleRig) wantReadOnceWhole(t *testing.T) {
 // decline on record naming P and what the read found, P held under c's hold (unowned: the unowned_
 // names, where no role runs in P), and one decline line that names P, the read of every head and
 // what it found, and told nobody. It returns that decline line.
-func (r *idleRig) wantKeptAfterEveryHead(t *testing.T, logs *syncBuffer, c stoppedReleaseCase, unowned bool) map[string]any {
+func (r *idleRig) wantKeptAfterEveryHead(t *testing.T, logs *logtest.Buffer, c stoppedReleaseCase, unowned bool) map[string]any {
 	t.Helper()
 	hold := c.hold(unowned)
 	if asked := r.rt.teardownsAsked(); len(asked) != 0 {
@@ -236,7 +238,7 @@ func (c stoppedReleaseCase) hold(unowned bool) workflow.IdleHold {
 // wantReleasedAfterEveryHead holds the drained release of P to its teardown, once, and to the
 // lines of its check and of its teardown, line, each naming P, the read of every head and that it
 // found nothing origin lacks. It returns the check's line.
-func (r *idleRig) wantReleasedAfterEveryHead(t *testing.T, logs *syncBuffer, line string) map[string]any {
+func (r *idleRig) wantReleasedAfterEveryHead(t *testing.T, logs *logtest.Buffer, line string) map[string]any {
 	t.Helper()
 	if asked, suspended := r.rt.teardownsAsked(), r.rtSuspended(); !slices.Equal(asked, []string{"ReleaseIssue"}) || suspended != 1 {
 		t.Fatalf("the runtime was asked for the teardowns %v and took %d pods, want P's one release", asked, suspended)
@@ -500,12 +502,12 @@ func (r *idleRig) duringCheck(during func()) {
 // stopReadRig is the idle rig over P with the daemon's readings of the stops wired
 // (wireStopReads), its outbox's acts logged as JSON to the buffer it answers, and each commit of a
 // release under the pod lock counted (commitWatch).
-func stopReadRig(t *testing.T) (*idleRig, *syncBuffer, *commitWatch) {
+func stopReadRig(t *testing.T) (*idleRig, *logtest.Buffer, *commitWatch) {
 	t.Helper()
 	rig := newIdleRig(t)
 	rig.rt.ScriptIssuePod(rig.issue.Key, stoppedReleasePod)
 	rig.wireStopReads()
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	rig.runner.log = jsonLogger(logs)
 	watch := &commitWatch{outboxTrees: rig.st}
 	rig.runner.trees = watch
@@ -517,7 +519,7 @@ func stopReadRig(t *testing.T) (*idleRig, *syncBuffer, *commitWatch) {
 // nothing; no read under the pod lock committed the release; the mark gone, no release recorded,
 // and the one hold recorded workflow.IdleHoldPauseStoppedAfterCheck; one line naming the issue, P,
 // the check's scope and that hold; and the cancel's own line, cancelled, naming that hold.
-func (r *idleRig) wantCancelledAfterCheck(t *testing.T, logs *syncBuffer, watch *commitWatch, scope, cancelled string) {
+func (r *idleRig) wantCancelledAfterCheck(t *testing.T, logs *logtest.Buffer, watch *commitWatch, scope, cancelled string) {
 	t.Helper()
 	if asked := r.rt.teardownsAsked(); !slices.Equal(asked, []string{"ReleaseIssue"}) || r.rt.refusals() != 1 || r.rtSuspended() != 0 {
 		t.Fatalf("the runtime was asked for the teardowns %v, refused %d and took %d pods; want P's teardown asked once and refused: a pause stopped a role in P after the release's check",

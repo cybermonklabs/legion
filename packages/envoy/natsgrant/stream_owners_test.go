@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -245,7 +246,7 @@ func startProbeHub(t *testing.T, grants map[string]natsgrant.Permissions) probeH
 	hub := probeHub{seeds: map[string]string{}}
 	var granted []testnats.GrantedUser
 	for role, grant := range grants {
-		seed, public := testnats.User(t)
+		seed, public := testnkeys.User(t)
 		hub.seeds[role] = seed
 		granted = append(granted, testnats.GrantedUser{Public: public, Grant: streamNamesServerGrant(grant)})
 	}

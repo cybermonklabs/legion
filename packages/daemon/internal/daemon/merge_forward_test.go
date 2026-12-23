@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -33,13 +35,13 @@ const (
 // (mergeForwardRunnerAt), its pull request #86 open at head sha-1 on main with asked as the merge
 // forward the record holds, and a supervisor with no claim on it yet. It drains on the caller's
 // goroutine (RunOnce), as hookRunner's does, and logs to the buffer it answers.
-func mergeForwardRunner(t *testing.T, publisher outboxNotices, asked *record.MergeForward) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
+func mergeForwardRunner(t *testing.T, publisher outboxNotices, asked *record.MergeForward) (*outbox, *supervisor, *store.Pool, *logtest.Buffer) {
 	t.Helper()
 	return mergeForwardRunnerIn(t, publisher, record.PullRequestOpen, asked)
 }
 
 // mergeForwardRunnerIn is mergeForwardRunner with the pull request recorded in state.
-func mergeForwardRunnerIn(t *testing.T, publisher outboxNotices, state record.PullRequestState, asked *record.MergeForward) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
+func mergeForwardRunnerIn(t *testing.T, publisher outboxNotices, state record.PullRequestState, asked *record.MergeForward) (*outbox, *supervisor, *store.Pool, *logtest.Buffer) {
 	t.Helper()
 	return mergeForwardRunnerAt(t, publisher, phase.Testing, "testing", state, asked)
 }
@@ -48,7 +50,7 @@ func mergeForwardRunnerIn(t *testing.T, publisher outboxNotices, state record.Pu
 // after implementing. #86 is recorded while the issue stands in implementing, so the implementer's
 // open run names it, and the seed at at then ends that run, which keeps it, and starts each later
 // run naming it, as newOwedAskRig's move into testing does.
-func mergeForwardRunnerAt(t *testing.T, publisher outboxNotices, at phase.Phase, status string, state record.PullRequestState, asked *record.MergeForward) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
+func mergeForwardRunnerAt(t *testing.T, publisher outboxNotices, at phase.Phase, status string, state record.PullRequestState, asked *record.MergeForward) (*outbox, *supervisor, *store.Pool, *logtest.Buffer) {
 	t.Helper()
 	return mergeForwardRunnerOn(t, isolatedOutboxPool(t), record.NewStore(), publisher, at, status, state, asked)
 }
@@ -57,7 +59,7 @@ func mergeForwardRunnerAt(t *testing.T, publisher outboxNotices, at phase.Phase,
 // the type typ, its pull request open. An issue stands at a step only on a plan that names that
 // step, so the issue's plan at generation 1 is `implementer role`, its task waiting: the seed in
 // implementing places the task at the implementer's step 1, and the seed at step at role's step 2.
-func mergeForwardRunnerAtStep(t *testing.T, publisher outboxNotices, role claim.Role, typ planwords.Type, asked *record.MergeForward) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
+func mergeForwardRunnerAtStep(t *testing.T, publisher outboxNotices, role claim.Role, typ planwords.Type, asked *record.MergeForward) (*outbox, *supervisor, *store.Pool, *logtest.Buffer) {
 	t.Helper()
 	pool, records := isolatedOutboxPool(t), record.NewStore()
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -77,10 +79,10 @@ func mergeForwardRunnerAtStep(t *testing.T, publisher outboxNotices, role claim.
 
 // mergeForwardRunnerOn is mergeForwardRunnerAt over pool and records, which hold the issue's plan
 // at generation 1 where its caller wrote one first.
-func mergeForwardRunnerOn(t *testing.T, pool *store.Pool, records record.Store, publisher outboxNotices, at phase.Phase, status string, state record.PullRequestState, asked *record.MergeForward) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
+func mergeForwardRunnerOn(t *testing.T, pool *store.Pool, records record.Store, publisher outboxNotices, at phase.Phase, status string, state record.PullRequestState, asked *record.MergeForward) (*outbox, *supervisor, *store.Pool, *logtest.Buffer) {
 	t.Helper()
 	ctx := context.Background()
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	runner, sup := runnerOn(t, pool, records, phase.Implementing, "in_progress", publisher, slog.New(slog.NewJSONHandler(logs, nil)))
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return runner.records.PutPullRequest(ctx, tx, record.PullRequest{State: state, Issue: "LEGION-208", Repo: "acme/widgets",
@@ -376,7 +378,7 @@ func TestAMergeForwardMessageQueuedBeforeARestartThatDroppedItsRoleEndsUndeliver
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			logs := &syncBuffer{}
+			logs := &logtest.Buffer{}
 			publisher := &holderPublisher{}
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()

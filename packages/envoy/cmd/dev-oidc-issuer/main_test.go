@@ -20,10 +20,10 @@ import (
 	cipheridentity "github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const (
@@ -37,13 +37,10 @@ const (
 // token or a device grant that the fake's moments judge wrongly.
 var testStart = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// lockedBuffer is the command's stderr, read by the test while the command still writes it.
-type lockedBuffer = logtest.Buffer
-
 var listening = regexp.MustCompile(`issuer listening url=(\S+)`)
 
 // awaitListening waits for the command to log its URL on stderr and answers it.
-func awaitListening(t *testing.T, stderr *lockedBuffer) string {
+func awaitListening(t *testing.T, stderr *logtest.Buffer) string {
 	t.Helper()
 	line := testwait.Next(t, "the issuer's line naming its URL", stderr.Stream(), listening.MatchString)
 	return listening.FindStringSubmatch(line)[1]
@@ -71,7 +68,7 @@ func TestTheTokenFileVerifiesAgainstTheIssuerAndIsRewrittenBeforeItLapses(t *tes
 	const lifetime = 6 * time.Second
 	fake := clocktest.New(testStart)
 	file := filepath.Join(t.TempDir(), "token")
-	var stderr lockedBuffer
+	var stderr logtest.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan int, 1)
 	go func() {
@@ -162,7 +159,7 @@ func TestRunRefusesATokenItCannotMint(t *testing.T) {
 		{"legion-broker-dev=" + testAccount, "want <audience>=<service account>=<file>"},
 		{"legion-broker-dev=ada@example.com=" + filepath.Join(t.TempDir(), "token"), `service account "ada@example.com" is not system:serviceaccount:<namespace>:<name>`},
 	} {
-		var stderr lockedBuffer
+		var stderr logtest.Buffer
 		if code := run(endedContext(), clocktest.New(testStart), []string{"--token", tc.value}, &stderr); code != exitUsageError || !strings.Contains(stderr.String(), tc.says) {
 			t.Errorf("--token %s: exit %d, stderr %q; want %d saying %q", tc.value, code, stderr.String(), exitUsageError, tc.says)
 		}
@@ -199,9 +196,9 @@ func startRun(t *testing.T, c *clocktest.Fake, args ...string) string {
 
 // startRunLogging is startRun that answers the command's stderr too, which the test reads while
 // the command still writes it.
-func startRunLogging(t *testing.T, c *clocktest.Fake, args ...string) (string, *lockedBuffer) {
+func startRunLogging(t *testing.T, c *clocktest.Fake, args ...string) (string, *logtest.Buffer) {
 	t.Helper()
-	var stderr lockedBuffer
+	var stderr logtest.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan int, 1)
 	go func() { done <- run(ctx, c, args, &stderr) }()
@@ -460,7 +457,7 @@ func TestRunRefusesACodeFlowItCannotServe(t *testing.T) {
 		{[]string{"--device-flow", testClientID + "=" + secret, "--device-flow", testClientID + "=" + secret}, "--device-flow names client " + testClientID + " twice"},
 		{[]string{"--code-flow", client, "--device-flow", testClientID + "=" + secret}, "--device-flow names client " + testClientID + ", which --code-flow serves"},
 	} {
-		var stderr lockedBuffer
+		var stderr logtest.Buffer
 		code := run(endedContext(), clocktest.New(testStart), tc.args, &stderr)
 		if code != exitUsageError || !strings.Contains(stderr.String(), tc.says) {
 			t.Errorf("%q: exit %d, stderr %q; want %d saying %q", tc.args, code, stderr.String(), exitUsageError, tc.says)
@@ -843,7 +840,7 @@ func TestTheActionsTokenRequestAnswersInGitHubsShapes(t *testing.T) {
 func TestTheActionsTokenRequestRefusesACallerOffLoopback(t *testing.T) {
 	fake := clocktest.New(testStart)
 	issuer := oidctest.NewOn(t, fake)
-	var stderr lockedBuffer
+	var stderr logtest.Buffer
 	spec := actionsSpec{repository: testRepository, workflow: testWorkflow, ref: testRef, requestToken: "the-request-token"}
 	handler := actionsTokenHandler(fake, issuer, issuer.PublishKey(t, "signing-key"), &process{stderr: &stderr}, spec)
 	for _, caller := range []struct {
@@ -884,7 +881,7 @@ func TestRunRefusesAnActionsTokenItCannotServe(t *testing.T) {
 		{testRepository + "=" + testWorkflow + "=main=" + file, `ref "main" is not refs/<kind>/<name>`},
 		{testRepository + "=" + testWorkflow + "=refs/heads/=" + file, `ref "refs/heads/" is not refs/<kind>/<name>`},
 	} {
-		var stderr lockedBuffer
+		var stderr logtest.Buffer
 		code := run(endedContext(), clocktest.New(testStart), []string{"--actions-token", tc.value}, &stderr)
 		if code != exitUsageError || !strings.Contains(stderr.String(), tc.says) {
 			t.Errorf("--actions-token %s: exit %d, stderr %q; want %d saying %q", tc.value, code, stderr.String(), exitUsageError, tc.says)

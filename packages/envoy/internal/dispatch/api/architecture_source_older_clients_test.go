@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The WARN lines the singular routes log, one per call, so an operator can find the callers that
@@ -31,7 +31,7 @@ const (
 // buffer the test resets.
 func captureSourceWarnings(t *testing.T) (func() []string, *slog.Logger) {
 	t.Helper()
-	logs := &storetest.LockedLog{}
+	logs := &logtest.Buffer{}
 	read := 0
 	return func() []string {
 		t.Helper()

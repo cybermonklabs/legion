@@ -48,6 +48,15 @@ func (b *Buffer) Stream() *testwait.Stream[string] {
 	return &b.lines
 }
 
+// Reset drops the current text and unfinished line under the buffer's lock.
+// Stream keeps every complete line written since the buffer was made.
+func (b *Buffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.written.Reset()
+	b.partial = b.partial[:0]
+}
+
 // String is everything logged so far.
 func (b *Buffer) String() string {
 	b.mu.Lock()

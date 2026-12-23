@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
@@ -45,7 +46,7 @@ func TestFreshNamesRefuseUntilTheCutoverIsDone(t *testing.T) {
 			}
 			js, stream, _ := freshJetStream(t)
 			calls := watchConsumerCalls(t, js.Conn())
-			logs := &lockedBuffer{}
+			logs := &logtest.Buffer{}
 			spec := freshSpec(t, logs, js)
 
 			consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
@@ -82,7 +83,7 @@ func TestFreshNamesRefuseASentinelWithNoStreamIdentity(t *testing.T) {
 	}
 	js, stream, _ := freshJetStream(t)
 	calls := watchConsumerCalls(t, js.Conn())
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := freshSpec(t, logs, js)
 	consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
 	if err == nil || !strings.Contains(err.Error(), "stream_id") {
@@ -98,7 +99,7 @@ func TestFreshNamesRefuseASentinelWithNoStreamIdentity(t *testing.T) {
 
 	control := migratedPool(t)
 	cutover(t, control, consumernames.CutoverDone)
-	openIntake(t, js, control, freshSpec(t, &lockedBuffer{}, js))
+	openIntake(t, js, control, freshSpec(t, &logtest.Buffer{}, js))
 }
 
 // Two projects' daemons share one database, as legion deploys them, and each reads only its own
@@ -118,8 +119,8 @@ func TestTwoProjectsOnOneDatabaseReadOnlyTheirOwnSentinel(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			js, stream, _ := freshJetStream(t)
-			p := freshSpec(t, &lockedBuffer{}, js)
-			q := consumerSpec(&lockedBuffer{})
+			p := freshSpec(t, &logtest.Buffer{}, js)
+			q := consumerSpec(&logtest.Buffer{})
 			q.Project = "OTHER"
 			q.Names = consumernames.ModeFixed
 			cutover(t, pool, consumernames.CutoverDone)
@@ -175,7 +176,7 @@ func TestADaemonStoreRefusesASentinelOfAnotherFamily(t *testing.T) {
 			pool := migratedPool(t)
 			plantSentinel(t, pool, consumernames.StoreState{Family: tc.family, Cutover: consumernames.CutoverDone, StreamID: sentinelStreamID})
 			js, stream, _ := freshJetStream(t)
-			logs := &lockedBuffer{}
+			logs := &logtest.Buffer{}
 			spec := freshSpec(t, logs, js)
 			_, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
 			if !tc.refused {

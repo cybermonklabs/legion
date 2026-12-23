@@ -23,6 +23,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -288,7 +290,7 @@ type personHandoverRig struct {
 	scratch          *scratchDispatch
 	cfg              config.Config
 	pool             *store.Pool
-	logs             *syncBuffer
+	logs             *logtest.Buffer
 	github           string
 	rt               *fake.Runtime
 	d                *daemon
@@ -521,7 +523,7 @@ func newProjectRigOn(t *testing.T, scratch *scratchDispatch, natsURL, project, r
 	}
 	pool := testpg.ForProject(raw).(*store.Pool)
 	t.Cleanup(pool.Close)
-	return &personHandoverRig{t: t, baseURL: baseURL, scratch: scratch, cfg: cfg, pool: pool, logs: &syncBuffer{}, github: blockersGitHub(t),
+	return &personHandoverRig{t: t, baseURL: baseURL, scratch: scratch, cfg: cfg, pool: pool, logs: &logtest.Buffer{}, github: blockersGitHub(t),
 		architects: map[string]rigArchitect{}}
 }
 

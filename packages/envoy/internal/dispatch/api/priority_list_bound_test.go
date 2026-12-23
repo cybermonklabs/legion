@@ -19,8 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cputest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 // What a priority's issue list is held to, from R1 of dispatch://INFRA-5609: 9 of 10 reads within
@@ -165,11 +165,11 @@ func (request priorityListRequest) listed(t *testing.T, target string, answer *h
 // (/proc/thread-self/schedstat). gVisor shows none, and it counts the time the host keeps a
 // thread off a CPU as that thread's CPU time, so there a read's CPU time rises with the
 // machine's load as its wall time does. On GitHub Actions, whose runners give the clocks, the arm
-// fails instead (testdb.SkipOutsideCI); legion-remote-test's native classes give them too.
+// fails instead (testskip.SkipOutsideCI); legion-remote-test's native classes give them too.
 func cpuArmStops(t *testing.T) {
 	t.Helper()
 	if _, err := os.Stat("/proc/thread-self/schedstat"); err != nil {
-		testdb.SkipOutsideCI(t, "the CPU arm of the priority list's bound reads each read's CPU time, and this machine shows no /proc/thread-self/schedstat (%v): gVisor shows none, and counts the time the host keeps a thread off a CPU as CPU time, so a read's CPU time there rises with the machine's load; it runs on GitHub Actions and on legion-remote-test's native class (--class build-nosandbox-spot)", err)
+		testskip.SkipOutsideCI(t, "the CPU arm of the priority list's bound reads each read's CPU time, and this machine shows no /proc/thread-self/schedstat (%v): gVisor shows none, and counts the time the host keeps a thread off a CPU as CPU time, so a read's CPU time there rises with the machine's load; it runs on GitHub Actions and on legion-remote-test's native class (--class build-nosandbox-spot)", err)
 	}
 }
 
@@ -303,7 +303,7 @@ func (p forcedPlan) backendCPU(t *testing.T) time.Duration {
 	t.Helper()
 	var schedstat string
 	if err := p.store.Pool.QueryRow(context.Background(), "select pg_read_file('/proc/self/schedstat')").Scan(&schedstat); err != nil {
-		testdb.SkipOutsideCI(t, "the CPU arm of the priority list's bound reads the database backend's CPU time from its /proc/self/schedstat through pg_read_file, which this server does not answer (%v): a server under gVisor shows no such file, and a role that is no superuser may not read it", err)
+		testskip.SkipOutsideCI(t, "the CPU arm of the priority list's bound reads the database backend's CPU time from its /proc/self/schedstat through pg_read_file, which this server does not answer (%v): a server under gVisor shows no such file, and a role that is no superuser may not read it", err)
 	}
 	fields := strings.Fields(schedstat)
 	if len(fields) == 0 {

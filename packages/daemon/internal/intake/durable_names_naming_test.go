@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // namingDiffers names each part of logical's naming in which creator differs from table: the
@@ -50,7 +51,7 @@ func namingDiffers(creator, table consumernames.Naming, logical string, keys []s
 // which the same comparison reports for every logical name.
 func TestTheDaemonCreatorNamesAsTheFamilyTable(t *testing.T) {
 	t.Parallel()
-	spec := consumerSpec(&lockedBuffer{})
+	spec := consumerSpec(&logtest.Buffer{})
 	family := familyOf(t, spec.Project)
 	d, err := newDurableNames(nil, nil, spec, &remadeFailures{})
 	if err != nil {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // TestHorizonLagMeasurementShowsAHeldWritersLag checks what an observation logs as the horizon's
@@ -30,7 +31,7 @@ func TestHorizonLagMeasurementShowsAHeldWritersLag(t *testing.T) {
 	defer cancel()
 	commitHorizonEvent(ctx, t, database)
 
-	logged := &storetest.LockedLog{}
+	logged := &logtest.Buffer{}
 	horizon := NewHorizon(database.Pool)
 	fake := clocktest.New(time.Now().Add(time.Hour))
 	horizon.clock = fake
@@ -85,7 +86,7 @@ func TestHorizonLagMeasurementIsLoggedAtMostOnceASecond(t *testing.T) {
 	defer cancel()
 	commitHorizonEvent(ctx, t, database)
 
-	logged := &storetest.LockedLog{}
+	logged := &logtest.Buffer{}
 	horizon := NewHorizon(database.Pool)
 	fake := clocktest.New(time.Now())
 	horizon.clock = fake
@@ -108,7 +109,7 @@ var (
 
 // newestLag returns the lag_ids and lag_ms of the newest LagMeasurement line in logged, and fails
 // the test when there is none.
-func newestLag(t *testing.T, logged *storetest.LockedLog) (ids, ms int64) {
+func newestLag(t *testing.T, logged *logtest.Buffer) (ids, ms int64) {
 	t.Helper()
 	var last string
 	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {

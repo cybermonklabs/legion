@@ -18,8 +18,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/groups"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The groups and people the tests read: example.com names alone, since the repository is public.

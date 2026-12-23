@@ -1,8 +1,6 @@
-// Package testnkeys makes the nkey seeds, seed files and service tokens the daemon's tests hand
-// the code under test. A test binary that starts itself again as a command (cmd/legion's TestMain
-// starts it as `legion`) pays every package init linked into it at each start, so this package
-// links no testcontainers-go.
-// Nothing added here may import a package that reaches testcontainers-go.
+// Package testnkeys makes nkey seeds, seed files and service tokens for Go tests.
+// It is separate from testnats so callers that need only keys link no container runtime.
+// Nothing here may import a package that reaches testcontainers-go.
 package testnkeys
 
 import (
@@ -18,7 +16,7 @@ import (
 )
 
 // User is a fresh nkey user's seed and public key, the public key being what
-// testnats.StartNkeyAuthorized takes.
+// testnats.StartNkeyAuthorized and testnats.StartNkeyGranted take.
 func User(t testing.TB) (seed, public string) {
 	t.Helper()
 	user, err := nkeys.CreateUser()

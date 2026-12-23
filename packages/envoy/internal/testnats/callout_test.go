@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // The callout fixture sends the authorization of a client it has no static user for to the auth
@@ -24,7 +25,7 @@ import (
 func TestTheCalloutFixtureSendsUnknownClientsToTheService(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	staticSeed, staticKey := testnats.User(t)
+	staticSeed, staticKey := testnkeys.User(t)
 	url := testnats.StartWithCallout(t, keys, testnats.StaticUser{
 		NKey: staticKey, Publish: []string{"example.>"}, Subscribe: []string{"example.>"},
 	})
@@ -42,7 +43,7 @@ func TestTheCalloutFixtureSendsUnknownClientsToTheService(t *testing.T) {
 func TestTheCalloutClusterSendsUnknownClientsToTheServiceFromEveryMember(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	staticSeed, staticKey := testnats.User(t)
+	staticSeed, staticKey := testnkeys.User(t)
 	cluster := testnats.StartClusterWithCallout(t, 3, keys, testnats.StaticUser{
 		NKey: staticKey, Publish: []string{"$JS.API.>", "example.>"}, Subscribe: []string{"_INBOX.>", "example.>"},
 	})

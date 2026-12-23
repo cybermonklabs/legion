@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const (
@@ -249,7 +249,7 @@ func TestDispatchDatabasePasswordIsEscapedInTheURL(t *testing.T) {
 // is registered with it.
 func TestDispatchRefusesABlankOrSeededDatabasePasswordOnceItResolves(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	for _, row := range []struct{ name, value, want string }{
 		{"blank", " \n\t", "databasePassword is blank, which no credential is"},
 		{"a seed", strings.ToLower(seed), "databasePassword holds an nkey seed (not echoed)"},

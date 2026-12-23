@@ -9,9 +9,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/googleidentity"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/testnkeys"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // The credential every bus connection presents is the one its environment names: an nkey seed, by
@@ -24,7 +24,7 @@ func TestCredentialResolution(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv
 	// (googleidentity.MetadataHostVar).
 	t.Setenv(googleidentity.MetadataHostVar, testport.Refused(t))
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	dir := t.TempDir()
 	write := func(name, text string) string {
 		path := filepath.Join(dir, name)
@@ -92,7 +92,7 @@ func TestCredentialResolution(t *testing.T) {
 
 func TestCredentialName(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	dir := t.TempDir()
 	seedFile, tokenFile := filepath.Join(dir, "seed"), filepath.Join(dir, "token")
 	require.NoError(t, os.WriteFile(seedFile, []byte(seed), 0o600))

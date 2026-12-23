@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -35,6 +34,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // A listener built without the refill rig's -X flags (this test's binary, and every release build)
@@ -2953,7 +2954,7 @@ func deniedGrantClientWith(t *testing.T, options []bus.ConnectOption, deny ...st
 // own.
 func deniedGrantClientOwnedWith(t *testing.T, ownerOptions, options []bus.ConnectOption, deny ...string) *bus.Client {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	uri := testnats.StartNkeyDenied(t, public, deny...)
 	owner, err := bus.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t)}, ownerOptions...)...)
 	if err != nil {
@@ -4058,7 +4059,7 @@ type listenerDeliveryHarness struct {
 	handler      natsgo.MsgHandler
 	coreHandler  natsgo.MsgHandler
 	// logs captures every listener log line the harness's delivery handlers write.
-	logs *cmdtest.LockedBuffer
+	logs *logtest.Buffer
 	// config is the handler configuration the harness built; a test copies it,
 	// overrides one seam (forwardRole), and builds its own handler from the copy.
 	config listenerDeliveryHandlerConfig
@@ -4137,7 +4138,7 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 	t.Cleanup(dedupeCache.Stop)
 	t.Cleanup(attemptCache.Stop)
 	met := metrics.New()
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("listener log:\n%s", logs.String())
@@ -5459,7 +5460,7 @@ func TestRunSelfHealthMonitor_LeavesAMissingRoleBucketToTheOperator(t *testing.T
 
 	missing := &missingBuckets{}
 	caches := listenerCaches(registry, nil, nil, missing)[:2]
-	logger := logging.NewWithWriter("test", &cmdtest.LockedBuffer{})
+	logger := logging.NewWithWriter("test", &logtest.Buffer{})
 	var rebuilds, probes atomic.Int32
 	var last atomic.Pointer[error]
 	clk := clocktest.New(time.Now())

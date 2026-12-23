@@ -1,6 +1,6 @@
 # GitHub user-authorization (OAuth) fixtures
 
-Each file is `{"status", "headers", "body"}`, the shape of `packages/daemon/internal/githubtest/testdata/captured/`.
+Each file is `{"status", "headers", "body"}`: the HTTP status, the response headers kept and the body.
 The file name's last part before `.json` says what the file is; nothing here is a live success.
 
 | Kind in the name | Meaning |

@@ -9,10 +9,12 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -53,7 +55,7 @@ func TestTheStartReadWaitsOnTheDaemonsOwnGitHubConsumer(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}})
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	w := readRuntime(pool, api.URL, slog.New(slog.NewJSONHandler(logs, nil)))
 	w.consumers, w.catchUpBound, w.catchUpEvery = consumers, 300*time.Millisecond, 10*time.Millisecond
 	caughtUp := func(want []bool, when string) {

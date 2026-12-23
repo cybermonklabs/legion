@@ -38,9 +38,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // A person's Rewrite and Define on the server: a stand-in model that rewrites and defines, a fake
@@ -647,7 +647,7 @@ func (rig *rewriteRig) runRow(id string) rewriteRun {
 
 // awaitRunRecord waits for the run record (modelrun.Log) of the Rewrite run run among the lines
 // logged holds, which a run writes once, when it ends, and answers it.
-func awaitRunRecord(t *testing.T, logged *logBuffer, run string) map[string]string {
+func awaitRunRecord(t *testing.T, logged *logtest.Buffer, run string) map[string]string {
 	t.Helper()
 	return testwait.Until(t, "the run record of rewrite run "+run, func() (map[string]string, bool) {
 		found := runRecordOf(t, logged, run)
@@ -657,7 +657,7 @@ func awaitRunRecord(t *testing.T, logged *logBuffer, run string) map[string]stri
 
 // runRecordOf is the run record of the Rewrite run run among the lines logged holds, nil until the
 // run has logged it.
-func runRecordOf(t *testing.T, logged *logBuffer, run string) map[string]string {
+func runRecordOf(t *testing.T, logged *logtest.Buffer, run string) map[string]string {
 	t.Helper()
 	for _, record := range runRecords(t, logged, "rewrite") {
 		if record["run"] == run {
@@ -3330,7 +3330,7 @@ var runRecordPattern = regexp.MustCompile(`(\w+)=("(?:[^"\\]|\\.)*"|\S*)`)
 
 // runRecords are the run records (modelrun.Log) of aid among the lines logged holds, each as its
 // key=value pairs, quoted values unquoted.
-func runRecords(t *testing.T, logged *logBuffer, aid string) []map[string]string {
+func runRecords(t *testing.T, logged *logtest.Buffer, aid string) []map[string]string {
 	t.Helper()
 	var records []map[string]string
 	for line := range strings.Lines(logged.String()) {

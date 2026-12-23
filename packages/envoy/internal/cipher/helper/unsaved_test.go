@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // fullDisk fails every machine-file save of b the way a full disk does (ENOSPC), while an
@@ -50,7 +51,7 @@ func (f *fakeBroker) refreshCount() int { f.mu.Lock(); defer f.mu.Unlock(); retu
 // request; a save that lands writes the file back and spends no rotation.
 func TestARefreshWhoseSaveFailsRemovesTheFileAndRetriesOnlyTheSave(t *testing.T) {
 	t.Parallel()
-	var out syncBuffer
+	var out logtest.Buffer
 	f := newFakeBroker(t)
 	b := loggedInBrokerLogging(t, f, slog.New(slog.NewJSONHandler(&out, nil)))
 	original := b.cred.Load().refreshToken
@@ -151,7 +152,7 @@ func TestAHelperRestartedAfterAFailedSaveAsksNothing(t *testing.T) {
 // again presents a spent token, which the broker revokes as a reuse.
 func TestAFailedSaveOnAReadOnlyDiskSaysARestartWillBeAReuse(t *testing.T) {
 	t.Parallel()
-	var out syncBuffer
+	var out logtest.Buffer
 	f := newFakeBroker(t)
 	b := loggedInBrokerLogging(t, f, slog.New(slog.NewJSONHandler(&out, nil)))
 	unwritable(t, b.MachineFile)

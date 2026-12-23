@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -255,7 +256,7 @@ func unsignedServiceToken(account string) string {
 func startCalloutCILaneHub(t *testing.T, machineID string) (*ciLaneHub, []string) {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
-	adminSeed, adminKey := testnats.User(t)
+	adminSeed, adminKey := testnkeys.User(t)
 	cluster := testnats.LargeFileStoreLimit.StartClusterWithCallout(t, 3, keys,
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
 	url := cluster.Servers[0].URL()
@@ -698,7 +699,7 @@ func TestABodyPastTheHubsMaxPayloadIsStoredAsOneMarker(t *testing.T) {
 func TestAWebhookListenerUnderTheListenerGrantEndsItsStartNamingTheRefusal(t *testing.T) {
 	t.Parallel()
 	const machineID = "ci-lane-listener-grant"
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := natsgrant.Listener(machineID)
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},

@@ -29,8 +29,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testport"
+
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -69,7 +70,7 @@ type Options struct {
 // Stop or at the test's end.
 type Listener struct {
 	baseURL string
-	output  *testlog.Buffer
+	output  *logtest.Buffer
 	cmd     *exec.Cmd
 	// exited is closed once the process has exited and its output is read to the end.
 	exited chan struct{}
@@ -152,7 +153,7 @@ func Start(t testing.TB, binary, natsURL string, options Options) *Listener {
 
 	listener := &Listener{
 		baseURL: "http://" + net.JoinHostPort(host, port),
-		output:  &testlog.Buffer{},
+		output:  &logtest.Buffer{},
 	}
 	if err := listener.spawn(binary, environment, held.(*net.TCPListener)); err != nil {
 		t.Fatalf("start the listener: %v", err)

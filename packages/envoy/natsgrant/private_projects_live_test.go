@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // privateProjectsClient is a bus client of uri connected as the nkey user seed signs for, closed
@@ -37,10 +38,10 @@ func privateProjectsClient(t *testing.T, uri, seed, name string) *bus.Client {
 func TestTheAuthServicesAnswersReadAndWriteThePrivateProjectsBucket(t *testing.T) {
 	t.Parallel()
 	const machine = "private-projects-machine"
-	dispatchSeed, dispatchKey := testnats.User(t)
-	listenerSeed, listenerKey := testnats.User(t)
-	staticDispatchSeed, staticDispatchKey := testnats.User(t)
-	staticListenerSeed, staticListenerKey := testnats.User(t)
+	dispatchSeed, dispatchKey := testnkeys.User(t)
+	listenerSeed, listenerKey := testnkeys.User(t)
+	staticDispatchSeed, staticDispatchKey := testnkeys.User(t)
+	staticListenerSeed, staticListenerKey := testnkeys.User(t)
 	dispatch, listener := natsgrant.Dispatch(machine), natsgrant.Listener(machine)
 	dispatch.Publish = append(dispatch.Publish, natsgrant.PrivateProjectsWrite()...)
 	listener.Publish = append(listener.Publish, natsgrant.PrivateProjectsRead()...)

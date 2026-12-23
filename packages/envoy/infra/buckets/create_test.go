@@ -18,12 +18,13 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const uncertainCreateSuffix = ", unless another client created it at the same moment\n"
@@ -522,11 +523,8 @@ func otherValue(t *testing.T, v reflect.Value) reflect.Value {
 	return other
 }
 
-// syncBuffer is a writer a run writes to on its own goroutine while the test reads it.
-type syncBuffer = logtest.Buffer
-
 // awaitText waits until b holds text, failing t after 30 s.
-func awaitText(t *testing.T, b *syncBuffer, text string) {
+func awaitText(t *testing.T, b *logtest.Buffer, text string) {
 	t.Helper()
 	for deadline := time.Now().Add(30 * time.Second); !strings.Contains(b.String(), text); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
@@ -579,14 +577,14 @@ func shortenRefusalWait(t *testing.T, wait, retry time.Duration) {
 func TestACreateRefusedUnderItsGrantIsSentAgainUntilTheGrantArrives(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	shortenRefusalWait(t, time.Minute, 200*time.Millisecond)
-	seed, public := testnats.User(t)
-	_, watcher := testnats.User(t)
+	seed, public := testnkeys.User(t)
+	_, watcher := testnkeys.User(t)
 	stream := "KV_" + bus.KnownSessionBucket
 	server, uri := testnats.StartConfig(t, gkeUsers(t, public, watcher, stream, "$KV."+bus.KnownSessionBucket+"."), []string{"-js"}, true)
 	_, js := jetStream(t, uri)
 	t.Setenv("NATS_NKEY_SEED", seed)
 
-	stdout, stderr := &syncBuffer{}, &syncBuffer{}
+	stdout, stderr := &logtest.Buffer{}, &logtest.Buffer{}
 	done := make(chan int, 1)
 	go func() {
 		run, client := noProof(t)
@@ -621,8 +619,8 @@ func TestACreateRefusedUnderItsGrantIsSentAgainUntilTheGrantArrives(t *testing.T
 func TestACreateRefusedPastItsWaitFails(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	shortenRefusalWait(t, time.Second, 200*time.Millisecond)
-	seed, public := testnats.User(t)
-	_, watcher := testnats.User(t)
+	seed, public := testnkeys.User(t)
+	_, watcher := testnkeys.User(t)
 	stream := "KV_" + bus.KnownSessionBucket
 	_, uri := testnats.StartConfig(t, gkeUsers(t, public, watcher, stream, "$KV."+bus.KnownSessionBucket+"."), []string{"-js"}, true)
 	_, js := jetStream(t, uri)
@@ -656,7 +654,7 @@ func TestARefusedRequestIsSentAgainForUpTo180Seconds(t *testing.T) {
 func TestARefusedSendStopsWhenTheNextWouldNotFitTheWait(t *testing.T) {
 	shortenRefusalWait(t, time.Second, 400*time.Millisecond)
 	sends := 0
-	_, err := untilGranted(context.Background(), &syncBuffer{}, time.Now().Add(refusalWait), "read KV_"+bus.KnownSessionBucket, func() (struct{}, error) {
+	_, err := untilGranted(context.Background(), &logtest.Buffer{}, time.Now().Add(refusalWait), "read KV_"+bus.KnownSessionBucket, func() (struct{}, error) {
 		sends++
 		return struct{}{}, bus.ErrPublishDenied
 	})
@@ -759,8 +757,8 @@ func TestTheInboxPrefixReachesNatsGo(t *testing.T) {
 // --inbox-prefix, whose replies under _INBOX_envoy_buckets that user may not receive.
 func TestTheJobsCreateRunsAsAUserSubscribingOnlyInboxes(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	seed, public := testnats.User(t)
-	_, watcher := testnats.User(t)
+	seed, public := testnkeys.User(t)
+	_, watcher := testnkeys.User(t)
 	grant := core.ListenerHostPermissions("gke")
 	inboxes := core.Rules{Allow: []string{natsgo.InboxPrefix + ">"}}
 	everything := core.Rules{Allow: []string{">"}}
@@ -801,8 +799,8 @@ func TestTheJobsCreateRunsAsAUserSubscribingOnlyInboxes(t *testing.T) {
 // and the hub reloads with the whole grant. The wait is the release's, every 5 s within 180 s.
 func TestACreateInterruptedInItsRefusalWaitCreatesNothing(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	seed, public := testnats.User(t)
-	_, watcher := testnats.User(t)
+	seed, public := testnkeys.User(t)
+	_, watcher := testnkeys.User(t)
 	stream := "KV_" + bus.KnownSessionBucket
 	server, uri := testnats.StartConfig(t, gkeUsers(t, public, watcher, "$JS.API.STREAM.CREATE."+stream), []string{"-js"}, true)
 	conn, js := jetStream(t, uri)
@@ -811,7 +809,7 @@ func TestACreateInterruptedInItsRefusalWaitCreatesNothing(t *testing.T) {
 
 	ctx, interrupt := context.WithCancelCause(context.Background())
 	defer interrupt(nil)
-	stdout, stderr := &syncBuffer{}, &syncBuffer{}
+	stdout, stderr := &logtest.Buffer{}, &logtest.Buffer{}
 	done := make(chan int, 1)
 	go func() {
 		run, client := noProof(t)
@@ -895,7 +893,7 @@ type heldCreate struct {
 	js             natsgo.JetStreamContext
 	held           *heldJetStream
 	interrupt      context.CancelCauseFunc
-	stdout, stderr *syncBuffer
+	stdout, stderr *logtest.Buffer
 	done           chan int
 }
 
@@ -911,7 +909,7 @@ func startHeldCreate(t *testing.T, holds string) *heldCreate {
 	}
 	t.Cleanup(client.Close)
 	ctx, interrupt := context.WithCancelCause(context.Background())
-	run := &heldCreate{uri: uri, js: js, held: holdFirst(client.JS(), holds), interrupt: interrupt, stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan int, 1)}
+	run := &heldCreate{uri: uri, js: js, held: holdFirst(client.JS(), holds), interrupt: interrupt, stdout: &logtest.Buffer{}, stderr: &logtest.Buffer{}, done: make(chan int, 1)}
 	t.Cleanup(func() {
 		interrupt(nil)
 		run.held.let()
@@ -1324,8 +1322,8 @@ func TestACreateWhoseStreamCreateIsRefusedSaysNothingMayHaveLanded(t *testing.T)
 func TestARefusalWaitLogsTheRefusalOnce(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	shortenRefusalWait(t, 2*time.Second, 100*time.Millisecond)
-	seed, public := testnats.User(t)
-	_, watcher := testnats.User(t)
+	seed, public := testnkeys.User(t)
+	_, watcher := testnkeys.User(t)
 	stream := "KV_" + bus.KnownSessionBucket
 	_, uri := testnats.StartConfig(t, gkeUsers(t, public, watcher, stream, "$KV."+bus.KnownSessionBucket+"."), []string{"-js"}, true)
 	t.Setenv("NATS_NKEY_SEED", seed)

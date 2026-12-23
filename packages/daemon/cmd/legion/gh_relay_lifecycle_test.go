@@ -21,7 +21,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -82,7 +83,7 @@ func ghHoldRelayLock(t *testing.T, dir string) ghHeldRelayLock {
 		return false
 	})
 	cmd.Env = append(env, "GOMAXPROCS=1", "TEST_GH_RELAY_LOCK_PATH="+path)
-	var stderr testlog.Buffer
+	var stderr logtest.Buffer
 	cmd.Stderr = &stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

@@ -12,10 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // openUnderListenerGrant opens a CI store on a server that admits the webhook listener's hub grant
@@ -24,8 +25,8 @@ import (
 // store connects as the listener's user. name names the two grants.
 func openUnderListenerGrant(t *testing.T, name string) *Store {
 	t.Helper()
-	storeSeed, storePublic := testnats.User(t)
-	adminSeed, adminPublic := testnats.User(t)
+	storeSeed, storePublic := testnkeys.User(t)
+	adminSeed, adminPublic := testnkeys.User(t)
 	listener := natsgrant.WebhookListener(name)
 	dispatch := natsgrant.Dispatch(name + "-dispatch")
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(

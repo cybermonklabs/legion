@@ -9,8 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // A clickHouse user, the event store's NATS reader, is rendered by both hubs, with and without the
@@ -20,7 +20,7 @@ import (
 // reaches the auth service.
 func TestBothHubsRenderAClickHouseUserWithTheReadersGrant(t *testing.T) {
 	t.Parallel()
-	_, readerKey := testnats.User(t)
+	_, readerKey := testnkeys.User(t)
 	reader := gcp.NATSUserArgs{Name: "clickhouse", NKey: readerKey, ClickHouse: true}
 	vm := func(args *gcp.NatsHubArgs) string {
 		args.Users = append(args.Users, reader)

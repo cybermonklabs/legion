@@ -21,22 +21,19 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
-// lockedBuffer is a log sink a handler's goroutines may write while the test reads it.
-type lockedBuffer = logtest.Buffer
-
 // capture sends the default logger's lines to a buffer for the test's lifetime.
-func capture(t *testing.T) *lockedBuffer {
+func capture(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	logged := &lockedBuffer{}
+	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
 	return logged
 }
 
 // line is the one access-log line logged holds.
-func line(t *testing.T, logged *lockedBuffer) string {
+func line(t *testing.T, logged *logtest.Buffer) string {
 	t.Helper()
 	lines := accesslogtest.Lines(logged.String())
 	if len(lines) != 1 {
@@ -97,7 +94,7 @@ func TestACompletedRequestIsNotMarkedAborted(t *testing.T) {
 }
 
 func TestRequestStartEvidenceAcrossCutoff(t *testing.T) {
-	logged := &lockedBuffer{}
+	logged := &logtest.Buffer{}
 	logger := slog.New(slog.NewTextHandler(logged, nil))
 	clk := clocktest.New(time.Unix(0, 0))
 	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -340,7 +337,7 @@ func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
 		{"a dependency's failure", errors.New("the store answered 500"), false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			logged := &lockedBuffer{}
+			logged := &logtest.Buffer{}
 			logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
 			ended, closeClient := context.WithCancel(context.Background())
 			closeClient()

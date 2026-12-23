@@ -1,6 +1,6 @@
 # GitHub GraphQL answers to the snippet query, with repository identity and visibility
 
-Each file is `{"status", "headers", "body"}`, as in `packages/daemon/internal/githubtest/testdata/captured/`; the body is compacted with `jq -c`.
+Each file is `{"status", "headers", "body"}`: the HTTP status, the response headers kept and the body, which is compacted with `jq -c`.
 Kept headers: `Content-Type` and `X-Ratelimit-Limit`, `-Remaining`, `-Used`, `-Reset`, `-Resource`; `Retry-After` was asked for and GitHub sent none.
 Captured on 2026-12-08 between 17:55:12Z and 17:59:21Z by the provider-fixtures worker.
 
@@ -75,7 +75,7 @@ The PRIVATE and INTERNAL answers were changed in memory, before any byte reached
 - `id` becomes `R_SANITIZED_REPOSITORY_NODE_ID`, `databaseId` 100000001, and each commit `oid` `0000000000000000000000000000000000000c0d`: still a string, a number and 40 hexadecimal digits.
 - `visibility`, `byteSize`, `isBinary`, `isTruncated` and the headers are as GitHub sent them.
 
-The two repository names are kept: the approved spec names theorem-labs/machcsl-riscv-experimental as INTERNAL, and `packages/daemon/internal/githubtest/testdata/captured/README.md` names sjawhar/legion-smoke as a private repository; the path `README.md` names nothing private.
+The two repository names are kept: the approved spec names theorem-labs/machcsl-riscv-experimental as INTERNAL, and sjawhar/legion-smoke is a private repository; the path `README.md` names nothing private.
 sjawhar/legion-smoke was chosen as the PRIVATE sample for that reason; theorem-labs/static-oss-scanner was not touched.
 No private text and no private identifier was printed or written.
 

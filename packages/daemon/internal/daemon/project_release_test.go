@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pause"
@@ -578,7 +580,7 @@ func TestProjectReleaseAsksNothingOnceItFinished(t *testing.T) {
 	}
 
 	publisher := &outboxPublisher{}
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion",
 		log: jsonLogger(logs), now: time.Now, release: mark}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.UpdateAsk{Role: claim.RoleImplementer, Round: projectReleaseRound(1),
@@ -926,7 +928,7 @@ func TestProjectReleaseKeepsAFarSidesErrorTextAsTheStoreKeepsIt(t *testing.T) {
 				kept(t, tc.text(t, errors.New(releaseFarSideError), func(*projectReleaser) {}))
 			})
 			t.Run("a text longer than the store keeps", func(t *testing.T) {
-				logs := &syncBuffer{}
+				logs := &logtest.Buffer{}
 				text := tc.text(t, errors.New(releaseFarSideLong), func(r *projectReleaser) { r.log = jsonLogger(logs) })
 				kept(t, text)
 				if runes := utf8.RuneCountInString(text); runes != storetext.FarSideErrorRunes || !strings.HasSuffix(text, "…") {

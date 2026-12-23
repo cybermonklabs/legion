@@ -12,8 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // servingInterval is the rig clocks' Interval, and so the bound on each of their beats. The
@@ -190,13 +190,10 @@ func within(t *testing.T, what string, got, low, high time.Time) {
 	}
 }
 
-// logBuffer is a log destination safe to write from several goroutines and read from the test.
-type logBuffer = logtest.Buffer
-
 // captureSlog sends slog's default logger to a buffer until t ends, and answers the buffer.
-func captureSlog(t *testing.T) *logBuffer {
+func captureSlog(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	logged := &logBuffer{}
+	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
 	return logged
 }

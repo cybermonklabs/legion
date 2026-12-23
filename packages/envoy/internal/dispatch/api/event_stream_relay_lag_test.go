@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // TestEventStreamRelayLogsItsLagBehindTheHead checks what a generation's read logs as its lag behind
@@ -121,7 +122,7 @@ type relayLagLine struct{ lagMs, lagIDs, readMs, cursor, newest int64 }
 var relayLagField = regexp.MustCompile(`\b(lag_ms|lag_ids|read_ms|cursor|newest)=(-?\d+)`)
 
 // relayLagLines parses every RelayLagMeasurement line in logged, oldest first.
-func relayLagLines(logged *logBuffer) []relayLagLine {
+func relayLagLines(logged *logtest.Buffer) []relayLagLine {
 	var lines []relayLagLine
 	for _, text := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
 		if !strings.Contains(text, RelayLagMeasurement) {
@@ -151,7 +152,7 @@ func relayLagLines(logged *logBuffer) []relayLagLine {
 // waitForRelayLine waits until a RelayLagMeasurement line at index after or later that the
 // predicate accepts is in logged, and returns the newest such line and its index. Its one bound is
 // the test binary's deadline (testwait.Until).
-func waitForRelayLine(t *testing.T, logged *logBuffer, after int, what string, accept func(relayLagLine) bool) (relayLagLine, int) {
+func waitForRelayLine(t *testing.T, logged *logtest.Buffer, after int, what string, accept func(relayLagLine) bool) (relayLagLine, int) {
 	t.Helper()
 	var found relayLagLine
 	at := -1

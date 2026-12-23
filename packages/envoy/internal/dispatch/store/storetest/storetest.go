@@ -96,6 +96,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testservicetiming"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 // DatabaseURLEnv names the Postgres server the tests run against. Its database path is ignored:
@@ -448,11 +449,11 @@ func ready(t testing.TB) {
 // reason every Postgres-backed test here skips with, for a test that opens no database itself, such
 // as one whose cases each open their own. On GitHub Actions, where the target starts the server, no
 // database is a misconfiguration and a skip would test nothing, so it fails there instead
-// (testdb.SkipOutsideCI).
+// (testskip.SkipOutsideCI).
 func SkipWithoutDatabase(t testing.TB) {
 	t.Helper()
 	if _, set, _ := serverFromEnv(); !set {
-		testdb.SkipOutsideCI(t, "%s must be set to run Postgres-backed Dispatch tests", serverVariable())
+		testskip.SkipOutsideCI(t, "%s must be set to run Postgres-backed Dispatch tests", serverVariable())
 	}
 }
 

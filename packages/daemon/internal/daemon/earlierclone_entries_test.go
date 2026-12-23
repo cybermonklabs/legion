@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -82,7 +84,7 @@ func TestTheEarlierCloneReadPassesEachEntryAPaneLeftOfItsOwn(t *testing.T) {
 				if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes); err != nil {
 					t.Errorf("legion config check refused what a pane left at %s: %v", left, err)
 				}
-				var logged syncBuffer
+				var logged logtest.Buffer
 				if _, err := prepare(cfg, slog.New(slog.NewTextHandler(&logged, nil)), o); err != nil {
 					t.Fatalf("the boot refused what a pane left at %s: %v", left, err)
 				}

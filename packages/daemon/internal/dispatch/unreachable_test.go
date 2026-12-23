@@ -14,8 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testport"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
-	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
 // Unreachable is the predicate daemon.go's boot gate judges every reconcile failure with: a boot

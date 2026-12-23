@@ -27,15 +27,16 @@ import (
 	"testing"
 	"time"
 
+	publicfixtureenv "github.com/sjawhar/envoy/fixtureenv"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testtmp"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -113,7 +114,7 @@ func fakeOMPCopyRefusal() error {
 // fakeOMPEnv=1 and no other. While TestMain is in the build no copy reaches it, so this test is
 // what holds the refusal.
 func TestAProcessStartedAsTheFakeOMPStartsNoCopy(t *testing.T) {
-	fixtureenv.Unset(t, fakeOMPEnv)
+	publicfixtureenv.Unset(t, fakeOMPEnv)
 	if err := fakeOMPCopyRefusal(); err != nil {
 		t.Fatalf("with %s unset: %v, want no refusal", fakeOMPEnv, err)
 	}
@@ -278,7 +279,7 @@ func builtLegion(t *testing.T, runfile string) string {
 
 // lockedBuffer collects one process's output or one listener's log while the test reads it.
 type lockedBuffer struct {
-	testlog.Buffer
+	logtest.Buffer
 }
 
 // lines is every complete line written so far.

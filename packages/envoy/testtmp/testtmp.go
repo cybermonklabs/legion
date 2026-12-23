@@ -1,18 +1,8 @@
 // Package testtmp is a temporary directory for a test or a test binary that binds a unix socket
-// under it, short enough that the socket's path fits what the system holds. It is an ordinary
-// package rather than a _test.go file because a command is package main and can import no other
-// package's test helpers, the reason packages/envoy/internal/cmdtest gives for itself; cmd/legion's
-// own tests bind sockets too.
-//
-// The envoy module keeps a copy of this file at packages/envoy/internal/testtmp/testtmp.go. Both
-// copies hold Dir, Place, Socket, MaxSocketPath, Without, WithoutAccepting and their helpers
-// (maxSocketPath, prefix, fallbackBase, Placement, place, attempt, reject, outcome, cleanAncestor,
-// without and moduleScratch). The two are copies, not one package imported twice, because Go's
-// internal rule reads a path prefix: nothing outside packages/envoy may import
-// github.com/sjawhar/envoy/internal/..., and nothing outside packages/daemon may import
-// github.com/sjawhar/legion/daemon/internal/..., so neither module can reach the other's copy.
-// Change one copy and change the other, except the per-module paragraphs in Dir's, Without's and
-// WithoutAccepting's comments, which each module writes for itself.
+// under it, short enough that the socket's path fits what the system holds. Both Go modules use
+// it. It is an ordinary package rather than a _test.go file because a command is package main and
+// can import no other package's test helpers, the reason packages/envoy/internal/cmdtest gives for
+// itself; the tests of cmd/cipher and cmd/cipher-helper bind sockets too.
 //
 // Without and WithoutAccepting give a directory whose path holds none of the characters a test's
 // tool cannot take in a path, for a machine whose TMPDIR holds one.
@@ -44,8 +34,8 @@ func maxSocketPath(goos string) int {
 	return 103
 }
 
-// MaxSocketPath is maxSocketPath of the system running this, for a test elsewhere in the module
-// that holds a path of its own to the limit Dir holds its directories to.
+// MaxSocketPath is maxSocketPath of the system running this. A caller in either Go module can
+// hold a path of its own to the limit Dir holds its directories to.
 var MaxSocketPath = maxSocketPath(runtime.GOOS)
 
 // prefix names every directory this package makes. It is two bytes because each byte it spends is
@@ -77,19 +67,12 @@ const fallbackBase = "/tmp"
 //     code that predicted its base instead returns a path that fails later at bind with
 //     `invalid argument`.
 //
-// Two kinds of site keep a directory of their own on purpose and do not come here:
-//
-//   - packages/daemon/internal/shim/socketpath_test.go's roleTempDir, which builds a deliberately
-//     long directory, as long as the TMPDIR a Legion role is told, so that its test proves sockets
-//     still bind where a role runs. A short directory would take the proof away.
-//   - the once-per-binary directories a package's TestMain owns: the build directories of
-//     packages/daemon/internal/daemon/idle_rig_listener_test.go,
-//     packages/daemon/internal/stream/integration_test.go and
-//     packages/daemon/internal/runtime/tmux/tmux_real_test.go, the jj configuration directory of
-//     packages/daemon/cmd/legion/main_test.go and the home of
-//     packages/daemon/internal/workspace/workspace_test.go. They bind no socket, so they need no
-//     byte budget, and no *testing.T outlives them, so they keep os.MkdirTemp("", …) and a
-//     removal of their own.
+// A once-per-binary directory that TestMain owns and that binds no socket needs no byte
+// budget. No *testing.T outlives it, so it keeps os.MkdirTemp("", …) and its own removal.
+// One that binds a socket, the failover drill's broker server of
+// packages/envoy/cmd/dispatch/proof_failover_test.go among them, takes its directory from Place,
+// and its TestMain removes it. docs/testing/unix-sockets-in-go-tests.md names those directories
+// in both modules.
 func Dir(t testing.TB, longest string) string {
 	t.Helper()
 	placed, err := Place(longest)
@@ -173,23 +156,25 @@ func place(first, fallback, longest string) (Placement, error) {
 
 // Without is Dir for a test whose tool also cannot take some characters in a path: a fresh
 // directory of the test's own, removed when the test ends, whose path holds none of chars and has
-// room for longest as Dir measures it ("" for a test that binds no socket there). Bun, which Oh My
-// Pi runs on, loads no module from a path holding a '?' and reads a '\' as a separator.
-// gh's credential helper cannot take a "'" in its path. The directory is made under the first
-// base that holds none of chars, takes a directory and fits longest: os.TempDir(); then, when
-// TMPDIR holds one of chars, its closest ancestor below the root that holds none of chars, which
-// is most often on its filesystem; then the module's own .cache/testtmp, which .gitignore leaves
-// out; then /tmp. With none, the test fails here, naming what each base answered;
-// it never skips.
+// room for longest as Dir measures it ("" for a test that binds no socket there). vm-sample splits
+// its -ssh command on spaces, so loadtest's vm-sample tests put their stand-in ssh in one; the
+// agent-secrets-helper install rig of cmd/cipher-helper takes one through WithoutAccepting, since
+// install refuses to write a unit whose ExecStart or Environment= line would need escaping, a space
+// or a quote among them. The directory is made under the first base that holds none of chars,
+// takes a directory and fits longest: os.TempDir(); then, when TMPDIR holds one of chars, its
+// closest ancestor below the root that holds none of chars, which is most often on its filesystem;
+// then .cache/testtmp under the module the test runs in, which .gitignore leaves out; then /tmp.
+// With none, the test fails here, naming what each base answered; it never skips.
 func Without(t testing.TB, longest, chars string) string {
 	t.Helper()
 	return WithoutAccepting(t, longest, chars, nil)
 }
 
 // WithoutAccepting is Without whose directory must also pass accept, which gets the directory it
-// made and answers why that directory will not do, or nil: a test whose tool must also reach the
-// directory some other way, such as a hardlink from a cache on one filesystem, says so there, and
-// a base whose directory fails it is passed over for the next like any other.
+// made and answers why that directory will not do, or nil. The install rig of cmd/cipher-helper
+// answers there that a directory whose resolved path holds one of chars will not do, since install
+// writes the resolved path into its unit; a base whose directory fails accept is passed over for
+// the next like any other.
 func WithoutAccepting(t testing.TB, longest, chars string, accept func(dir string) error) string {
 	t.Helper()
 	bases, noted := []string{os.TempDir()}, []string(nil)

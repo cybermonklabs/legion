@@ -30,14 +30,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testport"
+
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -1347,12 +1348,9 @@ func TestWorkspaceInitReportsAnUnavailableProvisioningToken(t *testing.T) {
 type initProcess struct {
 	cmd    *exec.Cmd
 	lines  chan string
-	stderr lockedBuffer
+	stderr logtest.Buffer
 	waited bool
 }
-
-// lockedBuffer is a process's stderr, readable while the process still writes it.
-type lockedBuffer = testlog.Buffer
 
 // start runs workspace-init for issue as a separate process in its own process group so a test
 // can kill it with whatever it spawned.
@@ -2302,7 +2300,7 @@ type gitFront struct {
 	backend  string
 	client   *http.Client
 	gitHub   *httputil.ReverseProxy
-	failures testlog.Buffer
+	failures logtest.Buffer
 	mu       sync.Mutex
 	answers  []frontAnswer
 }

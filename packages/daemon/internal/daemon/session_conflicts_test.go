@@ -12,6 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -133,7 +135,7 @@ func TestAClaimWhoseIdIsHeldTwiceIsSuspendedAtBoot(t *testing.T) {
 		project, twice, string(own))
 
 	rt := fake.NewRuntime()
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil)))
 
 	for _, tok := range []claim.Token{first, second} {
@@ -276,7 +278,7 @@ func TestABootSuspendsAClaimRecordingANameNoRowCanHold(t *testing.T) {
 	}, "")
 
 	rt := fake.NewRuntime()
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil)))
 
 	for _, tok := range []claim.Token{longID, unclean} {
@@ -327,7 +329,7 @@ func TestABootThatCannotStopAClaimStillServes(t *testing.T) {
 
 	rt := fake.NewRuntime()
 	rt.FailSuspend(errors.New("the pod's container cannot be reached"))
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil)))
 
 	failed := map[string]bool{}
@@ -515,7 +517,7 @@ func TestABootHoldsWhatARolledBackDaemonRecorded(t *testing.T) {
 	abandonSession(t, cfg.PostgresDSN, loser, "ses_lost")
 
 	rt := fake.NewRuntime()
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil)))
 
 	if got, held := heldFor(t, cfg.PostgresDSN, project, supervise.HoldSessionID, "ses_window"); !held || got != window {

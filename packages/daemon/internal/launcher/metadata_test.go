@@ -21,7 +21,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/envoy/fixtureenv"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -171,14 +173,14 @@ type metadataRig struct {
 	url       string
 	sts       *fakeSTS
 	tokenFile string
-	log       *lockedBuffer
+	log       *logtest.Buffer
 	mu        sync.Mutex
 	clock     time.Time
 }
 
 func newMetadataRig(t *testing.T) *metadataRig {
 	t.Helper()
-	g := &metadataRig{tokenFile: filepath.Join(t.TempDir(), WorkloadIdentityTokenFile), log: &lockedBuffer{}, clock: time.Now()}
+	g := &metadataRig{tokenFile: filepath.Join(t.TempDir(), WorkloadIdentityTokenFile), log: &logtest.Buffer{}, clock: time.Now()}
 	writeSubjectToken(t, g.tokenFile, "fake-subject-token-1")
 	g.sts = &fakeSTS{t: t, tokenFile: g.tokenFile, expiresIn: 3600}
 	sts := httptest.NewServer(g.sts)
@@ -851,7 +853,7 @@ const closeWait = 5 * time.Second
 func serveBoundedMetadata(t *testing.T, readTimeout, idleTimeout time.Duration) string {
 	t.Helper()
 	holdMetadataVariables(t, "")
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped, address := serveMetadata(ctx, Config{RolesDir: t.TempDir(), Metadata: &MetadataConfig{
 		WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider,

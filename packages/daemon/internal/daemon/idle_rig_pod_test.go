@@ -12,6 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testtmp"
+
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -22,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -65,7 +67,7 @@ type idleRigPods struct {
 	// launchers to end, and with them the role processes they started (runs).
 	stopping map[string]bool
 	// logs is every launcher's own log, for a failure to name what the pod did.
-	logs *syncBuffer
+	logs *logtest.Buffer
 	// started counts the launchers started for a pod, by pod name: a pod that came back is a
 	// second start, which is what a wake must produce.
 	started map[string]int
@@ -138,7 +140,7 @@ func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect strin
 	jj.Run(filepath.Dir(located.Clone), fixturegit.JJInit(located.Clone, false)...)
 	jj.Run(located.Clone, "jj", "workspace", "add", located.Dir, "--name", "legion-208", "-R", located.Clone)
 	p := &idleRigPods{t: t, launch: launch, session: session, dial: dial,
-		running: map[string]*idleRigPodProcesses{}, stopping: map[string]bool{}, logs: &syncBuffer{}, started: map[string]int{},
+		running: map[string]*idleRigPodProcesses{}, stopping: map[string]bool{}, logs: &logtest.Buffer{}, started: map[string]int{},
 		ghDirs:  map[string]map[string]string{},
 		dirRoot: root, workspace: located.Dir}
 	p.stopped = map[string]int{}

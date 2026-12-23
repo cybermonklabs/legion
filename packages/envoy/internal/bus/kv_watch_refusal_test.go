@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // watchRefusalBucket is the bucket the rows below watch.
@@ -93,7 +94,7 @@ func startHeldWatch(t *testing.T, deny string, watch func(context.Context, KeyVa
 	// Room for more reads than a row can see, one per refusal the connection earns while the
 	// watch waits on the record, where a row earns at most one: the hook never holds the watch.
 	reads := make(chan error, 4)
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	uri := testnats.StartNkeyDenied(t, public, deny)
 	client, err := Connect([]string{uri}, answered(t, WithEnvironment(testnats.SeedOnly(seed)), WithSignalledRecordRead(func(found error) { reads <- found }))...)
 	if err != nil {

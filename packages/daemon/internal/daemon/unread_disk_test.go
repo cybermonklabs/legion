@@ -12,6 +12,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -421,7 +423,7 @@ func TestALauncherReadNamesAndTakesOnlyThePodItRead(t *testing.T) {
 
 	t.Run("clean_then_another_pod", func(t *testing.T) {
 		rig, _ := noRoleRig(t, false)
-		var logs syncBuffer
+		var logs logtest.Buffer
 		rig.runner.log = jsonLogger(&logs)
 		watch := &commitWatch{outboxTrees: rig.st}
 		rig.runner.trees = watch
@@ -511,7 +513,7 @@ func TestAGonePodsCancelNamesTheTeardownsScopeForARowThatNamesNone(t *testing.T)
 	t.Parallel()
 	ctx := context.Background()
 	rig, _ := noRoleRig(t, false)
-	var logs syncBuffer
+	var logs logtest.Buffer
 	rig.runner.log = jsonLogger(&logs)
 	rig.rt.ScriptIssuePod(rig.issue.Key, "pod-a")
 	rig.rt.ScriptWorkspaceWork(rig.issue.Key, runtime.WorkspaceWork{Head: idleRigUnpushed.Head})

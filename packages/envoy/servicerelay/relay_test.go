@@ -31,9 +31,9 @@ import (
 	"github.com/sjawhar/envoy/ciphertest"
 	brokertest "github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testport"
 )
 
 func TestTheRelayPresentsTheSessionsCredentialWithAProof(t *testing.T) {

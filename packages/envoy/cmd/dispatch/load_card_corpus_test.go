@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 // writeLoadPlan writes steps as the plan load-card-corpus reads, one JSON object a line.
@@ -322,7 +322,7 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 					t.Fatalf("read whether the test's login is a superuser: %v", err)
 				}
 				if !superuser {
-					testdb.SkipOutsideCI(t, "the test's login is no superuser, and only a superuser may turn track_counts off")
+					testskip.SkipOutsideCI(t, "the test's login is no superuser, and only a superuser may turn track_counts off")
 				}
 				target, err := url.Parse(loadURL)
 				if err != nil {

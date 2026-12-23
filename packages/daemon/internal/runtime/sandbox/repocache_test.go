@@ -32,12 +32,13 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testport"
+
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -101,11 +102,8 @@ func cachePod(repo ghrepo.Repository, uid, ownerUID, image string, phase corev1.
 	return pod
 }
 
-// logBuffer is a log the runtime writes while a test reads it.
-type logBuffer = testlog.Buffer
-
 // withLog has the runtime log at info and above to buffer.
-func withLog(buffer *logBuffer) rigOption {
+func withLog(buffer *logtest.Buffer) rigOption {
 	return withOptions(func(o *Options) {
 		o.Log = slog.New(slog.NewTextHandler(buffer, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	})
@@ -749,7 +747,7 @@ func cacheStored(g *rig, repo ghrepo.Repository) {
 // repository's cache holds answers not found, logged once.
 func TestRepositoryCacheReadsReadiness(t *testing.T) {
 	t.Parallel()
-	logs := &logBuffer{}
+	logs := &logtest.Buffer{}
 	g := newRig(t, []k8sruntime.Object{cacheObject(t, ghrepo.MustParse("acme/gadgets"), "uid-gadgets", modeRunning, "acme/sprockets")}, withLog(logs))
 	for _, repo := range []ghrepo.Repository{cacheRepo, longRepo} {
 		if err := g.r.EnsureRepositoryCache(g.ctx, repo); err != nil {
@@ -1058,7 +1056,7 @@ func TestSweepRepositoryCachesKeepsACacheInTheSetAndRetiresOneOutsideIt(t *testi
 	t.Parallel()
 	var inSet atomic.Bool
 	inSet.Store(true)
-	logs := &logBuffer{}
+	logs := &logtest.Buffer{}
 	g := newRig(t, nil, withLog(logs), withOptions(func(o *Options) {
 		o.CacheRepositories = func() []ghrepo.Repository {
 			if inSet.Load() {
@@ -1180,7 +1178,7 @@ func TestSweepRepositoryCachesKeepsTheCacheOfARepositoryWhileARecordNamesIt(t *t
 	recorded := ghrepo.MustParse("stranger/tools")
 	var live atomic.Bool
 	live.Store(true)
-	logs := &logBuffer{}
+	logs := &logtest.Buffer{}
 	g := newRig(t, nil, withLog(logs), withOptions(func(o *Options) {
 		o.CacheRepositories = func() []ghrepo.Repository {
 			if live.Load() {
@@ -1252,7 +1250,7 @@ func TestTheSweepKeepsNoCacheWhileTheProjectIsPaused(t *testing.T) {
 	}))
 	t.Cleanup(served.Close)
 	gadgets := ghrepo.MustParse("acme/gadgets")
-	logs := &logBuffer{}
+	logs := &logtest.Buffer{}
 	g := newRig(t, nil, withLog(logs),
 		withCacheDial((&podNetwork{routes: map[string]string{"10.0.0.5:8418": served.Listener.Addr().String()}}).dial),
 		withOptions(func(o *Options) {
@@ -1367,7 +1365,7 @@ func TestThePausedSweepKeepsTheCacheAnIssuePodStillSetsUpFrom(t *testing.T) {
 	const pauseID = 7
 	var paused atomic.Bool
 	gadgets, sprockets := ghrepo.MustParse("acme/gadgets"), ghrepo.MustParse("acme/sprockets")
-	logs := &logBuffer{}
+	logs := &logtest.Buffer{}
 	g := newRig(t, nil, withLog(logs), withOptions(func(o *Options) {
 		o.CacheRepositories = func() []ghrepo.Repository { return []ghrepo.Repository{cacheRepo, gadgets} }
 		o.Paused = func() (int64, bool) {
@@ -1548,7 +1546,7 @@ func TestACacheMarkedUnderTheOldAnnotationRetiresOneRetentionAfterItsFirstMark(t
 	t.Parallel()
 	const oldAnnotation = "legion.dev/cache-unmapped-at"
 	inSet := ghrepo.MustParse("acme/sprockets")
-	logs := &logBuffer{}
+	logs := &logtest.Buffer{}
 	g := newRig(t, nil, withLog(logs), withOptions(func(o *Options) {
 		o.CacheRepositories = func() []ghrepo.Repository { return []ghrepo.Repository{inSet} }
 	}))
@@ -1715,7 +1713,7 @@ func TestEnsureRepositoryCacheReplacesACachePodRunningAnotherServiceAccount(t *t
 	// Sandbox whose pod template that configuration wrote, so the template binds the account the
 	// rig is configured with and only the pod can drift, and a live pod of it on podAccount, whose
 	// /healthz counts serving streams when the case gives it any.
-	cacheOn := func(t *testing.T, podAccount string, serving int) (*rig, *logBuffer) {
+	cacheOn := func(t *testing.T, podAccount string, serving int) (*rig, *logtest.Buffer) {
 		t.Helper()
 		live := cachePod(cacheRepo, "uid-pod-old", "uid-cache", testImage, corev1.PodRunning)
 		live.Spec.ServiceAccountName = podAccount
@@ -1730,7 +1728,7 @@ func TestEnsureRepositoryCacheReplacesACachePodRunningAnotherServiceAccount(t *t
 			live.Status.PodIP = "10.0.0.5"
 			routes = map[string]string{"10.0.0.5:8418": served.Listener.Addr().String()}
 		}
-		logs := &logBuffer{}
+		logs := &logtest.Buffer{}
 		written := cacheObjectOf(t, configuredRuntime(t, sharedAccount), cacheRepo, "uid-cache", modeRunning, "")
 		options := []rigOption{withLog(logs), withOptions(sharedAccount)}
 		if routes != nil {
@@ -2005,7 +2003,7 @@ func TestRepositoryCacheBucketAccountReconciliation(t *testing.T) {
 		t.Cleanup(served.Close)
 		live := cachePod(cacheRepo, "uid-pod-old", "uid-cache", testImage, corev1.PodRunning)
 		live.Spec.ServiceAccountName, live.Status.PodIP = otherAccount, "10.0.0.5"
-		logs := &logBuffer{}
+		logs := &logtest.Buffer{}
 		written := cacheObjectOf(t, configuredRuntime(t, off), cacheRepo, "uid-cache", modeRunning, "")
 		g := newRig(t, []k8sruntime.Object{written, live}, withLog(logs), withOptions(on),
 			withCacheDial((&podNetwork{routes: map[string]string{"10.0.0.5:8418": served.Listener.Addr().String()}}).dial))
@@ -2119,7 +2117,7 @@ func TestEnsureRepositoryCacheReplacesACacheWhoseTemplateIsPlacedElsewhere(t *te
 	// dedicated taint, holding a Running cache Sandbox whose pod template is placed at template,
 	// and a live pod of it on the runtime's image and account, whose /healthz counts serving
 	// streams when the case gives it any.
-	cacheOn := func(t *testing.T, template placement, serving int) (*rig, *logBuffer) {
+	cacheOn := func(t *testing.T, template placement, serving int) (*rig, *logtest.Buffer) {
 		t.Helper()
 		s, err := decodeSandbox(cacheObject(t, cacheRepo, "uid-cache", modeRunning, ""))
 		if err != nil {
@@ -2143,7 +2141,7 @@ func TestEnsureRepositoryCacheReplacesACacheWhoseTemplateIsPlacedElsewhere(t *te
 			live.Status.PodIP = "10.0.0.5"
 			routes = map[string]string{"10.0.0.5:8418": served.Listener.Addr().String()}
 		}
-		logs := &logBuffer{}
+		logs := &logtest.Buffer{}
 		options := []rigOption{withLog(logs), withOptions(func(o *Options) {
 			now := current()
 			o.Scheduling.NodeSelector, o.Scheduling.Tolerations = now.selector, now.tolerations
@@ -2229,7 +2227,7 @@ func TestEnsureRepositoryCacheReplacesACacheWhoseTemplateIsPlacedElsewhere(t *te
 // It does not fail the pass, and each launch still ensures its own repository's cache.
 func TestACacheThatCannotBeMadeDoesNotFailTheCacheSweep(t *testing.T) {
 	t.Parallel()
-	logs := &logBuffer{}
+	logs := &logtest.Buffer{}
 	g := newRig(t, nil, withLog(logs), withOptions(func(o *Options) {
 		o.Tokens = refusingTokens{}
 		o.CacheRepositories = func() []ghrepo.Repository { return []ghrepo.Repository{cacheRepo} }
@@ -2275,7 +2273,7 @@ func TestCleanupTreeNeverListsACache(t *testing.T) {
 // over with nothing logged and nothing written.
 func TestGitHubRefreshSkipsCachePods(t *testing.T) {
 	t.Parallel()
-	logs := &logBuffer{}
+	logs := &logtest.Buffer{}
 	g := newRig(t, nil, withLog(logs))
 	if err := g.r.EnsureRepositoryCache(g.ctx, cacheRepo); err != nil {
 		t.Fatal(err)
@@ -2697,7 +2695,7 @@ func TestAnIssuePodGetsNoCacheAddressFromAServiceThatIsNotTheCaches(t *testing.T
 			cache := CacheSandboxName(testProject, spec.Repository)
 			service := cacheService(cache, "uid-cache")
 			tc.edit(service)
-			logs := &logBuffer{}
+			logs := &logtest.Buffer{}
 			g := newRig(t, []k8sruntime.Object{cacheObject(t, spec.Repository, "uid-cache", modeRunning, ""), service}, withLog(logs), withTestBootTimeout())
 
 			_, err := g.r.Spawn(g.ctx, spec)
@@ -2732,7 +2730,7 @@ func TestNoServiceIsTrustedWhileTheServiceWatchFails(t *testing.T) {
 	t.Parallel()
 	spec := rootSpec(t)
 	cache := CacheSandboxName(testProject, spec.Repository)
-	logs := &logBuffer{}
+	logs := &logtest.Buffer{}
 	g := newRig(t, []k8sruntime.Object{cacheObject(t, spec.Repository, "uid-cache", modeRunning, ""), cacheService(cache, "uid-cache")}, withLog(logs), withTestBootTimeout())
 	g.r.serviceFeed.record(errors.New(`services is forbidden: User "legion-daemon" cannot watch resource "services"`), time.Now())
 	says := "cannot be checked: the Service store may be stale"

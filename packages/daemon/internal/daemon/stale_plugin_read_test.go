@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -44,7 +46,7 @@ func staleProbers(t *testing.T, n int) []supervise.Claim {
 // stalePassSupervision is a supervision over a bare supervisor (newPluginSupervisor) of a
 // Kubernetes daemon that cannot relaunch onto a plugin, logging to logs, whose read of a claim's
 // harness is read (supervision.backends).
-func stalePassSupervision(t *testing.T, logs *syncBuffer, read roleBackend) *supervision {
+func stalePassSupervision(t *testing.T, logs *logtest.Buffer, read roleBackend) *supervision {
 	t.Helper()
 	sup, _ := newPluginSupervisor(t, api.DaemonAPIVersion(), false)
 	return &supervision{
@@ -70,7 +72,7 @@ func TestTheStalePluginPassLogsAFailedReadOnlyWhileTheDaemonRuns(t *testing.T) {
 		{"once the daemon is stopping", true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logs := &syncBuffer{}
+			logs := &logtest.Buffer{}
 			ctx, stop := context.WithCancel(context.Background())
 			defer stop()
 			reads := 0

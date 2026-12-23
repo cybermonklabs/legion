@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -37,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // An edge session may follow the GitHub events of each repository its project's issues
@@ -1057,7 +1057,7 @@ func (a nakAcker) NakWithDelay(time.Duration) error { return a.err }
 func TestAGiveBackWhoseNakFailsIsLoggedEveryTime(t *testing.T) {
 	t.Parallel()
 	const gaveBack, unNaked = "edge listener gave a withheld GitHub event back to the server", "edge listener could not give a withheld GitHub event back to the server"
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	m := &sessionRelays{logger: logging.NewWithWriter("test", logs)}
 	marking := errors.New("mark session ses_nak's repository gap: the bucket holds no entry of it")
 	refused := errors.New("nats: connection closed")
@@ -1332,7 +1332,7 @@ func TestAnEdgeRefreshLogsARunOfFailedReadsOnceAndItsEnd(t *testing.T) {
 	t.Parallel()
 	const failed, again = "edge listener could not read its project's repositories", "edge listener read its project's repositories again"
 	var refusing atomic.Bool
-	newReader := func() (*edgeRepositories, *cmdtest.LockedBuffer, *listenerClock) { return refusableReader(&refusing) }
+	newReader := func() (*edgeRepositories, *logtest.Buffer, *listenerClock) { return refusableReader(&refusing) }
 
 	reader, logs, clock := newReader()
 	answered := clock.Now()
@@ -1383,8 +1383,8 @@ func TestAnEdgeRefreshLogsARunOfFailedReadsOnceAndItsEnd(t *testing.T) {
 
 // refusableReader is the edge's repository reader of PRIV on a clock of its own, logging to logs,
 // whose broker answers 503 while refusing holds and PRIV's answer of acme/pub otherwise.
-func refusableReader(refusing *atomic.Bool) (reader *edgeRepositories, logs *cmdtest.LockedBuffer, clock *listenerClock) {
-	logs = &cmdtest.LockedBuffer{}
+func refusableReader(refusing *atomic.Bool) (reader *edgeRepositories, logs *logtest.Buffer, clock *listenerClock) {
+	logs = &logtest.Buffer{}
 	clock = &listenerClock{now: time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)}
 	reader = newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), []string{"PRIV"},
 		newEdgeWithheldCounter(metrics.New()), logging.NewWithWriter("test", logs))
@@ -1492,7 +1492,7 @@ func TestARelaySocketLogsARunOfAnswerUnknownNaksOnceAndItsEnd(t *testing.T) {
 	t.Cleanup(client.Close)
 	var refusing atomic.Bool
 	reader, _, _ := refusableReader(&refusing)
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	const session = "ses_edge_socket_naks"
 	socket := &relaySocket{sockets: &relaySockets{client: client, logger: logging.NewWithWriter("test", logs)}, session: session,
 		admitted: ciphertoken.Caller{Projects: []string{"PRIV"}}, repositories: reader}
@@ -1677,7 +1677,7 @@ func TestAnEdgePruneLogsARunOfFailedListsOnceAndItsEnd(t *testing.T) {
 	replaceWatcher(t, registry, "watcher", "interest registry", unwrappedKV, kvwatch.WithNow(clock.Now))
 	t.Cleanup(registry.StopWatch)
 	testwait.Eventually(t, "the interest copy's first read", func() bool { return registry.Servable() == nil })
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	deps := &listenerDeps{registry: registry, repositories: newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), []string{"PRIV"},
 		newEdgeWithheldCounter(metrics.New()), logging.NewWithWriter("test", logs))}
 

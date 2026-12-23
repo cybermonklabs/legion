@@ -15,7 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 // This file holds what the down-file test and the apply-order test compare two databases with: a
@@ -30,7 +30,7 @@ func schemaDump(t *testing.T, databaseURL string) string {
 	t.Helper()
 	dump, err := dbcompare.SchemaDump(t.Context(), databaseURL)
 	if _, missing := errors.AsType[*exec.Error](err); missing {
-		testdb.SkipOutsideCI(t, "pg_dump is not on PATH, and the schema comparisons dump each schema with it: install PostgreSQL 18's client (postgresql-client-18)")
+		testskip.SkipOutsideCI(t, "pg_dump is not on PATH, and the schema comparisons dump each schema with it: install PostgreSQL 18's client (postgresql-client-18)")
 	}
 	if err != nil {
 		t.Fatal(err)

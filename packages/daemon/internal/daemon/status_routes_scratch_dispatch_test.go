@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -123,7 +125,7 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	o.githubAPI = blockersGitHub(t)
 	o.controllerFirstWake = time.Hour
 	o.statusWriteRead = hold.statusWriteHook
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 
 	// The callers. A controller grant of the operator's controller session, the operator's own,

@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/redact"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // TestABrokerCallErrorNamesNoCredentialTheURLCarries: a session's renew against a broker that

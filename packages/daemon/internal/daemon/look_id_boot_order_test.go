@@ -12,6 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -156,7 +158,7 @@ func TestTheBootGivesTheChecksTheirGenerationsBeforeTheListingsLeaves(t *testing
 	}
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	startDaemonLogging(t, cfg, o, jsonLogger(logs))
 
 	check := func(key string) record.ProductionCheck { return readProductionCheck(t, st.Pool(), records, key) }

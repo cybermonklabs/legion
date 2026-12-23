@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -179,7 +180,7 @@ type stepRecordRig struct {
 	runner *outbox
 	client *stepRecordDispatch
 	clock  *heldClock
-	logs   *syncBuffer
+	logs   *logtest.Buffer
 }
 
 func newStepRecordRig(t *testing.T, answer func(int) error) *stepRecordRig {
@@ -191,7 +192,7 @@ func newStepRecordRig(t *testing.T, answer func(int) error) *stepRecordRig {
 func newStepRecordRigOf(t *testing.T, rec record.OutboxPayload, answer func(int) error) *stepRecordRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	client := &stepRecordDispatch{outboxDispatch: &outboxDispatch{}, answer: answer}
 	rig := &stepRecordRig{t: t, pool: pool, client: client, clock: microClock(), logs: logs}
 	rig.runner = &outbox{pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client,

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
@@ -130,7 +131,7 @@ func TestCalloutdAdmitsAListedServiceByItsTokenFile(t *testing.T) {
 	tokens := writeTokens(t, map[string]string{jsreadAccount: jsreadToken, unlistedAccount: unlistedToken})
 
 	t.Run("with -services and -service-tokens and no -introspect", func(t *testing.T) {
-		adminSeed, adminKey := testnats.User(t)
+		adminSeed, adminKey := testnkeys.User(t)
 		h := startHub(t, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
 		admin, err := testnats.ConnectSeed(t, h.url, adminSeed)
 		require.NoError(t, err)

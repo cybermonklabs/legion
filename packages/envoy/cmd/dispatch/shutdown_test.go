@@ -54,9 +54,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/testpool"
 )
@@ -1683,7 +1683,7 @@ func (p *dispatchProcess) checkSettledAtShutdown(t *testing.T, database *store.S
 //nolint:paralleltest // its verdict reads every client backend of the Postgres server.
 func TestAProcessThatExitsBeforeItIsHealthySaysWhy(t *testing.T) {
 	exited := func(output, databaseURL string) error {
-		logged := &cmdtest.LockedBuffer{}
+		logged := &logtest.Buffer{}
 		_, _ = logged.Write([]byte(output))
 		done := make(chan struct{})
 		close(done)

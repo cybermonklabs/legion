@@ -7,6 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -36,7 +38,7 @@ func TestTheBootQueuesTheAttestationAnEarlierReleaseWrote(t *testing.T) {
 		t.Fatalf("seed the attestation an earlier release wrote: %v", err)
 	}
 
-	logged := &syncBuffer{}
+	logged := &logtest.Buffer{}
 	log := slog.New(slog.NewJSONHandler(logged, nil))
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, log, workflowtest.Core)
 	boot := func(what string) []record.AttestationRecord {
