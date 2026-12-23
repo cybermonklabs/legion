@@ -19,6 +19,8 @@ atcall api.issuesOpenForResult	api.issuesOpenForResult 404 NOT_FOUND	2
 atcall api.lensKindNamed	api.lensKindNamed 400 INVALID_POINTER	1
 atcall api.nearCopyRefusal	api.nearCopyRefusal 409 POSSIBLE_DUPLICATE	1
 atcall api.parentStatusConflictOf	api.parentStatusConflictOf 409 PARENT_STATUS_CONFLICT	1
+atcall api.refuseBoardRank	api.refuseBoardRank 400 RANK_INPUT	3
+atcall api.refuseBoardRank	api.refuseBoardRank 409 RANK_CONTENDED	1
 atcall api.refuseCheckProvedByCI	api.refuseCheckProvedByCI 409 CHECK_PROVED_BY_CI	1
 atcall api.refuseClosed	api.refuseClosed 409 ISSUE_CLOSED	1
 atcall api.refuseMissingNegativeControl	api.refuseMissingNegativeControl 400 NEGATIVE_CONTROL_REQUIRED	1

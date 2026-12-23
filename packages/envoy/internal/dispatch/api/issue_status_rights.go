@@ -256,7 +256,7 @@ func (s *server) refuseUnauthorizedCloseBeforeSettlement(ctx context.Context, ca
 // anything: a writer that is no person, where rule holds in some project or the close replaces
 // the issue's labels.
 func closeChecksRights(rule ParentStatusRule, call issueWriteCall) bool {
-	return !personOrStatusRepair(call.writer) && (rule.On() || call.fields.Labels != nil)
+	return !personOrStatusRepair(call.writer) && (call.fields.Labels != nil || rule.On())
 }
 
 // unauthorizedCloseRefusal is the check of refuseUnauthorizedCloseBeforeSettlement, read on q:

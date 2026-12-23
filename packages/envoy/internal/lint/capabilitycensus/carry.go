@@ -38,9 +38,11 @@ import (
 // function is stored, returned or captured through, and each call a Drops stop's function drops
 // other than unbound, as _ or logged; each return of a carry helper that answers neither its error
 // nor a verdict; each call that carries of the function of a translation that leaves its error to
-// a later call (Translation.Later) whose caller makes no such call after it that answers for it
-// (laterAnswers); each entry of Translations and Results whose function's code no longer hashes
-// to its pin (Translation.Code); and each entry of the table that names nothing.
+// a later call (Translation.Later) whose caller does not make that call next, as laterMeets says;
+// each entry of Translations, Results, Joins, Contexts, Rewrites and CarryHelpers whose function's
+// code no longer hashes to its pin (Translation.Code), and each translation with a later call one
+// of whose Holds no longer pins the code it reads (holdFaults); and each entry of the table that
+// names nothing.
 // CAPABILITY_CENSUS_CARRY_OUT=<path> writes the answers record: each call of a function the
 // judges reach that does not carry.
 
@@ -53,16 +55,23 @@ var verdicts = []string{"api.ruleAtCallOf", "api.deniedStep", "api.inputRefusedS
 // carrying is the carry rule's state for one run: the census table's part it reads, each
 // function's keeping and each call's runs, read once, and what the judges' walks found.
 type carrying struct {
-	helpers      map[string]string
+	helpers      map[string]CarryEntry
 	translations map[SiteKey]Translation
-	joins        map[SiteKey]string
+	joins        map[SiteKey]CarryEntry
 	results      map[SiteKey]ResultCarry
-	contexts     map[string]string
-	rewrites     map[SiteKey]string
-	// rewritten is each entry of rewrites a judge's walk met, and promised each entry of
-	// translations with a later call whose function a call that carries on a judge's walk runs.
+	contexts     map[string]CarryEntry
+	rewrites     map[SiteKey]CarryEntry
+	// rewritten is each entry of rewrites a judge's walk met, promised each entry of
+	// translations with a later call whose function a call that carries on a judge's walk runs,
+	// and judged, for each such entry, each function of a judge's walk whose call of it the later
+	// call answers (Translation.Holds); atCall is, for each such entry, why its judges answer the
+	// later call at call time, read once (laterAtCall), and tables what a walk of the tables
+	// reads the functions and views of the statements it reads by.
 	rewritten map[SiteKey]bool
 	promised  map[SiteKey]bool
+	judged    map[SiteKey]map[*node]bool
+	atCall    map[SiteKey]string
+	tables    Census
 	keepings  map[*node]*keeping
 	runs      map[*call]*callRuns
 	faults    []finding
@@ -72,8 +81,9 @@ type carrying struct {
 func newCarrying(table Census) *carrying {
 	return &carrying{
 		helpers: table.CarryHelpers, translations: table.Translations, joins: table.Joins, results: table.Results, contexts: table.Contexts,
-		rewrites: table.Rewrites, rewritten: map[SiteKey]bool{}, promised: map[SiteKey]bool{}, keepings: map[*node]*keeping{}, runs: map[*call]*callRuns{},
-		record: map[string]bool{},
+		rewrites: table.Rewrites, rewritten: map[SiteKey]bool{}, promised: map[SiteKey]bool{}, judged: map[SiteKey]map[*node]bool{},
+		atCall: map[SiteKey]string{}, tables: Census{ReadFunctions: table.ReadFunctions, Views: table.Views},
+		keepings: map[*node]*keeping{}, runs: map[*call]*callRuns{}, record: map[string]bool{},
 	}
 }
 
@@ -283,6 +293,15 @@ type carrySpread struct {
 	origins  map[*node]bool
 }
 
+// spread is what a carry spread reaches from its seeds (carrySpread.from): each function along
+// edges that carry, each call of those functions that does not carry, once, and what each of
+// their calls that carries runs (carrySpread.targets), as passed held it when the call was read.
+type spread struct {
+	reached   map[*node]bool
+	uncarried []uncarriedCall
+	runs      map[*call][]*node
+}
+
 // uncarriedCall is a call of n's on a judge's walk that runs ran, or calls n's params, and does
 // not carry, for why.
 type uncarriedCall struct {
@@ -314,10 +333,10 @@ func (w *walk) carried() *carryReach {
 		s.origins[origin] = true
 	}
 	passed := map[paramKey][]*node{}
-	reached, uncarried := s.from(w.origins, passed)
-	reach.reached = reached
-	reach.names, reach.atCalls = s.names(reached)
-	for _, each := range uncarried {
+	walked := s.from(w.origins, passed)
+	reach.reached = walked.reached
+	reach.names, reach.atCalls = s.names(walked.reached)
+	for _, each := range walked.uncarried {
 		line := r.uncarried(each.n, each.c, each.ran, r.runsOf(each.n, each.c).params, each.why)
 		brought, _ := s.names(s.brings(each, passed))
 		for name := range brought {
@@ -329,19 +348,18 @@ func (w *walk) carried() *carryReach {
 	for name := range reach.dropped {
 		delete(reach.names, name)
 	}
-	r.laterFaults(s, reached, passed)
+	r.laterFaults(walked)
 	r.carryFaultsOf(w, reach, passed)
 	return reach
 }
 
 // from is what seeds reach along edges that carry, with passed, the functions each parameter is
-// passed by a call that carries, which it grows; and each call of a function it reaches that does
-// not carry, once.
-func (s carrySpread) from(seeds []*node, passed map[paramKey][]*node) (map[*node]bool, []uncarriedCall) {
+// passed by a call that carries, which it grows (spread).
+func (s carrySpread) from(seeds []*node, passed map[paramKey][]*node) spread {
 	r := s.w.run
-	reached := map[*node]bool{}
+	found := spread{reached: map[*node]bool{}, runs: map[*call][]*node{}}
+	reached := found.reached
 	met := map[*call]bool{}
-	var uncarried []uncarriedCall
 	var queue []*node
 	add := func(n *node) {
 		if n != nil && s.w.visited[n] && !reached[n] {
@@ -374,11 +392,12 @@ func (s carrySpread) from(seeds []*node, passed map[paramKey][]*node) (map[*node
 			if carries, why := r.carries(n, c); !carries {
 				if !met[c] {
 					met[c] = true
-					uncarried = append(uncarried, uncarriedCall{n: n, c: c, ran: ran, why: why})
+					found.uncarried = append(found.uncarried, uncarriedCall{n: n, c: c, ran: ran, why: why})
 				}
 				continue
 			}
 			targets := s.targets(n, c, runs, passed)
+			found.runs[c] = targets
 			for _, callee := range targets {
 				add(callee)
 			}
@@ -403,7 +422,7 @@ func (s carrySpread) from(seeds []*node, passed map[paramKey][]*node) (map[*node
 			}
 		}
 	}
-	return reached, uncarried
+	return found
 }
 
 // targets is what c, a call of n's that carries, runs: what it runs itself on the walk, and
@@ -447,8 +466,7 @@ func (s carrySpread) brings(each uncarriedCall, passed map[paramKey][]*node) map
 			handed[paramKey{callee, index}] = slices.Clone(fns)
 		}
 	}
-	reached, _ := s.from(seeds, handed)
-	return reached
+	return s.from(seeds, handed).reached
 }
 
 // names is the name of each function of reached, and each rule an at-call of one names where the
@@ -651,9 +669,10 @@ func rewriteText(each carryPlace) string {
 
 // carryFaults is every fault the judges' walks kept (carryFaultsOf, laterFaults), the faults of
 // each carry helper's returns, of each entry of the census table's carry part that names nothing,
-// of each translation's later call no judge's walk is held to (laterEntryFaults) and of each code
-// pin of Translations and Results that no longer holds (pinFaults); and it writes the answers
-// record where CAPABILITY_CENSUS_CARRY_OUT names a file.
+// of each translation's later call no judge's walk is held to (laterEntryFaults), of each code pin
+// of that part that no longer holds (pinFaults) and of each pin of a translation's Holds that no
+// longer holds (holdFaults); and it writes the answers record where CAPABILITY_CENSUS_CARRY_OUT
+// names a file.
 func (r *run) carryFaults() []finding {
 	faults := slices.Clone(r.carry.faults)
 	needs := map[program.SiteKind]map[SiteKey]bool{program.TranslationSite: {}, program.JoinSite: {}, program.ResultSite: {}}
@@ -732,6 +751,7 @@ func (r *run) carryFaults() []finding {
 	}
 	faults = append(faults, r.laterEntryFaults()...)
 	faults = append(faults, r.pinFaults()...)
+	faults = append(faults, r.holdFaults()...)
 	if path := os.Getenv(carryOutVar); path != "" {
 		lines := slices.Sorted(maps.Keys(r.carry.record))
 		text := fmt.Sprintf("%d calls the judges reach do not carry\n%s", len(lines), strings.Join(lines, "\n"))

@@ -353,13 +353,14 @@ func restrictedCredentialClass(t *testing.T, project string, rigs ...*brokerToke
 }
 
 // matrixWant is the verdict a case wants of one class's check: a verdict with its code and, for
-// at-call, its reason; or, where gap is set, no step and one gap of that reason. status, where it
-// is set, is the status an at-call step's call answers (wantRuleAtCallAnswering). writable is a
-// target the class may write but not read (wantTargetWritable), whose call may answer anything.
+// at-call, its reason, and a text its message holds; or, where gap is set, no step and one gap of
+// that reason. status, where it is set, is the status an at-call step's call answers
+// (wantRuleAtCallAnswering). writable is a target the class may write but not read
+// (wantTargetWritable), whose call may answer anything.
 type matrixWant struct {
-	verdict, code, reason, gap string
-	status                     int
-	writable                   bool
+	verdict, code, reason, gap, message string
+	status                              int
+	writable                            bool
 }
 
 func wantAllowed() matrixWant           { return matrixWant{verdict: "allowed"} }
@@ -551,7 +552,7 @@ func (rig capabilityMatrixRig) run(t *testing.T, each capabilityMatrixCase) {
 	delete(arguments, "actor")
 	maps.Copy(arguments, each.withheld)
 	call := rig.makeCall(t, rig.class, each.tool, arguments, each.added)
-	if step.Verdict != want.verdict || step.Code != want.code || step.Reason != want.reason {
+	if step.Verdict != want.verdict || step.Code != want.code || step.Reason != want.reason || !strings.Contains(step.Message, want.message) {
 		t.Errorf("%s: the step is %+v, want %s; its call answered %d %s", what, step, want, call.status, call.body)
 		return
 	}

@@ -1262,7 +1262,8 @@ func (p *Pool) Begin(ctx context.Context) (pgx.Tx, error) {
 
 // BeginTx opens a transaction with options and marks the request as holding one.
 func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	if err := p.guard(ctx); err != nil {
+	err := p.guard(ctx)
+	if err != nil {
 		return nil, err
 	}
 	return p.begin(ctx, options)

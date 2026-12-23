@@ -299,14 +299,14 @@ type Census struct {
 	// its function, of the code the writers answer pgx.ErrNoRows with. An entry whose function
 	// makes no such use is a fault.
 	NotFoundReads map[string]string
-	// CarryHelpers are the carry helpers of the judges' walks (carry.go), each with its reason: a
-	// function, or "<function>.<local>" for a local of a declared function of package api bound
-	// once to a function literal, that a judge hands an error or an at-call to and whose result
-	// it carries, as it would carry the error. Each return statement of a helper's own body
-	// answers the parameter itself in its error position, or a ruleAtCallOf(...), deniedStep(...),
-	// inputRefusedStep(...), atCallStep(...) or unreadableTargetStep() in its first, or is a
-	// clause Translations names; any other is a fault.
-	CarryHelpers map[string]string
+	// CarryHelpers are the carry helpers of the judges' walks (carry.go), each with its reason and
+	// the code it pins (CarryEntry): a function, or "<function>.<local>" for a local of a declared
+	// function of package api bound once to a function literal, that a judge hands an error or an
+	// at-call to and whose result it carries, as it would carry the error. Each return statement
+	// of a helper's own body answers the parameter itself in its error position, or a
+	// ruleAtCallOf(...), deniedStep(...), inputRefusedStep(...), atCallStep(...) or
+	// unreadableTargetStep() in its first, or is a clause Translations names; any other is a fault.
+	CarryHelpers map[string]CarryEntry
 	// Translations are the clauses of a function on a judge's walk that test an error or an
 	// at-call and answer something else for it, which a judge carries as that answer (judgeStep's
 	// errStepTargetUnreadable to unreadableTargetStep()): by site, the form the clause's
@@ -317,8 +317,9 @@ type Census struct {
 	// dropped error to, and the code of its function (Translation).
 	Translations map[SiteKey]Translation
 	// Joins are the errors.Join calls a judge's walk carries an error through, by site (the form
-	// "errors.Join"), each with why a join of two refusals cannot answer the other's code there.
-	Joins map[SiteKey]string
+	// "errors.Join"), each with why a join of two refusals cannot answer the other's code there,
+	// and the code it pins (CarryEntry).
+	Joins map[SiteKey]CarryEntry
 	// Results are the calls on a judge's walk whose result reaches an error, an error type,
 	// apicode.Code or *ruleAtCall through a part of it, or is an interface other than error that
 	// an error can be the value of (any), by site (the form the function the call names, or its
@@ -326,31 +327,50 @@ type Census struct {
 	// function (ResultCarry).
 	Results map[SiteKey]ResultCarry
 	// Contexts are the functions on a judge's walk that return a context.Context they derive with
-	// a cause or a value, each with why that context carries no refusal.
-	Contexts map[string]string
+	// a cause or a value, each with why that context carries no refusal, and the code it pins
+	// (CarryEntry).
+	Contexts map[string]CarryEntry
 	// Rewrites are the defer statements on a judge's walk that change a result after a return
 	// statement and change no answer, by site (the form of the deferred call, as Results names
-	// one, and its ordinal among the function's defer statements of that form), each with why.
-	Rewrites map[SiteKey]string
+	// one, and its ordinal among the function's defer statements of that form), each with why,
+	// and the code it pins (CarryEntry).
+	Rewrites map[SiteKey]CarryEntry
 }
 
 // Translation is an entry of Census.Translations. Reason says why the judge carries the site's
 // answer as it does. Later, where the reason leaves the error the site drops to a later call that
 // the entry's function's caller makes, names that call's function: in each function on a judge's
-// walk, each call of the entry's function that carries is followed by a call of Later with the
-// same arguments, on every path to the function's return, whose result it carries (carry.go).
-// Code pins the hash of the entry's function's code (declarationHash; a literal's own code,
-// checker.literalCode), so an edit of the code the reason reads fails the entry until it is read
-// again. A reason whose function goes on to answer the error itself names no Later: that answer
-// is the function's own code, which Code holds.
+// walk, each call of the entry's function that carries is followed, as the next call, by a call
+// of Later with the same arguments, in the block that holds it or one that holds that block and
+// outside any branch, with no write of an operand between, whose result the function carries,
+// at once or held to a check further on (carry_entries.go). Where a write sends between its two
+// calls a statement that writes a table a statement of Later reads, or one whose tables the census
+// cannot read, the next call instead answers Later at call time (laterAtCall). Code pins the hash
+// of the entry's function's code (declarationHash; a literal's own code, checker.literalCode), so
+// an edit of the code the reason reads fails the entry until it is read again. Holds, for an
+// entry that names a Later, pins by name the code of each other function the reason reads: each
+// function that makes a call of the entry's function and then a call of Later, on a judge's walk
+// or on a route's write walk, and each module function such a function of the write hands,
+// between the two, a value that can share memory with Later's operands, at any depth (writeHolds).
+// A reason whose function goes on to answer the error itself names no Later: that answer is the
+// function's own code, which Code holds.
 type Translation struct {
 	Reason, Later, Code string
+	Holds               map[string]string
 }
 
 // ResultCarry is an entry of Census.Results: Reason, how the judge carries the part of the call's
 // result that can hold a refusal, and Code, the hash of the entry's function's code, which it
 // pins as a Translation does.
 type ResultCarry struct {
+	Reason, Code string
+}
+
+// CarryEntry is an entry of Census.CarryHelpers, Joins, Contexts or Rewrites: Reason, why the
+// entry holds, and Code, the hash of the code of the entry's function that the reason reads,
+// which it pins as a Translation does: a helper's own function or literal, and the function that
+// holds a site.
+type CarryEntry struct {
 	Reason, Code string
 }
 
