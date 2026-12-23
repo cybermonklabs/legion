@@ -834,11 +834,6 @@ func TestACallNamingNoCommandOrNoRepositoryIsToldHowToCallTheTool(t *testing.T) 
 // and finishes after, with gh's output and exit, and one log line names its App and owner.
 func TestAllowedFormsRunWithTheRoutedOwnerAndTheScrubbedEnvironment(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t, implementer, behaviour{Stdout: "gh's answer\n"})
-	ranAtStart := map[int]int{}
-	f.calls.onStart = func(call store.AnswerToolCall) { ranAtStart[call.Seq] = len(f.invocations(false)) }
-	ranAtFinish := map[int]int{}
-	f.calls.onFinish = func(_ string, seq int) { ranAtFinish[seq] = len(f.invocations(false)) }
 	for i, tc := range []struct {
 		argv  []string
 		owner string
@@ -867,51 +862,60 @@ func TestAllowedFormsRunWithTheRoutedOwnerAndTheScrubbedEnvironment(t *testing.T
 		{[]string{"workflow", "run", "ci.yml", "-R", "acme/widgets", "-f", "level=1"}, "acme"},
 		{[]string{"api", "repos/acme/widgets/issues/5/comments"}, "acme"},
 	} {
-		seq := i + 1
-		f.clearInvocations()
-		got := f.run(seq, tc.argv...)
-		if !got.Ran || got.Exit != 0 || got.Output != "gh's answer\n" {
-			t.Errorf("gh %q = %+v; want gh's answer, exit 0", tc.argv, got)
-			continue
-		}
-		ran := f.invocations(false)
-		if len(ran) != 1 {
-			t.Fatalf("gh %q ran gh %d times: %+v", tc.argv, len(ran), ran)
-		}
-		inv := ran[0]
-		if !slices.Equal(inv.Argv, tc.argv) {
-			t.Errorf("gh %q ran gh with %q, want its arguments as given", tc.argv, inv.Argv)
-		}
-		if want := f.wantEnv(tc.owner); !slices.Equal(inv.Env, want) {
-			t.Errorf("gh %q ran with the environment\n%q\nwant exactly\n%q", tc.argv, inv.Env, want)
-		}
-		if inv.Cwd != f.answer.cwd {
-			t.Errorf("gh %q ran in %s, want the answer's working directory %s", tc.argv, inv.Cwd, f.answer.cwd)
-		}
-		for name, empty := range inv.Empty {
-			if !empty {
-				t.Errorf("gh %q ran with %s not empty", tc.argv, name)
+		t.Run(fmt.Sprint(i+1), func(t *testing.T) {
+			t.Parallel()
+			seq := i + 1
+			f := newFixture(t, implementer, behaviour{Stdout: "gh's answer\n"})
+			ranAtStart, ranAtFinish := -1, -1
+			f.calls.onStart = func(store.AnswerToolCall) { ranAtStart = len(f.invocations(false)) }
+			f.calls.onFinish = func(string, int) { ranAtFinish = len(f.invocations(false)) }
+			got := f.run(seq, tc.argv...)
+			if !got.Ran || got.Exit != 0 || got.Output != "gh's answer\n" {
+				t.Errorf("gh %q = %+v; want gh's answer, exit 0", tc.argv, got)
+				return
 			}
-		}
-		if ranAtStart[seq] != 0 || ranAtFinish[seq] != 1 {
-			t.Errorf("gh %q: gh had run %d times when its record started and %d when it finished; want 0 and 1", tc.argv, ranAtStart[seq], ranAtFinish[seq])
-		}
-		row, _ := f.calls.row(question, seq)
-		if row.Result == nil || *row.Result != got.Output || row.Exit == nil || *row.Exit != 0 || row.Owner != tc.owner || row.App != "implement" || !slices.Equal(row.Args, tc.argv) {
-			t.Errorf("gh %q is recorded as %+v; want its output, exit 0, App implement and owner %s", tc.argv, row, tc.owner)
-		}
-	}
-	var logged bool
-	for _, line := range f.logLines("answers: gh") {
-		if line["seq"] == float64(1) {
-			logged = true
-			if line["question"] != question || line["app"] != "implement" || line["appID"] != "1001" || line["owner"] != "sjawhar" || line["exit"] != float64(0) || fmt.Sprint(line["args"]) != fmt.Sprint([]any{"pr", "view", "5", "-R", "sjawhar/legion", "--json", "title"}) {
-				t.Errorf("the log line of call 1 = %v; want its question, App implement 1001, owner sjawhar, arguments and exit 0", line)
+			ran := f.invocations(false)
+			if len(ran) != 1 {
+				t.Fatalf("gh %q ran gh %d times: %+v", tc.argv, len(ran), ran)
 			}
-		}
-	}
-	if !logged {
-		t.Errorf("no `answers: gh` line for call 1 in %s", f.logs)
+			inv := ran[0]
+			if !slices.Equal(inv.Argv, tc.argv) {
+				t.Errorf("gh %q ran gh with %q, want its arguments as given", tc.argv, inv.Argv)
+			}
+			if want := f.wantEnv(tc.owner); !slices.Equal(inv.Env, want) {
+				t.Errorf("gh %q ran with the environment\n%q\nwant exactly\n%q", tc.argv, inv.Env, want)
+			}
+			if inv.Cwd != f.answer.cwd {
+				t.Errorf("gh %q ran in %s, want the answer's working directory %s", tc.argv, inv.Cwd, f.answer.cwd)
+			}
+			for name, empty := range inv.Empty {
+				if !empty {
+					t.Errorf("gh %q ran with %s not empty", tc.argv, name)
+				}
+			}
+			if ranAtStart != 0 || ranAtFinish != 1 {
+				t.Errorf("gh %q: gh had run %d times when its record started and %d when it finished; want 0 and 1", tc.argv, ranAtStart, ranAtFinish)
+			}
+			row, _ := f.calls.row(question, seq)
+			if row.Result == nil || *row.Result != got.Output || row.Exit == nil || *row.Exit != 0 || row.Owner != tc.owner || row.App != "implement" || !slices.Equal(row.Args, tc.argv) {
+				t.Errorf("gh %q is recorded as %+v; want its output, exit 0, App implement and owner %s", tc.argv, row, tc.owner)
+			}
+			if seq != 1 {
+				return
+			}
+			var logged bool
+			for _, line := range f.logLines("answers: gh") {
+				if line["seq"] == float64(1) {
+					logged = true
+					if line["question"] != question || line["app"] != "implement" || line["appID"] != "1001" || line["owner"] != "sjawhar" || line["exit"] != float64(0) || fmt.Sprint(line["args"]) != fmt.Sprint([]any{"pr", "view", "5", "-R", "sjawhar/legion", "--json", "title"}) {
+						t.Errorf("the log line of call 1 = %v; want its question, App implement 1001, owner sjawhar, arguments and exit 0", line)
+					}
+				}
+			}
+			if !logged {
+				t.Errorf("no `answers: gh` line for call 1 in %s", f.logs)
+			}
+		})
 	}
 }
 
@@ -924,7 +928,6 @@ func TestAllowedFormsRunWithTheRoutedOwnerAndTheScrubbedEnvironment(t *testing.T
 // (Lookup).
 func TestTheFooterIsAddedToEveryWriteForm(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t, implementer, behaviour{Stdout: "posted\n", Responses: headAt(roundHead)})
 	foot := func(seq int, review bool) string {
 		head := ""
 		if review {
@@ -993,25 +996,28 @@ func TestTheFooterIsAddedToEveryWriteForm(t *testing.T) {
 			return []string{"api", "-X", "POST", "/repos/acme/widgets/pulls/5/reviews/9/events", "-f", "event=COMMENT", "-f", "body=" + s}
 		}},
 	} {
-		seq := i + 1
-		f.clearInvocations()
-		got := f.run(seq, tc.argv...)
-		want := tc.want(foot(seq, tc.review))
-		reads, ran := f.headReads()
-		if !got.Ran || len(ran) != 1 || !slices.Equal(ran[0].Argv, want) {
-			t.Errorf("gh %q = %+v, ran %+v; want gh run once with %q", tc.argv, got, ran, want)
-			continue
-		}
-		wantReads := 0
-		if tc.review {
-			wantReads = 1
-		}
-		if len(reads) != wantReads {
-			t.Errorf("gh %q read the pull request's head %d times, want %d", tc.argv, len(reads), wantReads)
-		}
-		if env := f.wantEnv("acme"); !slices.Equal(ran[0].Env, env) {
-			t.Errorf("gh %q ran with %q, want %q", tc.argv, ran[0].Env, env)
-		}
+		t.Run(fmt.Sprint(i+1), func(t *testing.T) {
+			t.Parallel()
+			seq := i + 1
+			f := newFixture(t, implementer, behaviour{Stdout: "posted\n", Responses: headAt(roundHead)})
+			got := f.run(seq, tc.argv...)
+			want := tc.want(foot(seq, tc.review))
+			reads, ran := f.headReads()
+			if !got.Ran || len(ran) != 1 || !slices.Equal(ran[0].Argv, want) {
+				t.Errorf("gh %q = %+v, ran %+v; want gh run once with %q", tc.argv, got, ran, want)
+				return
+			}
+			wantReads := 0
+			if tc.review {
+				wantReads = 1
+			}
+			if len(reads) != wantReads {
+				t.Errorf("gh %q read the pull request's head %d times, want %d", tc.argv, len(reads), wantReads)
+			}
+			if env := f.wantEnv("acme"); !slices.Equal(ran[0].Env, env) {
+				t.Errorf("gh %q ran with %q, want %q", tc.argv, ran[0].Env, env)
+			}
+		})
 	}
 }
 

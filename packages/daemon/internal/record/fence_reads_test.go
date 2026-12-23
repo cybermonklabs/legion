@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -451,7 +453,12 @@ func methodCalls(pkg string, receiver any) map[string]readCall {
 func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 	t.Parallel()
 	trace := &sqlcheck.Tracer{All: true}
-	st, err := store.OpenTraced(context.Background(), testpg.Clone(t, "legion_record_test"), trace)
+	dsn, err := url.Parse(testpg.Clone(t, "legion_record_test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dsn.RawQuery = strings.TrimPrefix(dsn.RawQuery+"&lock_timeout=100ms", "&")
+	st, err := store.OpenTraced(context.Background(), dsn.String(), trace)
 	if err != nil {
 		t.Fatalf("open the traced store: %v", err)
 	}
@@ -569,7 +576,5 @@ func readUnder(st *store.Store, trace *sqlcheck.Tracer, scope *treelock.Scope, r
 	return 0, read(scoped, tx)
 }
 
-// readBound is how long one call of readUnder may run. Eight store methods (AdmitClaim and the tree
-// lifecycle's among them) take the barrier exclusive in a transaction of their own, which waits for
-// the test's transaction until the bound ends; every other call takes milliseconds.
+// readBound is how long one call of readUnder may run.
 const readBound = 3 * time.Second
