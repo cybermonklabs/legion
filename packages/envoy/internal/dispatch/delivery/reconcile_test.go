@@ -459,7 +459,6 @@ func TestReconcileMarksA404RunJobsUnfetchableAndSkipsItUntilItRecovers(t *testin
 	}
 }
 
-// runJobsUnfetchable reads whether repo's run runID carries a MarkRunJobsUnfetchable mark.
 func runJobsUnfetchable(t *testing.T, ctx context.Context, pool *store.Pool, repo string, runID int64) bool {
 	t.Helper()
 	var unfetchable bool
