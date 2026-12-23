@@ -47,7 +47,9 @@ private theorem nativePolicy {s t : RuleRunner.State} {p e} (move : RuleRunner.S
   case workerClock =>
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> simp only [RuleRunner.Rules.afterWorkerClock] <;> rfl
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; rfl
-  case drain => cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first | rfl | exact timedPolicy (by assumption)
+  case drain =>
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try solve | rfl | exact timedPolicy (by assumption)
+    case cancelWorkerReservation => cases ‹Option Nat› <;> rfl
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> first | rfl | exact dutyPolicy (by assumption)
   case trainInput =>

@@ -9,21 +9,34 @@ private theorem capturePendingOnFinish {s : RuleRunner.State} {t : TimedFleet.St
     (s.native.captureFleet s.fleet (.finishRelease episode) t).releasePending id = some (episode, ticket) := by
   obtain ⟨start, sent, result, attempt⟩ := pending
   simp only [RuleRunner.NativeState.captureFleet, cfg, Option.isSome_some, ite_true]
-  change (match s.fleet.starts id, s.fleet.sent id, s.fleet.results id, s.fleet.fleet.engine.world.daemon.attempts id with
-    | some actual, none, none, some ⟨key, role, .pending⟩ =>
-      if key = actual.key ∧ role = actual.role then some (episode, actual) else none
-    | _, _, _, _ => none) = some (episode, ticket)
+  change (match s.native.limits with
+    | none => s.native.releasePending id
+    | some _ =>
+      match s.fleet.starts id, s.fleet.sent id, s.fleet.results id, s.fleet.fleet.engine.world.daemon.attempts id with
+      | some actual, none, none, some ⟨key, role, .pending⟩ =>
+        if key = actual.key ∧ role = actual.role then some (episode, actual) else none
+      | _, _, _, _ => none) = some (episode, ticket)
+  rw [cfg]
   simp [start, sent, result, attempt]
+
+private theorem otherCaptureKeepsMark (s : RuleRunner.NativeState) (f t : TimedFleet.State)
+    (e : TimedFleet.Event) (other : ∀ episode, e ≠ .finishRelease episode) :
+    (s.captureFleet f e t).releasePending = s.releasePending := by
+  cases s
+  expose_names
+  cases limits <;> cases e <;> first | rfl | exact (other _ rfl).elim
 
 private theorem captureKeepsMark {s : RuleRunner.State} {t : TimedFleet.State} {e limits id ticket}
     (cfg : s.native.limits = some limits) (pending : PendingStart s id ticket)
     (marked : s.native.releasePending id ≠ none) :
     (s.native.captureFleet s.fleet e t).releasePending id ≠ none := by
-  cases e <;> try solve | simpa only [RuleRunner.NativeState.captureFleet, cfg, Option.isSome_some, ite_true] using marked
-  case finishRelease episode =>
+  by_cases isFinish : ∃ episode, e = .finishRelease episode
+  · obtain ⟨episode, rfl⟩ := isFinish
     rw [capturePendingOnFinish (t := t) (episode := episode) cfg pending]
     intro impossible
     cases impossible
+  · rw [otherCaptureKeepsMark _ _ _ _ (fun episode label => isFinish ⟨episode, label⟩)]
+    exact marked
 
 private theorem gapCaptureKeepsMark {s : RuleRunner.State} {t : TimedFleet.State} {e limits id ticket}
     (cfg : s.native.limits = some limits) (pending : PendingStart s id ticket)
@@ -43,13 +56,20 @@ private theorem nativeKeepsMark {s t : RuleRunner.State} {p e limits id ticket}
   | exact gapCaptureKeepsMark cfg pending marked
   | skip
   case ingress => cases ‹RuleRunner.Ingress› <;> exact marked
-  case acceptReady => exact captureKeepsMark cfg pending marked
-  case recoverReady => exact captureKeepsMark cfg pending marked
+  case acceptReady =>
+    expose_names
+    exact captureKeepsMark (t := NativeTiming.acceptReady s.fleet id_1 ticket_1 next)
+      (e := .connected id_1) cfg pending marked
+  case recoverReady =>
+    expose_names
+    exact captureKeepsMark (t := NativeTiming.acceptReady s.fleet id_1 frame.ticket next)
+      (e := .connected id_1) cfg pending marked
   case releaseEndInput => unfold RuleRunner.NativeState.recordReleaseEnd; split <;> exact marked
   case eligibility =>
-    rcases ‹(_ ∧ _ = _) ∨ (_ ∧ _ = _)› with ⟨_, rfl⟩ | ⟨_, rfl⟩
-    · exact captureKeepsMark cfg pending marked
-    · exact marked
+    expose_names
+    rcases applied with ⟨_, rfl⟩ | ⟨_, rfl⟩
+    · exact captureKeepsMark (t := next) (e := verdict.event) cfg pending marked
+    · exact captureKeepsMark (t := s.fleet) (e := verdict.event) cfg pending marked
 
 private theorem finishLabel {e : RuleRunner.Event} {episode : Nat}
     (seen : timedEvent e = some (.finishRelease episode)) :
@@ -103,7 +123,6 @@ private theorem nativeFinishMarks {s t : RuleRunner.State} {p e limits id episod
     case gap =>
       cases ‹GapControls.Step _ _ _ _ _›
       simpa only [RuleRunner.NativeState.captureGap, cfg] using mark (by assumption) pending
-    case gapDropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
 
 /-- The finish edge marks the exact ticket that remains unsent on reopening. -/
 theorem reopenedPendingHasReleaseMark (r : Runner Original) {limits : Limits}

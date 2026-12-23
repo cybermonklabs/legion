@@ -17,3 +17,5 @@ import Engine.Proofs.R9A.ReleasePending
 import Engine.Proofs.R9A.ReleaseArchitect
 import Engine.Proofs.R9A.ReleaseDebtFrame
 import Engine.Proofs.R9A.ReleasePendingMarker
+import Engine.Proofs.R9A.ReleaseWorker
+import Engine.Proofs.R9A.ReleaseQueuedHistory

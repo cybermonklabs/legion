@@ -26,12 +26,21 @@ private theorem nativeKeepsIssued {s t : RuleRunner.State} {p e} (move : RuleRun
   | exact capturedKeepsIssued _ _ _ _ id issued
   | exact capturedGapKeepsIssued _ _ _ _ id issued
   | skip
+  case acceptReady =>
+    expose_names
+    exact capturedKeepsIssued s.native s.fleet (NativeTiming.acceptReady s.fleet id_1 ticket next)
+      (.connected id_1) id issued
+  case recoverReady =>
+    expose_names
+    exact capturedKeepsIssued s.native s.fleet (NativeTiming.acceptReady s.fleet id_1 frame.ticket next)
+      (.connected id_1) id issued
   case ingress => cases ‹RuleRunner.Ingress› <;> exact issued
   case releaseEndInput => unfold RuleRunner.NativeState.recordReleaseEnd; split <;> exact issued
   case eligibility =>
-    rcases ‹(_ ∧ _ = _) ∨ (_ ∧ _ = _)› with ⟨_, rfl⟩ | ⟨_, rfl⟩
-    · exact capturedKeepsIssued _ _ _ _ id issued
-    · exact issued
+    expose_names
+    rcases applied with ⟨_, rfl⟩ | ⟨_, rfl⟩
+    · exact capturedKeepsIssued s.native s.fleet next verdict.event id issued
+    · exact capturedKeepsIssued s.native s.fleet s.fleet verdict.event id issued
 
 /-- Once a release gap protects an issued ticket, a later edge does not
 remove that protection from its durable ID. -/
