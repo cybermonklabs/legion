@@ -71,7 +71,7 @@ func outageIssueProjects(value string) ([]string, error) {
 
 func collectBootFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	var err error
-	boot.VerdictAppID, err = verdictAppID(env, problems.logger)
+	boot.VerdictAppID, err = verdictAppID(env)
 	problems.invalid("DISPATCH_VERDICT_APP_ID", err)
 	boot.RedeliveryHook, err = redeliveryHook(env)
 	problems.invalid("DISPATCH_REDELIVERY_HOOK", err)
@@ -200,9 +200,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot.OIDCIssuers, err = oidc.ParseNamedIssuers("DISPATCH_OIDC_ISSUER", issuers)
 	problems.invalid("DISPATCH_OIDC_ISSUER", err)
 	boot.OIDCAudience = audience
-	// The readers' and the access accounts' issuer names are judged against the issuers, so a
-	// refused or missing issuer setting withholds that judgment, and only an entry with no subject
-	// is named beside it.
+	// A missing or invalid issuer must not mask a list entry with no subject.
 	issuersJudged := err == nil && !issuerRequired
 	readers := strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS"))
 	if issuersJudged {
@@ -211,6 +209,13 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		err = serviceSubjectShapes("DISPATCH_PROJECT_REPOSITORY_READERS", readers)
 	}
 	problems.invalid("DISPATCH_PROJECT_REPOSITORY_READERS", err)
+	consumers := strings.Fields(env.get("DISPATCH_SESSION_MOVE_CONSUMERS"))
+	if issuersJudged {
+		boot.SessionMoveConsumers, err = serviceSubjects("DISPATCH_SESSION_MOVE_CONSUMERS", consumers, boot.OIDCIssuers)
+	} else {
+		err = serviceSubjectShapes("DISPATCH_SESSION_MOVE_CONSUMERS", consumers)
+	}
+	problems.invalid("DISPATCH_SESSION_MOVE_CONSUMERS", err)
 	var accessAccounts []string
 	for entry := range strings.SplitSeq(env.get("DISPATCH_ACCESS_ACCOUNTS"), ",") {
 		if subject := strings.TrimSpace(entry); subject != "" {
