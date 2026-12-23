@@ -8,6 +8,7 @@ go_library(
         "capabilitycensus.go",
         "carry.go",
         "carry_entries.go",
+        "carry_holds.go",
         "carry_tables.go",
         "drops.go",
         "facts.go",
