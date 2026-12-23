@@ -59,7 +59,17 @@ pass() { printf 'PASS: %s\n' "$*"; }
 
 mkdir -p "$fake" "$bin" "$tmp/root"
 
-
+printf '#!%s\n' "$BASH" >"$bin/ssh-keygen"
+cat >>"$bin/ssh-keygen" <<'EOF'
+set -eu
+if [[ $# != 9 || $1 != -q || $2 != -t || $3 != ed25519 || $4 != -N || -n $5 ||
+      $6 != -C || -z $7 || $8 != -f || $9 != "$LOADTEST_VM_ROOT/$7/oslogin" ]]; then
+  printf 'fake ssh-keygen: expected an unattended Ed25519 keypair in the run directory\n' >&2
+  exit 2
+fi
+(umask 177; printf 'private fixture for %s\n' "$7" >"$9")
+printf 'ssh-ed25519 public-fixture-for-%s\n' "$7" >"$9.pub"
+EOF
 
 printf '#!%s\n' "$BASH" >"$bin/ssh"
 cat >>"$bin/ssh" <<'EOF'
