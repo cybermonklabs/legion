@@ -286,6 +286,7 @@ filegroup(
 # gazelle:exclude live_test.go
 # gazelle:exclude plandocs_test.go
 # gazelle:exclude relay_test.go
+# gazelle:exclude replay_record_test.go
 # gazelle:exclude routes_test.go
 # gazelle:exclude server_latency_test.go
 # keep
@@ -297,6 +298,7 @@ go_test(
         "live_test.go",
         "plandocs_test.go",
         "relay_test.go",
+        "replay_record_test.go",
         "routes_test.go",
         "server_latency_test.go",
     ],
