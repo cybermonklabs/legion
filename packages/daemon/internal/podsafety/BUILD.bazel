@@ -24,5 +24,6 @@ go_test(
     deps = [
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testwait",
     ],
 )

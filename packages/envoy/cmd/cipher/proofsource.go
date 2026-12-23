@@ -7,7 +7,8 @@
 // under AGENT_SECRETS_KEY_DIR and signs both directly for its own enrollment id (fileSigner), as
 // do a person's sign-in and a machine's own session; a machine session has no key of its own and
 // asks agent-secrets-helper, over AGENT_SECRETS_HELPER_SOCK, which signs only for processes that
-// descend from a registered session root (helperSigner) — the session's key never leaves the
+// descend from a registered session root, or, below omp's service broker, for the registered
+// session the helper names for the caller (helperSigner) — the session's key never leaves the
 // helper process, so building the request object is also the helper's job in that mode.
 // signerChain (chain.go) is the one place that chooses between them, and it builds a helperSigner
 // only after probeHelper said the caller is in a session. The operator's own machine and
@@ -99,6 +100,7 @@ func (f *fileSigner) SignRequestObject(audience cipheraddr.Address, names []stri
 // peer names in the request itself.
 type helperSigner struct {
 	sock string
+	ctx  context.Context
 }
 
 var errNoCredential = errors.New("this machine's agent-secrets-helper holds no credential at the secrets broker")
@@ -182,8 +184,17 @@ func helperFailure(socket string, err error, refused bool) error {
 	return &helperError{socket: socket, err: err, refused: refused}
 }
 
+func (h *helperSigner) call(r helper.Request) (helper.Response, error) {
+	if h.ctx == nil {
+		return helper.Call(h.sock, r, 5*time.Second)
+	}
+	bounded, cancel := context.WithTimeout(h.ctx, 5*time.Second)
+	defer cancel()
+	return helper.CallContext(bounded, h.sock, r)
+}
+
 func (h *helperSigner) Sign(method, url string) (string, error) {
-	resp, err := helper.Call(h.sock, helper.Request{Op: "sign", Method: method, URL: url}, 5*time.Second)
+	resp, err := h.call(helper.Request{Op: "sign", Method: method, URL: url})
 	if err != nil {
 		return "", helperFailure(h.sock, err, false)
 	}
@@ -203,7 +214,7 @@ func (h *helperSigner) Sign(method, url string) (string, error) {
 // object it signed is read back here, and one that does not carry the target is refused before
 // it is sent.
 func (h *helperSigner) SignRequestObject(audience cipheraddr.Address, names []string, reason string, lifetimeSeconds *int, locations []string) (string, error) {
-	resp, err := helper.Call(h.sock, helper.Request{Op: "sign-request", Secrets: names, Reason: reason, LifetimeSeconds: lifetimeSeconds, Locations: locations}, 5*time.Second)
+	resp, err := h.call(helper.Request{Op: "sign-request", Secrets: names, Reason: reason, LifetimeSeconds: lifetimeSeconds, Locations: locations})
 	if err != nil {
 		return "", helperFailure(h.sock, err, false)
 	}

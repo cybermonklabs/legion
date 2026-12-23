@@ -26,8 +26,9 @@ import (
 // transport with no record gives the same call, and the record under it (tlsTimeouts) writes one
 // line naming legion, the host and port alone and the handshake timeout as its event, with neither
 // the token the call carried nor its path.
+//
+//nolint:paralleltest // it sets the package variables tlsTimeouts and clientBase, and the REST client transport of the whole process (githubrest.SetTransport, in countingTokens).
 func TestTheDaemonsGitHubRESTClientRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets the package variables tlsTimeouts and clientBase, and the REST client transport of the whole process (githubrest.SetTransport, in countingTokens).
 	base := shortHandshakes(t)
 	var stderr testlog.Buffer
 	dir := t.TempDir()
@@ -39,7 +40,7 @@ func TestTheDaemonsGitHubRESTClientRecordsATLSHandshakeTimeout(t *testing.T) {
 	t.Cleanup(func() { tlsTimeouts = previous })
 	host := tlstimeouttest.Silent(t)
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
-	tokens, _ := countingTokens(config.GitHubApps{}, "https://"+host, quietLogger())
+	tokens, _ := countingTokens(config.GitHubApps{}, "https://"+host, nil, quietLogger())
 	t.Cleanup(tokens.Close)
 	const token = "ghs_invented-installation-token-not-a-secret"
 	call := func(client *http.Client) error {
@@ -58,7 +59,7 @@ func TestTheDaemonsGitHubRESTClientRecordsATLSHandshakeTimeout(t *testing.T) {
 	// their handshake timeouts at once.
 	bare := make(chan error, 1)
 	go func() {
-		bare <- call(&http.Client{Transport: githubrate.NewCounter().Transport(base)})
+		bare <- call(&http.Client{Transport: githubrate.NewCounter().Transport("", base)})
 	}()
 	recorded := call(githubrest.HTTPClient())
 	unrecorded := testwait.Receive(t, "the call through a counter's transport with no record", bare)
@@ -85,8 +86,9 @@ func TestTheDaemonsGitHubRESTClientRecordsATLSHandshakeTimeout(t *testing.T) {
 // the read carried nor its path. The two reads run one after the other, a timeout each: a page read
 // takes no client of its caller's, only the one SetTransport set for the whole process, so the read
 // with no record has that transport to itself while it runs.
+//
+//nolint:paralleltest // it sets the package variables tlsTimeouts and clientBase, and the REST client transport of the whole process (githubrest.SetTransport, here and in countingTokens).
 func TestTheDaemonsGitHubPageReadsRecordATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets the package variables tlsTimeouts and clientBase, and the REST client transport of the whole process (githubrest.SetTransport, here and in countingTokens).
 	base := shortHandshakes(t)
 	stderr := swapTLSTimeouts(t)
 	host := tlstimeouttest.Silent(t)
@@ -100,9 +102,9 @@ func TestTheDaemonsGitHubPageReadsRecordATLSHandshakeTimeout(t *testing.T) {
 		return err
 	}
 	// The same read through a counter's transport with no record, first.
-	githubrest.SetTransport(githubrate.NewCounter().Transport(base))
+	githubrest.SetTransport(githubrate.NewCounter().Transport("", base))
 	unrecorded := read()
-	tokens, _ := countingTokens(config.GitHubApps{}, "https://"+host, quietLogger())
+	tokens, _ := countingTokens(config.GitHubApps{}, "https://"+host, nil, quietLogger())
 	t.Cleanup(tokens.Close)
 	recorded := read()
 	if !tlstimeout.IsTimeout(recorded) || unrecorded == nil || recorded.Error() != unrecorded.Error() {
@@ -125,8 +127,9 @@ func TestTheDaemonsGitHubPageReadsRecordATLSHandshakeTimeout(t *testing.T) {
 // no record, and the record under it (tlsTimeouts) writes one line naming legion, the host and port
 // alone and the handshake timeout as its event, with neither the proof the call carried nor its
 // path.
+//
+//nolint:paralleltest // it sets the package variables tlsTimeouts and clientBase.
 func TestTheDaemonsAgentSecretsLoginClientRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets the package variables tlsTimeouts and clientBase.
 	base := shortHandshakes(t)
 	stderr := swapTLSTimeouts(t)
 	recorded := secretsBrokerClient()
@@ -141,8 +144,9 @@ func TestTheDaemonsAgentSecretsLoginClientRecordsATLSHandshakeTimeout(t *testing
 // record under it (tlsTimeouts, put there by RecordBrokerTLSTimeouts) writes one line naming
 // legion, the host and port alone and the handshake timeout as its event, with none of the subject
 // token, proof, path or form of the trade.
+//
+//nolint:paralleltest // it sets the package variables tlsTimeouts and clientBase, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through RecordBrokerTLSTimeouts in daemonBrokerClient).
 func TestTheDaemonsBrokerTradeRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets the package variables tlsTimeouts and clientBase, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through RecordBrokerTLSTimeouts in daemonBrokerClient).
 	shortHandshakes(t)
 	stderr := swapTLSTimeouts(t)
 	t.Cleanup(func() { cipherclient.SetTransport(nil) })
@@ -176,8 +180,9 @@ func TestTheDaemonsBrokerTradeRecordsATLSHandshakeTimeout(t *testing.T) {
 // RecordBrokerTLSTimeouts before MachineIdentity ran) writes one line naming legion, the silent
 // host and port alone and the handshake timeout as its event, with neither the request token nor
 // the path of the exchange.
+//
+//nolint:paralleltest // it sets the package variables tlsTimeouts and clientBase, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through RecordBrokerTLSTimeouts in daemonBrokerClient).
 func TestTheDaemonsMachineIdentityExchangeRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets the package variables tlsTimeouts and clientBase, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through RecordBrokerTLSTimeouts in daemonBrokerClient).
 	shortHandshakes(t)
 	stderr := swapTLSTimeouts(t)
 	t.Cleanup(func() { cipherclient.SetTransport(nil) })

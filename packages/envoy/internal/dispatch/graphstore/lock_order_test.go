@@ -3,15 +3,14 @@ package graphstore
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -20,10 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// deadlockDetected is the SQLSTATE Postgres answers the transaction it killed to break a lock
-// cycle. Nothing this store does may ever produce one.
-const deadlockDetected = "40P01"
 
 // racingRounds is how many times requireNoDeadlockBetweenOppositeOrders races two writes over one
 // pair, and lockOrderIssue and lockOrderProj are the issue and the project every write of this
@@ -78,9 +73,7 @@ var nodePairs = []nodePair{
 // repository's lock order lives. It proves them against a real Postgres: that two writes handed
 // the same nodes in opposite orders both commit, over two nodes of one kind and over two
 // projected kinds, that a write waits at each step of the order and not at a later one, and that
-// the projections' foreign key orders nothing. That the order is written down where every other
-// writer reads it, the revision fence's step among it, is the code-rule analyzer lockorderdoc
-// (internal/lint/lockorderdoc).
+// the projections' foreign key orders nothing.
 func TestEveryStoreWriteTakesOneLockOrder(t *testing.T) {
 	ctx := context.Background()
 	fixture := newLockOrderFixture(t)
@@ -794,10 +787,10 @@ func tablesLocked(t *testing.T, ctx context.Context, database *store.Store, pid 
 
 // deadlockNote names a deadlock in a failure, since that is the one failure this whole test is
 // about and its SQLSTATE says nothing to a reader on its own.
+// Nothing this store does may produce a deadlock.
 func deadlockNote(err error) string {
-	var pgError *pgconn.PgError
-	if errors.As(err, &pgError) && pgError.Code == deadlockDetected {
-		return " (SQLSTATE " + deadlockDetected + ": Postgres broke a lock cycle, which is the lock order being wrong)"
+	if store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+		return " (SQLSTATE " + pgerrcode.DeadlockDetected + ": Postgres broke a lock cycle, which is the lock order being wrong)"
 	}
 	return ""
 }

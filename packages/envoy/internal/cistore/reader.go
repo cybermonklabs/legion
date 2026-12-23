@@ -23,16 +23,11 @@ import (
 // (delivery.WindowReconcile), and Dispatch's check states settler and its intake, which keeps a
 // merged head's runs, read each head's CI through one opened WithSettlerLookup.
 type Reader struct {
-	bucket bus.KeyValue
-	// settler says Head reads every key of the head whose repository is the one asked, in any
-	// case (WithSettlerLookup); false, it reads the one key the head's identity builds.
+	bucket  bus.KeyValue
 	settler bool
-	// maxAge is the bucket's MaxAge, which the settler's Head reads from the bucket's status once
-	// and keeps: 0 until that read has answered, and maxAgeNone where the bucket has none.
-	maxAge atomic.Int64
+	maxAge  atomic.Int64
 }
 
-// readerOpts is what the ReaderOptions an OpenReader is given set.
 type readerOpts struct {
 	settler bool
 }
@@ -90,6 +85,30 @@ func (r *ClientReader) Head(ctx context.Context, owner, repo, number, sha string
 	return reader.Head(ctx, owner, repo, number, sha)
 }
 
+// BoundedHeadReads gives each read the broker's request allowance so a silent
+// broker cannot consume a retrying caller's whole deadline in one attempt.
+// The view shares this reader's connection and cache.
+func (r *ClientReader) BoundedHeadReads() boundedHeadRead {
+	return r.Head
+}
+
+type boundedHeadRead func(context.Context, string, string, string, string) (State, bool, error)
+
+func (read boundedHeadRead) Head(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
+	defer cancel()
+	state, present, err := read(ctx, owner, repo, number, sha)
+	if errors.Is(err, nats.ErrTimeout) {
+		err = headReadTimeout{err}
+	}
+	return state, present, err
+}
+
+type headReadTimeout struct{ error }
+
+func (e headReadTimeout) Timeout() bool { return true }
+func (e headReadTimeout) Unwrap() error { return e.error }
+
 func (r *ClientReader) bind() (*Reader, error) {
 	if !r.client.Connected() {
 		return nil, errors.New("NATS is not connected, so the CI record reader cannot be bound yet")
@@ -142,17 +161,7 @@ func (r *Reader) Head(ctx context.Context, owner, repo, number, sha string) (Sta
 	return state, true, nil
 }
 
-// settlerHead is Head for a reader opened WithSettlerLookup. It scans the head's keys (headKeys)
-// for those of the repository asked, compared without case, which has no shortcut through the one
-// key the asked spelling builds, and reads each key it finds from the stream's leader. Each record
-// read must name the head and the repository asked, in any case, and the key it was read under
-// must be the one its own identity builds; any that does not is a failed read, as one that does
-// not decode is. A key the bucket removed between the scan and its read is no key. Where any
-// record overflowed, the answer is an *OverflowError. The keys' times are their puts' times (the
-// newest message of each), from which the bucket's MaxAge, read once from its status and kept,
-// expires each.
 func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
-	// A Reader holds no store clock, so its scan's RecordWait runs on the process clock.
 	scanned, err := headKeys(ctx, clock.Real(), r.bucket, number, sha, Key(owner, repo, number, sha))
 	if err != nil || len(scanned) == 0 {
 		return State{}, false, err
@@ -206,8 +215,6 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 	return merged, true, nil
 }
 
-// bucketMaxAge is the bucket's MaxAge, 0 where it has none: read from the bucket's status at the
-// reader's first need of it and kept, since the listener that owns the bucket sets it once.
 func (r *Reader) bucketMaxAge() (time.Duration, error) {
 	if age := r.maxAge.Load(); age != 0 {
 		return max(time.Duration(age), 0), nil
@@ -224,14 +231,6 @@ func (r *Reader) bucketMaxAge() (time.Duration, error) {
 	return max(age, 0), nil
 }
 
-// headKeys answers the bucket's keys of pull request number at sha that are key, a key Key builds,
-// compared without case: the listener keys a record by the repository as a webhook or a read
-// spells it, so one head can hold a key under each spelling of the name that differs in case
-// alone. It scans the keys of every repository's pull request number at sha in one watch of the
-// keys alone (`*.*.pr<number>.<sha>`, which no request key matches), within ctx and RecordWait on
-// c, the caller's store clock (Store.clock), or the process clock for a Reader, which holds none;
-// a watch that ends before it has delivered every key is an error, and a key the bucket has
-// deleted is none. Each entry answered carries its key's time, its last put's.
 func headKeys(ctx context.Context, c clock.Clock, kv bus.KeyValue, number, sha, key string) ([]jetstream.KeyValueEntry, error) {
 	ctx, cancel := c.WithTimeout(ctx, RecordWait)
 	defer cancel()

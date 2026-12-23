@@ -25,8 +25,24 @@ import (
 
 const name = "envoy-intake-receiver"
 
+var (
+	drainLimitBuild      string
+	storeCheckBoundBuild string
+	githubBoundBuild     string
+)
+
+func buildDuration(name, value string, otherwise time.Duration) time.Duration {
+	if value == "" {
+		return otherwise
+	}
+	d, err := time.ParseDuration(value)
+	if err != nil || d <= 0 {
+		panic(fmt.Sprintf("%s=%q is not a positive duration", name, value))
+	}
+	return d
+}
+
 func main() {
-	// Register before settings, listeners or a NATS connection can hold boot.
 	ctx, stop := serviceboot.SignalContext(context.Background())
 	code := run(ctx, os.Args[1:], os.Environ(), os.Stdout, os.Stderr)
 	stop()
@@ -35,7 +51,6 @@ func main() {
 
 func run(parent context.Context, args, environ []string, stdout, stderr io.Writer) int {
 	logger := slog.New(slog.NewJSONHandler(stderr, nil))
-	// Dependencies that still use the standard log package must emit JSON too.
 	slog.SetDefault(logger)
 	var flagOutput bytes.Buffer
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
@@ -93,7 +108,7 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 		failed = true
 		cancel()
 	}
-	if err := serviceboot.Run(ctx, receiver.DrainLimit, server.Stop); err != nil {
+	if err := serviceboot.Run(ctx, buildDuration("drainLimitBuild", drainLimitBuild, receiver.DrainLimit), server.Stop); err != nil {
 		logger.Error("receiver stop failed", "error", err)
 		return 1
 	}
@@ -104,11 +119,6 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 }
 
 func open(parent context.Context, values receiver.Values, server *receiver.Server, registry *metrics.Registry, logger *slog.Logger) error {
-	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
-	defer cancel()
-	// This service stores only to the NATS_URLS its operator supplied. Its closed
-	// table deliberately has no listener opt-in setting: the explicit typed reach
-	// decision is never taken from a webhook request or an unrestricted lookup.
 	conn, err := bus.Dial(name, values.NATSURLs, values.Lookup, bus.WithInboxPrefix(bus.IntakeReceiverInbox), bus.WithRemoteNATSAuthorization(true), bus.WithConnectInBackground())
 	if err != nil {
 		return err
@@ -119,12 +129,21 @@ func open(parent context.Context, values receiver.Values, server *receiver.Serve
 			conn.Close()
 		}
 	}()
-	stopClose := context.AfterFunc(ctx, conn.Close)
-	defer stopClose()
-	if err := conn.FlushWithContext(ctx); err != nil {
+	if err := awaitConnected(parent, conn); err != nil {
 		return fmt.Errorf("NATS connection: %w", err)
 	}
-	js, err := conn.JetStream(nats.MaxWait(7 * time.Second))
+	flushCtx, cancelFlush := context.WithTimeout(parent, 2*time.Second)
+	err = conn.FlushWithContext(flushCtx)
+	cancelFlush()
+	if err != nil {
+		return fmt.Errorf("flush NATS connection: %w", err)
+	}
+	storeCheckBound := buildDuration("storeCheckBoundBuild", storeCheckBoundBuild, 7*time.Second)
+	ctx, cancel := context.WithTimeout(parent, storeCheckBound)
+	defer cancel()
+	stopClose := context.AfterFunc(ctx, conn.Close)
+	defer stopClose()
+	js, err := conn.JetStream(nats.MaxWait(storeCheckBound))
 	if err != nil {
 		return err
 	}
@@ -137,7 +156,8 @@ func open(parent context.Context, values receiver.Values, server *receiver.Serve
 	if err != nil {
 		return err
 	}
-	served, err := receiver.New(receiver.Config{GitHubSecret: values.GitHubSecret, SlackSecret: values.SlackSecret, Store: store, BodyBudget: values.BodyBudget, Logger: logger, Metrics: registry})
+	served, err := receiver.New(receiver.Config{GitHubSecret: values.GitHubSecret, SlackSecret: values.SlackSecret, Store: store, BodyBudget: values.BodyBudget, Logger: logger, Metrics: registry,
+		GitHubBound: buildDuration("githubBoundBuild", githubBoundBuild, 0)})
 	if err != nil {
 		return err
 	}
@@ -147,7 +167,7 @@ func open(parent context.Context, values receiver.Values, server *receiver.Serve
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	server.Ready(served.Handler(), served.RefusedByServer, conn.IsConnected, func() error {
+	if !server.Ready(served.Handler(), served.RefusedByServer, conn.IsConnected, func() error {
 		closed := conn.StatusChanged(nats.CLOSED)
 		defer conn.RemoveStatusListener(closed)
 		if conn.IsClosed() {
@@ -158,9 +178,29 @@ func open(parent context.Context, values receiver.Values, server *receiver.Serve
 		}
 		<-closed
 		return conn.LastError()
-	})
+	}) {
+		return context.Canceled
+	}
 	keep = true
 	return nil
+}
+
+func awaitConnected(ctx context.Context, conn *nats.Conn) error {
+	status := conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
+	defer conn.RemoveStatusListener(status)
+	for {
+		switch conn.Status() {
+		case nats.CONNECTED:
+			return ctx.Err()
+		case nats.CLOSED:
+			return errors.Join(nats.ErrConnectionClosed, conn.LastError())
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-status:
+		}
+	}
 }
 
 func usage(w io.Writer) {

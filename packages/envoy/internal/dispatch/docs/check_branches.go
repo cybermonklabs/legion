@@ -77,7 +77,6 @@ func validCheckBranch(entry string) bool {
 	return ok
 }
 
-// parseCheckBranch reads a branch name or <owner>/<repo>:<branch>.
 func parseCheckBranch(entry string) (model.CheckBranch, bool) {
 	repo, branch, qualified := strings.Cut(entry, ":")
 	if !qualified {
@@ -92,7 +91,6 @@ func parseCheckBranch(entry string) (model.CheckBranch, bool) {
 	return model.CheckBranch{Repo: repo, Ref: branch}, true
 }
 
-// validGitBranchName excludes checkout shorthands, including @ alone (HEAD).
 func validGitBranchName(branch string) bool {
 	if branch == "" || branch == "HEAD" || branch == "@" || branch[0] == '-' || strings.HasSuffix(branch, ".") ||
 		strings.Contains(branch, "..") || strings.Contains(branch, "@{") {

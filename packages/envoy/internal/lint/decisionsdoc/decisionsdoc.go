@@ -1,8 +1,8 @@
 // Package decisionsdoc holds the rule that package internal/dispatch/api keeps no reader of an
 // issue's decisions document, and keeps the Keep a person gives a decision.
 //
-// An issue's decisions are decision nodes of its spec, and its decisions.md is retired: the
-// Decisions read answers the nodes, and no read reaches the document (cmd/dispatch/
+// An issue's decisions are decision nodes of its spec. The Decisions read answers those nodes,
+// and no read reaches the retired document (cmd/dispatch/
 // document_gone_test.go, TestNoReadReachesTheDecisionsDocument, holds a whole release of it end to
 // end). So no non-test file of api declares a function or method named issueDecisionsDocument, the
 // reader of the document, and one declares keepDecision, the Keep, which acts on a decision node.
@@ -27,12 +27,9 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// apiPackage is the package the rule reads.
 	apiPackage = "github.com/sjawhar/envoy/internal/dispatch/api"
-	// reader is the retired reader of an issue's decisions document, and keep the Keep of a
-	// decision.
-	reader = "issueDecisionsDocument"
-	keep   = "keepDecision"
+	reader     = "issueDecisionsDocument"
+	keep       = "keepDecision"
 )
 
 func run(pass *analysis.Pass) (any, error) {

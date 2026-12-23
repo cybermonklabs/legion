@@ -84,6 +84,7 @@ func testerStarts(t *testing.T, h *harness) []string {
 // The control is the same request with nothing moving: the claim is back in a new session and the
 // tester's step is started again at its own entry, 2.
 func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// at is where the later entry lands: "" for the control, "act" before the request's first
@@ -112,7 +113,7 @@ func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(
 			if _, err := h.store.OpenTreeLifecycle(ctx, testProject, "LEGION-208", treelifecycle.AuthorityWorkflow); err != nil {
 				t.Fatalf("open the lifecycle of LEGION-208: %v", err)
 			}
-			m, _, err := h.supervisor.Create(ctx, supervise.Claim{Token: keyed, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
+			m, _, _, err := h.supervisor.Create(ctx, supervise.Claim{Token: keyed, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
 				Role: claim.RoleTester, State: supervise.StateQueued}, "role prompt")
 			if err != nil {
 				t.Fatalf("create key a's claim: %v", err)
@@ -208,11 +209,11 @@ func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(
 // agent, the step's worker, is left as it was, suspended on its session. The named claim works no
 // step, so the phase's restart, which names it, is refused (workflow's stepMovedRefusal), no start
 // of the tester's step is queued for it, and the answer says the phase was not restarted. Naming
-// no claim still reaches the step's worker. A body naming a claim of another issue, or a claim
-// that holds another role, is refused, and nothing of either claim changes: so is a body naming the
-// implementer with key a's agent's own token, `…-implementer`, the token the implementer's role
-// would reach, since that claim holds the tester's role.
+// the step's worker restarts the step; leaving both selectors out is ambiguous and changes neither
+// claim. A body naming a claim of another issue or role is refused, as is a body naming key a's
+// agent as an implementer: its token ends in `…-implementer`, but it holds the tester role.
 func TestAControllersFreshSessionReachesTheClaimItNames(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// role is the role the body names, the tester's where it is "".
@@ -227,8 +228,10 @@ func TestAControllersFreshSessionReachesTheClaimItNames(t *testing.T) {
 	}{
 		{name: "the tester's own claim, by its token", named: func(own, _ claim.Token) string { return string(own) },
 			code: http.StatusOK, fresh: func(own, _ claim.Token) claim.Token { return own }},
-		{name: "no claim: the step's worker", named: func(_, _ claim.Token) string { return "" },
+		{name: "the step's worker, by its token", named: func(_, keyed claim.Token) string { return string(keyed) },
 			code: http.StatusOK, fresh: func(_, keyed claim.Token) claim.Token { return keyed }},
+		{name: "no claim or plan task: the role is ambiguous", named: func(_, _ claim.Token) string { return "" },
+			code: http.StatusConflict, refusal: "CLAIM_REQUIRED", fresh: func(_, _ claim.Token) claim.Token { return "" }},
 		{name: "a claim of another issue", named: func(_, _ claim.Token) string { return "legion-legion-legion-210-tester" },
 			code: http.StatusBadRequest, refusal: "INVALID_CLAIM", fresh: func(_, _ claim.Token) claim.Token { return "" }},
 		{name: "a claim of the issue that holds another role", named: func(_, _ claim.Token) string { return "legion-legion-legion-209-reviewer" },
@@ -256,7 +259,7 @@ func TestAControllersFreshSessionReachesTheClaimItNames(t *testing.T) {
 			}
 			machines := map[claim.Token]*supervise.Machine{}
 			for token, role := range map[claim.Token]claim.Role{keyed: claim.RoleTester, own: claim.RoleTester, "legion-legion-legion-209-reviewer": claim.RoleReviewer} {
-				m, _, err := h.supervisor.Create(ctx, supervise.Claim{Token: token, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
+				m, _, _, err := h.supervisor.Create(ctx, supervise.Claim{Token: token, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
 					Role: role, State: supervise.StateQueued}, "role prompt")
 				if err != nil {
 					t.Fatalf("create %s: %v", token, err)

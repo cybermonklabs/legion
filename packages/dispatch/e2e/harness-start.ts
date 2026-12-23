@@ -118,8 +118,8 @@ export interface HarnessOptions {
    *  (`e2e/harness-pool.ts`), so one process can start a harness per stack. Absent, the harness
    *  is this process's environment, which is what every other starter gives it. */
   readonly env?: Readonly<Record<string, string>>;
-  /** Listener table to start instead of `targetedListeners()`: a test seam for harness tests that
-   *  run stand-in listeners (`e2e/__tests__/harness-control.test.ts`). */
+  /** Listener table to start instead of `targetedListeners()`: a seam for a caller that runs
+   *  stand-in listeners. */
   readonly listeners?: readonly HarnessListener[];
   /** A directory for each process's output, as `<id>.log`; unset, it goes to this process's
    *  stderr. */
@@ -239,7 +239,7 @@ async function keepPort(
   const socket = join(dir, `${listener.id}.sock`);
   const { child } = supervisor.startPiped(
     name,
-    ["python3", heldPortScript, "keep", "--port-file", portFile, "--socket", socket],
+    ["python3", "-S", heldPortScript, "keep", "--port-file", portFile, "--socket", socket],
     dispatchPackage,
     environment
   );

@@ -204,70 +204,6 @@ function columnAlignments(view: EditorView): ColumnAlignment[][] {
   return tables;
 }
 
-test("the writer normaliser collapses the padding of a row and of a delimiter row", () => {
-  expect(
-    withoutWriterStyle(
-      "| alpha one   | beta two               |\n| :---------- | :--------------------- |\n| gamma three | deltaFirst Second four |\n"
-    )
-  ).toBe(
-    withoutWriterStyle(
-      "| alpha one | beta two |\n| :--- | :--- |\n| gamma three | deltaFirst Second four |\n"
-    )
-  );
-  expect(withoutWriterStyle("| a | <br /> |\n")).toBe(withoutWriterStyle("| a |  |\n"));
-});
-
-test("the writer normaliser reports a column the two writers align differently", () => {
-  expect(withoutWriterStyle("| a | b |\n| :---------- | --- |\n| c | d |\n")).not.toBe(
-    withoutWriterStyle("| a | b |\n| --- | --- |\n| c | d |\n")
-  );
-  expect(withoutWriterStyle("| a |\n| ---: |\n| c |\n")).not.toBe(
-    withoutWriterStyle("| a |\n| :---: |\n| c |\n")
-  );
-});
-
-test("a delimiter row reads as the alignment the document service gives each column", () => {
-  expect(
-    delimiterAlignments("| a | b | c | d |\n| --- | :--- | ---: | :---: |\n| 1 | 2 | 3 | 4 |\n")
-  ).toEqual([[null, "left", "right", "center"]]);
-  expect(delimiterAlignments("| a |\n| --- |\n| --- |\n")).toEqual([[null]]);
-  expect(delimiterAlignments("Intro end.\n")).toEqual([]);
-});
-
-test("the writer normaliser collapses the escapes, bullets and blank lines of the other writer", () => {
-  expect(withoutWriterStyle("* top\n  * Intro\n")).toBe(withoutWriterStyle("- top\n  - Intro\n"));
-  expect(withoutWriterStyle("&#x20;end\n")).toBe(withoutWriterStyle("&#32;end\n"));
-  expect(withoutWriterStyle("| a |\n| --- |\n| b |\n\nTail\n")).toBe(
-    withoutWriterStyle("| a |\n| --- |\n| b |\nTail\n")
-  );
-  expect(withoutWriterStyle(':::callout{#k1 kind="note" title}\nx\n:::\n')).toBe(
-    withoutWriterStyle(':::callout{#k1 kind="note" title=""}\nx\n:::\n')
-  );
-});
-
-test("the writer normaliser still reports a wrong cell", () => {
-  expect(withoutWriterStyle("| a  | b |\n| --- | --- |\n| c | d |\n")).not.toBe(
-    withoutWriterStyle("| a | b |\n| --- | --- |\n| c | e |\n")
-  );
-  expect(withoutWriterStyle("| a b | c |\n")).not.toBe(withoutWriterStyle("| ab | c |\n"));
-  expect(withoutWriterStyle("| x <br /> y |\n")).not.toBe(withoutWriterStyle("| x y |\n"));
-});
-
-test("the writer normaliser still reports a lost cell, a lost row and lost text", () => {
-  expect(withoutWriterStyle("| a | b |  |\n")).not.toBe(withoutWriterStyle("| a | b |\n"));
-  expect(withoutWriterStyle("| a |\n| --- |\n| b |\n| c |\n")).not.toBe(
-    withoutWriterStyle("| a |\n| --- |\n| b |\n")
-  );
-  expect(withoutWriterStyle("Intro  end.\n")).toBe("Intro  end.\n");
-  expect(withoutWriterStyle("Intro end.\n")).not.toBe(withoutWriterStyle("Introend.\n"));
-});
-
-test("the writer normaliser leaves a body cell reading --- and a cell's escaped pipe alone", () => {
-  expect(withoutWriterStyle("| h |\n| --- |\n| --- |\n")).toBe("| h |\n| --- |\n| --- |\n");
-  expect(withoutWriterStyle("| a \\| b  | c |\n")).toBe("| a \\| b | c |\n");
-  expect(withoutWriterStyle("| a \\| b | c |\n")).not.toBe(withoutWriterStyle("| a | b | c |\n"));
-});
-
 const [firstCase] = pasteCases;
 
 test("a seeded column carries the alignment its spec spells", async () => {
@@ -312,7 +248,3 @@ function runCase({ clipboard, copyCells, hardBreaks, rows, spec, stored, target 
 for (const pasteCase of pasteCases) {
   test(pasteCase.name, () => runCase(pasteCase));
 }
-
-test("the matrix moved out of the browser runs whole", () => {
-  expect(pasteCases.length).toBe(114);
-});

@@ -40,9 +40,6 @@ type Beginner interface {
 	Begin(context.Context) (pgx.Tx, error)
 }
 
-// batchRecorder is the transaction a writer's batch is sent to by BatchedBy: it keeps every
-// statement of each batch with the arguments the writer bound, in the order the batch holds
-// them, and runs none of them.
 type batchRecorder struct {
 	pgx.Tx
 	sent []Statement
@@ -55,8 +52,6 @@ func (r *batchRecorder) SendBatch(_ context.Context, batch *pgx.Batch) pgx.Batch
 	return unsentBatch{}
 }
 
-// unsentBatch answers the one call a sender of a batch makes of its results once it has queued
-// everything, its Close, for a batch nothing ran.
 type unsentBatch struct{ pgx.BatchResults }
 
 func (unsentBatch) Close() error { return nil }
@@ -113,31 +108,8 @@ func (r *RecordedTx) Holding(t testing.TB, marker string) Statement {
 	return found[0]
 }
 
-// preparedPlans numbers the statements explainExecuted prepares, so no two share a name on a
-// connection the pool hands out again.
 var preparedPlans atomic.Int64
 
-// explainExecuted runs EXPLAIN (options, FORMAT format) of statement executed with args in tx,
-// under the plan-cache mode mode, which it sets with `set local` inside tx. options is the EXPLAIN
-// options before the format, as explainGenericPlan takes them: "analyze", or "analyze, buffers" so
-// that each node carries the shared buffers it and the nodes under it hit and read (Nodes). It
-// answers the one "Plan" node for json and every line of the plan for text.
-//
-// The statement is prepared on tx's connection and explained through EXECUTE, because a
-// plan-cache mode is what Postgres does with a prepared statement: an EXPLAIN that binds its own
-// parameters is planned for those values, a custom plan, whatever the mode says. EXECUTE takes no
-// bind parameter, so each argument is written as the text pgx encodes it in for the type
-// Postgres inferred for that parameter, quoted as a literal of that type. pgx answers a nil buffer
-// for the SQL value NULL alone, so the buffer it appends to is an empty one, not nil: from nil, a
-// value whose text is empty, an empty string, would come back nil too and be written as null, and
-// a statement explained with null where its writer bound the empty string is another statement (a
-// keyset walk from the empty string reads every row, from null none). The statement runs, so the
-// caller explains in a transaction it rolls back.
-//
-// The statement's own failure - Postgres refusing to prepare it, to plan it or to run it - is
-// answered as an error, which a control's caller reads as the control proving nothing
-// (RequireTheCheckFails). A failure of the test's own making, an argument pgx cannot write, still
-// fails t.
 func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement string, args []any, mode, options, format string) ([]byte, error) {
 	t.Helper()
 	if _, err := tx.Exec(ctx, "set local plan_cache_mode = "+mode); err != nil {
@@ -197,8 +169,6 @@ func ExplainAfter(t testing.TB, ctx context.Context, db Beginner, before []State
 	return answer
 }
 
-// explainAfter is ExplainAfter answering the explained statement's own failure as an error
-// (explainExecuted).
 func explainAfter(t testing.TB, ctx context.Context, db Beginner, before []Statement, statement Statement, mode, format string) ([]byte, error) {
 	t.Helper()
 	tx, err := db.Begin(ctx)
@@ -258,8 +228,6 @@ func ExplainBuffered(t testing.TB, ctx context.Context, db Beginner, statement S
 // the plan takes `kind = 'block'` for its condition and leaves the id to a join filter.
 func UnprobedReads(t testing.TB, keys *IndexKeys, plan json.RawMessage, keyed map[string]string) (forbidden, allowed []string) {
 	t.Helper()
-	// bitmaps are the bitmap heap scans of each keyed table, each with its bitmap, in the order
-	// the walk below meets them, which is the order BitmapHeapScans answers them in.
 	bitmaps := map[string][]BitmapHeapScan{}
 	for relation := range keyed {
 		bitmaps[relation] = BitmapHeapScans(t, plan, relation)
@@ -279,8 +247,6 @@ func UnprobedReads(t testing.TB, keys *IndexKeys, plan json.RawMessage, keyed ma
 				node, node.Loops, node.Rows))
 		case isKeyed && node.Type != "ModifyTable":
 			read := fmt.Sprintf("%s ran %.0f time(s)", node, node.Loops)
-			// index and cond are the index the read probes and the condition it probes by: the
-			// scan's own, or the one index scan its bitmap is built from.
 			index, cond := node.Index, node.IndexCond
 			probe := node.Type == "Index Scan" || node.Type == "Index Only Scan"
 			if node.Type == "Bitmap Heap Scan" {
@@ -308,19 +274,11 @@ func UnprobedReads(t testing.TB, keys *IndexKeys, plan json.RawMessage, keyed ma
 	return forbidden, allowed
 }
 
-// qualifiedColumn matches one column a plan's condition spells with the alias of the relation it
-// is read from - `t.from_id`, `written_1.kind` - with what follows it, so a function a schema
-// names (`pg_catalog.lower(`) can be told from a column. stringLiteral matches a quoted constant,
-// which may hold a dot.
 var (
 	qualifiedColumn = regexp.MustCompile(`([a-z_][a-z0-9_]*)\.[a-z_][a-z0-9_]*(\()?`)
 	stringLiteral   = regexp.MustCompile(`'(?:[^']|'')*'`)
 )
 
-// keyedByOuterRow reports whether cond, the condition of an index scan of the relation the
-// statement calls alias, names a column of another relation: the row that drives the scan, whose
-// values the scan is run with each time. A condition that names none is constants and parameters
-// alone, the same range of the index each time the scan runs.
 func keyedByOuterRow(cond, alias string) bool {
 	for _, match := range qualifiedColumn.FindAllStringSubmatch(stringLiteral.ReplaceAllString(cond, "''"), -1) {
 		if match[2] == "" && match[1] != alias {

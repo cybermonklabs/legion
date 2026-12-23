@@ -8,10 +8,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -23,7 +22,8 @@ import (
 // the hold that tells the worker of the phase the issue stays in to stop writing the workspace
 // while it does, and, once the merge lands, the landed to that worker, and a queued review, which
 // nothing writes, to the reviewer (payload.MessageOf, with the repository of the pull request as
-// this attempt reads it). It stops nothing it reaches.
+// the row's first publish attempt reads it; a later attempt sends what that one sent,
+// firstPublish). It stops nothing it reaches.
 //
 // The row is held as a merge-queue removal's is (mergeQueueRemoval), not ended as a plain role
 // message to a released claim is (roleMessage): the issue keeps its phase while the merge runs and
@@ -35,10 +35,7 @@ import (
 // Each attempt first reads the issue, its pull request and whether its tree lingers in one
 // transaction, and finishes the row undelivered, with one log line naming why, once the message is
 // no longer to be delivered by the workflow's rule for these rows (workflow.MergeForwardAt, whose
-// leftMergeForwardAt and withdrawalLeft list each case). The rule reads the roles the deployment
-// this daemon booted with defines (r.deployment) and the roles the issue's stored plan defines: a
-// row to a role neither defines, one a restart since it was queued dropped among them, is no
-// longer delivered, since a wake would resume a claim whose launch then fails. Role-message rows
+// leftMergeForwardAt and withdrawalLeft list each case). Role-message rows
 // run in no order of the issue's, so a hold still queued behind its landed would otherwise tell
 // the worker to wait for a head that already came.
 // What follows - a claim that failed or retired, the design gate, the wake and the publish - is
@@ -76,7 +73,7 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 	var left string
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		issue, pr, left, err = workflow.MergeForwardAt(ctx, r.records, tx, r.deployment, row.Issue, payload)
+		issue, pr, left, err = workflow.MergeForwardAt(ctx, r.records, tx, row.Issue, payload)
 		return err
 	}); err != nil {
 		return fmt.Errorf("read the issue and the pull request of %s: %w", row.Issue, err)
@@ -100,8 +97,8 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		r.releaseReviewHold(row.Issue, token, row.ID)
 		return nil
 	}
-	// A review role — the reviewer, or a role of type review the deployment or the issue's plan
-	// defines — is told that its process starts again at the new head, as the machine relaunches it
+	// A review role — the reviewer, or a role of type review the issue's plan defines — is told
+	// that its process starts again at the new head, as the machine relaunches it
 	// (record.MergeForwardMessage.MessageOf). Whether it is one is read once for the attempt, for the
 	// row's issue (supervise.Deps.RoleCommits), and the delivery takes that answer
 	// (heldMessage.reviews); a read that fails leaves the row to its next attempt.
@@ -119,8 +116,8 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		toldAlready: "outbox merge-forward ask finished undelivered: the launch that holds the role was told it already"})
 }
 
-// endMergeForwardAsk ends row, a row of payload's ask, in one transaction that holds the fact lock
-// (intake.SerializeFacts): it deletes the row under the lease this attempt holds
+// endMergeForwardAsk ends row, a row of payload's ask, in one transaction under the project barrier
+// held exclusive (store.TransactScoped): it deletes the row under the lease this attempt holds
 // (record.Store.FinishLeasedOutbox), reads there the claim of token, the claim the row reached,
 // and hands the workflow the row's payload, token, whether the row was delivered, told, the launch
 // the delivery reached (0 for a row that ends undelivered), and the claim's launch as read under
@@ -133,18 +130,21 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, payload record.MergeForwardMessage, token claim.Token, delivered bool, told uint64, attributes []any) error {
 	var launch uint64
 	var asked bool
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
+	if err := store.TransactScoped(ctx, r.pool, "end a merge-forward ask", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
 		if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}
 		launch = 0
-		if held := r.supervisedClaim(token); !record.ClaimEnded(held.State) {
+		held, err := r.heldClaim(ctx, tx, token)
+		if err != nil {
+			return err
+		}
+		if !record.ClaimEnded(held.State) {
 			launch = held.Generation
 		}
-		var err error
 		asked, err = workflow.MergeForwardAskEnded(ctx, r.records, r.log, tx, row.Issue, payload, token, delivered, told, launch, r.now().UTC())
 		return err
 	}); err != nil {

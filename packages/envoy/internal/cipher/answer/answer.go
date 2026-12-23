@@ -265,13 +265,9 @@ func MiddlewareOn(next http.Handler, answers *metrics.Counter, clk clock.Clock) 
 func middleware(next http.Handler, answers *metrics.Counter, port string, clk clock.Clock) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &Recorder{ResponseWriter: w, id: NewID(), correlation: CorrelationID(r), arrived: clk.Now(), class: CallerPublic, port: port}
-		// The request the mux is handed, whose Pattern names the route once next has returned.
 		r = r.WithContext(context.WithValue(r.Context(), recorderKey{}, rec))
 		completed := false
 		defer func() {
-			// A handler that panicked answers nothing net/http will send - it closes the
-			// connection or resets the stream - so the answer is counted failed, as the 500 it
-			// would have been, and the panic goes on to net/http.
 			if !completed {
 				rec.mu.Lock()
 				class := rec.class
@@ -376,6 +372,9 @@ type RefusalNote struct {
 	// who it named as its subject. The line writes them as session and subject, after
 	// correlation_id, where the airlock's proxy port writes the session of its grant.
 	Session, Subject string
+	// Holder is the principal that holds the session name the request was refused, as the broker
+	// records it, which the line writes as holder after subject.
+	Holder string
 }
 
 // NoteRefusal names, for this answer's refusal line, why the handler refused and whom: the token
@@ -395,7 +394,7 @@ func (rec *Recorder) NoteRefusal(note RefusalNote) {
 
 // fields is the note's fields as a refusal's line writes them: extras, a port's own fields that
 // come before correlation_id, with reason after them, and the fields that come after
-// correlation_id, session and subject; each only where the note names it.
+// correlation_id, session, subject and holder; each only where the note names it.
 func (n RefusalNote) fields(extras []any) ([]any, []any) {
 	if n.Reason != "" {
 		extras = append(extras, "reason", n.Reason)
@@ -406,6 +405,9 @@ func (n RefusalNote) fields(extras []any) ([]any, []any) {
 	}
 	if n.Subject != "" {
 		trailing = append(trailing, "subject", n.Subject)
+	}
+	if n.Holder != "" {
+		trailing = append(trailing, "holder", n.Holder)
 	}
 	return extras, trailing
 }
@@ -640,8 +642,6 @@ func (rec *Recorder) NoteCallerEnded() {
 func (rec *Recorder) WriteHeader(status int) {
 	switch {
 	case rec.status != 0:
-		// A second status: the server's writer reports it as superfluous. One for a held refusal
-		// is dropped here, since the server's writer has been told no status yet.
 		if !rec.holding {
 			rec.ResponseWriter.WriteHeader(status)
 		}
@@ -677,7 +677,6 @@ func (rec *Recorder) ReadFrom(body io.Reader) (int64, error) {
 	}
 	from, ok := rec.ResponseWriter.(io.ReaderFrom)
 	if rec.holding || !ok {
-		// Through Write, which holds or passes on, without handing io.Copy this ReadFrom again.
 		return io.Copy(writerOnly{rec}, body)
 	}
 	return from.ReadFrom(body)
@@ -736,8 +735,6 @@ func (rec *Recorder) release() {
 // and is counted cancelled.
 func (rec *Recorder) finish(r *http.Request, answers *metrics.Counter) {
 	if rec.status == 0 {
-		// A handler that wrote nothing answers 200 with no body, which net/http sends once it
-		// returns.
 		rec.status = http.StatusOK
 		rec.Header().Set(Header, rec.id)
 	}
@@ -780,7 +777,6 @@ func (rec *Recorder) finish(r *http.Request, answers *metrics.Counter) {
 			body = withAnswerID(body, rec.id)
 		}
 	}
-	// The handler's length is the body it wrote, which this may have lengthened.
 	rec.Header().Del("Content-Length")
 	rec.ResponseWriter.WriteHeader(rec.status)
 	_, _ = rec.ResponseWriter.Write(body)
@@ -936,7 +932,6 @@ func stringMember(fields map[string]json.RawMessage, name string) string {
 // space may follow an object.
 func withAnswerID(body []byte, id string) []byte {
 	end := bytes.LastIndexByte(body, '}')
-	// A string always marshals.
 	quoted, _ := json.Marshal(id)
 	var out []byte
 	out = append(out, body[:end]...)
@@ -1023,8 +1018,6 @@ func clipValue(value any) any {
 			return Clip(text)
 		}
 	case slog.Attr:
-		// An Attr's error is a KindAny the handler writes as its text, as it writes the error
-		// above, so both are cut to a string of that text.
 		switch held.Value.Kind() {
 		case slog.KindString:
 			if text := held.Value.String(); len(text) > FieldBytes {

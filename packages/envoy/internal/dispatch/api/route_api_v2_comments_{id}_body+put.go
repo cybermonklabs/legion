@@ -7,6 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/comments/{id}/body", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Replace a comment's body with {body, blocks, actor}, blocks and actor optional, " +
 			"its author alone (403 NOT_AUTHOR), over the body its editor read: " +
 			"If-Match names the ETag GET /api/v2/comments/{id}/body answered. Once the edit holds the comment's owner " +

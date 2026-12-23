@@ -54,11 +54,17 @@ var graphOperationTables = map[string][]string{
 
 var graphFixtureExpectations = map[string]struct {
 	operations        []string
+	allowed           []string
 	declaredDocuments int
 }{
 	graphDirectFixture:       {operations: []string{"open", "gates", "lock", "nodes", "append", "seal", "close"}, declaredDocuments: 1},
 	graphZeroFixture:         {operations: []string{"open", "gates", "nodes", "seal", "close"}, declaredDocuments: 1},
-	graphDocumentFreeFixture: {operations: []string{"open", "nodes", "append", "seal", "close"}, declaredDocuments: 0},
+	graphDocumentFreeFixture: {
+		// The attribute insert fires backlink_mark_graph_nodes_insert, which enqueues a recount.
+		operations:        []string{"open", "nodes", "append", "seal", "close"},
+		allowed:           []string{"backlink_pending"},
+		declaredDocuments: 0,
+	},
 }
 
 const graphMatrixDir = "testdata/graph_matrix"
@@ -134,6 +140,7 @@ func graphMigrationExpectations() (map[string]graphMigrationExpectation, error) 
 		matrix[file] = graphMigrationExpectation{
 			Name:              file,
 			Mode:              "transactional",
+			Allowed:           fixture.allowed,
 			Operations:        fixture.operations,
 			DeclaredDocuments: fixture.declaredDocuments,
 		}
@@ -164,6 +171,8 @@ var preFoundationMatrixRows = []string{
 	"20261220000107_graph_tuples_current_in.up.sql",
 	"20261220063613_vector_0_8_7.up.sql",
 	"20261220122548_window_file_failures.up.sql",
+	"20261221015408_backlink_counts_graph_nodes_triggers.up.sql",
+	"20261221015409_backlink_counts_graph_tuples_triggers.up.sql",
 }
 
 // graphMatrixRowRequired checks the foundation, pinned writers and pre-foundation files
@@ -326,24 +335,22 @@ func TestTheObserverHoldsAnUnrowedMigrationToGraphSafety(t *testing.T) {
 	if err := o.check(); err == nil || !strings.Contains(err.Error(), "graph/protocol table graph_nodes") {
 		t.Fatalf("an unrowed migration's ShareLock on graph_nodes: err=%v; want a refusal naming graph_nodes", err)
 	}
-	// Each form's locks, the runner's first lock among them, come from graphSchemaFormLocks itself:
-	// all of them are admitted in a file that holds the form, each one is refused in a file without
-	// it, and each lock mode outside the form is refused beside them: a row write's ROW EXCLUSIVE in
-	// every form, and in the index form the ACCESS EXCLUSIVE that drops one of the table's indexes.
-	modes := []string{"RowShareLock", "RowExclusiveLock", "ShareUpdateExclusiveLock", "ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"}
+	// The expected locks come from the DDL and the runner's first lock, not the observer's
+	// allow-list. Check that the form admits only these modes in addition to AccessShareLock.
+	modes := []string{"RowShareLock", "RowExclusiveLock", "ShareUpdateExclusiveLock", "ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock", "IndexTarget"}
 	const unrowed = `create table unrowed (id integer);`
 	tested := map[graphmigrationtest.GraphSchemaKind]bool{}
 	for _, tc := range []struct {
 		kind       graphmigrationtest.GraphSchemaKind
 		sql, table string
-		refused    []string
+		allowed    []string
 	}{
-		{graphmigrationtest.GraphSchemaRowSecurity, `alter table graph_nodes enable row level security;`, "graph_nodes", []string{"RowExclusiveLock"}},
-		{graphmigrationtest.GraphSchemaPolicy, `create policy viewer on graph_tuples using (true);`, "graph_tuples", []string{"RowExclusiveLock"}},
-		{graphmigrationtest.GraphSchemaColumn, `alter table graph_nodes add column owner text;`, "graph_nodes", []string{"RowExclusiveLock"}},
-		{graphmigrationtest.GraphSchemaTrigger, `create function keys() returns trigger language plpgsql as $$ begin return new; end $$; create trigger keys before insert on graph_nodes for each row execute function keys();`, "graph_nodes", []string{"RowExclusiveLock"}},
-		{graphmigrationtest.GraphSchemaIndex, `create index graph_nodes_owner on graph_nodes (owner);`, "graph_nodes", []string{"RowExclusiveLock", "AccessExclusiveLock"}},
-		{graphmigrationtest.GraphSchemaConcurrentIndex, "-- pgmigrate:non-transactional\ncreate index concurrently if not exists graph_tuples_owner on graph_tuples (owner);", "graph_tuples", []string{"RowExclusiveLock"}},
+		{graphmigrationtest.GraphSchemaRowSecurity, `alter table graph_nodes enable row level security;`, "graph_nodes", []string{"AccessExclusiveLock", "ShareUpdateExclusiveLock"}},
+		{graphmigrationtest.GraphSchemaPolicy, `create policy viewer on graph_tuples using (true);`, "graph_tuples", []string{"AccessExclusiveLock"}},
+		{graphmigrationtest.GraphSchemaColumn, `alter table graph_nodes add column owner text;`, "graph_nodes", []string{"AccessExclusiveLock", "ShareUpdateExclusiveLock"}},
+		{graphmigrationtest.GraphSchemaTrigger, `create function keys() returns trigger language plpgsql as $$ begin return new; end $$; create trigger keys before insert on graph_nodes for each row execute function keys();`, "graph_nodes", []string{"ShareRowExclusiveLock", "ShareUpdateExclusiveLock"}},
+		{graphmigrationtest.GraphSchemaIndex, `create index graph_nodes_owner on graph_nodes (owner);`, "graph_nodes", []string{"ShareLock", "ShareUpdateExclusiveLock"}},
+		{graphmigrationtest.GraphSchemaConcurrentIndex, "-- pgmigrate:non-transactional\ncreate index concurrently if not exists graph_tuples_owner on graph_tuples (owner);", "graph_tuples", []string{"IndexTarget"}},
 	} {
 		tested[tc.kind] = true
 		observe := func(sql string, locks ...string) graphMigrationObservation {
@@ -357,32 +364,24 @@ func TestTheObserverHoldsAnUnrowedMigrationToGraphSafety(t *testing.T) {
 			t.Errorf("%s: the reader reads no %s form on %s in %q", tc.kind, tc.kind, tc.table, tc.sql)
 			continue
 		}
-		locks := graphSchemaFormLocks[tc.kind]
-		if len(locks) == 0 {
-			t.Errorf("%s: graphSchemaFormLocks admits no lock for it", tc.kind)
-			continue
-		}
-		if err := observe(tc.sql, locks...).check(); err != nil {
-			t.Errorf("%s: its locks %v were refused: %v", tc.kind, locks, err)
+		if err := observe(tc.sql, tc.allowed...).check(); err != nil {
+			t.Errorf("%s: its locks %v were refused: %v", tc.kind, tc.allowed, err)
 			continue
 		}
 		if err := observe(unrowed).check(); err != nil {
 			t.Errorf("%s: a graph read in a file without it was refused: %v", tc.kind, err)
 			continue
 		}
-		for _, lock := range locks {
+		for _, lock := range tc.allowed {
 			if err := observe(unrowed, lock).check(); err == nil || !strings.Contains(err.Error(), "graph/protocol table "+tc.table) {
 				t.Errorf("%s's lock %s in a file without it: err=%v; want a refusal naming %s", tc.kind, lock, err, tc.table)
 			}
 		}
-		outside := slices.Clone(tc.refused)
-		for _, mode := range modes {
-			if !slices.Contains(locks, mode) && !slices.Contains(outside, mode) {
-				outside = append(outside, mode)
+		for _, lock := range modes {
+			if slices.Contains(tc.allowed, lock) {
+				continue
 			}
-		}
-		for _, lock := range outside {
-			if err := observe(tc.sql, append(slices.Clone(locks), lock)...).check(); err == nil || !strings.Contains(err.Error(), "graph/protocol table "+tc.table) {
+			if err := observe(tc.sql, append(slices.Clone(tc.allowed), lock)...).check(); err == nil || !strings.Contains(err.Error(), "graph/protocol table "+tc.table) {
 				t.Errorf("%s beside %s, a lock outside it: err=%v; want a refusal naming %s", tc.kind, lock, err, tc.table)
 			}
 		}

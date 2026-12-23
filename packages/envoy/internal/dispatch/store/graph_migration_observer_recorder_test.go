@@ -368,7 +368,27 @@ func runObservedGraphMigrationsWith(ctx context.Context, db *Store, set fs.FS, o
 		finish(m)
 		return nil
 	}
-	err = db.MigrateSet(ctx, set)
+	// Observe the deployed, file-by-file path even on an empty test database. Select
+	// only the first ordinary migration before selecting the entire set; its real
+	// version record makes the runner record the baseline without executing its dump.
+	files, err := fs.Sub(set, "migrations")
+	if err != nil {
+		return observed, err
+	}
+	migrations, err := pgmigrate.Load(files, ".")
+	if err != nil {
+		return observed, err
+	}
+	if slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Baseline != nil }) {
+		first := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.Baseline == nil })
+		if first < 0 {
+			return observed, errors.New("graph observer needs an ordinary migration before the baseline")
+		}
+		if err = db.MigrateVersions(ctx, files, []int{migrations[first].Version}); err != nil {
+			return observed, err
+		}
+	}
+	err = db.MigrateVersions(ctx, files, nil)
 	return observed, err
 }
 

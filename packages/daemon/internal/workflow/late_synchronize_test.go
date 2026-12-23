@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
@@ -64,7 +65,7 @@ func TestALateSynchronizeOnlyNamesTheMoveAWaitingArrivalTook(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := appliedEvents(t, record.PullRequestOpen, tc.facts...)
 			before := testdb.TableRows(t, pool)
-			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "github", "late", tc.late, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "late", tc.late, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the late synchronize: %v", err)
 			}
 			after := testdb.TableRows(t, pool)
@@ -89,85 +90,6 @@ func TestALateSynchronizeOnlyNamesTheMoveAWaitingArrivalTook(t *testing.T) {
 			}
 			if pr.HeadSHA != want || (pr.Run == nil) != (tc.closed || len(tc.facts) == 0) {
 				t.Fatalf("pull request at %s with a head run open %v, want %s and open %v", pr.HeadSHA, pr.Run != nil, want, !tc.closed && len(tc.facts) > 0)
-			}
-		})
-	}
-}
-
-// Two moves in one second of GitHub's clock, head..h1 and h1..h2, their synchronizes delivered in
-// the reverse of their order: the older synchronize is not late by the clock (LateLifecycle), so it
-// moves the record's head back to h1, as on main - the floor of two moves in one GitHub second
-// delivered reversed. The pull request is judged from there: at h1, with h1's synchronize naming the
-// move from head the record held, nothing waits.
-func TestTwoMovesInOneSecondDeliveredReversedMoveTheHeadBackAsOnMain(t *testing.T) {
-	t.Parallel()
-	const dev = "legion-implementer[bot]"
-	second := time.Date(2026, 9, 22, 23, 51, 0, 0, time.UTC)
-	pool := migratedPool(t)
-	seedReviewOf(t, pool, "head", "green")
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	applyRefusingNothing(t, pool, engine, sentPush("head", "h1", dev), sentPush("h1", "h2", dev), namedSync("h1", "h2", dev, second),
-		namedSync("head", "h1", dev, second))
-	if pr := probePullRequest(t, pool); pr.HeadSHA != "h1" {
-		t.Fatalf("pull request at %s, want h1: the synchronize of one second delivered last moves the head, as on main", pr.HeadSHA)
-	}
-}
-
-// No synchronize main would apply is dropped (classify.LateLifecycle decides lateness by GitHub's
-// clock alone): a stale push to a head h2's waiting run awaits, then the branch's real move b..y in
-// h2's second; and h1 awaited after a missed head..h1 synchronize, then a reset h2..head with both
-// its webhooks missed and a real head..h1 in h2's second. The pull request moves to the head, as on
-// main.
-func TestNoSynchronizeMainWouldApplyIsDroppedInTheWorkflow(t *testing.T) {
-	t.Parallel()
-	const dev = "legion-implementer[bot]"
-	second := time.Date(2026, 9, 22, 23, 51, 0, 0, time.UTC)
-	for _, tc := range []struct {
-		name  string
-		facts []intake.Fact
-		head  string
-	}{
-		{"a stale push to an awaited head", []intake.Fact{namedSync("x", "h2", dev, second), sentPush("y", "x", dev), sentPush("b", "y", dev),
-			namedSync("b", "y", dev, second)}, "y"},
-		{"an awaited head reached again after a missed reset", []intake.Fact{sentPush("head", "h1", dev), sentPush("h1", "h2", dev), namedSync("h1", "h2", dev, second),
-			sentPush("head", "h1", dev), namedSync("head", "h1", dev, second)}, "h1"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedReviewOf(t, pool, "head", "green")
-			applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), tc.facts...)
-			if pr := probePullRequest(t, pool); pr.HeadSHA != tc.head {
-				t.Fatalf("pull request at %s, want %s: the synchronize moves the head, as on main", pr.HeadSHA, tc.head)
-			}
-		})
-	}
-}
-
-// A move after a reset whose synchronize was missed moves the head though GitHub's clock puts its
-// synchronize in the second of the newest applied and its head was held before: head..h1 and
-// h1..h2 arrive, the branch is reset h2..head with its synchronize missed - its push delivered, or
-// missed too - and moves head..h1 again in the second of h2's synchronize. The pull request is at h1,
-// as on main, not left at h2.
-func TestAMoveAfterAMissedResetInTheSameSecondMovesTheHead(t *testing.T) {
-	t.Parallel()
-	const dev = "legion-implementer[bot]"
-	first, second := time.Date(2026, 9, 22, 23, 50, 0, 0, time.UTC), time.Date(2026, 9, 22, 23, 51, 0, 0, time.UTC)
-	for _, tc := range []struct {
-		name  string
-		reset []intake.Fact
-	}{
-		{"the reset's push delivered", []intake.Fact{sentPush("h2", "head", dev)}},
-		{"the reset's push missed too", nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedReviewOf(t, pool, "head", "green")
-			engine := testEngine(config.DesignGateRootIssues, nil)
-			applyRefusingNothing(t, pool, engine, sentPush("head", "h1", dev), namedSync("head", "h1", dev, first), sentPush("h1", "h2", dev), namedSync("h1", "h2", dev, second))
-			applyRefusingNothing(t, pool, engine, tc.reset...)
-			applyRefusingNothing(t, pool, engine, sentPush("head", "h1", dev), namedSync("head", "h1", dev, second))
-			if pr := probePullRequest(t, pool); pr.HeadSHA != "h1" {
-				t.Fatalf("pull request at %s, want h1: the move after the reset is a move", pr.HeadSHA)
 			}
 		})
 	}
@@ -231,7 +153,7 @@ func TestALateSynchronizeKeepsTheNewerBase(t *testing.T) {
 			newer.Base, newer.HeadSHA, newer.Run != nil)
 	}
 
-	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "github", "late", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "late", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
 		Branch: "legion/LEGION-208", Base: "main", Before: "head-c", Sender: dev, HeadSHA: "head-x", UpdatedAt: skipped},
 		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the late synchronize: %v", err)

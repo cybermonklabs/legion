@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -19,7 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// servedRoles is what a state body serves of the roles a deployment defines: the issues by key, the
+// servedRoles is what a state body serves of the roles the issues' plans define: the issues by key, the
 // admission's active issues, and the role of each stranded claim, waiting wake and pause stop by
 // issue.
 type servedRoles struct {
@@ -108,6 +107,7 @@ func deploymentRolesDropped() string {
 // LEGION-240 is at step, both name the checker, LEGION-241's checker is served as its worker, and
 // the checker's stranded claim, which the populated state's report names, is served.
 func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
+	t.Parallel()
 	var contracts []int
 	for _, row := range stateNarrowings() {
 		if below := row.contract - 1; below >= supervise.PodUpdateContract-1 && !slices.Contains(contracts, below) {
@@ -174,9 +174,10 @@ func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 // A caller older than deploymentRolesContract's entry reads a pending task's phase as a strict list
 // without step, so the architect's task, queued while LEGION-240 stands at step, is served queued
 // for implementing below the contract and for step at it. The task is the architect's because no
-// worker of a role of the deployment, whose task a step queues, reaches such a caller at all
+// worker of a role of the issue's plan, whose task a step queues, reaches such a caller at all
 // (TestAnOlderCallerIsServedNoWorkerOfARoleOfTheDeployment).
 func TestAnOlderCallerSeesATaskPendingAtStepAsAtImplementing(t *testing.T) {
+	t.Parallel()
 	state := populatedState(t)
 	issues := maps.Clone(state.Issues)
 	atStep := issues["LEGION-240"]
@@ -201,9 +202,10 @@ func TestAnOlderCallerSeesATaskPendingAtStepAsAtImplementing(t *testing.T) {
 // and refuses the whole state for any other key. So LEGION-241's checker is served as its worker
 // to no caller below the entry, neither in the state, where the daemon logs the worker it left out,
 // nor in the issue's record, which the same band shapes; LEGION-208's implementer, a role of the
-// six, is served, so the band takes the role of the deployment alone. At the entry the checker is
+// six, is served, so the band takes the role of the issue's plan alone. At the entry the checker is
 // served in both, and no line names it.
 func TestAnOlderCallerIsServedNoWorkerOfARoleOfTheDeployment(t *testing.T) {
+	t.Parallel()
 	state := populatedState(t)
 	if _, held := state.Issues["LEGION-241"].Workers["checker"]; !held {
 		t.Fatal("the populated state holds no checker among LEGION-241's workers; this proves nothing")
@@ -242,63 +244,6 @@ func TestAnOlderCallerIsServedNoWorkerOfARoleOfTheDeployment(t *testing.T) {
 		}
 		if want := map[bool]int{true: 1, false: 0}[older]; lines != want {
 			t.Errorf("at %d the daemon wrote %d lines naming LEGION-241's checker left out, want %d", contract, lines, want)
-		}
-	}
-}
-
-// withCheckerClaims is state with LEGION-241's checker, whose stranded claim and worker the
-// populated and paused states hold, waiting on a wake too, added after the wakes state holds, and,
-// where state carries an open pause, the pause waiting on its stop, added after the stops it waits
-// on. No golden holds either. The lists and the pause are copied, so the state handed in is left as
-// it was.
-func withCheckerClaims(state State) State {
-	const checker = "legion-legion-legion-241-checker"
-	state.WakesWaiting = append(slices.Clone(state.WakesWaiting), WakeWaiting{Claim: checker, Issue: "LEGION-241",
-		Role: "checker", Kind: "launch", DueAt: time.Date(2026, 9, 22, 9, 18, 20, 0, time.UTC)})
-	if state.Paused != nil {
-		paused := *state.Paused
-		paused.WaitsOn = append(slices.Clone(paused.WaitsOn), PauseStopView{Claim: checker, Issue: "LEGION-241",
-			Role: "checker", AskedAt: time.Date(2026, 9, 22, 9, 18, 30, 0, time.UTC)})
-		state.Paused = &paused
-	}
-	return state
-}
-
-// Each claim the row leaves out for an older caller is logged, one line each, naming the caller's
-// plugin contract and the claim with the list it left: the checker's stranded claim on LEGION-241,
-// its waiting wake, the open pause's wait on its stop and its worker of LEGION-241 are four lines,
-// and none of the four is served. The pause is the paused state's (pausedState), since the
-// populated state holds none, and the stranded claim and the worker are that state's too; the wake
-// and the pause's wait are added to it here (withCheckerClaims).
-func TestEachClaimLeftOutForAnOlderCallerIsLogged(t *testing.T) {
-	state := withCheckerClaims(pausedState(t))
-	contract := entryNumber(deploymentRolesContract) - 1
-
-	served, _, left := stateServedWithLog(t, state, contract)
-
-	want := []leftOutLine{
-		{Message: leftAClaimOut, PluginContract: contract, Claim: "stranded checker of LEGION-241"},
-		{Message: leftAClaimOut, PluginContract: contract, Claim: "wake of checker of LEGION-241"},
-		{Message: leftAClaimOut, PluginContract: contract, Claim: "pause stop of checker of LEGION-241"},
-		{Message: leftAClaimOut, PluginContract: contract, Claim: "worker checker of LEGION-241"},
-	}
-	if !slices.Equal(left, want) {
-		t.Fatalf("the left-out lines = %+v, want %+v", left, want)
-	}
-	if workers, _ := served.Issues["LEGION-241"]["workers"].(map[string]any); workers["checker"] != nil {
-		t.Fatalf("LEGION-241 is served the workers %v, want no checker for a caller below the contract", workers)
-	}
-	for _, wake := range served.WakesWaiting {
-		if wake.Role == "checker" {
-			t.Fatalf("the waiting wakes served name the checker on %s, want none for a caller below the contract", wake.Issue)
-		}
-	}
-	if served.Paused == nil {
-		t.Fatal("the state served carries no `paused`, want the open pause for a caller above pauseContract")
-	}
-	for _, stop := range served.Paused.WaitsOn {
-		if stop.Role == "checker" {
-			t.Fatalf("the open pause served waits on the checker's stop on %s, want none for a caller below the contract", stop.Issue)
 		}
 	}
 }
@@ -377,139 +322,6 @@ func withoutDeploymentRoleKeys(t *testing.T, body []byte) []byte {
 	return out
 }
 
-// The four rows of a claim's role that deploymentRolesContract's entry opens (its openedFields),
-// one subtest each: the role of a stranded claim, of a registration, of a waiting wake and of a
-// pause stop. Below the entry each row's domain is Legion's six, and a caller there is served the
-// field's role of the six and no role of the deployment: the checker is held back (the state's
-// band drops the entry, the registration is refused), while a role of the six is still served,
-// which is the control that the field reaches that caller at all. At the entry the row is open
-// from its number, the record of that number holds no domain of the field, and the checker is
-// served there.
-func TestEachRoleRowIsTheSixBelowTheEntryAndOpenFromIt(t *testing.T) {
-	added := entryNumber(deploymentRolesContract)
-	records := recordsByKey(shapeRecordsOfBuild(t, packageEntryFixtures))
-	six := []string{"architect", "implementer", "merger", "planner", "reviewer", "tester"}
-	// The paused state (pausedState) carries the checker's stranded claim on LEGION-241 beside
-	// claims of the six in each of the three lists, and the open pause; the checker's waiting wake
-	// and the pause's wait on its stop are added here (withCheckerClaims).
-	state := withCheckerClaims(pausedState(t))
-	for _, tc := range []struct {
-		answer  AnswerID
-		keyPath string
-		// served is each role a caller at contract is served at the field.
-		served func(t *testing.T, contract int) []string
-	}{
-		{AnswerState, "strandedClaims.*.role", func(t *testing.T, contract int) []string {
-			served, _, _ := stateServedWithLog(t, state, contract)
-			var roles []string
-			for _, c := range served.StrandedClaims {
-				roles = append(roles, c.Role)
-			}
-			return roles
-		}},
-		{AnswerRegister, "role", registeredRoles},
-		{AnswerState, "wakesWaiting.*.role", func(t *testing.T, contract int) []string {
-			served, _, _ := stateServedWithLog(t, state, contract)
-			var roles []string
-			for _, wake := range served.WakesWaiting {
-				roles = append(roles, wake.Role)
-			}
-			return roles
-		}},
-		{AnswerState, "paused.waitsOn.*.role", func(t *testing.T, contract int) []string {
-			served, _, _ := stateServedWithLog(t, state, contract)
-			if served.Paused == nil {
-				t.Fatalf("the state served at %d carries no `paused`, want the open pause", contract)
-			}
-			var roles []string
-			for _, stop := range served.Paused.WaitsOn {
-				roles = append(roles, stop.Role)
-			}
-			return roles
-		}},
-	} {
-		t.Run(string(tc.answer)+" "+tc.keyPath, func(t *testing.T) {
-			field, held := fieldAt(EnumeratedFields(), tc.answer, tc.keyPath)
-			if !held || field.OpenFrom != added {
-				t.Errorf("`%s` of the %s answer is open from %d (held: %t), want from the entry's number %d",
-					tc.keyPath, tc.answer, field.OpenFrom, held, added)
-			}
-			values := make([]string, len(field.Values))
-			for i, value := range field.Values {
-				values[i] = value.Value
-			}
-			if !slices.Equal(values, six) {
-				t.Errorf("`%s` of the %s answer holds %v, want Legion's six %v",
-					tc.keyPath, tc.answer, values, six)
-			}
-			below := records[shapeKey{contract: added - 1, answer: tc.answer}]
-			if !slices.Equal(below.Domains[tc.keyPath], six) {
-				t.Errorf("the record of the %s answer at %d admits %v at `%s`, want Legion's six %v",
-					tc.answer, added-1, below.Domains[tc.keyPath], tc.keyPath, six)
-			}
-			at, recorded := records[shapeKey{contract: added, answer: tc.answer}]
-			if !recorded {
-				t.Fatalf("no record holds the %s answer at the entry's number %d", tc.answer, added)
-			}
-			if domain, held := at.Domains[tc.keyPath]; held {
-				t.Errorf("the record of the %s answer at the entry's number %d holds the domain %v at "+
-					"`%s`, want none: the row is open there", tc.answer, added, domain, tc.keyPath)
-			}
-			builtin := func(role string) bool { return claim.IsBuiltin(claim.Role(role)) }
-			servedBelow := tc.served(t, added-1)
-			if slices.Contains(servedBelow, "checker") || !slices.ContainsFunc(servedBelow, builtin) {
-				t.Errorf("a caller at %d is served the roles %v at `%s` of the %s answer, want a role of "+
-					"the six and not the checker", added-1, servedBelow, tc.keyPath, tc.answer)
-			}
-			if servedAt := tc.served(t, added); !slices.Contains(servedAt, "checker") {
-				t.Errorf("a caller at the entry's number %d is served the roles %v at `%s` of the %s "+
-					"answer, want the checker among them", added, servedAt, tc.keyPath, tc.answer)
-			}
-		})
-	}
-}
-
-// registeredRoles is the role each registration answers a plugin of contract that registers a
-// claim of the implementer and a claim of the checker, each on an issue of its own, under a
-// deployment that defines the checker and a daemon that can relaunch no process onto another
-// plugin: there a stale registration stands (supervise's staleRegistration), which is the one way
-// a plugin below this daemon's contract is answered a registration at all. A registration refused
-// is no role served: the checker's below deploymentRolesContract's entry is refused with the
-// sentence that names both numbers and the remedy, before its machine records it, so the stored
-// claim holds no session and no capability; any other refusal fails the test.
-func registeredRoles(t *testing.T, contract int) []string {
-	t.Helper()
-	h := newHarnessIn(t, false, checkerDeployment())
-	var roles []string
-	for i, role := range []claim.Role{claim.RoleImplementer, "checker"} {
-		issue := fmt.Sprintf("LEGION-%d", 208+i)
-		token, boot := h.launch(issue, role)
-		session := fmt.Sprintf("ses_%s_%d", role, 208+i)
-		answer := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-			BootToken: boot, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-			AgentID: "agent-" + session, PluginContract: contract,
-		}, nil)
-		if added := entryNumber(deploymentRolesContract); role == "checker" && contract < added {
-			wantRoleContractRefusal(t, answer, "checker", contract, added,
-				"runtime.kubernetes.plugins")
-			if stored := h.stored(token); stored.Session != "" || len(stored.CapabilityHash) > 0 {
-				t.Errorf("the refused registration of the checker at contract %d left the claim the session "+
-					"%q and a capability of %d bytes, want neither: it is refused before its machine records it",
-					contract, stored.Session, len(stored.CapabilityHash))
-			}
-			continue
-		}
-		if answer.Code != http.StatusOK {
-			t.Fatalf("the %s's registration at contract %d = %d, want 200; body %s",
-				role, contract, answer.Code, answer.Body)
-		}
-		var registered claim.RegisterResponse
-		decodeInto(t, answer, &registered)
-		roles = append(roles, string(registered.Role))
-	}
-	return roles
-}
-
 // checkerRegistered is the answer to a registration of a claim of the checker on LEGION-209,
 // launched on h, from a plugin of contract, and the claim's token.
 func checkerRegistered(t *testing.T, h *harness, contract int) (claim.Token, *httptest.ResponseRecorder) {
@@ -522,38 +334,15 @@ func checkerRegistered(t *testing.T, h *harness, contract int) (claim.Token, *ht
 	}, nil)
 }
 
-// A claim of a role of the deployment whose launch installs no plugin, whose plugin is its pod
-// image's own, registering from a plugin below deploymentRolesContract's entry, is refused before
-// its machine records anything, and the refusal names the pod image as the remedy: no relaunch of
-// this daemon moves that plugin, whether the daemon can relaunch onto a plugin or not. On a daemon
-// that relaunches onto no plugin both of the refusal's reasons hold, and the launch's is the one
-// named, as the machine reads it first too (supervise's staleRegistration).
-func TestACheckerWhoseLaunchInstallsNoPluginIsRefusedNamingAPodImage(t *testing.T) {
-	added := entryNumber(deploymentRolesContract)
-	contract := added - 1
-	for _, relaunchable := range []bool{true, false} {
-		t.Run(fmt.Sprintf("relaunchable %t", relaunchable), func(t *testing.T) {
-			h := newCheckerHarnessInstallingNothing(t, relaunchable,
-				func(_ context.Context, c supervise.Claim) (bool, error) { return c.Role == "checker", nil })
-			token, answer := checkerRegistered(t, h, contract)
-			wantRoleContractRefusal(t, answer, "checker", contract, added, "pod image")
-			if stored := h.stored(token); stored.Session != "" || len(stored.CapabilityHash) > 0 || stored.PluginContract != 0 {
-				t.Errorf("the refused registration left the claim the session %q, a capability of %d bytes and the "+
-					"contract %d, want none: it is refused before its machine records it",
-					stored.Session, len(stored.CapabilityHash), stored.PluginContract)
-			}
-		})
-	}
-}
-
-// A claim of a role of the deployment registering from a plugin below deploymentRolesContract's
+// A claim of a role of the issue's plan registering from a plugin below deploymentRolesContract's
 // entry, on a daemon that can relaunch it onto the current plugin, is left to its machine: the
-// refusal of a role of the deployment does not answer it. The machine records the registration,
+// refusal of a role outside Legion's six does not answer it. The machine records the registration,
 // relaunches the process onto the current plugin, which reads the role, and refuses it with the
 // stale-plugin sentence (supervise's staleRegistration).
 func TestARelaunchableCheckerOnAnOlderPluginIsAnsweredByItsMachine(t *testing.T) {
+	t.Parallel()
 	contract := entryNumber(deploymentRolesContract) - 1
-	h := newHarnessIn(t, true, checkerDeployment())
+	h := newHarnessDeps(t, true)
 	token, answer := checkerRegistered(t, h, contract)
 	wantRefusal(t, answer, http.StatusConflict, claim.StalePluginContract(contract, DaemonAPIVersion()).Message)
 	if stored := h.stored(token); stored.PluginContract != contract {

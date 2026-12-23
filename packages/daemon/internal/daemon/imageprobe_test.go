@@ -500,8 +500,8 @@ func TestTheImageProbeHoldsThePluginToTheContractItIsGiven(t *testing.T) {
 // off before it answered (TestTheImageProbeGivesUpAfterItsAttempts). A pass slower than a second
 // or two passes on the first attempt that answers, as it does on a loaded machine.
 // missing-then-hang answers and then hangs, and only the gate's budget ends it. Each row runs
-// under testwait.Context, so a budget that never fires fails the row by name before the test
-// binary's deadline.
+// under testwait.Context, so a budget that never fires fails the row by name at the end of
+// testwait's span.
 func TestTheAgentsProbeClassifiesWhatOhMyPiSaid(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {

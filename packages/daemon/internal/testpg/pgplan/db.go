@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -74,10 +73,7 @@ func Roomy(t testing.TB, pool Execer, relation string) {
 func Copy(t testing.TB, source string) string {
 	t.Helper()
 	ctx := context.Background()
-	server := os.Getenv("LEGION_TEST_PG_DSN")
-	if server == "" {
-		t.Skip(testdb.SkipMessage)
-	}
+	server := testdb.ServerDSN(t)
 	parsed, err := url.Parse(source)
 	if err != nil {
 		t.Fatal("the source database's URL does not parse")
@@ -98,9 +94,8 @@ func Copy(t testing.TB, source string) string {
 	t.Cleanup(admin.Close)
 	// An autovacuum worker that attached to the freshly seeded source holds it for a moment, and
 	// PostgreSQL copies no database another session is in (55006): the copy is tried again until
-	// the test's teardown bound.
-	copyContext, cancel := testwait.TeardownContext(t)
-	defer cancel()
+	// the end of testwait's span (testwait.Context).
+	copyContext := testwait.Context(t)
 	for {
 		_, err := admin.Exec(copyContext, "create database "+name+" template "+pgx.Identifier{from}.Sanitize()+" strategy file_copy")
 		if err == nil {

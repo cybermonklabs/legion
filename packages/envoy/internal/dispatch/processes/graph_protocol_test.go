@@ -21,7 +21,7 @@ func TestLiveReadsTheGraphProtocolAndEarlierRowsReadZero(t *testing.T) {
 	db := storetest.Open(t)
 	ctx := context.Background()
 	var id string
-	if err := db.Pool.QueryRow(ctx, `insert into server_processes (instance, commit, dashboard_build, signing_keys) values (gen_random_uuid(), 'old', '', '{key}') returning instance::text`).Scan(&id); err != nil {
+	if err := db.Pool.QueryRow(ctx, `insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol) values (gen_random_uuid(), 'old', '', '{key}', $1) returning instance::text`, store.OwnerLockProtocol).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	read := func(want int) {
@@ -112,6 +112,11 @@ func registerBehindGraphArrivalGate(t *testing.T, database *store.Store, registr
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
+	fake := clocktest.New(time.Now())
+	instance := instanceHolding(t, "graph-arrival-retry", "K0", fake)
+	// Register stamps this published build after admission. Seed it before taking the gate,
+	// since publishing a protocol-zero build takes the same gate.
+	seedEarlierDashboard(t, database, instance.DashboardBuild)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -120,15 +125,13 @@ func registerBehindGraphArrivalGate(t *testing.T, database *store.Store, registr
 	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1, $2)`, store.GraphArrivalGateNamespace, store.GraphArrivalGateKey); err != nil {
 		t.Fatalf("hold the graph arrival gate: %v", err)
 	}
-	fake := clocktest.New(time.Now())
 	trace := &graphArrivalTrace{inserts: make(chan struct{}, 16), failed: make(chan error, 16)}
 	pool := storetest.Traced(t, database.Pool, trace, nil)
 	results := make(chan registered, registrants)
 	var running sync.WaitGroup
 	for range registrants {
-		instance := instanceHolding(t, "graph-arrival-retry", "K0", fake)
 		running.Go(func() {
-			registration, err := Register(ctx, pool, instance)
+			registration, err := Register(ctx, pool, instance, nil)
 			if err == nil {
 				t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
 			}
@@ -216,11 +219,35 @@ func TestRegisterReturnsTheGraphArrivalGateRefusalAtItsAdmissionBound(t *testing
 	if elapsed := fake.Now().Sub(firstRefusedAt); elapsed != LiveWindow+HeartbeatInterval {
 		t.Errorf("admission wait=%s; want LiveWindow+HeartbeatInterval (%s)", elapsed, LiveWindow+HeartbeatInterval)
 	}
-	if !strings.Contains(got.err.Error(), "refused 3 tries") {
-		t.Errorf("the final refusal %q does not count all three refused tries", got.err)
+	if !strings.Contains(got.err.Error(), "3 refused tries within the admission bound") {
+		t.Errorf("the final refusal %q does not report all three refused tries", got.err)
 	}
 	if live := liveIDs(t, database); len(live) != 0 {
 		t.Errorf("live=%v after the held gate exhausted the admission bound; want none", live)
+	}
+}
+
+func TestRegisterCountsKeySetRefusalsWhenTheGraphGateRefusesTheFinalTry(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	peer := mustRegisterHolding(t, database, "graph-arrival-incompatible-peer", "K1", clocktest.New(time.Now()))
+	_, fake, results, trace := registerBehindGraphArrivalGate(t, database, 1)
+	if got, returned := awaitTry(t, fake, 0, results); returned {
+		t.Fatalf("Register stopped on the incompatible peer: %v; want another try", got.err)
+	}
+	select {
+	case <-trace.inserts:
+		t.Fatal("registration reached the graph gate while the incompatible peer was live")
+	default:
+	}
+	ageHeartbeat(t, database, peer.ID, LiveWindow+HeartbeatInterval)
+
+	fake.Advance(LiveWindow + HeartbeatInterval)
+	requireGraphArrivalRefusal(t, testwait.Receive(t, "the final registration insert to hit the held gate", trace.failed))
+	got := testwait.Receive(t, "Register to end at its admission bound", results)
+	requireGraphArrivalRefusal(t, got.err)
+	if got.registration != nil || !strings.Contains(got.err.Error(), "2 refused tries within the admission bound") {
+		t.Fatalf("registration=%v error=%v; want no registration and two refused tries (one key-set, one graph)", got.registration, got.err)
 	}
 }
 

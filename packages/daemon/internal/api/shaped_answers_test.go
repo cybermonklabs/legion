@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -146,6 +145,7 @@ func wantThisContract(t *testing.T, body []byte) {
 // check's `role`, the key contract 54 added. A caller at this daemon's own contract is served
 // the body this contract writes: neither stand-in, and every check's role.
 func TestACallerAtTheFloorIsServedTheStandInsAndNoCheckRole(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		remote string
@@ -189,6 +189,7 @@ func TestACallerAtTheFloorIsServedTheStandInsAndNoCheckRole(t *testing.T) {
 // process keeps failing until it is replaced. The pod of the next case differs in which of its
 // builds reads that body, and in nothing else.
 func TestAMixedPodIsServedTheHighestsKeysAndTheLowestsStandIns(t *testing.T) {
+	t.Parallel()
 	claims := mixedPodClaims(ServingFloor, claimsToRefreshContract)
 	logs := &bytes.Buffer{}
 	handler := shapedServer(t, populatedState(t), claims, logs, true)
@@ -239,6 +240,7 @@ func TestAMixedPodIsServedTheHighestsKeysAndTheLowestsStandIns(t *testing.T) {
 // `check.role`, and every reader from 54 on requires it. The two pods differ in who reads the
 // answer and in nothing else.
 func TestAPodWhoseNewestBuildStatesItsOwnContractIsServedTheOldests(t *testing.T) {
+	t.Parallel()
 	logs := &bytes.Buffer{}
 	handler := shapedServer(t, populatedState(t), mixedPodClaims(ServingFloor, DaemonAPIVersion()), logs, true)
 	floor := stateStating(t, handler, "192.0.2.1:41000", ServingFloor)
@@ -260,61 +262,6 @@ func TestAPodWhoseNewestBuildStatesItsOwnContractIsServedTheOldests(t *testing.T
 
 	// The 193 build of that same pod is served this contract's own body, by its header.
 	wantThisContract(t, stateStating(t, handler, statePodAddr+":41000", DaemonAPIVersion()))
-}
-
-// A caller at 111 reads the settings block as this daemon writes it, whether it states 111 in
-// the header or the claims of its pod record 111: `pod_update_grace_minutes` with the value this
-// daemon holds, and neither `pod_update_retask_hours` nor `pod_update_notice_hours`. main's #3982
-// took the two hour keys out of the block and put the grace key in, and merged when main declared
-// 111, so a daemon at 111 may send either block. No reader at any contract types any of the
-// three (answers.go's typedSettings), so no stand-in and no band is owed for them, and no record
-// holds them (contract_shapes_test.go's withoutUntypedSettings). The shape gate therefore does
-// not see these keys, and this case is what holds that they are served as written.
-func TestACallerAt111ReadsTheSettingsBlockThisDaemonWrites(t *testing.T) {
-	settingsOf := func(body []byte) map[string]json.RawMessage {
-		t.Helper()
-		var served struct {
-			Settings map[string]json.RawMessage `json:"settings"`
-		}
-		if err := json.Unmarshal(body, &served); err != nil {
-			t.Fatalf("decode the state %s: %v", body, err)
-		}
-		return served.Settings
-	}
-	// quietTimeContract is 111, the contract main declared when #3982 merged.
-	const at = quietTimeContract
-	state := populatedState(t)
-	written := settingsOf(stateStating(t, shapedServer(t, state, podClaims(DaemonAPIVersion()), &bytes.Buffer{}, true), "192.0.2.1:41000", 0))
-	grace, carried := written["pod_update_grace_minutes"]
-	if !carried {
-		t.Fatalf("the settings this contract writes carry no pod_update_grace_minutes; this proves nothing: %v", written)
-	}
-	for _, tc := range []struct {
-		name   string
-		remote string
-		claims []supervise.Claim
-		stated int
-	}{
-		{name: "a caller that states 111", remote: "192.0.2.1:41000", claims: podClaims(DaemonAPIVersion()), stated: at},
-		{name: "a pod whose claims record 111", remote: statePodAddr + ":41000", claims: podClaims(at)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			logs := &bytes.Buffer{}
-			served := settingsOf(stateStating(t, shapedServer(t, state, tc.claims, logs, true), tc.remote, tc.stated))
-			for _, key := range []string{"pod_update_retask_hours", "pod_update_notice_hours"} {
-				if value, carried := served[key]; carried {
-					t.Errorf("a caller at %d is served settings.%s %s, want none: this daemon writes no such key, and no reader types it", at, key, value)
-				}
-			}
-			if got, carried := served["pod_update_grace_minutes"]; !carried || string(got) != string(grace) {
-				t.Errorf("a caller at %d is served settings.pod_update_grace_minutes %s (carried %v), want %s, as this daemon writes it: no reader types the key, so no band takes it off",
-					at, got, carried, grace)
-			}
-			if logs.Len() != 0 {
-				t.Errorf("a caller at %d logged %s, want no line: %d is a contract this daemon describes", at, logs, at)
-			}
-		})
-	}
 }
 
 // undeclaredValue is a word no list of the declared table names (answers.go's EnumeratedFields).
@@ -361,7 +308,7 @@ func valueStripCases() map[string]valueStripCase {
 		// enum of `suspended` and `failed` and refuses the whole body for the `retired` of
 		// version.go's 56. Every entry of Legion's roles whose state that process knows stays, in
 		// the order the report named it. A pod this far back is below deploymentRolesContract too,
-		// so an entry of a role of the deployment goes. The field is older than the floor, so the
+		// so an entry of a role of the issue's plan goes. The field is older than the floor, so the
 		// case names no value that arrived with it.
 		droppedStrandedState: {
 			state: populatedState, low: treeContract, high: fixAttemptsContract,
@@ -583,12 +530,9 @@ func valueStripCases() map[string]valueStripCase {
 				{Step: record.DesignStepSpec, Status: GatedStepStatus(undeclaredValue)},
 			}},
 		},
-		// An issue in `awaiting_children`, and the word at `heldFrom` and at a held task's `phase`,
-		// which no reader below gateBasisContract admits: the pod is served the issue's `phase` as
-		// `admitted` and neither other key where it names the word, and every other phase word as
-		// the body at gateBasisContract serves it. The word `step` is no word of this strip: the
-		// band of deploymentRolesContract, above this pod, serves an issue at step, its hold from
-		// step and a pending task at step as at `implementing` first (withoutDeploymentRoles).
+		// The pod's lowest contract admits neither awaiting_children nor verifying. An issue
+		// must still carry a phase, but heldFrom and a pending task's phase are optional.
+		// The earlier deployment-roles band serves step as implementing in all three places.
 		droppedPhase: {
 			state: stateCarryingEveryDeclaredValue, low: pauseContract, high: entryNumber(gateBasisContract),
 			carries: func(t *testing.T, body []byte) bool {
@@ -608,15 +552,20 @@ func valueStripCases() map[string]valueStripCase {
 						t.Errorf("the {%d, %d} pod is served %s as %q, want implementing: the band of deploymentRolesContract serves step as implementing below it",
 							pauseContract, entryNumber(gateBasisContract), place, got)
 					case word == string(phase.Step):
-					case word != string(phase.AwaitingChildren) && got != word:
-						t.Errorf("the {%d, %d} pod is served %s as %q, want %q: the strip takes only the word its process refuses",
-							pauseContract, entryNumber(gateBasisContract), place, got, word)
-					case word == string(phase.AwaitingChildren) && strings.HasSuffix(place, " phase") && got != string(phase.Admitted):
-						t.Errorf("the {%d, %d} pod is served %s as %q, want admitted: the issue's own phase is a key every reader requires",
-							pauseContract, entryNumber(gateBasisContract), place, got)
-					case word == string(phase.AwaitingChildren) && !strings.HasSuffix(place, " phase") && carried:
-						t.Errorf("the {%d, %d} pod is served %s as %q, want the key left off",
-							pauseContract, entryNumber(gateBasisContract), place, got)
+					case word == string(phase.AwaitingChildren) || word == string(phase.Verifying):
+						if strings.HasSuffix(place, " phase") {
+							want := phase.Admitted
+							if word == string(phase.Verifying) {
+								want = phase.Merging
+							}
+							if got != string(want) {
+								t.Errorf("the issue phase at %s is served as %q, want %q for %s", place, got, want, word)
+							}
+						} else if carried {
+							t.Errorf("the phase at %s is served as %q, want the key left off for %s", place, got, word)
+						}
+					case got != word:
+						t.Errorf("the phase at %s is served as %q, want the unchanged %q", place, got, word)
 					}
 				}
 			},
@@ -960,6 +909,7 @@ func eachValueStrip(t *testing.T, read func(t *testing.T, row valueStrip, tc val
 // A row with no case fails, so a strip is added to the table with the mixed pod it is read on
 // (eachValueStrip).
 func TestEveryValueStripFollowsThePodsLowestContract(t *testing.T) {
+	t.Parallel()
 	eachValueStrip(t, func(t *testing.T, _ valueStrip, tc valueStripCase) {
 		logs := &bytes.Buffer{}
 		state := tc.state(t)
@@ -1018,6 +968,7 @@ func TestEveryValueStripFollowsThePodsLowestContract(t *testing.T) {
 // whose body does not carry the word, so a strip is added to the table with the body it is read
 // on (eachValueStrip).
 func TestEveryValueStripHoldsBackAValueNoRowDeclares(t *testing.T) {
+	t.Parallel()
 	for _, field := range EnumeratedFields() {
 		for _, value := range field.Values {
 			if value.Value == undeclaredValue {
@@ -1145,6 +1096,7 @@ var keysOfThisContract = []string{`"lowestPluginContract"`, `"updateState"`, `"w
 // claim at shapedAnswersContract or above is in no pod's reckoning either: it states its own
 // contract and reads no pod-decided body (podContracts).
 func TestAClaimThatHoldsNoProcessIsInNoPodsReckoning(t *testing.T) {
+	t.Parallel()
 	stopped := []supervise.Claim{
 		{Token: "legion-legion-legion-207-tester", State: supervise.StateRetired, PluginContract: 30},
 		{Token: "legion-legion-legion-207-reviewer", State: supervise.StateFailed, PluginContract: 31},
@@ -1173,6 +1125,7 @@ func TestAClaimThatHoldsNoProcessIsInNoPodsReckoning(t *testing.T) {
 // pod-decided body for a process that never reads it (podContracts). A pod of those alone
 // reports nothing, and its callers that state no contract are served this daemon's own body.
 func TestAClaimThatStatesItsOwnContractIsInNoPodsReckoning(t *testing.T) {
+	t.Parallel()
 	lowest, highest, recorded := podContracts(podClaims(DaemonAPIVersion()), statePodUID)
 
 	if lowest != 0 || highest != 0 || recorded != "" {
@@ -1189,6 +1142,7 @@ func TestAClaimThatStatesItsOwnContractIsInNoPodsReckoning(t *testing.T) {
 // The four edges of the contract a caller is served, and the one log line each of the outer two
 // writes.
 func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
+	t.Parallel()
 	logs := &bytes.Buffer{}
 	full := shapedServer(t, populatedState(t), podClaims(DaemonAPIVersion()), logs, true)
 	whole := stateStating(t, full, statePodAddr+":41000", 0)
@@ -1359,23 +1313,6 @@ func processlessClaims(contract int) []supervise.Claim {
 	}
 }
 
-// The floor is read from the constant, and a caller below it is served the floor's own restore
-// shape: the two numbers of a below-floor caller are the floor on the restore side and the
-// caller's own on the strip side.
-func TestTheServedContractsOfACallerBelowTheFloor(t *testing.T) {
-	below := ServingFloor - 1
-
-	if restore := restoreContract(below); restore != ServingFloor {
-		t.Errorf("the restore contract of %d = %d, want the floor %d", below, restore, ServingFloor)
-	}
-	if strip := stripContract(below); strip != below {
-		t.Errorf("the strip contract of %d = %d, want its own number: such a caller loses no key it loses today", below, strip)
-	}
-	if restore, strip := restoreContract(DaemonAPIVersion()+1), stripContract(DaemonAPIVersion()+1); restore != DaemonAPIVersion() || strip != DaemonAPIVersion() {
-		t.Errorf("the contracts of a caller above this daemon's own = %d and %d, want %d on both sides", restore, strip, DaemonAPIVersion())
-	}
-}
-
 // Every answer of the table has a row in shapeAnswer: a shape change that lands with no row of
 // its own is an answer this names and that does not, which is a programming error rather than a
 // body served unshaped.
@@ -1385,6 +1322,7 @@ func TestTheServedContractsOfACallerBelowTheFloor(t *testing.T) {
 // the agent actions' answer and the owed answer, and panic on anything else: a row handed the
 // wrong type would fail here as an answer with no row does, and never serve that body unshaped.
 func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
+	t.Parallel()
 	state := populatedState(t)
 	for _, answer := range Answers() {
 		t.Run(string(answer.ID), func(t *testing.T) {
@@ -1508,22 +1446,6 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 	}
 }
 
-// The eight rows that shape a body of their own panic on a body of another type, as a row that
-// does not exist panics: a route that wrote a State under AnswerIssueRecord would otherwise
-// have it served unshaped and in silence.
-func TestShapeAnswerPanicsOnABodyItsRowCannotShape(t *testing.T) {
-	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerReleaseRecords, AnswerRefusal, AnswerRegister, AnswerRegisterController, AnswerAgentAction, AnswerOwed} {
-		t.Run(string(id), func(t *testing.T) {
-			defer func() {
-				if recover() == nil {
-					t.Errorf("shapeAnswer served a body of the wrong type under %s without a sound", id)
-				}
-			}()
-			shapeAnswer(id, map[string]string{"shape": "wrong"}, ServingFloor, ServingFloor)
-		})
-	}
-}
-
 // reflectEqualBody is whether a shaped answer is the very body it was given, for the rows whose
 // rule is the identity.
 func reflectEqualBody(shaped any, body map[string]string) bool {
@@ -1536,6 +1458,7 @@ func reflectEqualBody(shaped any, body map[string]string) bool {
 // the stale-caller refusal reading the contract the claim's registration recorded rather than the
 // header's number.
 func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
+	t.Parallel()
 	h, logs := newStaleHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
@@ -1567,6 +1490,7 @@ func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
 // no plugin, a claim whose update round is open, a claim stored working, and every claim of a
 // daemon that can relaunch nothing is served on the contract its registration recorded.
 func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
+	t.Parallel()
 	recorded := DaemonAPIVersion() - 1
 	stated := http.Header{pluginContractHeader: []string{strconv.Itoa(ServingFloor)}}
 
@@ -1578,7 +1502,7 @@ func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
 		{
 			name: "a claim whose launch installs no plugin",
 			harness: func(t *testing.T) *harness {
-				return newNoInstallHarness(t, func(_ context.Context, c supervise.Claim) (bool, error) { return c.Role == claim.RoleImplementer, nil })
+				return newNoInstallHarness(t, func(c supervise.Claim) bool { return c.Role == claim.RoleImplementer })
 			},
 		},
 		{

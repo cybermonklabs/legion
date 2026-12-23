@@ -81,7 +81,8 @@ beforeAll(async () => {
 /**
  * The header's cases of `features/issue/IssuePage.test.tsx` at the new page's checkpoint, each
  * mounting the header's slot alone (`slots/header.tsx`), as the new page's root mounts it: from
- * the issue's own read, with the address parsed.
+ * the issue's own read, with the address parsed. The exceptions are the label grid's rows and the
+ * moved box's drives (`expectWideMovedBox`), which mount the label line alone (`labelLine`).
  */
 
 const issue = {
@@ -3326,33 +3327,49 @@ test("an input method's Escape in the title's editor leaves the actions group op
 
 // The rule's question on the new page's header (INFRA-4731): the header draws what the dry run of a
 // status write answers, so a write the rule would refuse never leaves the status pending with
-// nothing on the screen and every later pick refused as one too many.
+// nothing on the screen and every later pick refused as one too many. Only a close can be refused
+// (a closed issue has no open issue below it), so the header checks a close of an issue with an
+// open child, and sends every other status at once.
 
-/** The issue under a parent, so the rule judges each write of its status. */
-const issueUnderAParent: IssueDetails = { ...issue, parent: "CORE-9" };
+/** The issue with an open child, so the rule judges its close. */
+const issueWithOpenChild: IssueDetails = {
+  ...issue,
+  children: [
+    {
+      active_at: "2026-09-09T00:00:00Z",
+      blockers: [],
+      external_links: [],
+      key: "CORE-2",
+      status: "todo",
+      subtree_done: 0,
+      subtree_total: 1,
+      title: "Open child",
+    },
+  ],
+  progress: { tasks: null, children: { done: 0, total: 1 } },
+};
 
-test("a status pick the rule would refuse asks the question, and Keep as it is puts the status back for the next pick", async () => {
+test("a close the rule would refuse asks the question, Keep as it is writes nothing, and a pick of another status goes with no dry run", async () => {
   const user = userEvent.setup();
-  const restore = stubHeader(issueUnderAParent);
+  const restore = stubHeader(issueWithOpenChild);
   const statusChanges = answerStatusChanges().mockImplementation(async (_key, input) => {
     // Each choice's own dry run is held: the question is about to be closed unanswered.
     if (input.include_children === true || input.unlink_children === true) {
       return new Promise<StatusChangeAnswer>(() => {});
     }
-    if (input.status === "in_progress") throw fixtureRefusal("conflict");
-    return fixtureAnswer("dry-run");
+    throw fixtureRefusal("conflict");
   });
   const patchIssue = answerIssuePatches().mockResolvedValue({
-    ...issueUnderAParent,
+    ...issueWithOpenChild,
     status: "backlog",
   });
   const view = renderHeader();
 
   try {
     const status = await screen.findByRole("combobox", { name: "Status" });
-    await user.selectOptions(status, "in_progress");
-    const question = await screen.findByRole("dialog", { name: "Move CORE-1 to In progress?" });
-    expect(status).toHaveValue("in_progress");
+    await openIssueActions();
+    await user.click(screen.getByRole("button", { name: "Close issue" }));
+    const question = await screen.findByRole("dialog", { name: "Move CORE-1 to Done?" });
     expect(patchIssue).not.toHaveBeenCalled();
 
     await user.click(within(question).getByRole("button", { name: "Keep as it is" }));
@@ -3360,16 +3377,13 @@ test("a status pick the rule would refuse asks the question, and Keep as it is p
     expect(status).toHaveValue("todo");
     expect(patchIssue).not.toHaveBeenCalled();
 
-    // The next pick is taken: its dry run asks nothing, and its PATCH goes.
+    // A pick of another status is one the rule cannot refuse: its PATCH goes, with no dry run.
+    const checked = statusChanges.mock.calls.length;
     await user.selectOptions(status, "backlog");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
     );
-    expect(statusChanges).toHaveBeenCalledWith(
-      "CORE-1",
-      { dry_run: true, status: "backlog" },
-      expect.anything()
-    );
+    expect(statusChanges.mock.calls.slice(checked)).toEqual([]);
   } finally {
     view.unmount();
     patchIssue.mockRestore();
@@ -3377,9 +3391,9 @@ test("a status pick the rule would refuse asks the question, and Keep as it is p
   }
 });
 
-test("a status pick whose dry run is refused for another reason says why, and the status goes back", async () => {
+test("a close whose dry run is refused for another reason says why, and the status stays", async () => {
   const user = userEvent.setup();
-  const restore = stubHeader(issueUnderAParent);
+  const restore = stubHeader(issueWithOpenChild);
   const refusal = fixtureRefusal("stale");
   answerStatusChanges().mockRejectedValue(refusal);
   const patchIssue = answerIssuePatches();
@@ -3387,7 +3401,8 @@ test("a status pick whose dry run is refused for another reason says why, and th
 
   try {
     const status = await screen.findByRole("combobox", { name: "Status" });
-    await user.selectOptions(status, "in_progress");
+    await openIssueActions();
+    await user.click(screen.getByRole("button", { name: "Close issue" }));
     expect(
       await screen.findByText(`Couldn't change the status of CORE-1 — ${refusal.message}`)
     ).toHaveAttribute("role", "alert");
@@ -3401,26 +3416,26 @@ test("a status pick whose dry run is refused for another reason says why, and th
 });
 
 // The page takes a pick while an earlier one is out (its select is never disabled), and writes
-// each in the order they came. A pick of an issue under a parent sends the rule's dry run first:
-// a second pick made while that dry run is out shows at once and goes once the first has made its
-// write, as a pick made while a write is out waits behind it in the issue's line.
-test("a second status pick while the first one's dry run is out shows at once, and both are written in order", async () => {
+// each in the order they came. A close of an issue with an open child sends the rule's dry run
+// first: a pick made while that dry run is out shows at once and goes once the close has made its
+// write, as a pick made while a write is out waits behind it in the issue's line. The pick is of
+// a status the rule cannot refuse, so it sends no dry run of its own.
+test("a status pick while a close's dry run is out shows at once, and both are written in order", async () => {
   const user = userEvent.setup();
-  const restore = stubHeader(issueUnderAParent);
+  const restore = stubHeader(issueWithOpenChild);
   const firstCheck = Promise.withResolvers<StatusChangeAnswer>();
-  const statusChanges = answerStatusChanges().mockImplementation(async (_key, input) =>
-    input.status === "testing" ? firstCheck.promise : fixtureAnswer("dry-run")
-  );
+  const statusChanges = answerStatusChanges().mockImplementation(() => firstCheck.promise);
   const patchIssue = answerIssuePatches().mockImplementation(async (_key, input) => ({
-    ...issueUnderAParent,
-    status: input.status ?? issueUnderAParent.status,
+    ...issueWithOpenChild,
+    status: input.status ?? issueWithOpenChild.status,
   }));
   const view = renderHeader();
 
   try {
     const status = await screen.findByRole("combobox", { name: "Status" });
-    await user.selectOptions(status, "testing");
-    expect(status).toHaveValue("testing");
+    await openIssueActions();
+    await user.click(screen.getByRole("button", { name: "Close issue" }));
+    await waitFor(() => expect(statusChanges).toHaveBeenCalledTimes(1));
     await user.selectOptions(status, "needs_review");
     expect(status).toHaveValue("needs_review");
     expect(statusChanges).toHaveBeenCalledTimes(1);
@@ -3431,12 +3446,11 @@ test("a second status pick while the first one's dry run is out shows at once, a
     });
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(2));
     expect(patchIssue.mock.calls.map(([, input]) => input)).toEqual([
-      { status: "testing" },
+      { status: "done" },
       { status: "needs_review" },
     ]);
-    expect(statusChanges.mock.calls.map(([, input]) => input.status)).toEqual([
-      "testing",
-      "needs_review",
+    expect(statusChanges.mock.calls.map(([, input]) => input)).toEqual([
+      { dry_run: true, status: "done" },
     ]);
     await waitFor(() => expect(status).toHaveValue("needs_review"));
   } finally {
@@ -3461,6 +3475,7 @@ test("the header links the issue's pull request by its number and its state", as
       children: [
         {
           active_at: "2026-09-09T00:00:00Z",
+          blockers: [],
           external_links: null,
           key: "CORE-2",
           status: "done",
@@ -4013,9 +4028,9 @@ async function frameInTime(): Promise<void> {
 
 type LabelGridDrive = "stub" | "depth";
 
-/** The properties line's box, which `labelsLaidOut` lays out, drawn once for every state of the
- *  grid: a state draws the labels in it and takes them out as it ends, so each state mounts the
- *  labels afresh in a line already on the page. */
+/** What a state draws its labels in: `draw` mounts them afresh and returns their box, and `clear`
+ *  takes them out as the state ends. The grid's line (`labelLine`) is the properties line's box,
+ *  which `labelsLaidOut` lays out, drawn once for every state of the grid. */
 interface LabelLine {
   readonly draw: (labels: readonly string[]) => HTMLElement;
   readonly clear: () => void;
@@ -4038,9 +4053,32 @@ function labelLine(): LabelLine {
   };
 }
 
+/** The whole header's slot as the line: each state renders the header with its labels, over the
+ *  reads `stubHeader` answers for them, and takes the header out as it ends. */
+function headerLabelLine(): LabelLine {
+  const view = render(<div />);
+  let restoreReads: (() => void) | undefined;
+  return {
+    draw: (labels) => {
+      const nextIssue = { ...issue, labels: [...labels] };
+      restoreReads = stubHeader(nextIssue);
+      const client = headerClient();
+      client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+      client.setQueryData(["issue", "CORE-1"], nextIssue);
+      view.rerender(headerTree("/issues/CORE-1", client));
+      return view.getByTestId("issue-header-labels");
+    },
+    clear: () => {
+      view.rerender(<div />);
+      restoreReads?.();
+    },
+    unmount: () => view.unmount(),
+  };
+}
+
 /**
- * One state of the grid: the labels drawn with `labels` at `before` px of room, read, then the
- * room changed to `after` and the frames after it read. A state mounts the labels
+ * One state: the labels drawn in `host` with `labels` at `before` px of room, read, then the room
+ * changed to `after` and the frames after it read. A state of the grid mounts the labels
  * (`HeaderLabels`) in the line's box (`labelLine`), and none of the header around them:
  * `labelsLaidOut` lays out the line, the labels' box, the count and the chips and nothing else, so
  * nothing else the header draws moves what a state reads. Each state needs a mount of its own,
@@ -4500,6 +4538,60 @@ for (const drive of ["stub", "depth"] as const) {
     });
   }
 }
+
+// The grid draws the label line alone, and every other row of the file gives the header no label,
+// three, nineteen or twenty: a header that dropped or changed a single label on its way to the line
+// would pass them all.
+test("the header draws its one label whole, and narrowed to 30 px hides it for a second reading that moves the box to the next row", async () => {
+  const host = headerLabelLine();
+  const drawnWhole = (boxRow: number): LabelGridLine => ({
+    boxInvisible: false,
+    boxRow,
+    count: null,
+    countInvisible: false,
+    hidden: [],
+    place: "none",
+    shown: ["api"],
+  });
+  try {
+    expect(
+      await driveLabelGrid(host, "depth", ["api"], 150, 150, true),
+      "the header draws its one label whole at 150 px, after one reading"
+    ).toEqual({
+      read: drawnWhole(0),
+      changed: drawnWhole(0),
+      between: drawnWhole(0),
+      settled: drawnWhole(0),
+      breaksRule: false,
+      afterReading: 1,
+      settledAt: 1,
+      final: 1,
+    });
+    expect(
+      await driveLabelGrid(host, "depth", ["api"], 150, 30, true),
+      "narrowed to 30 px, the header hides its one label for a second reading, which moves the box to the next row"
+    ).toEqual({
+      read: drawnWhole(0),
+      changed: {
+        boxInvisible: true,
+        boxRow: 0,
+        count: "+1 label",
+        countInvisible: true,
+        hidden: ["api"],
+        place: "below",
+        shown: ["api"],
+      },
+      between: drawnWhole(1),
+      settled: drawnWhole(1),
+      breaksRule: true,
+      afterReading: 1,
+      settledAt: 2,
+      final: 2,
+    });
+  } finally {
+    host.unmount();
+  }
+});
 
 // Each full reading has one measure and reads each chip once. A notification in that frame can
 // check the count's place in its own measure without taking another full reading.

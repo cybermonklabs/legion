@@ -114,6 +114,47 @@ func TestTheGraphReaderRefusesAnIndexOnAProtocolTable(t *testing.T) {
 	}
 }
 
+func TestTheGraphReaderNamesAndGuardsWriteTargets(t *testing.T) {
+	t.Parallel()
+	const markerRequired = "first statement must set the migration file marker to its own file with true"
+	const framingRequired = "graph-writing migration requires marker, open, seal and final close firing"
+	const rawTupleWrite = "statement 1: S4: raw graph/protocol DML is forbidden: graph_tuples"
+	const truncateGraph = "statement 1: S3: graph/protocol table DDL is forbidden: graph_tuples"
+	for _, tc := range []struct {
+		name, sql    string
+		below, above []string
+	}{
+		{"copy_from_nodes", `COPY public.graph_nodes FROM STDIN;`,
+			[]string{unlistedWriterMessage(guardBeforeFile, guardFoundation, "statement 1 writes graph_nodes outside the graph transaction protocol")},
+			[]string{markerRequired, framingRequired}},
+		{"copy_from_tuples", `COPY public.graph_tuples FROM STDIN;`,
+			[]string{unlistedWriterMessage(guardBeforeFile, guardFoundation, rawTupleWrite)},
+			[]string{rawTupleWrite, markerRequired, framingRequired}},
+		{"copy_to", `COPY public.graph_tuples TO STDOUT;`, nil, nil},
+		{"copy_query_to", `COPY (SELECT * FROM public.graph_tuples) TO STDOUT;`, nil, nil},
+		{"copy_non_graph", `COPY public.issues FROM STDIN;`, nil, nil},
+		{"mixed_truncate", `TRUNCATE public.issues, public.graph_tuples;`,
+			[]string{unlistedWriterMessage(guardBeforeFile, guardFoundation, truncateGraph)},
+			[]string{truncateGraph, markerRequired, framingRequired}},
+		{"truncate_non_graph", `TRUNCATE public.issues;`, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			below, above := guardRefusals(tc.sql)
+			if !slices.Equal(below, tc.below) || !slices.Equal(above, tc.above) {
+				t.Errorf("%s: refusals below=%q above=%q; want below=%q above=%q", tc.sql, below, above, tc.below, tc.above)
+			}
+		})
+	}
+	t.Run("receipted_truncate", func(t *testing.T) {
+		migration := pgmigrate.Migration{Version: guardFoundation - 1, Name: guardBeforeFile, SQL: `TRUNCATE public.issues, public.graph_tuples;`}
+		receipt := map[string]string{guardBeforeFile: pgmigrate.Checksum([]byte(migration.SQL))}
+		refusals := GraphMigrationRefusals(migration, guardFoundation, false, receipt)
+		if want := "historical graph-writing migration is not one of the pinned legacy graph writers"; !slices.Equal(refusals, []string{want}) {
+			t.Errorf("a history receipt cannot admit TRUNCATE on graph_tuples: refusals=%q; want %q", refusals, want)
+		}
+	})
+}
+
 // A trigger on a graph data table that the reader cannot read as schema is refused by name below
 // the foundation with the rule and the fix, not told merely to take a later version: a row-level
 // BEFORE DELETE trigger whose function returns old and writes only another table is one, and

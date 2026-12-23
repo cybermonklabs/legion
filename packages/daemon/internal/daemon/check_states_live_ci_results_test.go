@@ -55,6 +55,13 @@ const statesCIResultsGroup = "ci-results-from-record"
 // no head a later row hands the pass can come before.
 var statesCIResultsRows = []string{"before-start", "record-only", "late-terminal", "former-head", "recovered-current"}
 
+func init() {
+	registerStatesCase(statesCase{
+		Name: statesCIResultsGroup, Order: 10, Repo: liveRepo,
+		Issues: statesCIResultsIssues, Run: (*statesProof).ciResultsFromRecord,
+	})
+}
+
 // statesCIResultsIssues is each issue of the group, by its row.
 var statesCIResultsIssues = []statesIssueSpec{
 	{row: "before-start", title: "A terminal success held before the settler starts is published at its first pass"},

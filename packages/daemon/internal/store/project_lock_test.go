@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/lockwaittest"
 
@@ -247,6 +249,39 @@ func TestASecondTakeOfAProjectIsRefusedNamingItsHolder(t *testing.T) {
 	}
 }
 
+// A take that another holder refuses closes the session it dialled: once TakeProject answers
+// ErrProjectHeld, class hold counts only the holder's session, and the refused take's backend ends
+// within letGoBound, well before the idle bound its session carries from the pool's configuration
+// would end a session the take left open.
+//
+// Control: skip the close on the refused path of ProjectLock.take: hold counts two sessions, and
+// the test fails. The check that the backend ends can still pass, since Go's finalizer may close
+// the leaked socket, so the count is the assertion that catches the leak.
+func TestARefusedTakeOfAProjectClosesItsSession(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	observer := otherSession(t, st, "legion store test observer")
+	takeHeld(t, st, "LEGION", holderOptions())
+	ctx, cancel := context.WithTimeout(context.Background(), checkBound)
+	defer cancel()
+	refused := ProjectLockOptions{IdleBound: time.Minute, pid: 5151, host: "refused.example"}
+	if _, err := st.TakeProject(ctx, "LEGION", refused); !errors.Is(err, ErrProjectHeld) {
+		t.Fatalf("the second take answered %v, want ErrProjectHeld", err)
+	}
+	if inUse := st.PG().ClassCounts()[pg.ClassHold].InUse; inUse != 1 {
+		t.Errorf("class hold counts %d sessions after the refused take, want the holder's one", inUse)
+	}
+	name := "legion LEGION boot - pid 5151 host refused.example"
+	testwait.WithinPolling(t, letGoBound, testwait.Poll, "the refused take's backend to end", func() bool {
+		var left int
+		if err := observer.QueryRow(context.Background(),
+			"select count(*) from pg_stat_activity where application_name = $1", name).Scan(&left); err != nil {
+			t.Fatalf("count the refused take's backends: %v", err)
+		}
+		return left == 0
+	})
+}
+
 func TestATakeOfAnotherProjectOnTheSameDatabaseIsNotRefused(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
@@ -268,25 +303,26 @@ func TestAProjectIsFreeOnceItsHolderLetsGo(t *testing.T) {
 	// Each row takes a project of its own on the one database.
 	for _, row := range []struct {
 		name, project string
-		letGo         func(t *testing.T, hold *ProjectLock)
+		takeAndLetGo  func(t *testing.T, project string)
 		// atOnce is a row whose next take must be taken at its first try.
 		atOnce bool
 	}{
-		{name: "Release", project: "RELEASED", atOnce: true, letGo: func(t *testing.T, hold *ProjectLock) {
+		{name: "Release", project: "RELEASED", atOnce: true, takeAndLetGo: func(t *testing.T, project string) {
+			hold := takeHeld(t, st, project, holderOptions())
 			ctx, cancel := context.WithTimeout(context.Background(), checkBound)
 			defer cancel()
 			if err := hold.Release(ctx); err != nil {
 				t.Fatalf("release the hold: %v", err)
 			}
 		}},
-		{name: "the client closes its socket with no Terminate", project: "DROPPED", letGo: func(t *testing.T, hold *ProjectLock) {
-			hold.mu.Lock()
-			defer hold.mu.Unlock()
-			if err := hold.conn.PgConn().Conn().Close(); err != nil {
+		{name: "the client closes its socket with no Terminate", project: "DROPPED", takeAndLetGo: func(t *testing.T, project string) {
+			transport := takeHeldTransport(t, st, project)
+			if err := transport.Close(); err != nil {
 				t.Fatalf("close the hold's socket: %v", err)
 			}
 		}},
-		{name: "pg_terminate_backend of the holder's backend", project: "TERMINATED", letGo: func(t *testing.T, hold *ProjectLock) {
+		{name: "pg_terminate_backend of the holder's backend", project: "TERMINATED", takeAndLetGo: func(t *testing.T, project string) {
+			hold := takeHeld(t, st, project, holderOptions())
 			var signalled bool
 			if err := observer.QueryRow(context.Background(), `select pg_terminate_backend($1)`, hold.ServerPID()).Scan(&signalled); err != nil || !signalled {
 				t.Fatalf("terminate the holder's backend: %v, %v", signalled, err)
@@ -294,8 +330,7 @@ func TestAProjectIsFreeOnceItsHolderLetsGo(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			hold := takeHeld(t, st, row.project, holderOptions())
-			row.letGo(t, hold)
+			row.takeAndLetGo(t, row.project)
 
 			take := func() bool {
 				ctx, cancel := context.WithTimeout(context.Background(), checkBound)
@@ -325,10 +360,39 @@ func TestAProjectIsFreeOnceItsHolderLetsGo(t *testing.T) {
 	}
 }
 
+// takeHeldTransport captures the hold's socket without exposing the driver's connection.
+func takeHeldTransport(t *testing.T, st *Store, project string) net.Conn {
+	t.Helper()
+	config := st.Pool().Config()
+	// Only the hold may dial while capture is active, even with a positive pool minimum.
+	config.MinConns, config.MinIdleConns = 0, 0
+	// A prefer-TLS configuration can dial again for plain TCP.
+	config.ConnConfig.TLSConfig = nil
+	config.ConnConfig.Fallbacks = nil
+	dial := config.ConnConfig.DialFunc
+	transports := make(chan net.Conn, 1)
+	config.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dial(ctx, network, addr)
+		if err == nil {
+			select {
+			case transports <- conn:
+			default:
+			}
+		}
+		return conn, err
+	}
+	raw, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	isolated := &Store{pool: NewPool(raw)}
+	t.Cleanup(isolated.Close)
+	takeHeld(t, isolated, project, holderOptions())
+	return testwait.Receive(t, "the hold's client transport", transports)
+}
+
+//nolint:paralleltest // the hold's 1 s idle bound, which the server ends a silent session at and which checks 200 ms apart must keep a live one from, is a wall-clock bound the parallel tests' load could make either side miss.
 func TestASilentHolderLosesItsProjectWithinItsIdleBound(t *testing.T) {
-	// Not parallel: the hold's 1 s idle bound, which the server ends a silent session at and which
-	// checks 200 ms apart must keep a live one from, is a wall-clock bound the parallel tests' load
-	// could make either side miss.
 	st := emptyStore(t)
 	silent := ProjectLockOptions{IdleBound: time.Second, pid: 4242, host: "holder.example"}
 
@@ -401,7 +465,7 @@ func TestAnOlderServerGivesTheHoldNoIdleBoundAndAWarning(t *testing.T) {
 	var log testlog.Buffer
 	options := holderOptions()
 	options.Log = slog.New(slog.NewTextHandler(&log, nil))
-	options.serverVersion = func(*pgx.Conn) string { return "13.16" }
+	options.serverVersion = func(*pg.Conn) string { return "13.16" }
 	hold := takeHeld(t, st, "LEGION", options)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -558,19 +622,24 @@ func TestACheckTellsItsOwnSessionByItsPidAndItsStart(t *testing.T) {
 			defer cancel()
 			_ = dialled.Close(ctx)
 		})
-		if !tryKey(t, dialled, "LEGION") {
-			t.Fatal("the dialled session did not take the key the hold's ended session let go")
+		taken, err := ReadOnly(dialling, dialled, "take the key", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			var taken bool
+			err := tx.QueryRow(ctx, `select pg_try_advisory_lock(hashtextextended('legion.daemon:' || $1::text, 0))`, "LEGION").Scan(&taken)
+			return taken, err
+		})
+		if err != nil || !taken {
+			t.Fatalf("the dialled session did not take the key: %v", err)
 		}
 
 		outcome, err := check(t, hold)
 		if err != nil {
 			t.Fatalf("the check while the dialled session holds the key answered %v, want no error", err)
 		}
-		if outcome.State != ProjectCheckOwnEarlierSession || outcome.ServerPID != serverPID(dialled) {
-			t.Fatalf("the check answered %+v, want a wait for the dialled session %d", outcome, serverPID(dialled))
+		if outcome.State != ProjectCheckOwnEarlierSession || outcome.ServerPID != int32(dialled.PID()) {
+			t.Fatalf("the check answered %+v, want a wait for the dialled session %d", outcome, dialled.PID())
 		}
 
-		pid := serverPID(dialled)
+		pid := int32(dialled.PID())
 		closing, cancelClose := context.WithTimeout(context.Background(), checkBound)
 		defer cancelClose()
 		if err := dialled.Close(closing); err != nil {

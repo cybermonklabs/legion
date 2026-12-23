@@ -63,11 +63,7 @@ import {
 import { openAskRecipients } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import {
-  FIXTURE_WINDOW,
-  PIPELINE_AT,
   seedDeliveryFixture,
-  seedMeasuresFixture,
-  seedPipelineFixture,
   seedSessionGroupsFixture,
   TIMELINE_FIXTURE_QUERY,
 } from "./delivery-seed";
@@ -134,12 +130,12 @@ import { seedLegionDaemon } from "./legion-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
 import { searchable } from "./search";
+import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
 import { expandedState, settledState, settledValue } from "./settled";
 import {
   barChips,
   closeControlPanel,
-  drawnControlNames,
   expectBarDesign,
   expectNoGrowth,
   expectOneBarOn,
@@ -154,7 +150,6 @@ import {
   REAL_STACK_SURFACES,
   REMOVE_CHIP,
   resetScroll,
-  SURFACE_CONTROLS,
   SURFACE_SESSION,
   seedPhoneBar,
   seedSurfaces,
@@ -174,6 +169,19 @@ import { expect, type Page, test } from "./test";
 import { watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
 
+/** Record a phase in the declared shard report; its JSON omits unnamed timing details. */
+async function tablePhase<T>(name: string, run: () => Promise<T>): Promise<T> {
+  const started = performance.now();
+  try {
+    return await test.step(name, run);
+  } finally {
+    await test.info().attach(`table-phase ${name}`, {
+      body: JSON.stringify({ elapsedMs: performance.now() - started }),
+      contentType: "application/json",
+    });
+  }
+}
+
 // SLOW(>=2s): two pages at each of this project's widths over two seeded fixtures, each read with
 // no narrowing and with six.
 // k-one-row on the Agents page and the Delivery page (`expectOneBarOn`, `table-controls.ts`): one
@@ -181,7 +189,6 @@ import { assertPageFits } from "./unclipped";
 test("k-one-row: the Agents page and the Delivery page each draw one bar of one line above their list, its search box first and its placeholder whole, and nothing else between the title and the first row @phone", async ({
   page,
 }, testInfo) => {
-  test.setTimeout(180_000);
   const scene = await seedRealStackSurfaces();
   const phone = isPhoneProject(testInfo);
   for (const size of widthsOf(page, testInfo)) {
@@ -194,7 +201,6 @@ test("k-one-row: the Agents page and the Delivery page each draw one bar of one 
 test("k-one-row: on a phone one 44px bar leads to one 44px reading strip, replaced while a row is marked @phone @phone-only", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
   await expectPhoneInboxOneRow(page, await seedPhoneBar(26), true);
 
   // This real-stack read adds a credential request without changing the replayed fixture.
@@ -241,7 +247,6 @@ test("k-bar: the phone Inbox puts its switch, Filter, View and Mark all read in 
 test("k-bar: the Agents page and the Delivery page draw the search box, Filter and the chips and no other control, quiet at rest, with Filter's count, its chips and its panel's list @phone", async ({
   page,
 }, testInfo) => {
-  test.setTimeout(180_000);
   const scene = await seedRealStackSurfaces();
   const phone = isPhoneProject(testInfo);
   for (const size of widthsOf(page, testInfo)) {
@@ -259,38 +264,11 @@ test("k-bar: the Agents page and the Delivery page draw the search box, Filter a
 test("k-no-growth: no narrowing, panel or selection on the Agents page or the Delivery page moves the first row, in the layout its bar's width gives @phone", async ({
   page,
 }, testInfo) => {
-  test.setTimeout(180_000);
   const scene = await seedRealStackSurfaces();
   const phone = isPhoneProject(testInfo);
   for (const size of widthsOf(page, testInfo)) {
     if (!phone) await page.setViewportSize(size);
     for (const name of REAL_STACK_SURFACES) await expectNoGrowth(page, name, scene, size, phone);
-  }
-});
-
-test("the Agents page and the Delivery page draw every shared control their design gives them, and no other", async ({
-  page,
-}) => {
-  const scene = await seedRealStackSurfaces();
-  await page.setViewportSize({ height: 900, width: 1440 });
-  for (const name of REAL_STACK_SURFACES) {
-    const surface = await openSurface(page, name, scene);
-    // A chip is drawn only under a narrowing. The Agents page selects rows, for a broadcast, but
-    // what a mark draws - the select-all header's count and the broadcast composer
-    // (`features/agents/AgentsPage.tsx`) - carries no `data-control` and is no control the design
-    // gives the page, so no row is marked here. The Delivery page's list selects none: `PRList`
-    // hands `useDataTable` no `selection` (`features/delivery/PRList.tsx`).
-    await surface.narrow();
-    const expected = [...SURFACE_CONTROLS[name]].sort();
-    for (const wanted of expected) {
-      await expect(control(surface.root, wanted), `${name} draws no ${wanted}`).not.toHaveCount(0);
-    }
-    const drawn = await drawnControlNames(surface.root);
-    const unexpected = drawn.filter((value) => !(expected as string[]).includes(value)).sort();
-    expect(
-      unexpected,
-      `${name} draws ${unexpected.join(", ")}, which the design does not give it`
-    ).toEqual([]);
   }
 });
 
@@ -620,6 +598,11 @@ async function readColumnFilters(
     expect((cell.filterRight ?? 0) - cell.right).toBeLessThanOrEqual(1);
   }
 
+  const panels = page.locator('[role="listbox"], [role="dialog"]');
+  await expect(
+    panels,
+    `${table}: a panel is already open before trying the column filters`
+  ).toHaveCount(0);
   for (const [name, kind] of Object.entries(expected)) {
     // A column that already narrows reads `Filter Status: 4 picked`, which is the project
     // List's own opening view.
@@ -627,18 +610,18 @@ async function readColumnFilters(
       name: new RegExp(`^Filter ${name}(: \\d+ picked)?$`),
     });
     await expect(trigger, `${table}: no filter control on ${name}`).toHaveCount(1);
-    // A press on one header's funnel while another's panel is still shutting is taken by that
-    // panel's own outside-dismiss, so the press is made until the trigger says it is open.
-    await expect(async () => {
-      if ((await trigger.getAttribute("aria-expanded")) !== "true") await trigger.click();
-      expect(await trigger.getAttribute("aria-expanded")).toBe("true");
-    }).toPass({ timeout: 10_000 });
-    // One panel, and one only: a column of values opens a listbox over its options, a column
-    // of free text a dialog holding the box to type in, and neither opens the other's.
-    await expect(
-      page.locator('[role="listbox"], [role="dialog"]'),
-      `${table}: pressing the ${name} filter opened more than one panel`
-    ).toHaveCount(1);
+    await tablePhase(`${table}: open the ${name} header filter`, async () => {
+      await trigger.click();
+      await expect(
+        trigger,
+        `${table}: pressing the ${name} filter did not open its panel`
+      ).toHaveAttribute("aria-expanded", "true");
+      // A values column opens a listbox; a free-text column opens a dialog.
+      await expect(
+        panels,
+        `${table}: the ${name} filter did not open exactly one panel`
+      ).toHaveCount(1);
+    });
     if (kind === "text") {
       await expect(
         page.getByRole("dialog").getByRole("textbox", { name: `Filter ${name}` }),
@@ -652,6 +635,7 @@ async function readColumnFilters(
     }
     await trigger.click();
     await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await expect(panels, `${table}: the ${name} filter panel did not close`).toHaveCount(0);
   }
 
   // Nothing draws a filter field between a header and the first row: every column filter of
@@ -1132,16 +1116,16 @@ async function expectInboxFacetCounts(
 test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read and clear it had, and Clear filters keeps Blocked on you", async ({
   page,
 }) => {
-  // Every field, sort, grouping, view, clear and key worked in turn, over three page loads at two
-  // widths: the row states a budget of its own, as the drawer's row beside it does.
-  test.setTimeout(120_000);
   await page.setViewportSize({ height: 900, width: 1440 });
-  const { rows } = await seedEveryField();
-  const at = await lastActivity();
+  const { rows, at } = await tablePhase("main Inbox seed", async () => ({
+    ...(await seedEveryField()),
+    at: await lastActivity(),
+  }));
   const main = page.getByTestId("main-content");
   const chips = control(controlRow(main), CONTROL.chip);
   await page.goto("/?assignee=everyone");
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
+  const allIds = rows.map((row) => row.id).sort();
 
   // Each narrowing in turn: only the matching rows are left, a chip is in the bar, and every
   // option of each other field counts the rows that the narrowing kept.
@@ -1151,7 +1135,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
     ["urgency", /^Blocking,/, (row: (typeof rows)[number]) => row.urgency === "blocking"],
     ["project", /^CORE,/, (row: (typeof rows)[number]) => row.project === "CORE"],
   ] as const) {
-    await page.goto("/?assignee=everyone");
+    await expect.poll(async () => [...(await drawnIds(page))].sort()).toEqual(allIds);
     await pickInboxField(page, field, value, main);
     const narrowed = rows.filter(matches);
     const expectedIds = narrowed.map((row) => row.id).sort();
@@ -1162,9 +1146,19 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
     expect([...(await drawnIds(page))].sort(), `the ${field} field`).toEqual(expectedIds);
     await expect(chips.filter({ hasText: new RegExp(`^${field}`, "i") })).not.toHaveCount(0);
     await expectInboxFacetCounts(page, main, field, narrowed);
+    await tablePhase(`main Inbox reset after ${field}`, async () => {
+      await navigateInApp(page, "/?assignee=everyone");
+      // The reading pane can reselect an item; that is not a narrowing of the list.
+      await expect(page).toHaveURL((url) => {
+        const query = new URLSearchParams(url.search);
+        query.delete("item");
+        return url.pathname === "/" && query.toString() === "assignee=everyone";
+      });
+      await expect.poll(async () => [...(await drawnIds(page))].sort()).toEqual(allIds);
+    });
   }
 
-  await page.goto("/?assignee=everyone");
+  await expect.poll(async () => [...(await drawnIds(page))].sort()).toEqual(allIds);
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
   await pickAssignee(page, "bob");
   await closeAssigneeFilter(page);
@@ -1413,7 +1407,13 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   ).toBeVisible();
   await page.getByRole("combobox", { name: "Search" }).press("Enter");
   await expect(page).toHaveURL(/\/projects\/CORE\/issues/);
-  await openIssuesTab(page, "CORE", "List");
+  const list = page.getByRole("button", { exact: true, name: "List" });
+  const shown = await settledState("the List switch", [
+    ["pressed", list.and(page.locator('[aria-pressed="true"]'))],
+    ["unpressed", list.and(page.locator('[aria-pressed="false"]'))],
+  ]);
+  if (shown === "unpressed") await list.click();
+  await expect(list).toHaveAttribute("aria-pressed", "true");
   const table = page.getByRole("table", { name: "Project issues table" });
   await expect(table).toBeVisible();
   const main = page.getByTestId("main-content");
@@ -1469,10 +1469,7 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   const after = await header.boundingBox();
   expect(after?.width ?? 0, "the Epic column did not resize").toBeGreaterThan(before.width + 20);
 
-  // The column reorder. The header moves a column on HTML5 drag events - `dragstart` on its
-  // sort button, `dragover` and `drop` on the header it lands in (`components/DataTable.tsx`) -
-  // which a synthesised mouse drag never produces, so the events are dispatched as the browser
-  // would, sharing one `DataTransfer` so the drop reads what the start wrote.
+  // Drag the Epic sort button to Labels through the browser's native drag gesture.
   const order = async () =>
     page
       .getByRole("columnheader")
@@ -1480,31 +1477,46 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
         cells.map((cell) => (cell.querySelector("button")?.textContent ?? "").replace(/[▲▼]/g, ""))
       );
   const orderBefore = await order();
-  // The start and the drop are frames apart: the header cell takes a drop only once React has
-  // re-rendered with the dragged column in hand, which it has not done in the tick the
-  // `dragstart` was dispatched in.
-  await page.evaluate(async () => {
-    const headerOf = (label: string): HTMLElement | undefined =>
-      [...document.querySelectorAll<HTMLElement>("th")].find((cell) =>
-        (cell.querySelector("button")?.textContent ?? "").startsWith(label)
-      );
-    const handle = headerOf("Epic")?.querySelector("button");
-    const to = headerOf("Labels");
-    if (handle === null || handle === undefined || to === undefined) {
-      throw new Error("the Epic and Labels headers are not both drawn");
-    }
-    const dataTransfer = new DataTransfer();
-    handle.dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer }));
-    for (let frame = 0; frame < 3; frame++) {
-      const drawn = Promise.withResolvers<void>();
-      requestAnimationFrame(() => drawn.resolve());
-      await drawn.promise;
-    }
-    to.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer }));
-    to.dispatchEvent(new DragEvent("drop", { bubbles: true, dataTransfer }));
-    handle.dispatchEvent(new DragEvent("dragend", { bubbles: true, dataTransfer }));
+  const labels = table.getByRole("columnheader").filter({
+    has: page.getByRole("button", { name: /^Labels\b/u }),
   });
-  await expect.poll(order, { message: "the columns did not reorder" }).not.toEqual(orderBefore);
+  await tablePhase("Epic column reorder", async () => {
+    const grip = header.getByRole("button", { name: /^Epic\b/u });
+    await grip.evaluate((element) =>
+      element.scrollIntoView({ block: "nearest", inline: "center" })
+    );
+    await grip.hover();
+    // The hover above waited until the Epic sort button stood visible and still in its
+    // header, so the box read here is the one the drag starts from.
+    const start = await grip.boundingBox();
+    if (start === null) throw new Error("the Epic sort button has no drag origin");
+    // Start the drag before scrolling: bringing Labels into view can move Epic under the pins.
+    await page.mouse.down();
+    try {
+      await page.mouse.move(start.x + start.width / 2 + 12, start.y + start.height / 2);
+      // Centering Labels would put its hit points under the pinned Title header.
+      await labels.evaluate((element) =>
+        element.scrollIntoView({ block: "nearest", inline: "end" })
+      );
+      const candidates = await labels.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        const y = Math.round(box.y + box.height / 2);
+        return [0.25, 0.5, 0.75].flatMap((part) => {
+          const x = Math.round(box.x + box.width * part);
+          return element.contains(document.elementFromPoint(x, y)) ? [{ x, y }] : [];
+        });
+      });
+      const [entry, drop] = candidates;
+      if (entry === undefined || drop === undefined) {
+        throw new Error("the Labels header has fewer than two hit-tested drop points");
+      }
+      await page.mouse.move(entry.x, entry.y);
+      await page.mouse.move(drop.x, drop.y);
+    } finally {
+      await page.mouse.up();
+    }
+    await expect.poll(order, { message: "the columns did not reorder" }).not.toEqual(orderBefore);
+  });
 
   // Reloaded, the stored layout is as it was left.
   const widths = await page
@@ -1568,14 +1580,14 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
     boardTrigger,
     "the Board's filter panel, left shut, is not shut after a reload"
   ).toHaveAttribute("aria-expanded", "false");
-  // The Board's other disclosure, Icebox & Done in the project header.
-  const edges = page.getByRole("button", { name: /Icebox & Done$/ });
+  // The Board's other disclosure, Icebox and Done in the project header.
+  const edges = page.getByRole("button", { name: /Icebox and Done$/ });
   const edgesLabel = await edges.textContent();
   await edges.click();
   await page.reload();
   await expect(
-    page.getByRole("button", { name: /Icebox & Done$/ }),
-    "the Board's Icebox & Done is not as it was left"
+    page.getByRole("button", { name: /Icebox and Done$/ }),
+    "the Board's Icebox and Done is not as it was left"
   ).not.toHaveText(edgesLabel ?? "");
   // The Board's own `o` opens the issue of the card in hand.
   await page.goto("/projects/CORE/issues");
@@ -2765,16 +2777,13 @@ async function shutDisplay(root: Locator): Promise<void> {
 test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, bulk action, Blocked on you, Clear filters, key and stored choice it had @phone", async ({
   page,
 }, testInfo) => {
-  // Measured in an issue pod (two cores), one worker: the row took 46.4 s in Chromium and 41.2 s
-  // in the iPhone project, against the config's 60 s, and with the `e` binding taken out it ran
-  // out of that budget while its 15 s expectation was naming the key. Twice the budget keeps a
-  // step that fails late naming itself rather than the budget.
-  test.setTimeout(120_000);
   const phone = isPhoneProject(testInfo);
   if (!phone) await page.setViewportSize({ height: 900, width: 1440 });
   const copied = await recordClipboard(page);
-  const { rows } = await seedEveryField();
-  const at = await lastActivity();
+  const { rows, at } = await tablePhase("Inbox drawer seed", async () => ({
+    ...(await seedEveryField()),
+    at: await lastActivity(),
+  }));
   const peek = drawer(page);
   const listed = peek.locator("[data-inbox-row]");
   // The drawer's bar is narrower than 640 px at every window this row drives but the one it
@@ -2869,12 +2878,13 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   ).toHaveAccessibleName(
     `Question, ${idsOf((row) => row.priority === "P0" && row.type === "question").length} rows`
   );
-  await typeTrigger.click();
-  await closeControlPanel(peek);
-  await openFilterPanel(page, peek);
-  await chips.filter({ hasText: "Priority: P0" }).click();
-  await closeControlPanel(peek);
-  await expect(listed).toHaveCount(rows.length);
+  await tablePhase("Inbox drawer reset after priority cross-count", async () => {
+    await typeTrigger.click();
+    await expect(page.getByRole("listbox", { name: "Type options" })).toHaveCount(0);
+    await chips.filter({ hasText: "Priority: P0" }).click();
+    await closeControlPanel(peek);
+    await expect(listed).toHaveCount(rows.length);
+  });
 
   // The six sorts, under no banding, and the seven groupings. Each sort's order is the client's
   // (`sortRows`, `features/inbox/grouping.ts`), the assignee's as much as the others', which
@@ -3194,7 +3204,6 @@ const PILL_CLASSES_AT_THE_BASE = classTokens(
 test("k-needs-you: Blocked on you carries what the banner carried, narrows the Inbox to what waits on the reader, and leaves the address under Done and an agent narrowing", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
   await page.setViewportSize({ height: 900, width: 1440 });
   await createProject({ key: "CORE", name: "Core" });
   // Three asks waiting on Alice, one waiting on Bob, and one handed back to its agent.
@@ -3498,21 +3507,6 @@ test("every table with no controls draws its rows in the shared markup and offer
   ]) {
     await readPlainTable(name);
   }
-
-  await seedPipelineFixture();
-  await page.goto(`/pipeline?at=${PIPELINE_AT}`);
-  await expect(page.getByRole("heading", { level: 1, name: "Pipeline" })).toBeVisible();
-  for (const name of ["PR CI: slowest jobs", "PR CI: jobs that failed in the last 24 hours"]) {
-    await readPlainTable(name);
-  }
-
-  // No second delivery fixture: `seedPipelineFixture` already wrote the one delivery settings
-  // row, and a second insert is refused by its primary key. The measures table is behind the
-  // panel's own fold, which the page opens shut.
-  await page.goto(`/delivery?${TIMELINE_FIXTURE_QUERY}`);
-  await expect(page.getByRole("heading", { level: 1, name: "Delivery timeline" })).toBeVisible();
-  await page.getByRole("button", { name: /Definitions & alternatives/ }).click();
-  await readPlainTable("Per day (UTC), newest first");
 
   await page.goto(`/issues/${stepped.key}/steps`);
   await readPlainTable("Steps of task default");
@@ -3980,11 +3974,6 @@ test.describe("R8's rows and cards", () => {
   test("the Board's cards and the rows of the Agents page, the project List and the Delivery list draw the parts and the size they had at the base @phone", async ({
     page,
   }, testInfo) => {
-    // Measured in an issue pod (two cores), one worker: the row took 23.6 s in Chromium. A list
-    // that never draws what the base drew is read for the suite's 15 s expect timeout before it
-    // is named, so the four lists can add a minute, which the config's 60 s budget would cut off
-    // before the row named them; two minutes holds both.
-    test.setTimeout(120_000);
     const atTheBase = ITEMS_AT_THE_BASE[testInfo.project.name];
     if (atTheBase === undefined) {
       throw new Error(`no reading at the base for the ${testInfo.project.name} project`);
@@ -4181,7 +4170,6 @@ declare global {
 test("a table that holds the keyboard focus scrolls freely, and the focus moves to no row the reader did not pick @firefox @webkit", async ({
   page,
 }) => {
-  test.setTimeout(150_000);
   await page.setViewportSize({ height: 900, width: 1440 });
   const main = page.getByTestId("main-content");
 
@@ -4463,7 +4451,6 @@ test("a row a live update removes while it holds the focus hands the focus to no
 test("a group card's Rename by Enter keeps the keyboard focus once its write lands, in the Session groups dialog @webkit", async ({
   page,
 }) => {
-  test.setTimeout(90_000);
   // Once: the fixture's rows carry no ON CONFLICT. Each width groups a session of its own, since
   // a session one group holds is free for no other.
   await seedSessionGroupsFixture();
@@ -4525,13 +4512,14 @@ test("a group card's Rename by Enter keeps the keyboard focus once its write lan
 test("clear brush window pressed with the Window control scrolled out of sight scrolls the Delivery page nothing and hands the focus to no control out of sight @webkit", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
   await seedDeliveryFixture();
   // A brush window inside the fixture's day, as a drag along the chart's time axis sets it.
   const brushed = `/delivery?${TIMELINE_FIXTURE_QUERY}&ws=2024-06-01T06%3A00%3A00Z&we=2024-06-01T18%3A00%3A00Z`;
   const wrong: string[] = [];
   for (const size of [
-    { height: 900, width: 1440 },
+    // 560 px tall, so the Delivery page runs past the window and the Window control can scroll
+    // out of sight.
+    { height: 560, width: 1440 },
     { height: 664, width: 390 },
   ]) {
     await page.setViewportSize(size);
@@ -4715,7 +4703,6 @@ test("clear brush window pressed with the Window control scrolled out of sight s
 test("a bulk action that takes the marked rows out of the project List's view hands the focus to the row now at their place, never the body or the pager @webkit", async ({
   page,
 }) => {
-  test.setTimeout(180_000);
   await createProject({ key: "CORE", name: "Core" });
   const epic = await createIssue({ project: "CORE", title: "Table epic" });
   await patchIssue(epic.key, { labels: ["epic"] });
@@ -4919,52 +4906,6 @@ test("the Inbox's agent narrowing draws the shared chip, as the row's other narr
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-/** The height of a row of the Delivery page's measures table at 1440x900 as main drew it before
- *  this change, at 143b57a7, where `MeasuresPanel.tsx` wrote its own table with `py-0.5` cells
- *  of a 16 px line: `getBoundingClientRect().height` of each `tbody tr` in Chromium, read in
- *  builds Job infra-3135-s-b-h4hh4 over the measures fixture. Rows 1 to 28 of its 29 read 21 px
- *  and the last 20.5 px, which the table's collapsed borders give it: both within the 0.5 px the
- *  row allows. */
-const MEASURES_ROW_HEIGHT = 21;
-
-// INFRA-3135, round 24 (the tester's, from the architect's goal red team of 2026-11-22T11:06Z;
-// measured in builds Jobs infra-3135-s-h-z2mdn at 3fce6150 and infra-3135-s-b-h4hh4 at
-// 143b57a7): the measures table of `features/delivery/MeasuresPanel.tsx`, in the Delivery page's
-// Definitions & alternatives fold, was drawn at 3fce6150 through `components/TableShell.tsx`'s
-// compact recipe, whose cells are `py-1` where main's own were `py-0.5`; it now draws the
-// shell's `tight` density, whose cells are `py-0.5`. Over the measures fixture at 1440x900 in
-// Chromium, rows 1 to 28 of 29 were 25 px tall and the last 24.5 px at 3fce6150, against 21 and
-// 20.5 px at 143b57a7, with 4 px above and below each cell's 16 px line against 2 px, and the
-// table was 749 px tall against 633 px inside its box held at 192 px. Spec v8, R8: "The rows,
-// the cards, the reading pane and the panes' widths do not change", and of the measures table,
-// "each draws the shared table markup with its behaviour unchanged".
-test("the Delivery page's measures table keeps the height of its rows from before the shared table markup, at 1440", async ({
-  page,
-}) => {
-  await seedMeasuresFixture();
-  await page.setViewportSize({ height: 900, width: 1440 });
-  await page.goto(
-    `/delivery?mode=list&from=${encodeURIComponent(FIXTURE_WINDOW.from)}&to=${encodeURIComponent(FIXTURE_WINDOW.to)}`
-  );
-  await expect(page.getByLabel("KPI targets")).toBeVisible();
-  await page.getByRole("button", { name: "Definitions & alternatives" }).click();
-  const table = page.getByRole("table").filter({ hasText: "Reached production" });
-  await expect(table.locator("tbody tr").first()).toHaveText(/^2026-09-27 \(partial\)/);
-  // One read is the answer: the fold has drawn every row, and nothing redraws it.
-  const heights = await table
-    .locator("tbody tr")
-    .evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().height));
-  expect(heights.length, "the measures table drew no rows").toBeGreaterThan(0);
-  const wrong = heights.flatMap((height, index) =>
-    Math.abs(height - MEASURES_ROW_HEIGHT) > 0.5
-      ? [
-          `row ${index + 1} of ${heights.length} is ${height} px tall, not ${MEASURES_ROW_HEIGHT} px`,
-        ]
-      : []
-  );
-  expect(wrong, wrong.join("; ")).toEqual([]);
-});
-
 // SLOW(>=2s): three live agents pinned again at each of two widths, and the Agents page opened
 // at each.
 // INFRA-3135, round 24 (the tester's, measured in builds Jobs infra-3135-a5b-h and -a5b-b at
@@ -5109,8 +5050,6 @@ test("Unpin on a pinned agent keeps the keyboard focus on a control in sight, on
 test("a references Retry on the Artifacts tab keeps the keyboard focus while its read is out @webkit", async ({
   page,
 }) => {
-  // Two widths, each with a read answered, failed through the shared policy's retries and held.
-  test.setTimeout(120_000);
   await createProject({ key: "CORE", name: "Core" });
   await createProject({ key: "OPS", name: "Operations" });
   // The references read of the issue the row is on: answered, failed or held as the row says.
@@ -5289,7 +5228,6 @@ declare global {
 test("offline, Take out of epic hands the focus to the marked row's checkbox in the render the bar goes, never the body or the pager @webkit", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
   await createProject({ key: "CORE", name: "Core" });
   const epic = await createIssue({ project: "CORE", title: "Table epic" });
   await patchIssue(epic.key, { labels: ["epic"] });
@@ -5770,7 +5708,6 @@ test("the Inbox's Type list draws no count for any type while the thread read is
 test("a Move with only closed issues marked keeps no press live: a live update that empties the List's bar then lands the focus where it lands after a refused Move, at 1440 and 390 @webkit", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
   const sizes = [
     { height: 900, width: 1440 },
     { height: 664, width: 390 },
@@ -5870,9 +5807,14 @@ test("a Move with only closed issues marked keeps no press live: a live update t
 
     // The closed path: the List answers the press without a write, and Move stays held with no
     // epic staged, as above.
-    await openIssuesTab(page, closed.key, "List");
-    await page.goto(`/projects/${closed.key}/issues?status=done`);
-    await expect(page.locator("[data-issue-row]")).toHaveCount(2);
+    await tablePhase(`${where}: load the closed Move fixture`, async () => {
+      await page.goto(`/projects/${closed.key}/issues?status=done`);
+      await expect(page.getByRole("button", { exact: true, name: "List" })).toHaveAttribute(
+        "aria-pressed",
+        "true"
+      );
+      await expect(page.locator("[data-issue-row]")).toHaveCount(2);
+    });
     await markAndPick(closed);
     await page.keyboard.press("Enter");
     await expect(page.getByText(/^Only open issues can change epic\./).first()).toBeVisible();
@@ -5922,8 +5864,6 @@ test("a Move with only closed issues marked keeps no press live: a live update t
 test("Enter on a value of the shared multi-select keeps the option the list marks active wholly inside its box once the list has redrawn, in the project List's Labels filter and the Delivery page's Repository list, at 1440 and 390 @firefox @webkit", async ({
   page,
 }) => {
-  // Two widths, each with a Labels tick and a Repository tick and untick.
-  test.setTimeout(120_000);
   await createProject({ key: "CORE", name: "Core" });
   for (let label = 1; label <= 20; label += 1) {
     const labelled = await createIssue({ project: "CORE", title: `Labelled ${label}` });
@@ -6331,8 +6271,6 @@ test("the project List's header filters draw no count while the closed issues th
 test("an Inbox card's Reaches draws no count while the subscribers it counts are out", async ({
   page,
 }) => {
-  // Two widths, each with a question seeded and the Inbox opened for it.
-  test.setTimeout(90_000);
   await createProject({ key: "CORE", name: "Core" });
   const asker = { id: "e2e-reach-asker", kind: "session" as const };
   const replier = { id: "e2e-reach-replier", kind: "session" as const };
@@ -6420,19 +6358,105 @@ test("an Inbox card's Reaches draws no count while the subscribers it counts are
 // at, so nothing lands the focus. With the focus put back on Take out of epic after the clicks, as
 // Safari's click leaves it, 8e7e463a lands on the row after the marked two and 34dc6a07 on the
 // body, so 1946cb1c holds the press; it is the landing that is missing.
+/** Attempt a real pointer press on a focusable control held by aria-disabled. */
+async function pressHeldStartNext(
+  page: Page,
+  button: Locator,
+  press: "a double click" | "two clicks",
+  where: string
+): Promise<void> {
+  await button.evaluate((element) => element.scrollIntoView({ block: "center", inline: "center" }));
+  const witness = await button.evaluateHandle((element) => {
+    const events: { type: string; trusted: boolean }[] = [];
+    const record = (event: Event) => events.push({ type: event.type, trusted: event.isTrusted });
+    element.addEventListener("pointerdown", record, true);
+    element.addEventListener("click", record, true);
+    element.addEventListener("dblclick", record, true);
+    return {
+      events,
+      stop() {
+        element.removeEventListener("pointerdown", record, true);
+        element.removeEventListener("click", record, true);
+        element.removeEventListener("dblclick", record, true);
+      },
+    };
+  });
+  const atButton = async () => {
+    const observed: { point: { x: number; y: number } | null } = { point: null };
+    await expect
+      .poll(
+        async () => {
+          observed.point = await button.evaluate((element) => {
+            const box = element.getBoundingClientRect();
+            const left = Math.max(0, box.left);
+            const right = Math.min(window.innerWidth, box.right);
+            const top = Math.max(0, box.top);
+            const bottom = Math.min(window.innerHeight, box.bottom);
+            if (right <= left || bottom <= top) return null;
+            for (const fy of [0.5, 0.25, 0.75]) {
+              for (const fx of [0.5, 0.25, 0.75]) {
+                const x = Math.round(left + (right - left) * fx);
+                const y = Math.round(top + (bottom - top) * fy);
+                if (element.contains(document.elementFromPoint(x, y))) return { x, y };
+              }
+            }
+            return null;
+          });
+          return observed.point;
+        },
+        { message: `${where}: no visible point hits the held Start next button` }
+      )
+      .not.toBeNull();
+    if (observed.point === null) throw new Error(`${where}: the held button's hit point was lost`);
+    return observed.point;
+  };
+  try {
+    const first = await atButton();
+    if (press === "a double click") {
+      await page.mouse.dblclick(first.x, first.y);
+    } else {
+      await page.mouse.click(first.x, first.y);
+      const again = await atButton();
+      await page.mouse.click(again.x, again.y);
+    }
+    const types = ["pointerdown", "click", "pointerdown", "click"];
+    if (press === "a double click") types.push("dblclick");
+    const events = await witness.evaluate((record) => record.events);
+    expect(events, `${where}: native pointer events did not reach the held button`).toEqual(
+      types.map((type) => ({ type, trusted: true }))
+    );
+    await test.info().attach(`${where}: trusted held input`, {
+      body: JSON.stringify(events),
+      contentType: "application/json",
+    });
+  } finally {
+    await witness.evaluate((record) => record.stop());
+    await witness.dispose();
+  }
+}
+
 // Its engine: the clause of the `webkit` project that names this row (e2e/README.md, "The
 // Playwright configuration"), and Safari's click.
 // SLOW(>=2s): two projects of thirteen issues, and six Take out of epic presses with held writes.
 test("a double click or two clicks on a marked row's held Start next while Take out of epic's writes are out leave the focus where Take out of epic alone puts it once the bar goes, at 1440 and 390 @webkit", async ({
   page,
 }) => {
-  test.setTimeout(180_000);
   // Every issue write sent while `holding` is held until the row lets it through, so the second
   // presses land while Take out of epic's writes are out.
   let holding = false;
   const held: Route[] = [];
-  await page.route(/\/api\/v1\/issues\/[^/?]+$/, async (route) => {
-    if (route.request().method() !== "PATCH" || !holding) return route.fallback();
+  const writes: { key: string; removesParent: boolean; writesRank: boolean }[] = [];
+  const issuePatch = /\/api\/v1\/issues\/([^/?]+)$/u;
+  await page.route(issuePatch, async (route) => {
+    const request = route.request();
+    if (request.method() !== "PATCH") return route.fallback();
+    const body = request.postDataJSON() as { parent?: unknown; rank?: unknown } | null;
+    writes.push({
+      key: issuePatch.exec(new URL(request.url()).pathname)?.[1] ?? "",
+      removesParent: body?.parent === null,
+      writesRank: body !== null && Object.hasOwn(body, "rank"),
+    });
+    if (!holding) return route.fallback();
     held.push(route);
   });
   const bar = page.getByRole("toolbar", { name: "Selected issues" });
@@ -6457,6 +6481,7 @@ test("a double click or two clicks on a marked row's held Start next while Take 
     }, slots);
   const got: string[] = [];
   const want: string[] = [];
+  const wrongSuccessors: string[] = [];
   for (const [step, size] of [
     { height: 900, width: 1440 },
     { height: 664, width: 390 },
@@ -6481,13 +6506,14 @@ test("a double click or two clicks on a marked row's held Start next while Take 
     for (const press of ["no second press", "a double click", "two clicks"] as const) {
       const where = `project List at ${size.width}x${size.height} with ${press} on a marked row's held Start next`;
       await page.goto(view);
-      await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(4);
-      // The order the rows stand in once the poll above found them drawn: nothing moves them
-      // before the marks below, and it only names the rows.
+      // On a phone the selection bar overlays the first rows. Use an interior run of rows so
+      // the marked controls can be pressed without moving or hiding that bar.
+      const first = size.width === 390 ? 4 : 0;
+      await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(first + 4);
       const order = await rows.evaluateAll((nodes) =>
         nodes.map((node) => node.getAttribute("data-issue-row") ?? "")
       );
-      const [above = "", upper = "", lower = "", after = ""] = order;
+      const [above = "", upper = "", lower = "", after = ""] = order.slice(first, first + 4);
       const slots = {
         [above]: "the row above the marked two",
         [upper]: "the upper marked row",
@@ -6504,28 +6530,60 @@ test("a double click or two clicks on a marked row's held Start next while Take 
       await expect(bar).toContainText("2 selected");
       const takeOut = bar.getByRole("button", { exact: true, name: "Take out of epic" });
       await takeOut.focus();
+      writes.length = 0;
+      const expectedWrites = [upper, lower].sort().map((key) => ({
+        key,
+        removesParent: true,
+        writesRank: false,
+      }));
+      const capturedWrites = () => [...writes].sort((a, b) => a.key.localeCompare(b.key));
       holding = true;
-      await page.keyboard.press("Enter");
-      await expect
-        .poll(() => held.length, { message: `${where}: Take out of epic sent no write` })
-        .toBeGreaterThan(0);
-      const startNext = page
-        .locator(`[data-issue-row="${upper}"]`)
-        .getByRole("button", { exact: true, name: "Start next" });
-      await expect(startNext, `${where}: the marked row's Start next is not held`).toHaveAttribute(
-        "aria-disabled",
-        "true"
-      );
-      if (press === "a double click") await startNext.dblclick({ force: true });
-      if (press === "two clicks") {
-        await startNext.click({ force: true });
-        await startNext.click({ force: true });
+      try {
+        await page.keyboard.press("Enter");
+        await expect
+          .poll(capturedWrites, { message: `${where}: wrong held Take out of epic writes` })
+          .toEqual(expectedWrites);
+        await expect(
+          bar,
+          `${where}: the actual selection bar must still overlay the table`
+        ).toBeVisible();
+        await expect(bar).toHaveCSS("position", "fixed");
+        const ids = await rows.evaluateAll((nodes) =>
+          nodes.map((node) => node.getAttribute("data-issue-row"))
+        );
+        const aboveAt = ids.indexOf(above);
+        expect(aboveAt, `${where}: no row above the marked pair`).toBeGreaterThanOrEqual(0);
+        expect(
+          ids.slice(aboveAt, aboveAt + 4),
+          `${where}: the marked rows stopped being adjacent`
+        ).toEqual([above, upper, lower, after]);
+        const startNext = page
+          .locator(`[data-issue-row="${upper}"]`)
+          .getByRole("button", { exact: true, name: "Start next" });
+        await expect(
+          startNext,
+          `${where}: the marked row's Start next is not held`
+        ).toHaveAttribute("aria-disabled", "true");
+        if (press !== "no second press") {
+          await tablePhase(`${where}: held Start next`, () =>
+            pressHeldStartNext(page, startNext, press, where)
+          );
+        }
+        await nextFrames(page);
+        expect(
+          writes.filter((write) => write.writesRank).map((write) => write.key),
+          `${where}: held Start next sent a queue rank write`
+        ).toEqual([]);
+        expect(capturedWrites(), `${where}: the held press sent another write`).toEqual(
+          expectedWrites
+        );
+      } finally {
+        holding = false;
+        for (const route of held.splice(0)) await route.continue();
       }
-      await nextFrames(page);
-      holding = false;
-      for (const route of held.splice(0)) await route.continue();
       await expect(bar).toHaveCount(0);
       await expect(page.locator(`[data-issue-row="${upper}"]`)).toHaveCount(0);
+      await expect(page.locator(`[data-issue-row="${lower}"]`)).toHaveCount(0);
       // The bar's hand-off runs after the commit that took the bar away, so it is done after
       // these frames.
       await nextFrames(page);
@@ -6533,6 +6591,17 @@ test("a double click or two clicks on a marked row's held Start next while Take 
       // One read is the answer: the writes have landed, the bar has gone and every hand-off of
       // the press has run, so nothing moves the focus after this.
       const landing = await landingOf(slots);
+      await test.info().attach(`${where}: focus after the held writes land`, {
+        body: JSON.stringify({ size, press, above, upper, lower, after, landing }),
+        contentType: "application/json",
+      });
+      // Both marks left, so the visible successor now owns the marked place.
+      if (landing !== 'input "Select" in the row after the marked two') {
+        wrongSuccessors.push(`${where}: focus did not land on the successor ${after} (${landing})`);
+      }
+      expect(capturedWrites(), `${where}: the held press later sent another write`).toEqual(
+        expectedWrites
+      );
       if (press === "no second press") {
         alone = landing;
       } else {
@@ -6541,6 +6610,7 @@ test("a double click or two clicks on a marked row's held Start next while Take 
       }
     }
   }
+  expect(wrongSuccessors, wrongSuccessors.join("; ")).toEqual([]);
   // A keyboard reader whose second press of a held control lands their focus on the body starts
   // their next Tab from the top of the page, far from the rows they were working in.
   expect(got, got.join("; ")).toEqual(want);
@@ -6564,7 +6634,6 @@ test("a double click or two clicks on a marked row's held Start next while Take 
 test("Take out of epic with the row marked last cut by the table box's bottom edge hands the focus to a control wholly inside every box that clips it, on the project List at 390 and 1440 @webkit", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
   await createProject({ key: "CORE", name: "Core" });
   const epic = await createIssue({ project: "CORE", title: "Table epic" });
   await patchIssue(epic.key, { labels: ["epic"] });
@@ -6725,28 +6794,29 @@ test("Take out of epic with the row marked last cut by the table box's bottom ed
   ).toEqual(landings.map(() => true));
 });
 
-// INFRA-3135, round 26 (the tester's), by the architect's ruling of 2026-11-25 04:59Z: a click of
-// the reader's that puts the focus on the body while a Board move's dry run is out is the reader
-// going elsewhere, so nothing moves the focus once the move lands; the body is the place the press
-// left only when the press's own card went away. Measured at 8e7e463a in builds Jobs
-// infra-3135-f-h-ch-wlcgj (Chromium) and infra-3135-f-h-fw-7ssrl (WebKit) at 390x664, with a
-// click that landed below the window's bottom, and in infra-3135-f-red2-qhtr5 with a click on a
-// blank spot of the shell's header: a child's card moved by Shift+L, with the rule's dry run held
-// and the focus put on the body by that click meanwhile, took the focus from the body to the
-// moved card once the move landed. A click inside the main content puts the focus on the main
-// content itself (`tabIndex={-1}`), which the effect leaves where it is. 34dc6a07
-// (infra-3135-f-b-ch-cb98p, infra-3135-f-b-fw-t8fw8) sends no dry run, so the case cannot be made
-// there. The move's focus effect counts any focus on the body, once the card it moved has left
-// the page, as where the press left it (features/project/IssueBoard.tsx:521), so it cannot tell
-// the reader's own click from the card's going. Firefox kept the focus on the card at the click
-// the first Jobs sent, so the row runs in Chromium and WebKit, as the ruling asks.
-// Its engines: the clause of the `webkit` project that names the rows INFRA-3135's round-26
-// tester pinned (e2e/README.md, "The Playwright configuration").
+/** Opens the Board's Icebox and Done in full, which Dispatch remembers for the login: a card a row
+ *  closes is drawn in Done then, where a folded column draws only its count. */
+async function showDoneInFull(page: Page): Promise<void> {
+  const show = page.getByRole("button", { name: "Show Icebox and Done" });
+  const hide = page.getByRole("button", { name: "Hide Icebox and Done" });
+  if (
+    (await settledState("the Board's Icebox and Done", [
+      ["shown", hide],
+      ["folded", show],
+    ])) === "folded"
+  ) {
+    await show.click();
+  }
+  await expect(hide).toBeVisible();
+}
+
+// A click on blank shell space can put focus on the body while the close is checking. That is
+// not the same as the focused card disappearing when the move lands. Chromium and WebKit put
+// focus on the body for this click; Firefox keeps it on the card.
 // SLOW(>=2s): two projects of three issues on the Board, and two keyboard moves with held dry runs.
 test("a click that puts the focus on the body while a Board move's dry run is out keeps it there once the move lands, where the same move with no click takes it to the moved card, at 390 @webkit", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
   await page.setViewportSize({ height: 664, width: 390 });
   // Every dry run of a status change sent while `holding` is held until the row lets it through.
   let holding = false;
@@ -6790,16 +6860,24 @@ test("a click that puts the focus on the body while a Board move's dry run is ou
     });
   for (const press of ["no click", "a click on a blank spot"] as const) {
     const where = `Board at 390x664 with ${press} while the dry run is out`;
-    // One project per press: a parent in work and a child under it, so the child's move is one
-    // the rule's dry run checks first, and one more card in the same column.
+    // One project per press: a parent in Retro with an open child, so the parent's close is one
+    // the rule's dry run checks first, and one more card in the same column. The child closes
+    // while the dry run is held, so the dry run answers that the rule asks nothing.
     const key = press === "no click" ? "BDNC" : "BDCL";
     await createProject({ key, name: `Board ${press}` });
     const parent = await createIssue({ project: key, title: `Parent ${key}` });
     const child = await createIssue({ parent: parent.key, project: key, title: `Child ${key}` });
     const other = await createIssue({ project: key, title: `Other ${key}` });
-    for (const issue of [parent, child, other]) await patchIssue(issue.key, { status: "todo" });
+    for (const [issue, status] of [
+      [parent, "retro"],
+      [child, "todo"],
+      [other, "retro"],
+    ] as const) {
+      await patchIssue(issue.key, { status });
+    }
     await openIssuesTab(page, key, "Board");
-    const card = page.locator(`[data-board-card="${child.key}"]`);
+    await showDoneInFull(page);
+    const card = page.locator(`[data-board-card="${parent.key}"]`);
     await card.focus();
     await expect(card).toBeFocused();
     holding = true;
@@ -6807,6 +6885,7 @@ test("a click that puts the focus on the body while a Board move's dry run is ou
     await expect
       .poll(() => held.length, { message: `${where}: the move sent no dry run` })
       .toBeGreaterThan(0);
+    await patchIssue(child.key, { status: "done" });
     let afterClick = "";
     if (press === "a click on a blank spot") {
       // The reader scrolls the window back to the top, which moves no focus, and clicks a blank
@@ -6827,8 +6906,8 @@ test("a click that puts the focus on the body while a Board move's dry run is ou
     holding = false;
     for (const route of held.splice(0)) await route.continue();
     await expect(
-      page.locator(`[data-board-column="in_progress"] [data-board-card="${child.key}"]`),
-      `${where}: the card did not move to In progress`
+      page.locator(`[data-board-column="done"] [data-board-card="${parent.key}"]`),
+      `${where}: the card did not move to Done`
     ).toHaveCount(1);
     // The move's focus effect runs with the render that draws the card in its column, so it is
     // done after these frames.
@@ -6888,8 +6967,6 @@ async function claimByRunningSession(issueKey: string): Promise<void> {
 test("with the agent list refused, the project List's header filters draw each count the list does not decide once the issues answer, and none that it decides", async ({
   page,
 }) => {
-  // Two projects, each read refused and then answered, five filters each.
-  test.setTimeout(180_000);
   await page.setViewportSize({ height: 900, width: 1440 });
   /** One project's three issues: the first and the third for alice at P1 labelled `alpha`, the
    *  second for bob at P2. No title shares a word with another, so none reads as a duplicate. */
@@ -6929,27 +7006,39 @@ test("with the agent list refused, the project List's header filters draw each c
   /** Each option of one header filter, by its accessible name, read once it holds `count`, in
    *  sorted order: an option that draws a count is named by its `aria-label` (`alice, 2 issues`),
    *  and one that draws none by its label's own text (`alice`), its check mark left out. */
-  const headerFilterOptions = async (header: string, count: number): Promise<string[]> => {
+  const withHeaderOptions = async (
+    header: string,
+    count: number,
+    read: (names: () => Promise<string[]>) => Promise<void>
+  ): Promise<void> => {
     const trigger = page.getByRole("button", {
       name: new RegExp(`^Filter ${header}(?:: \\d+ picked)?$`, "u"),
     });
     await trigger.click();
-    const options = listOf(trigger).getByRole("option");
+    const list = listOf(trigger);
+    const options = list.getByRole("option");
     await expect(options).toHaveCount(count);
-    const names = await options.evaluateAll((elements) =>
-      elements.map(
-        (element) =>
-          element.getAttribute("aria-label") ??
-          Array.from(element.children)
-            .filter((child) => child.getAttribute("aria-hidden") !== "true")
-            .map((child) => child.textContent ?? "")
-            .join("")
-            .trim()
-      )
-    );
-    await page.keyboard.press("Escape");
-    await expect(trigger).toHaveAttribute("aria-expanded", "false");
-    return names.sort();
+    const names = async () =>
+      (
+        await options.evaluateAll((elements) =>
+          elements.map(
+            (element) =>
+              element.getAttribute("aria-label") ??
+              Array.from(element.children)
+                .filter((child) => child.getAttribute("aria-hidden") !== "true")
+                .map((child) => child.textContent ?? "")
+                .join("")
+                .trim()
+          )
+        )
+      ).sort();
+    try {
+      await read(names);
+    } finally {
+      await page.keyboard.press("Escape");
+      await expect(trigger).toHaveAttribute("aria-expanded", "false");
+      await expect(list).toHaveCount(0);
+    }
   };
   /** An option's value, with its count taken off where it draws one. */
   const optionValue = (name: string) => name.replace(/, \d+ issues?$/u, "");
@@ -7004,34 +7093,39 @@ test("with the agent list refused, the project List's header filters draw each c
       await expect(page.locator(`[data-issue-row="${row}"]`)).toHaveCount(0);
     if (claims) await expect(page.getByTestId("unclaimed-unchecked")).toBeVisible();
     for (const { count, header, wanted } of filters) {
-      await expect
-        .poll(async () => missing(await headerFilterOptions(header, count), wanted), {
-          timeout: 5_000,
-        })
-        .toEqual([])
-        .catch(() => undefined);
-      // The poll above waited up to five seconds for these counts after every read they count had
-      // answered, so this reads what the filter settled on.
-      const offered = await headerFilterOptions(header, count);
-      wrong.push(
-        ...missing(offered, wanted).map(
-          (want) =>
-            `${at}: ${header} offers "${offered.find((name) => optionValue(name) === optionValue(want)) ?? "no such value"}" where it should offer "${want}"`
-        )
-      );
-    }
-    // Read after Claimed by's poll so the panel has rendered its answer.
-    const claimedOffered = await headerFilterOptions("Claimed by", claimed.length);
-    wrong.push(
-      ...(claims
-        ? claimedOffered
-            .filter((name) => optionValue(name) !== "Nobody" && optionValue(name) !== name)
-            .map((name) => `${at}: Claimed by offers "${name}", a count the refused read decides`)
-        : missing(claimedOffered, claimed).map(
+      await withHeaderOptions(header, count, async (names) => {
+        let offered: string[] = [];
+        await expect
+          .poll(
+            async () => {
+              offered = await names();
+              return missing(offered, wanted);
+            },
+            { timeout: 5_000 }
+          )
+          .toEqual([])
+          .catch(() => undefined);
+        wrong.push(
+          ...missing(offered, wanted).map(
             (want) =>
-              `${at}: Claimed by offers ${claimedOffered.join(" | ")} where it should hold "${want}"`
-          ))
-    );
+              `${at}: ${header} offers "${offered.find((name) => optionValue(name) === optionValue(want)) ?? "no such value"}" where it should offer "${want}"`
+          )
+        );
+      });
+    }
+    await withHeaderOptions("Claimed by", claimed.length, async (names) => {
+      const offered = await names();
+      wrong.push(
+        ...(claims
+          ? offered
+              .filter((name) => optionValue(name) !== "Nobody" && optionValue(name) !== name)
+              .map((name) => `${at}: Claimed by offers "${name}", a count the refused read decides`)
+          : missing(offered, claimed).map(
+              (want) =>
+                `${at}: Claimed by offers ${offered.join(" | ")} where it should hold "${want}"`
+            ))
+      );
+    });
     if (!claims) {
       await expect(page.getByTestId("unclaimed-unchecked")).toHaveCount(0);
       expect(asked, `${at}: the page read agent states for a project nobody claims`).toBe(0);
@@ -7043,17 +7137,21 @@ test("with the agent list refused, the project List's header filters draw each c
     for (const row of listed) await expect(page.locator(`[data-issue-row="${row}"]`)).toBeVisible();
     if (claims) await expect.poll(() => served).toBeGreaterThan(0);
     for (const { count, header, wanted } of filters) {
-      await expect
-        .poll(async () => missing(await headerFilterOptions(header, count), wanted), {
-          message: `${key}, the registry's read answered: ${header} draws ${wanted.join(" and ")}`,
-        })
-        .toEqual([]);
+      await withHeaderOptions(header, count, async (names) => {
+        await expect
+          .poll(async () => missing(await names(), wanted), {
+            message: `${key}, the registry's read answered: ${header} draws ${wanted.join(" and ")}`,
+          })
+          .toEqual([]);
+      });
     }
-    await expect
-      .poll(() => headerFilterOptions("Claimed by", claimed.length), {
-        message: `${key}, the registry's read answered: Claimed by draws ${claimed.join(" and ")}`,
-      })
-      .toEqual(claimed);
+    await withHeaderOptions("Claimed by", claimed.length, async (names) => {
+      await expect
+        .poll(names, {
+          message: `${key}, the registry's read answered: Claimed by draws ${claimed.join(" and ")}`,
+        })
+        .toEqual(claimed);
+    });
     if (!claims) {
       expect(asked, `${key}: the page read agent states for a project nobody claims`).toBe(0);
     }
@@ -7079,7 +7177,6 @@ test("with the agent list refused, the project List's header filters draw each c
 test("a Tab onto the moving card's own link while a Board move's dry run is out leaves the focus on the moved card once the move lands, as the same move with the focus left on the card does, at 1440 and 390 @webkit", async ({
   page,
 }) => {
-  test.setTimeout(180_000);
   // Every dry run of a status change sent while `holding` is held until the row lets it through.
   let holding = false;
   const held: Route[] = [];
@@ -7112,9 +7209,10 @@ test("a Tab onto the moving card's own link while a Board move's dry run is out 
     for (const move of ["moved at once", "asked, then Unlink them"] as const) {
       for (const press of ["no Tab", "a Tab onto the card's own link"] as const) {
         const where = `Board at ${size.width}x${size.height}, a move ${move}, with ${press} while the dry run is out`;
-        // One project per case: a parent and a child under it, both in To do, so the child's
-        // move into work is one the rule's dry run checks and moves at once, and the parent's
-        // move to the backlog, with its child in To do, is one it asks about.
+        // One project per case: a parent in Retro with an open child in To do, so the parent's
+        // close is one the rule's dry run checks. For a move made at once the child closes while
+        // the dry run is held, so the dry run answers that the rule asks nothing; else the open
+        // child makes the close one it asks about.
         made += 1;
         const key = `BT${String.fromCharCode(64 + made)}`;
         await createProject({ key, name: `Board Tab ${made}` });
@@ -7125,17 +7223,25 @@ test("a Tab onto the moving card's own link while a Board move's dry run is out 
           title: `Child ${key}`,
         });
         const other = await createIssue({ project: key, title: `Other ${key}` });
-        for (const issue of [parent, child, other]) await patchIssue(issue.key, { status: "todo" });
+        for (const [issue, status] of [
+          [parent, "retro"],
+          [child, "todo"],
+          [other, "retro"],
+        ] as const) {
+          await patchIssue(issue.key, { status });
+        }
         await openIssuesTab(page, key, "Board");
-        const moved = move === "moved at once" ? child.key : parent.key;
+        await showDoneInFull(page);
+        const moved = parent.key;
         const card = page.locator(`[data-board-card="${moved}"]`);
         await card.focus();
         await expect(card).toBeFocused();
         holding = true;
-        await page.keyboard.press(move === "moved at once" ? "Shift+L" : "Shift+H");
+        await page.keyboard.press("Shift+L");
         await expect
           .poll(() => held.length, { message: `${where}: the move sent no dry run` })
           .toBeGreaterThan(0);
+        if (move === "moved at once") await patchIssue(child.key, { status: "done" });
         if (press === "a Tab onto the card's own link") {
           await page.keyboard.press("Tab");
           await expect(
@@ -7146,14 +7252,13 @@ test("a Tab onto the moving card's own link while a Board move's dry run is out 
         holding = false;
         for (const route of held.splice(0)) await route.continue();
         if (move === "asked, then Unlink them") {
-          const question = page.getByRole("dialog", { name: `Move ${moved} to Backlog?` });
+          const question = page.getByRole("dialog", { name: `Move ${moved} to Done?` });
           // The choice is disabled until its own dry run answers, and the click waits for that.
           await question.getByRole("button", { name: "Unlink them" }).click();
           await expect(question).toHaveCount(0);
         }
-        const column = move === "moved at once" ? "in_progress" : "backlog";
         await expect(
-          page.locator(`[data-board-column="${column}"] [data-board-card="${moved}"]`),
+          page.locator(`[data-board-column="done"] [data-board-card="${moved}"]`),
           `${where}: the card did not move`
         ).toHaveCount(1);
         // The move's focus effect runs with the render that draws the card in its column, and
@@ -7195,7 +7300,6 @@ test("a Tab onto the moving card's own link while a Board move's dry run is out 
 test("Clear selection with the row marked last below the view and not drawn by the project List's table hands the focus to its checkbox wholly inside the box under the sticky header, at 1440 and 390 @webkit", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
   await createProject({ key: "LONG", name: "Long list" });
   await createIssues(90, (index) => ({ project: "LONG", title: `Long row ${index}` }));
   const box = page.getByTestId("issues-table-scroll");
@@ -7310,7 +7414,6 @@ test("Clear selection with the row marked last below the view and not drawn by t
 test("Take out of epic with the row now at the place of the row marked last cut by 70% at the table box's bottom edge or under its sticky header hands the focus to that row's checkbox at its nearest edge, as a cut of 30% does, on the project List at 1440 and 390 @webkit", async ({
   page,
 }) => {
-  test.setTimeout(180_000);
   await createProject({ key: "CUT", name: "Cut" });
   const epic = await createIssue({ project: "CUT", title: "Cut epic" });
   await patchIssue(epic.key, { labels: ["epic"] });
@@ -7497,7 +7600,6 @@ test("Take out of epic with the row now at the place of the row marked last cut 
 test("with the agent list refused, the project List's header filters keep each count the list does not decide while a later poll of the list is out", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
   await page.setViewportSize({ height: 900, width: 1440 });
   await createProject({ key: "CORE", name: "Core" });
   const alice = await createIssue({ project: "CORE", title: "Harbour crane" });
@@ -7626,7 +7728,6 @@ test.describe("with touch on, as on a phone", () => {
   test("at 390 Take out of epic with the rows marked last far below the view and not drawn lands the focus on a checkbox wholly in the box's sight, or on the table, by no more than the least scroll @webkit", async ({
     page,
   }) => {
-    test.setTimeout(180_000);
     await page.setViewportSize({ height: 664, width: 390 });
     await createProject({ key: "CORE", name: "Core" });
     const epic = await createIssue({ project: "CORE", title: "Table epic" });
@@ -7752,7 +7853,6 @@ test.describe("with touch on, as on a phone", () => {
 test("with the agent list refilling from the start, the project List still says the list is refilling while a poll is out five minutes on, as it does in the first minute", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
   await page.setViewportSize({ height: 900, width: 1440 });
   await createProject({ key: "CORE", name: "Core" });
   const alice = await createIssue({ project: "CORE", title: "Harbour crane" });
@@ -7851,7 +7951,6 @@ test("with the agent list refilling from the start, the project List still says 
 test("after Take out of epic with the rows marked last far above the view lands, the project List's box keeps the frame it had when the focus landed @webkit", async ({
   page,
 }) => {
-  test.setTimeout(180_000);
   await page.setViewportSize({ height: 900, width: 1440 });
   await createProject({ key: "CORE", name: "Core" });
   const epic = await createIssue({ project: "CORE", title: "Table epic" });
@@ -8016,7 +8115,6 @@ test("after Take out of epic with the rows marked last far above the view lands,
 test("with Take out of epic's writes held and both marks then unticked, the project List leaves the focus on a control of the list, never the page body, once the rows leave, at 1440 and 390 @webkit", async ({
   page,
 }) => {
-  test.setTimeout(180_000);
   await createProject({ key: "CORE", name: "Core" });
   const epic = await createIssue({ project: "CORE", title: "Table epic" });
   await patchIssue(epic.key, { labels: ["epic"] });

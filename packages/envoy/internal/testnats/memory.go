@@ -4,8 +4,6 @@ package testnats
 
 import "testing"
 
-// memoryRoot is the directory StartOnMemoryFilesystem makes its server's directory in: a tmpfs on
-// CI's Linux runners, and a memory emptyDir in the build cluster's Jobs.
 const memoryRoot = "/dev/shm"
 
 // StartOnMemoryFilesystem runs a NATS server with JetStream, as Start does, whose directory, and
@@ -41,8 +39,15 @@ func StartClusterOnMemoryFilesystem(t testing.TB, n int) *Cluster {
 	return cluster
 }
 
-// requireMemoryFilesystem fails t, naming path and what it found there, unless path is on a
-// memory filesystem, tmpfs or ramfs (memoryFilesystem).
+// StartClusterWithCalloutOnMemoryFilesystem is StartClusterWithCallout with its file stores under
+// /dev/shm, subject to the same filesystem check as StartClusterOnMemoryFilesystem.
+func (l FileStoreLimit) StartClusterWithCalloutOnMemoryFilesystem(t testing.TB, n int, keys CalloutKeys, static ...StaticUser) *Cluster {
+	t.Helper()
+	l.require(t)
+	requireMemoryFilesystem(t, memoryRoot)
+	return l.startClusterWithCallout(t, memoryRoot, n, keys, static...)
+}
+
 func requireMemoryFilesystem(t testing.TB, path string) {
 	t.Helper()
 	if err := memoryFilesystem(path); err != nil {

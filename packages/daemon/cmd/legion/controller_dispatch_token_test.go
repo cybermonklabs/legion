@@ -217,8 +217,9 @@ func TestAControllerOnTheBrokerRouteIsHandedNoBearerPointer(t *testing.T) {
 // session can write nothing, and the start says what the broker said instead of launching it.
 // The operator's AGENT_SECRETS_SESSION naming that very session does not rescue it: the session
 // does not trade under that variable.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (operatorMachine.provesAnIdentity); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestAnEntryThatFixesASessionRefusesTheControllerStart(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (operatorMachine.provesAnIdentity); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{dispatchBroker: true})
 	c.provesAnIdentity(newStubBrokerFixingASession(t, "", "legion-demo-controller"))
@@ -238,8 +239,9 @@ func TestAnEntryThatFixesASessionRefusesTheControllerStart(t *testing.T) {
 // `dispatch_token_broker` exists to stop. So the environment says which route this session is on
 // — DISPATCH_TOKEN_BROKER=1 — under which the client reads no bearer from any source at all and
 // turns Dispatch off rather than falling back (packages/envoy-client/src/dispatch-config.ts).
+//
+//nolint:paralleltest // it sets environment variables of the whole process (operatorMachine.provesAnIdentity); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestAnOperatorsWrittenTokenDoesNotShadowTheControllersBrokerRoute(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (operatorMachine.provesAnIdentity); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{dispatchBroker: true})
 	c.provesAnIdentity(newStubBroker(t, ""))
@@ -278,8 +280,9 @@ func TestAnOperatorsWrittenTokenDoesNotShadowTheControllersBrokerRoute(t *testin
 // writes Dispatch with is traded at the broker, so a broker that refuses this machine's identity
 // is a controller that can write nothing. The start says what the broker said and stops before
 // the daemon mints a capability, which would have revoked the running controller's.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (operatorMachine.provesAnIdentity); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestABrokerThatRefusesThisMachineRefusesTheStartBeforeTheMint(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (operatorMachine.provesAnIdentity); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{dispatchBroker: true})
 	c.provesAnIdentity(newStubBroker(t, "the fleet is listed with no session of its own, so the request names one"))
@@ -371,15 +374,16 @@ func TestControllerStartPrintsNoPartOfTheBrokerURLCredential(t *testing.T) {
 
 // TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout: `legion controller start`'s trade. A
 // broker that takes the connection and never answers TLS ends the start's one trade in net/http's
-// own TLS handshake timeout, after http.DefaultTransport's 10 s and inside the trade's wait
-// (controllerDispatchTradeWait: what is left of this binary's deadline through programbound, else
-// its 60 s), and the start is refused naming the broker. The record under the trade's client
-// (daemon.RecordBrokerTLSTimeouts) writes one line on the start's stderr naming legion, the host
-// and port alone and the handshake timeout as its event, with neither the subject token the trade
-// carried nor its path. The record keeps its stamps in a directory of the test's own and gives each
-// probe a second, as tlsRecordEnv has a run of `legion` do, and runs no curl (TestMain).
+// own TLS handshake timeout, http.DefaultTransport's, cut here from its 10 s to 100 ms, inside the
+// trade's wait (controllerDispatchTradeWait: testwait.DefaultSpan, or what is left of this binary's
+// deadline where that comes first, through programbound, else its 60 s), and the start is refused
+// naming the broker. The record under the trade's client (daemon.RecordBrokerTLSTimeouts) writes
+// one line on the start's stderr naming legion, the host and port alone and the handshake timeout
+// as its event, with neither the subject token the trade carried nor its path. The record keeps its
+// stamps in a directory of the test's own and gives each probe a second, as tlsRecordEnv has a run
+// of `legion` do, and runs no curl (TestMain).
 func TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process, the package variables tlsTimeoutStampDir and tlsTimeoutBound, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through daemon.RecordBrokerTLSTimeouts in controllerDispatchBroker).
+	// Not parallel: it sets environment variables of the whole process, the package variables tlsTimeoutStampDir and tlsTimeoutBound, the TLS handshake timeout of http.DefaultTransport, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through daemon.RecordBrokerTLSTimeouts in controllerDispatchBroker).
 	host := tlstimeouttest.Silent(t)
 	broker := "https://" + host
 	const subjectToken = "projected.service.account.token"
@@ -395,6 +399,9 @@ func TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout(t *testing.T) {
 	tlsTimeoutStampDir, tlsTimeoutBound = filepath.Join(t.TempDir(), "stamps"), time.Second
 	t.Cleanup(func() { tlsTimeoutStampDir, tlsTimeoutBound = stamps, bound })
 	t.Cleanup(func() { cipherclient.SetTransport(nil) })
+	handshake := defaultTransport.TLSHandshakeTimeout
+	defaultTransport.TLSHandshakeTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { defaultTransport.TLSHandshakeTimeout = handshake })
 
 	var stderr bytes.Buffer
 	err := controllerDispatchBroker(context.Background(), &stderr)
@@ -486,8 +493,9 @@ func TestABrokerRouteOnAMachineThatProvesNothingRefusesTheStart(t *testing.T) {
 // TestADispatchURLWithNoCredentialRefusesTheStart: the loader takes a `dispatch_url` with neither
 // credential, since it reads no environment and only a trade proves the broker route; the start
 // is where that file is refused, naming both of the keys that would settle it.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestADispatchURLWithNoCredentialRefusesTheStart(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{lines: []string{
 		"project: " + controllerProject, "daemon_url: " + d.url, "operator_token_file: ./operator-token",

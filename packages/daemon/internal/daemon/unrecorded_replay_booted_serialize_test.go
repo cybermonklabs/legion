@@ -42,14 +42,13 @@ func serializeSpec(name, recorder string) replayRowSpec {
 	return spec
 }
 
-// awaitSerialized waits until the recorder waits on the pull request's identity lock
-// (legion_take_pull_request_keys, which pg_locks shows not granted) or has committed, which is the
-// moment the test lets the held fact go.
-func (r *replayRow) awaitSerialized(what string) {
+// awaitSerialized waits until the recorder's backend is queued on the pull request's identity
+// lock or the recorder has committed. The test then lets the held fact go.
+func (r *replayRow) awaitSerialized(what string, wait *replayIdentityWait) {
 	t := r.t()
 	t.Helper()
 	if !testwait.Holds(bootedReplayWait, 10*time.Millisecond, func() bool {
-		return identityLockWaiters(t, r.b.pool) > 0 || r.recorded()
+		return wait.observed(t, r.b.pool) || r.recorded()
 	}) {
 		t.Fatalf("%s neither waited on #%d's identity lock nor committed", what, r.number)
 	}
@@ -85,10 +84,10 @@ func (r *replayRow) serializeEnds(recorder string) {
 // (DaemonBooted.Links), each on a boot of its own. One more run names the dequeue's repository by
 // the other name of a configured rename pair, in another letter case than the recorder's; one
 // more holds the recorder after it took its keys, and the dequeue's read waits on it. The facts of
-// each run take no fact lock (intake.TestHooks.Unserialized), so only the serialization on the
-// pull request's identity can put the two in series. The test waits until pg_locks shows the
-// recorder waiting, or until it commits, and releases the dequeue: the recorder records the pull
-// request and applies the dequeue, and nothing stays kept.
+// each run take no project barrier and no fact gate (testpg.TransactUnserialized), so only
+// serialization on the pull request's identity can put the two in series. The test waits for the
+// recorder's backend to queue or for the recording to commit before releasing the dequeue. The
+// recorder must apply the dequeue, leaving nothing kept.
 //
 // The consumer hands out one message at a time at this head (C4 runs messages of different trees
 // at once), so the opened from the stream cannot be in flight beside the held dequeue the stream
@@ -121,33 +120,39 @@ func TestAKeptFactAndARecorderSerializeOnThePullRequest(t *testing.T) {
 			}
 			runs = append(runs, run)
 		}
-		b.boot(nil)
+		var lockTrace replayIdentityTrace
+		b.boot(func(o *overrides) { o.storeTracer = &lockTrace })
 		for _, run := range runs {
 			t.Run(run.name, func(t *testing.T) {
 				r := run.row
 				r.runs(t)
 				dequeue := r.eventID("dequeue")
+				wait := &replayIdentityWait{number: r.number}
 				switch run.recorder {
 				case "recorder first":
 					keys := r.hold("keys", replayIsRecorder)
 					end := r.triggerRead("link read")
 					keys.awaitReached(t, "the link read after its keys")
+					wait.githubEventID = dequeue
+					lockTrace.arm(wait)
 					r.publishKind("dequeue", "")
 					testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "the dequeue to wait on #"+r.key+"'s identity lock", func() bool {
-						return identityLockWaiters(t, r.b.pool) > 0
+						return wait.observed(t, r.b.pool)
 					})
 					keys.free()
 					end()
 					r.awaitMark("github", dequeue)
+					wait.requireMarkBackend(t)
 				case "opened":
 					held := r.hold("kept-read", replayIsEvent(dequeue))
 					r.pull.open()
 					r.publishKind("dequeue", "")
 					held.awaitReached(t, "the dequeue after its read")
+					lockTrace.arm(wait)
 					done := r.applyOpened()
-					r.awaitSerialized("the opened")
+					r.awaitSerialized("the opened", wait)
 					held.free()
-					if err := <-done; err != nil {
+					if err := testwait.Receive(t, "the opened through the daemon's apply", done); err != nil {
 						t.Fatalf("the opened through the daemon's apply: %v", err)
 					}
 					r.awaitMark("github", dequeue)
@@ -165,8 +170,9 @@ func TestAKeptFactAndARecorderSerializeOnThePullRequest(t *testing.T) {
 					held := r.hold("kept-read", replayIsEvent(dequeue))
 					r.publishKind("dequeue", "")
 					held.awaitReached(t, "the dequeue after its read")
+					lockTrace.arm(wait)
 					read.free()
-					r.awaitSerialized("the " + run.recorder)
+					r.awaitSerialized("the "+run.recorder, wait)
 					held.free()
 					end()
 					r.awaitMark("github", dequeue)
@@ -205,12 +211,15 @@ func TestAKeptFactAndARecorderSerializeOnThePullRequest(t *testing.T) {
 			dequeue := r.eventID("dequeue")
 			read := r.hold("before", isRecorder)
 			held := r.hold("kept-read", replayIsEvent(dequeue))
-			b.bootUnwaited(nil)
+			var lockTrace replayIdentityTrace
+			b.bootUnwaited(func(o *overrides) { o.storeTracer = &lockTrace })
 			read.awaitReached(t, "the "+recorder)
 			r.publishKind("dequeue", "")
 			held.awaitReached(t, "the dequeue after its read")
+			wait := &replayIdentityWait{number: r.number}
+			lockTrace.arm(wait)
 			read.free()
-			r.awaitSerialized("the " + recorder)
+			r.awaitSerialized("the "+recorder, wait)
 			held.free()
 			r.awaitMark("github", dequeue)
 			r.serializeEnds(recorder)

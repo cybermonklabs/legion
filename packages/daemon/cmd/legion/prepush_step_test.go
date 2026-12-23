@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +30,8 @@ const prepushRecordEnv = "PREPUSH_TEST_RECORD"
 // for a step that exits nonzero.
 const prepushStandInStatus = 41
 
+const prepushStepStarted = "prepush-check: the push step started"
+
 // prepushStandIn is the push step a test names in place of /opt/legion/githooks/prepush-check
 // (testPrepushCheckEnv): it writes its argv, $0 first, each word ended by a zero byte, so an empty
 // one is still one; its parent's process id; and its standard input, byte for byte. It then says
@@ -43,6 +44,7 @@ echo "the stand-in ran" >&2
 exit ` + strconv.Itoa(prepushStandInStatus) + `
 `
 
+// If this test fails because it is brittle, delete it.
 // After the leak check clears a push that is not local, `legion leak-check pre-push` runs the
 // push step, /opt/legion/githooks/prepush-check, as a child for a destination the trusted list
 // holds: the step gets git's update lines on its standard input byte for byte, and the remote's
@@ -501,8 +503,9 @@ func TestASignalBeforeThePushStepStartsEndsTheHookWithTheSignal(t *testing.T) {
 // (prepushStepCancel), passed nothing: run answers 128 plus that signal itself, so the command
 // ends there and no source reread starts a git after it. The stand-in exits 0 on the SIGHUP that
 // hangupCancels names.
+//
+//nolint:paralleltest // it sets the package variable prepushCheckPath.
 func TestAPushStepThatExitsZeroOnTheSignalEndsTheHookWithTheSignal(t *testing.T) {
-	// Not parallel: it sets the package variable prepushCheckPath.
 	dir := t.TempDir()
 	script, started := filepath.Join(dir, "prepush-check"), filepath.Join(dir, "started")
 	if err := execfile.Write(script, []byte("#!/bin/sh\ntrap 'exit 0' HUP\n: >"+shellprefix.Literal(started)+"\nwhile :; do sleep 0.05; done\n"), 0o700); err != nil {
@@ -532,16 +535,17 @@ func TestAPushStepThatExitsZeroOnTheSignalEndsTheHookWithTheSignal(t *testing.T)
 // its final line carries the guard's status, and its seconds end before the step starts, and the
 // call's GitHub relays close before the step runs the pushed commit's own code. The push is of
 // acme/widgets, whose visibility the guard reads through the relay (ghRelayRig), which is what
-// makes the call write its lines; the trusted list holds it, and the stand-in step notes the
-// moment it starts, takes a second and exits prepushStandInStatus, which is the hook's status.
+// makes the call write its lines; the trusted list holds it, and the stand-in step writes a line of
+// its own to the container's log as it starts (prepushStepStarted), after which that log holds no
+// line of the call, and exits prepushStandInStatus, which is the hook's status.
 func TestThePrePushCallRecordEndsBeforeThePushStep(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
 	env[leakguard.RulesFileVar] = leakguardtest.WriteRules(t, t.TempDir())
 	env[testCurlEnv] = ghRelayCurlProgram(t, proxy)
 	dir := t.TempDir()
-	step, list, started := filepath.Join(dir, "prepush-check"), filepath.Join(dir, "prepush-repositories.txt"), filepath.Join(dir, "started")
-	if err := execfile.Write(step, []byte("#!/bin/sh\ndate +%s%N >"+shellprefix.Literal(started)+"\nsleep 1\nexit "+strconv.Itoa(prepushStandInStatus)+"\n"), 0o700); err != nil {
+	step, list := filepath.Join(dir, "prepush-check"), filepath.Join(dir, "prepush-repositories.txt")
+	if err := execfile.Write(step, []byte("#!/bin/sh\necho '"+prepushStepStarted+"' >/proc/$"+testGhShimPIDEnv+"/fd/2\nexit "+strconv.Itoa(prepushStandInStatus)+"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(list, []byte("https://github.com/acme/widgets.git\n"), 0o600); err != nil {
@@ -554,26 +558,20 @@ func TestThePrePushCallRecordEndsBeforeThePushStep(t *testing.T) {
 	if run.code != prepushStandInStatus {
 		t.Fatalf("legion leak-check pre-push = exit %d, stderr %q; want the push step's %d", run.code, run.stderr, prepushStandInStatus)
 	}
-	nanos, err := strconv.ParseInt(strings.TrimSpace(readRecord(t, started)), 10, 64)
-	if err != nil {
-		t.Fatalf("the push step's start: %v", err)
+	before, after, started := strings.Cut(run.log.String(), prepushStepStarted+"\n")
+	if !started {
+		t.Fatalf("the push step wrote no line to the container's log: %q", run.log.String())
 	}
-	stepStarted := time.Unix(0, nanos)
-	lines := run.lines(t)
+	lines := ghCallLines(t, before)
 	if len(lines) == 0 {
-		t.Fatalf("no legion_gh_calls line: %q", run.log.String())
+		t.Fatalf("no legion_gh_calls line before the push step started: %q", run.log.String())
 	}
 	last := lines[len(lines)-1]
 	if status, ok := last["status"].(float64); last["final"] != true || !ok || int(status) != leakguard.StatusClean {
-		t.Errorf("the call's last line has final %v and status %v; want the final line with the guard's status, %d", last["final"], last["status"], leakguard.StatusClean)
+		t.Errorf("the call's last line before the push step started has final %v and status %v; want the final line with the guard's status, %d", last["final"], last["status"], leakguard.StatusClean)
 	}
-	began, err := time.Parse(time.RFC3339Nano, fmt.Sprint(last["started"]))
-	seconds, ok := last["seconds"].(float64)
-	if err != nil || !ok {
-		t.Fatalf("the call's last line has started %v and seconds %v: %v", last["started"], last["seconds"], err)
-	}
-	if ended := began.Add(time.Duration(seconds * float64(time.Second))); ended.After(stepStarted) {
-		t.Errorf("the call's seconds, %v from %s, end at %s, after the push step started at %s: the record takes in the step", seconds, began.Format(time.RFC3339Nano), ended.Format(time.RFC3339Nano), stepStarted.Format(time.RFC3339Nano))
+	if later := ghCallLines(t, after); len(later) != 0 {
+		t.Errorf("the container's log holds %d legion_gh_calls lines after the push step started, want none: the record takes in the step: %v", len(later), later)
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // controllerSessionFile is the transcript every kept controller of these tests records.
@@ -59,7 +60,7 @@ func keptControllerAged(t *testing.T, c supervise.Claim, maxAge time.Duration) (
 			Tmux: &runtime.TmuxLocator{Window: "@99", Pane: "%99"}}
 	}
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-	if _, _, err := sup.Create(context.Background(), c, ""); err != nil {
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), c, ""); err != nil {
 		t.Fatalf("create the controller's claim: %v", err)
 	}
 	k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 90*time.Minute, log)
@@ -386,7 +387,7 @@ func TestTheStartMessageDoesNotUndoAnOperatorsSuspension(t *testing.T) {
 			t.Fatalf("the operator's suspension: %v", err)
 		}
 		k.ready(m.Claim())
-		m.Wait()
+		testwait.Returns(t, "the controller's machine's decisions in flight to end", m.Wait)
 
 		wantUndisturbed(t, sup, rt, logs, old, 0)
 	})
@@ -425,7 +426,7 @@ func TestTheStartMessageDoesNotUndoAnOperatorsSuspension(t *testing.T) {
 		launches := len(rt.CallsOf("Resume")) + len(rt.CallsOf("Spawn"))
 		// The ready route still hands the keeper its turn.
 		k.ready(m.Claim())
-		m.Wait()
+		testwait.Returns(t, "the controller's machine's decisions in flight to end", m.Wait)
 
 		wantUndisturbed(t, sup, rt, logs, young, launches)
 	})
@@ -477,7 +478,7 @@ func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 		t.Fatalf("the fresh session's ready lines are %+v, want one naming %s and %s", ready, old, fresh)
 	}
 	k.ready(m.Claim())
-	m.Wait()
+	testwait.Returns(t, "the controller's machine's decisions in flight to end", m.Wait)
 	prompts := conn.Prompts()
 	if len(prompts) != 1 {
 		t.Fatalf("the fresh controller was prompted %d times, want the start message once", len(prompts))

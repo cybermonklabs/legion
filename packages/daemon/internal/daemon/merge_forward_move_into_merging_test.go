@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -118,7 +119,7 @@ func TestTheMoveIntoMergingTellsTheMergersLaunchTheAskItOwes(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
 		runner, sup, pool, publisher, engine, logs := askOwedInRetro(t)
-		machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+		machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 			Role: claim.RoleMerger, State: supervise.StateQueued, Session: "ses-merger", SessionFile: t.TempDir() + "/session.jsonl"}, "")
 		if err != nil {
 			t.Fatalf("create the merger's claim: %v", err)
@@ -153,7 +154,7 @@ func TestTheMoveIntoMergingTellsTheMergersLaunchTheAskItOwes(t *testing.T) {
 
 		retroCompletes(t, pool, engine)
 		drainAt(t, runner, 0, "the attempts after the move into merging")
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 		if held := machine.Claim(); held.Released() || held.Generation < 2 {
 			t.Fatalf("after the move's attempts the merger is %s at launch %d, want it woken into a new launch", held.State, held.Generation)
 		}

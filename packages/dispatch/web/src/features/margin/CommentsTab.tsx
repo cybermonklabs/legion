@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useMemo } from "react";
+import { memo, type ReactNode, useCallback, useMemo } from "react";
 
 import type { Ask } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
@@ -27,26 +27,17 @@ import type {
   Thread,
 } from "./useMarginItems";
 
-/** The composer on the open document: the compose the reader has open, or the one the held-send
- *  store holds for the document - out, or refused - from Send on. At most one per document. */
 export interface MarginComposer {
   anchor: ComposerAnchor;
   kind: ComposerKind;
-  /** Where its sends go: the owner it was opened under. */
   owner: ComposerOwner;
-  /** The compose it is, by the number it opened under (`DocumentCompose.seq`): the open compose,
-   *  and after its Send the held send's, which keeps the number. A send held since before a
-   *  reload has none. `MarginSheet` keys the composer by it, so each compose draws its own. */
   seq: number | undefined;
-  /** A newer selection-bar action had to wait for its send. */
   turnedAway: boolean;
 }
 
 interface CommentsTabProps {
   actionFailure: CommentActionFailure | undefined;
   answeredAsksPending: boolean;
-  /** The margin has not yet arrived on the document (`MarginSheetModel`'s `arriving`): the card
-   *  list is `aria-busy` until it has. The tabs above the list stay outside it. */
   arriving: boolean;
   artifactSlug: string;
   commentsError: boolean;
@@ -81,16 +72,6 @@ interface CommentsTabProps {
   viewerLogin: string;
 }
 
-/** The composer on the open document. `MarginSheet` keeps it mounted, hidden, under the Pinned
- *  tab, a phone margin thread and the rail the margin collapses to, so an unsent draft stays with
- *  it; a send it has out, and that send's refusal, are the held-send store's, so they stay with
- *  the document whatever unmounts the composer. On a closed issue a comment compose - one the
- *  selection bar opened by quote, since the closed document takes no mark - shows and sends; a
- *  suggestion or ask compose shows only its send or its refusal. While a newer selection-bar
- *  action waits on its send, it says so. A compose request, its live arrival, or an explicit reader
- *  opening grants its first autofocus (`composeFocus`). It waits until the composer is on screen:
- *  a compose can mount before the compact sheet, rail or Comments tab opens. Later openings keep
- *  the composer's autofocus-once state. See the module doc of `components/focus-place.ts`. */
 export function MarginComposerSlot({
   composer,
   hidden,
@@ -104,8 +85,6 @@ export function MarginComposerSlot({
   isClosed: boolean;
   onClose: (composer: MarginComposer) => void;
   onKindChange: (artifact: string, kind: ComposerKind) => string | undefined;
-  /** The reader can see it: the margin's tabs are not covered, the compact sheet is open, and the
-   *  Comments tab shows. */
   onScreen: boolean;
 }): ReactNode {
   const { anchorRefusal, composeFocus } = useMargin();
@@ -118,15 +97,11 @@ export function MarginComposerSlot({
     () => marginComposeSendKey(composer.anchor.artifact),
     [composer.anchor.artifact]
   );
-  // Where a stopped compose of this document waits once a newer compose took its place.
   const keptKey = useMemo(
     () => marginComposeKeptKey(composer.anchor.artifact),
     [composer.anchor.artifact]
   );
   const { sending } = useSending(sendKey);
-  // That stopped compose as this compose offers it, with the presses that move it: Use my draft
-  // carries it into this compose's own name at its words and in its kind, and Discard my draft
-  // drops it where it waits. Built once per held send, so its words are worked out once.
   const store = useHeldSends();
   const keptAside = useHeldSend(keptKey);
   const owner = composer.owner;
@@ -140,9 +115,6 @@ export function MarginComposerSlot({
     };
   }, [keptAside, keptKey, owner, sendKey, store]);
   return (
-    // The margin scrolls this into its scrollport when it opens: a composer the reader started
-    // from the document renders at the top of the margin's scroll content, which can be thousands
-    // of pixels above wherever the margin is parked.
     <div data-margin-composer="" hidden={hidden}>
       {composer.turnedAway && sending ? (
         <p className={`pt-3 text-sm ${textMutedOnSurfaceMuted}`} role="status">
@@ -170,14 +142,6 @@ export function MarginComposerSlot({
   );
 }
 
-/**
- * What the margin's compose kept for words of the open document (`AwayDraft.anchor`), while no
- * compose is open on it (`useMarginSheet`'s `keptDrafts`). A reload, a sign-in after a lapse and
- * an issue's closing each end a compose with nothing the reader pressed, and the next compose on
- * the document would offer only the newest of its drafts, so the margin draws each here with the
- * words it was written for, the kind it was written as, and Discard my draft. A compose opened on
- * the document offers it beside its field, where Use my draft takes it in.
- */
 export function MarginKeptDrafts({
   drafts,
   hidden,
@@ -197,9 +161,7 @@ export function MarginKeptDrafts({
         <DraftOffer
           body={away.draft.body}
           drop={{ label: "Discard my draft", press: () => onDiscard(away) }}
-          // The words each draft was written for, as the document has them: `anchor-quote`.
           key={`${away.anchor.mark_id ?? ""}:${away.anchor.occurrence ?? ""}:${away.anchor.quote}`}
-          // Those words again, named in the line over the draft: `anchor-quote`.
           lead={`You wrote this draft${away.kind === undefined || away.kind === "comment" ? "" : ` as ${KIND_WORDS[away.kind]},`} for the words “${away.anchor.quote}”. It is kept here, and offered in the next compose you open on this document:`}
           replacement={away.draft.replacement}
         />
@@ -208,7 +170,7 @@ export function MarginKeptDrafts({
   );
 }
 
-export function MarginAskCard({
+export const MarginAskCard = memo(function MarginAskCard({
   artifactSlug,
   ask,
   owner,
@@ -218,7 +180,6 @@ export function MarginAskCard({
   artifactSlug: string;
   ask: Ask;
   owner: MarginOwner;
-  /** Which group the card is listed under: an open ask waiting on the reader, or a decided one. */
   section: "needs-you" | "decided";
   selected: boolean;
 }): ReactNode {
@@ -241,7 +202,7 @@ export function MarginAskCard({
       </MarginReadTogether>
     </div>
   );
-}
+});
 
 export function CommentsTab({
   actionFailure,
@@ -279,10 +240,6 @@ export function CommentsTab({
   threads,
   viewerLogin,
 }: CommentsTabProps): ReactNode {
-  // Every ask card, open and decided, is one keyed list with the `Needs you` heading as an item
-  // in it (the Inbox's pattern): an ask the reader answers moves from the open group to the
-  // decided one within the same parent, so React moves its card rather than remounting it, and
-  // the thread's reply the reader has started typing stays where they typed it.
   const decided = commentsError
     ? []
     : historicalAsks.filter((ask) => !needsYou.some((open) => open.id === ask.id));
@@ -363,7 +320,7 @@ export function CommentsTab({
               threads={threads}
               viewerLogin={viewerLogin}
             />
-            {/* Decisions stand beside an issue's spec alone (`useMarginItems`). */}
+            {}
             {owner.kind === "issue" ? (
               <DecisionList
                 blockPlacements={blockPlacements}

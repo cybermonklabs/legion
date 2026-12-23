@@ -130,6 +130,7 @@ func answeringBroker(t *testing.T, status int, body map[string]any) string {
 // the setting their caller hands them, never agent-secrets' own AGENT_SECRETS_MACHINE_AUDIENCE,
 // with a plain URL audience whole beside it (the control: the check sees a value where one
 // prints). The row that reads an unreadable file skips under root, which reads a 0000 file.
+// If this test fails because it is brittle, delete it.
 func TestNatscredPrintsNoCredential(t *testing.T) {
 	token := madeUpToken(madeUpClaims())
 	parts := strings.Split(token, ".")
@@ -261,11 +262,8 @@ func TestNatscredPrintsNoCredential(t *testing.T) {
 				refused = onToken(ctx, &cipherclient.Token{AccessToken: token, Expiry: time.Now().Add(15 * time.Minute)})
 				return refused
 			}
-			renewal := func(renewed *cipherclient.Token) time.Time {
-				return renewed.Expiry.Add(-cipherclient.DefaultRenewBefore)
-			}
 			presented := &cipherclient.Token{AccessToken: presentedToken, Expiry: time.Now().Add(time.Minute)}
-			natscred.SessionKeeper(run, renewal, presented).Keep(t.Context(), nc)
+			natscred.SessionKeeper(run, halfLeft, presented).Keep(t.Context(), nc)
 			return refused
 		}, []string{"reconnect with the renewed token", "connection closed"}},
 	} {

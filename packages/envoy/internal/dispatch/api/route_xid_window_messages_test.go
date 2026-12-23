@@ -27,15 +27,16 @@ var messageRouteXidWindows = []routeXidWindowCase{
 			"the follower row's delete, the batch appending ask.follower_removed and the COMMIT ending them"),
 	},
 	// The Retry runs three transactions, the listener call between the last two holding none:
-	// the claim, the resolution's record on the attempt it claimed (recordCommentDeliveryResolution)
+	// the claim, the resolution's record on the attempt it claimed (recordCommentIntentResolution)
 	// - that update and its COMMIT - and the settle - the attempt's update, the batch appending
 	// the delivery's receipt and the COMMIT. One shape judges all three, so its bound is the
 	// claim's.
 	{
 		name: "the mention retry route", route: "POST /api/v1/comments/{id}/deliveries (claimCommentDeliveryAttempt)",
-		ready: readyMentionRetry, window: xidwindowtest.XidWindowOf(4,
+		ready: readyMentionRetry, window: xidwindowtest.XidWindowOf(6,
 			"the claim's lock of the mention row, its locked read of the pending attempt, the new "+
-				"attempt's insert and the COMMIT ending them"),
+				"attempt's insert, the read of that attempt the intent is built from and the delivery "+
+				"intent the Retry commits with it (dispatch://INFRA-7343), and the COMMIT ending them"),
 	},
 	// A broadcast writes inline, six statements per recipient, so its window grows with them;
 	// this one goes to two.

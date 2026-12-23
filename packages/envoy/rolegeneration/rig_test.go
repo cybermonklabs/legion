@@ -1,8 +1,8 @@
 package rolegeneration_test
 
 import (
-	"fmt"
 	"net/http"
+	"strconv"
 	"testing"
 
 	"github.com/sjawhar/envoy/rolegeneration"
@@ -66,13 +66,17 @@ func (r rig) requestsSince(n int) []string {
 func requestLines(requests []rolegenerationtest.Request) []string {
 	lines := make([]string, 0, len(requests))
 	for _, req := range requests {
-		line := req.Method + " " + req.Kind
-		if req.Kind == rolegenerationtest.KindUpload || req.IfGenerationMatch != "" {
-			line += " ifGenerationMatch=" + req.IfGenerationMatch
-		}
-		lines = append(lines, fmt.Sprintf("%s %d", line, req.Status))
+		lines = append(lines, requestLine(req.Method, req.Kind, req.IfGenerationMatch, strconv.Itoa(req.Status)))
 	}
 	return lines
+}
+
+func requestLine(method, kind, match, outcome string) string {
+	line := method + " " + kind
+	if kind == rolegenerationtest.KindUpload || match != "" {
+		line += " ifGenerationMatch=" + match
+	}
+	return line + " " + outcome
 }
 
 // landedUploads counts the uploads the fake answered 200 among requests.

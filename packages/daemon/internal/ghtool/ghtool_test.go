@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // helpDir is gh 2.98.0's saved help, beside `legion gh`'s tests (cmd/legion/testdata/gh-help).
@@ -45,9 +46,8 @@ func helpDir(t *testing.T) string {
 	return dir
 }
 
-// servedNames is the three repositories of two owners the test's bundles serve: the issue's own
-// `acme` with a second repository beside the one the role writes to, and `Sjawhar`, whose
-// repositories the role only reads.
+// servedNames is the repositories the test's rename rule recognizes. The App is also installed
+// on zephyr, an owner with no repository in this list or the agent's claim.
 var servedNames = []string{"acme/widgets", "acme/other", "Sjawhar/legion"}
 
 // servedRepositories is whether the test's bundles serve repo, as the daemon's rename rule answers
@@ -59,37 +59,23 @@ func servedRepositories(repo ghrepo.Repository) bool {
 	})
 }
 
-// servedClaims is the repositories the daemon records for the claim (appauth.ClaimRepositories),
-// each of servedNames for every claim, as for an issue whose pull requests stand in all three: a
-// bundle holds the directory of the asked repository's owner and of each recorded repository's,
-// so the agent's bundle holds both owners' directories, as its pane's does.
-func servedClaims(context.Context, string, claim.Role) ([]ghrepo.Repository, error) {
-	repos := make([]ghrepo.Repository, 0, len(servedNames))
-	for _, name := range servedNames {
-		repos = append(repos, ghrepo.MustParse(name))
-	}
-	return repos, nil
-}
-
-// fakeTokens mints a lease per App role and owner, whatever repositories the mint is narrowed to,
-// a read-only one marked as such, as appauth.Manager does, and records what it was asked. It
-// answers that each App is installed on the two owners of servedRepositories
-// (appauth.OwnerInstallations), which a bundle reads at every build.
+// fakeTokens mints an installation-wide lease per App role and owner, with a separate read-only
+// lease, and records what it was asked. Each App is installed on acme, sjawhar and zephyr.
 type fakeTokens struct {
 	mu    sync.Mutex
 	asked []string
 }
 
-func (f *fakeTokens) Token(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (f *fakeTokens) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	return f.lease("ghs_" + string(role) + "_" + strings.ToLower(owner))
 }
 
-func (f *fakeTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (f *fakeTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	return f.lease("ghs_" + string(role) + "_" + owner + "_read")
 }
 
 func (f *fakeTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
-	return []string{"acme", "sjawhar"}, nil
+	return []string{"acme", "sjawhar", "zephyr"}, nil
 }
 
 func (f *fakeTokens) lease(token string) (appauth.Lease, error) {
@@ -152,9 +138,8 @@ func (f *fakeRecorder) row(question string, seq int) (store.AnswerToolCall, bool
 	return row, ok
 }
 
-// fixture is one answer of an implementer on acme/widgets, in a project whose owners are acme and
-// sjawhar, its gh the stand-in and its shared public leak check a stand-in of its own, which
-// passes every call until a test writes another (fixture.leakCheck).
+// fixture is one answer of an implementer on acme/widgets, whose App is installed on acme,
+// sjawhar and zephyr. Its gh and shared public leak check are stand-ins.
 type fixture struct {
 	t      *testing.T
 	stand  string // the stand-in gh's directory
@@ -274,7 +259,7 @@ func newFixtureOf(t *testing.T, agent Agent, b behaviour, rules string) *fixture
 	f.host = Host{
 		GH: filepath.Join(f.stand, "gh"), Git: filepath.Join(root, "gitbin", "git"), Legion: filepath.Join(root, "legion"),
 		StateDir: filepath.Join(root, "state"), Calls: f.calls, Log: slog.New(slog.NewJSONHandler(f.logs, nil)), Now: time.Now,
-		Credential: appauth.GitHubCredential(f.tokens, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, servedClaims, slog.New(slog.DiscardHandler)),
+		Credential: appauth.GitHubCredential(f.tokens, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, slog.New(slog.DiscardHandler)),
 		// The guard's own seams, as the daemon fills them: the check an installed one, as a
 		// Kubernetes daemon's is once its install lands, a stand-in of this test's, since the real
 		// one is a script no clone of this repository holds, recording in the fixture's record
@@ -431,12 +416,9 @@ func (f *fixture) wantEnv(owner string) []string {
 	}))
 }
 
-// Open writes the agent's bundle as a pane's is written: the role's App (implement for an
-// implementer, review for a reviewer) with its own installation lease, at the role's own
-// permissions, in a directory for each owner of a repository of its claim that the App is
-// installed on, the issue's owner's the
-// default, under a fresh 0700 <state_dir>/answers/<question>/gh, what an earlier run left there
-// gone; Close removes it, and the question's directory, which holds nothing else.
+// Open writes one directory per installed owner, even when the agent's claim names no repository
+// there. Each directory holds its owner's lease at the agent's role permissions; the issue's
+// owner is the default. Close removes the answer directory.
 func TestOpenWritesTheAgentsBundleAsAPanesAndCloseRemovesIt(t *testing.T) {
 	for _, tc := range []struct {
 		agent Agent
@@ -454,7 +436,7 @@ func TestOpenWritesTheAgentsBundleAsAPanesAndCloseRemovesIt(t *testing.T) {
 		host := Host{
 			GH: "/opt/gh/gh", Legion: "/opt/legion/legion", StateDir: stale, LeakCheck: installedAt("/opt/legion/leak-check/public-leak-check.sh"),
 			Calls: newFakeRecorder(), Log: slog.New(slog.DiscardHandler), Now: time.Now,
-			Credential: appauth.GitHubCredential(tokens, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, servedClaims, slog.New(slog.DiscardHandler)),
+			Credential: appauth.GitHubCredential(tokens, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, slog.New(slog.DiscardHandler)),
 		}
 		answer, err := Open(context.Background(), host, tc.agent, question)
 		if err != nil {
@@ -466,7 +448,7 @@ func TestOpenWritesTheAgentsBundleAsAPanesAndCloseRemovesIt(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, "leftover")); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s: what an earlier run left in %s is still there (%v)", tc.app, dir, err)
 		}
-		for owner, want := range map[string]string{"acme": "ghs_" + tc.app + "_acme", "sjawhar": "ghs_" + tc.app + "_sjawhar"} {
+		for owner, want := range map[string]string{"acme": "ghs_" + tc.app + "_acme", "sjawhar": "ghs_" + tc.app + "_sjawhar", "zephyr": "ghs_" + tc.app + "_zephyr"} {
 			hosts, err := os.ReadFile(filepath.Join(dir, "owners", owner, ghconfig.HostsFile))
 			if err != nil {
 				t.Fatal(err)
@@ -496,7 +478,7 @@ func TestOpenRefusesAHostThatNamesNoLeakCheck(t *testing.T) {
 	state := filepath.Join(t.TempDir(), "state")
 	host := Host{
 		GH: "/opt/gh/gh", Legion: "/opt/legion/legion", StateDir: state, Calls: newFakeRecorder(), Log: slog.New(slog.DiscardHandler), Now: time.Now,
-		Credential: appauth.GitHubCredential(&fakeTokens{}, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, servedClaims, slog.New(slog.DiscardHandler)),
+		Credential: appauth.GitHubCredential(&fakeTokens{}, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, slog.New(slog.DiscardHandler)),
 	}
 	answer, err := Open(context.Background(), host, implementer, question)
 	const want = "the gh tool's host names no shared public leak check for its guard to run before every call"
@@ -557,6 +539,7 @@ func TestASetupThatFailsLeavesNothing(t *testing.T) {
 // the second call of a command starts gh for the call alone; a help gh refused is never kept, and
 // is read again (Answer.help).
 func TestAnAnswerReadsEachHelpOnce(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, implementer, behaviour{Stdout: "gh's answer\n"})
 	for seq := 1; seq <= 2; seq++ {
 		f.clearInvocations()
@@ -659,6 +642,7 @@ func TestAnAPIEndpointIsReadAsThePathGitHubServes(t *testing.T) {
 // the bundle's default directory as a pane's `legion gh` runs it. Each refusal names what it
 // refuses, is what the model reads, and is recorded with no exit.
 func TestRefusedFormsNeverRun(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, implementer, behaviour{Stdout: "ran"})
 	for i, tc := range []struct {
 		argv     []string
@@ -780,6 +764,7 @@ func missingUsage(agent Agent, output string) []string {
 // which named the commands alone, is held to the same words first and fails them, so the words
 // are what the test reads and not that a refusal said something.
 func TestACallNamingNoCommandOrNoRepositoryIsToldHowToCallTheTool(t *testing.T) {
+	t.Parallel()
 	before := "refused: `gh --version` is not one of the gh tool's commands (\"--version\" is refused); the gh tool runs only " + allowedList
 	if missing := missingUsage(implementer, before); len(missing) == 0 {
 		t.Fatalf("the refusal before the usage, %q, carries every word of the usage", before)
@@ -848,6 +833,7 @@ func TestACallNamingNoCommandOrNoRepositoryIsToldHowToCallTheTool(t *testing.T) 
 // answer's empty working directory, HOME and XDG directories. Its record starts before gh runs
 // and finishes after, with gh's output and exit, and one log line names its App and owner.
 func TestAllowedFormsRunWithTheRoutedOwnerAndTheScrubbedEnvironment(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, implementer, behaviour{Stdout: "gh's answer\n"})
 	ranAtStart := map[int]int{}
 	f.calls.onStart = func(call store.AnswerToolCall) { ranAtStart[call.Seq] = len(f.invocations(false)) }
@@ -858,6 +844,7 @@ func TestAllowedFormsRunWithTheRoutedOwnerAndTheScrubbedEnvironment(t *testing.T
 		owner string
 	}{
 		{[]string{"pr", "view", "5", "-R", "sjawhar/legion", "--json", "title"}, "sjawhar"},
+		{[]string{"pr", "view", "5", "-R", "zephyr/independent", "--json", "title"}, "zephyr"},
 		{[]string{"-R", "acme/widgets", "pr", "ls"}, "acme"},
 		{[]string{"pr", "diff", "5", "-R", "acme/widgets"}, "acme"},
 		{[]string{"pr", "checks", "5", "-R", "acme/widgets"}, "acme"},
@@ -936,6 +923,7 @@ func TestAllowedFormsRunWithTheRoutedOwnerAndTheScrubbedEnvironment(t *testing.T
 // be that one, and a comment's names none. A restart finds the write by the footer's answer key
 // (Lookup).
 func TestTheFooterIsAddedToEveryWriteForm(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, implementer, behaviour{Stdout: "posted\n", Responses: headAt(roundHead)})
 	foot := func(seq int, review bool) string {
 		head := ""
@@ -1035,6 +1023,7 @@ func TestTheFooterIsAddedToEveryWriteForm(t *testing.T) {
 // call names; and the call runs once with its footer, which is what the leak guard read, under
 // that owner's directory.
 func TestACallIsRoutedByTheModelsArgumentsAndRunsWithItsFooter(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, implementer, behaviour{Stdout: "posted\n", Responses: headAt(roundHead)})
 	ctx := context.Background()
 	for i, tc := range []struct {
@@ -1093,12 +1082,13 @@ func TestACallIsRoutedByTheModelsArgumentsAndRunsWithItsFooter(t *testing.T) {
 // the one whose directory it runs with. A call whose repositories route to two directories is
 // refused, naming both, as `legion gh` refuses it.
 func TestACallNamingARenamedRepositoryRunsWithTheDirectoryOfTheOwnerHoldingIt(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	moved := ghrepo.MustRenames(ghrepo.MustRename("acme/legacy", "Sjawhar/legion"))
 	host := Host{
 		GH: filepath.Join(standInGH(t, behaviour{}), "gh"), Legion: filepath.Join(root, "legion"), StateDir: filepath.Join(root, "state"),
 		LeakCheck: installedAt(filepath.Join(root, "leak-check", "public-leak-check.sh")), Calls: newFakeRecorder(), Log: slog.New(slog.DiscardHandler), Now: time.Now,
-		Credential: appauth.GitHubCredential(&fakeTokens{}, servedRepositories, moved, nil, nil, appauth.RoleApps{}, servedClaims, slog.New(slog.DiscardHandler)),
+		Credential: appauth.GitHubCredential(&fakeTokens{}, servedRepositories, moved, nil, nil, appauth.RoleApps{}, slog.New(slog.DiscardHandler)),
 	}
 	answer, err := Open(context.Background(), host, implementer, question)
 	if err != nil {
@@ -1134,6 +1124,7 @@ func TestACallNamingARenamedRepositoryRunsWithTheDirectoryOfTheOwnerHoldingIt(t 
 // and gh posts the body with the footer. The control is the same option added after the `--`: gh
 // reads it as arguments its usage has no place for, and so does the routing, which refuses it.
 func TestAFooterAddedToACallGoesBeforeTheDashDashEndingItsOptions(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, implementer, behaviour{Stdout: "posted\n", Responses: headAt(roundHead)})
 	ctx := context.Background()
 	for i, tc := range []struct {
@@ -1188,6 +1179,7 @@ func TestAFooterAddedToACallGoesBeforeTheDashDashEndingItsOptions(t *testing.T) 
 // (a review's naming the head its round read, at which the pull request stands). A browser or
 // file option of its own is still refused, in either spelling, and nothing runs.
 func TestABodyBeginningWithAHyphenIsTextAndTheCallRuns(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, implementer, behaviour{Stdout: "posted\n", Responses: headAt(roundHead)})
 	foot := func(seq int, argv []string) string {
 		head := ""
@@ -1261,6 +1253,7 @@ func TestABodyBeginningWithAHyphenIsTextAndTheCallRuns(t *testing.T) {
 // environment, of the pull request each form names: by number and -R, by URL, and by a gh api
 // endpoint.
 func TestAReviewAtTheRecordedHeadRunsAfterItsHeadRead(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, reviewer, behaviour{Stdout: "reviewed\n", Responses: headAt(roundHead)})
 	for i, argv := range [][]string{
 		{"pr", "review", "5", "-R", "acme/widgets", "--approve", "--body", "Approved."},
@@ -1295,6 +1288,7 @@ func TestAReviewAtTheRecordedHeadRunsAfterItsHeadRead(t *testing.T) {
 // restart lookup's `answers: gh lookup`. The identical call, once the pull request stands at the
 // recorded head, runs.
 func TestAReviewPastTheRecordedHeadIsRefusedWithOnlyItsHeadRead(t *testing.T) {
+	t.Parallel()
 	for _, argv := range [][]string{
 		{"pr", "review", "5", "-R", "acme/widgets", "--approve"},
 		{"api", "-X", "POST", "repos/acme/widgets/pulls/5/reviews/9/events", "-f", "event=APPROVE"},
@@ -1374,6 +1368,7 @@ func TestAReviewWithNoRecordedHeadIsRefusedBeforeAnythingRuns(t *testing.T) {
 // the recorded head all the same: GitHub would hold the review to the commit it names. The same
 // review naming the recorded head runs.
 func TestAnAPIReviewNamingAnotherCommitIsRefusedBeforeAnythingRuns(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, reviewer, behaviour{Stdout: "reviewed\n", Responses: headAt(roundHead)})
 	review := func(commit string) []string {
 		return []string{"api", "-X", "POST", "repos/acme/widgets/pulls/5/reviews", "-f", "event=APPROVE", "-f", "commit_id=" + commit}
@@ -1425,6 +1420,7 @@ func TestAReviewNamingNoPullRequestIsRefusedBeforeAnythingRuns(t *testing.T) {
 // runs with the footer. A review's dismissal is no review: it runs as given, with no head read, at
 // whichever head the pull request stands.
 func TestAnAPIPutReplacingAReviewsBodyIsAReview(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, reviewer, behaviour{Stdout: "edited\n", Responses: headAt(pushedHead)})
 	argv := []string{"api", "-X", "PUT", "repos/acme/widgets/pulls/5/reviews/9", "-f", "body=Approved, with the nit fixed."}
 	got := f.run(1, argv...)
@@ -1462,6 +1458,7 @@ func TestAnAPIPutReplacingAReviewsBodyIsAReview(t *testing.T) {
 // request's head, at whichever head the pull request stands, whether or not the agent's record
 // names one.
 func TestACommentRunsWithNoHeadRead(t *testing.T) {
+	t.Parallel()
 	unread := reviewer
 	unread.Head = ""
 	for _, agent := range []Agent{reviewer, unread} {
@@ -1646,6 +1643,7 @@ func TestEveryAllowedCommandsOptionsAreGhsOwn(t *testing.T) {
 // gh_seconds is stopped, whatever it printed so far kept with a note; and a gh something else
 // killed keeps what it printed, with the signal named.
 func TestOutputIsCutAndASlowGhIsStopped(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, implementer, behaviour{Stdout: strings.Repeat("é", 30), Stderr: "warning", Exit: 1})
 	got := Run(context.Background(), Call{Answer: f.answer, Seq: 1, N: 1, Args: args("api", "user"), Bounds: config.AnswerBounds{GHCall: 20 * time.Second, GHOutputChars: 10, GHCalls: 5}})
 	if want := strings.Repeat("é", 10) + "\n[cut: 27 more characters]"; got.Output != want || got.Exit != 1 || !got.Ran {
@@ -1685,6 +1683,7 @@ func TestOutputIsCutAndASlowGhIsStopped(t *testing.T) {
 // the call's number among the answer's gh calls is what the bound reads, not its seq among every
 // call of the answer. The gh call past the bound is refused without gh starting.
 func TestTheCallPastTheBoundIsRefused(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, implementer, behaviour{Stdout: "ok"})
 	capped := config.AnswerBounds{GHCall: 20 * time.Second, GHOutputChars: 100, GHCalls: 2}
 	for _, c := range []struct{ seq, n int }{{3, 1}, {6, 2}, {7, 3}} {
@@ -1749,6 +1748,7 @@ func TestARefusalIsCutAtTheOutputBound(t *testing.T) {
 // false for a read, a write command's help, which posts nothing, and a write refused before gh
 // started, here the call past the gh_calls bound.
 func TestEachCallsLineSaysWhetherItWrote(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, implementer, behaviour{Stdout: "gh's answer\n"})
 	capped := config.AnswerBounds{GHCall: 20 * time.Second, GHOutputChars: 100, GHCalls: 3}
 	for i, c := range []struct {
@@ -1787,7 +1787,7 @@ func TestGHPathRunsLegionGhOverTheAnswersBundle(t *testing.T) {
 	if err := testexec.WriteFile(f.host.Legion, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" \"$LEGION_GH_PATH\" \"$LEGION_GH_OWNERS_DIR\" \"$GH_CONFIG_DIR\" > '"+got+"'\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(f.answer.wrapper, "auth", "git-credential", "get")
+	cmd := exec.CommandContext(testwait.Context(t), f.answer.wrapper, "auth", "git-credential", "get")
 	cmd.Env = f.answer.env(filepath.Join(f.answer.owners, "acme"))
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("the GH_PATH wrapper: %v: %s", err, out)
@@ -1806,6 +1806,7 @@ func TestGHPathRunsLegionGhOverTheAnswersBundle(t *testing.T) {
 // with the routed owner's directory; a call whose key is on none is not found. A finished call, an
 // unrecorded one and one posting nothing are not looked up.
 func TestLookupFindsTheCommentByItsAnswerKey(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, implementer, behaviour{})
 	foot := func(seq int) string { return footer(implementer, question, seq, "") }
 	comments := fmt.Sprintf(`[[{"id":11,"html_url":"https://github.com/acme/widgets/pull/5#issuecomment-11","body":%q},{"id":12,"html_url":"https://github.com/acme/widgets/pull/5#issuecomment-12","body":%q}],[{"id":13,"html_url":"x","body":"no footer"}]]`,
@@ -1872,6 +1873,7 @@ func TestLookupFindsTheCommentByItsAnswerKey(t *testing.T) {
 // the comment found, also where one call's gh_output_chars alone is short of it, and one
 // character more is refused with an error naming the bound rather than read whole.
 func TestLookupRefusesAnAnswerPastItsBound(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, implementer, behaviour{})
 	body := "Done — é.\n\n" + footer(implementer, question, 2, "")
 	comments := fmt.Sprintf(`[[{"id":12,"html_url":"https://github.com/acme/widgets/pull/5#issuecomment-12","body":%q}]]`, body)
@@ -1900,6 +1902,7 @@ func TestLookupRefusesAnAnswerPastItsBound(t *testing.T) {
 // With the daemon's Postgres store, a call's row is written before gh runs, with no result, and
 // finished after with gh's output and exit; a refused call's row has its refusal and no exit.
 func TestCallsAreRecordedInPostgres(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := testpg.CloneStore(t, "legion_ghtool")
 	f := newFixture(t, implementer, behaviour{Stdout: "gh's answer"})
@@ -1986,6 +1989,7 @@ func TestACallTheLeakGuardRefusesNeverStartsGh(t *testing.T) {
 // did not run has cleared nothing — in the shared check's own setup-error words: one that exits a
 // status it does not document, and one that is not there at all.
 func TestACheckThatCannotBeRunRefusesTheCall(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		setUp func(f *fixture)
@@ -2080,6 +2084,7 @@ func TestACallWhoseRepositoryGitHubAnswers404ForIsRefused(t *testing.T) {
 // it anyway — the exit-4 handshake, which a check reading a body on standard input makes — is
 // answered with an empty buffer rather than left waiting, and the call runs.
 func TestACallTheLeakGuardClearsRunsAsBefore(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		check string
@@ -2134,6 +2139,7 @@ func TestACallTheLeakGuardClearsRunsAsBefore(t *testing.T) {
 // the App's place: the wrapper GH_PATH names runs `legion gh`, which would call a guard of its
 // own over the read.
 func TestTheGuardReadsTheCallsRepositoryAndFiles(t *testing.T) {
+	t.Parallel()
 	t.Run("the repository the call targets, read by the real gh as the agent", func(t *testing.T) {
 		f := newRulesFixture(t, implementer, behaviour{Stdout: "gh's answer\n"})
 		// A token and a wrapper of the daemon's own, which this environment must not carry to
@@ -2207,6 +2213,7 @@ func TestTheGuardReadsTheCallsRepositoryAndFiles(t *testing.T) {
 // the daemon holds reaches the guard, and its gh read of the call's repository, with the daemon's
 // value. Beside them the guard is told the answer's copy of the deployment's rule file.
 func TestTheGuardIsGivenOnlyTheAllowedNamesOfTheDaemonsEnvironment(t *testing.T) {
+	t.Parallel()
 	f := newRulesFixture(t, implementer, behaviour{Stdout: "gh's answer\n"})
 	allowed := map[string]string{
 		"HOME": t.TempDir(), "TMPDIR": t.TempDir(),
@@ -2285,6 +2292,7 @@ func TestTheGuardIsGivenOnlyTheAllowedNamesOfTheDaemonsEnvironment(t *testing.T)
 // once, and the guard runs the shared check alone and reads no visibility, as a role's guard does
 // with no rule file named (leakguard.GhReadNoRules).
 func TestALoopWriteNamingAPrivateNameOfTheDeploymentsRuleFileIsRefused(t *testing.T) {
+	t.Parallel()
 	const line = "The runner answers at " + leakguardtest.RulesHost + " today."
 	argv := []string{"pr", "comment", "5", "-R", "acme/widgets", "--body", line}
 	t.Run("the deployment names its rule file", func(t *testing.T) {

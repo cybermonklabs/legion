@@ -9,10 +9,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // ownersLine is the line of the owner's plan seedOwnersPlan writes: an implementer, a reviewer,
@@ -75,7 +77,7 @@ func TestAWalkWithNoRowsIsTodaysLine(t *testing.T) {
 	}
 }
 
-// A step of a role the deployment defines runs as the phase step, whatever its type: the walk of
+// A step of a role the issue's plan defines runs as the phase step, whatever its type: the walk of
 // the stored steps `implementer checker linter`, whose checker does review work and whose linter
 // does work of a type of the deployment's own, is the implementer's phase, step two times, then
 // Legion's own retro and merge. The line is read from each step's role, never from its type.
@@ -312,7 +314,7 @@ func TestABackwardMoveReachesOnlyThePhasesOfTheTasksLine(t *testing.T) {
 	}
 	back := func(to phase.Phase) intake.Result {
 		t.Helper()
-		result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "back-to-"+string(to),
+		result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "back-to-"+string(to),
 			intake.BackwardMove{Issue: root.Key, Requester: claim.RoleReviewer, To: to, Reason: "probe"}, engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("the move back to %s: %v", to, err)
@@ -361,7 +363,7 @@ func TestATaskInAnyOrderGoesBackToAStepBeforeIt(t *testing.T) {
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	stands(record.TaskPlace{Kind: record.PlaceStep, Position: 3}, phase.Testing)
 
-	result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "tester-back-to-reviewing",
+	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "tester-back-to-reviewing",
 		intake.BackwardMove{Issue: root.Key, Requester: claim.RoleTester, To: phase.Reviewing, Reason: "the review missed a case"}, engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("the tester's move back to reviewing: %v", err)
@@ -379,7 +381,7 @@ func TestATaskInAnyOrderGoesBackToAStepBeforeIt(t *testing.T) {
 	todays := migratedPool(t)
 	today := stepRoot(t, todays, phase.Testing)
 	seedAt(t, todays, today, phase.Testing)
-	result, err = intake.ApplyFact(t.Context(), countedFixturePool(todays), "api", "tester-back-to-reviewing",
+	result, err = intake.ApplyFact(t.Context(), testpg.ForProject(todays), "api", "tester-back-to-reviewing",
 		intake.BackwardMove{Issue: today.Key, Requester: claim.RoleTester, To: phase.Reviewing, Reason: "the review missed a case"}, engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("the tester's move back to reviewing on today's plan: %v", err)
@@ -409,7 +411,7 @@ func TestATaskMovesToItsRowsPlaceAndCountsItsReturn(t *testing.T) {
 	t.Parallel()
 	t.Run("two passes", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := deploymentEngine()
+		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Step)
 		seedTwoDeploymentSteps(t, pool, root.Key, root.Generation, 2)
 
@@ -421,7 +423,7 @@ func TestATaskMovesToItsRowsPlaceAndCountsItsReturn(t *testing.T) {
 
 	t.Run("a move back from step 3 to step 2", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := deploymentEngine()
+		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Step)
 		seedTwoDeploymentSteps(t, pool, root.Key, root.Generation, 3)
 
@@ -441,7 +443,7 @@ func TestATaskMovesToItsRowsPlaceAndCountsItsReturn(t *testing.T) {
 func TestTheFifthReturnFromOneStepOfStepToAnotherFiresTheHook(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := deploymentEngine()
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Step)
 	seedTwoDeploymentSteps(t, pool, root.Key, root.Generation, 3)
 
@@ -513,6 +515,7 @@ func TestAMoveOfTheTaskSetsTheRoleOfItsStep(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 // A move to verifying is checked as a move to done (moveTask): record.PhaseAt derives no
 // verifying, so the place and state the move names must derive done. On a stored walk of
 // `implementer`, then Legion's retro and merge, the move to verifying of the task running at its

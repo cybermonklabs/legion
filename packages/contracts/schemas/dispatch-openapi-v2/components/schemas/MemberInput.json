@@ -1,0 +1,16 @@
+{
+  "properties": {
+    "member_kind": {
+      "description": "full: sees every public project and each private one whose list names them. restricted: sees only the projects whose lists name them; refused 409 RESTRICTED_MEMBER_UNAVAILABLE in this release.",
+      "enum": [
+        "full",
+        "restricted"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "member_kind"
+  ],
+  "type": "object"
+}

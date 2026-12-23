@@ -86,6 +86,7 @@ func claimOf(t *testing.T, c liveClaim) supervise.Claim {
 // issue runs again. Each row ends with the engine's record of the report: the check closed as
 // recorded on look 2, its one check event processed.
 func TestAReportGivingTheCurrentLooksIDIsRecordedWhateverTheTurn(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// key is the issue whose check the tester reports on.
@@ -225,20 +226,14 @@ func TestAReportGivingTheCurrentLooksIDIsRecordedWhateverTheTurn(t *testing.T) {
 // until a test asks for this. As with wireStepStands, it is called before the test creates its
 // first claim: each machine carries the deps it was made with.
 func holdLooks(h *harness) {
-	h.supervisor.deps.LookHolds = func(ctx context.Context, key string, look supervise.CheckLook, lookID string) (bool, error) {
-		var issue *record.Issue
-		var check *record.ProductionCheck
-		if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	h.supervisor.deps.LookHolds = func(ctx context.Context, key string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error) {
+		var holds bool
+		err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			if issue, err = record.NewStore().Issue(ctx, tx, key); err != nil {
-				return err
-			}
-			check, err = record.NewStore().NewestProductionCheck(ctx, tx, key)
+			holds, err = record.ReadLookHolds(ctx, record.NewStore(), tx, key, role, look, lookID)
 			return err
-		}); err != nil {
-			return false, err
-		}
-		return record.LookHolds(issue, check, look, lookID), nil
+		})
+		return holds, err
 	}
 }
 
@@ -314,6 +309,7 @@ func reportNamesOf(t *testing.T, task string) (time.Time, string) {
 // serves look 2, and its prompt failures and retirements read 0. The close's own row, queued
 // after it, finds nothing more to retire.
 func TestAReportFromALookTaskNoTurnConfirmedIsRecordedAndRetiresItsTask(t *testing.T) {
+	t.Parallel()
 	h, engine, facts := lookIDHarness(t)
 	holdLooks(h)
 	ctx := context.Background()
@@ -422,6 +418,7 @@ func TestAReportFromALookTaskNoTurnConfirmedIsRecordedAndRetiresItsTask(t *testi
 // gives check_opened_at and look_id from the task of its look, holds no look id, and is not
 // CHECK_LOOK_NOT_SERVED.
 func TestAReportWithoutTheCurrentLooksIDRecordsNothing(t *testing.T) {
+	t.Parallel()
 	const (
 		madeUpLookID   = "MADEUPLOOKIDOFNOLOOKABCDEF"
 		earlierLookID  = "EARLIERLOOKONEIDABCDEFGHIJ"
@@ -504,6 +501,7 @@ func TestAReportWithoutTheCurrentLooksIDRecordsNothing(t *testing.T) {
 // with its look open. Control: the report that gives the look id the look's task gives is
 // recorded.
 func TestANamedReportFromATestingTurnWithNoLookIDIsNoProductionPass(t *testing.T) {
+	t.Parallel()
 	h, facts, tester, _ := mergedCloseBehindATestingTurn(t)
 	opened := recordedCheck(t, h, "LEGION-209").OpenedAt
 	for _, tc := range []struct {
@@ -540,6 +538,7 @@ func TestANamedReportFromATestingTurnWithNoLookIDIsNoProductionPass(t *testing.T
 // the answer does not echo it. Control, on the issue in testing alone, since a done issue runs no
 // phase: the same phase completion without the look id is taken.
 func TestAPhaseCompletionCarryingALookIDIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, at := range []phase.Phase{phase.Testing, phase.Done} {
 		t.Run(string(at), func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)

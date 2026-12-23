@@ -270,10 +270,12 @@ func (r *issueReconcileRig) refresh(t *testing.T) (stop func()) {
 		defer close(done)
 		r.w.refreshRepositories(ctx)
 	}()
-	stop = sync.OnceFunc(func() {
+	// stop waits outside any sync.OnceFunc, which turns the t.FailNow of a wait that gives up into
+	// a panic; a cancel and a receive from a closed channel can each run more than once.
+	stop = func() {
 		cancel()
-		<-done
-	})
+		testwait.Receive(t, "the refresher to end", done)
+	}
 	t.Cleanup(stop)
 	return stop
 }
@@ -355,13 +357,31 @@ func viewOf(t *testing.T, pool *store.Pool, key string) reconcileView {
 	return view
 }
 
+// runOrSkip runs f as the subtest name of t and answers t.Run's result. A subtest that skipped, as
+// a database subtest does with no test database (testpg's skip), left nothing for t to hold, so t
+// skips too, naming it, with without saying what t is left without, rather than fail on what
+// nothing wrote.
+func runOrSkip(t *testing.T, name, without string, f func(t *testing.T)) bool {
+	t.Helper()
+	var skipped bool
+	passed := t.Run(name, func(t *testing.T) {
+		defer func() { skipped = t.Skipped() }()
+		f(t)
+	})
+	if passed && skipped {
+		t.Skipf("the subtest %q skipped, its reason on its own line, so %s", name, without)
+	}
+	return passed
+}
+
 // eventPath runs path, which hands a rig's daemon its events down the event path, on a rig of its
 // own in a subtest named name, and answers the view of key it leaves there. The subtest is a test
-// of its own, so its rig takes a NATS server of its own (testnats gives each test one).
+// of its own, so its rig takes a NATS server of its own (testnats gives each test one). Where the
+// subtest skipped, the caller skips (runOrSkip).
 func eventPath(t *testing.T, name, key string, path func(t *testing.T, rig *issueReconcileRig)) reconcileView {
 	t.Helper()
 	var view reconcileView
-	if !t.Run(name, func(t *testing.T) {
+	if !runOrSkip(t, name, "there is no view of "+key+" to hold this test to", func(t *testing.T) {
 		rig := newIssueReconcileRig(t)
 		path(t, rig)
 		view = viewOf(t, rig.w.pool, key)

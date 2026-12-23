@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// If this test fails because it is brittle, delete it.
 // INFRA-6532. This file is the same on cybermonklabs/legion#10082 (0d2156a2) and on main
 // (6ad3bb3e). Its one helper that differs, heldReleaseDuePoints, lives in
 // held_release_points_test.go: on #10082 it runs each workflow core point of the issue that is due,
@@ -45,6 +46,8 @@ import (
 //     row brings, starts u.
 //
 // In each, a must have started by the end: its step waits for nothing and a start of it is queued.
+// Task z, needing the four and never started, is the plan's one task that no task needs, as intake
+// requires (record.HoldPlanSinks).
 func TestAHeldStartWhoseAgentAReadyTaskHeldIsStartedWhenTheAgentIsFree(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -67,7 +70,9 @@ func TestAHeldStartWhoseAgentAReadyTaskHeldIsStartedWhenTheAgentIsFree(t *testin
 				planTask{id: "u", steps: []string{"implementer:x"}, agents: []claim.Agent{"x"}, needs: tc.uNeeds, state: record.TaskWaiting},
 				planTask{id: "a", steps: []string{"implementer:x"}, agents: []claim.Agent{"x"}, state: record.TaskWaiting},
 				planTask{id: "h", steps: []string{"implementer:x"}, agents: []claim.Agent{"x"}, state: record.TaskWaiting},
-				planTask{id: "n", steps: []string{"tester"}, agents: []claim.Agent{"test-n"}, state: record.TaskWaiting})
+				planTask{id: "n", steps: []string{"tester"}, agents: []claim.Agent{"test-n"}, state: record.TaskWaiting},
+				planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"impl-z"}, needs: []string{"u", "a", "h", "n"},
+					state: record.TaskWaiting})
 			key := f.issue.Key
 			logged := &bytes.Buffer{}
 			f.engine.log = slog.New(slog.NewTextHandler(logged, nil))

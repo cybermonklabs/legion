@@ -206,16 +206,16 @@ func findNodeAtPath(m protoreflect.Message, cur, want string) (protoreflect.Mess
 	return hit, found
 }
 
-// parseNodeAtPath parses sql through parseTree and returns the node at path, failing the test if
-// parsing fails or the path holds no node of kind.
+// parseNodeAtPath parses sql with pgmigrate.ParseTree and returns the node at path.
+// It fails the test if parsing fails or the path holds no node of kind.
 func parseNodeAtPath(t *testing.T, sql, path, kind string) protoreflect.Message {
 	t.Helper()
 	tree, err := pgmigrate.ParseTree(sql)
 	if err != nil {
-		t.Fatalf("parseTree(%q): %v", sql, err)
+		t.Fatalf("pgmigrate.ParseTree(%q): %v", sql, err)
 	}
 	if len(tree.GetStmts()) == 0 {
-		t.Fatalf("parseTree(%q): no statements", sql)
+		t.Fatalf("pgmigrate.ParseTree(%q): no statements", sql)
 	}
 	node, ok := findNodeAtPath(tree.Stmts[0].ProtoReflect(), "", path)
 	if !ok {
@@ -439,7 +439,7 @@ func TestTheGraphReaderRefusesAnUnknownFieldOnAnAllowListedNode(t *testing.T) {
 	}
 }
 
-// graphStatements reads each statement through parseTree and statementsOf: a comment-only
+// graphStatements uses pgmigrate.ParseTree and pgmigrate.StatementsOf: a comment-only
 // migration yields a non-nil empty slice, so the reader tells it from a parse failure; the texts
 // slice the original SQL across leading comments, quoted semicolons, multibyte UTF-8 characters,
 // and a final statement with StmtLen 0; each statement's kind is its descriptor name; and names

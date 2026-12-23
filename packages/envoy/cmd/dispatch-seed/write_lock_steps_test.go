@@ -17,23 +17,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// seedLockWait bounds how long a step of the lock order test waits for the seed's backend to
-// queue behind a holder, and for a batch to finish once nothing holds it. Both are far above what
-// a batch of two comments takes, so a step that runs out of either is the order being wrong, not
-// a slow machine.
 const seedLockWait = 20 * time.Second
 
-// The project and the issue every comment of the lock order test belongs to.
 const (
 	seedLockProject = "SEEDLOCK"
 	seedLockIssue   = "SEEDLOCK-1"
 )
 
-// The statements two steps of the comment batch are read by. A backend stopped on a lock is
-// running the statement that asked for it, so the statement names the step the batch is
-// stopped at.
 const (
 	seedNodeStatement       = "insert into graph_nodes"
 	seedProjectionStatement = "insert into comments"
@@ -56,6 +49,7 @@ const (
 // sentinel, which no repeat key covers, so a held copy of one does not stop it either. Holding
 // the id of its first comments row stops it at that insert, by which time it holds graph_nodes
 // and graph_tuples, the two steps before it.
+// If this test fails because it is brittle, delete it.
 func TestTheSeedsCommentWriteTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -79,10 +73,6 @@ func TestTheSeedsCommentWriteTakesTheStoreLockOrder(t *testing.T) {
 	t.Run("the batch takes its node rows in ascending (kind, id)", func(t *testing.T) {
 		lower, upper := f.nextBatch()
 		person := graphstore.Node{Kind: graphstore.KindPerson, ID: f.author}
-		// The two comments' nodes are new, so each is held as a row another transaction inserted
-		// and has not committed: the batch's insert of that key waits to learn whether it
-		// commits. The author's node is there already, as it is for every batch of a run but
-		// the first, and Write's upsert locks a row it finds whether or not it changes it.
 		held := []struct {
 			node    graphstore.Node
 			hold    func(t *testing.T, holder pgx.Tx, node graphstore.Node)
@@ -121,7 +111,6 @@ func TestTheSeedsCommentWriteTakesTheStoreLockOrder(t *testing.T) {
 						name, later, locked)
 				}
 			}
-			// A holder that has let go has no transaction left to read the locks through.
 			step.release()
 			holders[index] = nil
 		}
@@ -177,20 +166,11 @@ func TestTheSeedsCommentWriteTakesTheStoreLockOrder(t *testing.T) {
 	})
 }
 
-// --- the fixture ------------------------------------------------------------------------
-
-// seedLockFixture is the database the lock order test writes and the seed run that writes it.
-// The run is given a pool of one connection, so the backend every one of its statements runs on
-// is one the test can name and watch; the holders and every read go through the database's own
-// pool.
 type seedLockFixture struct {
 	database *store.Store
 	run      *seedRun
-	// author is the login the seed's author is in the store, the id of its person node.
-	author string
-	// batches counts the batches planned so far, which numbers each batch's comments so that no
-	// two batches write one row.
-	batches int
+	author   string
+	batches  int
 }
 
 func newSeedLockFixture(t *testing.T) *seedLockFixture {
@@ -212,8 +192,6 @@ func newSeedLockFixture(t *testing.T) *seedLockFixture {
 	if !ok || kind != graphstore.KindPerson {
 		t.Fatalf("the seed's author %s names no person of the store", seedAuthor.ID)
 	}
-	// The author's node is there before any batch of this test runs, as it is for every batch
-	// of a run but the first, so a holder can lock its row.
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the author's node: %v", err)
@@ -231,13 +209,12 @@ func newSeedLockFixture(t *testing.T) *seedLockFixture {
 		run: &seedRun{
 			database: storetest.SingleConnection(t, database),
 			out:      io.Discard,
+			form:     versions.HeadForm,
 			plan: &seedPlan{
 				vocabulary: newVocabulary(),
 				random:     newRandom(),
-				// The issue is in the project, as the rows above have it, so each comment's
-				// node names the project its issue is in (seedRun.itemProject).
-				projects: []projectPlan{{Key: seedLockProject}},
-				issues:   []issuePlan{{Key: seedLockIssue, Project: 0}},
+				projects:   []projectPlan{{Key: seedLockProject}},
+				issues:     []issuePlan{{Key: seedLockIssue, Project: 0}},
 			},
 			random: rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d)),
 		},
@@ -245,9 +222,6 @@ func newSeedLockFixture(t *testing.T) *seedLockFixture {
 	}
 }
 
-// nextBatch plans the next batch: two comments on the issue, listed with the one whose id sorts
-// higher first, so a batch that took its nodes in the order it lists them would take the upper
-// one first. It answers the two comments' nodes as the batch writes them, lower first.
 func (f *seedLockFixture) nextBatch() (lower, upper graphstore.Node) {
 	f.batches++
 	at := baseTime.Add(time.Duration(f.batches) * time.Hour)
@@ -263,8 +237,6 @@ func (f *seedLockFixture) nextBatch() (lower, upper graphstore.Node) {
 	return nodes[1], nodes[0]
 }
 
-// startBatch runs writeComments over the planned batch on the run's one connection and answers
-// that connection's backend and the channel the write's result arrives on.
 func (f *seedLockFixture) startBatch(t *testing.T) (uint32, chan error) {
 	t.Helper()
 	ctx := context.Background()
@@ -277,10 +249,6 @@ func (f *seedLockFixture) startBatch(t *testing.T) (uint32, chan error) {
 	return uint32(pid), done
 }
 
-// waitForHolder waits for the batch's backend to queue behind one of holders and answers which;
-// a nil holder is one that has let go. Watching every holder rather than only the one the order
-// names is what turns a batch that takes the wrong row first into a failure that says so,
-// instead of into a wait that runs out.
 func (f *seedLockFixture) waitForHolder(t *testing.T, holders []pgx.Tx, pid uint32, done chan error, what string) int {
 	t.Helper()
 	ctx := context.Background()
@@ -310,9 +278,6 @@ func (f *seedLockFixture) waitForHolder(t *testing.T, holders []pgx.Tx, pid uint
 	}
 }
 
-// requireUnblocked holds the batch to committing while holder holds held, without ever queueing
-// behind it. A batch that does queue fails with the statement it waits at and the tables it has
-// locked, which say how far into its steps it got before it took the held row.
 func (f *seedLockFixture) requireUnblocked(t *testing.T, holder pgx.Tx, pid uint32, done chan error, held, why string) {
 	t.Helper()
 	ctx := context.Background()
@@ -341,8 +306,6 @@ func (f *seedLockFixture) requireUnblocked(t *testing.T, holder pgx.Tx, pid uint
 	}
 }
 
-// requireWritten holds a batch to what it writes: each comment's row naming the comment's own
-// node, and the authored_by tuple from that node to the seed's author.
 func (f *seedLockFixture) requireWritten(t *testing.T, nodes ...graphstore.Node) {
 	t.Helper()
 	ids := make([]string, len(nodes))
@@ -365,11 +328,6 @@ func (f *seedLockFixture) requireWritten(t *testing.T, nodes ...graphstore.Node)
 	}
 }
 
-// --- the holders ------------------------------------------------------------------------
-
-// beginSeedLockHolder opens a transaction that holds rows for the batch to queue behind, and the
-// call that lets it go. The release is registered as a cleanup too, so a failed assertion never
-// leaves the batch queued on a lock nothing will drop.
 func beginSeedLockHolder(t *testing.T, database *store.Store) (pgx.Tx, func()) {
 	t.Helper()
 	tx, err := database.Pool.Begin(context.Background())
@@ -388,9 +346,6 @@ func beginSeedLockHolder(t *testing.T, database *store.Store) (pgx.Tx, func()) {
 	return tx, release
 }
 
-// holdNewSeedLockNode inserts a node's row in holder and leaves it uncommitted: a write that
-// makes the node then waits at its own insert of that key to learn whether the holder's row
-// commits.
 func holdNewSeedLockNode(t *testing.T, holder pgx.Tx, node graphstore.Node) {
 	t.Helper()
 	madeBy, err := json.Marshal(node.MadeBy)
@@ -405,8 +360,6 @@ func holdNewSeedLockNode(t *testing.T, holder pgx.Tx, node graphstore.Node) {
 	}
 }
 
-// holdSeedLockNodeRow holds a node row that is already there at the level graphstore.Write's
-// upsert takes it.
 func holdSeedLockNodeRow(t *testing.T, holder pgx.Tx, node graphstore.Node) {
 	t.Helper()
 	var id string
@@ -416,7 +369,6 @@ func holdSeedLockNodeRow(t *testing.T, holder pgx.Tx, node graphstore.Node) {
 	}
 }
 
-// holdSeedLockTuple inserts a tuple in holder and leaves it uncommitted.
 func holdSeedLockTuple(t *testing.T, holder pgx.Tx, tuple graphstore.Tuple) {
 	t.Helper()
 	who, err := json.Marshal(tuple.Who)
@@ -432,7 +384,6 @@ func holdSeedLockTuple(t *testing.T, holder pgx.Tx, tuple graphstore.Tuple) {
 	}
 }
 
-// requireSeedLockCommitted holds the batch to finishing once its holders have let go.
 func requireSeedLockCommitted(t *testing.T, done chan error) {
 	t.Helper()
 	select {
@@ -445,14 +396,8 @@ func requireSeedLockCommitted(t *testing.T, done chan error) {
 	}
 }
 
-// --- what the backend is doing ------------------------------------------------------------
-
-// seedLockSpaces is a run of whitespace, which a statement is read with as one space.
 var seedLockSpaces = regexp.MustCompile(`\s+`)
 
-// seedLockStatement is the statement one backend is running, as one lower-case line: for a
-// backend stopped on a lock, the statement that asked for it. It reads pg_stat_activity through
-// the pool, a fresh view on each read.
 func seedLockStatement(t *testing.T, database *store.Store, pid uint32) string {
 	t.Helper()
 	var query string
@@ -463,9 +408,6 @@ func seedLockStatement(t *testing.T, database *store.Store, pid uint32) string {
 	return strings.ToLower(seedLockSpaces.ReplaceAllString(query, " "))
 }
 
-// seedLockTables names every table one backend holds or asks a lock on, in name order, leaving
-// indexes and sequences out. Postgres keeps a statement's table locks until its transaction ends,
-// so for a batch stopped on a lock this is every table its transaction has read or written.
 func seedLockTables(t *testing.T, database *store.Store, pid uint32) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `

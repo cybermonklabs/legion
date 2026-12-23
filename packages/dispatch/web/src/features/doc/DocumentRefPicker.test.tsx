@@ -16,21 +16,12 @@ import { refPickerTest as test } from "../refs/ref-picker-fixture";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import type { EditorHandle } from "./editor";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/**
- * The reference picker in a document's body, over the editor's side of it: the text the editor
- * reports before the caret, the keys it offers, and the pick it is handed to write.
- */
-
 afterEach(cleanup);
 
-/** The editor as the host sees it: what it was handed to host the picker with, and each pick it
- *  was asked to write. */
 function fakeEditor() {
   const seen: { picker: EditorReferencePicker | null; insertions: ReferenceInsertion[] } = {
     insertions: [],
@@ -48,10 +39,6 @@ function fakeEditor() {
   return { editor, seen };
 }
 
-// A document's links are marks: the address of one is the mark's, never characters of the text
-// the editor reports, so a `](` the reader typed in it is only those two characters. A party
-// picked after them is still the mention the document stores as a link, not a bare address
-// written as plain text.
 test("a party picked after a `](` typed in a document is its mention", async () => {
   const restore = [
     spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]),
@@ -68,7 +55,6 @@ test("a party picked after a `](` typed in a document is its mention", async () 
       </MemoryRouter>
     );
     await waitFor(() => expect(seen.picker).not.toBeNull());
-    // One letter after the door, below what the search route takes, so the rows are the parties.
     const text = "[the plan](@p";
     act(() => seen.picker?.onCaret({ bottom: 20, left: 0, text, top: 10 }));
     await screen.findByRole("option", { name: /^Planner\b/ });

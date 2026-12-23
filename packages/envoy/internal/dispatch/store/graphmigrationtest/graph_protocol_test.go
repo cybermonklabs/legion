@@ -98,6 +98,30 @@ func TestTheGraphReaderReadsAProtocolCallWithItsBounds(t *testing.T) {
 	}
 }
 
+func TestTheGraphReaderRequiresAnExclusiveDocumentOnlyForNewHeads(t *testing.T) {
+	t.Parallel()
+	const file = "20261211120000_graph_fixture.up.sql"
+	const open = `select graph_tx_open('{"kind":"migration","service":"migration:20261211120000_graph_fixture.up.sql"}'::jsonb,
+		'{d}'::text[], '{shared}'::text[], '{block}'::text[], '{d#b}'::text[]);`
+	for _, row := range []struct{ name, id, refusal string }{
+		{"already held", "d#b", ""},
+		{"new in the same shared document", "d#other", "lazy node block/d#other is not in a held exclusive document"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			m := pgmigrate.Migration{Version: 20261211120000, Name: file, SQL: graphProtocolMarker + open +
+				`select graph_tx_lock_nodes('{block}'::text[], ARRAY['` + row.id + `']::text[]);
+				select graph_tx_seal(); set constraints graph_transactions_close immediate;`}
+			var want []string
+			if row.refusal != "" {
+				want = []string{row.refusal}
+			}
+			if got := GraphMigrationRefusals(m, 20261210183000, false, nil); !slices.Equal(got, want) {
+				t.Fatalf("refusals=%q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestProtocolBoundsArePerArgumentAndPerTable(t *testing.T) {
 	t.Parallel()
 	statements, ok := graphStatements(`select graph_tx_open('{"kind":"migration","service":"migration:f.up.sql"}', '{b,a,b}'::text[], '{shared,exclusive,exclusive}'::text[], '{person,person}'::text[], '{x,y}'::text[]);

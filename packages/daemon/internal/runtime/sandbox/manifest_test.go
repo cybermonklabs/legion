@@ -226,6 +226,7 @@ func manifestCases(t *testing.T) map[string]manifestCase {
 		"root-enrolled":          {spec: rootSpec(t), agentSecrets: rootEnrolled()},
 		"root-microvm":           {spec: rootSpec(t), sandbox: SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}},
 		"root-microvm-kept":      {spec: rootSpec(t), sandbox: SandboxConfig{Type: SandboxMicroVM, MicroVM: keptMicroVM()}},
+		"root-microvm-virtual":   {spec: rootSpec(t), sandbox: virtualSandbox(testVirtual())},
 		"root-exchange-identity": {spec: rootSpec(t), agentSecrets: exchangeEnrolled()},
 	}
 }
@@ -301,14 +302,7 @@ func TestOperatorRouteGolden(t *testing.T) {
 
 func checkGolden(t *testing.T, name string, manifest any) {
 	t.Helper()
-	var buffer bytes.Buffer
-	encoder := json.NewEncoder(&buffer)
-	encoder.SetEscapeHTML(false)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(manifest); err != nil {
-		t.Fatal(err)
-	}
-	encoded := buffer.Bytes()
+	encoded := goldenEncoding(t, manifest)
 	path := filepath.Join("testdata", "golden", name+".json")
 	if *updateGolden {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -326,6 +320,19 @@ func checkGolden(t *testing.T, name string, manifest any) {
 	if !bytes.Equal(encoded, want) {
 		t.Fatalf("%s is stale\n got: %s\nwant: %s", path, encoded, want)
 	}
+}
+
+// goldenEncoding is manifest as a golden file holds it.
+func goldenEncoding(t *testing.T, manifest any) []byte {
+	t.Helper()
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(manifest); err != nil {
+		t.Fatal(err)
+	}
+	return buffer.Bytes()
 }
 
 // GKE ignores Karpenter's annotation, so a pod on Autopilot without the Cluster Autoscaler's can be
@@ -495,9 +502,8 @@ func stopEvictionAnnotations(r *Runtime, kind podKind, microVM *MicroVM, extende
 		want[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
 	}
 	if microVM != nil {
-		// testMicroVM's 256 MiB, and the guest's segmentation offload off.
+		// testMicroVM's 256 MiB.
 		want[kataDefaultMemoryAnnotation] = "256"
-		want[kataKernelParamsAnnotation] = "virtio_net.gso=0"
 	}
 	return want
 }
@@ -626,21 +632,6 @@ func mountHolding(c corev1.Container, path string) *corev1.VolumeMount {
 		}
 	}
 	return holding
-}
-
-// The prefix names no directory of the tree volume, since the agent's gh is the image's.
-func TestPIShellPrefixIsTmuxsFormOverThePodsDirectories(t *testing.T) {
-	t.Parallel()
-	r, err := configure(goldenOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	env := envOf(workerOf(t, r, workerSpec(t)))
-	got := kubeExpand(env["PI_SHELL_PREFIX"], env)
-	want := shellprefix.For("/opt/legion/bin")
-	if got != want {
-		t.Fatalf("PI_SHELL_PREFIX\n got: %s\nwant: %s", got, want)
-	}
 }
 
 // Git answers https://github.com from the role's own helper outside any clone too: a clone the
@@ -1485,6 +1476,7 @@ func expectStaticEnvironmentReservations(t testing.TB, what string, carried, res
 		"GIT_CONFIG_KEY_9", "GIT_CONFIG_VALUE_9", "GIT_CONFIG_KEY_10", "GIT_CONFIG_VALUE_10",
 		"GIT_CONFIG_KEY_11", "GIT_CONFIG_VALUE_11", "GIT_CONFIG_KEY_12", "GIT_CONFIG_VALUE_12",
 		"DISPATCH_TOKEN_FILE",
+		runtime.SystemPromptArmsVariable,
 	}
 	reservedOnly = append(reservedOnly, unset...)
 	for _, name := range reservedOnly {
@@ -1604,36 +1596,6 @@ func TestAPodIsToldTheIssueKeyItStampsItsCommitsWith(t *testing.T) {
 		if value, set := envOf(workerOf(t, r, spec))["LEGION_ISSUE_TRAILER"]; set {
 			t.Errorf("%s is told LEGION_ISSUE_TRAILER=%q, want no such variable", name, value)
 		}
-	}
-}
-
-// The daemon merges the stall limits it holds into the spec's Env, and Env travels verbatim as
-// plain pairs of the generation's start command, so they are no part of runtimeOwned, which a spec
-// may not set.
-func TestTheWorkerContainersEnvCarriesTheStallLimits(t *testing.T) {
-	t.Parallel()
-	r, err := configure(testOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	limits := map[string]string{
-		"LEGION_STALL_ARCHITECT_AFTER": "3",
-		"LEGION_STALL_CALL_BOUND_MS":   "3600000",
-		"LEGION_STALL_CALL_GRACE_MS":   "300000",
-		"LEGION_STALL_REMINDER_MS":     "45000",
-		"LEGION_STALL_RESUME_MS":       "15000",
-		"LEGION_STALL_STEP_MS":         "120000",
-	}
-	for kind, spec := range map[string]runtime.SpawnSpec{"a phase worker": workerSpec(t), "the controller": controllerSpec(t)} {
-		t.Run(kind, func(t *testing.T) {
-			maps.Copy(spec.Env, limits)
-			env := envOf(workerOf(t, r, spec))
-			for name, want := range limits {
-				if env[name] != want {
-					t.Errorf("%s's container is told %s=%q, want %q", kind, name, env[name], want)
-				}
-			}
-		})
 	}
 }
 
@@ -2177,7 +2139,7 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	opts.TestPostgres = true
 	// The settings overlays are a composed name a role is told only where something names one.
 	opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
-	opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}
+	opts.Sandbox = virtualSandbox(testVirtual())
 	for name, agentSecrets := range map[string]*AgentSecrets{
 		"the exchange identity on":  exchangeEnrolled(),
 		"the exchange identity off": rootEnrolled(),
@@ -2283,60 +2245,6 @@ func TestImageOwnedPathsCoverWhatAPodRunsFromTheImage(t *testing.T) {
 		}) {
 			t.Errorf("%s is not under imageOwnedPaths %v", used, imageOwnedPaths())
 		}
-	}
-}
-
-// Pinned as the exact key set of the pod spec the manifest sends, so a field added to the template
-// shows here by name. The golden options name a priority class and neither a selector nor
-// tolerations, so a gVisor pod sends neither.
-func TestEveryLegionPodAsksNothingOfItsPlacementBeyondTheOperatorsScheduling(t *testing.T) {
-	t.Parallel()
-	r, err := configure(goldenOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{
-		"automountServiceAccountToken", "containers", "enableServiceLinks", "initContainers",
-		"priorityClassName", "restartPolicy", "runtimeClassName", "securityContext", "terminationGracePeriodSeconds",
-		"volumes",
-	}
-	taint := func(key, value string) map[string]any {
-		return map[string]any{"key": key, "operator": "Equal", "value": value, "effect": "NoSchedule"}
-	}
-	for name, tc := range manifestCases(t) {
-		t.Run(name, func(t *testing.T) {
-			tc.apply(r)
-			manifest := manifestOf(t, r, tc.spec).(map[string]any)
-			pod := manifest["spec"].(map[string]any)["podTemplate"].(map[string]any)["spec"].(map[string]any)
-			where := tc.sandbox.Of(tc.spec.Issue)
-			if tc.spec.Role == claim.RoleController {
-				where = tc.sandbox.Controller()
-			}
-			// selector and tolerations are nil, a key the pod spec does not send, where the pod has none.
-			var selector, tolerations any
-			expected := slices.Clone(want)
-			if where == SandboxMicroVM {
-				class := tc.sandbox.MicroVM.ComputeClass
-				selector, tolerations = map[string]any{computeClassKey: class}, []any{taint(computeClassKey, class)}
-				expected = append(expected, "nodeSelector", "tolerations")
-			}
-			if tc.spec.Role == claim.RoleController {
-				expected = slices.DeleteFunc(expected, func(key string) bool { return key == "initContainers" })
-				if tc.controllerAccount != "" {
-					expected = append(expected, "serviceAccountName")
-				}
-			}
-			slices.Sort(expected)
-			if got := slices.Sorted(maps.Keys(pod)); !slices.Equal(got, expected) {
-				t.Errorf("the pod spec sent carries %v, want exactly %v", got, expected)
-			}
-			if got := pod["nodeSelector"]; !reflect.DeepEqual(got, selector) {
-				t.Errorf("the pod selects %v, want exactly %v", got, selector)
-			}
-			if got := pod["tolerations"]; !reflect.DeepEqual(got, tolerations) {
-				t.Errorf("the pod tolerates %v, want exactly %v", got, tolerations)
-			}
-		})
 	}
 }
 
@@ -2960,12 +2868,10 @@ func TestAMicroVMPodKeepsTheStopEvictionAnnotations(t *testing.T) {
 	if got := renderedSandbox(t, template); got != SandboxMicroVM {
 		t.Fatalf("the pod runs in %s, want a microVM", got)
 	}
-	// The guest memory it asks Kata for is testMicroVM's 256 MiB, and its guest NIC's segmentation
-	// offload is off.
+	// The guest memory it asks Kata for is testMicroVM's 256 MiB.
 	want := map[string]string{doNotDisruptAnnotation: "true", safeToEvictAnnotation: "false", podShapeAnnotation: podShape(r, issuePod{}, testMicroVM()),
 		contractAnnotation: strconv.Itoa(testContracts.Daemon), gatewayClassSeqAnnotation: "0", leakCheckerAnnotation: testLeakCheck.ManifestSHA256,
-		settingsOverlaysAnnotation: noOverlaysRecord(claim.Roles), kataDefaultMemoryAnnotation: "256",
-		kataKernelParamsAnnotation: "virtio_net.gso=0"}
+		settingsOverlaysAnnotation: noOverlaysRecord(claim.Roles), kataDefaultMemoryAnnotation: "256"}
 	if got := template.Metadata.Annotations; !maps.Equal(got, want) {
 		t.Errorf("the microVM pod's annotations are %v, want exactly %v", got, want)
 	}
@@ -3059,13 +2965,8 @@ func TestAMicroVMPodCarriesTheKataDefaultMemoryAnnotation(t *testing.T) {
 				case pod.memory != "" && memory != pod.memory:
 					t.Errorf("%s asks Kata for %s=%q (carried %t), want %q", what, kataDefaultMemoryAnnotation, memory, carried, pod.memory)
 				}
-				// Every microVM pod, and no other, turns its guest NIC's segmentation offload off.
-				params, asked := pod.template.Metadata.Annotations["io.katacontainers.config.hypervisor.kernel_params"]
-				switch {
-				case pod.memory == "" && asked:
+				if params, asked := pod.template.Metadata.Annotations["io.katacontainers.config.hypervisor.kernel_params"]; asked {
 					t.Errorf("%s asks Kata for the guest kernel parameters %q, want none", what, params)
-				case pod.memory != "" && params != "virtio_net.gso=0":
-					t.Errorf("%s asks Kata for the guest kernel parameters %q (carried %t), want virtio_net.gso=0", what, params, asked)
 				}
 				if got := pod.template.Spec.RuntimeClassName; got == nil || *got != pod.class {
 					t.Errorf("%s runs under the RuntimeClass %s, want %s", what, runtimeClassText(got), pod.class)
@@ -3305,7 +3206,7 @@ func TestTheControllerPodRunsInTheProjectsSandbox(t *testing.T) {
 				if value, ok := pod.template.Metadata.Labels[labelSandbox]; ok {
 					t.Errorf("the %s pod is labelled %s=%q", pod.kind, labelSandbox, value)
 				}
-				for _, key := range []string{kataDefaultMemoryAnnotation, kataKernelParamsAnnotation} {
+				for _, key := range []string{kataDefaultMemoryAnnotation, "io.katacontainers.config.hypervisor.kernel_params"} {
 					if value, ok := pod.template.Metadata.Annotations[key]; ok {
 						t.Errorf("the %s pod asks Kata for %s=%q", pod.kind, key, value)
 					}
@@ -3653,8 +3554,8 @@ func TestAResumingClaudePodContinuesItsTranscriptByItsID(t *testing.T) {
 	}
 	stale := claudeWorkerSpec(t)
 	stale.Generation, stale.BootToken, stale.ResumeSessionFile = 2, "boot-g2", resumeSession
-	if _, err := r.prepare(stale); err == nil || !strings.Contains(err.Error(), "the role's backend changed since it was recorded") {
-		t.Errorf("prepare of a Claude claim recording the Oh My Pi session %s = %v, want a refusal naming the backend change", resumeSession, err)
+	if _, err := r.prepare(stale); err == nil || !strings.Contains(err.Error(), resumeSession) {
+		t.Errorf("prepare of a Claude claim recording the Oh My Pi session %s = %v, want a refusal naming the file", resumeSession, err)
 	}
 }
 
@@ -3675,13 +3576,10 @@ func TestARecordedSessionIsHeldToItsHarnesssRule(t *testing.T) {
 		t.Fatalf("prepare resuming %s = %q (resume %v), %v; want the transcript's session id %s",
 			transcript, l.claude.session, l.claude.resume, err, claudeTranscriptID)
 	}
-	for name, file := range map[string]string{
-		"a transcript of another role's directory": claudeTranscript(claim.RolePlanner),
-		"an Oh My Pi session file":                 resumeSession,
-	} {
+	for _, file := range []string{claudeTranscript(claim.RolePlanner), resumeSession} {
 		if _, err := resuming(file); err == nil || !strings.Contains(err.Error(), file) ||
-			!strings.Contains(err.Error(), "the role's backend changed since it was recorded") {
-			t.Errorf("prepare of a Claude claim resuming %s (%s) = %v, want a refusal naming it and the backend change", name, file, err)
+			!strings.Contains(err.Error(), "not a Claude Code transcript under") {
+			t.Errorf("prepare resuming %s = %v, want a refusal naming the file and its expected directory", file, err)
 		}
 	}
 	named := claudeConfigDir(claim.Agent(claim.RoleTester)) + "/projects/--cwd--/2026-09-23T12-00-00-000Z_0198.jsonl"

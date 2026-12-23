@@ -13,6 +13,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/checknames",
+        "//packages/envoy/commitid",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/auth",
@@ -22,6 +24,7 @@ go_library(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//pgconn",
     ],

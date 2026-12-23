@@ -1,19 +1,15 @@
 package mergebot
 
 import (
+	"cmp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
-
-type PersonOrderPlacement struct {
-	Head string
-	Next bool
-	Link string
-}
 
 // Input is one pass of the merge window that judged a repository, as the bot reads it. It holds
 // every fact the group is decided from, so Build reads no database and no GitHub and asks no
@@ -29,6 +25,12 @@ type PersonOrderPlacement struct {
 // was not read, and the bot takes no such pull request. Size is the repository's configured
 // maximum group size N for this pass. StacksProven is whether the repository's stack route is
 // proven (Stacks): until it is, land mode takes no layer of a GitHub stack.
+//
+// EvidenceFor is the numbers of the members of every in-flight staging and every pending half
+// (StagingStore.StagingEvidenceNumbers). The group keeps window evidence for these pull requests
+// only. So a line that changes for another open pull request records no new group. A half is part
+// of a staging that was in flight until its split, so a half consumed with this group still finds
+// the evidence for its members.
 type Input struct {
 	Repo         string
 	ID           uuid.UUID
@@ -38,9 +40,9 @@ type Input struct {
 	Evaluation   mergewindow.Evaluation
 	Results      map[int]IssueResults
 	Size         int
-	PersonOrders map[int]PersonOrderPlacement
 	Excluded     map[int][]string // number -> excluded heads
 	StacksProven bool
+	EvidenceFor  []int
 }
 
 // Build is the group the bot would build at this pass: the first ready units of the window's
@@ -56,7 +58,8 @@ type Input struct {
 // has one row in LeftOut, in judgement order, with its rank and the code of the one fact that
 // keeps it out: Ready's code, LeftOutLeftStaging for an excluded head, LeftOutBeyondSize for a
 // ready one whose unit does not go in, and LeftOutWaitsForLayer for a layer whose lower layer the
-// group does not hold.
+// group does not hold. Each pull request of EvidenceFor that has no row has the window's evidence
+// for it in Verdicts (omittedVerdicts).
 //
 // The bot takes a pull request whose trunk is the default branch, read as the window reads a stack
 // (mergewindow.Trunks): one based on it, or a layer of a GitHub stack whose trunk it is, on the run
@@ -68,8 +71,8 @@ type Input struct {
 // (mergewindow, lend); a layer below it that is not ready, or not on the list, makes it and each
 // layer between them wait (LeftOutWaitsForLayer, the layer below in Behind). In land mode, until
 // the repository's stack route is proven (StacksProven), every layer of a GitHub stack, its bottom
-// included, is left out (LeftOutStackNotProven) whatever its other facts, and the other pull
-// requests go as before; stage and print take stacks whatever StacksProven says.
+// included, is left out (LeftOutStackNotProven) with its own readiness recorded. The other pull
+// requests go as before. Stage and print take stacks whatever StacksProven says.
 //
 // A land-mode group built while its snapshot's rules are not cut over (rulesetCutOver) says so
 // (WaitsRulesetNotCutOver) and holds the members it would hold otherwise: its staging runs, and
@@ -88,14 +91,7 @@ func Build(in Input) Group {
 	for _, p := range in.Snapshot.PullRequests {
 		prs[p.Number] = p
 	}
-	admissions := in.Evaluation.Admissions
-	if in.Mode == ModeLand {
-		admissions = liftedAdmissions(in.Evaluation, heldAdmissions(in.Evaluation, in.PersonOrders), in.PersonOrders, prs)
-	}
-	ordered := Order(admissions, in.Snapshot.PullRequests)
-	if in.Mode == ModeLand {
-		ordered = placePersonOrders(in, ordered, prs)
-	}
+	ordered := Order(in.Evaluation.Admissions, in.Snapshot.PullRequests)
 	admitted := make(map[int]mergewindow.Admission, len(ordered))
 	for _, a := range ordered {
 		admitted[a.Number] = a
@@ -130,30 +126,30 @@ func Build(in Input) Group {
 			decided[number] = true
 			return false
 		}
-		if in.Mode == ModeLand && !in.StacksProven && (pr.Stack != nil || len(trunk.Run) > 1 || len(uppers[number]) > 0) {
-			left(number, LeftOut{Reason: LeftOutStackNotProven})
-			return false
+		readiness := Ready(pr, admission, in.Results[number], in.Snapshot.RequiredChecks, in.Snapshot.Rules.CheckApps, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)
+		switch run := trunk.Run; {
+		case !readiness.Ready:
+		case slices.Contains(in.Excluded[number], pr.Head):
+			readiness = Readiness{Reason: LeftOutLeftStaging}
+		case !trunk.Known || run == nil || len(run) > 1 && len(uppers[run[len(run)-2]]) > 1:
+			readiness = notRead(LeftOutFactStack)
 		}
-		if in.Mode == ModeLand {
-			if order, ok := in.PersonOrders[number]; ok && order.Head == pr.Head && liftsHold(in.Evaluation, admission, order) {
-				admission.Kind = mergewindow.Free
-			}
-		}
-		readiness := Ready(pr, admission, in.Results[number], in.Snapshot.RequiredChecks, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)
-		if !readiness.Ready {
+		stackNotProven := in.Mode == ModeLand && !in.StacksProven && (pr.Stack != nil || len(trunk.Run) > 1 || len(uppers[number]) > 0)
+		if !readiness.Ready || stackNotProven {
 			out := LeftOut{Reason: readiness.Reason, Check: readiness.Check, Fact: readiness.Fact}
 			if out.Reason == LeftOutWaitsForLayer {
 				out.Behind = lowers[number]
 			}
+			if stackNotProven {
+				out.Reason = LeftOutStackNotProven
+				out.OwnReadiness = string(readiness.Reason)
+				if readiness.Ready {
+					out.OwnReadiness = OwnReadinessReady
+				} else if readiness.Reason == LeftOutCIOKNotPassed {
+					out.Check = CIOKCheck
+				}
+			}
 			left(number, out)
-			return false
-		}
-		if slices.Contains(in.Excluded[number], pr.Head) {
-			left(number, LeftOut{Reason: LeftOutLeftStaging})
-			return false
-		}
-		if run := trunk.Run; !trunk.Known || run == nil || len(run) > 1 && len(uppers[run[len(run)-2]]) > 1 {
-			left(number, LeftOut{Reason: LeftOutFactNotRead, Fact: LeftOutFactStack})
 			return false
 		}
 		ready[number] = true
@@ -169,7 +165,7 @@ func Build(in Input) Group {
 			closed = k > limit
 			for _, number := range unit {
 				decided[number] = true
-				group.Members = append(group.Members, memberOf(in, prs[number], trunks[number].Run))
+				group.Members = append(group.Members, memberOf(prs[number], trunks[number].Run))
 			}
 			return
 		}
@@ -206,27 +202,65 @@ func Build(in Input) Group {
 		}
 		place(unit)
 	}
+	group.Verdicts = omittedVerdicts(in, group, trunks)
 	return group
 }
 
-// memberOf is pr as a member of the group, on the layer below it in its run, with the person's
-// order land mode follows at its head.
-func memberOf(in Input, pr mergewindow.PullRequest, run []int) Member {
+// omittedVerdicts is the window's evidence for the group (Group.Verdicts). It covers each pull
+// request that in.EvidenceFor names, that the window read, and that g holds no row for. Where the
+// window judged the pull request, the evidence is its rendered verdict, whatever it is. The window
+// judges only its subjects, so it gives no verdict to a draft outside the queue or to a pull
+// request whose trunk is not the default branch; there the evidence is that snapshot fact. A
+// verdict with no line is no evidence, and a merge group's head is no pull request's. The result
+// is in number order, then head order. It names nothing of the pass that recorded it, so it
+// changes only when the window's own answer does (SameGroup).
+func omittedVerdicts(in Input, g Group, trunks map[int]mergewindow.Trunk) []WindowVerdict {
+	wanted := make(map[int]bool, len(in.EvidenceFor))
+	for _, number := range in.EvidenceFor {
+		wanted[number] = true
+	}
+	for _, m := range g.Members {
+		delete(wanted, m.Number)
+	}
+	for _, l := range g.LeftOut {
+		delete(wanted, l.Number)
+	}
+	var out []WindowVerdict
+	judged := map[int]bool{}
+	for _, h := range in.Evaluation.Heads {
+		for _, v := range h.PullRequests {
+			if v.Kind == mergewindow.MergeGroup {
+				continue
+			}
+			judged[v.Number] = true
+			if v.Line != "" && wanted[v.Number] {
+				out = append(out, WindowVerdict{Number: v.Number, Head: h.Head, Line: v.Line})
+			}
+		}
+	}
+	for _, p := range in.Snapshot.PullRequests {
+		if judged[p.Number] || !wanted[p.Number] {
+			continue
+		}
+		v := WindowVerdict{Number: p.Number, Head: p.Head, Fact: WindowFactUnjudged}
+		t := trunks[p.Number]
+		if p.Draft && !p.Queued {
+			v.Fact = WindowFactDraft
+		} else if t.Known && in.Snapshot.DefaultBranch != "" && t.Branch != in.Snapshot.DefaultBranch {
+			v.Fact, v.Trunk, v.DefaultBranch = WindowFactOtherTrunk, t.Branch, in.Snapshot.DefaultBranch
+		}
+		out = append(out, v)
+	}
+	slices.SortFunc(out, func(a, b WindowVerdict) int {
+		return cmp.Or(cmp.Compare(a.Number, b.Number), strings.Compare(a.Head, b.Head))
+	})
+	return out
+}
+
+func memberOf(pr mergewindow.PullRequest, run []int) Member {
 	m := Member{Number: pr.Number, Head: pr.Head, Rank: pr.Rank}
 	if len(run) > 1 {
 		m.Lower = run[len(run)-2]
-	}
-	if order, ok := in.PersonOrders[pr.Number]; ok && order.Head == pr.Head && in.Mode == ModeLand {
-		m.OrderLink = order.Link
-		for _, h := range in.Evaluation.Heads {
-			for _, v := range h.PullRequests {
-				if v.Number == pr.Number {
-					for _, holder := range v.Holders {
-						m.OrderHolders = append(m.OrderHolders, holder.Number)
-					}
-				}
-			}
-		}
 	}
 	return m
 }

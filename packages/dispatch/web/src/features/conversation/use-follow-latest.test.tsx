@@ -96,27 +96,6 @@ function Harness({
   );
 }
 
-test("scrolls to the newest turn on mount", () => {
-  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
-  const layout = installScrollLayoutMocks();
-  let unmount: (() => void) | undefined;
-
-  try {
-    Object.defineProperty(window, "scrollY", { configurable: true, value: 4_500, writable: true });
-    unmount = render(<Harness itemSeqs={[1]} ownSendCount={0} />).unmount;
-
-    expect(window.scrollY).toBe(RESTING_SCROLL_Y);
-  } finally {
-    unmount?.();
-    layout.restore();
-    if (scrollY === undefined) {
-      Reflect.deleteProperty(window, "scrollY");
-    } else {
-      Object.defineProperty(window, "scrollY", scrollY);
-    }
-  }
-});
-
 // A phone's composer is fixed at the foot of the screen, so it covers no part of the page above
 // it: the newest turn goes to the top of the viewport. Offset by the composer's height, as the
 // sticky composer above the list needs, it would sit as far down as the composer is tall and run

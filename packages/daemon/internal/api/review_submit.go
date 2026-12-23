@@ -62,9 +62,10 @@ type ReviewSubmitResponse struct {
 	Head     string `json:"head"`
 }
 
-// reviewSubmitCaller is the caller kind of the review submission's GitHub calls
-// (githubrate.WithCaller).
-const reviewSubmitCaller = "review_submit"
+// ReviewSubmitCaller is the caller kind of the review submission's GitHub calls
+// (githubrate.WithCaller), which the daemon's rate reading and its github_rate messages count its
+// calls on each installation by.
+const ReviewSubmitCaller = "review_submit"
 
 // githubReviewEvents is the event GitHub's create of a review takes for each event the route takes.
 var githubReviewEvents = map[record.ReviewEvent]string{
@@ -137,9 +138,9 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", "GitHub token source is unavailable")
 		return
 	}
-	ctx := githubrate.WithCaller(r.Context(), reviewSubmitCaller)
+	ctx := githubrate.WithCaller(r.Context(), ReviewSubmitCaller)
 	var c supervise.Claim
-	position, err := s.handoffPosition(ctx, grant.Issue, grant.Role, grant.Claim, nil, &c)
+	position, err := s.handoffPosition(ctx, grant.Issue, grant.Role, grant.Claim, nil, &c, false)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the position of a review submission", "issue", grant.Issue)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
@@ -362,7 +363,7 @@ func (s *server) reviewClient(ctx context.Context, submitted record.SubmittedRev
 		return githubrest.Client{}, "", err
 	}
 	repository := s.serving(recorded)
-	lease, err := s.tokens.Token(ctx, appauth.Review, repository.Owner(), []string{repository.Name()})
+	lease, err := s.tokens.Token(ctx, appauth.Review, repository.Owner())
 	if err != nil {
 		return githubrest.Client{}, "", fmt.Errorf("mint the review App token for %s: %w", repository, err)
 	}

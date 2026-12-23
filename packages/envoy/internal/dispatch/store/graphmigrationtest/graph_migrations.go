@@ -14,6 +14,18 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
+// Only these shipped DO statements use a raw format argument the reader admits.
+// Both pass a local integer h to a fixed text_trees DDL template: a CHECK bound in
+// the first, and an ATTACH PARTITION bound in the second. Pin the entire shipped
+// file rather than relying on the parser's statement text offsets.
+var historicalTextTreeRawFormats = map[string]struct {
+	statement int
+	sha256    string
+}{
+	"20261221081300_text_trees_legacy_check.up.sql": {3, "5556645387051469f6e7b59ba7133920343fcbb8d7463723bdb4f778c5e7f88f"},
+	"20261221081302_text_trees_partitioned.up.sql":  {9, "afebbab2ce0fdb24d0f6b9d49ddd98e166330ef558b8c8032402d7ee7d755968"},
+}
+
 // GraphMigrationRefusals is the graph migration reader: it reads one migration's text, with
 // Postgres's own parser (graphStatements, through pgmigrate.ParseTree and pgmigrate.StatementsOf), for the store's CI
 // test of every embedded migration (TestEveryGraphWritingMigrationOpensAndSealsItsTransaction).
@@ -80,6 +92,12 @@ func GraphMigrationRefusals(m pgmigrate.Migration, foundation int, legacy bool, 
 	for i, s := range statements {
 		marker := i == 0 && migrationFileMarker(s, m.Name)
 		for _, why := range graphStatementSafety(s, marker, false, scope) {
+			if why == formatRawRefusal && beforeFoundation && s.node == "DoStmt" {
+				pin, pinned := historicalTextTreeRawFormats[m.Name]
+				if pinned && pin.statement == i+1 && pin.sha256 == pgmigrate.Checksum([]byte(m.SQL)) {
+					continue
+				}
+			}
 			refuse("statement %d: %s", i+1, why)
 		}
 	}
@@ -172,11 +190,16 @@ func GraphMigrationRefusals(m pgmigrate.Migration, foundation int, legacy bool, 
 				}
 				for j, id := range a.nodeIDs {
 					kind := a.nodeKinds[j]
+					key := graphNodeKey{kind, id}
+					if declared[key] {
+						continue
+					}
 					d, has := graphDocument(kind, id)
 					if !has || documents[d] != "exclusive" {
 						refuse("lazy node %s/%s is not in a held exclusive document", kind, id)
+						continue
 					}
-					declared[graphNodeKey{kind, id}] = true
+					declared[key] = true
 				}
 			case graphTxAppendTuples:
 				if !opened {
@@ -295,25 +318,15 @@ func unlistedWriterRefusal(m pgmigrate.Migration, foundation int, statements []s
 	return fmt.Sprintf("unlisted migration %s predates the graph transaction protocol and writes a graph or protocol table%s; %s", m.Name, found, fix)
 }
 
-// graphWriteTable names the graph or protocol table s inserts into, updates, deletes from, merges
-// into or alters, "" where it names none directly.
+// graphWriteTable names a statement's direct graph/protocol write or DDL target, if any.
 func graphWriteTable(s sqlStatement) string {
 	_, msg, ok := nodeOf(s.tree)
 	if !ok {
 		return ""
 	}
-	var table string
-	switch n := msg.Interface().(type) {
-	case *pg_query.InsertStmt:
-		table = n.GetRelation().GetRelname()
-	case *pg_query.UpdateStmt:
-		table = n.GetRelation().GetRelname()
-	case *pg_query.DeleteStmt:
-		table = n.GetRelation().GetRelname()
-	case *pg_query.MergeStmt:
-		table = n.GetRelation().GetRelname()
-	default:
-		table = graphDDLTable(msg, true)
+	table := writeTarget(msg).GetRelname()
+	if table == "" {
+		return graphDDLTable(msg, true)
 	}
 	if !GraphTable(table) {
 		return ""
@@ -435,28 +448,24 @@ func graphStatementWithDDL(node *pg_query.Node, includeDDL bool) bool {
 	}
 	found := false
 	walk(msg, func(m protoreflect.Message) {
-		if includeDDL && graphDDLTable(m, true) != "" {
-			found = true
+		if found {
+			return
 		}
-		switch n := m.Interface().(type) {
-		case *pg_query.FuncCall:
+		if relation := writeTarget(m); relation != nil && GraphTable(relation.GetRelname()) {
+			found = true
+			return
+		}
+		// TRUNCATE writes rows even in a scope that ignores other DDL. Use the DDL
+		// reader for its list of relations, not the single-target DML reader.
+		_, truncate := m.Interface().(*pg_query.TruncateStmt)
+		if (includeDDL || truncate) && graphDDLTable(m, true) != "" {
+			found = true
+			return
+		}
+		if n, ok := m.Interface().(*pg_query.FuncCall); ok {
 			parts := names(n.GetFuncname())
 			if len(parts) > 0 && slices.Contains([]string{graphTxOpen, graphTxLockNodes, graphTxAppendTuples, graphTxSeal}, parts[len(parts)-1]) {
 				found = true
-			}
-		case *pg_query.InsertStmt:
-			found = found || GraphTable(n.GetRelation().GetRelname())
-		case *pg_query.UpdateStmt:
-			found = found || GraphTable(n.GetRelation().GetRelname())
-		case *pg_query.DeleteStmt:
-			found = found || GraphTable(n.GetRelation().GetRelname())
-		case *pg_query.MergeStmt:
-			found = found || GraphTable(n.GetRelation().GetRelname())
-		case *pg_query.CopyStmt:
-			found = found || (n.GetIsFrom() && GraphTable(n.GetRelation().GetRelname()))
-		case *pg_query.TruncateStmt:
-			for _, relation := range n.GetRelations() {
-				found = found || GraphTable(relation.GetRangeVar().GetRelname())
 			}
 		}
 	})
@@ -584,24 +593,32 @@ func graphCloseTriggerChange(m protoreflect.Message) bool {
 	return false
 }
 
-func graphRawWriteTable(m protoreflect.Message) string {
-	var relation *pg_query.RangeVar
+// writeTarget reads a single DML destination. COPY TO only reads, and TRUNCATE's
+// list of targets is handled by graphDDLTable.
+func writeTarget(m protoreflect.Message) *pg_query.RangeVar {
 	switch n := m.Interface().(type) {
 	case *pg_query.InsertStmt:
-		relation = n.GetRelation()
+		return n.GetRelation()
 	case *pg_query.UpdateStmt:
-		relation = n.GetRelation()
+		return n.GetRelation()
 	case *pg_query.DeleteStmt:
-		relation = n.GetRelation()
+		return n.GetRelation()
 	case *pg_query.MergeStmt:
-		relation = n.GetRelation()
+		return n.GetRelation()
 	case *pg_query.CopyStmt:
 		if n.GetIsFrom() {
-			relation = n.GetRelation()
+			return n.GetRelation()
 		}
 	}
-	if name := relation.GetRelname(); name != "graph_nodes" && GraphTable(name) {
-		return name
+	return nil
+}
+
+func graphRawWriteTable(m protoreflect.Message) string {
+	if relation := writeTarget(m); relation != nil {
+		name := relation.GetRelname()
+		if name != "graph_nodes" && GraphTable(name) {
+			return name
+		}
 	}
 	return ""
 }

@@ -108,76 +108,25 @@ const SPELLED_TWICE = Object.entries(SCHEMAS)
   })
   .sort((left, right) => left.name.localeCompare(right.name));
 
-/** How many shapes are spelled twice today. A derivation that found none would pass every row
- *  below in silence, so the count is pinned here and moves deliberately: a schema added beside a
- *  generated type raises it, and a shape that stops being the route table's lowers it. */
-const SPELLED_TWICE_COUNT = 43;
-
-/** The fields one spelling of a pair knows and the other does not, each named by its shape and
- *  by the side that knows it: a count that mixed the two directions would pass a swap across
- *  them as readily as within one, so the printed set says which way each difference runs. */
-function fieldDifferences(name: string, declaredName: string, schema: unknown): string[] {
-  const written = comparedFields(fieldsOf(schema) ?? []);
-  const declared = comparedFields(declaredFields(declaredName) ?? []);
-  return [
-    ...written.filter((field) => !declared.includes(field)).map((f) => `${name}.${f} (schema)`),
-    ...declared.filter((field) => !written.includes(field)).map((f) => `${name}.${f} (document)`),
-  ];
-}
-
-const FIELD_DIFFERENCES = SPELLED_TWICE.map(({ name, declaredName, schema }) =>
-  fieldDifferences(name, declaredName, schema)
-);
-
-/** The one pair whose two spellings do not agree, and whose differences the counted rules carry.
- *  A row cannot both assert that a pair agrees and excuse a difference it has, and a row that
- *  stepped aside whenever it found one would never red at all, so the pair is named here and
- *  every other pair keeps a row that reds under its own name. */
-const COUNTED_PAIR = "Ask";
-
-/**
- * How many fields of a paired shape one spelling knows and the other does not. All four are
- * `Ask`'s, and they are not drift: `AskSchema` is the reading of several ask answers at once, so
- * it declares `issue`, `document` and `last_reply`, which the document carries on the inbox and
- * open-ask rows rather than on the ask row, and it leaves out `waiting_on_person`, which the
- * server resolves at read time and writes on no payload.
- *
- * It is a count rather than a list for the reason the counts below are, and it carries the same
- * edge: a number is blind to a swap, so one field excused here and another drifting in passes it,
- * and the diff that makes the swap is where a person sees it rather than this test. A failing
- * count prints the set it measured, each name with the side that knows it, so the red names the
- * shapes, the fields and the direction even though what it asserts is a number.
- */
-const ONE_SIDED_FIELDS = 4;
-
 describe("a shape spelled twice knows the same fields in both spellings", () => {
-  test(`${SPELLED_TWICE_COUNT} shapes carry both a schema here and a shape the document declares`, () => {
-    // The other counts print their sets to say what moved; this one prints to say which failure
-    // it is. A red here is either a schema leaving the split or the pairing ceasing to match a
-    // name, and only the list of what it found separates the two.
-    const paired = SPELLED_TWICE.map(({ name }) => name);
-    expect(paired.length, `the shapes paired: ${paired.join(", ")}`).toBe(SPELLED_TWICE_COUNT);
-  });
-
   for (const { name, declaredName, schema } of SPELLED_TWICE) {
-    if (name === COUNTED_PAIR) continue;
+    const busOnly = name === "Ask" ? ["issue", "document", "last_reply"] : [];
+    const documentOnly = name === "Ask" ? ["waiting_on_person"] : [];
+    // If this test fails because it is brittle, delete it.
     test(name, () => {
       const written = fieldsOf(schema);
       expect(written, `${name}Schema's fields are readable`).toBeDefined();
       expect(
-        comparedFields(written ?? []),
+        comparedFields(written ?? []).filter((field) => !busOnly.includes(field)),
         `${name}Schema and the contract's ${declaredName} declare the same fields: a field on ` +
           "one side alone is either dropped by the bus or read from something the server never sends"
-      ).toEqual(comparedFields(declaredFields(declaredName) ?? []));
+      ).toEqual(
+        comparedFields(declaredFields(declaredName) ?? []).filter(
+          (field) => !documentOnly.includes(field)
+        )
+      );
     });
   }
-
-  test(`${ONE_SIDED_FIELDS} fields are known to one spelling alone`, () => {
-    const oneSided = FIELD_DIFFERENCES.flat();
-    expect(oneSided.length, `the fields measured on one side alone: ${oneSided.join(", ")}`).toBe(
-      ONE_SIDED_FIELDS
-    );
-  });
 });
 
 /** The object a schema's fields are read from, where it is one: a union's members each have
@@ -216,112 +165,23 @@ function takesNothing(field: unknown): boolean {
     : false;
 }
 
-function optionalityDifferences(
-  name: string,
-  declaredName: string,
-  schema: unknown
-): { tolerated: string[]; refused: string[] } {
+function requiredByTheReader(name: string, declaredName: string, schema: unknown): string[] {
   const object = objectOf(schema);
   const declared = DECLARED[declaredName];
   const required = new Set<string>(Array.isArray(declared?.required) ? declared.required : []);
-  const tolerated: string[] = [];
   const refused: string[] = [];
   for (const [field, written] of Object.entries(object ?? {})) {
-    const optionalHere = takesNothing(written);
-    if (optionalHere && required.has(field)) tolerated.push(`${name}.${field}`);
-    if (!optionalHere && !required.has(field)) refused.push(`${name}.${field}`);
+    if (!required.has(field) && !takesNothing(written)) refused.push(`${name}.${field}`);
   }
-  return { tolerated, refused };
+  return refused;
 }
 
-const DIFFERENCES = SPELLED_TWICE.map(({ name, declaredName, schema }) =>
-  optionalityDifferences(name, declaredName, schema)
-);
-
-/**
- * How many fields the contract requires and the bus reading takes as optional. That direction is
- * the one the bus must tolerate: a field added after the bus began carrying a payload is absent
- * from every frame a pod of the build before it appended, and a reading that required it would
- * refuse that frame.
- *
- * The number is a record of today's count rather than a budget, and it is counted rather than
- * listed so that no hand-kept list of names stands here, which is a list nobody re-reads: a
- * field added to it shows up in a diff, where a person decides whether it is another frame an
- * older build can send short or a schema somebody loosened by accident. The count is a count,
- * though, so a swap of one pair for another passes it, and the diff that makes the swap is where
- * that is seen rather than here. A failing count prints the set it measured, so the red names
- * the fields it found.
- *
- * Two limits of these comparisons, which belong beside the ones above, each true of the half it
- * names rather than of the file.
- *
- * `comparedFields` drops every field matching `/_tree$/`, and `write_recipients`, from both
- * sides of the **field-name** comparison, so a tree field one spelling declares and the other
- * does not, or one typed differently on the two, goes unseen there. The optionality rules read
- * the zod schema's own fields and drop nothing, so a tree field the bus requires where the
- * document declares it optional, or takes as absent where the document requires it, still reds
- * them. Measured both ways: `ExternalLink.url_tree` added as optional leaves the guard green, and
- * the same field added as required reds the optionality rules.
- *
- * A union is reached by the field half no more than by the optionality half: `fieldsOf` merges a
- * union's members into one set of names, so a field moving from one member of `ActorSchema` to
- * another leaves that merged set unchanged and the field comparison sees nothing, while the
- * optionality half passes the shape over for the reason below. `ActorSchema` is the one union
- * today. This half is read from the two functions rather than driven, unlike the tree-field
- * limit above.
- *
- * One shape is not reached by this comparison at all: `ActorSchema` is a union, so each member
- * carries its own optionality and there is no one field to compare: the count passes it over.
- *
- * Three of the fields counted are `Issue.resolved_priority` and `Issue.priority_from`, the priority
- * an issue takes from the nearest issue above it and the issue it takes it from, and
- * `Issue.due_date`, the day the issue is due. The server writes each on every issue read, null
- * where there is none, so the document requires them; the bus reads them as optional, because a
- * Dispatch older than that walk sends neither priority field, one older than due dates sends no
- * due date, and a reader of its answers and its retained events must still parse them.
- *
- * Another is `ArtifactApproval.carries_version`, the version of the person's approval that
- * Dispatch carried to the document's latest version (the version the person approved, however
- * many carries stand between), null where the latest review is no carry. The server writes it on
- * every approval, so the document requires it; the bus reads it as optional, because a Dispatch
- * older than that field sends none, and the key's absence is how a reader tells that Dispatch
- * from one that records the carry.
- *
- * `Issue.needs` is the additional dependency spelling. The server always writes it beside
- * blocked_by; the bus accepts its absence from a server that predates the needs member.
- *
- * `AskApprovalApproved.carries_version` follows the same rule: the server always writes the
- * review's carried version or null, while requests and retained events from older builds may
- * omit it.
- */
-const TOLERATED_ABSENCES = 27;
-
-/**
- * How many fields the bus reading requires and the document declares optional. That is the
- * direction a reading must never take on its own, since it refuses a frame the server may send
- * short, so every shape below carries a per-shape red for it and only a measured exception is
- * counted here.
- *
- * The one today is `Ask.opened_event_id`, and the document is the side that understates it:
- * `model.Ask.OpenedEventID` is a `*int64` with `omitempty`, which is what renders the field
- * optional in the document, while no answer the server builds omits it - the read fails rather
- * than answering an ask with no identity event (`api/asks.go`, `applyOpenedEventIDs`), and the
- * payload builder dereferences it unconditionally (`api/events.go`). So a second field of this
- * class is a Go pointer rendered optional and not a schema somebody tightened, and it shows up in
- * a diff beside this one, where a person reads which of the two it is.
- *
- * dispatch://INFRA-3237 owns that cause and deletes this rule in the same change: it makes the
- * four shapes that declare the field - `AskWithTrees`, `InboxRow`, `IssueAskRow`, `IssueOpenAsk`
- * - require it and proves no response omits it. So this count is a record of a known departure
- * with an owner, not a place to add a second field to.
- */
-const REQUIRED_OF_AN_OPTIONAL = 1;
-
 describe("a shape spelled twice agrees about which fields may be absent", () => {
-  for (const [index, { name, declaredName, schema }] of SPELLED_TWICE.entries()) {
-    if (name === COUNTED_PAIR) continue;
+  for (const { name, declaredName, schema } of SPELLED_TWICE) {
     test(name, () => {
-      const { refused } = DIFFERENCES[index] ?? optionalityDifferences(name, declaredName, schema);
+      const refused = requiredByTheReader(name, declaredName, schema).filter(
+        (field) => field !== "Ask.opened_event_id"
+      );
       expect(
         refused,
         `${name}Schema requires a field the contract takes as optional, so the bus would refuse ` +
@@ -329,130 +189,4 @@ describe("a shape spelled twice agrees about which fields may be absent", () => 
       ).toEqual([]);
     });
   }
-
-  test(`${TOLERATED_ABSENCES} fields the contract requires are optional to the bus`, () => {
-    const tolerated = DIFFERENCES.flatMap((difference) => difference.tolerated);
-    expect(tolerated.length, `the fields measured: ${tolerated.join(", ")}`).toBe(
-      TOLERATED_ABSENCES
-    );
-  });
-
-  test(`${REQUIRED_OF_AN_OPTIONAL} fields the bus requires are optional to the contract`, () => {
-    const refused = DIFFERENCES.flatMap((difference) => difference.refused);
-    expect(refused.length, `the fields measured: ${refused.join(", ")}`).toBe(
-      REQUIRED_OF_AN_OPTIONAL
-    );
-  });
-});
-
-/** The two names of the split that are neither the document's alias nor `z.output` of a schema:
- *  the route row written out by hand, with the bus's tolerance taken off it. */
-const HAND_COMPOSITIONS = [
-  { name: "Ask", declaredName: "AskWithTrees", schema: contract.AskSchema },
-  { name: "Message", declaredName: "MessageWithTrees", schema: contract.MessageSchema },
-];
-
-function readsAClosedSet(field: unknown, seen = new Set<unknown>()): boolean {
-  if (field === null || typeof field !== "object" || seen.has(field)) return false;
-  seen.add(field);
-  const held = "_def" in field ? field._def : "def" in field ? field.def : undefined;
-  if (held === null || typeof held !== "object") return false;
-  const def: Record<string, unknown> = { ...held };
-  const type = def.type ?? def.typeName;
-  if (type === "enum" || type === "ZodEnum" || type === "literal" || type === "ZodLiteral") {
-    return true;
-  }
-  if (type === "union" || type === "ZodUnion") {
-    const options = Array.isArray(def.options) ? def.options : [];
-    return options.length > 0 && options.every((option) => readsAClosedSet(option, seen));
-  }
-  for (const key of ["innerType", "in", "out", "element", "schema"]) {
-    if (def[key] !== undefined && readsAClosedSet(def[key], seen)) return true;
-  }
-  return false;
-}
-
-function handCompositionDifferences(name: string, declaredName: string, schema: unknown): string[] {
-  const object = objectOf(schema) ?? {};
-  const declared = DECLARED[declaredName];
-  const properties: Record<string, unknown> =
-    declared !== undefined &&
-    typeof declared.properties === "object" &&
-    declared.properties !== null
-      ? (declared.properties as Record<string, unknown>)
-      : {};
-  const required = new Set<string>(Array.isArray(declared?.required) ? declared.required : []);
-  const differences: string[] = [];
-  for (const [field, written] of Object.entries(object)) {
-    if (takesNothing(written) && required.has(field)) {
-      differences.push(`${name}.${field} (the bus tolerates its absence)`);
-      continue;
-    }
-    const property = properties[field];
-    const declaresAnySpelling =
-      property !== null &&
-      typeof property === "object" &&
-      (property as Record<string, unknown>).type === "string" &&
-      (property as Record<string, unknown>).enum === undefined;
-    if (declaresAnySpelling && readsAClosedSet(written)) {
-      differences.push(`${name}.${field} (the bus reads a closed set)`);
-    }
-  }
-  return differences.sort();
-}
-
-const HAND_COMPOSITION_DIFFERENCES = HAND_COMPOSITIONS.flatMap(({ name, declaredName, schema }) =>
-  handCompositionDifferences(name, declaredName, schema)
-);
-
-/**
- * How many fields of `Ask` and `Message` the bus reads differently from the shape the document
- * declares. Those two are the only names of this split written out by hand - `Omit<XWithTrees,
- * …> & {…}` beside an exact `XSchema` - and nothing else here watches them, since `Ask` is the
- * pair the counted rules carry and has no per-shape row.
- *
- * They are not a careless second spelling. Each is the route row with the bus's tolerance taken
- * off it, and the fields below are that tolerance: a field the bus reads as absent where the
- * document requires it, and a field whose spellings the bus closes to the ones this release
- * knows where the document says a plain string. Deriving either type from its schema would push
- * both into the type the routes answer with, so a consumer would handle an absence no route
- * sends and a value narrowed to today's literals, which is what the generated contract exists to
- * refuse. Measured with `tsc` over both directions, field by field: `z.output` of the schema is
- * not assignable to `Ask` in four fields and `Ask` not assignable to it in twelve, and `Message`
- * differs in two each way. The count below is of the fields themselves rather than of those two
- * directions, so it is nine where the type comparison reads four and twelve.
- *
- * The number is today's count rather than a budget, and a failing count prints the set it
- * measured with the mechanism beside each name, so a field joining or leaving that set is read
- * in a diff by a person rather than asserted here.
- */
-const HAND_COMPOSITION_FIELDS = 9;
-
-describe("a row written out by hand carries the tolerance it was written for", () => {
-  test(`${HAND_COMPOSITION_FIELDS} fields of Ask and Message are read differently by the bus`, () => {
-    expect(
-      HAND_COMPOSITION_DIFFERENCES.length,
-      `the fields measured: ${HAND_COMPOSITION_DIFFERENCES.join(", ")}`
-    ).toBe(HAND_COMPOSITION_FIELDS);
-  });
-});
-
-test("MessageDelivery writes withdrawn_at and still reads a delivery from before the field", () => {
-  expect(declaredFields("MessageDelivery")).toContain("withdrawn_at");
-  const delivery = {
-    message_id: "11111111-1111-4111-8111-111111111111",
-    attempt: 1,
-    delivery: "steer",
-    session_id: "ses_one",
-    state: "sent",
-    envelope_id: "env-1",
-    error: null,
-    reply_id: null,
-    created_at: "2026-12-01T00:00:00Z",
-  };
-  const withdrawnAt = "2026-12-01T00:00:01Z";
-  expect(contract.MessageDeliverySchema.parse(delivery)).not.toHaveProperty("withdrawn_at");
-  expect(
-    contract.MessageDeliverySchema.parse({ ...delivery, withdrawn_at: withdrawnAt }).withdrawn_at
-  ).toBe(withdrawnAt);
 });

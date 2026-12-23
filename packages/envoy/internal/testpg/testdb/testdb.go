@@ -69,11 +69,6 @@ func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix str
 	adminURL = WithConnectDeadline(t, adminURL)
 	server, err := url.Parse(adminURL)
 	if err != nil {
-		// WithConnectDeadline already parsed adminURL, failing the test on a URL that does not
-		// parse, so this parse of the URL it returned does not fail. Were it to, no part of it is
-		// printed: url.Parse's error quotes the URL, and even the error it wraps can (an invalid
-		// port's quotes what follows the authority's last colon, which for a password holding an
-		// unescaped '#', '/' or '?' is the password's first part).
 		t.Fatal("the admin URL of the Postgres server does not parse")
 	}
 	name, err := NewDatabaseName(prefix)
@@ -86,8 +81,6 @@ func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix str
 	}
 	conn := acquireAdmin(t, pool, adminURL, server.Host, name)
 	defer conn.release()
-	// A copy of the source's files: created the default way, through the write-ahead log, an empty
-	// database costs 4.4 MB of log (docs/testing.md, "A database a Go test creates").
 	adminExec(t, conn.Conn, server.Host, "create database "+pgx.Identifier{name}.Sanitize()+from+" strategy file_copy")
 	t.Cleanup(func() {
 		ctx, cancel := DropContext(t)
@@ -129,16 +122,11 @@ func Drop(ctx context.Context, conn *pgx.Conn, name string) error {
 	const terminate = "select pg_terminate_backend(pid) from pg_stat_activity" +
 		" where datname = $1 and backend_type = 'client backend' and pid <> pg_backend_pid()"
 	statement := dropStatement(name)
-	// refused is the last drop Postgres answered with objectInUse, backends what the read after it
-	// found still in the database, and attempts the attempts begun: what Drop's error names once
-	// ctx ends.
 	var (
 		refused  error
 		backends = "not read"
 		attempts int
 	)
-	// failed is the error of the statement what, which failed with err: dropGaveUp's where ctx
-	// ended while a refused drop was being tried again, and the statement's own otherwise.
 	failed := func(what string, err error) error {
 		if refused != nil && ctx.Err() != nil {
 			return dropGaveUp(ctx.Err(), refused, attempts, name, backends)
@@ -172,25 +160,14 @@ func Drop(ctx context.Context, conn *pgx.Conn, name string) error {
 	}
 }
 
-// dropStatement is the statement Drop drops name with. A test finds Drop's backend by this text
-// in pg_stat_activity, so it takes the text from here rather than keeping a copy.
 func dropStatement(name string) string {
 	return "drop database if exists " + pgx.Identifier{name}.Sanitize()
 }
 
-// objectInUse is Postgres's SQLSTATE 55006 (object_in_use), which a plain drop answers when a
-// session of the database has not exited within the 5 s the drop waits for it.
 const objectInUse = "55006"
 
-// dropPause is how long Drop waits after a drop Postgres answered with objectInUse before its next
-// attempt: the pause of the daemon's testdb.Drop, short beside the 5 s the refused drop has
-// already waited.
 const dropPause = 250 * time.Millisecond
 
-// holdingBackends names the backends still in the database name, other than conn's own, by pid,
-// type, user, state and wait event, for Drop's error once its context ends. It prints no
-// statement's text, which can hold a role's password. It answers "" where the read fails, so Drop
-// keeps what the last read that succeeded found rather than a cut read's error.
 func holdingBackends(ctx context.Context, conn *pgx.Conn, name string) string {
 	var backends string
 	if err := conn.QueryRow(ctx, `select coalesce(string_agg(
@@ -204,9 +181,6 @@ func holdingBackends(ctx context.Context, conn *pgx.Conn, name string) string {
 	return backends
 }
 
-// dropGaveUp is Drop's error once ctx ended (cause) while a drop Postgres answered with
-// objectInUse was being tried again: it names the database, the attempts that ran, the last
-// refusal and the backends the last read after a refusal found in the database.
 func dropGaveUp(cause, refused error, attempts int, name, backends string) error {
 	return fmt.Errorf("gave up dropping database %q after %d attempt(s) as its context ended (%w); the last drop answered: %w; backends still in the database: %s",
 		name, attempts, cause, refused, backends)
@@ -241,7 +215,7 @@ func DropContext(t testing.TB) (context.Context, context.CancelFunc) {
 // package's time. The setting is the database's, so it reaches every pool and process a test opens
 // there, and it goes with the database: no setting of the server changes. A clone does not copy
 // its template's settings, so every database takes it when it is made, a template included, so a
-// migration runs as production's does too (docs/testing.md, "A database a Go test creates").
+// migration runs as production's does too (docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates").
 //
 // name is the database's name as Postgres holds it: the statement quotes it, so a capital in it
 // names that database rather than its lowercase form.
@@ -281,8 +255,6 @@ func DatabaseURL(server url.URL, database string, set ...string) string {
 	return server.String()
 }
 
-// otherPairs is the pairs of rawQuery but those whose key, unescaped, is one of names: every other
-// pair kept byte for byte and in its order, an empty pair dropped (DatabaseURL says why).
 func otherPairs(rawQuery string, names ...string) []string {
 	var kept []string
 	for _, pair := range strings.Split(rawQuery, "&") {
@@ -337,7 +309,6 @@ func WithConnectDeadline(t testing.TB, databaseURL string) string {
 func WithConnectEnd(databaseURL string, end time.Time, bounded bool) (string, error) {
 	parsed, err := url.Parse(databaseURL)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		return "", errors.New("the URL of the test database does not parse")
 	}
 	parsed.RawQuery = strings.Join(append(otherPairs(parsed.RawQuery, "connect_timeout"), "connect_timeout="+connectTimeout(end, bounded)), "&")
@@ -357,8 +328,6 @@ func ServerKey(adminURL string) string {
 	return parsed.String()
 }
 
-// connectTimeout is the connect_timeout WithConnectEnd sets for end, in whole seconds
-// (TimeoutUntil), and NoDeadlineConnectTimeout without bounded.
 func connectTimeout(end time.Time, bounded bool) string {
 	if !bounded {
 		return strconv.FormatInt(int64(NoDeadlineConnectTimeout/time.Second), 10)
@@ -426,8 +395,6 @@ func OpenAdminPool(adminURL string) (*AdminPool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the admin URL does not parse")
 	}
-	// Leave the dialer unbounded until BeforeConnect sets the timeout for the whole
-	// connection attempt. Otherwise ParseConfig can shorten the dial via PGCONNECT_TIMEOUT.
 	server.RawQuery = strings.Join(append(otherPairs(server.RawQuery, "connect_timeout"), "connect_timeout=0"), "&")
 	config, err := pgxpool.ParseConfig(server.String())
 	if err != nil {
@@ -436,8 +403,6 @@ func OpenAdminPool(adminURL string) (*AdminPool, error) {
 	config.MaxConns = 4
 	config.MinConns, config.MinIdleConns = 0, 0
 	config.BeforeConnect = func(ctx context.Context, conn *pgx.ConnConfig) error {
-		// pgxpool may keep opening a connection after Acquire returns. Pass the end as a
-		// context value so the constructor can read it even after cancellation is detached.
 		conn.ConnectTimeout = NoDeadlineConnectTimeout
 		if end, ok := ctx.Value(adminConnectEndKey{}).(time.Time); ok {
 			conn.ConnectTimeout = TimeoutUntil(end)
@@ -498,8 +463,6 @@ func acquireAdmin(t testing.TB, pool *pgxpool.Pool, adminURL, host, name string)
 	return adminConn{Conn: conn}
 }
 
-// Neither create database nor drop database may run inside a transaction or against the database
-// it names. Use the host in errors instead of the URL, which carries a credential.
 func adminExec(t testing.TB, conn *pgx.Conn, host, statement string) {
 	t.Helper()
 	if _, err := conn.Exec(context.Background(), statement); err != nil {

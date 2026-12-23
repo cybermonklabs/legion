@@ -9,9 +9,9 @@ import (
 
 // testing keeps a finished parallel test's *T in its parent's list until the parent ends.
 // common.runCleanup shortens the cleanup slice without clearing its backing array.
+//
+//nolint:paralleltest // it calls runtime.GC, which the whole process shares, and counts what each collection leaves of the lifecycles' servers.
 func TestAFinishedParallelTestsServerIsReleased(t *testing.T) {
-	// Not parallel: it calls runtime.GC, which the whole process shares, and counts what each
-	// collection leaves of the lifecycles' servers.
 	const lifecycles = 20
 	refs := make([]weak.Pointer[server], lifecycles)
 	// Each lifecycle's parent, kept to the end as testing keeps a finished parallel test's parent.

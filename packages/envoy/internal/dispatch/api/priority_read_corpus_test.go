@@ -7,12 +7,15 @@ import (
 	_ "embed"
 	"fmt"
 	"math"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,19 +26,23 @@ import (
 // built, and what it is held to: the corpus of
 // TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan,
 // TestThePrioritiesReadKeepsItsPlansWithAProjectNamed,
-// TestThePrioritiesReadAnswersAsTheMergeBaseAnswers and
-// TestThePrioritiesReadWalksIssuesOnceOnTheCorpus. It is a file of its own for the reason
+// TestThePrioritiesReadWalksIssuesOnceOnTheCorpus,
+// TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns,
+// TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill and
+// TestAnAppendWaitsAtMostOneFillBatchWithThePairStored. It is a file of its own for the reason
 // priority_speed_seed_test.go is: none of it is a reading.
 //
 // The projects and their first issues are written here, by COPY (priority_fixture_test.go); every
 // other row by testdata/priorities-read-corpus.sql, which takes production's shape as production
 // answered it, and whose header says what it holds, what it could not reach and why. Nothing is
-// drawn at random, so every run builds the same database. The seed is some 780,000 events and
-// an issues table of production's width, heavy work for a pod, so these tests carry
-// `//go:build !race` and run in build Jobs and in api_pg_stat_test, on the Postgres of its own that
-// preloads pg_stat_statements (//bazel/postgres:server_pg_stat). The triggers of priority_members
-// keep it through the file's writes, and the fill of priority_members runs after them, so the read
-// reads the stored membership over the corpus as it does over a filled deployment.
+// drawn at random, so every run builds the same database. The issue rows and membership have
+// production's shape. Ordinary tests use short, consecutive histories. Explicit timing runs
+// (DISPATCH_BENCH_TIMING or DISPATCH_APPEND_COST=1) write the full event history instead.
+// api_pg_stat_test builds the corpus once on Postgres with pg_stat_statements preloaded. The
+// optional append measurement (api_norace_test) builds its own copy.
+// The triggers of priority_members keep it through the file's writes, and the fill of
+// priority_members runs after them, so the read reads the stored membership over the corpus as it
+// does over a filled deployment.
 
 //go:embed testdata/priorities-read-corpus.sql
 var prioritiesReadCorpusSQL string
@@ -114,20 +121,23 @@ const (
 	readCorpusBacklogPairs   = 225
 )
 
-// readCorpus is the corpus as the four tests address it: its database, whose every connection
+// readCorpus is the corpus as the tests address it: its database, whose every connection
 // runs with JIT off (withJITOff), and the counts its first line reports.
 type readCorpus struct {
 	database *store.Store
 	census   readCorpusCensus
 }
 
-// readCorpusTemplate is the key of the template the corpus is built in (storetest.OpenFrom).
+// readCorpusTemplate names the filled template for this fixture.
 const readCorpusTemplate = "the priorities read's corpus of production's counts (buildPrioritiesReadCorpus)"
+
+func prioritiesReadFullHistory() bool {
+	return os.Getenv(benchtime.TimingEnv) != "" || os.Getenv(appendCostEnv) == "1"
+}
 
 // readCorpusBuilt is the template's census, read once when buildPrioritiesReadCorpus builds it.
 // Every clone holds the template's rows, so it is every clone's census until a test writes its
-// own; storetest.OpenFrom builds the template inside a sync.Once, which every caller passes
-// before it reads this.
+// own; OpenFilled builds the template once, before any clone reads this census.
 var readCorpusBuilt readCorpusCensus
 
 // seedPrioritiesReadCorpus is a database of its own holding the corpus, a clone of a template
@@ -138,34 +148,19 @@ var readCorpusBuilt readCorpusCensus
 // the template's would; what a test writes stays in its clone.
 func seedPrioritiesReadCorpus(t *testing.T) readCorpus {
 	t.Helper()
-	database := storetest.OpenFrom(t, readCorpusTemplate, func(databaseURL string) error {
-		return buildPrioritiesReadCorpus(t, databaseURL)
+	database := storetest.OpenFilled(t, storetest.Filled{
+		Key: readCorpusTemplate,
+		Fill: func(ctx context.Context, database *store.Store) error {
+			return buildPrioritiesReadCorpus(t, ctx, database)
+		},
 	})
 	return readCorpus{database: withJITOff(t, database), census: readCorpusBuilt}
 }
 
-// buildPrioritiesReadCorpus migrates the template databaseURL names with this tree's runner,
-// writes the corpus, fills the newest-event pair of the issues it wrote by COPY by running
-// 20261125144002's file as the runner applies it (fillNewestEventPairs), runs the fill of
-// priority_members (fillPriorityMembers), so the corpus stands as a deployment does once this
-// release has migrated it and its boot has filled it, settles it (settleSpeedCorpus) and reads
-// its counts into readCorpusBuilt. It closes its pool before it returns, as storetest.OpenFrom
-// requires of a template.
-func buildPrioritiesReadCorpus(t *testing.T, databaseURL string) error {
+// buildPrioritiesReadCorpus seeds an already migrated and indexed template. It fills the
+// newest-event pairs and priority memberships, then collects the planner statistics and census.
+func buildPrioritiesReadCorpus(t *testing.T, ctx context.Context, database *store.Store) error {
 	t.Helper()
-	ctx := context.Background()
-	database, err := store.Open(ctx, databaseURL)
-	if err != nil {
-		return fmt.Errorf("open the corpus's template: %w", err)
-	}
-	defer database.Pool.Close()
-	if err := database.Migrate(ctx); err != nil {
-		return fmt.Errorf("migrate the corpus's template: %w", err)
-	}
-	// As a boot does after its migrations on a table this small (store.BuildSearchIndexes).
-	if _, err := database.BuildSearchIndexes(ctx); err != nil {
-		return fmt.Errorf("build the search indexes on the corpus's template: %w", err)
-	}
 	at := time.Now().UTC().Add(-62 * 24 * time.Hour).Truncate(time.Second)
 	projectRows := make([][]any, 0, len(readCorpusProjects)+len(readCorpusEmptyProjects))
 	issueRows := make([][]any, 0, len(readCorpusProjects))
@@ -197,10 +192,11 @@ func buildPrioritiesReadCorpus(t *testing.T, databaseURL string) error {
 	}
 	began := time.Now()
 	if _, err := connection.Exec(ctx,
-		`select set_config('priorities_read_corpus.projects', $1, false)`,
-		strings.Join(readCorpusProjects, ",")); err != nil {
+		`select set_config('priorities_read_corpus.projects', $1, false),
+		        set_config('priorities_read_corpus.full_history', $2, false)`,
+		strings.Join(readCorpusProjects, ","), strconv.FormatBool(prioritiesReadFullHistory())); err != nil {
 		connection.Release()
-		return fmt.Errorf("name the corpus's projects: %w", err)
+		return fmt.Errorf("configure the priorities corpus: %w", err)
 	}
 	if _, err := connection.Exec(ctx, prioritiesReadCorpusSQL); err != nil {
 		connection.Release()
@@ -329,8 +325,6 @@ func (c readCorpusCensus) hold(t *testing.T) {
 		{"parked issues that advance a priority", c.parked, readCorpusParked},
 		{"open issues in flight under no priority", c.unplaced, readCorpusUnplaced},
 		{"relations' own issues open in backlog or icebox", c.backlogSeeds, readCorpusBacklogSeeds},
-		{"events per issue at the median", c.eventsMedian, readCorpusEventsMedian},
-		{"events per issue on average, rounded", int(math.Round(c.eventsMean)), readCorpusEventsMean},
 		{"issues whose newest-event pair the fill wrote", c.filled, len(readCorpusProjects)},
 		{"issues whose events do not rise in created_at with seq", c.unordered, 0},
 		{"issues whose last_seq is not their newest seq", c.lastSeqOff, 0},
@@ -354,8 +348,14 @@ func (c readCorpusCensus) hold(t *testing.T) {
 			faults = append(faults, fmt.Sprintf("%.0f %s, want at least %.0f", least.got, least.what, least.want))
 		}
 	}
-	if c.eventsMost > readCorpusEventsMost {
-		faults = append(faults, fmt.Sprintf("an issue of %d events, want at most %d", c.eventsMost, readCorpusEventsMost))
+	if prioritiesReadFullHistory() {
+		if c.eventsMedian != readCorpusEventsMedian || int(math.Round(c.eventsMean)) != readCorpusEventsMean || c.eventsMost > readCorpusEventsMost {
+			faults = append(faults, fmt.Sprintf("events per issue: median %d, mean %.2f and max %d; want %d, about %d and at most %d",
+				c.eventsMedian, c.eventsMean, c.eventsMost, readCorpusEventsMedian, readCorpusEventsMean, readCorpusEventsMost))
+		}
+	} else if c.events <= c.issues*2 || c.eventsMost != 4 {
+		faults = append(faults, fmt.Sprintf("%d events across %d issues, at most %d per issue; want creation and subsequent changes, with the longest histories of four",
+			c.events, c.issues, c.eventsMost))
 	}
 	if !c.storedFilled {
 		faults = append(faults, "the fill of priority_members not done, want done, so the read reads the stored membership")

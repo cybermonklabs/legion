@@ -65,7 +65,7 @@ export const COMPOSER_WORDS = {
   refusals: {
     afterCommand: { after: ".", before: "Type the message after " },
     editChanged: "Use your edit or discard it before you save.",
-    empty: "Type a message first.",
+    empty: "Type a comment first.",
     emptyQuestion: "Type the question first.",
   },
   refused: { before: "Couldn't send — ", unanswered: "network error" },

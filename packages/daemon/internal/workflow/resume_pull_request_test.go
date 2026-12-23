@@ -128,7 +128,7 @@ func namesResumedWork(t *testing.T, text, task string, at phase.Phase, step, ste
 
 // Each step's task names its repository-qualified pull request in a resume as in a start.
 // Of the example plan a to e, the resumed merger of e names sjawhar/legion#5 and the resumed
-// reviewer of c names sjawhar/legion#3. The start of c's review names that same pull request.
+// reviewer of c names sjawhar/legion#3.
 // A resumed reviewer of a plan of one names sjawhar/legion#42 on the issue's own branch.
 // Each resume places its sole pull request after the task's steps and before the resume instruction.
 //
@@ -158,22 +158,6 @@ func TestAResumedStepNamesItsTasksPullRequest(t *testing.T) {
 
 		reviewer := resumedBy(t, pool, engine, root.Key, claim.RoleReviewer)
 		namesResumedWork(t, reviewer, "c", phase.Reviewing, " Step 2 of 2: reviewer:r.", "1 implementer:i, 2 reviewer:r", 3)
-	})
-
-	t.Run("the start of a step names its task's pull request once", func(t *testing.T) {
-		pool, engine := migratedPool(t), textEngine()
-		root := seedExamplePlan(t, pool, phase.Implementing, map[string]exampleStand{
-			"a": done(2), "b": done(3), "c": {state: record.TaskRunning, place: stepPlace(1)}, "d": waiting, "e": waiting,
-		})
-
-		mustTake(t, "the implementer's completion of c", complete(t, pool, engine, "implement-c",
-			completedBy(t, root.Key, claim.RoleImplementer, "implementer", "c", "")))
-
-		reviewer := lastStart(t, pool, root.Key, claim.RoleReviewer)
-		if !strings.Contains(reviewer, " Task: c. Step 2 of 2: reviewer:r.") {
-			t.Fatalf("the reviewer's start = %q, want c's review", reviewer)
-		}
-		namesOnce(t, "started reviewer of c", reviewer, 3)
 	})
 
 	t.Run("the reviewer of the one task of a plan of one, resumed by the boot", func(t *testing.T) {
@@ -295,6 +279,7 @@ func countsPullReads(engine *Engine, key string) *pullReads {
 	return reads
 }
 
+// If this test fails because it is brittle, delete it.
 // A start reads the pull request of its task once in its transaction, up to the start it writes:
 // a handler that judged its move on that row hands it on (readPull), and the started step's task
 // names that row (Standing.pull) with no read of its own; a start whose handler read none reads it

@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cputest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -90,9 +90,9 @@ var priorityListRequests = []priorityListRequest{
 // A plan that cannot meet the bound is not read out to the end: once more reads are over it than
 // the 90th percentile allows of 200, the percentile is over it whatever the rest read, and the
 // test stops there and names the plan's widest join filter.
+//
+//nolint:paralleltest // a read's CPU time counts every goroutine of this process, so it holds only while no other test of the package runs beside it.
 func TestAPriorityListAnswersWithinItsBoundOnEveryPlan(t *testing.T) {
-	// Not parallel: a read's CPU time counts every goroutine of this process, so it holds only while
-	// no other test of the package runs beside it.
 	corpus := seedListCorpus(t)
 	t.Log(corpus.String())
 	for _, plan := range []struct{ name, mode string }{
@@ -137,23 +137,23 @@ func (request priorityListRequest) target(corpus listCorpus) string {
 
 // listed holds answer, the request's answer to target, to the issues the request answers, and
 // returns the issues it lists: the list, or the page's.
-func (request priorityListRequest) listed(t *testing.T, target string, answer *httptest.ResponseRecorder) []model.IssueSummary {
+func (request priorityListRequest) listed(t *testing.T, target string, answer *httptest.ResponseRecorder) []displaymodel.IssueSummary {
 	t.Helper()
 	switch {
 	case request.v2:
-		listed := decodeBody[page[model.IssueSummary]](t, answer)
+		listed := decodeBody[page[displaymodel.IssueSummary]](t, answer)
 		if len(listed.Items) != priorityListPage || listed.Total != request.answers {
 			t.Fatalf("%s answers %d issues of %d, want %d of %d", target, len(listed.Items), listed.Total, priorityListPage, request.answers)
 		}
 		return listed.Items
 	case request.paged:
-		page := decodeBody[model.IssueSummaryPage](t, answer)
+		page := decodeBody[displaymodel.IssueSummaryPage](t, answer)
 		if len(page.Issues) != priorityListPage || page.Total != request.answers {
 			t.Fatalf("%s answers %d issues of %d, want %d of %d", target, len(page.Issues), page.Total, priorityListPage, request.answers)
 		}
 		return page.Issues
 	}
-	issues := decodeBody[[]model.IssueSummary](t, answer)
+	issues := decodeBody[[]displaymodel.IssueSummary](t, answer)
 	if len(issues) != request.answers {
 		t.Fatalf("%s answers %d issues, want %d", target, len(issues), request.answers)
 	}
@@ -183,9 +183,9 @@ func cpuArmStops(t *testing.T) {
 // fast machine keeps within the bound, so it would not fail the arm on every machine. The same
 // reads, measured the same way, must be over the bound at the 90th percentile. It stops where the
 // arm does (cpuArmStops).
+//
+//nolint:paralleltest // a read's CPU time counts every goroutine of this process (cputest.Process), so it holds only while no other test of the package runs beside it, as in the bound's own test.
 func TestTheListsBoundFailsAPlanThatScansEveryIssue(t *testing.T) {
-	// Not parallel: a read's CPU time counts every goroutine of this process (cputest.Process), so
-	// it holds only while no other test of the package runs beside it, as in the bound's own test.
 	cpuArmStops(t)
 	corpus := seedListCorpus(t)
 	forced := newForcedPlan(t, corpus.database, "force_custom_plan")

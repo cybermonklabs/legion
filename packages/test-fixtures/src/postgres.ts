@@ -21,11 +21,6 @@ export interface OwnDatabase {
   drop(): Promise<void>;
 }
 
-export function available(variable: ServerVariable = "LEGION_TEST_PG_DSN"): boolean {
-  const server = process.env[variable];
-  return server !== undefined && server !== "";
-}
-
 /**
  * Makes a database of the caller's own on the server `variable` names and returns its name, its
  * URL and its drop. The database is made `strategy file_copy`, a copy of template1's files, as the

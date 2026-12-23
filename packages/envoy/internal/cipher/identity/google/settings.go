@@ -75,11 +75,6 @@ var defaultServiceAccountPattern = regexp.MustCompile(`^([0-9]+-compute@develope
 // literally.
 var instancePatternChars = regexp.MustCompile(`^[a-z0-9*?\[\]^-]+$`)
 
-// The two settings this provider reads that no field of Config holds, documented here because
-// broker-refgen takes a setting's description from the comment that opens with its name, in the
-// package that reads it: each pins the machines of an account BROKER_VM_SERVICES lists, and the
-// entry it pins is the only thing that reads it.
-
 // BROKER_VM_PROJECTS: the Google Cloud project each pinned account's machines run in,
 // whitespace-separated <service account email>=<project id> entries, at most one per account
 // BROKER_VM_SERVICES lists and none for any other account. An account named here is named in
@@ -97,13 +92,24 @@ var instancePatternChars = regexp.MustCompile(`^[a-z0-9*?\[\]^-]+$`)
 // refused. Keyed by account. Needs BROKER_GOOGLE_OIDC_AUDIENCE. Unset, it is empty, so no
 // account is pinned.
 
-// LoadConfig reads this provider's own variables from getenv, in the order config.Load read them:
+// LoadConfig reads this provider's own variables from getenv, in this order:
 // BROKER_GOOGLE_OIDC_ISSUER and BROKER_GOOGLE_OIDC_AUDIENCE, then, each refused without that
 // audience, BROKER_SIGNIN_DEVICE_AUDIENCE, BROKER_VM_SERVICES, BROKER_VM_PROJECTS,
 // BROKER_VM_INSTANCES, BROKER_VM_EXCHANGE_ACCOUNTS and BROKER_VM_EXCHANGE_JOB_ACCOUNTS, and last
-// BROKER_NATS_GOOGLE_AUDIENCE. Every refusal is the one config.Load answered, word for word.
-// BROKER_SIGNIN_DOMAIN is the broker's own setting, which config fills in (Config.SignInDomain).
+// BROKER_NATS_GOOGLE_AUDIENCE. BROKER_SIGNIN_DOMAIN is the broker's own setting, which config
+// fills in (Config.SignInDomain). It parses BROKER_VM_SERVICES itself (ParseServiceBindings).
+// config.Load parses BROKER_VM_SERVICES first, in its shared policy parse
+// (config.LoadPolicyInputs, through boot.LoadServiceBindings), so it refuses a malformed one
+// before any other setting here, and then loads the rest in this order through
+// LoadConfigWithServiceBindings, which takes that parse from the caller instead.
 func LoadConfig(getenv func(string) string) (Config, error) {
+	return loadConfig(getenv, func() (ServiceBindings, error) { return ParseServiceBindings(getenv) })
+}
+
+// loadConfig is LoadConfig with BROKER_VM_SERVICES' parse given as bindings, which it asks for
+// after the issuer and audience checks and before the settings that follow it in LoadConfig's
+// order, so each refusal comes in that order whichever caller parsed the setting.
+func loadConfig(getenv func(string) string, bindings func() (ServiceBindings, error)) (Config, error) {
 	c := Config{
 		Issuer:         orDefault(strings.TrimSpace(getenv("BROKER_GOOGLE_OIDC_ISSUER")), DefaultIssuer),
 		Audience:       strings.TrimSpace(getenv("BROKER_GOOGLE_OIDC_AUDIENCE")),
@@ -123,10 +129,11 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 			}
 		}
 	}
-	services, err := parseServiceAccounts("BROKER_VM_SERVICES", getenv("BROKER_VM_SERVICES"))
+	parsed, err := bindings()
 	if err != nil {
 		return Config{}, err
 	}
+	services := parsed.entries
 	if c.PersonAudience != "" && len(services) == 0 {
 		return Config{}, fmt.Errorf("BROKER_SIGNIN_DEVICE_AUDIENCE needs BROKER_VM_SERVICES: a person's device sign-in requires a listed machine's Google identity token as its actor")
 	}
@@ -180,19 +187,12 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		if _, listed := c.ServicesByAccount[grant.Account]; !listed {
 			return Config{}, fmt.Errorf("BROKER_VM_EXCHANGE_JOB_ACCOUNTS names %s, got %q, but BROKER_VM_SERVICES does not list it; a job's projects are given to a listed VM account", grant.Account, grant.Text)
 		}
-		// One account has one answer: named in both settings, its machines would act for a
-		// person and be a job that names none. New refuses the entry too, but only this refusal
-		// can name both settings.
 		if person, named := granted[grant.Account]; named {
 			return Config{}, fmt.Errorf("BROKER_VM_EXCHANGE_JOB_ACCOUNTS and BROKER_VM_EXCHANGE_ACCOUNTS both name the service account %s, got %q and %q; one account has one answer, a token that acts for its person or a job's that names none, so name it in one of them", grant.Account, grant.Text, person.text)
 		}
 		jobGranted[grant.Account] = grant
 	}
 	for _, entry := range services {
-		// Each pin is optional and the two go together: an account pinned to a project but no
-		// instance name, or the other way round, says nothing clear about which machines it
-		// means, so it is refused here rather than read as either "every instance of that
-		// project" or "that name in any project".
 		project, pinnedProject := pinnedProjects[entry.account]
 		instance, pinnedInstance := pinnedInstances[entry.account]
 		if pinnedProject != pinnedInstance {
@@ -440,8 +440,6 @@ func (c Config) Open(_ context.Context, keys identity.Keys) (identity.Opened, er
 	if err != nil {
 		return identity.Opened{}, err
 	}
-	// The provider's own field of GET /v1/settings, google_exchange_audience, documented on its
-	// SettingsFields struct, which cipher-refgen reads.
 	built := identity.Opened{Provider: p, Callers: map[identity.Use]identity.CallerVerifier{}, Settings: settingsfields.Of(p.Settings())}
 	if c.Audience != "" {
 		built.Callers[identity.UseAPI] = p.CallerVerifier([]string{c.Audience})

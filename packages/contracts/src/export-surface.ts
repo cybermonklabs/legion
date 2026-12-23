@@ -23,12 +23,13 @@ import ts from "typescript";
 export type ExportKind = "schema:strict" | "schema:tolerant" | "function" | "constant" | "type";
 
 /** One entry's names, and the entries of the package: `index.ts` is everything
- *  `@legion/contracts` re-exports, and `legion-api.ts` is the one subpath it does not. */
+ *  `@legion/contracts` re-exports; `legion-api.ts` and `envoy-native.ts` are two subpaths it does
+ *  not, which a caller must import by subpath. */
 export type EntrySurface = Readonly<Record<string, ExportKind>>;
 
 export type ExportSurface = Readonly<Record<string, EntrySurface>>;
 
-export const SURFACE_ENTRIES = ["index.ts", "legion-api.ts"] as const;
+export const SURFACE_ENTRIES = ["index.ts", "legion-api.ts", "envoy-native.ts"] as const;
 
 /** The key handed to every schema: a name no contract declares, so an answer that names it as
  *  unrecognized is a schema that refuses what it does not know. */
@@ -240,7 +241,7 @@ async function surfaceAt(revision: string, repoRoot: string): Promise<ExportSurf
     repoRoot
   );
   for (const file of listed.split("\n")) {
-    if (!file.endsWith(".ts") || file.endsWith(".test.ts")) continue;
+    if ((!file.endsWith(".ts") && !file.endsWith(".json")) || file.endsWith(".test.ts")) continue;
     const shown = run(
       ["jj", "--repository", repoRoot, "file", "show", "-r", revision, file],
       repoRoot
@@ -256,7 +257,7 @@ if (import.meta.main) {
     const at = argv.indexOf(flag);
     return at < 0 ? fallback : (argv[at + 1] ?? fallback);
   };
-  const revision = read("--revision", "main@origin");
+  const revision = read("--revision", 'remote_bookmarks(exact:"main", exact:"origin")');
   const repoRoot = path.resolve(import.meta.dir, "..", "..", "..");
   const out = path.resolve(read("--out", path.join(import.meta.dir, "export-surface.main.json")));
   const surface = await surfaceAt(revision, repoRoot);

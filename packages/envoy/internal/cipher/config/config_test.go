@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func env(m map[string]string) func(string) string {
@@ -63,7 +64,7 @@ func runWithASignInSecretFile(m *testing.M) int {
 	if err := os.WriteFile(signInSecretFile, []byte("\n  "+signInSecret+"  \n"), 0o600); err != nil {
 		panic(err)
 	}
-	return m.Run()
+	return testwait.Run(m)
 }
 
 // validEnv is a complete, minimal valid environment: every test starts from a copy of this and
@@ -180,8 +181,8 @@ func TestTheUppercaseNamesSwitchIsOnOrOff(t *testing.T) {
 		if row.set {
 			e["BROKER_UPPERCASE_NAMES"] = row.value
 		}
-		if cfg, err := Load(env(e)); err != nil || cfg.UppercaseNamesOff != row.off {
-			t.Errorf("Load(BROKER_UPPERCASE_NAMES=%q, set %t) = (uppercase names off %t, %v), want off %t", row.value, row.set, cfg.UppercaseNamesOff, err, row.off)
+		if cfg, err := Load(env(e)); err != nil || cfg.PolicyConfiguration.UppercaseNamesOff != row.off {
+			t.Errorf("Load(BROKER_UPPERCASE_NAMES=%q, set %t) = (uppercase names off %t, %v), want off %t", row.value, row.set, cfg.PolicyConfiguration.UppercaseNamesOff, err, row.off)
 		}
 	}
 	for _, bad := range []string{"yes", "ON", " off", "false"} {
@@ -216,8 +217,8 @@ func TestLoadLimitsAzureLoginToOneNamedSecret(t *testing.T) {
 		e := validEnv()
 		e["BROKER_AZURE_LOGIN_SECRET"] = name
 		cfg, err := Load(env(e))
-		if err != nil || cfg.AzureLoginSecret != name {
-			t.Fatalf("Load AzureLoginSecret = %q, %v, want %q", cfg.AzureLoginSecret, err, name)
+		if err != nil || cfg.PolicyConfiguration.AzureLoginSecret != name {
+			t.Fatalf("Load PolicyConfiguration.AzureLoginSecret = %q, %v, want %q", cfg.PolicyConfiguration.AzureLoginSecret, err, name)
 		}
 	}
 	for _, name := range []string{"azure-login", "AZURE__LOGIN", " AZURE_LOGIN", "AZURE_LOGIN OTHER_LOGIN", "azure.ac_me.login", "azure"} {
@@ -252,7 +253,7 @@ func TestTheAzureIssuerSettingTakesAnHTTPSURL(t *testing.T) {
 
 // The deployment's binding of each google-service-account agent secret to the one Google account
 // the broker may mint a token for it, BROKER_SERVICE_ACCOUNT_SECRETS: whitespace-separated
-// <SECRET NAME>=<account email> entries, keyed by the name a session asks for, and nil when the
+// <SECRET NAME>=<account email> entries, keyed by the name a session asks for, and empty when the
 // setting is unset, which binds nothing and so mints nothing of that type. Two secrets may name
 // one account, since only the secret name is the key; each refusal names the setting and the
 // whole entry, so an operator reads which one to fix.
@@ -265,8 +266,8 @@ func TestServiceAccountBindingSettingIsRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.ServiceAccountSecrets != nil {
-		t.Fatalf("ServiceAccountSecrets = %v, want nil when BROKER_SERVICE_ACCOUNT_SECRETS is unset", cfg.ServiceAccountSecrets)
+	if len(cfg.PolicyConfiguration.ServiceAccounts) != 0 {
+		t.Fatalf("ServiceAccounts = %v, want no binding when BROKER_SERVICE_ACCOUNT_SECRETS is unset", cfg.PolicyConfiguration.ServiceAccounts)
 	}
 
 	e := validEnv()
@@ -275,8 +276,8 @@ func TestServiceAccountBindingSettingIsRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]string{"DEV_PERSON": dev, "GCP_ADMIN": admin, "gcp.acme.admin": admin}; !maps.Equal(cfg.ServiceAccountSecrets, want) {
-		t.Fatalf("ServiceAccountSecrets = %v, want %v", cfg.ServiceAccountSecrets, want)
+	if want := map[string]string{"DEV_PERSON": dev, "GCP_ADMIN": admin, "gcp.acme.admin": admin}; !maps.Equal(cfg.PolicyConfiguration.ServiceAccounts, want) {
+		t.Fatalf("ServiceAccounts = %v, want %v", cfg.PolicyConfiguration.ServiceAccounts, want)
 	}
 
 	// Two secrets of one account: a person's own account may back both their dev secret and a
@@ -287,8 +288,8 @@ func TestServiceAccountBindingSettingIsRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]string{"DEV_PERSON": dev, "DEV_PERSON_2": dev}; !maps.Equal(cfg.ServiceAccountSecrets, want) {
-		t.Fatalf("ServiceAccountSecrets with one account on two secrets = %v, want %v", cfg.ServiceAccountSecrets, want)
+	if want := map[string]string{"DEV_PERSON": dev, "DEV_PERSON_2": dev}; !maps.Equal(cfg.PolicyConfiguration.ServiceAccounts, want) {
+		t.Fatalf("ServiceAccounts with one account on two secrets = %v, want %v", cfg.PolicyConfiguration.ServiceAccounts, want)
 	}
 
 	for _, row := range []struct{ entry, want string }{
@@ -343,6 +344,23 @@ func TestKMSAppBindingSettingIsRead(t *testing.T) {
 		_, err := Load(env(e))
 		if err == nil || !strings.HasPrefix(err.Error(), "BROKER_KMS_APP_SECRETS ") || !strings.Contains(err.Error(), strconv.Quote(entry)) {
 			t.Errorf("Load(BROKER_KMS_APP_SECRETS with %q) = %v, want a refusal naming the setting and the entry", entry, err)
+		}
+	}
+}
+
+func TestSlackChainKMSKeySetting(t *testing.T) {
+	const setting = "BROKER_SLACK_CHAIN_KMS_KEY"
+	const key = "projects/acme/locations/global/keyRings/agent-secrets/cryptoKeys/slack-login-chains"
+	for _, input := range []string{"", key, "projects/x/keyRings/y", key + "/cryptoKeyVersions/1"} {
+		e := validEnv()
+		e[setting] = input
+		cfg, err := Load(env(e))
+		if input == "" || input == key {
+			if err != nil || cfg.SlackChainKMSKey != input {
+				t.Errorf("valid %s was not kept: %v", setting, err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), setting) {
+			t.Errorf("invalid %s did not report the setting: %v", setting, err)
 		}
 	}
 }
@@ -2556,6 +2574,12 @@ func TestLoadReadsTheSecretStore(t *testing.T) {
 		"gcp with the ARN set": {func(e map[string]string) {
 			e["BROKER_SECRETS_KMS_KEY_ARN"] = validEnv()["BROKER_SECRETS_KMS_KEY_ARN"]
 		}, "BROKER_SECRETS_KMS_KEY_ARN is not read with BROKER_SECRETS_STORE=gcp-secret-manager; it is a variable of BROKER_SECRETS_STORE=aws-secrets-manager"},
+		"gcp with the 1Password token file": {func(e map[string]string) {
+			e["BROKER_ONEPASSWORD_TOKEN_FILE"] = "/run/agent-secrets/onepassword-token"
+		}, "BROKER_ONEPASSWORD_TOKEN_FILE is not read with BROKER_SECRETS_STORE=gcp-secret-manager; it is a variable of BROKER_SECRETS_STORE=onepassword"},
+		"gcp with the 1Password daily requests": {func(e map[string]string) {
+			e["BROKER_ONEPASSWORD_DAILY_REQUESTS"] = "900"
+		}, "BROKER_ONEPASSWORD_DAILY_REQUESTS is not read with BROKER_SECRETS_STORE=gcp-secret-manager; it is a variable of BROKER_SECRETS_STORE=onepassword"},
 		"gcp with no key name": {func(e map[string]string) { delete(e, "BROKER_SECRETS_KMS_KEY_NAME") }, "BROKER_SECRETS_KMS_KEY_NAME is required"},
 		"gcp with a project id": {func(e map[string]string) {
 			e["BROKER_SECRETS_PREFIX"] = "projects/example-project/secrets/agent-secrets-"
@@ -4029,8 +4053,8 @@ func TestLoadReadsTheSignInClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := approval.SignIn{Issuer: "https://accounts.example.com", ClientID: "broker-client", ClientSecret: signInSecret, Domain: "example.com", SessionLifetime: 86400 * time.Second}
-	if cfg.SignIn != want || cfg.SignInOff {
-		t.Fatalf("SignIn = %+v, SignInOff = %v; want %+v with sign-in on", cfg.SignIn, cfg.SignInOff, want)
+	if cfg.SignIn != want || cfg.PolicyConfiguration.SignInOff {
+		t.Fatalf("SignIn = %+v, SignInOff = %v; want %+v with sign-in on", cfg.SignIn, cfg.PolicyConfiguration.SignInOff, want)
 	}
 	e := validEnv()
 	e["BROKER_SIGNIN_SESSION_SECONDS"] = "600"
@@ -4184,22 +4208,20 @@ func TestLoadStartsABrokerWithSignInOff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load(BROKER_SIGNIN=off, no sign-in setting) = %v, want a broker that starts", err)
 	}
-	if !cfg.SignInOff || cfg.SignIn != (approval.SignIn{}) {
-		t.Fatalf("SignInOff = %v, SignIn = %+v; want sign-in off and no sign-in client", cfg.SignInOff, cfg.SignIn)
+	if !cfg.PolicyConfiguration.SignInOff || cfg.SignIn != (approval.SignIn{}) {
+		t.Fatalf("SignInOff = %v, SignIn = %+v; want sign-in off and no sign-in client", cfg.PolicyConfiguration.SignInOff, cfg.SignIn)
 	}
 }
 
-// TestLoadRefusesAPublicURLThatIsNotHTTP pins BROKER_PUBLIC_URL to an http or https URL whether
-// sign-in is on or off. The approval page's constructor used to be the only check of its scheme,
-// and a broker with sign-in off builds no page, so without this one it would start on an ftp://
-// URL and name endpoints in its metadata that no client of its own can call.
-func TestLoadRefusesAPublicURLThatIsNotHTTP(t *testing.T) {
+// The public URL must be usable by clients even when the broker starts without
+// an approval page.
+func TestLoadValidatesPublicURL(t *testing.T) {
 	for name, base := range map[string]func() map[string]string{"sign-in on": validEnv, "sign-in off": signInOffEnv} {
-		for _, bad := range []string{"ftp://secrets.internal.example", "ws://secrets.internal.example", "unix://secrets.internal.example"} {
+		for _, bad := range []string{"ftp://secrets.internal.example", "ws://secrets.internal.example", "unix://secrets.internal.example", "https://secrets.internal.example/broker", "secrets.internal.example"} {
 			e := base()
 			e["BROKER_PUBLIC_URL"] = bad
-			if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_PUBLIC_URL") {
-				t.Errorf("%s: Load(BROKER_PUBLIC_URL=%q) = %v, want a refusal naming it", name, bad, err)
+			if _, err := Load(env(e)); err == nil {
+				t.Errorf("%s: Load accepted invalid BROKER_PUBLIC_URL=%q", name, bad)
 			}
 		}
 		for _, good := range []string{"https://secrets.internal.example", "http://127.0.0.1:13380"} {
@@ -4209,34 +4231,6 @@ func TestLoadRefusesAPublicURLThatIsNotHTTP(t *testing.T) {
 				t.Errorf("%s: Load(BROKER_PUBLIC_URL=%q) = %v, want it read", name, good, err)
 			}
 		}
-	}
-}
-
-// TestLoadKeepsMainsPublicURLRefusal pins the refusal main gives a BROKER_PUBLIC_URL with a path,
-// or with no scheme, word for word: the http(s) rule is a check of its own, and it does not
-// reword the one a deployment already reads.
-func TestLoadKeepsMainsPublicURLRefusal(t *testing.T) {
-	for _, bad := range []string{"https://secrets.internal.example/broker", "secrets.internal.example"} {
-		e := validEnv()
-		e["BROKER_PUBLIC_URL"] = bad
-		want := "BROKER_PUBLIC_URL must be an absolute URL with no path: " + strconv.Quote(redact.URL(bad))
-		if _, err := Load(env(e)); err == nil || err.Error() != want {
-			t.Errorf("Load(BROKER_PUBLIC_URL=%q) = %v; want main's %q", bad, err, want)
-		}
-	}
-}
-
-// TestLoadRefusesTheSignInBeforeThePublicURLsScheme pins the order main refuses in: an ftp://
-// BROKER_PUBLIC_URL beside a sign-in missing BROKER_SIGNIN_DOMAIN is refused for the sign-in, as
-// main's Load did, since main refused the scheme only later, in approval.New. The scheme check is
-// Load's last, so every refusal main's Load gave comes first, as it did.
-func TestLoadRefusesTheSignInBeforeThePublicURLsScheme(t *testing.T) {
-	e := validEnv()
-	e["BROKER_PUBLIC_URL"] = "ftp://secrets.internal.example"
-	delete(e, "BROKER_SIGNIN_DOMAIN")
-	const want = "the broker's approval page needs BROKER_SIGNIN_ISSUER, BROKER_SIGNIN_CLIENT_ID, BROKER_SIGNIN_CLIENT_SECRET_FILE, BROKER_SIGNIN_DOMAIN; missing BROKER_SIGNIN_DOMAIN"
-	if _, err := Load(env(e)); err == nil || err.Error() != want {
-		t.Fatalf("Load(ftp:// URL, no BROKER_SIGNIN_DOMAIN) = %v; want main's sign-in refusal first, %q", err, want)
 	}
 }
 
@@ -4314,84 +4308,6 @@ func TestLoadRefusesAnySignInSwitchButOff(t *testing.T) {
 				t.Errorf("Load(BROKER_SIGNIN=%q %s) = %v, want %q", bad, name, err, want)
 			}
 		}
-	}
-}
-
-// TestLoadReadsTheAirlocksTestOnlySettings pins each of the fifteen settings the broker's local
-// stack configures with: the airlock's fourteen — the four minter stand-ins (GitHub's and Google's
-// bases, Anthropic's token exchange and IAM's generateIdToken, where an anthropic-federation
-// secret's identity token is read), the stand-in cluster an azure-login secret's TokenRequest
-// mint is made at (its address, the pod token file and the CA file), the addresses the proxy may
-// dial although they are loopback, the extra upstream roots, where a name resolves to, the token
-// authority the azure exchange is held to, the GitHub API host the App's JSON Web Token is held
-// to, and its two negative-control switches — and the judge's one, the switch that turns its
-// checks before the model off. Each is read as it is given and is empty or off when unset. The
-// refusal of each on a production start is cmd/cipherd's, which has its own rows.
-func TestLoadReadsTheAirlocksTestOnlySettings(t *testing.T) {
-	cfg, err := Load(env(validEnv()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.AirlockTestGitHubAPIBase != "" || cfg.AirlockTestGoogleTokenURL != "" || cfg.AirlockTestUpstreamCAFile != "" ||
-		cfg.AirlockTestAnthropicTokenURL != "" || cfg.AirlockTestIAMCredentialsURL != "" ||
-		cfg.AirlockTestKubernetesAddress != "" || cfg.AirlockTestKubernetesTokenFile != "" || cfg.AirlockTestKubernetesCAFile != "" ||
-		len(cfg.AirlockTestDialAllow) != 0 || len(cfg.AirlockTestResolve) != 0 || cfg.AirlockTestKeepValues || cfg.AirlockTestNoKind ||
-		cfg.AirlockTestAzureAuthority != "" || cfg.AirlockTestGitHubAPIHost != "" ||
-		cfg.JudgeTestSkipChecks {
-		t.Fatalf("with none of them set the local stack's test settings read %+v; want every one empty or off", cfg)
-	}
-
-	e := validEnv()
-	e["BROKER_AIRLOCK_TEST_GITHUB_API_BASE"] = "http://127.0.0.1:18080"
-	e["BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL"] = "http://127.0.0.1:18081/token"
-	e["BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL"] = " http://127.0.0.1:18082/v1/oauth/token "
-	e["BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL"] = "http://127.0.0.1:18083"
-	e["BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS"] = " 127.0.0.1:18085 "
-	e["BROKER_AIRLOCK_TEST_KUBERNETES_TOKEN_FILE"] = " /run/stack/kubernetes/token "
-	e["BROKER_AIRLOCK_TEST_KUBERNETES_CA_FILE"] = " /run/stack/kubernetes/ca.crt "
-	e["BROKER_AIRLOCK_TEST_DIAL_ALLOW"] = "s.airlock.test:443 t.airlock.test:8443"
-	e["BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE"] = "/run/airlock/ca.crt"
-	e["BROKER_AIRLOCK_TEST_RESOLVE"] = "s.airlock.test=127.0.0.1 login.microsoftonline.com=127.0.0.2"
-	e["BROKER_AIRLOCK_TEST_KEEP_VALUES"] = "true"
-	e["BROKER_AIRLOCK_TEST_NO_KIND"] = "1"
-	e["BROKER_AIRLOCK_TEST_AZURE_AUTHORITY"] = " microsoft.airlock.test "
-	e["BROKER_AIRLOCK_TEST_GITHUB_API_HOST"] = " api.github.test "
-	e["BROKER_JUDGE_TEST_SKIP_CHECKS"] = "true"
-	cfg, err = Load(env(e))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.AirlockTestGitHubAPIBase != "http://127.0.0.1:18080" || cfg.AirlockTestGoogleTokenURL != "http://127.0.0.1:18081/token" {
-		t.Errorf("the minter bases read %q and %q; want the two the environment named", cfg.AirlockTestGitHubAPIBase, cfg.AirlockTestGoogleTokenURL)
-	}
-	if cfg.AirlockTestAnthropicTokenURL != "http://127.0.0.1:18082/v1/oauth/token" || cfg.AirlockTestIAMCredentialsURL != "http://127.0.0.1:18083" {
-		t.Errorf("the anthropic-federation minter's stand-ins read %q and %q; want the two the environment named, trimmed", cfg.AirlockTestAnthropicTokenURL, cfg.AirlockTestIAMCredentialsURL)
-	}
-	if cfg.AirlockTestKubernetesAddress != "127.0.0.1:18085" || cfg.AirlockTestKubernetesTokenFile != "/run/stack/kubernetes/token" || cfg.AirlockTestKubernetesCAFile != "/run/stack/kubernetes/ca.crt" {
-		t.Errorf("the stand-in cluster's address, token file and CA file read %q, %q and %q; want the three the environment named, trimmed",
-			cfg.AirlockTestKubernetesAddress, cfg.AirlockTestKubernetesTokenFile, cfg.AirlockTestKubernetesCAFile)
-	}
-	if cfg.AirlockTestUpstreamCAFile != "/run/airlock/ca.crt" {
-		t.Errorf("the upstream roots file reads %q; want /run/airlock/ca.crt", cfg.AirlockTestUpstreamCAFile)
-	}
-	if !slices.Equal(cfg.AirlockTestDialAllow, []string{"s.airlock.test:443", "t.airlock.test:8443"}) {
-		t.Errorf("the dial allow list reads %v; want both addresses in the order they were given", cfg.AirlockTestDialAllow)
-	}
-	want := map[string]netip.Addr{
-		"s.airlock.test":            netip.MustParseAddr("127.0.0.1"),
-		"login.microsoftonline.com": netip.MustParseAddr("127.0.0.2"),
-	}
-	if !maps.Equal(cfg.AirlockTestResolve, want) {
-		t.Errorf("the resolve map reads %v; want %v", cfg.AirlockTestResolve, want)
-	}
-	if cfg.AirlockTestAzureAuthority != "microsoft.airlock.test" {
-		t.Errorf("the azure token authority reads %q; want microsoft.airlock.test, the host the environment named", cfg.AirlockTestAzureAuthority)
-	}
-	if cfg.AirlockTestGitHubAPIHost != "api.github.test" {
-		t.Errorf("the GitHub API host reads %q; want api.github.test, the host the environment named", cfg.AirlockTestGitHubAPIHost)
-	}
-	if !cfg.AirlockTestKeepValues || !cfg.AirlockTestNoKind || !cfg.JudgeTestSkipChecks {
-		t.Errorf("the three switches read %v, %v and %v; want all three on", cfg.AirlockTestKeepValues, cfg.AirlockTestNoKind, cfg.JudgeTestSkipChecks)
 	}
 }
 

@@ -25,6 +25,7 @@ go_library(
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/websearch",
+        "//packages/daemon/internal/workerevent",
     ],
 )
 
@@ -44,7 +45,7 @@ go_test(
     deadline = 900,  # keep
     embed = [":answerloop"],
     # The pinned Oh My Pi its real-binary tests run (testbin.OMP): the path names the bytes, and
-    # its release ships linux-x64 alone (x86_64).
+    # its release's only Linux build is linux-x64 (x86_64).
     env_inherit = ["LEGION_TEST_OMP"],  # keep
     # The loop's workers, one goroutine per conversation being answered, share its running,
     # waiting and kept state under Loop.mu.
@@ -57,6 +58,7 @@ go_test(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/dispatch/dispatchtest",
         "//packages/daemon/internal/dispatchtool",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/ghtool",
@@ -75,6 +77,7 @@ go_test(
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/websearch",
+        "//packages/daemon/internal/workerevent",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

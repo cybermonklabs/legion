@@ -41,9 +41,9 @@ func TestARoundsCallThatYieldsGivesATieToTheNewestRecord(t *testing.T) {
 			read := workspaceRead{round: podUpdateRound, by: viaIssue, at: rig.clock.Now(), work: roundUnpushed, origin: ghrepo.MustParse(podUpdateRepo)}
 			var round string
 			recordRound := func() {
-				recorded, ok := rig.s.recordRoundReplacement(rig.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, read)
-				if !ok {
-					t.Fatal("record the round's replacement by issue")
+				recorded, err := rig.s.recordRoundReplacement(rig.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, read)
+				if err != nil {
+					t.Fatalf("record the round's replacement by issue: %v", err)
 				}
 				round = recorded.Operation
 			}

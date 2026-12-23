@@ -76,7 +76,7 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 		t.Fatalf("write the phases rows of key a's two steps: %v", err)
 	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleImplementer, State: supervise.StateQueued, UpdateRound: "r1"}, "")
 	if err != nil {
 		t.Fatalf("create the claim of key a: %v", err)
@@ -113,8 +113,7 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 	}
 
 	// Key a's agent's ask names its claim, the worker on the tester's step.
-	ask := mustOutboxRow(t, issue.Key, record.UpdateAsk{Role: claim.RoleTester, Claim: keyed, Round: "r1", Text: "Push your work."}, time.Now())
-	ask.ID = 60
+	ask := leasedOutboxRow(t, pool, records, mustOutboxRow(t, issue.Key, record.UpdateAsk{Role: claim.RoleTester, Claim: keyed, Round: "r1", Text: "Push your work."}, time.Now()))
 	if err := runner.execute(ctx, ask); err != nil {
 		t.Fatalf("the update ask: %v", err)
 	}
@@ -125,12 +124,12 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 
 	// The tester's own claim of an earlier version of the plan records the round too, and its ask
 	// names no claim: it reaches that claim, not key a's agent, which the record gives the step.
-	if _, _, err := sup.Create(ctx, supervise.Claim{Token: own, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: own, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleTester, State: supervise.StateQueued, UpdateRound: "r1"}, ""); err != nil {
 		t.Fatalf("create the earlier version's tester claim: %v", err)
 	}
-	before := record.OutboxRow{ID: 61, Issue: issue.Key, Kind: record.OutboxKindUpdateAsk, NextAt: time.Now(),
-		Payload: json.RawMessage(`{"role":"tester","round":"r1","text":"Push yours too."}`)}
+	before := leasedOutboxRow(t, pool, records, record.OutboxRow{Issue: issue.Key, Kind: record.OutboxKindUpdateAsk, NextAt: time.Now(),
+		Payload: json.RawMessage(`{"role":"tester","round":"r1","text":"Push yours too."}`)})
 	if err := runner.execute(ctx, before); err != nil {
 		t.Fatalf("the update ask of the tester's own claim: %v", err)
 	}
@@ -289,8 +288,8 @@ func TestAHookPromptReachesTheClaimItNames(t *testing.T) {
 			}
 			publisher := &outboxPublisher{}
 			runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-			row := record.OutboxRow{ID: 61, Issue: issue, Kind: record.OutboxKindHookPrompt, NextAt: time.Now(), CreatedAt: time.Now(),
-				Payload: json.RawMessage(tc.payload)}
+			row := leasedOutboxRow(t, pool, records, record.OutboxRow{Issue: issue, Kind: record.OutboxKindHookPrompt, NextAt: time.Now(), CreatedAt: time.Now(),
+				Payload: json.RawMessage(tc.payload)})
 			if err := runner.execute(ctx, row); err != nil {
 				t.Fatalf("run the hook prompt: %v", err)
 			}
@@ -344,8 +343,8 @@ func TestAPhaseEndedMessageReachesTheClaimItNames(t *testing.T) {
 			}
 			publisher := &outboxPublisher{}
 			runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-			row := record.OutboxRow{ID: 61, Issue: issue, Kind: record.OutboxKindPhaseEnded, NextAt: time.Now(), CreatedAt: time.Now(),
-				Payload: json.RawMessage(tc.payload)}
+			row := leasedOutboxRow(t, pool, records, record.OutboxRow{Issue: issue, Kind: record.OutboxKindPhaseEnded, NextAt: time.Now(), CreatedAt: time.Now(),
+				Payload: json.RawMessage(tc.payload)})
 			if err := runner.execute(ctx, row); err != nil {
 				t.Fatalf("run the phase-ended message: %v", err)
 			}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io/fs"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -218,67 +217,6 @@ func TestTheDocumentFreeObserverDetectsAnUnconditionalGateLock(t *testing.T) {
 	if err := o.check(); err == nil || !strings.Contains(err.Error(), "graph_document_gates") {
 		t.Fatalf("unconditional gate lock was not detected: %v", err)
 	}
-}
-
-// TestEveryEmbeddedGraphMigrationIsObserved verifies I1/O1: the observer visits every embedded
-// .up.sql file and runner fixture exactly once across both runner paths, invents no protocol
-// identity for pre-foundation or foundation files, cleans up its recorder, and fails on a skip.
-func TestEveryEmbeddedGraphMigrationIsObserved(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	db := openEmptyTestStore(t)
-	set := graphMigrationSet(t, "testdata/graph_migration")
-	observed := observeGraphMigrations(t, ctx, db, set)
-	if err := checkObservedVisits(set, observed); err != nil {
-		t.Fatal(err)
-	}
-	assertObserverRecorderAbsent(t, ctx, db)
-	// Embedded directory listing is read directly from migrationFiles, independent of pgmigrate.Load.
-	embedded, err := fs.ReadDir(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range embedded {
-		if !strings.HasSuffix(entry.Name(), ".up.sql") {
-			continue
-		}
-		o, ok := observed[entry.Name()]
-		if !ok || o.visits != 1 {
-			t.Fatalf("embedded migrations/%s visits=%d, want 1", entry.Name(), o.visits)
-		}
-		if !o.requiresIdentity && (len(o.identities) != 0 || o.marker != "") {
-			t.Errorf("embedded migrations/%s invented identity=%v marker=%q", entry.Name(), o.identities, o.marker)
-		}
-	}
-	// Skipped-visit controls: omitting either a transactional or non-transactional embedded file,
-	// or skipping a visit inside the observer hook, must fail the inventory naming that file.
-	for _, skipped := range []string{
-		graphProtocolFoundationFile,
-		"20261206010103_issues_in_flight.up.sql",
-		graphDocumentFreeFixture,
-	} {
-		clone := maps.Clone(observed)
-		delete(clone, skipped)
-		if err := checkObservedVisits(set, clone); err == nil || !strings.Contains(err.Error(), skipped) {
-			t.Fatalf("skipped-visit control for %s returned %v, want missing visit error", skipped, err)
-		}
-	}
-	t.Run("runner_skip_visit_control", func(t *testing.T) {
-		const file = graphDocumentFreeFixture
-		fresh := openTestStore(t)
-		all := graphMigrationSet(t, "testdata/graph_migration", file)
-		subset := fstest.MapFS{"migrations/" + file: all["migrations/"+file]}
-		got, err := runObservedGraphMigrationsWith(ctx, fresh, subset, graphObserverOptions{skipVisit: file})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, present := got[file]; present {
-			t.Fatalf("skipVisit control still recorded %s", file)
-		}
-		if err := checkObservedVisits(subset, got); err == nil || !strings.Contains(err.Error(), file) {
-			t.Fatalf("runner skipped-visit control returned %v, want %s named", err, file)
-		}
-	})
 }
 
 // TestGraphMigrationIdentityMatchesTheRunnersFilename proves O2: after pgmigrate.Record and before

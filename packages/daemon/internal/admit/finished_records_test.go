@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 const (
@@ -79,20 +81,140 @@ func seedRunningProject(t *testing.T, pool *pgxpool.Pool, finished bool) {
 		if !finished {
 			return
 		}
+		// A record seeded through the store costs about ten statements, so the finished trees
+		// past the first few are copies of the rows the seed wrote for one of them (copyFinished).
 		lingering := fixedNow.Add(time.Hour)
-		for i := range finishedTrees {
-			root := fmt.Sprintf("LEGION-%d", 10000+i*(1+finishedChildren))
+		before := tableWrites(ctx, t, tx)
+		for i := range seededFinished {
+			root := finishedKey(i, 0)
 			done := record.Issue{Key: root, Tree: root, Phase: phase.Done, Status: "done"}
 			if i%4 == 0 {
 				done.LingerUntil = &lingering
 			}
 			put(done)
 			for c := 1; c <= finishedChildren; c++ {
-				child := fmt.Sprintf("LEGION-%d", 10000+i*(1+finishedChildren)+c)
-				put(record.Issue{Key: child, Tree: root, Parent: record.ParentOf(root), Phase: phase.Done, Status: "done"})
+				put(record.Issue{Key: finishedKey(i, c), Tree: root, Parent: record.ParentOf(root), Phase: phase.Done, Status: "done"})
 			}
 		}
+		after := tableWrites(ctx, t, tx)
+		var wrote []string
+		for table, rows := range after {
+			if rows != before[table] {
+				wrote = append(wrote, table)
+			}
+		}
+		slices.Sort(wrote)
+		if !slices.Equal(wrote, finishedTables) {
+			t.Fatalf("the seed of a finished tree wrote the tables %v, and copyFinished copies %v", wrote, finishedTables)
+		}
+		copyFinished(ctx, t, tx)
 	})
+}
+
+// seededFinished is how many finished trees seedRunningProject seeds through the store: the two
+// copyFinished copies from, the first lingering and the second not, and the next four, which it
+// holds each copy to.
+const seededFinished = 6
+
+// finishedKey is the key of the member-th record of the i-th finished tree, 0 for its root.
+func finishedKey(i, member int) string {
+	return fmt.Sprintf("LEGION-%d", 10000+i*(1+finishedChildren)+member)
+}
+
+// finishedTables is every table the seed of a finished tree writes, by name.
+var finishedTables = []string{"dispatch_issues", "issues"}
+
+// tableWrites is the rows tx has inserted, updated and deleted so far in each user table, as
+// Postgres counts the transaction's own writes (pg_stat_xact_user_tables). Two readings in one
+// transaction differ by what ran between them.
+func tableWrites(ctx context.Context, t *testing.T, tx pgx.Tx) map[string]int64 {
+	t.Helper()
+	rows, err := tx.Query(ctx, `select relname::text, n_tup_ins + n_tup_upd + n_tup_del from pg_stat_xact_user_tables`)
+	if err != nil {
+		t.Fatalf("read the writes of the transaction: %v", err)
+	}
+	defer rows.Close()
+	counts := map[string]int64{}
+	for rows.Next() {
+		var table string
+		var written int64
+		if err := rows.Scan(&table, &written); err != nil {
+			t.Fatalf("read the writes of the transaction: %v", err)
+		}
+		counts[table] = written
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the writes of the transaction: %v", err)
+	}
+	return counts
+}
+
+// copyFinished writes the rows of each finished tree past seededFinished in each table of
+// finishedTables as copies of the rows of the first seeded tree for a tree whose index is a
+// multiple of four, which lingers, and of the second for the rest, each record's key, tree,
+// parent and title its own. It first holds the copies of the seeded trees past those two to the
+// rows the seed wrote for them, every column of every row, so a copy cannot drift from the seed.
+func copyFinished(ctx context.Context, t *testing.T, tx pgx.Tx) {
+	t.Helper()
+	ownColumns := map[string]string{
+		"key":    "made.key",
+		"tree":   "made.tree",
+		"title":  "made.key",
+		"parent": "case when coalesce(src.parent, '') = '' then src.parent else made.tree end",
+	}
+	// The copies of the trees given as $1: each member's key, its tree's root, and the key of the
+	// member of the seeded tree it copies.
+	size := fmt.Sprint(1 + finishedChildren)
+	made := `(select format('LEGION-%s', 10000 + tree * ` + size + ` + member) as key,
+			format('LEGION-%s', 10000 + tree * ` + size + `) as tree,
+			format('LEGION-%s', 10000 + case when tree % 4 = 0 then 0 else ` + size + ` end + member) as source
+		from unnest($1::int[]) tree, generate_series(0, ` + fmt.Sprint(finishedChildren) + `) member) made`
+	var checked, rest []int32
+	for i := 2; i < finishedTrees; i++ {
+		if i < seededFinished {
+			checked = append(checked, int32(i))
+		} else {
+			rest = append(rest, int32(i))
+		}
+	}
+	for _, table := range finishedTables {
+		rows, err := tx.Query(ctx, `select column_name::text from information_schema.columns
+			where table_schema = current_schema() and table_name = $1 and is_generated = 'NEVER'
+			and identity_generation is distinct from 'ALWAYS' order by ordinal_position`, table)
+		if err != nil {
+			t.Fatalf("read the columns of %s: %v", table, err)
+		}
+		columns, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil || len(columns) == 0 {
+			t.Fatalf("read the columns of %s = %v, %v", table, columns, err)
+		}
+		values := make([]string, len(columns))
+		for i, column := range columns {
+			values[i] = "src." + column
+			if own, ok := ownColumns[column]; ok {
+				values[i] = own
+			}
+			values[i] += " as " + column
+		}
+		list := strings.Join(columns, ", ")
+		copied := "select " + strings.Join(values, ", ") + " from " + table + " src join " + made + " on made.source = src.key"
+		seeded := "select " + list + " from " + table + " where key in (select key from " + made + ")"
+		// Compared as JSON, since a json column has no equality for except to compare by.
+		copiedRows := "select to_jsonb(c) from (" + copied + ") c"
+		seededRows := "select to_jsonb(s) from (" + seeded + ") s"
+		for _, diff := range []string{copiedRows + " except all " + seededRows, seededRows + " except all " + copiedRows} {
+			var differ int
+			if err := tx.QueryRow(ctx, "select count(*) from ("+diff+") d", checked).Scan(&differ); err != nil {
+				t.Fatalf("compare the copies of %s with the seed: %v", table, err)
+			}
+			if differ != 0 {
+				t.Fatalf("%d rows of %s differ between the seed of the finished trees %v and their copies", differ, table, checked)
+			}
+		}
+		if _, err := tx.Exec(ctx, "insert into "+table+" ("+list+") "+copied, rest); err != nil {
+			t.Fatalf("copy the finished trees into %s: %v", table, err)
+		}
+	}
 }
 
 // A project keeps the record of every issue it ever finished, and its mirror row, for good, while
@@ -137,7 +259,7 @@ func TestAFactReadsAsManyRowsWhateverNumberOfFinishedRecordsTheProjectKeeps(t *t
 		for i, tc := range facts {
 			counter.sent.Store(0)
 			counter.rows.Store(0)
-			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(counted), tc.source, fmt.Sprintf("fact-%d", i), tc.fact, handlers...); err != nil {
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(counted), tc.source, fmt.Sprintf("fact-%d", i), tc.fact, handlers...); err != nil {
 				t.Fatalf("apply %s: %v", tc.name, err)
 			}
 			// A fact that owes its pass (Apply's pass rule) is counted with the owed pass, which

@@ -146,7 +146,8 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	closed := accesslog.ClosedByClient(w, err)
 	// A refusal of the form of The Spec carries every finding beside its words, so it is written
 	// whole, at 409 SPEC_FORM (spec_form.go), under the name and the status r's version answers it
-	// with.
+	// with. refuseSpecForm held it to what r's caller sees (specFormRefusal.heldTo) on the
+	// request's own transaction, which stands open while this writes it.
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
 		code, status := refusalPair(r, apicode.SpecForm)

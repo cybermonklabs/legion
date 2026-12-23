@@ -5,46 +5,38 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"time"
+	"strings"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// engineWorkspaceDir is the issue workspace the runtime cfg names tells every role process of an
-// issue as LEGION_WORKSPACE, and the directory every role process but the reviewer's starts in,
-// which every task the engine composes names (workflow.Config.WorkspaceDir) and every send of a
-// worker's task names again (workingCopy): each runtime's own function that places the workspace,
-// sandbox.WorkspaceDir under Kubernetes and tmux.WorkspaceDir under the state directory under
-// tmux. It is asked for the issue key and the repository it is handed: at a composing the
-// repository the issue's record holds (workflow.WorkingCopy), and at a send the one the claim's
-// process works (supervise.Claim.WorkingRepository), the zero Repository for a launch that named
-// none. A task on a branch of its own asks it for the name of its working copy, <KEY>.<part>, in
-// place of the key, and gets that name's directory beside the issue's workspace, in the same
-// directory of workspaces (workspace.Location). A record that holds no repository, or one that
-// does not parse, is not asked of the runtime: no launch of it reaches the runtime
-// (specs.workerSpawnSpec refuses it), so its task names the branch alone. The runtime answers the
-// zero Repository as its launch does: tmux places such a pane in `<state_dir>/workspaces/<issue>`,
-// and the Sandbox runtime refuses it (workspace.Location). A repository the runtime refuses names
-// no directory, and the task names the branch alone.
+// engineWorkspaceDir chooses the directory used while composing a task. The live pod's workspace
+// can differ from the current configuration, so workingCopy checks that pod again before delivery.
+// Task copies always live on the issue disk.
 func engineWorkspaceDir(cfg config.Config) workflow.WorkspaceDir {
 	place := func(repo ghrepo.Repository, issue string) (string, error) {
 		return tmux.WorkspaceDir(cfg.StateDir, repo, issue)
 	}
 	if cfg.Runtime.Name == "kubernetes" {
 		place = sandbox.WorkspaceDir
+		if k := cfg.Runtime.Kubernetes; k != nil && k.Sandbox.Virtual != nil {
+			place = func(repo ghrepo.Repository, name string) (string, error) {
+				issue, _, task := strings.Cut(name, ".")
+				if !task && k.Sandbox.VirtualWorkspace(issue, repo.String()) {
+					return sandbox.VirtualWorkspaceDir(repo, name)
+				}
+				return sandbox.WorkspaceDir(repo, name)
+			}
+		}
 	}
 	return func(key string, repo ghrepo.Repository) string {
 		dir, err := place(repo, key)
@@ -91,7 +83,26 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	if c.WorkingRepository == nil {
 		return d.Task, d.News, nil
 	}
-	task := w.engine.WorkingCopyAtSend(d.Task, c.Issue, *c.WorkingRepository)
+	rewrite := func(task string) string { return w.engine.WorkingCopyAtSend(task, c.Issue, *c.WorkingRepository) }
+	if c.Locator != nil && c.Locator.Sandbox != nil && w.virtualWorkspaceOf != nil {
+		virtual, err := w.virtualWorkspaceOf(*c.Locator)
+		if err != nil {
+			return "", nil, fmt.Errorf("read the receiving pod's workspace: %w", err)
+		}
+		dir := func(name string, repo ghrepo.Repository) string {
+			_, _, task := strings.Cut(name, ".")
+			place := sandbox.WorkspaceDir
+			if virtual && !task {
+				place = sandbox.VirtualWorkspaceDir
+			}
+			path, _ := place(repo, name)
+			return path
+		}
+		rewrite = func(task string) string {
+			return w.engine.WorkingCopyAtSendIn(task, c.Issue, *c.WorkingRepository, dir)
+		}
+	}
+	task := rewrite(d.Task)
 	if len(d.News) == 0 {
 		return task, d.News, nil
 	}
@@ -99,7 +110,7 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	if err != nil {
 		return "", nil, err
 	}
-	own := w.engine.WorkingCopyAtSend(carried.Task, c.Issue, *c.WorkingRepository)
+	own := rewrite(carried.Task)
 	if own == carried.Task {
 		return task, d.News, nil
 	}
@@ -111,20 +122,6 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	return task, news, nil
 }
 
-// identity is the bot a role's commits are authored by on issue: its App's (appauth.RoleApps.Of:
-// Legion's roles, the deployment's, and a role of the issue's plan by its type), as identityAs
-// mints it. A role that none of Legion, the deployment and the issue's plan defines is given no
-// App, and its identity is that error. It is the identity of a working copy's adoption
-// (adoptIdentity), which holds no resolution of the claim's role; a launch resolved its role's App
-// already and asks identityAs.
-func (w *workflowRuntime) identity(ctx context.Context, issue string, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {
-	app, err := w.roleApps.Of(ctx, issue, role)
-	if err != nil {
-		return runtime.GitIdentity{}, err
-	}
-	return w.identityAs(ctx, app, role, recorded)
-}
-
 // identityAs is the bot of app, the App role acts as, from the lease the token source mints for
 // the owner whose installation holds the repository the role works (the identity is fetched once
 // per App and cached).
@@ -133,13 +130,12 @@ func (w *workflowRuntime) identity(ctx context.Context, issue string, role claim
 // serves it under now (repositories.serving): the record keeps the name it was written under
 // until the one-time rename pass writes the pair's `to` over it (renamePass), while after a
 // transfer the installation that covers the repository is the owner it moved to's. Taking the
-// repository rather than an owner is what keeps that rule here, in the one place both callers
-// reach — a launch's spec (specs.SpawnSpec) and a working copy's adoption (identity,
-// adoptIdentity) — so neither can mint on an owner the repository has left and fail every launch
-// of a tree open at the transfer.
+// repository rather than an owner keeps that rule here, in the place a launch's spec reaches
+// (specs.SpawnSpec), so no launch of a tree open at the transfer mints on an owner the repository
+// has left and fails.
 func (w *workflowRuntime) identityAs(ctx context.Context, app appauth.AppRole, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {
 	served := w.repositories.serving(recorded)
-	lease, err := w.tokens.Token(ctx, app, served.Owner(), []string{served.Name()})
+	lease, err := w.tokens.Token(ctx, app, served.Owner())
 	if err != nil {
 		return runtime.GitIdentity{}, fmt.Errorf("mint the %s App lease for %s on %s: %w", app, role, served, err)
 	}
@@ -217,99 +213,4 @@ func workspaceDir(stateDir string, repo ghrepo.Repository, issue string) (string
 	}
 	_, err = os.Stat(location.Dir)
 	return location.Dir, err
-}
-
-// startAtRefused tells the owning architect that the shim refused to start a next change's working
-// copy at its branch (supervise's Deps.StartAtRefused), in one `next-change-workspace` notice with
-// the shim's words: a person or the architect resolves the branch by the refusal's ways out, and
-// the task waits for that, charged nothing. It answers nil only once the notice's row has
-// committed, in its own transaction under ctx, the machine's claim-write deadline, since the
-// machine marks the task told on that answer alone. An error is the notice's enqueue failing, and
-// the task's next refusal tells again.
-//
-// Each task is told once (startAtRefusedSource): the notice's transaction marks the claim and the
-// task (startAtRefusedKey), and a mark that stands already enqueues nothing and answers nil. The
-// machine's own mark (supervise's StartAt.Told) reaches the store only with the delivery's next
-// write, so a machine rebuilt over a row that never held it, after the store refused that write for
-// good, or a daemon that stopped between the notice's commit and that write, asks for the telling
-// again.
-func (w *workflowRuntime) startAtRefused(ctx context.Context, c supervise.Claim, d supervise.Delivery, reason string) error {
-	if c.Issue == "" || c.Role == claim.RoleController {
-		return nil
-	}
-	row, err := record.NewOutboxRow(c.Issue, startAtRefusedNotice(c, d, reason), time.Now().UTC())
-	if err != nil {
-		return err
-	}
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
-		fresh, err := w.records.MarkProcessed(ctx, tx, startAtRefusedSource, startAtRefusedKey(c, d))
-		if err != nil || !fresh {
-			return err
-		}
-		return w.records.Enqueue(ctx, tx, row)
-	}); err != nil {
-		return fmt.Errorf("queue the notice that %s's working copy did not start at its branch: %w", c.Token, err)
-	}
-	return nil
-}
-
-// startAtRefusedSource is the processed-events source of a task whose refused start the owning
-// architect was told of (startAtRefused), keyed by startAtRefusedKey.
-const startAtRefusedSource = "start-at-refused"
-
-// startAtRefusedKey names d, a task of claim c whose start the shim refused, for startAtRefusedSource:
-// the claim's token, the task's generation and phase entry, and the branch it starts at, which
-// every rewrite of the task keeps (supervise's rewritePending).
-func startAtRefusedKey(c supervise.Claim, d supervise.Delivery) string {
-	return fmt.Sprintf("%s:%d:%d:%s", c.Token, d.Generation, d.Entry, d.StartAt.Bookmark)
-}
-
-// startAtRefusedNotice is the owning architect's notice of a start the shim refused: which role's
-// task waits, at which branch, and the shim's words as the daemon keeps a far side's text.
-func startAtRefusedNotice(c supervise.Claim, d supervise.Delivery, reason string) record.Notice {
-	return record.Notice{Kind: "next-change-workspace", Role: c.Role, Phase: d.Phase,
-		Reason: fmt.Sprintf("The %s's task of the next change of %s, written before the change's working copy was started at %s, waits. Its shim did not start the working copy there. The shim answered: %s",
-			c.Role, c.Issue, d.StartAt.Bookmark, storetext.FarSideError(reason))}
-}
-
-// branchStarted reads whether the issue's mark that a start of its working copy at its branch
-// ran stands at d's generation (supervise's Deps.BranchStarted, record.Issue.BranchStartedGeneration):
-// the send of a task of a next change written before the generation's start at the branch ran
-// reads it before its start and starts nothing where it stands, since another task of the
-// generation started the working copy and a worker may have worked in it since. It reads in its
-// own transaction under ctx, the machine's claim-write bound.
-// A claim of the controller, which works no checkout, and one of no issue read no mark and answer
-// false, as startAtRefused tells nobody of them; so does an issue with no record.
-func (w *workflowRuntime) branchStarted(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	if c.Issue == "" || c.Role == claim.RoleController {
-		return false, nil
-	}
-	var started bool
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := w.records.Issue(ctx, tx, c.Issue)
-		started = err == nil && issue != nil && issue.BranchStartedGeneration >= d.Generation
-		return err
-	}); err != nil {
-		return false, fmt.Errorf("read whether %s's working copy started at its branch in generation %d: %w", c.Issue, d.Generation, err)
-	}
-	return started, nil
-}
-
-// markBranchStarted raises the issue's mark to d's generation once the send of a task of a next
-// change, written before the generation's start at the branch ran, started the working copy there
-// (supervise's Deps.MarkBranchStarted, record.Store.MarkBranchStarted), before that task's prompt.
-// It answers nil only once the mark has committed, in its own transaction under ctx, the machine's
-// claim-write bound, since the send's prompt goes on that answer alone. The store's statement only
-// raises the mark, so the write each later send of the task makes again, and a late one of an
-// earlier generation, changes nothing. A claim of the controller and one of no issue write no mark.
-func (w *workflowRuntime) markBranchStarted(ctx context.Context, c supervise.Claim, d supervise.Delivery) error {
-	if c.Issue == "" || c.Role == claim.RoleController {
-		return nil
-	}
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
-		return w.records.MarkBranchStarted(ctx, tx, c.Issue, d.Generation)
-	}); err != nil {
-		return fmt.Errorf("mark that %s's working copy started at its branch in generation %d: %w", c.Issue, d.Generation, err)
-	}
-	return nil
 }

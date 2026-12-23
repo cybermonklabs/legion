@@ -1,0 +1,6 @@
+{
+  "basis": "UPDATE changes plan_task/needs and block schema attributes on graph_nodes; INSERT records attribute changes in graph_tuples. The node attribute update marks backlink_pending; node foreign keys can check referencing tables.",
+  "mode": "transactional",
+  "allowed": ["ask_followers", "asks", "backlink_pending", "block_refs", "comments", "document_blocks"],
+  "required": ["graph_nodes", "graph_tuples"]
+}

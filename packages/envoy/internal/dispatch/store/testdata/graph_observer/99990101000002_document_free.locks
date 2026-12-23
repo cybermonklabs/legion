@@ -12,6 +12,8 @@ pg_catalog.pg_locks	AccessShareLock	true
 pg_catalog.pg_namespace	AccessShareLock	true
 pg_catalog.pg_namespace_nspname_index	AccessShareLock	true
 pg_catalog.pg_namespace_oid_index	AccessShareLock	true
+public.backlink_pending	RowExclusiveLock	true
+public.backlink_pending_id_seq	RowExclusiveLock	true
 public.events_id_seq	RowExclusiveLock	true
 public.graph_commit_positions	RowExclusiveLock	true
 public.graph_node_heads	AccessShareLock	true

@@ -58,7 +58,7 @@ function snoozeRequest(page: Page, askId: string) {
 // come back with, and where the focus lands after each. None of them reads a width, a box or a
 // touch target, so the phone viewport decides nothing they assert and the describe takes no tag.
 test.describe("inbox selection", () => {
-  test("x marks rows, h snoozes every marked ask into Later, and Escape clears the selection", async ({
+  test("x marks rows, h snoozes every marked ask into Snoozed, and Escape clears the selection", async ({
     browser,
   }, testInfo) => {
     await seedInbox();
@@ -99,8 +99,8 @@ test.describe("inbox selection", () => {
         expect(Date.parse(request.postDataJSON().snoozed_until)).toBeGreaterThan(Date.now());
       }
 
-      // Both rows fold into Later, and a snooze that lands takes its rows off the selection.
-      await expect(page.getByRole("button", { name: /^Later \(2\)/ })).toBeVisible();
+      // Both rows fold into Snoozed, and a snooze that lands takes its rows off the selection.
+      await expect(page.getByRole("button", { name: /^Snoozed \(2\)/ })).toBeVisible();
       await expect(page.locator(`[data-inbox-row="${first}"]`)).toHaveCount(0);
       await expect(page.locator(`[data-inbox-row="${second}"]`)).toHaveCount(0);
       await expect(bar).toHaveCount(0);
@@ -125,8 +125,7 @@ test.describe("inbox selection", () => {
     }
   });
   // SLOW(>=2s): three asks seeded, a bulk snooze written with one ask refused, and the bar cleared.
-  // @pr: A write the server refuses: a refused bulk snooze names the count and leaves the refused rows marked.
-  test("a refused bulk snooze names the count and keeps the refused rows marked @pr", async ({
+  test("a refused bulk snooze names the count and keeps the refused rows marked", async ({
     browser,
   }) => {
     await seedInbox();
@@ -156,7 +155,7 @@ test.describe("inbox selection", () => {
       await expect(bar).toContainText("1 selected");
       await expect(rows.nth(0)).toHaveAttribute("data-inbox-row", first);
       await expect(rows.nth(0).getByRole("checkbox")).toBeChecked();
-      await expect(page.getByRole("button", { name: /^Later \(1\)/ })).toBeVisible();
+      await expect(page.getByRole("button", { name: /^Snoozed \(1\)/ })).toBeVisible();
 
       // Clear is the pointer's way out of the selection, whatever a pick left marked.
       await bar.getByRole("button", { name: "Clear selection" }).click();
@@ -207,7 +206,7 @@ test.describe("inbox selection", () => {
       await expect(bar).toContainText("1 selected");
       await expect(rows.nth(0)).toHaveAttribute("data-inbox-row", refusedAsk);
       await expect(rows.nth(0).getByRole("checkbox")).toBeChecked();
-      await page.getByRole("button", { name: /^Later \(1\)/ }).click();
+      await page.getByRole("button", { name: /^Snoozed \(1\)/ }).click();
       await expect(
         page.locator(`[data-inbox-row="${takenAsk}"]`).getByRole("checkbox")
       ).not.toBeChecked();
@@ -284,7 +283,7 @@ test.describe("inbox selection", () => {
       await expect(bar).toContainText("Could not snooze 1 of 2: snoozed_until must be a moment");
       await expect(bar).toContainText("1 selected");
       await expect(checkbox(refusedAsk.id)).toBeChecked();
-      await page.getByRole("button", { name: /^Later \(1\)/ }).click();
+      await page.getByRole("button", { name: /^Snoozed \(1\)/ }).click();
       await expect(checkbox(takenAsk.id)).not.toBeChecked();
       await clearAssigneeFilter(page);
       await closeAssigneeFilter(page);
@@ -330,7 +329,7 @@ test.describe("inbox selection", () => {
           }
         });
       });
-      // Use the section filter so a snoozed row leaves the list instead of moving into Later.
+      // Use the section filter so a snoozed row leaves the list instead of moving into Snoozed.
       await page.goto("/?section=needs-you");
       const rows = page.locator("[data-inbox-row]");
       await expect(rows).toHaveCount(2);
@@ -417,9 +416,9 @@ test.describe("inbox selection", () => {
       await openInbox(page, 1);
       const rows = page.locator("[data-inbox-row]");
       const bar = page.getByRole("toolbar", { name: "Selected rows" });
-      const later = page.getByRole("button", { name: /^Later \(1\)/ });
+      const later = page.getByRole("button", { name: /^Snoozed \(1\)/ });
 
-      // Mark it, then snooze it from its own control: it folds into Later.
+      // Mark it, then snooze it from its own control: it folds into Snoozed.
       await markFromKeyboard(page, 1);
       await expect(bar).toContainText("1 selected");
       await pickFromList(await rowSnooze(page, await askIdOf(page, 0)), "Tomorrow");
@@ -492,9 +491,9 @@ test.describe("inbox selection", () => {
       await markFromKeyboard(page, 2);
       await expect(bar).toContainText("2 selected");
 
-      // The reader defers one row themselves; it folds into Later, out of sight but still marked.
+      // The reader defers one row themselves; it folds into Snoozed, out of sight but still marked.
       await pickFromList(await rowSnooze(page, deferred.id), "Tomorrow");
-      await expect(page.getByRole("button", { name: /^Later \(1\)/ })).toBeVisible();
+      await expect(page.getByRole("button", { name: /^Snoozed \(1\)/ })).toBeVisible();
       await expect(rows).toHaveCount(1);
       await expect(rows.nth(0)).toHaveAttribute("data-inbox-row", live.id);
       await expect(bar).toContainText("1 selected");
@@ -577,7 +576,7 @@ test.describe("inbox selection", () => {
   });
   // SLOW(>=2s): two asks and a comment seeded, one ask snoozed, and the server's order read back.
   // The ordinal is only usable if it counts the way the bands read: top to bottom. The server
-  // orders by whose turn it is and how recent the activity is; `Later` is the SPA's own band and
+  // orders by whose turn it is and how recent the activity is; `Snoozed` is the SPA's own band and
   // sits last whatever the server said, so a snoozed ask is where the two orders come apart.
   test("ask positions follow the order the bands show them, not the server's", async ({
     browser,
@@ -595,9 +594,9 @@ test.describe("inbox selection", () => {
       await openInbox(page, 2);
       const rows = page.locator("[data-inbox-row]");
 
-      // Defer Alpha: it drops into `Later`, which renders below every turn band.
+      // Defer Alpha: it drops into `Snoozed`, which renders below every turn band.
       await pickFromList(await rowSnooze(page, deferred.id), "Tomorrow");
-      await page.getByRole("button", { name: /^Later \(1\)/ }).click();
+      await page.getByRole("button", { name: /^Snoozed \(1\)/ }).click();
       await expect(rows).toHaveCount(2);
 
       // The precondition this test exists for: the server's order is the opposite of the bands'.

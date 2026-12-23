@@ -16,8 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testparallel"
-
 	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -25,13 +23,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const testTimeout = 30 * time.Second
 
 // workspaceTestParallelism bounds concurrent tests independently of the host's CPU count.
-// Every default-build test calls t.Parallel first or states why not on its first line
-// (TestEveryTestCallsParallelOrSaysWhyNot, testparallel.Require).
+// Every default-build test calls t.Parallel first or gives its reason in a //nolint:paralleltest directive above the function.
 // They mostly wait for git and jj children; eight lets those waits overlap on a four-CPU runner.
 // m.Run parses flags afterwards, so an explicit -parallel still wins.
 const workspaceTestParallelism = 8
@@ -55,11 +53,6 @@ func TestMain(m *testing.M) {
 	}
 	fixtureenv.MustGuard()
 	os.Exit(runUnderAHomeOfThePackagesOwn(m))
-}
-
-func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
-	t.Parallel()
-	testparallel.Require(t, ".")
 }
 
 func TestRunnerBoundsPrivateStdout(t *testing.T) {
@@ -126,7 +119,7 @@ func runUnderAHomeOfThePackagesOwn(m *testing.M) int {
 			return 1
 		}
 	}
-	return m.Run()
+	return testwait.Run(m)
 }
 
 // setupEnvironment is the environment of a fixture command: fixtureenv.Isolated under the home
@@ -150,9 +143,9 @@ type recordingRunner struct {
 	tools map[string]string
 	// othersBound, when set, is the bound every command but the checkout (isCheckout) runs under
 	// in place of the one provisioning gave it, which Calls still records: a case about the
-	// checkout's bound gives the rest what remains of the test binary's deadline, so a loaded
-	// machine slowing one of them past timeout fails nothing, while Timeout still reports timeout
-	// as the budget provisioning hands out.
+	// checkout's bound gives the rest testwait.Remaining, so a loaded machine slowing one of them
+	// past timeout fails nothing, while Timeout still reports timeout as the budget provisioning
+	// hands out.
 	othersBound time.Duration
 
 	mu           sync.Mutex
@@ -391,8 +384,8 @@ func TestProvisionStartsAtADefaultBranchWithASlash(t *testing.T) {
 	if parent, head := commitOf(t, working.Dir, "@-"), commitOf(t, working.Clone, "release/v7.1@origin"); parent != head {
 		t.Errorf("the workspace's @- is %s, want release/v7.1's %s", parent, head)
 	}
-	if bookmark, at := commitOf(t, working.Clone, working.Bookmark), commitOf(t, working.Dir, "@"); bookmark != at {
-		t.Errorf("the issue's bookmark is on %s, want the fresh working copy %s", bookmark, at)
+	if bookmark := commitOf(t, working.Clone, "present("+jjString(working.Bookmark)+")"); bookmark != "" {
+		t.Errorf("the issue's bookmark is on %s, want no bookmark while origin has no issue branch", bookmark)
 	}
 	for _, call := range run.Calls() {
 		for _, arg := range call.Argv {
@@ -438,7 +431,6 @@ func TestProvisionStartsAtADefaultBranchWhoseNameJJWouldParse(t *testing.T) {
 			}
 
 			first := provision("first provisioning")
-			runSetup(t, first.Clone, "jj", "bookmark", "delete", "exact:"+jjString(first.Bookmark), "--ignore-working-copy", "-R", first.Clone)
 			runSetup(t, first.Clone, "jj", "workspace", "forget", filepath.Base(first.Dir), "--ignore-working-copy", "-R", first.Clone)
 			if err := os.RemoveAll(first.Dir); err != nil {
 				t.Fatal(err)
@@ -756,8 +748,8 @@ func TestProvisionClonesThroughTemporarySiblingWithCredentialReset(t *testing.T)
 			t.Errorf("provisioning token file remains after clone: %v", err)
 		}
 	}
-	if resolved := strings.TrimSpace(runSetup(t, workspace.Dir, "jj", "log", "-r", workspace.Bookmark, "--no-graph", "-T", "commit_id")); resolved == "" {
-		t.Error("missing bookmark was not created on the fresh workspace")
+	if bookmark := commitOf(t, workspace.Dir, "present("+jjString(workspace.Bookmark)+")"); bookmark != "" {
+		t.Errorf("the new workspace has an issue bookmark at %s before origin has that branch", bookmark)
 	}
 }
 
@@ -827,6 +819,7 @@ func TestProvisionKeepsWorkspaceWhenFetchDeletesMergedBookmark(t *testing.T) {
 		t.Fatalf("write worker change: %v", err)
 	}
 	runSetup(t, workspace.Dir, "jj", "status")
+	runSetup(t, workspace.Dir, "jj", "bookmark", "create", workspace.Bookmark, "-r", "@")
 	commit := strings.TrimSpace(runSetup(t, workspace.Dir, "jj", "log", "-r", workspace.Bookmark, "--no-graph", "-T", "commit_id"))
 	runSetup(t, clone, "jj", "git", "push", "--remote", "origin", "--bookmark", workspace.Bookmark, "--allow-empty-description")
 	runSetup(t, req.StateDir, "git", "--git-dir="+run.remote, "branch", "-D", workspace.Bookmark)

@@ -191,7 +191,7 @@ func TestANamedAddressShowsOnlyItsSchemeHostAndPort(t *testing.T) {
 }
 
 // An observation's detail names each moved address as `<variable> <held>, now <handed>`, one after
-// another (docs/kubernetes.md, "A pod whose address moved").
+// another (docs/kubernetes/a-pod-whose-address-moved.md, "A pod whose address moved").
 func TestAMovedAddressIsDescribedAsItHoldsThenWhatItIsHandedNow(t *testing.T) {
 	t.Parallel()
 	moved := []movedAddress{{connectFlag, "tcp://192.0.2.5:13371", "tcp://192.0.2.7:13371"}, {"ENVOY_URL", "(unset)", "https://envoy.internal.example"}}
@@ -201,28 +201,24 @@ func TestAMovedAddressIsDescribedAsItHoldsThenWhatItIsHandedNow(t *testing.T) {
 	}
 }
 
-// The Apps a pod holds a bundle of are the Apps its roles act as, each named once, a role of the
-// deployment's acting as the App its setting names (appauth.AppRoleFor). A role that neither
-// Legion, the deployment nor the issue's plan defines is an error, never a pod read as holding
-// fewer Apps than its roles act as.
+// The Apps a pod holds a bundle of are the Apps its roles act as, each named once
+// (appauth.AppRoleFor). A role that neither Legion nor the issue's plan defines is an error, never a
+// pod read as holding fewer Apps than its roles act as.
 func TestAPodsAppsAreItsRolesAppsAndARoleNobodyDefinesIsAnError(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		roles    []claim.Role
-		deployed appauth.DeploymentApps
-		want     []appauth.AppRole
+		name  string
+		roles []claim.Role
+		want  []appauth.AppRole
 	}{
-		{"an issue pod", claim.Roles, nil, []appauth.AppRole{appauth.Review, appauth.Implement}},
-		{"the controller's pod", []claim.Role{claim.RoleController}, nil, []appauth.AppRole{appauth.Review}},
-		{"a pod of a review role and a deployment role set to implement", []claim.Role{claim.RoleArchitect, "checker"},
-			appauth.DeploymentApps{"checker": appauth.Implement}, []appauth.AppRole{appauth.Review, appauth.Implement}},
+		{"an issue pod", claim.Roles, []appauth.AppRole{appauth.Review, appauth.Implement}},
+		{"the controller's pod", []claim.Role{claim.RoleController}, []appauth.AppRole{appauth.Review}},
 	} {
-		if apps, err := podAppRoles(tc.deployed, tc.roles); err != nil || !slices.Equal(apps, tc.want) {
+		if apps, err := podAppRoles(tc.roles); err != nil || !slices.Equal(apps, tc.want) {
 			t.Errorf("%s: podAppRoles = %v, %v; want %v", tc.name, apps, err, tc.want)
 		}
 	}
-	apps, err := podAppRoles(nil, []claim.Role{claim.RoleArchitect, "checker"})
+	apps, err := podAppRoles([]claim.Role{claim.RoleArchitect, "checker"})
 	if !errors.Is(err, appauth.ErrRoleNotDefined) || apps != nil {
 		t.Errorf("podAppRoles of a pod holding checker, which nothing defines = %v, %v; want no Apps and an error that is appauth.ErrRoleNotDefined", apps, err)
 	}

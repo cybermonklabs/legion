@@ -95,6 +95,7 @@ func (s *finishBetweenReads) QueuedSeedSteps(ctx context.Context, tx pgx.Tx, pro
 	return queued, err
 }
 
+// If this test fails because it is brittle, delete it.
 // The status repair leaves an issue whose record holds a person's retro alone while a step of
 // another root still waits on its request with that step's pending-basis seed queued (rule 8 of
 // correctStatuses): LEGION-100 stands at accepting, whose status is needs_review, its record at
@@ -224,8 +225,8 @@ func TestTheStatusRepairWaitsForTheSeedOfAStepWaitingOnAnAncestorShownInRetro(t 
 			})
 		}}
 
-		if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.Counted(pool), func(ctx context.Context, tx pgx.Tx) error {
-			if err := intake.SerializeFacts(ctx, tx); err != nil {
+		if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+			if err := testpg.TakeExclusive(ctx, tx); err != nil {
 				return err
 			}
 			issues, err := records.LiveIssues(ctx, tx, engine.cfg.Project)

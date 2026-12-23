@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -42,7 +43,7 @@ func TestAListenerReportsMarkThatWaitsOnAWriteOfItsClaimAppliesWhateverTheDataba
 	if err := raw.QueryRow(ctx, `show transaction_isolation`).Scan(&level); err != nil || level != "repeatable read" {
 		t.Fatalf("the pool's transactions run at %q, %v; want repeatable read, or this test proves nothing", level, err)
 	}
-	repeatable := store.NewPool(raw)
+	repeatable := testpg.ForProject(raw).(*store.Pool)
 	podRecords, err := r.st.PodRecordsOf("LEGION")
 	if err != nil {
 		t.Fatal(err)

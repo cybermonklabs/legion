@@ -157,7 +157,7 @@ func newCausalRig(t *testing.T, d *mnwDispatch, client *dispatch.HTTPClient, roo
 	}
 	seedSessionClaim(t, r.pool, string(owner), mnwToken, mnwRoot, mnwRoot, "ses-causal-owner")
 	sup, _ := newOutboxSupervisor(t, mnwToken, t.TempDir())
-	machine, _, err := sup.Create(r.ctx, supervise.Claim{Token: owner, Project: mnwToken, Tree: mnwRoot, Issue: mnwRoot,
+	machine, _, err := createPinnedForTest(t, sup, r.ctx, supervise.Claim{Token: owner, Project: mnwToken, Tree: mnwRoot, Issue: mnwRoot,
 		Role: claim.RoleArchitect, State: supervise.StateReady, Session: "ses-causal-owner",
 		CapabilityHash: []byte("causal-owner-capability"), PluginContract: api.DaemonAPIVersion()}, "")
 	if err != nil {
@@ -520,7 +520,7 @@ func causalDispatch(t *testing.T) (*mnwDispatch, *dispatch.HTTPClient, int64) {
 	d := newMNWDispatch(t)
 	dispatchCall(t, d.server.base, http.MethodPut, "/api/v1/projects/"+mnwProject+"/default-repository", map[string]string{"repo": liveRepo}, nil)
 	rootSeq := d.patch(mnwRoot, map[string]any{"status": "in_progress", "labels": []string{"legion"}})
-	return d, dispatch.New(d.server.base, dispatch.BearerTransport(d.server.token, nil)), rootSeq
+	return d, dispatch.New(d.server.base, api.DaemonAPIVersion(), dispatch.BearerTransport(d.server.token, nil)), rootSeq
 }
 
 // The operator's write initiates work on the closed child, and the controller's write is fenced

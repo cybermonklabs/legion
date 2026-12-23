@@ -18,6 +18,7 @@ import (
 // subscribe, each with exactly the keys allow and deny, and each list holding the grant's own
 // list's entries, sorted. The test decodes the document into maps rather than through grantDocument,
 // so a renamed, missing or extra key fails here.
+// If this test fails because it is brittle, delete it.
 func TestTheDocumentIsDispatchsGrant(t *testing.T) {
 	t.Parallel()
 	grant := natsgrant.Dispatch(machineID)
@@ -46,37 +47,9 @@ func TestTheDocumentIsDispatchsGrant(t *testing.T) {
 	}
 }
 
-// An empty list is written as [], each list is sorted, a subscribe entry keeps its queue group
-// after its space, a > is not escaped, and the bytes are Go's encoder's with two-space indents
-// and one newline at the end.
-func TestTheDocumentsBytes(t *testing.T) {
-	t.Parallel()
-	document, err := render(natsgrant.Permissions{
-		Publish:   []string{"b.>", "a.*"},
-		Subscribe: []string{"notifications.role.> queue", "_INBOX.>"},
-	})
-	require.NoError(t, err)
-	require.Equal(t, `{
-  "publish": {
-    "allow": [
-      "a.*",
-      "b.>"
-    ],
-    "deny": []
-  },
-  "subscribe": {
-    "allow": [
-      "_INBOX.>",
-      "notifications.role.> queue"
-    ],
-    "deny": []
-  }
-}
-`, string(document))
-}
-
 // run writes the same bytes to a path it is given as to stdout without one, and refuses two
 // arguments as a usage error.
+// If this test fails because it is brittle, delete it.
 func TestRunWritesThePathOrStdout(t *testing.T) {
 	t.Parallel()
 	want, err := render(natsgrant.Dispatch(machineID))

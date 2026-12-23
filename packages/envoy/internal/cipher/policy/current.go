@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -19,9 +20,11 @@ import (
 // Current is the live policy. The first load must succeed; a later load that fails keeps the
 // previous set, so a Secrets Manager outage never turns into deny-everything. A secret refused for
 // its own tags leaves only that secret out. Refresh re-describes each name it holds an anchor for
-// (recent) for as long as the store's metadata may lag a write (Store.ListLag), so a lagging
-// listing neither undoes what a single-name read settled nor undoes a change that reload's own
-// re-describe caught. Each set it makes live is compared with the live one before it (publish),
+// (recent) within the driver's chosen Store.ListLag window, so a lagging listing does not undo
+// that pod's reread while the anchor remains. A bound load also describes every source differing
+// from the committed head. A bound set is published only once its revision has committed, and never
+// for a revision older than the one published (older). Each set it makes live is compared with the
+// live one before it (publish),
 // and only a change of a secret's state writes a line: a load that finds what the one before
 // found writes nothing, however often it runs. Every set it makes live has the deployment's
 // profiles applied to what the store holds (withhold, Profiles.apply), and its first writes
@@ -60,8 +63,33 @@ type Current struct {
 	// value: the version and type a read now decodes under, the ones it last decoded under,
 	// whether that value is refused, and whether its reads are failing (valueState). A secret base
 	// stops serving as a type secret leaves it, with whatever refusal it held.
-	values map[string]*valueState
-	now    func() time.Time
+	values              map[string]*valueState
+	now                 func() time.Time
+	descriptor          []byte
+	configurationDigest string
+	// staged is set while this process has yet to activate its profile generation (Activate):
+	// set then holds a placeholder of no secret and no committed revision, which every fenced
+	// operation refuses, while base holds the prepared load, published by no commit, and every
+	// publish is held back.
+	staged atomic.Bool
+	// prepared is a staged Current's candidate, the commit of the load base holds, and preparedAt
+	// the moment that load began; cleared once the Current activates. Guarded by mu.
+	prepared   policyrev.Candidate
+	preparedAt time.Time
+	// offered is set once Activate has begun offering the prepared candidate: from then on only
+	// Activate prepares a new one, after withdrawing the offer, and Refresh refuses.
+	offered atomic.Bool
+	// unpublished is set while set holds the staged placeholder rather than a set this process
+	// published, so the first publish of a committed set is the process's first (publish).
+	// Guarded by mu.
+	unpublished bool
+	// every and clk are the reload's period and clock, which Activate starts the reload on for a
+	// Current that waited.
+	every time.Duration
+	clk   clock.Clock
+	// activated is closed once this Current publishes a set of a committed revision: at NewCurrent
+	// for one that was not staged, and by Activate for one that was.
+	activated chan struct{}
 }
 
 // valueKey is what a type secret's value is decoded under: the version of the value the listing
@@ -118,29 +146,71 @@ type valueOutcome struct {
 // line, at its first failure, and the reload that ends it one LoadRecoveredMessage line, as
 // enroll.ServingClock.Run does for its beats, so an outage of any length is two lines and not one
 // for each interval. A reload that fails once ctx has ended, the broker shutting down, is no
-// failed load and writes nothing.
+// failed load and writes nothing. A first load whose commit of this process's profile generation
+// waits (policyrev.ErrActivationWaiting), with a Loader.Activation to wait on, leaves the Current
+// staged instead: it publishes nothing of that load, reads no value and does not reload until
+// Activate has committed or adopted a head of its generation, which the caller runs once the rest
+// of its start has succeeded.
 func NewCurrent(ctx context.Context, loader Loader, every time.Duration) (*Current, error) {
 	return NewCurrentOn(ctx, loader, every, clock.Real())
 }
 
-// NewCurrentOn is NewCurrent with its reload ticker and each reload's bound on clk: clock.Real
-// from NewCurrent, and a test's clocktest.Fake, on which the policy reloads only where the test
-// moves it. A nil clk is clock.Real. The ticker is clock.Ticker, whose ticks fall on a grid one
-// interval apart and which arms the next of them once a reload has returned.
+// NewCurrentOn is NewCurrent with one clock for listing starts, validation observations, pending
+// values, the reload ticker and each reload's bound. A nil clk is clock.Real. A test's fake moves
+// all of these together. The ticker falls on a grid one interval apart and arms the next tick
+// once a reload has returned.
 func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk clock.Clock) (*Current, error) {
 	if clk == nil {
 		clk = clock.Real()
 	}
-	c := &Current{loader: loader, mu: make(chan struct{}, 1), recent: map[string]time.Time{}, values: map[string]*valueState{}, now: time.Now}
+	c := &Current{loader: loader, mu: make(chan struct{}, 1), recent: map[string]time.Time{}, values: map[string]*valueState{}, now: clk.Now, every: every, clk: clk, activated: make(chan struct{})}
+	if loader.Revisions != nil {
+		var err error
+		c.descriptor, c.configurationDigest, err = loader.Configuration.Descriptor()
+		if err != nil {
+			return nil, err
+		}
+	}
 	// The loader weighs a secret waiting for its value by c's clock, which PendingValue reads too,
 	// so the two never answer differently. Load and LoadOne run under the writer lock, which SetNow
 	// holds while it changes the clock.
 	c.loader.now = func() time.Time { return c.now() }
-	if err := c.Refresh(ctx); err != nil {
-		return nil, err
+	// A first load whose commit waits to activate this process's generation leaves the Current
+	// staged, holding that load as its prepared candidate (reloadFrom, Activate); only a moved head
+	// counts toward the three loads that refuse a start.
+	for moved := 0; ; {
+		err := c.Refresh(ctx)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, policyrev.ErrHeadMoved) || moved == 2 {
+			return nil, err
+		}
+		moved++
 	}
+	if c.Staged() {
+		return c, nil
+	}
+	close(c.activated)
+	c.reloadEvery(ctx)
+	return c, nil
+}
+
+// stage makes c staged: its set a placeholder of no secret and no committed revision, which every
+// fenced operation refuses, until Activate publishes the head. The caller holds mu.
+func (c *Current) stage() {
+	placeholder := NewSet(map[string]Secret{})
+	placeholder.groups = c.loader.Groups
+	c.set.Store(placeholder)
+	c.unpublished = true
+	c.staged.Store(true)
+}
+
+// reloadEvery reloads the policy every c.every on c.clk until ctx ends, each reload given that
+// interval before it fails: NewCurrent's reload.
+func (c *Current) reloadEvery(ctx context.Context) {
 	go func() {
-		ticks := clock.NewTicker(clk, every, false)
+		ticks := clock.NewTicker(c.clk, c.every, false)
 		defer ticks.Stop()
 		failing := false
 		for {
@@ -149,11 +219,13 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 				return
 			case <-ticks.C():
 				ticks.Took()
-				reload, cancel := clk.WithTimeout(ctx, every)
+				reload, cancel := c.clk.WithTimeout(ctx, c.every)
 				err := c.Refresh(reload)
 				cancel()
 				switch {
 				case ctx.Err() != nil:
+				case errors.Is(err, policyrev.ErrHeadMoved):
+					slog.Info(HeadMovedMessage, "error", err)
 				case err != nil && !failing:
 					slog.Error(LoadFailedMessage, "error", err)
 					failing = true
@@ -165,7 +237,286 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 			}
 		}
 	}()
-	return c, nil
+}
+
+// ErrActivationStopped is an Activate whose until ended before it finished: the process was told
+// to stop before it served.
+var ErrActivationStopped = errors.New("the activation of this process's profile generation was stopped before it served")
+
+// ErrPrepareAgain is what Activation.Wait answers when the candidacy it waits on is not the one
+// the other addresses offer, though they offer one of its generation, profile file and
+// configuration: the store moved between their loads, and a load now brings them together.
+var ErrPrepareAgain = errors.New("the other serving addresses offer another snapshot of this generation; load again")
+
+// PrepareEvery is how long a staged Current waits on its prepared load before it loads again, so
+// the candidate it offers stays close to the store, and the validation a commit of it stamps (the
+// moment its listing began) stays well inside requests' PolicyAgeLimit.
+const PrepareEvery = 2 * time.Minute
+
+// Staged reports whether this Current has yet to activate its profile generation: its first load
+// would have committed a generation higher than the head's and had to wait, and Activate has not
+// published a head of its generation yet.
+func (c *Current) Staged() bool { return c.staged.Load() }
+
+// Activated is closed once this Current publishes a set of a committed revision, so work that
+// reads the live policy and is not a request, such as a boot check that only logs, starts once
+// there is one.
+func (c *Current) Activated() <-chan struct{} { return c.activated }
+
+// Activate is the last step before this process serves, run once everything of its start that can
+// fail has succeeded. It records this process's candidacy at its address
+// (Loader.Activation.Announce): for a Current that is not staged, the head it serves, and that is
+// all. A staged Current holds a prepared load, its first load's or a later one's: the complete
+// listing, the values it read and the groups it named, of a candidate it has not committed. It
+// offers that candidate, waits until a commit of it would no longer wait (Loader.Activation.Wait),
+// and then cuts over: it commits the candidate where the head is still the revision the load read
+// over, or adopts the head another process committed of that same snapshot, and publishes it,
+// with no read of the secret store, since every address had a process ready for that snapshot
+// before the head moved. A head that moved otherwise (a revision of the old generation, or a
+// snapshot of another listing), and a wait of PrepareEvery, make it prepare again (prepareAgain)
+// and offer the new candidate. Then it starts the reload on ctx, the serving context. until is the
+// process's signal: once it ends, nothing more is offered, the wait and any load end with it, and
+// Activate answers ErrActivationStopped. A Current with no Loader.Activation activates nothing and
+// is never staged.
+func (c *Current) Activate(ctx, until context.Context) error {
+	if c.loader.Activation == nil {
+		return nil
+	}
+	active, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(until, cancel)()
+	stopped := func(err error) error {
+		if err != nil && until.Err() != nil {
+			return fmt.Errorf("%w: %w", ErrActivationStopped, err)
+		}
+		return err
+	}
+	if err := until.Err(); err != nil {
+		return stopped(err)
+	}
+	if !c.Staged() {
+		head := c.Get().Head
+		return stopped(c.loader.Activation.Announce(active, c.candidacy(head.SnapshotDigest, head.Revision)))
+	}
+	activated := func() error {
+		close(c.activated)
+		c.reloadEvery(ctx)
+		return nil
+	}
+	c.offered.Store(true)
+	for prepare := false; ; {
+		if prepare {
+			outcome, err := c.prepareAgain(active)
+			switch {
+			case err != nil:
+				return stopped(err)
+			case outcome == cutDone:
+				return activated()
+			case outcome == cutWait:
+				continue
+			}
+			prepare = false
+		}
+		if err := c.lock(active); err != nil {
+			return stopped(err)
+		}
+		candidacy, age, full := c.candidacy(c.prepared.SnapshotDigest, c.prepared.Base), c.now().Sub(c.preparedAt), c.prepared.Full
+		c.unlock()
+		if age >= PrepareEvery || !full {
+			prepare = true
+			continue
+		}
+		if err := c.loader.Activation.Announce(active, candidacy); err != nil {
+			return stopped(err)
+		}
+		wait, cancelWait := c.clk.WithTimeout(active, PrepareEvery-age)
+		err := c.loader.Activation.Wait(wait, candidacy)
+		cancelWait()
+		switch {
+		case active.Err() != nil:
+			return stopped(active.Err())
+		case errors.Is(err, context.DeadlineExceeded), errors.Is(err, ErrPrepareAgain):
+			prepare = true
+			continue
+		case err != nil:
+			return stopped(err)
+		}
+		switch outcome, err := c.cutOver(active, true); {
+		case err != nil:
+			return stopped(err)
+		case outcome == cutDone:
+			return activated()
+		case outcome == cutStale:
+			prepare = true
+		}
+	}
+}
+
+// prepareAgain replaces a staged Current's prepared load with a new one, which it offers next. It
+// withdraws the offer of the one it holds first (Loader.Activation.Withdraw): once that returns, no
+// commit counts the offer any more, and one that did has landed, so it checks the head next and
+// adopts the snapshot it holds, with no read of the secret store, where that snapshot won
+// (cutDone). Otherwise it loads, and a load whose List the store held (no full load) counts as
+// failed, since only a full load activates a generation. A load that fails is logged with
+// PrepareFailedMessage and tried again after PrepareEvery, the offer withdrawn meanwhile (cutWait).
+// A withdrawal that fails leaves the offer as it may still count, a commit holding the head
+// perhaps about to land it: it keeps the candidate, adopts the head where that snapshot has won,
+// and tries the withdrawal again after RetryWithdraw (WithdrawFailedMessage), never loading over
+// an offer it has not taken back. ctx ending, or a head this process cannot reach, ends it.
+func (c *Current) prepareAgain(ctx context.Context) (cutOutcome, error) {
+	if err := c.loader.Activation.Withdraw(ctx); err != nil {
+		outcome, cerr := c.cutOver(ctx, false)
+		switch {
+		case cerr == nil && outcome == cutDone:
+			return cutDone, nil
+		case ctx.Err() != nil:
+			return cutWait, ctx.Err()
+		case errors.Is(cerr, policyrev.ErrConfiguration):
+			return cutWait, cerr
+		}
+		slog.Warn(WithdrawFailedMessage, "error", err, "next", RetryWithdraw)
+		return cutWait, c.pause(ctx, RetryWithdraw)
+	}
+	outcome, err := c.cutOver(ctx, false)
+	if err == nil && outcome == cutDone {
+		return cutDone, nil
+	}
+	if err == nil {
+		err = c.load(ctx)
+	}
+	if err == nil {
+		err = c.lock(ctx)
+	}
+	if err == nil {
+		if !c.prepared.Full {
+			err = errHeldListing
+		}
+		c.unlock()
+	}
+	switch {
+	case err == nil:
+		return cutStale, nil
+	case ctx.Err() != nil:
+		return cutWait, ctx.Err()
+	case errors.Is(err, policyrev.ErrConfiguration):
+		return cutWait, err
+	}
+	slog.Warn(PrepareFailedMessage, "error", err, "next", PrepareEvery)
+	return cutWait, c.pause(ctx, PrepareEvery)
+}
+
+// errHeldListing is a prepared load whose List the store answered from its last result: only a
+// full load activates a generation, so it is no candidate to offer.
+var errHeldListing = fmt.Errorf("%w: the secret store answered the load's listing from its last result", policyrev.ErrIncomplete)
+
+// pause waits d on c's clock, or until ctx ends, and answers ctx's error.
+func (c *Current) pause(ctx context.Context, d time.Duration) error {
+	paused, cancel := c.clk.WithTimeout(ctx, d)
+	defer cancel()
+	<-paused.Done()
+	return ctx.Err()
+}
+
+// RetryWithdraw is how long a staged Current waits after a withdrawal of its offer fails before
+// it looks at the head and tries again: a beat of the broker's, so a commit that counted the offer
+// is adopted within one.
+const RetryWithdraw = 5 * time.Second
+
+// PrepareFailedMessage is the line a staged Current writes, at WARN, when it fails to load a new
+// candidate: its offer stays withdrawn, and it tries again after next.
+const PrepareFailedMessage = "broker: preparing this process's candidate policy again failed; its offer stays withdrawn"
+
+// WithdrawFailedMessage is the line a staged Current writes, at WARN, when the withdrawal of its
+// offer fails: the offer may still count, so it keeps its candidate, adopts the head where that
+// candidate has won, and tries the withdrawal again after next.
+const WithdrawFailedMessage = "broker: withdrawing this process's offer failed; it keeps its candidate and tries again"
+
+// candidacy is this process's candidacy of the load of snapshot over the head of revision base.
+func (c *Current) candidacy(snapshot string, base int64) Candidacy {
+	return Candidacy{Generation: c.loader.Profiles.Generation(), ProfileFile: c.loader.Profiles.FileDigest(), Configuration: c.configurationDigest,
+		Snapshot: snapshot, Base: base}
+}
+
+// cutOutcome is what cutOver and prepareAgain came to.
+type cutOutcome int
+
+const (
+	// cutDone: the head is of the prepared snapshot, and the set is published.
+	cutDone cutOutcome = iota
+	// cutWait: the commit waits again, or a new candidate could not be prepared; nothing changed.
+	cutWait
+	// cutStale: the head moved otherwise, or the prepared load is older than PrepareEvery, and it
+	// no longer fits; or, from prepareAgain, a new candidate is prepared and not offered yet.
+	cutStale
+)
+
+// cutOver is a staged Current's switch to the head of its generation, under the writer lock: it
+// adopts the head another process committed of its prepared snapshot, or, with commit, commits
+// that snapshot over the head its load read, and publishes the set its prepared load built under
+// that head (cutDone). A commit that loses to another process's reads the head again and adopts
+// it where that process committed the same snapshot. It commits no load older than PrepareEvery,
+// so the head it validates is well inside requests' PolicyAgeLimit: the commit runs on a context
+// that ends when the load turns that old, so a commit still waiting for the head's lock then is
+// rolled back rather than land. Where the commit waits again it publishes nothing (cutWait), and
+// where the head moved otherwise, the load is too old to commit, or commit is off and the head is
+// not its snapshot, it publishes nothing and the caller prepares again (cutStale): a commit whose
+// deadline ended its answer may have landed, which the caller's withdrawal and look at the head
+// then find. A head no load of this process reaches (a higher generation, or its own with another
+// file or configuration) refuses the start.
+func (c *Current) cutOver(ctx context.Context, commit bool) (cutOutcome, error) {
+	if err := c.lock(ctx); err != nil {
+		return cutWait, err
+	}
+	defer c.unlock()
+	head, err := c.loader.Revisions.PolicyIdentity(ctx)
+	if err != nil {
+		return cutWait, err
+	}
+	if !c.holds(head) {
+		age := c.now().Sub(c.preparedAt)
+		switch {
+		case !c.reaches(head):
+			return cutWait, fmt.Errorf("%w: head revision %d is profile generation %d (file %s, configuration %s), which this process's generation %d cannot reach",
+				policyrev.ErrConfiguration, head.Revision, head.ProfileGeneration, head.ProfileFileDigest, head.ConfigurationDigest, c.prepared.ProfileGeneration)
+		case !commit || head.Revision != c.prepared.Base || age >= PrepareEvery || !c.prepared.Full:
+			return cutStale, nil
+		}
+		fresh, cancel := c.clk.WithTimeout(ctx, PrepareEvery-age)
+		committed, err := c.loader.Revisions.CommitPolicyRevision(fresh, c.prepared)
+		expired := fresh.Err() != nil && ctx.Err() == nil
+		cancel()
+		switch {
+		case errors.Is(err, policyrev.ErrActivationWaiting):
+			return cutWait, nil
+		case errors.Is(err, policyrev.ErrHeadMoved):
+			if head, err = c.loader.Revisions.PolicyIdentity(ctx); err != nil {
+				return cutWait, err
+			}
+			if !c.holds(head) {
+				return cutStale, nil
+			}
+		case err != nil && expired:
+			return cutStale, nil
+		case err != nil:
+			return cutWait, err
+		default:
+			head = committed
+		}
+	}
+	published := *c.base
+	published.Head = head
+	c.base, c.prepared = &published, policyrev.Candidate{}
+	c.staged.Store(false)
+	c.publish(c.withhold(), true)
+	c.warnRedundantProxies()
+	return cutDone, nil
+}
+
+// holds reports whether head is a revision of the snapshot this staged Current holds prepared: its
+// snapshot digest, generation and both digests.
+func (c *Current) holds(head policyrev.Head) bool {
+	return head.Revision != 0 && head.SnapshotDigest == c.prepared.SnapshotDigest && head.ProfileGeneration == c.prepared.ProfileGeneration &&
+		head.ProfileFileDigest == c.prepared.ProfileFileDigest && head.ConfigurationDigest == c.prepared.ConfigurationDigest
 }
 
 // lock takes the writer lock, or answers ctx's error, holding nothing, once ctx has ended first.
@@ -196,8 +547,23 @@ func (c *Current) unlock() { <-c.mu }
 // ones it finished however ctx ends, waiting for the writer lock on ctx without its cancellation:
 // a reload whose ctx ends during them - the background reload's interval passing, or the broker
 // shutting down - fails no refresh either, and the read ctx cut short, and the reads after it,
-// are made again at the next load.
+// are made again at the next load. A staged Current's Refresh, before Activate offers its
+// candidate, prepares a new candidate instead of publishing (the boot's catch-up after its LISTEN,
+// so the candidate it offers holds what peers announced before it listened); once the offer has
+// begun it refuses, since only Activate, having withdrawn the offer, replaces the candidate.
 func (c *Current) Refresh(ctx context.Context) error {
+	if c.Staged() && c.offered.Load() {
+		return errStaged
+	}
+	return c.load(ctx)
+}
+
+// errStaged is a load, reread or catch-up asked of a staged Current: only Activate loads it once it
+// offers its candidate.
+var errStaged = fmt.Errorf("%w: this process has yet to activate its profile generation", ErrPolicyStale)
+
+// load is Refresh with no staged check, which Activate runs.
+func (c *Current) load(ctx context.Context) error {
 	reads, first, err := c.reload(ctx)
 	if err != nil {
 		return err
@@ -214,59 +580,264 @@ func (c *Current) reload(ctx context.Context) (reads []valueRead, first bool, er
 		return nil, false, err
 	}
 	defer c.unlock()
-	// The window is measured from before the listing is fetched: a listing read inside it may lag
-	// a reread however long Load takes to return.
+	return c.reloadUnlocked(ctx)
+}
+
+// reloadUnlocked is the full-load body shared by Refresh and the one catch-up a reread may run.
+// The caller already holds the writer lock. All bookkeeping is staged until commit succeeds.
+func (c *Current) reloadUnlocked(ctx context.Context) (reads []valueRead, first bool, err error) {
+	var head policyrev.Head
+	if c.loader.Revisions != nil {
+		head, err = c.loader.Revisions.PolicyHead(ctx)
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	return c.reloadFrom(ctx, head)
+}
+
+// reloadFrom is reloadUnlocked from head, the committed head it read before it starts listing:
+// the head its commit must still find (policyrev.Candidate.Base), and whose sources it describes
+// where its own listing differs from them. A described source whose answer the store gave from
+// its last result (Lookup.held) is no evidence of a change: where the store did not hold the List,
+// the List's entry for it stands, and otherwise it keeps the head's entry (Loader.entryOf), present
+// or absent, so held answers alone commit nothing and the set made live is the head. A List the
+// store answered from its last result (listAnswer.held) is no listing of the store as it is now,
+// so its commit validates nothing: the full-validation observation stays where the last List the
+// store did not hold left it, and approvals and releases refuse once that is PolicyAgeLimit old
+// (requests). A store holds no last result before its first read, so a load at revision 0 never
+// meets a held answer.
+func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []valueRead, first bool, err error) {
 	now := c.now()
-	lag := c.loader.Store.ListLag()
-	set, err := c.loader.Load(ctx)
+	set, answered, err := c.loader.load(ctx)
 	if err != nil {
 		return nil, false, err
 	}
-	if len(c.recent) > 0 {
-		for name, at := range c.recent {
-			if now.Sub(at) > lag {
-				delete(c.recent, name)
-				continue
+	recent := maps.Clone(c.recent)
+	describes := make(map[string]string, len(recent))
+	lag := c.loader.Store.ListLag()
+	for name, at := range recent {
+		if now.Sub(at) > lag {
+			delete(recent, name)
+		} else {
+			describes[c.storeID(name)] = name
+		}
+	}
+	bound := c.loader.Revisions != nil && head.Revision != 0
+	var previous map[string]*sourceMetadata
+	if bound {
+		previous, err = sourcesIn(head)
+		if err != nil {
+			return nil, false, err
+		}
+		// A source whose name under the prefix is the slug of no name (NameOfSlug, such as a
+		// stray Foo beside foo) is described under no name: merge records its refusal and
+		// touches no secret, where the name its slug folds onto would take that name's served
+		// secret out of the set.
+		describe := func(id string) {
+			name, ok := NameOfSlug(strings.TrimPrefix(id, c.loader.Configuration.Prefix))
+			if !ok {
+				name = ""
 			}
-			lk, err := c.loader.LoadOne(ctx, name)
-			if err != nil {
-				return nil, false, err
-			}
-			id := c.storeID(name)
-			merge(set, name, id, lk)
-			// A change this read catches that no reread did - a console delete, a tag that now
-			// refuses the secret - is as new to the listing as a reread's answer, so it is kept for
-			// the store's ListLag from now; the policy before, not this listing, is what it changed.
-			if !answers(c.base, name, id, lk) {
-				c.recent[name] = c.now()
+			describes[id] = name
+		}
+		for id, observation := range set.observed {
+			if !sameSource(observation, previous[id]) {
+				describe(id)
 			}
 		}
-		set = setOf(c.loader.Profiles, set.Secrets, set.Refused, set.Pending, set.versions)
+		for id := range previous {
+			if _, exists := set.observed[id]; !exists {
+				describe(id)
+			}
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(describes)) {
+		name := describes[id]
+		lk, err := c.loader.loadID(ctx, id, secretstore.ReadOptions{})
+		if err != nil {
+			return nil, false, err
+		}
+		if lk.held && bound {
+			if answered.fresh() {
+				continue
+			}
+			version := ""
+			if was := previous[id]; was != nil && lk.observed != nil && lk.observed.Source == was.Source {
+				version = lk.version
+			}
+			if lk, err = c.loader.entryOf(ctx, id, previous[id], version); err != nil {
+				return nil, false, err
+			}
+		}
+		merge(set, name, id, lk)
+		if name != "" && (c.base == nil || !answers(c.base, name, id, lk)) {
+			recent[name] = c.now()
+		}
+	}
+	if len(describes) != 0 {
+		set = setOf(c.loader.Profiles, set)
+	}
+	if c.loader.Revisions != nil {
+		// A staged Current prepares rather than commits: it keeps this complete load as its
+		// candidate and publishes nothing, so Activate can commit or adopt it with no read of the
+		// store. So does a first load whose commit waits for every address to have a process of its
+		// generation ready, which stages the Current.
+		var candidate policyrev.Candidate
+		if candidate, err = c.candidateOf(set, head.Revision, now, answered.fresh()); err != nil {
+			return nil, false, err
+		}
+		prepare := c.staged.Load()
+		if !prepare {
+			set.Head, err = c.loader.Revisions.CommitPolicyRevision(ctx, candidate)
+			prepare = errors.Is(err, policyrev.ErrActivationWaiting) && c.base == nil && c.loader.Activation != nil
+			switch {
+			case prepare:
+				c.stage()
+			case err != nil:
+				return nil, false, err
+			case c.older(set.Head):
+				return nil, false, fmt.Errorf("%w: the committed head, revision %d, is older than revision %d, which this process has published", policyrev.ErrHeadMoved, set.Head.Revision, c.base.Head.Revision)
+			}
+		}
+		if prepare {
+			set.Head = policyrev.Head{}
+			c.prepared, c.preparedAt = candidate, now
+		}
 	}
 	first = c.base == nil
-	c.base = set
+	c.base, c.recent = set, recent
 	reads = c.list()
-	c.publish(c.withhold(), first)
-	// Each profile the live set serves behind its own proxy string whose source's proxy tag names
-	// the same kind is a string the file can drop now: one line for each, at each full load, so
-	// it stands out until the file drops it, and no reread repeats it. The loop goes with the
-	// proxy string, once every source a profile names carries its own proxy tag.
+	if !c.staged.Load() {
+		c.publish(c.withhold(), first)
+		c.warnRedundantProxies()
+	}
+	// The loader's roster groups go beside the policy's own, since Want reads only the groups it
+	// is given.
+	if c.loader.Groups != nil {
+		names := c.loader.Profiles.apply(c.base, c.loader.Configuration.Prefix, c.loader.Configuration.UppercaseNamesOff).GroupNames()
+		c.loader.Groups.Want(append(names, c.loader.Rosters...))
+	}
+	return reads, first, nil
+}
+
+// warnRedundantProxies writes ProxyKindRedundantMessage for each profile of the live set whose
+// proxy names a kind its source already holds.
+func (c *Current) warnRedundantProxies() {
 	live := c.Get()
 	for _, name := range live.redundantProxy {
 		served := live.Secrets[name]
 		slog.Warn(ProxyKindRedundantMessage, "profile", name, "source", served.Profile.Source, "kind", served.Proxy)
 	}
-	// A full load, and only a full load, names its groups to the reader: a group it names for
-	// the first time is read at once, and a reread's new group (RefreshOne) waits for the next
-	// load, admitting nobody until then. The groups are those of the stored secrets with the
-	// profiles applied, before any value refusal: a profile's requesters may name a group its
-	// source's do not, and a secret whose value is refused now still names its groups. The
-	// loader's roster groups go beside them, since Want reads only the groups it is given.
-	if c.loader.Groups != nil {
-		names := c.loader.Profiles.apply(c.base, c.loader.Prefix, c.loader.UppercaseNamesOff).GroupNames()
-		c.loader.Groups.Want(append(names, c.loader.Rosters...))
+}
+
+// catchUpKey is the context key of one operation's catch-up budget (OneCatchUp).
+type catchUpKey struct{}
+
+// OneCatchUp is ctx carrying one operation's budget of a single catch-up full load: the one a
+// fenced decision or release takes when the committed head is ahead of the set it captured, or
+// holds no full validation of it (CatchUp), and the one a partial reread on a pod behind the head
+// may run (RefreshOne). Whichever runs first spends it, so a Create whose miss-path reread caught
+// up refuses rather than load a second time. A ctx that already carries a budget is answered as it
+// is, so the nested calls of one operation share it.
+func OneCatchUp(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(catchUpKey{}).(*atomic.Bool); ok {
+		return ctx
 	}
-	return reads, first, nil
+	return context.WithValue(ctx, catchUpKey{}, new(atomic.Bool))
+}
+
+// catchUpBudget is the budget ctx carries (OneCatchUp), set once it is spent, or a fresh one for a
+// call no operation's budget reaches, so each RefreshOne still runs at most one catch-up.
+func catchUpBudget(ctx context.Context) *atomic.Bool {
+	if budget, ok := ctx.Value(catchUpKey{}).(*atomic.Bool); ok {
+		return budget
+	}
+	return new(atomic.Bool)
+}
+
+// CatchUp is a fenced operation's one catch-up full load. The operation found the committed head
+// ahead of the set it captured, or no full validation of the head where it needs one, rolled its
+// transaction back, and loads once, holding no transaction, before it runs again under the set
+// this publishes: so CatchUp never runs while a transaction holds the head's share lock, which a
+// commit under the writer lock would wait on. It spends ctx's budget (OneCatchUp), and answers
+// ErrPolicyStale, listing nothing, once that is spent. It reads the head under the writer lock
+// first, and answers ErrPolicyStale, listing nothing, where no load of this process can reach it:
+// a head of a higher profile generation, or of this generation with another profile-file or
+// configuration digest, which this process's immutable profile file and configuration neither
+// commit over nor adopt. A head this process already publishes, validated at its revision, is one
+// another operation's catch-up, queued ahead of this one on the writer lock, has loaded: CatchUp
+// answers nil, listing nothing, and the operation runs again under the published set, fencing it
+// again. Otherwise it is Refresh from that head: the full load commits over it or confirms it,
+// validating it only where the store did not hold its List (Current.commit), publishes the set,
+// and reads the values that set calls for. A load whose start head moved meanwhile
+// (policyrev.ErrHeadMoved), and one that failed, answer ErrPolicyStale wrapping that error, since
+// the operation still cannot use the head; a ctx that ended answers its own error. It writes no
+// LoadFailedMessage line: the operation's refusal reports it. An unbound Current has no head to
+// reach and answers ErrPolicyStale.
+func (c *Current) CatchUp(ctx context.Context) error {
+	if c.Staged() {
+		return errStaged
+	}
+	if !catchUpBudget(ctx).CompareAndSwap(false, true) {
+		return fmt.Errorf("%w: this operation has already taken its one catch-up load", ErrPolicyStale)
+	}
+	if c.loader.Revisions == nil {
+		return fmt.Errorf("%w: this process holds no committed policy revision", ErrPolicyStale)
+	}
+	reads, first, err := c.catchUp(ctx)
+	switch {
+	case err == nil:
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(err, ErrPolicyStale):
+		return err
+	default:
+		return fmt.Errorf("%w: its catch-up load: %w", ErrPolicyStale, err)
+	}
+	_ = c.readValues(ctx, context.WithoutCancel(ctx), reads, first)
+	return nil
+}
+
+// catchUp is CatchUp's load under the writer lock: the head, whether this process can reach it
+// (reaches), whether it already publishes it validated, and otherwise the full load from it.
+func (c *Current) catchUp(ctx context.Context) ([]valueRead, bool, error) {
+	if err := c.lock(ctx); err != nil {
+		return nil, false, err
+	}
+	defer c.unlock()
+	head, err := c.loader.Revisions.PolicyHead(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	if !c.reaches(head) {
+		return nil, false, fmt.Errorf("%w: the head's profile generation %d (file %s, configuration %s) is one this process, at generation %d (file %s, configuration %s), cannot reach",
+			ErrPolicyStale, head.ProfileGeneration, head.ProfileFileDigest, head.ConfigurationDigest,
+			c.loader.Profiles.Generation(), c.loader.Profiles.FileDigest(), c.configurationDigest)
+	}
+	if c.base.Head.Revision == head.Revision && head.ValidatedRevision == head.Revision {
+		return nil, false, nil
+	}
+	return c.reloadFrom(ctx, head)
+}
+
+// PublishesHead reports whether the set this process publishes is at the committed head's
+// revision, validated or not. It reads the head's identity, lists nothing, takes no writer lock
+// and spends no catch-up budget (OneCatchUp). A fenced operation that needs no full validation of
+// the head (requests' fence, for an operation that is neither an approval nor a release) and that
+// captured an older set runs again under the published set where this answers true: a reread,
+// such as one a peer's fan-out drives, has already brought this process to the head's revision,
+// and a catch-up load (CatchUp) would only validate a head that operation does not need
+// validated. An unbound Current has no head and answers false.
+func (c *Current) PublishesHead(ctx context.Context) (bool, error) {
+	if c.loader.Revisions == nil {
+		return false, nil
+	}
+	head, err := c.loader.Revisions.PolicyIdentity(ctx)
+	if err != nil {
+		return false, err
+	}
+	return c.Get().Head.Revision == head.Revision, nil
 }
 
 // ErrValueUnchecked is a reread (RefreshOne) that merged what it read of the secret's metadata
@@ -356,6 +927,9 @@ func (c *Current) RefreshUnserved(ctx context.Context, name string) (Lookup, err
 
 // refresh is RefreshOne, its Describe asked with opts.
 func (c *Current) refresh(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, error) {
+	if c.Staged() {
+		return Lookup{}, errStaged
+	}
 	if err := c.CheckName(name); err != nil {
 		return Lookup{}, err
 	}
@@ -371,7 +945,10 @@ func (c *Current) refreshOne(ctx context.Context, name string, opts secretstore.
 	// A profile's or access word's name is no secret in the store: the secret a reread of it reads
 	// is its source, and the answer is the profile or word as the policy then serves or refuses it.
 	read, profile := rereadSource(c.Get().profiles, name)
-	lk, err := c.rereadAndRead(ctx, read, opts)
+	// The one catch-up this reread may run, the operation's own where ctx carries one (OneCatchUp):
+	// the word path's second reread below shares it.
+	budget := catchUpBudget(ctx)
+	lk, err := c.rereadAndRead(ctx, read, opts, budget)
 	if err != nil {
 		return Lookup{}, err
 	}
@@ -391,7 +968,7 @@ func (c *Current) refreshOne(ctx context.Context, name string, opts secretstore.
 		// App's reread has merged and published by now, so a failure here is not one that merged
 		// nothing (ErrWordNameUnread). A word's shape is never served as a stored secret (the load
 		// refuses it), so what that reread answers needs no check against the live set.
-		own, err := c.rereadAndRead(ctx, name, opts)
+		own, err := c.rereadAndRead(ctx, name, opts, budget)
 		if err != nil && !errors.Is(err, ErrValueUnchecked) {
 			err = fmt.Errorf("%w: %w", ErrWordNameUnread, err)
 		}
@@ -411,8 +988,8 @@ func (c *Current) refreshOne(ctx context.Context, name string, opts secretstore.
 // rereadAndRead is reread of name and the value read it calls for (readValues), on ctx: the
 // reread's Lookup once both are recorded; its error where the reread merged nothing; and
 // ErrValueUnchecked wrapping ctx's error where the reread merged and the value read was cut.
-func (c *Current) rereadAndRead(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, error) {
-	lk, reads, err := c.reread(ctx, name, opts)
+func (c *Current) rereadAndRead(ctx context.Context, name string, opts secretstore.ReadOptions, budget *atomic.Bool) (Lookup, error) {
+	lk, reads, err := c.reread(ctx, name, opts, budget)
 	if err != nil {
 		return Lookup{}, err
 	}
@@ -511,8 +1088,15 @@ func (c *Current) movedByReread(name string, before *Set) []string {
 
 // reread is RefreshOne up to its value read, under the writer lock: the reread, its Describe asked
 // with opts, its merge into base and the publish of a change, answering the reread's Lookup and
-// the value read it calls for (listOne), if any.
-func (c *Current) reread(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, []valueRead, error) {
+// the value read it calls for (listOne), if any. A reread whose candidate differs from the head
+// takes its catch-up load only while budget is unspent, and spends it; once it is spent it answers
+// ErrPolicyStale. A bound reread that changed nothing and reads the head at the revision this
+// process published commits nothing, and it publishes only where that head's validation pair moved.
+// A bound reread whose answer the store gave from its last result (Lookup.held), as every
+// RefreshUnserved answer on a store with a request budget is, changes nothing: it takes the entry
+// the published set holds, and a head past that set is reached only through the catch-up load,
+// whose held answers keep the head's entries (reloadFrom).
+func (c *Current) reread(ctx context.Context, name string, opts secretstore.ReadOptions, budget *atomic.Bool) (Lookup, []valueRead, error) {
 	if err := c.lock(ctx); err != nil {
 		return Lookup{}, nil, err
 	}
@@ -522,21 +1106,119 @@ func (c *Current) reread(ctx context.Context, name string, opts secretstore.Read
 		return Lookup{}, nil, err
 	}
 	id := c.storeID(name)
-	changed := !answers(c.base, name, id, lk)
-	if changed {
-		merged := &Set{Secrets: maps.Clone(c.base.Secrets), Refused: maps.Clone(c.base.Refused), Pending: maps.Clone(c.base.Pending), versions: maps.Clone(c.base.versions)}
-		merge(merged, name, id, lk)
-		c.base = setOf(c.loader.Profiles, merged.Secrets, merged.Refused, merged.Pending, merged.versions)
-		c.recent[name] = c.now()
+	if lk.held && c.loader.Revisions != nil && c.base.Head.Revision != 0 {
+		lk = entryIn(c.base, name, id)
 	}
-	read, unread := c.listOne(name)
+	changed := !answers(c.base, name, id, lk)
+	recent, set := c.recent, c.base
 	if changed {
+		recent = maps.Clone(c.recent)
+		recent[name] = c.now()
+		merged := *c.base
+		merged.Secrets, merged.Refused, merged.Pending = maps.Clone(c.base.Secrets), maps.Clone(c.base.Refused), maps.Clone(c.base.Pending)
+		merged.versions, merged.observed = maps.Clone(c.base.versions), maps.Clone(c.base.observed)
+		merge(&merged, name, id, lk)
+		set = setOf(c.loader.Profiles, &merged)
+	}
+	// stale keeps the reread's anchor and answers err, a refusal that leaves the published set
+	// as it was.
+	stale := func(err error) (Lookup, []valueRead, error) {
+		c.recent = recent
+		return Lookup{}, nil, err
+	}
+	moved := false
+	if c.loader.Revisions != nil {
+		head, err := c.loader.Revisions.PolicyIdentity(ctx)
+		if err != nil {
+			return Lookup{}, nil, err
+		}
+		if !c.sameConfiguration(head) {
+			return stale(ErrPolicyStale)
+		}
+		// A reread that changed nothing, at the revision this process published, has that
+		// revision's snapshot for its candidate, whose commit would write nothing: it adopts the
+		// head it read without one.
+		if changed || head.Revision != c.base.Head.Revision {
+			candidate, err := revisionCandidate(c.loader, set, c.descriptor, c.configurationDigest)
+			if err != nil {
+				return Lookup{}, nil, err
+			}
+			candidate.Base = c.base.Head.Revision
+			if head.Revision == c.base.Head.Revision {
+				head, err = c.loader.Revisions.CommitPolicyRevision(ctx, candidate)
+			}
+			if errors.Is(err, policyrev.ErrConfiguration) || errors.Is(err, policyrev.ErrIncomplete) {
+				return stale(ErrPolicyStale)
+			}
+			if errors.Is(err, policyrev.ErrHeadMoved) {
+				head, err = c.loader.Revisions.PolicyIdentity(ctx)
+			}
+			if err != nil {
+				return Lookup{}, nil, err
+			}
+			if !c.sameConfiguration(head) {
+				return stale(ErrPolicyStale)
+			}
+			if candidate.SnapshotDigest != head.SnapshotDigest {
+				if !budget.CompareAndSwap(false, true) {
+					return stale(ErrPolicyStale)
+				}
+				beforeRecent := c.recent
+				c.recent = recent
+				reads, _, err := c.reloadUnlocked(ctx)
+				if errors.Is(err, policyrev.ErrHeadMoved) {
+					err = ErrPolicyStale
+				}
+				if err != nil && !errors.Is(err, ErrPolicyStale) {
+					c.recent = beforeRecent
+				}
+				if err != nil {
+					return Lookup{}, nil, err
+				}
+				lk = entryIn(c.base, name, id)
+				return lk, reads, nil
+			}
+		}
+		// The published set never moves to an older revision: a head older than the one this
+		// process published is adopted by nobody (older), and the reread merges nothing.
+		if c.older(head) {
+			return stale(fmt.Errorf("%w: the committed head, revision %d, is older than revision %d, which this process has published", ErrPolicyStale, head.Revision, c.base.Head.Revision))
+		}
+		// Always copy the shell: an unchanged candidate can still adopt a different head or
+		// observation, and no field of a set already visible to readers is mutated. A head of
+		// another revision or validation pair than the published one is published even where the
+		// reread changed nothing.
+		moved = head.Revision != c.base.Head.Revision || head.ValidatedRevision != c.base.Head.ValidatedRevision || !head.ValidatedAt.Equal(c.base.Head.ValidatedAt)
+		adopted := *set
+		set = &adopted
+		set.Head = head
+	}
+	c.base, c.recent = set, recent
+	read, unread := c.listOne(name)
+	if changed || moved {
 		c.publish(c.withhold(), false)
 	}
 	if !unread {
 		return lk, nil, nil
 	}
 	return lk, []valueRead{read}, nil
+}
+
+// entryIn is the Lookup set records for name, whose whole name in the store is id: the secret it
+// serves at its value's version, its refusal, its wait for a value, or absent, with set's
+// observation of the source.
+func entryIn(set *Set, name, id string) Lookup {
+	observed := set.observed[id]
+	if secret, served := set.Secrets[name]; served {
+		return Lookup{Secret: secret, Served: true, version: set.versions[name], observed: observed}
+	}
+	if refusal, refused := set.Refused[id]; refused {
+		return Lookup{Reason: refusal.Reason, Owner: refusal.Owner, detail: refusal.Detail, supersededBy: refusal.SupersededBy, observed: observed}
+	}
+	if waiting, pending := set.Pending[id]; pending {
+		return Lookup{Reason: ReasonPendingValue, Owner: waiting.Owner, created: waiting.Created, supersededBy: waiting.SupersededBy, observed: observed}
+	}
+	return Lookup{Reason: ReasonAbsent, observed: observed}
 }
 
 // CheckName answers ErrNameInvalid for a name no secret under the prefix can carry (free text, or
@@ -549,7 +1231,7 @@ func (c *Current) CheckName(name string) error {
 
 // storeID is the whole name in the store of the secret a session asks for as name, a name
 // CheckName passed: the key its refusal has in Set.Refused.
-func (c *Current) storeID(name string) string { return c.loader.Prefix + slugOf(name) }
+func (c *Current) storeID(name string) string { return c.loader.Configuration.Prefix + slugOf(name) }
 
 // PendingValue reports whether set holds the secret a session asks for as name waiting for its
 // first value (Set.Pending, ReasonPendingValue), not served, and still waiting by c's clock
@@ -570,6 +1252,14 @@ func (c *Current) PendingValue(set *Set, name string) bool {
 // entry in Refused, and its wait for a value or no entry in Pending. set's Version is not
 // recomputed.
 func merge(set *Set, name, id string, lk Lookup) {
+	if set.observed == nil {
+		set.observed = make(map[string]*sourceMetadata)
+	}
+	if lk.observed == nil {
+		delete(set.observed, id)
+	} else {
+		set.observed[id] = lk.observed
+	}
 	if lk.Served {
 		set.Secrets[name] = lk.Secret
 	} else {
@@ -600,7 +1290,7 @@ func merge(set *Set, name, id string, lk Lookup) {
 // value, or none of them.
 func answers(set *Set, name, id string, lk Lookup) bool {
 	secret, served := set.Secrets[name]
-	return served == lk.Served && secret == lk.Secret && set.versions[name] == lk.version && set.Refused[id] == lk.refusal() && set.Pending[id] == lk.pending()
+	return served == lk.Served && secret == lk.Secret && set.versions[name] == lk.version && set.Refused[id] == lk.refusal() && set.Pending[id] == lk.pending() && sameSource(set.observed[id], lk.observed)
 }
 
 // list records, for each type secret base serves, the key a read of its value decodes under now
@@ -741,7 +1431,7 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 		}
 		state.refused, state.refusedAt, state.why = o.refused, o.key.version, o.why
 	}
-	if changed {
+	if changed && !c.staged.Load() {
 		c.publish(c.withhold(), first)
 	}
 	return cut
@@ -801,7 +1491,7 @@ func (c *Current) RefuseValue(ctx context.Context, name, version, secretType str
 	}
 	was, wasWhy := state.refused, state.why
 	state.refused, state.refusedAt, state.why = true, version, why
-	if !was || wasWhy != why {
+	if (!was || wasWhy != why) && !c.staged.Load() {
 		c.publish(c.withhold(), false)
 	}
 }
@@ -830,9 +1520,11 @@ func (c *Current) withhold() *Set {
 		refused[c.storeID(name)] = Refusal{Reason: ReasonValueMalformed, Owner: secret.Owner, Detail: state.why, SupersededBy: secret.SupersededBy}
 	}
 	if served != nil {
-		set = setOf(c.loader.Profiles, served, refused, c.base.Pending, c.base.versions)
+		withheld := *c.base
+		withheld.Secrets, withheld.Refused = served, refused
+		set = setOf(c.loader.Profiles, &withheld)
 	}
-	return c.loader.Profiles.apply(set, c.loader.Prefix, c.loader.UppercaseNamesOff)
+	return c.loader.Profiles.apply(set, c.loader.Configuration.Prefix, c.loader.Configuration.UppercaseNamesOff)
 }
 
 // publish makes next the live policy, first writing a line for each secret whose state next
@@ -854,9 +1546,21 @@ func (c *Current) withhold() *Set {
 // The first publish of c, the one with no live set before it, writes ProfilesAppliedMessage after
 // those lines, once: c is the process's one policy, so that is once per process.
 func (c *Current) publish(next *Set, first bool) {
+	published := *next
+	next = &published
 	var before map[string]Refusal
 	var waited map[string]Pending
 	live := c.set.Load()
+	if c.unpublished {
+		live = nil
+	}
+	if next.Head.Revision != 0 && (live == nil || live.Head.Revision != next.Head.Revision) {
+		identity, err := NewHeadIdentity(next.Head).Canonical()
+		if err != nil {
+			panic(err)
+		} // The identity contains only strings and small integers.
+		slog.Info(PolicyRevisionMessage, "identity", string(identity))
+	}
 	if live != nil {
 		before, waited = live.Refused, live.Pending
 	}
@@ -905,6 +1609,7 @@ func (c *Current) publish(next *Set, first bool) {
 	// so no decision reads another; publish names no group to it (reload does, for a full load).
 	next.groups = c.loader.Groups
 	c.set.Store(next)
+	c.unpublished = false
 }
 
 // refusedAttrs are RefusedMessage's fields for the refusal of id: name, reason, owner, first_load,
@@ -944,7 +1649,7 @@ func (c *Current) serves(set *Set, id string) bool {
 		_, served := set.Secrets[name]
 		return served
 	}
-	slug, ok := strings.CutPrefix(id, c.loader.Prefix)
+	slug, ok := strings.CutPrefix(id, c.loader.Configuration.Prefix)
 	if !ok {
 		return false
 	}
@@ -956,7 +1661,8 @@ func (c *Current) serves(set *Set, id string) bool {
 	return served
 }
 
-// Get answers the live policy.
+// Get answers the live policy: while this Current has yet to activate its generation (Staged), a
+// set that serves nothing and decides nothing.
 func (c *Current) Get() *Set { return c.set.Load() }
 
 // Namespaces is the namespaces the profiles file declares (Profiles.Namespaces): the deployment's

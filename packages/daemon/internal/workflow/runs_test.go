@@ -16,8 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
+// If this test fails because it is brittle, delete it.
 // A human moving an in-flight child back to todo starts the child's next run. The worker of the
 // prior run stays live, but a handoff it reports is fenced to that previous generation. Re-entry
 // queues no suspension: roles stay live while the child remains in the workflow.
@@ -44,7 +46,7 @@ func TestAnInFlightChildSetBackToTodoKeepsThePreviousRunsWorkerLive(t *testing.T
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: tc.role, Claim: "child-worker", Pass: 1})
 			engine := testEngine(config.DesignGateRootIssues, nil)
 
-			if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "dispatch", "child-back-to-todo", intake.DispatchIssue{
+			if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "dispatch", "child-back-to-todo", intake.DispatchIssue{
 				Key: "LEGION-209", ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated", Status: "todo", Title: "child", Parent: "LEGION-208", Rank: "V",
 			}, engine, admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact child todo: %v", err)
@@ -94,7 +96,7 @@ func TestACompletionFromAnInterruptedRunIsRefused(t *testing.T) {
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RolePlanner, Claim: planner})
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
-	result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "api", "stale-handoff", intake.HandoffComplete{
+	result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "stale-handoff", intake.HandoffComplete{
 		Issue: "LEGION-209", Role: claim.RolePlanner, Claim: planner, Summary: "the plan of the run that was interrupted",
 		HandoffRecord: "plan-of-generation-1", HandoffVersion: 1, Generation: 1,
 	}, completion(pool, engine, "stale-handoff"), engine, admissionStub{})
@@ -122,7 +124,7 @@ func TestACompletionFromAnInterruptedRunIsRefused(t *testing.T) {
 	}
 
 	// The run the child is actually on reports the same phase, and it moves.
-	live, err := intake.ApplyFact(ctx, countedFixturePool(pool), "api", "live-handoff", intake.HandoffComplete{
+	live, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "live-handoff", intake.HandoffComplete{
 		Issue: "LEGION-209", Role: claim.RolePlanner, Claim: planner, Summary: "the new run's plan",
 		HandoffRecord: "plan-of-generation-2", HandoffVersion: 2, Generation: 2,
 	}, completion(pool, engine, "live-handoff"), engine, admissionStub{})

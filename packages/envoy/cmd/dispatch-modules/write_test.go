@@ -10,16 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
-	"github.com/sjawhar/envoy/testcheckout"
 )
-
-// realEnvoy is packages/envoy of this checkout, the checkout's own directory (testcheckout): under
-// Bazel the runfiles tree holds only the files the target declares, each a link, and the notes'
-// reader refuses a link.
-func realEnvoy(t testing.TB) string {
-	t.Helper()
-	return testcheckout.In(t, "../..")
-}
 
 func TestTwoOwnersInOnePackage(t *testing.T) {
 	t.Parallel()
@@ -125,7 +116,6 @@ func TestAStandardLibraryEntryMatchesNoDottedImport(t *testing.T) {
 // one.
 func TestARuleWithNoAllowEntryAllowsAsDepguardDoes(t *testing.T) {
 	t.Parallel()
-	// Each import, and whether a deny entry matches it.
 	imports := map[string]bool{"fmt": false, "net/http": true, "github.com/other/kit": false, "github.com/jackc/pgx/v5": true}
 	for _, mode := range []string{"strict", "original", "", "lax"} {
 		r := compiled(t, rule{Name: "empty-allow", ListMode: mode, Files: []string{"**/*.go"}, Deny: []string{"github.com/jackc/pgx/", "net/http$"}})
@@ -166,7 +156,7 @@ func TestAModuleOwnsOnlyItsEventsFile(t *testing.T) {
 	if !slices.Contains(asks.Files, entry) || !slices.Contains(lib.Files, "!"+entry) || !slices.Contains(wire.Files, entry) {
 		t.Errorf("files: asks %v, lib %v, wire %v; want %s in asks' and the wire rule's, and !%s in lib's", asks.Files, lib.Files, wire.Files, entry, entry)
 	}
-	for name, want := range map[string][3]bool{ // asks', lib's and the wire rule's
+	for name, want := range map[string][3]bool{
 		"asks.go":                    {true, false, true},
 		"issues.go":                  {false, true, false},
 		"zz_closed_set_generated.go": {false, true, false},
@@ -195,8 +185,6 @@ func TestAModuleOwnsOnlyItsEventsFile(t *testing.T) {
 	}
 
 	t.Run("a package directly under dispatchwire that no module claims", func(t *testing.T) {
-		// lib's claim of the root holds the root's own package, and a package below it only where lib
-		// or the module of that name claims its directory.
 		rootPath, zzother := fixtureMod+"/dispatchwire$", fixtureMod+"/dispatchwire/zzother$"
 		if got := entriesNaming(rules, rootPath); !slices.Equal(got, []string{libEnvoyRule, orderPrefix + "solo", wireRule}) {
 			t.Errorf("the rules that name %s are %v, want lib's allow list, solo's deny list and the wire rule's fixed allow entry: lib's claim of the root holds the root's package", rootPath, got)
@@ -274,11 +262,7 @@ func TestNoRuleIsWrittenWithoutAFile(t *testing.T) {
 			tables.EnvoyTree + "/cmd/dispatch/main.go": "package main\n",
 		}))
 		mustWrite(t, root)
-		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(fixtureLint)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		read, err := readSections(lintFile, data)
+		read, err := readSections(lintFile, mustConfig(t, root))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -287,8 +271,6 @@ func TestNoRuleIsWrittenWithoutAFile(t *testing.T) {
 			names = append(names, r.Name)
 		}
 		slices.Sort(names)
-		// asks' closure holds lib, the one other module that holds a package, so its order rule would
-		// deny nothing; and no package of test support exists to deny.
 		if !slices.Contains(names, orderPrefix+"lib") || slices.Contains(names, orderPrefix+"asks") || slices.Contains(names, testSupportRule) {
 			t.Errorf("write makes the rules %v; want %slib, and neither %sasks nor %s, which would deny nothing", names, orderPrefix, orderPrefix, testSupportRule)
 		}
@@ -334,11 +316,11 @@ func TestNoRuleIsWrittenWithoutAFile(t *testing.T) {
 		t.Parallel()
 		root := writeRepo(t, base(nil))
 		mustWrite(t, root)
-		before := outputs(t, root)
+		before, beforeConfig := outputs(t, root), mustConfig(t, root)
 		putFiles(t, root, map[string]string{dispatchDir + "/asks/newtest/new_test.go": "package newtest\n"})
 		mustWrite(t, root)
-		if after := outputs(t, root); !maps.Equal(before, after) {
-			t.Errorf("a first test file in asks/newtest changed write's outputs")
+		if after := outputs(t, root); !maps.Equal(before, after) || string(mustConfig(t, root)) != string(beforeConfig) {
+			t.Errorf("a first test file in asks/newtest changed write's outputs or lint's copy")
 		}
 		putFiles(t, root, map[string]string{dispatchDir + "/asks/newtest/newtest.go": "package newtest\n"})
 		rules := mustWrite(t, root)
@@ -357,13 +339,13 @@ func TestNoRuleIsWrittenWithoutAFile(t *testing.T) {
 		}))
 		root := writeRepo(t, claimed)
 		mustWrite(t, root)
-		if got, want := outputs(t, root), outputs(t, plain); !maps.Equal(got, want) {
-			t.Errorf("a claim internal/weborigin/dispatch_*_test.go changed write's outputs")
+		if got, want := outputs(t, root), outputs(t, plain); !maps.Equal(got, want) || string(mustConfig(t, root)) != string(mustConfig(t, plain)) {
+			t.Errorf("a claim internal/weborigin/dispatch_*_test.go changed write's outputs or lint's copy")
 		}
 		putFiles(t, root, map[string]string{tables.EnvoyTree + "/internal/weborigin/dispatch_first_test.go": "package weborigin\n"})
 		mustWrite(t, root)
-		if got, want := outputs(t, root), outputs(t, plain); !maps.Equal(got, want) {
-			t.Errorf("a first test file that the claim matches changed write's outputs")
+		if got, want := outputs(t, root), outputs(t, plain); !maps.Equal(got, want) || string(mustConfig(t, root)) != string(mustConfig(t, plain)) {
+			t.Errorf("a first test file that the claim matches changed write's outputs or lint's copy")
 		}
 	})
 
@@ -406,132 +388,141 @@ func TestNoRuleIsWrittenWithoutAFile(t *testing.T) {
 			t.Errorf("write over the module github.com/jackc/pgx/zzfixture exits %d: %s; want 1, naming %s, github.com/jackc/pgx/ and %slib", status, stderr, entry, orderPrefix)
 		}
 	})
-
-	t.Run("the real notes", func(t *testing.T) {
-		t.Parallel()
-		repo, err := findRepository(realEnvoy(t))
-		if err != nil {
-			t.Fatal(err)
-		}
-		m, err := buildModel(repo)
-		if err != nil {
-			t.Fatal(err)
-		}
-		own := repo.modulePath + "/"
-		fixed := []string{"github.com/jackc/pgx/", "net/http$", "net/http/"}
-		for _, r := range m.Rules {
-			if !strings.HasPrefix(r.Name, orderPrefix) && r.Name != libEnvoyRule {
-				continue
-			}
-			if strings.HasPrefix(r.Name, orderPrefix) && len(r.Allow) > 0 {
-				t.Errorf("%s has an allow list: %v", r.Name, r.Allow)
-			}
-			entries := r.Deny
-			if r.Name == libEnvoyRule {
-				entries = r.Allow
-			}
-			var others []string
-			for _, entry := range entries {
-				rel, ok := strings.CutPrefix(entry, own)
-				if !ok {
-					others = append(others, entry)
-					continue
-				}
-				dir, exact := strings.CutSuffix(rel, "$")
-				if !exact || !importable(filepath.Join(repo.envoy, filepath.FromSlash(dir))) {
-					t.Errorf("%s holds %s, which is not one exact entry for an importable package", r.Name, entry)
-				}
-			}
-			var want []string
-			if r.Name == orderPrefix+"lib" {
-				want = fixed
-			}
-			if !slices.Equal(others, want) {
-				t.Errorf("%s holds the entries %v outside %s, want %v", r.Name, others, own, want)
-			}
-		}
-		// The wire rule allows the root kit by a fixed entry, dispatchwire$; every other rule names a
-		// package of this Go module only where it is importable.
-		for _, absent := range []string{"dispatchwire$", "dispatchwire/blocks$", "dispatchwire/doctree$", "internal/dispatch/cmd/seed-issue-shape$"} {
-			for _, r := range m.Rules {
-				if r.Name != wireRule && (slices.Contains(r.Deny, own+absent) || slices.Contains(r.Allow, own+absent)) {
-					t.Errorf("%s names %s%s, which holds no importable package", r.Name, own, absent)
-				}
-			}
-		}
-	})
 }
 
-func TestWriteKeepsEveryLineOutsideItsMarkers(t *testing.T) {
-	t.Parallel()
-	real, err := os.ReadFile(filepath.Join(realEnvoy(t), lintFile))
+func theFillKeepsEveryLineOutsideItsMarkers(t *testing.T, lint string) {
+	t.Helper()
+	root := writeRepo(t, moduleRepo(map[string]*moduleSpec{
+		"lib":  {nil, []string{dispatchDir + "/text"}},
+		"asks": {[]string{"dispatch-lib"}, []string{dispatchDir + "/asks"}},
+	}, map[string]string{
+		fixtureLint:                   lint,
+		fixtureBase:                   "internal/dispatch/text internal/dispatch/asks dispatch-module-order-lib INFRA-1\n",
+		dispatchDir + "/asks/asks.go": "package asks\n",
+		dispatchDir + "/text/text.go": "package text\n",
+	}))
+	rules := mustWrite(t, root)
+	if got := outputs(t, root)[fixtureLint]; got != lint {
+		t.Errorf("write changed the lint file:\n%s\nwant it as committed:\n%s", got, lint)
+	}
+	filled := string(mustConfig(t, root))
+	if got, want := outsideMarkers(filled), outsideMarkers(lint); got != want {
+		t.Errorf("the fill changed the lint file outside its markers:\n%s\nwant:\n%s", got, want)
+	}
+	sections, err := readSections(lintFile, []byte(filled))
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(sections.rules) == 0 || len(sections.exclusions) == 0 || filled == lint {
+		t.Errorf("the fill printed %d rules and %d exclusions between the markers, want both sections filled", len(sections.rules), len(sections.exclusions))
+	}
+	if _, ok := rules["hand-written-before"]; !ok {
+		t.Errorf("the rule written by hand is gone")
+	}
+	if _, ok := rules["stale-rule-that-the-fill-replaces"]; ok {
+		t.Errorf("the fill kept a rule that the file held between its markers")
+	}
+
+	before := outputs(t, root)
+	if status, stdout, stderr := runCommandOutput(t, root, "write"); status != 0 || stdout != "" {
+		t.Errorf("a second write exits %d and says %q, %q; want 0 and nothing written", status, stdout, stderr)
+	}
+	if after := outputs(t, root); !maps.Equal(before, after) {
+		t.Errorf("a second write changed its outputs")
+	}
+}
+
+func TestTheFillKeepsEveryLineOutsideItsMarkers(t *testing.T) {
+	t.Parallel()
+	withLine := strings.Replace(handLintFile, rulesSection.begin+"\n", rulesSection.begin+"\n        stale-rule-that-the-fill-replaces:\n          files: ['$all']\n", 1)
 	for _, tc := range []struct {
 		name, lint string
-	}{{"a file written by hand", handLintFile}, {tables.EnvoyTree + "/" + lintFile, string(real)}} {
+	}{{"a file written by hand", handLintFile}, {"a file with a rule between its markers", withLine}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			root := writeRepo(t, moduleRepo(map[string]*moduleSpec{
-				"lib":  {nil, []string{dispatchDir + "/text"}},
-				"asks": {[]string{"dispatch-lib"}, []string{dispatchDir + "/asks"}},
-			}, map[string]string{
-				fixtureLint:                   tc.lint,
-				fixtureBase:                   "internal/dispatch/text internal/dispatch/asks dispatch-module-order-lib INFRA-1\n",
-				dispatchDir + "/asks/asks.go": "package asks\n",
-				dispatchDir + "/text/text.go": "package text\n",
-			}))
-			rules := mustWrite(t, root)
-			written := outputs(t, root)[fixtureLint]
-			if got, want := outsideMarkers(written), outsideMarkers(tc.lint); got != want {
-				t.Errorf("write changed the lint file outside its markers:\n%s\nwant:\n%s", got, want)
-			}
-			sections, err := readSections(lintFile, []byte(written))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(sections.rules) == 0 || len(sections.exclusions) == 0 || written == tc.lint {
-				t.Errorf("write printed %d rules and %d exclusions between the markers, want both sections filled", len(sections.rules), len(sections.exclusions))
-			}
-			if _, ok := rules["hand-written-before"]; tc.lint == handLintFile && !ok {
-				t.Errorf("the rule written by hand is gone")
-			}
-			if _, ok := rules["stale-rule-that-write-replaces"]; ok {
-				t.Errorf("write kept a rule between its markers")
-			}
-
-			before := outputs(t, root)
-			if status, stdout, stderr := runCommandOutput(t, root, "write"); status != 0 || stdout != "" {
-				t.Errorf("a second write exits %d and says %q, %q; want 0 and nothing written", status, stdout, stderr)
-			}
-			if after := outputs(t, root); !maps.Equal(before, after) {
-				t.Errorf("a second write changed its outputs")
-			}
+			theFillKeepsEveryLineOutsideItsMarkers(t, tc.lint)
 		})
 	}
+}
 
-	for _, marker := range []string{rulesSection.begin, rulesSection.end, exclusionsSection.begin, exclusionsSection.end} {
-		t.Run("without "+marker, func(t *testing.T) {
+func TestListProblemsNameEachRuleThatDepguardMisreads(t *testing.T) {
+	t.Parallel()
+	under := func(name, list string) string {
+		return "the rule " + name + ": the entry example.com/b/c$ of its " + list + " list sorts under its prefix entry example.com/b/, so depguard stops testing the prefix for each import that sorts after the entry"
+	}
+	for _, tc := range []struct {
+		name string
+		r    rule
+		want []string
+	}{
+		{"a rule with a positive files entry and exact and prefix entries apart", rule{Name: "apart", Files: []string{"**/a/*.go", "!$test"},
+			Deny: []string{"example.com/a$", "example.com/b/"}, Allow: []string{"example.com/c$"}}, nil},
+		{"a rule whose files are ! entries alone", rule{Name: "negative", Files: []string{"!$test", "!**/a/*.go"}},
+			[]string{"the rule negative has no positive files entry, and depguard matches such a rule to every file"}},
+		{"an exact deny entry under a prefix entry of its list", rule{Name: "deny", Files: []string{"**/a/*.go"}, Deny: []string{"example.com/b/", "example.com/b/c$"}},
+			[]string{under("deny", "deny")}},
+		{"an exact allow entry under a prefix entry of its list", rule{Name: "allow", Files: []string{"**/a/*.go"}, Allow: []string{"example.com/b/", "example.com/b/c$"}},
+			[]string{under("allow", "allow")}},
+		{"an exact entry under a prefix entry of the other list", rule{Name: "across", Files: []string{"**/a/*.go"}, Deny: []string{"example.com/b/"}, Allow: []string{"example.com/b/c$"}}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var kept []string
-			for line := range strings.Lines(handLintFile) {
-				if strings.TrimSpace(line) != marker {
-					kept = append(kept, line)
-				}
+			var got []string
+			for _, err := range listProblems(tc.r) {
+				got = append(got, err.Error())
 			}
-			files := fixture(map[string]string{fixtureLint: strings.Join(kept, "")})
-			root := writeRepo(t, files)
-			before := outputs(t, root)
-			status, stderr := runCommand(t, root, "write")
-			if status != 1 || !strings.Contains(stderr, lintFile) || !strings.Contains(stderr, marker) || !strings.Contains(stderr, "absent") {
-				t.Errorf("write exits %d: %s; want 1, naming %s and the absent marker %q", status, stderr, lintFile, marker)
-			}
-			if after := outputs(t, root); !maps.Equal(before, after) {
-				t.Errorf("a write that failed changed its outputs")
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("listProblems(%+v) = %q, want %q", tc.r, got, tc.want)
 			}
 		})
 	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestWriteKeepsOneMarkerForEachLintPattern(t *testing.T) {
+	t.Parallel()
+	root := writeRepo(t, moduleRepo(checkModules(), checkFiles()))
+	mustWrite(t, root)
+	markers := func(t *testing.T) map[string]string {
+		t.Helper()
+		got := outputs(t, root)
+		delete(got, fixtureLint)
+		delete(got, fixtureBase)
+		return got
+	}
+	written, err := tables.LintPackages(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := markerFiles(t, written...)
+	if got := markers(t); len(want) < 4 || !maps.Equal(got, want) {
+		t.Fatalf("write's markers are %v, want one for each pattern of LintPackages, named by the pattern: %v", got, want)
+	}
+
+	gone, asks := lintPackagesDir+"/internal--dispatch--zzgone", lintPackagesDir+"/internal--dispatch--asks"
+	putFiles(t, root, map[string]string{
+		tables.EnvoyTree + "/" + gone: "./internal/dispatch/zzgone/...\n",
+		tables.EnvoyTree + "/" + asks: "./internal/dispatch/zzother/...\n",
+	})
+	_, exact := checkBoth(t, root)
+	requireFailure(t, exact, gone+" is a marker that write does not write",
+		asks+" differs from the marker that write writes, which holds ./internal/dispatch/asks/...", "the remedy: "+remedy)
+	status, stdout, stderr := runCommandOutput(t, root, "write")
+	if w := "wrote " + asks + "\nremoved " + gone + "\n"; status != 0 || stdout != w {
+		t.Errorf("write exits %d, says %q, %q; want 0 and %q", status, stdout, stderr, w)
+	}
+	if got := markers(t); !maps.Equal(got, want) {
+		t.Errorf("the markers after write are %v, want %v", got, want)
+	}
+	_, exact = checkBoth(t, root)
+	requirePasses(t, exact)
+
+	t.Run("two patterns whose markers have one name", func(t *testing.T) {
+		t.Parallel()
+		if markers, err := lintMarkers([]string{"./internal/a--b/...", "./internal/a/b/..."}); err == nil || !strings.Contains(err.Error(), lintPackagesDir+"/internal--a--b") {
+			t.Errorf("lintMarkers = %v, %v; want an error that names the marker %s/internal--a--b", markers, err, lintPackagesDir)
+		}
+	})
 }
 
 func TestTheCommandsRefuseBadUsageAndARunOutsidePackagesEnvoy(t *testing.T) {
@@ -551,6 +542,13 @@ func TestTheCommandsRefuseBadUsageAndARunOutsidePackagesEnvoy(t *testing.T) {
 		{"an argument to write", "", []string{"write", "extra"}, 2, "write takes no argument"},
 		{"an argument to check but --exact", "", []string{"check", "--fast"}, 2, "check takes no argument but --exact"},
 		{"an argument to patterns", "", []string{"patterns", "extra"}, 2, "patterns takes no argument"},
+		{"an argument to lint but --exact and --golangci-lint", "", []string{"lint", "extra"}, 2, "lint takes no argument but --exact and --golangci-lint <path>"},
+		{"--golangci-lint with no path", "", []string{"lint", "--golangci-lint"}, 2, "lint takes no argument but --exact and --golangci-lint <path>"},
+		{"--golangci-lint= with no path", "", []string{"lint", "--golangci-lint="}, 2, "lint takes no argument but --exact and --golangci-lint <path>"},
+		{"--exact twice", "", []string{"lint", "--exact", "--exact"}, 2, "lint takes no argument but --exact and --golangci-lint <path>"},
+		{"build-golangci-lint with no path", "", []string{"build-golangci-lint"}, 2, "build-golangci-lint takes the path of the executable to build"},
+		{"build-golangci-lint with two paths", "", []string{"build-golangci-lint", "a", "b"}, 2, "build-golangci-lint takes the path of the executable to build"},
+		{"lint without go.mod", tables.EnvoyTree + "/go.mod", []string{"lint"}, 1, "go.mod is absent"},
 		{"check without go.mod", tables.EnvoyTree + "/go.mod", []string{"check"}, 1, "go.mod is absent"},
 		{"patterns without notes", tables.ArchitectureDir, []string{"patterns"}, 1, "../../.dispatch/architecture is absent"},
 	} {
@@ -570,7 +568,6 @@ func TestTheCommandsRefuseBadUsageAndARunOutsidePackagesEnvoy(t *testing.T) {
 	}
 }
 
-// outsideMarkers gives a lint file with the lines between each pair of markers left out.
 func outsideMarkers(text string) string {
 	var b strings.Builder
 	inside := false
@@ -588,13 +585,4 @@ func outsideMarkers(text string) string {
 		}
 	}
 	return b.String()
-}
-
-// importable says whether dir holds a non-test .go file, so that Go can import it.
-func importable(dir string) bool {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return false
-	}
-	return slices.ContainsFunc(entries, func(entry os.DirEntry) bool { return !entry.IsDir() && tables.IsNonTestGo(entry.Name()) })
 }

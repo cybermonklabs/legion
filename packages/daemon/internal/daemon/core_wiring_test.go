@@ -82,7 +82,7 @@ func TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim(t *testin
 	}{
 		{name: "a claim whose session runs is given the task", told: true, because: "the claim was given the task the core owed",
 			claim: func(t *testing.T, rig oneStartRig) {
-				if _, _, err := rig.sup.Create(ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
+				if _, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
 					Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1,
 					Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}, ""); err != nil {
 					t.Fatalf("create the implementer claim: %v", err)
@@ -90,7 +90,7 @@ func TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim(t *testin
 			}},
 		{name: "a start that names no owed effect", noOwe: true, because: "the start carries out no effect of the core",
 			claim: func(t *testing.T, rig oneStartRig) {
-				if _, _, err := rig.sup.Create(ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
+				if _, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
 					Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1,
 					Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}, ""); err != nil {
 					t.Fatalf("create the implementer claim: %v", err)
@@ -98,7 +98,7 @@ func TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim(t *testin
 			}},
 		{name: "a failed claim that keeps the task of an earlier entry", because: "the claim is retried with the task it kept, not given this one",
 			claim: func(t *testing.T, rig oneStartRig) {
-				machine, _, err := rig.sup.Create(ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
+				machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
 					Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 				if err != nil {
 					t.Fatalf("create the implementer claim: %v", err)
@@ -145,7 +145,7 @@ func TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim(t *testin
 				t.Fatalf("run the start row: %v", err)
 			}
 			if machine, found := rig.sup.Machine(rig.token); found {
-				machine.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			}
 			if told := coreKeySpent(t, rig.pool, rig.issue.Key, workflowcore.DeliveredKey(owed)); told != tc.told {
 				t.Fatalf("the core was told the delivery of effect %d: %v, want %v: %s", owed, told, tc.told, tc.because)
@@ -312,14 +312,14 @@ func TestTheOutboxsFirstSweepFiresTheDuePointsOfItsProjectsObligations(t *testin
 	ran := make(chan struct{})
 	started := time.Now()
 	go func() { out.Run(running); close(ran) }()
-	t.Cleanup(func() { stop(); <-ran })
+	t.Cleanup(func() { stop(); testwait.Receive(t, "the outbox's run to return", ran) })
 
 	told := testwait.Until(t, "the outbox's first sweep to run the work point", func() (time.Time, bool) { return time.Now(), ownerNotices() > 0 })
 	if after := told.Sub(started); after > 10*time.Second {
 		t.Fatalf("the outbox told the owner of %s %s after it started; want within the runner's allowance of 10s", rig.issue.Key, after)
 	}
 	stop()
-	<-ran
+	testwait.Receive(t, "the outbox's run to return after its stop", ran)
 	if n := ownerNotices(); n != 1 {
 		t.Fatalf("owner notices of %s after the outbox's first sweep = %d, want the one its work point owes", rig.issue.Key, n)
 	}

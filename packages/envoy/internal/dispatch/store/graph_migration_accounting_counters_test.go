@@ -35,8 +35,16 @@ func TestTransactionEffectCounterSemanticsOnTheServerUnderTest(t *testing.T) {
 			accountingAssert(accountingCountersEqual("start"), "track_counts off still counted a heap insert") + accountingCounterNotice("counting off actual") + "set local track_counts = on;"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			db := accountingCounterStore(t, row.name)
+			if row.name == "truncate_current_level" {
+				// The captured shape measures the heap truncate, without the
+				// independent backlink queue write and its relation locks.
+				if _, err := db.Pool.Exec(t.Context(), `alter table public.graph_tuples disable trigger backlink_mark_graph_tuples_truncate`); err != nil {
+					t.Fatal(err)
+				}
+			}
 			body := accountingCounterNotice(row.name+" before") + row.body + accountingCounterNotice(row.name+" after")
-			accountingRun(t, accountingCounterStore(t, row.name), body, "", "")
+			accountingRun(t, db, body, "", "")
 		})
 	}
 	t.Run("on_conflict_committed_key", func(t *testing.T) {

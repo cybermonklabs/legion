@@ -4,7 +4,7 @@ package main
 
 import (
 	"context"
-	"io/fs"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -19,22 +20,65 @@ import (
 )
 
 // Each arm names the migrations one change adds. A later migration that must apply beside open
-// graph transactions adds its own arm here, not a second migration harness. An arm removes its
-// files to obtain the preceding schema and applies their embedded text with the real runner
-// while the legacy reader and writer remain open.
+// graph transactions adds its own arm here, not a second migration harness. Setup uses only
+// versions before the first file in the arm. The real runner applies only the arm's embedded
+// files while the legacy reader and writer remain open.
 var graphMigrationArms = []struct {
-	name  string
-	files []string
+	name      string
+	files     []string
+	following *pgmigrate.Migration
 }{
-	{"protocol zero schema and arrivals", []string{"20261221013128_graph_transaction_protocol.up.sql", "20261221013129_graph_transaction_arrivals.up.sql"}},
+	{"protocol zero schema and arrivals", []string{"20261223031940_graph_transaction_protocol.up.sql", "20261223032022_graph_transaction_arrivals.up.sql"}, &followingGraphMigration},
+}
+
+const followingGraphMigrationFile = "99990101000000_graph_lock_following.up.sql"
+
+// This is a real graph writer, not just a higher version in the source list: its first protocol
+// call must fail before the arm, and its tuple must commit when the same file runs after the arm.
+var followingGraphMigration = pgmigrate.Migration{
+	Version: 99990101000000,
+	Name:    followingGraphMigrationFile,
+	SQL: `select set_config('dispatch.migration_file', '` + followingGraphMigrationFile + `', true);
+select graph_tx_open('{"kind":"migration","service":"migration:` + followingGraphMigrationFile + `"}'::jsonb,
+	'{}'::text[], '{}'::text[], '{person}'::text[], '{migration-lock-following}'::text[]);
+select graph_tx_append_tuples('{person}'::text[], '{migration-lock-following}'::text[],
+	'{probe}'::text[], '{value}'::text[], '{following}'::text[], '{true}'::boolean[]);
+select graph_tx_seal();
+set constraints graph_transactions_close immediate;`,
+}
+
+func graphMigrationPartition(t *testing.T, source []pgmigrate.Migration, files []string) (prefix, added fstest.MapFS) {
+	t.Helper()
+	added = fstest.MapFS{}
+	first := 0
+	for _, migration := range source {
+		if !slices.Contains(files, migration.Name) {
+			continue
+		}
+		if first == 0 || migration.Version < first {
+			first = migration.Version
+		}
+		added["migrations/"+migration.Name] = &fstest.MapFile{Data: []byte(migration.SQL)}
+	}
+	for _, file := range files {
+		if added["migrations/"+file] == nil {
+			t.Fatalf("required added migration %s is absent", file)
+		}
+	}
+	prefix = fstest.MapFS{}
+	for _, migration := range source {
+		if migration.Version < first {
+			prefix["migrations/"+migration.Name] = &fstest.MapFile{Data: []byte(migration.SQL)}
+		}
+	}
+	return prefix, added
 }
 
 func TestAddedMigrationsApplyBesideOpenGraphTransactions(t *testing.T) {
 	// Not parallel: the 60-second bound stops a broken migration or probe, rather than defining
 	// an expected lock duration, and the probe must be observed before it times out. It covers
-	// only the added migrations and the probe: opening the store, applying every earlier migration
-	// and opening the legacy reader and writer take a bound of their own, which a cold or loaded
-	// runner can need far more of.
+	// only the remainder: opening the store, applying every earlier migration and setting up the
+	// controls and open transactions take a bound of their own.
 	for _, arm := range graphMigrationArms {
 		t.Run(arm.name, func(t *testing.T) {
 			setup, cancelSetup := context.WithTimeout(context.Background(), 15*time.Minute)
@@ -44,39 +88,26 @@ func TestAddedMigrationsApplyBesideOpenGraphTransactions(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Pool.Close()
-			full := store.Migrations()
-			baseline := fstest.MapFS{}
-			entries, err := fs.ReadDir(full, "migrations")
+			embedded, err := store.EmbeddedMigrations()
 			if err != nil {
 				t.Fatal(err)
 			}
-			found := map[string]bool{}
-			for _, entry := range entries {
-				skip := false
-				for _, file := range arm.files {
-					if entry.Name() == file {
-						found[file] = true
-					}
-					if strings.TrimSuffix(entry.Name(), ".up.sql") == strings.TrimSuffix(file, ".up.sql") || strings.TrimSuffix(entry.Name(), ".down.sql") == strings.TrimSuffix(file, ".up.sql") {
-						skip = true
-					}
-				}
-				if skip {
-					continue
-				}
-				text, err := fs.ReadFile(full, "migrations/"+entry.Name())
-				if err != nil {
-					t.Fatal(err)
-				}
-				baseline["migrations/"+entry.Name()] = &fstest.MapFile{Data: text}
+			var following fstest.MapFS
+			if arm.following != nil {
+				embedded = append(embedded, *arm.following)
+				following = fstest.MapFS{"migrations/" + arm.following.Name: &fstest.MapFile{Data: []byte(arm.following.SQL)}}
 			}
-			for _, file := range arm.files {
-				if !found[file] {
-					t.Fatalf("required added migration %s is absent", file)
-				}
-			}
+			baseline, added := graphMigrationPartition(t, embedded, arm.files)
 			if err := db.MigrateSet(setup, baseline); err != nil {
-				t.Fatal(err)
+				t.Fatalf("apply migration prefix before %s: %v", arm.name, err)
+			}
+			if following != nil {
+				err := db.MigrateSet(setup, following)
+				var pgErr *pgconn.PgError
+				if !errors.As(err, &pgErr) || pgErr.Code != "42883" || !strings.Contains(pgErr.Message, "graph_tx_open(") {
+					t.Fatalf("following protocol caller before %s: %v; want undefined graph_tx_open", arm.name, err)
+				}
+				t.Logf("negative control: %s before %s: %v", arm.following.Name, arm.name, pgErr)
 			}
 			connect := func() *pgx.Conn {
 				t.Helper()
@@ -107,7 +138,7 @@ func TestAddedMigrationsApplyBesideOpenGraphTransactions(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
 			before := graphLegacyCatalog(t, ctx, observerConn)
-			if err := db.Migrate(ctx); err != nil {
+			if err := db.MigrateSet(ctx, added); err != nil {
 				t.Fatalf("real runner beside open legacy reader/writer: %v", err)
 			}
 			if after := graphLegacyCatalog(t, ctx, observerConn); !slices.Equal(before, after) {
@@ -119,6 +150,18 @@ func TestAddedMigrationsApplyBesideOpenGraphTransactions(t *testing.T) {
 					t.Fatalf("runner recorded %s=%v: %v", file, recorded, err)
 				}
 				t.Logf("runner applied %s while reader pid=%d and writer pid=%d remained in their transactions", file, readerConn.PgConn().PID(), writerConn.PgConn().PID())
+			}
+			if following != nil {
+				if err := db.MigrateSet(ctx, following); err != nil {
+					t.Fatalf("following protocol caller after %s: %v", arm.name, err)
+				}
+				var tuples int
+				if err := observerConn.QueryRow(ctx, `select count(*) from graph_tuples
+					where from_kind = 'person' and from_id = 'migration-lock-following'
+					  and kind = 'probe' and to_kind = 'value' and to_id = 'following' and asserted`).Scan(&tuples); err != nil || tuples != 1 {
+					t.Fatalf("following protocol caller committed %d probe tuples: %v; want one", tuples, err)
+				}
+				t.Logf("control: %s after %s committed one probe tuple", arm.following.Name, arm.name)
 			}
 			// The real runner's ALTER control must queue for ACCESS EXCLUSIVE behind the open
 			// graph transactions and fail within the bound.
@@ -139,7 +182,7 @@ func TestAddedMigrationsApplyBesideOpenGraphTransactions(t *testing.T) {
 					return
 				case <-ticks.C:
 					var waits bool
-					err := observerConn.QueryRow(ctx, `select exists (select from pg_locks l where l.locktype='relation' and l.relation='graph_tuples'::regclass and l.mode='AccessExclusiveLock' and not l.granted and (pg_blocking_pids(l.pid) && $1::integer[]))`, []int32{int32(readerConn.PgConn().PID()), int32(writerConn.PgConn().PID())}).Scan(&waits)
+					err := observerConn.QueryRow(ctx, `select exists (select from pg_locks l where l.locktype='relation' and l.relation='graph_tuples'::regclass and l.mode='AccessExclusiveLock' and not l.granted and pg_blocking_pids(l.pid) @> $1::integer[])`, []int32{int32(readerConn.PgConn().PID()), int32(writerConn.PgConn().PID())}).Scan(&waits)
 					if err == nil && waits {
 						observed = true
 					}

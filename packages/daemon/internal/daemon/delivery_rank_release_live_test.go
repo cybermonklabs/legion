@@ -79,19 +79,18 @@ func (r *rankProject) stateOnlyOnce() (*atomic.Bool, *atomic.Int64) {
 
 // stateProxy starts a proxy of r's daemon for Dispatch's whole reads, and answers its URL, which
 // r's Legion setting names in place of the daemon's own. It refuses each state read while blocked
-// holds, counts each it forwards in reads, and lays on each the daemon's operator bearer: a daemon
-// serves its state only to a credential of its own (contract entry 20261130025255), and Dispatch
-// presents one only from DISPATCH_LEGION_STATE_TOKEN_DIR and DISPATCH_LEGION_STATE_TOKEN_URLS,
-// which bind a project's key to its daemon's URL when Dispatch starts, before a step has made
-// either. A base daemon, from before that entry, serves its state to any caller.
+// holds, counts each it forwards in reads, and presents that daemon's read-only state bearer
+// (state_token_file). In production, Dispatch binds each project's bearer to a daemon URL at
+// startup, before this fixture creates its projects or knows their daemon URLs. The pre-reader
+// base daemon serves its state without requiring the bearer.
 func (r *rankProject) stateProxy(blocked *atomic.Bool, reads *atomic.Int64) string {
 	endpoint, err := url.Parse(r.d.base)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	bearer, err := os.ReadFile(r.d.cfg.OperatorTokenFile)
+	bearer, err := os.ReadFile(r.d.cfg.StateTokenFile)
 	if err != nil {
-		r.t.Fatal(err)
+		r.t.Fatalf("read %s's state bearer: %v", r.cfg.Project, err)
 	}
 	authorization := "Bearer " + strings.TrimSpace(string(bearer))
 	proxy := httputil.NewSingleHostReverseProxy(endpoint)
@@ -280,7 +279,7 @@ func (p *deliveryRankProof) releaseRead(mode string) {
 func (p *deliveryRankProof) rankReaders(base, token string, since time.Time, wantCode int, verdict, counts string, keys ...string) {
 	p.t.Helper()
 	file := writeSecret(p.t, "release-token", token)
-	cmd := exec.CommandContext(p.t.Context(), p.legion, "rank-readers", "--dispatch-url", base, "--dispatch-token-file", file, "--since", since.Format(time.RFC3339Nano))
+	cmd := exec.CommandContext(testwait.Context(p.t), p.legion, "rank-readers", "--dispatch-url", base, "--dispatch-token-file", file, "--since", since.Format(time.RFC3339Nano))
 	out, err := cmd.CombinedOutput()
 	code := 0
 	var exit *exec.ExitError

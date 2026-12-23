@@ -78,6 +78,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -125,14 +126,12 @@ const (
 	issueSuspended   = 31 // case 6: promoted while its Sandbox is Suspended
 	// boot: a P1 root of the run's repository that the store records, admitted, before the daemon
 	// boots, as a root an earlier start recorded, and the board holds at the same status, priority
-	// and sequence (seedBootRoot). The controller's gh directories are the owners of the
-	// repositories the project's live records name (appauth.ControllerCredential over
-	// repositories.liveRepositories), and the daemon replaces the controller's pod the first time it
-	// serves an owner that pod lacks (sandbox's movedGhDirs, a moved address of a pod no round
-	// covers). With no live record at boot, the controller's first pod would hold no directory and be
-	// replaced at case 2's first issue, which the end's uid comparison reads as a changed pod. The
-	// boot's listing could not give it one: it records no issue of a repository the daemon has not
-	// read yet, and leaves that repository to the recovery after the boot (prepareRead).
+	// and sequence (seedBootRoot). The controller's gh directories are the owners the review App is
+	// installed on (appauth.ControllerCredential), and the daemon replaces the controller's pod the
+	// first time it serves an owner that pod lacks (sandbox's movedGhDirs, a moved address of a pod
+	// no round covers). The boot's listing could not record the root: it records no issue of a
+	// repository the daemon has not read yet, and leaves that repository to the recovery after the
+	// boot (prepareRead).
 	issueBoot = 41
 )
 
@@ -144,8 +143,9 @@ var (
 // TestTheGatewayClassMarkLive runs the cases of c-kind-mark that GATEWAY_CLASS_CONTROL picks
 // against one booted daemon, each a subtest of its own, so a negative control that fails its first
 // case still runs its second; the checkout's driver then reads the run's end and runs control (d).
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestTheGatewayClassMarkLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newMarkLive(t)
 	if !r.check(t, "boot", r.boot) {
@@ -284,7 +284,7 @@ func newMarkLive(t *testing.T) *markLive {
 	}
 	putLiveProvidersSecret(ctx, t, r.cfg, quietLogger())
 
-	if r.st, err = store.Open(ctx, r.cfg.PostgresDSN); err != nil {
+	if r.st, err = testpg.OpenStore(ctx, r.cfg.PostgresDSN); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.st.Close)

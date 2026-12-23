@@ -868,6 +868,9 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 	if len(route.OAuthScopes) > 0 {
 		extensions["x-oauth-scopes"] = []string(route.OAuthScopes)
 	}
+	if route.OAuthAlternative != noScopeRule {
+		extensions["x-oauth-alternative"] = route.OAuthAlternative.String()
+	}
 	if hook {
 		extensions["x-test-hook"] = true
 	}
@@ -940,7 +943,7 @@ func openAPIV2Members(route apiRoute) map[string]any {
 		for _, rule := range route.Authorities {
 			authorities = append(authorities, openAPIAuthority{
 				In: string(rule.Where.In), Name: rule.Where.Name, Value: rule.Value, Absent: rule.Absent,
-				Scopes: slices.Clone([]string(rule.Scopes)),
+				Scopes: slices.Clone([]string(rule.Scopes)), Alternative: rule.Alternative.String(),
 			})
 		}
 		members["x-authorities"] = authorities
@@ -951,23 +954,27 @@ func openAPIV2Members(route apiRoute) map[string]any {
 // openAPIAuthority is one authority rule of a row (authorityRule) as the document writes it: the
 // part of the request and the member or key it reads, the value that needs the scopes (none for a
 // rule on a member's presence), absent for a rule that holds where the query key names no value,
-// and the scopes, every one of which the credential must hold (gateV2Authorities).
+// the scopes, every one of which the credential must hold (gateV2Authorities), and the rule that
+// admits a credential lacking them (scopeRule), none where the scopes alone decide.
 type openAPIAuthority struct {
-	In     string   `json:"in"`
-	Name   string   `json:"name"`
-	Value  string   `json:"value,omitempty"`
-	Absent bool     `json:"absent,omitempty"`
-	Scopes []string `json:"scopes"`
+	In          string   `json:"in"`
+	Name        string   `json:"name"`
+	Value       string   `json:"value,omitempty"`
+	Absent      bool     `json:"absent,omitempty"`
+	Scopes      []string `json:"scopes"`
+	Alternative string   `json:"alternative,omitempty"`
 }
 
 // callerCodes are the codes the resolution of a request's caller can answer (optionalActor,
-// through writeAuthenticationError): a bearer that is no token or a revoked one, a
+// through writeAuthenticationError): a bearer that is no token, a revoked one or an expired one, a
 // service-account token refused or its issuer out of reach, each refusal of a broker-issued token
-// (brokerTokenActor), and the identity layer's own (identity.Refusal).
+// and the proof store's own failure to record its proof (brokerTokenActor), and the identity
+// layer's own (identity.Refusal).
 var callerCodes = []apicode.Code{
-	apicode.Unauthorized, apicode.TokenRevoked, apicode.OIDCTokenInvalid, apicode.OIDCIssuerUnavailable,
+	apicode.Unauthorized, apicode.TokenRevoked, apicode.TokenExpired, apicode.OIDCTokenInvalid, apicode.OIDCIssuerUnavailable,
 	apicode.BrokerTokenNotActive, apicode.BrokerTokenKeyMismatch, apicode.BrokerTokenProofInvalid,
 	apicode.BrokerTokenNotASession, apicode.BrokerTokenRateLimited, apicode.BrokerUnavailable,
+	apicode.ProofStoreUnavailable,
 	apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
 }
 
@@ -989,6 +996,9 @@ var callerCodes = []apicode.Code{
 //     every code that resolution answers (callerCodes);
 //   - a route that needs a scope, or a value of whose request needs one: OAUTH_SCOPE_REQUIRED;
 //   - a route that resolves an id written short: the prefix layer's ID_AMBIGUOUS and its 404s;
+//   - the sight gate's answer for the route's class (holdToSight): a sightPath route's 404 for a
+//     row its path names that the caller does not see or nobody holds (sightNotFound), and
+//     RESTRICTED_MEMBER on a sightUntilPrivate or sightOpenOnly route;
 //   - a write: the login check's LOGIN_CHANGED and the sign-in check's SIGN_IN_REQUIRED, the
 //     project check's PROJECT_SCOPE for a project's write (a row that names its project in its
 //     body declares its own 404 for a project out of reach instead) or PROJECT_SCOPE_DEPLOYMENT
@@ -1034,6 +1044,9 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		if route.Read.Writes == readWritesNothing && route.Read.AsOf == asOfNoHistory {
 			codes = append(codes, apicode.AsOfTokenNotServed)
 		}
+		if !delegationAdmits(route) || route.Delegation != "" {
+			codes = append(codes, apicode.DelegationOnlyToken)
+		}
 	}
 	if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)
@@ -1062,6 +1075,13 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 				codes = append(codes, notFound)
 			}
 		}
+	}
+	switch route.Sight {
+	case sightPath:
+		notFound, _ := sightNotFound(route)
+		codes = append(codes, notFound)
+	case sightUntilPrivate, sightOpenOnly:
+		codes = append(codes, apicode.RestrictedMember)
 	}
 	tooLarge := route.bodyLimit().TooLarge
 	if route.Method != http.MethodGet {

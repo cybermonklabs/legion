@@ -2,10 +2,10 @@ package shim
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
-	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -13,21 +13,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The commands the daemon asks this shim for: the working copy's adoption, answered in a
-// goroutine of its own (answer), the context every such command runs on, which the shim ends at
+// The commands the daemon asks this shim for: the workspace read (workspace_work.go), answered in
+// a goroutine of its own (answer), the context every such command runs on, which the shim ends at
 // its own end and waits out before Run returns (endCommands, drainCommands), and the start of
-// every command that runs in the role's workspace (openWorkspace). The workspace read is a
-// command of this kind too and lives in workspace_work.go, and so is the start of a next change's
-// working copy at its branch, in start_at_branch.go.
+// every command that runs in the role's workspace (openWorkspace).
 
-// answer runs one frame's answer — the adoption, the workspace read, the start at the branch — in
-// a goroutine of its own, so the connection's reader never waits on the git and jj it starts, and
-// counts it so that Run waits for it before it returns (drainCommands). Every one of them is
-// dispatched from fromDaemon, which the reader calls one frame at a time, so a command is counted
-// before the frame after it is read. Two counts are kept: commandRuns, which the drain waits on, and
-// commandsInFlight, which says whether there is anything to wait for at all. The second is
-// lowered first, so a count of 0 means every command has returned and nothing but the
-// goroutines' own last line is left.
+// answer runs one frame's answer — the workspace read — in a goroutine of its own, so the
+// connection's reader never waits on the jj it starts, and counts it so that Run waits for it
+// before it returns (drainCommands). Every one of them is dispatched from fromDaemon, which the
+// reader calls one frame at a time, so a command is counted before the frame after it is read. Two
+// counts are kept: commandRuns, which the drain waits on, and commandsInFlight, which says whether
+// there is anything to wait for at all. The second is lowered first, so a count of 0 means every
+// command has returned and nothing but the goroutines' own last line is left.
 func (s *shim) answer(command func()) {
 	s.commandsInFlight.Add(1)
 	s.commandRuns.Add(1)
@@ -117,168 +114,39 @@ func (s *shim) drainCommands() {
 
 // openedWorkspace is what one request of the daemon's runs its commands with in the workspace
 // its role works in (openWorkspace): the workspace, the jj of PATH, and runIn, which runs one
-// command in the directory it is given with the request's environment and within its budget, with
-// stdin fed to it, and answers its trimmed standard output (workspace.RunCommand): the
-// workspace's, or the adoption's, in the working copy of a task beside the issue's (adoptionDir).
-// ctx is the request's command context, bounded by its budget, for work beside the commands runIn
-// runs (workspace.ProvisionTask of a task's working copy).
+// command in the directory it is given with the shim's own environment and within the request's
+// budget, and answers its trimmed standard output (workspace.RunCommand).
 type openedWorkspace struct {
 	dir   string
 	jj    string
-	runIn func(dir string, stdin []byte, args ...string) (string, error)
-	ctx   context.Context
+	runIn func(dir string, args ...string) (string, error)
 }
 
-// openWorkspace is the one start of every request a shim answers in its role's workspace: the
-// read (readWorkspaceWork), the adoption (runAdoption) and the start at the branch
-// (runStartAtBranch). The workspace is the one the shim's environment names in LEGION_WORKSPACE,
+// openWorkspace starts the request a shim answers in its role's workspace, the read
+// (readWorkspaceWork). The workspace is the one the shim's environment names in LEGION_WORKSPACE,
 // which the runtime sets on every role, and the jj is the one of PATH, which the pane's or pod's
-// own shell runs, since no runtime pins it on a pane or a pod. env is the environment the
-// request's commands run with: the shim's own (s.cfg.Env) for the read and the start, and for the
-// adoption that environment with the requested identity added (JJ_USER, JJ_EMAIL). The budget is a
-// bound on the shim's command context (s.commands) rather than a context of its own, so the shim's
-// own end ends the request's commands at once and a command that outlives the budget is still
-// reported as a timeout. The caller calls done once its commands have run. verb is what the caller
-// does to the workspace ("read", "adopt", "start"), which both refusals name: "no workspace to
-// <verb>" for a shim with no LEGION_WORKSPACE, and "no jj to <verb> the workspace with" for a PATH
-// with no jj.
-func (s *shim) openWorkspace(verb string, env []string, budget time.Duration) (opened openedWorkspace, done context.CancelFunc, err error) {
+// own shell runs, since no runtime pins it on a pane or a pod. The request's commands run with the
+// shim's own environment (s.cfg.Env). The budget is a bound on the shim's command context
+// (s.commands) rather than a context of its own, so the shim's own end ends the request's commands
+// at once and a command that outlives the budget is still reported as a timeout. The caller calls
+// done once its commands have run.
+func (s *shim) openWorkspace(budget time.Duration) (opened openedWorkspace, done context.CancelFunc, err error) {
 	dir := shimwire.EnvValue(s.cfg.Env, "LEGION_WORKSPACE")
 	if dir == "" {
-		return openedWorkspace{}, nil, fmt.Errorf("worker-shim: LEGION_WORKSPACE is not set; no workspace to %s", verb)
+		return openedWorkspace{}, nil, errors.New("worker-shim: LEGION_WORKSPACE is not set; no workspace to read")
 	}
+	return openWorkspaceAt(s.commands, s.clock, s.children.Starter(), dir, s.cfg.Env, budget)
+}
+
+func openWorkspaceAt(ctx context.Context, clock Clock, start procgroup.Starter, dir string, env []string, budget time.Duration) (openedWorkspace, context.CancelFunc, error) {
 	jj, err := exec.LookPath("jj")
 	if err != nil {
-		return openedWorkspace{}, nil, fmt.Errorf("worker-shim: jj is not on PATH (%s); no jj to %s the workspace with", os.Getenv("PATH"), verb)
+		return openedWorkspace{}, nil, fmt.Errorf("worker-shim: jj is not on PATH (%s); no jj to read the workspace with", os.Getenv("PATH"))
 	}
-	ctx, cancel := s.clock.WithTimeout(s.commands, budget)
+	ctx, cancel := clock.WithTimeout(ctx, budget)
 	started := time.Now()
-	start := s.children.Starter()
-	runIn := func(at string, stdin []byte, args ...string) (string, error) {
-		return workspace.RunCommand(ctx, start, budget, started, env, at, stdin, args)
+	runIn := func(at string, args ...string) (string, error) {
+		return workspace.RunCommand(ctx, start, budget, started, env, at, nil, args)
 	}
-	return openedWorkspace{dir: dir, jj: jj, runIn: runIn, ctx: ctx}, cancel, nil
-}
-
-// adopt answers `adopt-working-copy`, which fromDaemon hands it, with the adoption's outcome
-// (runAdoption). A request the shim cannot act on is answered with the reason when it names an
-// id to answer. The answer goes out as one line, so a refusal carries at most
-// shimwire.MaxAnswerErrorBytes of its reason (shimwire.CutAnswerError): jj's standard error has no
-// bound of its own.
-func (s *shim) adopt(request shimwire.AdoptWorkingCopy) {
-	result := shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: true}
-	if err := request.Validate(); err != nil {
-		if request.ID == "" {
-			s.log.Printf("[worker-shim] refusing an adopt-working-copy frame: %v", err)
-			return
-		}
-		result.OK, result.Error = false, shimwire.CutAnswerError(err.Error())
-	} else if err := s.runAdoption(request); err != nil {
-		result.OK, result.Error = false, shimwire.CutAnswerError(err.Error())
-	}
-	s.toDaemon(result)
-}
-
-// adoptionArgs is the adoption's change of an undescribed working copy, in the one adoption the
-// daemon asks a role's shim to run before a phase task (runAdoption): its author becomes the
-// identity in the command's environment, and only while it is undescribed — a described working
-// copy is a previous phase's work and keeps its author.
-func adoptionArgs(jj, dir string) []string {
-	return []string{jj, "metaedit", "--update-author", "-r", `@ & description(exact:"")`, "-R", dir}
-}
-
-// describedArgs prints the working copy's commit id when it is described, and nothing otherwise.
-// It snapshots the working copy first, as every jj command without --ignore-working-copy does: the
-// workspace is colocated (a git worktree), and that first step imports a HEAD a git command moved
-// since jj's last command, which puts an undescribed working copy on that commit. Read from jj's
-// recorded state alone, the old working copy could read as described, and the adoption would run
-// `jj new` over the undescribed one, which a push then refuses.
-func describedArgs(jj, dir string) []string {
-	return []string{jj, "log", "-r", `@ ~ description(exact:"")`, "--no-graph", "-T", "commit_id", "-R", dir}
-}
-
-// runAdoption runs the adoption under the requested identity and budget, with PATH's jj
-// (openWorkspace): the one the pane's own shell runs, since no runtime pins a jj on a pane or pod.
-// It runs in the working copy adoptionDir names for the request's branch. Every role of a task
-// shares its working copy, so a working copy the previous role left described (its pushed commit)
-// is kept as it is, and the incoming role starts on a fresh one of its own (`jj new`): otherwise
-// its work would land in the previous role's commit, authored by the previous role's App. One read
-// decides which of the two changes the working copy needs, and only that one runs: `jj metaedit
-// --update-author` on an undescribed @ (adoptionArgs), `jj new` on a described one. The read
-// snapshots the working copy first (describedArgs), and so does the change, like any jj command
-// run without --ignore-working-copy: a snapshot reads every file of it, which on the checkout of a
-// large repository under a slow filesystem takes about a minute. A task's own working copy that is
-// already there takes one more, in the `jj workspace update-stale` that brings it up to date
-// (adoptionDir). Both
-// commands run in the working copy itself, never in the shim's own directory: jj reads the
-// repository of the directory it runs in, whatever -R names, and migrates that repository's legacy
-// configuration (workspace.RunCommand). A failure is answered in workspace.RunCommand's words,
-// which name the command and its exit or its timeout, with jj's standard error: the daemon decides
-// what a failed adoption means. A shim without LEGION_WORKSPACE was not started by a runtime, and
-// refuses; a PATH without jj refuses naming jj and the PATH searched (openWorkspace).
-func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) error {
-	env := append(slices.Clone(s.cfg.Env), "JJ_USER="+request.JJUser, "JJ_EMAIL="+request.JJEmail)
-	budget := time.Duration(request.TimeoutMs) * time.Millisecond
-	opened, done, err := s.openWorkspace("adopt", env, budget)
-	if err != nil {
-		return err
-	}
-	defer done()
-	jj := opened.jj
-	dir, err := s.adoptionDir(opened.ctx, budget, jj, opened.dir, request.Branch)
-	if err != nil {
-		return err
-	}
-	run := func(stdin []byte, args ...string) (string, error) { return opened.runIn(dir, stdin, args...) }
-	described, err := run(nil, describedArgs(jj, dir)...)
-	if err != nil {
-		return err
-	}
-	change := adoptionArgs(jj, dir)
-	if described != "" {
-		change = []string{jj, "new", "-R", dir}
-	}
-	_, err = run(nil, change...)
-	return err
-}
-
-// adoptionDir is the working copy the adoption of branch runs in, derived from the role's
-// workspace dir (LEGION_WORKSPACE, the issue's own workspace for every role) and the branch, never
-// from a path the daemon sends: dir itself for "" — the frame of a daemon before the branch — and
-// for the issue's own branch, and the task's working copy beside the issue's own workspace
-// otherwise; a branch of another issue is refused. A task's
-// working copy goes through workspace.ProvisionTask at every adoption, with the git and jj of
-// PATH, started through the shim's guard as every child it waits for is (shim.children): it makes
-// the working copy where it is not there, a workspace of the issue's clone on the task's branch as
-// origin has it, and brings one that is there up to date, so a checkout that the adoption's budget
-// or a stop of the shim cut short, which leaves a registered working copy with no file, is
-// finished by the next adoption. The wait for the clone's lock and each command before the
-// checkout hold the adoption's context and budget (ctx, budget); the checkout holds
-// workspace.CheckoutTimeout under the shim's command context (s.commands), which ends with the
-// shim, since a whole checkout outlives an adoption's budget. Such an adoption then fails at its
-// next command, as the daemon, which waits for the budget, has read it, and the next adoption
-// finds the working copy whole. Each task's working copy is warmed for CodeGraph as the issue's is
-// (warmCodegraphOf).
-func (s *shim) adoptionDir(ctx context.Context, budget time.Duration, jj, dir, branch string) (string, error) {
-	if branch == "" {
-		return dir, nil
-	}
-	target, err := workspace.TaskDir(dir, branch)
-	if err != nil {
-		return "", fmt.Errorf("worker-shim: the working copy of %s: %w", branch, err)
-	}
-	if target == dir {
-		return dir, nil
-	}
-	git, err := exec.LookPath("git")
-	if err != nil {
-		return "", fmt.Errorf("worker-shim: git is not on PATH (%s); no git to make the working copy of %s with", os.Getenv("PATH"), branch)
-	}
-	run := workspace.NewRunner(s.children.Starter(), budget, map[string]string{"git": git, "jj": jj})
-	task, err := workspace.ProvisionTask(ctx, s.commands, run, dir, branch, func(line string) { s.log.Printf("[worker-shim] %s", line) })
-	if err != nil {
-		return "", fmt.Errorf("worker-shim: make the working copy of %s: %w", branch, err)
-	}
-	s.warmCodegraphOf(task.Dir)
-	return task.Dir, nil
+	return openedWorkspace{dir: dir, jj: jj, runIn: runIn}, cancel, nil
 }

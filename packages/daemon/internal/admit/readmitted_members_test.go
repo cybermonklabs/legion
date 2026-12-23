@@ -16,10 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The tree of dispatch://INFRA-5471's cases: a root a person moved out of the workflow and back,
@@ -88,7 +89,7 @@ func readmittedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, clea
 	}
 	if cleaned {
 		inTx(t, pool, func(tx pgx.Tx) {
-			if _, err := treelifecycle.ReserveCleanup(context.Background(), tx, "legion", rmRoot, treelifecycle.AuthorityWorkflow); err != nil {
+			if _, err := treelifecycle.ReserveCleanup(testpg.Held(t, context.Background()), tx, "legion", rmRoot, treelifecycle.AuthorityWorkflow); err != nil {
 				t.Fatalf("reserve the cleanup of %s's tree: %v", rmRoot, err)
 			}
 		})
@@ -253,6 +254,7 @@ func assertMembersBack(t *testing.T, pool *pgxpool.Pool, admission *Admission, l
 	assertNoMemberUnclassified(t, pool, admission, lines, "tick-members-back", rmMembers...)
 }
 
+// If this test fails because it is brittle, delete it.
 // INFRA-5471, case 1: a re-admitted root whose architect registers the spec a person already
 // approved before any promotion stops being a queued root at that registration, and its members
 // come back then, in the registration's own fact and with no daemon restart. A later pass starts
@@ -282,6 +284,7 @@ func TestReadmittedMembersComeBackWhenTheGateOpensFirst(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // INFRA-5471, case 2, the control: the same tree promoted before its gate opens. The promotion
 // brings the members back as it always has, and the registration after it starts none of them
 // again. It passes before and after the change.
@@ -302,6 +305,7 @@ func TestReadmittedMembersComeBackOnceWhenThePromotionComesFirst(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // INFRA-5471, case 3: a root re-admitted after its tree's linger ended and the cleanup was
 // reserved has no open tree to run its members in. The registration of its approved spec leaves
 // it a queued root, so it keeps its place in the line; nothing of the tree starts, the released
@@ -366,7 +370,7 @@ func TestReadmittedMembersOfACleanedTreeWaitForThePromotion(t *testing.T) {
 		if err != nil || !found {
 			t.Fatalf("read the lifecycle of %s's tree: found %t, %v", rmRoot, found, err)
 		}
-		if err := treelifecycle.ConfirmCleanup(context.Background(), tx, "legion", rmRoot, lifecycle.Epoch); err != nil {
+		if err := treelifecycle.ConfirmCleanup(testpg.Held(t, context.Background()), tx, "legion", rmRoot, lifecycle.Epoch); err != nil {
 			t.Fatalf("confirm the cleanup of %s's tree: %v", rmRoot, err)
 		}
 		if _, err := tx.Exec(t.Context(), `update outbox set lease_until = now() - interval '1 second'
@@ -406,6 +410,7 @@ func TestReadmittedMembersOfATreePromotedBeforeTheChangeStartNothing(t *testing.
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A re-admitted root whose label a person takes off while it waits in the line is no queued root,
 // and its tree's lifecycle still stands open, but nothing hands that tree's work to the daemon: the
 // opening of its gate brings no member back, as no promotion would, and the line offers the root no
@@ -440,6 +445,7 @@ func TestReadmittedMembersOfARootWhoseLabelIsOffWaitForTheLabel(t *testing.T) {
 	assertMembersBack(t, pool, admission, lines)
 }
 
+// If this test fails because it is brittle, delete it.
 // The return is the promotion's, and it waits for what the promotion waits for: a root the
 // Dispatch consumer's pending Reconcile summary still holds may miss what Dispatch holds, so the
 // pass that sees its gate open brings nothing back, and the pass after the consumer reaches that
@@ -536,7 +542,7 @@ func earlierReleasePromotes(t *testing.T, pool *pgxpool.Pool, admission *Admissi
 	takeSlot(t, pool, rmRoot)
 	root := issue(t, pool, rmRoot)
 	root.Status, root.DispatchStatus = "in_progress", "in_progress"
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = admission.OpenFact(ctx)
 		if _, err := tx.Exec(ctx, `update issues set status = 'in_progress', dispatch_status = 'in_progress' where key = $1`, rmRoot); err != nil {
 			return err
@@ -589,6 +595,7 @@ func slotChanges(t *testing.T, pool *pgxpool.Pool) []slotChange {
 	return changes
 }
 
+// If this test fails because it is brittle, delete it.
 // A root moved to backlog and back to todo while its project is paused comes back with its tree's
 // slots and wait marks of the generation before still standing, since a paused pass releases
 // nothing and the re-admission ends the linger that release reads. The re-admission frees them

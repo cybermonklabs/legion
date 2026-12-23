@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // The tests of dispatch://INFRA-5649: what the operator's and the controller's claim routes answer
@@ -132,6 +134,7 @@ func stating(contract int) http.Header {
 // nothing. Both doors name the wait, the claim stays failed with no session, and a caller at the
 // base contract reads no sentence, as before.
 func TestAFreshSessionWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			h, _ := freshSessionWorkflow(t)
@@ -170,6 +173,7 @@ func TestAFreshSessionWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
 // R1: the plain `legion claims retry` of a failed tester whose issue holds no slot answers 202, as
 // it did, and names the wait, with the claim still failed on the session it recorded.
 func TestAPlainRetryWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
+	t.Parallel()
 	h, _ := freshSessionWorkflow(t)
 	token := failedWorkerInPhase(t, h, claim.RoleTester, phase.Testing)
 
@@ -193,6 +197,7 @@ func TestAPlainRetryWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
 // phaseNotRestarted; where the issue holds its slot it names none, and a caller below the new
 // contract is served the answer without the key.
 func TestTheControllersRetryWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
+	t.Parallel()
 	t.Run("the issue holds no slot", func(t *testing.T) {
 		h, _ := freshSessionWorkflow(t)
 		token := failedWorkerInPhase(t, h, claim.RoleTester, phase.Testing)
@@ -225,8 +230,117 @@ func TestTheControllersRetryWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
 	})
 }
 
+func TestRetryOfRetiredReviewerUsesItsIssuesCurrentTree(t *testing.T) {
+	t.Parallel()
+	retryOfRetiredReviewerUsesItsIssuesCurrentTree(t, false)
+}
+
+func TestRetryDoesNotJoinALaterOperatorLifetimeOfThePreviousTree(t *testing.T) {
+	t.Parallel()
+	retryOfRetiredReviewerUsesItsIssuesCurrentTree(t, true)
+}
+
+func retryOfRetiredReviewerUsesItsIssuesCurrentTree(t *testing.T, reopenOldTree bool) {
+	t.Helper()
+	h, _ := freshSessionWorkflow(t)
+	const issue, oldTree, newTree = "LEGION-209", "LEGION-208", "LEGION-210"
+	const session = "ses_reviewer"
+	token, _ := h.launchIn(oldTree, issue, claim.RoleReviewer)
+	h.ready(token, session, 1)
+	if stopped := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); stopped.Code != http.StatusOK {
+		t.Fatalf("stop reviewer = %d: %s", stopped.Code, stopped.Body)
+	}
+	if before := h.stored(token); before.State != supervise.StateRetired || before.Tree != oldTree || before.Session != session {
+		t.Fatalf("before retry: state = %s, tree = %s, session = %s", before.State, before.Tree, before.Session)
+	}
+
+	parent := newTree
+	h.recordIssue(record.Issue{Key: issue, Project: testDispatchProject, Tree: newTree, Parent: &parent,
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: issue,
+		Generation: 4, Phase: phase.Implementing, Status: "in_progress"})
+	opened, err := h.store.OpenTreeLifecycle(h.ctx, testProject, newTree, treelifecycle.AuthorityWorkflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	linger := time.Now().Add(-time.Minute)
+	h.recordIssue(record.Issue{Key: oldTree, Project: testDispatchProject, Tree: oldTree, Title: oldTree,
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
+		Generation: 1, Phase: phase.Done, Status: "done", LingerUntil: &linger})
+	closed, reserved, err := h.store.ReserveWorkflowTreeCleanup(h.ctx, testProject, oldTree, 1)
+	if err != nil || !reserved {
+		t.Fatalf("reserve previous tree cleanup: reserved = %t, err = %v", reserved, err)
+	}
+	if err := h.store.CleanupReservedTree(h.ctx, testProject, oldTree, closed.Epoch, h.runtime); err != nil {
+		t.Fatalf("confirm previous tree cleanup: %v", err)
+	}
+	if reopenOldTree {
+		later, err := h.store.OpenTreeLifecycle(h.ctx, testProject, oldTree, treelifecycle.AuthorityOperator)
+		if err != nil || !later.HeldByOperator() || later.Epoch != closed.Epoch+1 {
+			t.Fatalf("reopen previous tree for the operator: lifecycle = %+v, err = %v", later, err)
+		}
+	}
+
+	retried := askAgentAction(t, h, "/legion/v1/agents/retry", issue, claim.RoleReviewer)
+	if retried.Code != http.StatusAccepted {
+		t.Fatalf("retry = %d, want 202: %s", retried.Code, retried.Body)
+	}
+	startEnded(h, token)
+	after := h.stored(token)
+	if after.State != supervise.StateLaunching || after.Tree != newTree || after.TreeEpoch != opened.Epoch || after.Session != session {
+		t.Fatalf("after retry: state = %s, tree = %s/%d, session = %s; want launching in %s/%d on %s",
+			after.State, after.Tree, after.TreeEpoch, after.Session, newTree, opened.Epoch, session)
+	}
+}
+
+func TestRetryKeepsTheTreeAnOperatorStillHolds(t *testing.T) {
+	t.Parallel()
+	h, _ := freshSessionWorkflow(t)
+	const issue, operatorTree, workflowTree = "LEGION-209", "LEGION-208", "LEGION-210"
+	const session = "ses_reviewer"
+	operator, err := h.store.OpenTreeLifecycle(h.ctx, testProject, operatorTree, treelifecycle.AuthorityOperator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, workflowTree, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	parent := workflowTree
+	h.recordIssue(record.Issue{Key: issue, Project: testDispatchProject, Tree: workflowTree, Parent: &parent,
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: issue,
+		Generation: 4, Phase: phase.Implementing, Status: "in_progress"})
+
+	spawned := h.operator(http.MethodPost, "/legion/v1/operator/claims",
+		SpawnRequest{Tree: operatorTree, Issue: issue, Role: claim.RoleReviewer})
+	if spawned.Code != http.StatusCreated {
+		t.Fatalf("spawn reviewer = %d, want 201: %s", spawned.Code, spawned.Body)
+	}
+	token, err := claim.NewToken(testProject, issue, claim.RoleReviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.ready(token, session, 1)
+	if stopped := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); stopped.Code != http.StatusOK {
+		t.Fatalf("stop reviewer = %d: %s", stopped.Code, stopped.Body)
+	}
+	if before := h.stored(token); before.State != supervise.StateRetired || before.Tree != operatorTree || before.Session != session {
+		t.Fatalf("before retry: state = %s, tree = %s, session = %s", before.State, before.Tree, before.Session)
+	}
+
+	retried := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
+	if retried.Code != http.StatusAccepted {
+		t.Fatalf("retry = %d, want 202: %s", retried.Code, retried.Body)
+	}
+	startEnded(h, token)
+	after := h.stored(token)
+	if after.State != supervise.StateLaunching || after.Tree != operatorTree || after.TreeEpoch != operator.Epoch || after.Session != session {
+		t.Fatalf("after retry: state = %s, tree = %s/%d, session = %s; want launching in the operator's %s/%d on %s",
+			after.State, after.Tree, after.TreeEpoch, after.Session, operatorTree, operator.Epoch, session)
+	}
+}
+
 // R1: the wait names the issues the issue waits on, read from the mirror of Dispatch.
 func TestAFreshSessionWhoseStartWaitsNamesTheIssueItWaitsOn(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			h, _ := freshSessionWorkflow(t)
@@ -243,11 +357,45 @@ func TestAFreshSessionWhoseStartWaitsNamesTheIssueItWaitsOn(t *testing.T) {
 			}
 		})
 	}
+	t.Run("accepted links do not hold the restarted issue", func(t *testing.T) {
+		h, _ := freshSessionWorkflow(t)
+		failedWorkerInPhase(t, h, claim.RoleImplementer, phase.Implementing)
+		const issue, blocker = "LEGION-209", "LEGION-300"
+		blockedBy(t, h, issue, blocker)
+		records := record.NewStoreWithBlockerMerges(testDispatchProject, time.Minute, time.Now)
+		s := &server{pool: h.store.Pool(), records: records, dispatchProject: testDispatchProject}
+		readWait := func(want string) {
+			t.Helper()
+			_, wait, err := s.restartedIssue(h.ctx, issue, phase.Implementing)
+			if err != nil || wait == nil {
+				t.Fatalf("restartedIssue = %+v, %v; want a slot wait", wait, err)
+			}
+			if got := strings.Join(wait.waitsOn, ","); got != want {
+				t.Fatalf("restartedIssue waits on %q, want %q", got, want)
+			}
+		}
+		readWait(blocker)
+		if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			dependent, err := records.Issue(ctx, tx, issue)
+			if err != nil {
+				return err
+			}
+			if dependent == nil {
+				return errors.New("the restarted issue has no record")
+			}
+			_, err = records.AcceptBlockerMerges(ctx, tx, issue, dependent.Generation, "merge", []string{blocker})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		readWait("")
+	})
 }
 
 // R1: a suspended worker runs again at once, in a new session, and only its phase's task waits
 // for the slot; the sentence says both.
 func TestAFreshSessionOfASuspendedWorkerWhoseTaskWaitsForASlotSaysItRuns(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			h, _ := freshSessionWorkflow(t)
@@ -274,6 +422,7 @@ func TestAFreshSessionOfASuspendedWorkerWhoseTaskWaitsForASlotSaysItRuns(t *test
 
 // R1: where the issue holds its slot the start is claimable at once, and no sentence is written.
 func TestAFreshSessionOfAWorkerWhoseIssueHoldsItsSlotNamesNoWait(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			h, _ := freshSessionWorkflow(t)
@@ -305,6 +454,7 @@ func refusedAfterTheForget(token claim.Token, session, refusal string, state sup
 // the claim stays retired with no session. It takes the place of
 // TestTheOperatorsRefusedFreshSessionRetryHasAlreadyForgottenTheSession, which held the 409.
 func TestARestartRefusedAfterTheForgetAnswersTheRefusal(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			facts := &heldRetrier{lingers: true}
@@ -345,6 +495,7 @@ func (r *failingRestarter) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fac
 // since the claim changed. Answered 200 as "its start was refused", the caller would read a start
 // the workflow refused where the daemon only failed to record it.
 func TestARestartThatFailsAfterTheForgetStaysAFailure(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			h, token := stoppedImplementer(t, &failingRestarter{})
@@ -390,6 +541,7 @@ func failedRoot(t *testing.T, h *harness) claim.Token {
 // fresh session left its session behind, is answered as the workflow's refusal is: 200 at both
 // doors with the refusal in the sentence, and the claim failed with no session.
 func TestAMachineRetryRefusedAfterTheForgetAnswersTheRefusal(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			h := freshSessionHarness(t, &phaseRestarter{})
@@ -424,6 +576,7 @@ func TestAMachineRetryRefusedAfterTheForgetAnswersTheRefusal(t *testing.T) {
 // in the sentence, and the claim stays suspended with no session. The suspension is the
 // controller's, which both doors may lift (agentDoor refuses the controller the operator's).
 func TestAResumeRefusedAfterTheForgetOnASuspendedClaimAnswersTheRefusal(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			h := freshSessionHarness(t, &phaseRestarter{})
@@ -456,6 +609,7 @@ func TestAResumeRefusedAfterTheForgetOnASuspendedClaimAnswersTheRefusal(t *testi
 // for a start that waits for a slot, and the refusal itself, as an error, for a start refused after
 // the forget. A caller at this daemon's own contract gets the new answers.
 func TestACallerBelowTheNewContractIsAnsweredAsBefore(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		for _, contract := range []int{slotBaseContract(), slotNewContract()} {
 			t.Run(door.name+": a start that waits for a slot, stating "+strconv.Itoa(contract), func(t *testing.T) {
@@ -523,24 +677,15 @@ func hangStarts(t *testing.T, h *harness, fail error) *hungStart {
 
 func (s *hungStart) release() { s.once.Do(func() { close(s.gate) }) }
 
-// answerWithin is ask's answer, or a failure of the test when none comes within one second.
+// answerWithin is ask's answer while the start it asks for hangs (hangStarts), which nothing lets
+// go before the answer comes: a route that waited for its start never answers, and the wait fails
+// naming what at the test binary's deadline (testwait.Receive), while a route a loaded machine
+// makes slow still passes.
 func answerWithin(t *testing.T, what string, ask func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
-	t.Helper()
-	return answerWithinTime(t, what, time.Second, ask)
-}
-
-// answerWithinTime is ask's answer, or a failure of the test when none comes within bound.
-func answerWithinTime(t *testing.T, what string, bound time.Duration, ask func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- ask() }()
-	select {
-	case recorder := <-answered:
-		return recorder
-	case <-time.After(bound):
-		t.Fatalf("%s did not answer within %s while its start hung", what, bound)
-		return nil
-	}
+	return testwait.Receive(t, what+" to answer while its start hung", answered)
 }
 
 // startEnded waits for the decision that runs the claim's start to end: Machine.Claim waits for
@@ -571,6 +716,7 @@ func operatorLaunching(t *testing.T, recorder *httptest.ResponseRecorder, before
 // claim is written launching, while its start still hangs; the claim reaches ready once the start
 // ends. At main the route waits in Machine.Handle for the whole start.
 func TestARetryOfAFailedArchitectAnswersWhileItsStartRuns(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token := failedRoot(t, h)
 	before := h.stored(token).Generation
@@ -591,6 +737,7 @@ func TestARetryOfAFailedArchitectAnswersWhileItsStartRuns(t *testing.T) {
 
 // R4: the operator's resume of a suspended architect answers once the claim is written launching.
 func TestAResumeOfASuspendedArchitectAnswersWhileItsStartRuns(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
 		t.Fatalf("spawn the root = %d, want 201; body %s", recorder.Code, recorder.Body)
@@ -620,6 +767,7 @@ func TestAResumeOfASuspendedArchitectAnswersWhileItsStartRuns(t *testing.T) {
 // reaches ready once the start ends. Posted through Machine.Handle, the door would wait out the
 // whole start, as the operator's resume did before this change.
 func TestTheControllersResumeOfASuspendedArchitectAnswersWhileItsStartRuns(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
 		t.Fatalf("spawn the root = %d, want 201; body %s", recorder.Code, recorder.Body)
@@ -646,6 +794,7 @@ func TestTheControllersResumeOfASuspendedArchitectAnswersWhileItsStartRuns(t *te
 // doors and both of its starts: the retry of a failed one, and the resume of an idle one the
 // request suspended itself.
 func TestAFreshSessionOfAnArchitectAnswersWhileItsStartRuns(t *testing.T) {
+	t.Parallel()
 	idle := freshSessionCaseNamed(t, "an idle root architect")
 	for _, door := range freshSessionDoors() {
 		for _, arm := range []struct {
@@ -691,6 +840,7 @@ func TestAFreshSessionOfAnArchitectAnswersWhileItsStartRuns(t *testing.T) {
 // hangs; the claim reaches ready once the start ends, holding the task. At main the route waited
 // in Machine.Handle for the whole start.
 func TestAnOperatorsDeliverToASuspendedClaimAnswersWhileItsStartRuns(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
 		t.Fatalf("spawn the root = %d, want 201; body %s", recorder.Code, recorder.Body)
@@ -722,6 +872,7 @@ func TestAnOperatorsDeliverToASuspendedClaimAnswersWhileItsStartRuns(t *testing.
 // `legion claims list` reads: the answer said the start was under way, and the state says how it
 // ended.
 func TestAStartThatFailsAfterTheAnswerReachesTheClaimsState(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token := failedRoot(t, h)
 	before := h.stored(token).Generation

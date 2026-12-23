@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -364,7 +365,7 @@ func (r *heldTaskRig) put(issue record.Issue) {
 // session that goes on running across the root's park and its next run.
 func (r *heldTaskRig) launchArchitect() {
 	r.t.Helper()
-	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: heldTaskRoot,
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: heldTaskRoot,
 		Issue: heldTaskRoot, Role: claim.RoleArchitect, State: supervise.StateQueued}, "")
 	if err != nil {
 		r.t.Fatalf("create the architect claim: %v", err)
@@ -393,7 +394,7 @@ func (r *heldTaskRig) bootArchitect(machine *supervise.Machine, who string) {
 			r.t.Fatalf("handle %T for %s: %v", ev, who, err)
 		}
 	}
-	machine.Wait()
+	testwait.Returns(r.t, who+"'s machine's decisions in flight to end", machine.Wait)
 }
 
 // decide is a person deciding on an ask of issue while nobody in the root's tree hears it, kept
@@ -434,11 +435,13 @@ func (r *heldTaskRig) waitForSlot() {
 	r.put(r.root)
 }
 
-// linger is the root closed with its tree lingering, which is where the end of a linger hands a
-// child still in the workflow to Legion (workflow's unfinishedHandOvers).
+// linger is the root closed and its tree's linger ended, which is where the end of a linger hands
+// a child still in the workflow to Legion (workflow's unfinishedHandOvers).
 func (r *heldTaskRig) linger() {
 	r.t.Helper()
-	until := time.Now().Add(time.Hour)
+	// The hand-over row (handOver) stands only once the root's linger has ended (workflow's
+	// lingerExpired), so the deadline is now, not after it.
+	until := time.Now()
 	r.root.Phase, r.root.Status, r.root.LingerUntil = phase.Done, "done", &until
 	r.put(r.root)
 }
@@ -494,7 +497,7 @@ func (r *heldTaskRig) runRow(id int64) {
 		r.t.Fatalf("finish outbox row %d: %v", row.ID, err)
 	}
 	if machine, found := r.sup.Machine(r.token); found {
-		machine.Wait()
+		testwait.Returns(r.t, "the architect's machine's decisions in flight to end", machine.Wait)
 	}
 }
 
@@ -549,7 +552,7 @@ func (r *heldTaskRig) storedDelivery() *supervise.Delivery {
 // alone, which is the restart path this rewrite has to say the same thing after.
 func (r *heldTaskRig) restoredPending() *supervise.Delivery {
 	r.t.Helper()
-	stored, err := r.trees.EveryClaimOfProject(r.ctx, "legion")
+	stored, err := snapshotClaims(r.ctx, r.trees, "legion")
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
 	}

@@ -1,5 +1,7 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":families/browser.bzl", "browser_targets")
 load(":families/ci_run.bzl", "ci_run_targets")
+load(":families/ci_size.bzl", "ci_size_targets")
 load(":families/github.bzl", "github_targets")
 load(":families/images.bzl", "images_targets")
 load(":families/release.bzl", "release_targets")
@@ -24,6 +26,8 @@ load(":families/workflow_limits.bzl", "workflow_limits_targets")
 browser_targets()
 
 ci_run_targets()
+
+ci_size_targets()
 
 github_targets()
 
@@ -76,10 +80,29 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# What a target needs to run the writer of a step's own workflow commands: the writer, the shell
+# wrapper and the Python module its callers run it through, and the guard those callers source
+# beside the wrapper. Each target whose files source, import or run the writer names this in its
+# data.
+filegroup(
+    name = "ci_log_command",
+    srcs = [
+        "ci-log-command",
+        "ci-log-command.sh",
+        "ci-log-guard.sh",
+        "ci_log_command.py",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 filegroup(
     name = "reads_dispatch_harness",
-    # dispatch's pull-request-lane test reads each shard lane's project selection.
-    srcs = ["dispatch-browser-shard-suite.sh"],
+    # The full-lane and shard-split tests read the shard runner's project selection.
+    # browser-job.test.ts copies the shared runtime script to its fixture checkout.
+    srcs = [
+        "dispatch-browser-runtime-inputs.sh",
+        "dispatch-browser-shard-suite.sh",
+    ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
@@ -89,9 +112,19 @@ filegroup(
 # once it is listed.
 exports_files(
     [
+        # merge-bot-check's test runs leg-failed-targets.sh, which runs it.
+        "base-tool.sh",
+        "bun_test_record.py",
+        "bun_test_reports.py",
         "check-intake-receiver-image.sh",
         "check-operating-limits-linked.sh",
         "check-private-names.sh",
+        # Inputs of @proof_sdk_offline_fetch (proof_sdk_offline.bzl).
+        "ci-fault-proxy.py",
+        "ci-file-command.sh",
+        "ci-graph.sh",
+        "ci-log-guard.sh",
+        "ci-log-templates.txt",
         "ci-targets/targets.py",
         "ci-tools.sh",
         "dispatch-browser-alone-record.sh",
@@ -112,9 +145,12 @@ exports_files(
         "gh-read.test.sh",
         "go-vet-tool.sh",
         "go_build_tags.py",
-        "gofmt-check.sh",
+        "go_name_lists.py",
+        # merge-bot-check's test runs it on a group whose tree does not compile.
+        "leg-failed-targets.sh",
         "leg_selection.py",
         "postgres-service-settings.sh",
+        "proof-sdk-offline.sh",
         "repo-paths.sh",
         "squawk-migrations.sh",
         "test-intake-receiver-image.sh",
@@ -126,9 +162,14 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()
+
+# This BUILD file and the family files it loads, which the Bun report reader reads to tell a
+# bun_test from a harness of a bun_test name: the proof reader's Bun profile tests read them as
+# they are.
 filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
+    name = "build_files",
+    srcs = ["BUILD.bazel"] + glob(["families/*.bzl"]),
     visibility = ["//visibility:public"],
 )

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 var errPointReader = errors.New("point reader failed")
@@ -67,7 +66,7 @@ func spent(t *testing.T, pool *pgxpool.Pool, p corerun.Point) int {
 }
 
 func pointRunner(pool *pgxpool.Pool, adapter pointTally, c *clocktest.Fake) *corerun.Runner[tallyState, tallyEvent, tallyEffect] {
-	return corerun.NewComposed[tallyState, tallyEvent, tallyEffect](store.NewPool(pool), adapter).WithClock(c)
+	return corerun.NewComposed[tallyState, tallyEvent, tallyEffect](factPool(pool), adapter).WithClock(c)
 }
 
 // DeliverPoint applies a point once, as the outbox's core-point lane hands it the row that carries

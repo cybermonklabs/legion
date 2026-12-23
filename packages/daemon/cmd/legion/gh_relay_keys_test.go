@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // ghRelayKeyMarker is the hidden marker a keyed comment's body ends with: an attempt's random id,
@@ -331,6 +334,7 @@ func ghRelayHoldJournalLock(t *testing.T, env map[string]string, arrived <-chan 
 	return given
 }
 
+// If this test fails because it is brittle, delete it.
 // The relay journals a write's answer after gh has it, and gh's exit ends the request's context,
 // so that write must be made on a context of its own. Another `legion gh` of the session takes the
 // journal's lock once the post has reached GitHub, and GitHub answers only once that lock is held;
@@ -350,7 +354,7 @@ func TestAPostAnsweredWhileTheJournalIsLockedIsStillJournaled(t *testing.T) {
 	if run := ghRelayRun(t, env, "api", "--method", "POST", comments[1:], "-f", "body=Review done."); run.code != 0 {
 		t.Fatalf("the post = exit %d: %s", run.code, run.stderr)
 	}
-	<-given
+	testwait.Receive(t, "the journal's lock to be given back", given)
 
 	if attempt := ghRelayJournalAttempt(t, env); !attempt.Answered {
 		t.Fatalf("the journal's attempt = %+v, want it answered: GitHub answered 201 while the lock was held", attempt)
@@ -385,6 +389,7 @@ func TestARetriedPostLooksAgainBeforeItPosts(t *testing.T) {
 	ghRelayAgeJournal(t, env, ghKeyedSettle+5*time.Second)
 	took := fmt.Sprintf(`[{"id":42,"body":%q,"created_at":%q}]`, first.Body, time.Now().UTC().Format(time.RFC3339))
 	proxy.relayReplies("api.github.com", "GET", comments+"?*", ghRelayReply{Status: 200, Body: `[]`}, ghRelayReply{Status: 200, Body: took})
+	env[testSteppedClockEnv] = "1"
 	rerun := ghRelayRun(t, env, args...)
 
 	seen := proxy.relayTake()
@@ -430,6 +435,7 @@ func TestARetriedPostReadsAgainAfterAFailedRead(t *testing.T) {
 	took := fmt.Sprintf(`[{"id":42,"body":%q,"created_at":%q}]`, first.Body, time.Now().UTC().Format(time.RFC3339))
 	proxy.relayReplies("api.github.com", "GET", comments+"?*", ghRelayReply{Close: true},
 		ghRelayReply{Status: 502, Body: `{"message":"Server Error"}`}, ghRelayReply{Status: 200, Body: took})
+	env[testSteppedClockEnv] = "1"
 	rerun := ghRelayRun(t, env, args...)
 
 	seen := proxy.relayTake()
@@ -471,7 +477,7 @@ func TestTwoIdenticalPostsAtOnceMakeTwoComments(t *testing.T) {
 	case <-time.After(10 * time.Second):
 	}
 	close(release)
-	a, b := <-runs, <-runs
+	a, b := testwait.Receive(t, "the first post's run", runs), testwait.Receive(t, "the second post's run", runs)
 
 	if !arrived {
 		t.Fatalf("the second post did not reach GitHub while the first's answer was pending: the second run = exit %d, stderr %q",
@@ -598,6 +604,8 @@ func TestAGraphQLRefusalIsAnsweredSoTheNextRunPostsAtOnce(t *testing.T) {
 func TestARetriedCommentCreateWhoseReadIsRateLimitedReadsOnce(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
+	const quotaToken = "ghs_keyed_read_quota_fixture"
+	writeQuotaFixtureHosts(t, env["GH_CONFIG_DIR"], "101", quotaToken, quotaToken)
 	const mutation = `mutation CommentCreate($input:AddCommentInput!){addComment(input: $input){commentEdge{node{url}}}}`
 	request, err := json.Marshal(map[string]any{"query": mutation, "variables": map[string]any{"input": map[string]any{"body": "Review done.", "subjectId": "PR_kwDOfixture7"}}})
 	if err != nil {
@@ -614,7 +622,11 @@ func TestARetriedCommentCreateWhoseReadIsRateLimitedReadsOnce(t *testing.T) {
 
 	// The latest send is 8 s short of the look's bound, so a relay that reads again reads 3 times.
 	ghRelayAgeJournal(t, env, ghKeyedLag-8*time.Second)
-	limited := ghRelayReply{Body: `{"errors":[{"type":"RATE_LIMITED","code":"graphql_rate_limit","message":"API rate limit already exceeded for installation ID 1."}]}`}
+	const requestID = "ABCD:1234:AB12:4567:CAFEBABE"
+	limited := ghRelayReply{
+		Headers: http.Header{"X-Ratelimit-Resource": {"graphql"}, "X-Github-Request-Id": {requestID}},
+		Body:    `{"errors":[{"type":"RATE_LIMITED","code":"graphql_rate_limit","message":"API rate limit already exceeded for installation ID 1."}]}`,
+	}
 	proxy.relayReplies("api.github.com", "POST", "/graphql#LegionKeyedComments", limited, limited, limited)
 	rerun := ghRelayRun(t, env, args...)
 
@@ -633,6 +645,14 @@ func TestARetriedCommentCreateWhoseReadIsRateLimitedReadsOnce(t *testing.T) {
 	if rerun.code != 0 || !strings.Contains(rerun.stdout, "issuecomment-43") || !strings.Contains(rerun.stderr, "GitHub refused the read") {
 		t.Fatalf("the re-run = exit %d, stdout %q, stderr %q; want GitHub's answer to the mutation, and the refused read named", rerun.code, rerun.stdout, rerun.stderr)
 	}
+	receipts := ghQuotaFixtureLines(t, rerun)
+	if len(receipts) != 1 {
+		t.Fatalf("got %v, want exactly one receipt for the refused recovery read", receipts)
+	}
+	wantQuotaReceipt(t, receipts[0], map[string]any{
+		"msg": "github_quota_refusal", "source": "response", "installation": "101",
+		"resource": "graphql", "status": float64(200), "class": "primary", "request_id": requestID,
+	})
 }
 
 // A GraphQL read whose error carries no type is GitHub's own timeout, no refusal: the run of the
@@ -675,6 +695,7 @@ func TestARetriedCommentCreateReadsAgainAfterAnUntypedError(t *testing.T) {
 	proxy.relayReplies("api.github.com", "POST", "/graphql#LegionKeyedComments",
 		ghRelayReply{Body: `{"data":null,"errors":[{"message":"Something went wrong while executing your query. This may be the result of a timeout, or it could be a GitHub bug."}]}`},
 		ghRelayReply{Body: took})
+	env[testSteppedClockEnv] = "1"
 	rerun := ghRelayRun(t, env, args...)
 
 	var mutations, lists int

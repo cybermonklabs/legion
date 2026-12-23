@@ -157,12 +157,14 @@ const addressEnd = `\s\v\x{85}\p{Z}\p{Pe}\p{Pf},;!?`
 // broken is one rule a text breaks, the detail of the break, and for a break of the rule
 // dispatch-link the record of Dispatch that it names and how the text names it (named), so that
 // one link gives one finding (heldBreaks) and that finding's detail says each form from its parts.
-// The detail is the rule's words at the place of the break.
+// The detail is the rule's words at the place of the break. issue is the issue of the other
+// document the detail names, which the finding carries (Finding.Issue).
 type broken struct {
 	rule   Rule
 	detail string
 	record text.Ref
 	named  naming
+	issue  string
 }
 
 type naming struct {

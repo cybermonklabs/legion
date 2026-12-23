@@ -541,15 +541,15 @@ func TestTheBootOfAPausedProjectStopsALiveClaimOfAnotherProjectsIssue(t *testing
 	}
 }
 
-// waitingOnThePauseLock is whether a backend waits for issue's pause lock (store.LockIssueForPause),
+// pauseLockWaiters is how many backends wait for issue's pause lock (store.LockIssueForPause),
 // read by its two keys in pg_locks.
-func waitingOnThePauseLock(t *testing.T, pool *store.Pool, issue string) bool {
+func pauseLockWaiters(t *testing.T, pool *store.Pool, issue string) int {
 	t.Helper()
-	var waiting bool
-	if err := pool.QueryRow(context.Background(), `select exists (select 1 from pg_locks
+	var waiting int
+	if err := pool.QueryRow(context.Background(), `select count(*) from pg_locks
 		where locktype = 'advisory' and not granted and objsubid = 2
 		and database = (select oid from pg_database where datname = current_database())
-		and classid = hashtext('legion.pause.issue')::oid and objid = hashtext($1)::oid)`, issue).Scan(&waiting); err != nil {
+		and classid = hashtext('legion.pause.issue')::oid and objid = hashtext($1)::oid`, issue).Scan(&waiting); err != nil {
 		t.Fatalf("read pg_locks: %v", err)
 	}
 	return waiting
@@ -572,8 +572,7 @@ func waitingOnARowLock(t *testing.T, pool *store.Pool) bool {
 // context of its own, and answers op's result on a channel the case reads once. The case's end
 // cancels that context and waits for op to return. The stop ends on that cancellation; Resume,
 // under context.WithoutCancel, does not: the case's transaction, by its commit or deferred
-// rollback, releases the lock Resume waits on. A wait that ends at the teardown's bound is a
-// named failure, not a proof that no operation is left: the pool's close can still wait on one.
+// rollback, releases the lock Resume waits on.
 func underWay[T any](t *testing.T, ctx context.Context, what string, op func(context.Context) T) <-chan T {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
@@ -585,13 +584,7 @@ func underWay[T any](t *testing.T, ctx context.Context, what string, op func(con
 	}()
 	t.Cleanup(func() {
 		cancel()
-		bound, stop := testwait.TeardownContext(t)
-		defer stop()
-		select {
-		case <-ended:
-		case <-bound.Done():
-			t.Errorf("%s had not returned by the teardown's bound after the case's end cancelled it", what)
-		}
+		testwait.Receive(t, what+" to return once the case's end cancelled it", ended)
 	})
 	return done
 }
@@ -621,7 +614,7 @@ func TestTheLaterOfTwoOverlappingStopsHoldsThePodTheEarlierLeftIt(t *testing.T) 
 		return r.pauses.stopped(ctx, r.claim(claim.RoleTester, supervise.StateSuspended), supervise.PauseStop{Pause: held.ID, LaunchOwed: true})
 	})
 	testwait.Eventually(t, "the tester's stop to wait on LEGION-208's pause lock", func() bool {
-		return waitingOnThePauseLock(t, r.pool, pauseIssue)
+		return pauseLockWaiters(t, r.pool, pauseIssue) > 0
 	})
 	select {
 	case err := <-done:
@@ -825,7 +818,7 @@ func TestAStopOfAnOperatorsSpawnAfterItsPauseEndedResumesItByRule(t *testing.T) 
 	stopped := supervise.Claim{Token: mustClaimToken(t, spawned, claim.RoleArchitect), Project: "legion", Tree: spawned, Issue: spawned,
 		Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended,
 		SuspendedBy: supervise.SuspendedByReleased, Session: "ses-operator", SessionFile: t.TempDir() + "/session.jsonl"}
-	machine, _, err := sup.Create(r.ctx, stopped, "")
+	machine, _, err := createPinnedForTest(r.t, sup, r.ctx, stopped, "")
 	if err != nil {
 		t.Fatalf("create the operator's spawn: %v", err)
 	}
@@ -867,7 +860,7 @@ func TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers(t *testing.T) {
 		if state == supervise.StateSuspended {
 			c.SuspendedBy = supervise.SuspendedByDaemon
 		}
-		if _, _, err := sup.Create(r.ctx, c, ""); err != nil {
+		if _, _, err := createPinnedForTest(r.t, sup, r.ctx, c, ""); err != nil {
 			t.Fatalf("create the %s's machine: %v", role, err)
 		}
 	}
@@ -909,6 +902,77 @@ func TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers(t *testing.T) {
 	}
 }
 
+func TestAPauseStopReadsAnEvictedRetiredClaim(t *testing.T) {
+	t.Parallel()
+	r := newPauseRig(t, claim.RoleTester)
+	held := r.pauseLegion()
+	retired := r.claim(claim.RoleTester, supervise.StateRetired)
+	if err := r.st.PutClaim(r.ctx, retired); err != nil {
+		t.Fatal(err)
+	}
+	sup, _ := r.supervisor()
+	sup.store, sup.deps.Store = r.st, r.st
+	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
+		dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(r.logs, nil)), now: time.Now}
+	row := mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue,
+		Role: claim.RoleTester, Generation: 1, Pause: held.ID, Reason: "project LEGION is paused"}, time.Now())
+	if err := runner.execute(r.ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.stops(held.ID, claim.RoleTester); len(got) != 1 || got[0].end != store.PauseStopFailed {
+		t.Fatalf("the retired claim's stop = %+v, want failed", got)
+	}
+	if !strings.Contains(r.logs.String(), "the claim has failed or retired") {
+		t.Fatalf("the stop did not recognize the retired claim: %s", r.logs.String())
+	}
+	if got := sup.count(); got != 0 {
+		t.Errorf("the retired claim left %d machines in memory", got)
+	}
+}
+
+func pauseStopRetiredOutcome(t *testing.T, keep bool) (store.PauseStopEnd, string) {
+	t.Helper()
+	r := newPauseRig(t, claim.RoleTester)
+	held := r.pauseLegion()
+	retired := r.claim(claim.RoleTester, supervise.StateRetired)
+	if err := r.st.PutClaim(r.ctx, retired); err != nil {
+		t.Fatal(err)
+	}
+	sup, _ := r.supervisor()
+	onTheClaimsStore(sup, r.st, keep)
+	loadRetiredMachine(t, sup, retired.Token)
+	requireRetiredMachines(t, sup, keep)
+	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
+		dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(r.logs, nil)), now: time.Now}
+	row := mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue,
+		Role: claim.RoleTester, Generation: 1, Pause: held.ID, Reason: "project LEGION is paused"}, time.Now())
+	if err := runner.execute(r.ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	stops := r.stops(held.ID, claim.RoleTester)
+	if len(stops) != 1 {
+		t.Fatalf("keep=%t: stop rows = %+v, want one", keep, stops)
+	}
+	lines := loggedLines(t, r.logs.String(), "outbox pause stop ended its stop row")
+	if len(lines) != 1 {
+		t.Fatalf("keep=%t: stop log = %v, want one line", keep, lines)
+	}
+	why, _ := lines[0]["why"].(string)
+	return stops[0].end, why
+}
+
+func TestPauseStopMatchesBeforeAndAfterEviction(t *testing.T) {
+	t.Parallel()
+	retainedEnd, retainedWhy := pauseStopRetiredOutcome(t, true)
+	evictedEnd, evictedWhy := pauseStopRetiredOutcome(t, false)
+	if retainedEnd != evictedEnd || retainedWhy != evictedWhy {
+		t.Fatalf("retained: %s %q; evicted: %s %q", retainedEnd, retainedWhy, evictedEnd, evictedWhy)
+	}
+	if evictedEnd != store.PauseStopFailed || evictedWhy != "the claim has failed or retired" {
+		t.Fatalf("retired stop = %s %q, want failed and the retired reason", evictedEnd, evictedWhy)
+	}
+}
+
 // A pause's stop of a claim whose token is not its role's own — here `…-checker` on the tester's
 // step, beside the tester's own `…-tester` — runs through pauseStop on the row pause.StopRow wrote
 // naming that claim (ClaimOf). Both claims are queued, so pauseStop ends each stop row through the
@@ -927,11 +991,11 @@ func TestAPauseStopEndsTheStopOfTheClaimItsRowNames(t *testing.T) {
 	}
 	held := r.pauseLegion()
 	sup, _ := r.supervisor()
-	if _, _, err := sup.Create(r.ctx, r.claim(claim.RoleTester, supervise.StateQueued), ""); err != nil {
+	if _, _, err := createPinnedForTest(r.t, sup, r.ctx, r.claim(claim.RoleTester, supervise.StateQueued), ""); err != nil {
 		t.Fatalf("create the tester's own machine: %v", err)
 	}
 	keyed.State = supervise.StateQueued
-	if _, _, err := sup.Create(r.ctx, keyed, ""); err != nil {
+	if _, _, err := createPinnedForTest(r.t, sup, r.ctx, keyed, ""); err != nil {
 		t.Fatalf("create the keyed machine: %v", err)
 	}
 	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
@@ -1499,13 +1563,13 @@ func (r *pauseRig) cancelRelease() {
 // declineRelease declines LEGION-208's release through the outbox's own decline, with the rig's
 // backstop, as a workspace check that read the workspace through role and found a commit no branch
 // or tag on origin holds does (idleRigUnpushed), and fails unless the decline was recorded. The
-// runner's supervisor has no runtime, so the decline names no pod (declineFor).
+// runner's supervisor has no runtime, so the decline names no pod (checkRead).
 func (r *pauseRig) declineRelease(role claim.Role) {
 	r.t.Helper()
 	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, supervisor: &supervisor{}, project: "legion",
 		backstop: r.pauses.backstop, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	check := record.IssueWorkspaceCheck{Tree: pauseIssue, Role: role}
-	if err := runner.declineRelease(r.ctx, pauseIssue, check, time.Now(), idleRigUnpushed, nil); err != nil {
+	if err := runner.declineRelease(r.ctx, pauseIssue, 0, check, true, runner.checkRead(pauseIssue, check, time.Now(), idleRigUnpushed, nil)); err != nil {
 		r.t.Fatalf("decline the release of %s while LEGION is paused: %v", pauseIssue, err)
 	}
 	if n := r.count(`select count(*) from idle_release_declines where issue = $1`, pauseIssue); n != 1 {

@@ -72,6 +72,7 @@ func rowRuleRoot(t *testing.T, pool *pgxpool.Pool, row rowRuleCase, rank string)
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // An issue holds one of the cap's rows from the moment the daemon starts it while it stands in a
 // phase that keeps one, save while it waits on another issue there (releaseSlotsForWaits, which
 // no issue here does): admitted, awaiting_person, planning, implementing, testing and reviewing

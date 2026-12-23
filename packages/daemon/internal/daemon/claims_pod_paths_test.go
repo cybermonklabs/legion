@@ -221,7 +221,8 @@ var idleCandidateReads = []string{"internal/store Store.LeftPods 1", "internal/s
 // its claims. store.IdlePods reads the live claims, and the idle release may read them for its
 // candidate list alone. The controls: a read of every claim of the project
 // (store.EveryClaimOfProject), of its live claims (store.LiveClaims) or of a page of its claims
-// (store.ClaimsPage) where each rule reads the pod the runtime holds (runningPod) fails each case.
+// (store.ClaimsPage) where each rule reads the pod the runtime holds for the issue (livePod) fails
+// each case.
 func TestTheIdleTickReadsOnlyItsCandidatesAndEachPodsOwnClaims(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

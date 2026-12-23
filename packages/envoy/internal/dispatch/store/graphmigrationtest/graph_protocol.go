@@ -14,7 +14,7 @@ import (
 )
 
 // The graph transaction protocol's SQL surface, as Dispatch's migrations
-// 20261221013128_graph_transaction_protocol and 20261221013129_graph_transaction_arrivals create it
+// 20261223031940_graph_transaction_protocol and 20261223032022_graph_transaction_arrivals create it
 // and as the graph migration reader (GraphMigrationRefusals) reads it. A graph-writing migration
 // above them opens a graph transaction with graph_tx_open, may lock the nodes of a document it
 // opened exclusively with graph_tx_lock_nodes, appends tuples only with graph_tx_append_tuples,
@@ -464,11 +464,9 @@ type sqlStatement struct {
 	text string
 }
 
-// graphStatements reads sql with the runner's parser (parseTree) into its statements
-// (statementsOf), ok false where the parser refuses the text, fails itself, or gives a statement
-// nodeOf cannot read. A statement's text is the bytes the parser gives it: from StmtLocation for
-// StmtLen bytes, where StmtLen 0 means to the end of the text, the bounds statementsOf has
-// checked.
+// graphStatements uses the migration runner's parser and statement reader. It
+// returns false if either step or nodeOf cannot read the SQL. A statement's text
+// is the byte span that pgmigrate.StatementsOf validates.
 func graphStatements(sql string) ([]sqlStatement, bool) {
 	tree, err := pgmigrate.ParseTree(sql)
 	if err != nil {

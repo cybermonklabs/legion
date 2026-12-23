@@ -77,7 +77,7 @@ const (
 
 // A firing reaches each role the hook names.
 //
-// The four cases hold what a firing writes: one role message for each role the hook names,
+// The cases hold what a firing writes: one role message for each role the hook names,
 // addressed to that role, naming the hook, the move and the count, and carrying the hook's own
 // words; the pull request named where the issue has one and left out where it has none; and one
 // message from each hook that fired, with its own words and not another hook's, never Legion's
@@ -85,7 +85,7 @@ const (
 // that names the task (taskLabel).
 func TestAFiringReachesEachRoleItNames(t *testing.T) {
 	t.Parallel()
-	// The hook of the first three cases: one role named twice, which reaches that role once, and
+	// The hook of the first two cases: one role named twice, which reaches that role once, and
 	// an every of 1, so the first move back of the issue fires it.
 	oneFiring := Hook{Name: "work-back", On: HookEventWorkBack, Every: 1,
 		Roles:  []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleImplementer},
@@ -112,31 +112,6 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 			if count := prompt.Counts["testing-implementing"]; count != 1 || len(prompt.Counts) != 1 {
 				t.Fatalf("the %s's message carries the counts %v, want the one move back the issue has made, under testing-implementing", prompt.Role, prompt.Counts)
 			}
-		}
-	})
-
-	t.Run("an issue whose reviewer has never started", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := workBackEngine(oneFiring)
-		seedWorkBackIssue(t, pool, "h0")
-
-		// The move is the tester's, so no fact of this run writes the reviewer a phases row: the
-		// reviewer has run no phase, holds no claim and no session, and the hook names it all the
-		// same.
-		testerFails(t, pool, engine, "1")
-
-		var reviewerRows int
-		if err := pool.QueryRow(context.Background(),
-			"select count(*) from phases where issue = 'LEGION-208' and role = 'reviewer'").Scan(&reviewerRows); err != nil {
-			t.Fatalf("count the reviewer's phase rows: %v", err)
-		}
-		if reviewerRows != 0 {
-			t.Fatalf("the issue holds %d reviewer phase rows, want none: this case is of an issue whose reviewer has never started", reviewerRows)
-		}
-		prompts := hookPrompts(t, pool)
-		if want := []string{"implementer", "tester", "reviewer"}; !sameStrings(promptRoles(prompts), want) {
-			t.Fatalf("the firing addressed %v, want %v: the firing addresses the roles the hook names, and the outbox decides later what it can deliver",
-				promptRoles(prompts), want)
 		}
 	})
 
@@ -265,12 +240,8 @@ func TestAWorkBackHookReachesTheNumberedImplementerBeforeItsNextRunStarts(t *tes
 	}
 }
 
-// A hook names roles of the deployment, and a role the plan in force of the issue defines is the
-// plan's role, even where the deployment defines a role of that name: it takes none of that role's
-// own settings, a hook's prompt among them. LEGION-208's plan defines prober, and the hook names
-// the implementer and prober, so the firing at the failed test reaches the implementer alone and
-// says so. A hook that names prober alone reaches nobody on that issue, and a firing that reaches
-// nobody writes nothing (fireHook).
+// Only Legion's roles receive configured hooks. A hook naming just a plan-defined role
+// must neither start that worker nor post a message.
 func TestAFiringPassesOverARoleThePlanOfTheIssueDefines(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

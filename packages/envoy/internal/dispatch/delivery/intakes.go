@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The names StartIntakes asks connect for, one per intake, so the NATS server's connection
-// listings tell each intake's connection from Dispatch's publisher and from every listener: the
-// two intakes' with the GitHub App key, and the CI record watch's alone without it.
 const (
 	intakeConnectionName        = "dispatch-intake"
 	jobIntakeConnectionName     = "dispatch-job-intake"
@@ -153,19 +150,12 @@ func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableL
 // cancels is the merge-group cancel's entries (DISPATCH_MERGE_GROUP_CANCELS), each a repository
 // and a workflow file, whose repositories' merge group events the event intake records for the
 // cancel before it acknowledges each (cancel.RecordEvent); empty records none. Either list alone
-// has the intake take its repositories' merge group events.
-func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, windowCI CIRecords, cancels []cancel.Entry) (stop func(), err error) {
-	return startIntakes(ctx, newIntakeTuning(), connect, pool, leases, github, broker, settingsWake, pushes, attributor, windowRepos, windowCI, cancels)
+// has the intake take its repositories' merge group events. options set the parts of both
+// intakes' tuning a caller may set (IntakeOption), production's where none is given.
+func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, windowCI CIRecords, cancels []cancel.Entry, options ...IntakeOption) (stop func(), err error) {
+	return startIntakes(ctx, tunedBy(options), connect, pool, leases, github, broker, settingsWake, pushes, attributor, windowRepos, windowCI, cancels)
 }
 
-// startIntakes is StartIntakes with both intakes, and the settings cache they route by, timed by
-// tuning, logging to its logger (intakeTuning.log), hooked where it hooks a step, and both
-// intakes' own deadlines and the cache's retry on its clock (intakeTuning.clock, which
-// newHeldDurable gives each intake as heldDurable.clock and newSettingsCache the cache as
-// SettingsCache.clock): production's tuning (newIntakeTuning), on clock.Real, from StartIntakes, or
-// a test's tuning, whose clock may be a clocktest.Fake, on which the intakes' stops, handlers, job
-// reads and page retries, and the cache's retry of a read that failed, end only where the test
-// moves it.
 func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, windowCI CIRecords, cancels []cancel.Entry) (stop func(), err error) {
 	if github == nil {
 		if connect == nil || pool == nil {
@@ -199,11 +189,6 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name s
 	}), nil
 }
 
-// startRecordWatchOnly is StartIntakes without the GitHub App key: it connects the CI record
-// watch's client (ciRecordWatchConnectionName) and runs the watch alone, marking every write that
-// can change a state (markAll), under its own hold on leases' delivery reservation
-// (watchOnlyRecords), until ctx ends. Its stop waits for the watch to stop and release its hold
-// through the still-open pool, then closes the client.
 func startRecordWatchOnly(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, attributor *Attributor) (stop func(), err error) {
 	client, err := connect(ciRecordWatchConnectionName)
 	if err != nil {
@@ -222,11 +207,6 @@ func startRecordWatchOnly(ctx context.Context, tuning *intakeTuning, connect fun
 	}), nil
 }
 
-// stopIntakes waits for their Runs, closes their NATS clients through each durable, then waits for
-// any hand-back finalizer each Run left behind. A closed client makes such a finalizer settle: its
-// close reset each socket that carried an unconfirmed hand-back (bus.Client.MarkUnconfirmed), so the
-// finalizer releases its hold through the still-open database pool before this stop returns, with
-// none of that hand-back's bytes left to send (StartIntakes).
 func stopIntakes(running *sync.WaitGroup, durables ...*heldDurable) {
 	running.Wait()
 	for _, durable := range durables {

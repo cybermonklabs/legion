@@ -53,8 +53,9 @@ func lastAccessLine(t *testing.T, logged *logBuffer, route string) string {
 // given and never their values, beside its include= members and its page size, and with no query
 // its page size alone. The /api/v1 issue read names none with no query, and
 // referenced_by_count=none alone when it is read without the issue's own backlink count.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTheIssueReadV2NotesItsShape(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, _ := newTestHandlerWithStore(t)
 	createReferenceAPIProject(t, handler, "SHAPE")
 	issue := createReferenceAPIIssue(t, handler, "SHAPE")
@@ -106,6 +107,31 @@ func TestTheIssueReadV2NotesItsShape(t *testing.T) {
 				t.Errorf("GET %s wrote a line that holds the issue key %s its query gave: %s", row.target, issue.Key, line)
 			}
 		})
+	}
+}
+
+// The one Inbox read names its counts form on its access line as read_shape=shape=counts, and its
+// list, the route's default form, names no read_shape; neither line carries an attribute of its
+// own for the form (dispatch://INFRA-1152, the read's production readings compare by read_shape).
+func TestTheInboxReadNotesItsShape(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	handler, _ := newTestHandlerWithStore(t)
+	logged := captureLog(t)
+	for _, row := range []struct{ target, shape string }{
+		{target: "/api/v2/me/inbox"},
+		{target: "/api/v2/me/inbox?shape=counts", shape: "shape=counts"},
+	} {
+		response := dispatchRequest(t, handler, http.MethodGet, row.target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", row.target, response.Code, response.Body.String())
+		}
+		line := lastAccessLine(t, logged, "/api/v2/me/inbox")
+		if shape, noted := readShapeOf(t, line); shape != row.shape || noted != (row.shape != "") {
+			t.Errorf("GET %s wrote read_shape %q (named %t), want %q: %s", row.target, shape, noted, row.shape, line)
+		}
+		if strings.Contains(line, " shape=") {
+			t.Errorf("GET %s wrote a shape attribute beside read_shape: %s", row.target, line)
+		}
 	}
 }
 
@@ -167,6 +193,7 @@ var familyQueryMembers = map[string]familyQueryMember{
 	"include_deleted":     {changesTheRead: true, send: "true"},
 	"exclude":             {changesTheRead: true},
 	"blocks":              {changesTheRead: true, send: "true"},
+	"task-identities":     {changesTheRead: true, send: "true"},
 	"download":            {changesTheRead: true, send: "true"},
 	"limit":               {changesTheRead: true, send: "20"},
 	"referenced_by_count": {changesTheRead: true, send: "none"},
@@ -183,8 +210,9 @@ var familyQueryMembers = map[string]familyQueryMember{
 // the server's own recorder: a request of each member it notes, sent alone in a form other than
 // its default, writes a read_shape that names that member as readShape's rule spells it, never a
 // filter's value, and a read at a cut writes as_of=set.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestEveryMultiFormRouteNotesItsShape(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, database := newTestHandlerWithStore(t)
 	createReferenceAPIProject(t, handler, "FORMS")
 	issue := createReferenceAPIIssue(t, handler, "FORMS")

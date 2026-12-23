@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"log/slog"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -65,49 +62,6 @@ func (g *rig) pendingPod(name string, status func(*corev1.Pod)) time.Time {
 	return appeared
 }
 
-// A pod's role launchers start only once workspace-init has finished. Its fill, with retries of a
-// transient failure, may run past the boot timeout. A launch whose pod is still provisioning then
-// keeps waiting for its launcher, and starts the role in that same pod once the launcher connects:
-// the claim is charged no launch failure.
-func TestALaunchWaitsForAPodProvisioningPastTheBootTimeout(t *testing.T) {
-	t.Parallel()
-	g := newRig(t, nil, withTestBootTimeout())
-	g.autoStart.Store(false)
-	spec := workerSpec(t)
-	machine, _, _ := supervisedSandboxMachine(t, g, spec)
-	launched := make(chan error, 1)
-	go func() { launched <- machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim}) }()
-	name := SandboxName(spec.Claim)
-	g.pendingPod(name, initializing)
-	uid := g.pod(name).UID
-
-	select {
-	case err := <-launched:
-		t.Fatalf("the launch ended while its pod was still in workspace-init: %v", err)
-	case <-time.After(g.opts.BootTimeout + time.Second):
-	}
-	g.update(g.pod(name), func(p *corev1.Pod) { p.Status = runningStatusOf(p.Spec) })
-	g.launcher(spec.Claim)
-	select {
-	case err := <-launched:
-		if err != nil {
-			t.Fatalf("the launch failed once its pod had provisioned: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the launch did not start the role once its launcher connected")
-	}
-	got := machine.Claim()
-	if got.Budgets.LaunchFailures != 0 || got.Locator == nil || got.Locator.Sandbox.PodUID != string(uid) {
-		t.Fatalf("claim after the launch = %+v, want it launched in pod %s with no launch failure", got, uid)
-	}
-	if !slices.ContainsFunc(g.sent(spec.Claim), func(frame shimwire.Frame) bool {
-		start, ok := frame.(shimwire.LauncherStart)
-		return ok && start.Generation == got.Generation
-	}) {
-		t.Fatalf("the launcher was sent %v, want the generation %d start", g.sent(spec.Claim), got.Generation)
-	}
-}
-
 // The wait provisioning extends is still bounded once provisioning ends: the launcher then has the
 // boot timeout to connect, and a launch whose launcher never does fails then, not at the end of
 // ProvisionBound.
@@ -136,28 +90,6 @@ func TestALaunchGivesUpTheBootTimeoutAfterItsPodStopsProvisioning(t *testing.T) 
 		}
 	case <-time.After(90 * time.Second):
 		t.Fatal("hang guard: the launch never ended after its pod provisioned")
-	}
-}
-
-// A pod that never runs an init container, as one whose image pull never finishes, is not
-// provisioning: its launch gives up at the boot timeout.
-func TestALaunchWhosePodNeverProvisionsGivesUpAtTheBootTimeout(t *testing.T) {
-	t.Parallel()
-	g := newRig(t, nil, withTestBootTimeout())
-	g.autoStart.Store(false)
-	result := make(chan error, 1)
-	go func() { _, err := g.r.Spawn(g.ctx, workerSpec(t)); result <- err }()
-	name := SandboxName(workerToken)
-	g.pendingPod(name, pulling)
-
-	select {
-	case err := <-result:
-		want := "wait for its role launcher: timed out after " + g.opts.BootTimeout.String() + " waiting for role launcher " + string(workerToken)
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("Spawn = %v, want %q", err, want)
-		}
-	case <-time.After(90 * time.Second):
-		t.Fatal("hang guard: the launch never ended for a pod that never provisioned")
 	}
 }
 

@@ -27,17 +27,11 @@ type Env struct {
 	Temp       string
 	Cache      string
 	Deadline   time.Duration
-	// Deadlines is the deadline of each tool it names, in place of Deadline.
-	Deadlines map[string]time.Duration
+	Deadlines  map[string]time.Duration
 
-	// Classes is the census class of each of paths at side ("base" or "head"), read for the whole
-	// batch in one git process; a path git cannot classify has no class (""). Every reader of a
-	// class asks it for a batch, so a change of n files costs a process per side, not n.
-	Classes func(side string, paths []string) (map[string]string, error)
-	// ConfigSource is the path of a copy of the configuration file name: the base's, else the
-	// head's, with headCopy true; err names a file neither side holds. Execute asks it for each
-	// of a tool's Configs before Plan, to fill Row.ConfigNew and to fail the row on err.
+	Classes      func(side string, paths []string) (map[string]string, error)
 	ConfigSource func(name string) (path string, headCopy bool, err error)
+	Narrow       func(ctx context.Context)
 }
 
 // Config is the path ConfigSource gives name. A tool asks it only for its own Configs, whose
@@ -66,7 +60,7 @@ type Plan struct {
 // Result is what a tool read and found on one side.
 type Result struct {
 	Version  string
-	Inputs   int // files, packages, programs or modules the tool read on this side
+	Inputs   int
 	Findings []diag.Finding
 	Unread   []string
 }
@@ -80,11 +74,10 @@ func (u *Unreadable) Error() string { return u.Reason }
 // census.ClassesOf(Name()) are the classes whose changed files select it.
 type Tool interface {
 	Name() string
-	// Triggers lists base names (path.Match patterns) whose change selects the tool and sets Plan.Whole.
 	Triggers() []string
 	Configs() []string
 	Plan(ctx context.Context, env Env, base, head []string, whole bool) (Plan, error)
-	Run(ctx context.Context, env Env, side Side, plan Plan) (Result, error) // a side with no input is never called
+	Run(ctx context.Context, env Env, side Side, plan Plan) (Result, error)
 }
 
 // Row is one tool's line of the report.
@@ -92,7 +85,7 @@ type Row struct {
 	Tool, Version string
 	Status        string
 	Reason        string
-	Inputs        [2]int // base, head
+	Inputs        [2]int
 	Delta         diag.Delta
 	Dropped       int
 	ConfigNew     []string
@@ -118,15 +111,8 @@ const (
 // that cleanup by this constant.
 const CleanupAfterContext = time.Minute
 
-// abandonAfter is how long within waits, once the caller's context has ended (the report's own
-// deadline), for a call that has not returned, before it reports the call failed without it. The
-// report must still write its files inside its harness's bound, so this wait stays short.
 var abandonAfter = 10 * time.Second
 
-// sideAbandonAfter is how long within waits, once a side's own deadline has passed while the
-// caller's context still runs, for a call that has not returned. It is long enough for a Run that
-// returns on its context after its cleanup (CleanupAfterContext) to reach within with its own
-// error and its tails.
 var sideAbandonAfter = CleanupAfterContext + 15*time.Second
 
 // Execute runs one tool over a change, in order. (1) Select; with no file and no trigger, the row
@@ -157,8 +143,6 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 		row.Status, row.Reason, row.Delta = StatusFailed, reason, diag.Delta{}
 		return row
 	}
-	// cause is err, or the report's own cause once ctx has ended: a read the report's context
-	// stopped (a git process it killed) fails with that context's error, which names no cause.
 	cause := func(err error) error {
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
@@ -253,15 +237,6 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 	return row
 }
 
-// within runs call under a deadline of its own. The error of a call that the deadline or the
-// caller's context ends is the caller's context's cause once that context has ended by the time
-// within answers, whichever ended the call, and "did not end within <deadline>" when only the
-// call's own deadline ended it. Once the deadline has passed, within waits up to sideAbandonAfter
-// for the call to return; once the caller's context has ended, before or during that wait, it
-// waits up to abandonAfter from then. A call that has not returned by the first of these is left
-// behind. Where the call returns in that wait an error whose text is not the context's own error
-// or cause (a tool's command names itself, its directory and its standard error), the error goes
-// on with that text, as in "did not end within <deadline>: <the call's error>".
 func within[T any](ctx context.Context, deadline time.Duration, call func(context.Context) (T, error)) (T, error) {
 	callCtx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
@@ -313,7 +288,6 @@ func within[T any](ctx context.Context, deadline time.Duration, call func(contex
 	return zero, fmt.Errorf("%w: %s", failure, said)
 }
 
-// reason is a failure's text for the row: an Unreadable's own reason, else the error's text.
 func reason(err error) string {
 	var u *Unreadable
 	if errors.As(err, &u) {
@@ -322,9 +296,6 @@ func reason(err error) string {
 	return err.Error()
 }
 
-// root is the directory a side reads: the head's work tree; the base worktree; or, with no base
-// worktree, for a tool that reads only its files, a directory of env.Temp holding the base's copy
-// of each.
 func root(ctx context.Context, env Env, tool string, side Side, plan Plan, whole bool) (string, error) {
 	switch {
 	case side.Name == "head":
@@ -366,7 +337,6 @@ func root(ctx context.Context, env Env, tool string, side Side, plan Plan, whole
 	return dir, nil
 }
 
-// keep is the findings whose path is a repository path whose class at side is one of the tool's.
 func keep(env Env, tool, side string, findings []diag.Finding) ([]diag.Finding, error) {
 	var paths []string
 	for _, f := range findings {
@@ -388,14 +358,10 @@ func keep(env Env, tool, side string, findings []diag.Finding) ([]diag.Finding, 
 	return kept, nil
 }
 
-// inRepo reports whether p is a clean, relative slash path inside the repository: one git
-// check-attr can classify, and the only kind a finding of the tool's classes can name.
 func inRepo(p string) bool {
 	return p != "." && path.Clean(p) == p && filepath.IsLocal(filepath.FromSlash(p))
 }
 
-// anchor fills the empty Anchor of each finding that names a line, from the side's copy of its
-// file, reading each file once.
 func anchor(root string, findings []diag.Finding) error {
 	files := make(map[string][]byte)
 	for i := range findings {
@@ -426,7 +392,6 @@ func renames(changes []gitx.Change) map[string]string {
 	return out
 }
 
-// deleted is the base files of the tool that the change deletes.
 func deleted(changes []gitx.Change, baseFiles []string) []string {
 	ofTool := make(map[string]bool, len(baseFiles))
 	for _, p := range baseFiles {
@@ -441,8 +406,6 @@ func deleted(changes []gitx.Change, baseFiles []string) []string {
 	return out
 }
 
-// notSelected is the reason of a "not applicable" row: the classes, and the triggers, that would
-// have selected the tool.
 func notSelected(t Tool) string {
 	classes := census.ClassesOf(t.Name())
 	noun := "classes"

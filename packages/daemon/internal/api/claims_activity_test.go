@@ -40,6 +40,7 @@ func readActivity(t *testing.T, h *harness, token claim.Token) storedActivity {
 // INFRA-945: the four values the idle rule reads of a live session reach the claim's row and come
 // back from it. The route decides nothing about the claim, so nothing but those four moves.
 func TestClaimActivityIsWrittenOntoTheClaimAndReadBack(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, bootToken := h.launch("LEGION-208", "implementer")
 	registered := h.registered(bootToken, "ses_implementer")
@@ -56,6 +57,9 @@ func TestClaimActivityIsWrittenOntoTheClaimAndReadBack(t *testing.T) {
 	}, nil)
 	if recorder.Code != http.StatusNoContent || recorder.Body.Len() != 0 {
 		t.Fatalf("activity = %d with body %s, want 204 and nothing", recorder.Code, recorder.Body)
+	}
+	if lines := h.serverLog.lines("refused a session activity report", string(token)); len(lines) != 0 {
+		t.Errorf("successful activity logged a refusal: %q", lines)
 	}
 
 	stored := readActivity(t, h, token)
@@ -92,6 +96,7 @@ func TestClaimActivityIsWrittenOntoTheClaimAndReadBack(t *testing.T) {
 
 // A turn can end after its retro's completion has closed the issue's claim.
 func TestClaimActivityAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	registered := h.registered(boot, "ses_implementer")
@@ -111,9 +116,12 @@ func TestClaimActivityAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
 	}
 	recorder := h.request(http.MethodPost, "/legion/v1/claims/activity", report, nil)
 	refused(t, recorder, http.StatusConflict, "CLAIM_RETIRED")
+	if lines := h.serverLog.lines("activity", string(token), "retired"); len(lines) != 1 {
+		t.Errorf("retired activity log = %q, want one line naming the claim and retirement", lines)
+	}
 	wrong := report
 	wrong.Secret = "wrong secret"
-	refused(t, h.request(http.MethodPost, "/legion/v1/claims/activity", wrong, nil), http.StatusConflict, "CLAIM_RETIRED")
+	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/activity", wrong, nil), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
 	// A stored retired claim answers identically when the daemon no longer holds its machine.
 	h.supervisor.mu.Lock()
 	delete(h.supervisor.machines, token)
@@ -125,9 +133,11 @@ func TestClaimActivityAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A failed retirement write can leave the machine retired while the row still holds its live
 // state (TestAStopWhoseRetireWriteFailsLeavesTheClaimAsStored). Recreate those two readings.
 func TestClaimActivityWhenRetirementIsOwedNamesTheRetiredClaim(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	registered := h.registered(boot, "ses_implementer")
@@ -159,6 +169,7 @@ func TestClaimActivityWhenRetirementIsOwedNamesTheRetiredClaim(t *testing.T) {
 // A report nobody can prove they own tells the daemon nothing: a wrong secret, a claim the daemon
 // does not hold, and a body naming no claim are all refused, and the claim keeps what it had.
 func TestClaimActivityRefusesACallerThatCannotProveItsClaim(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, bootToken := h.launch("LEGION-208", "implementer")
 	registered := h.registered(bootToken, "ses_implementer")
@@ -171,6 +182,9 @@ func TestClaimActivityRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 	if wrongSecret.Code != claim.InvalidSecret.Status {
 		t.Errorf("a wrong secret = %d, want %d; body %s", wrongSecret.Code, claim.InvalidSecret.Status, wrongSecret.Body)
 	}
+	if lines := h.serverLog.lines("activity", string(token), "ses_implementer", "Invalid session secret"); len(lines) != 1 {
+		t.Errorf("wrong-secret activity log = %q, want one line naming the claim, session and reason", lines)
+	}
 
 	unknown := h.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
 		ClaimToken: "legion-legion-legion-999-implementer", SessionID: "ses_other",
@@ -178,6 +192,9 @@ func TestClaimActivityRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 	}, nil)
 	if unknown.Code != claim.InvalidSecret.Status {
 		t.Errorf("a claim the daemon does not hold = %d, want %d; body %s", unknown.Code, claim.InvalidSecret.Status, unknown.Body)
+	}
+	if lines := h.serverLog.lines("activity", "legion-legion-legion-999-implementer", "ses_other", "Invalid session secret"); len(lines) != 1 {
+		t.Errorf("unknown-claim activity log = %q, want one line naming the claim, session and reason", lines)
 	}
 
 	nameless := h.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
@@ -193,8 +210,60 @@ func TestClaimActivityRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 	if undated.Code != http.StatusBadRequest {
 		t.Errorf("a report with no reading time = %d, want 400; body %s", undated.Code, undated.Body)
 	}
+	if lines := h.serverLog.lines("activity", string(token), "activity.at is required"); len(lines) != 1 {
+		t.Errorf("undated activity log = %q, want one line naming the claim and reason", lines)
+	}
+	if lines := h.serverLog.lines("activity", "not-the-secret"); len(lines) != 0 {
+		t.Errorf("activity logs disclose the supplied secret: %q", lines)
+	}
 
 	if stored := readActivity(t, h, token); !stored.at.IsZero() {
 		t.Errorf("a refused report left activity_at at %s", stored.at)
+	}
+}
+
+func TestClaimActivityRefusalNamesTheSendingSession(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	const issue = "LEGION-208"
+	roleToken, roleBoot := h.launch(issue, claim.RoleImplementer)
+	h.registered(roleBoot, "ses_role_implementer")
+	agentToken, err := claim.AgentToken(testProject, issue, "implementer-2")
+	if err != nil {
+		t.Fatalf("agent token: %v", err)
+	}
+	_, agentBoot := h.launchAs(issue, issue, claim.RoleImplementer, agentToken)
+	agent := h.registered(agentBoot, "ses_agent_two")
+	if agent.ClaimToken != agentToken {
+		t.Fatalf("registered claim = %s, want %s", agent.ClaimToken, agentToken)
+	}
+
+	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	report := claim.ActivityRequest{
+		ClaimToken: roleToken, SessionID: "ses_agent_two", Secret: agent.Secret,
+		Activity: claim.SessionActivity{At: at},
+	}
+	refused := h.request(http.MethodPost, "/legion/v1/claims/activity", report, nil)
+	if refused.Code != claim.InvalidSecret.Status {
+		t.Fatalf("old plugin's report = %d, want %d; body %s", refused.Code, claim.InvalidSecret.Status, refused.Body)
+	}
+	if lines := h.serverLog.lines("refused a session activity report", string(roleToken), "ses_agent_two", "Invalid session secret"); len(lines) != 1 {
+		t.Errorf("refusal log = %q, want one line naming the token, sending session and reason", lines)
+	}
+	if stored := readActivity(t, h, agentToken); !stored.at.IsZero() {
+		t.Errorf("refused report recorded activity at %s", stored.at)
+	}
+
+	report.ClaimToken = agentToken
+	report.Activity.At = at.Add(time.Second)
+	accepted := h.request(http.MethodPost, "/legion/v1/claims/activity", report, nil)
+	if accepted.Code != http.StatusNoContent {
+		t.Fatalf("registered claim's report = %d, want 204; body %s", accepted.Code, accepted.Body)
+	}
+	if stored := readActivity(t, h, agentToken); !stored.at.Equal(report.Activity.At) {
+		t.Errorf("recorded activity at %s, want %s", stored.at, report.Activity.At)
+	}
+	if lines := h.serverLog.lines(agent.Secret); len(lines) != 0 {
+		t.Errorf("activity logs disclose the supplied secret: %q", lines)
 	}
 }

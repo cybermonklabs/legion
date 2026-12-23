@@ -23,6 +23,7 @@ import (
 // retry reach the agent and are answered 200, and the pod update is answered 404 NO_POD by this
 // daemon, which runs no pod update rounds.
 func TestWhilePausedTheAgentDoorRefusesResumeAndRetryAndStillStopsAndSuspends(t *testing.T) {
+	t.Parallel()
 	h := newPauseHarness(t, pauseCapable())
 	grant := h.controllerSession()
 	// The implementer the controller suspended, which its resume would lift, and the tester its
@@ -31,14 +32,14 @@ func TestWhilePausedTheAgentDoorRefusesResumeAndRetryAndStillStopsAndSuspends(t 
 	tester, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleTester)
 	h.ready(tester, "ses_tester", 1)
 	wantAgentActionAnswer(t, askAgentAction(t, h.harness, "/legion/v1/agents/stop", "LEGION-209", claim.RoleTester),
-		http.StatusOK, AgentActionResponse{State: "retired"})
+		http.StatusOK, AgentActionResponse{State: "retired", Claim: string(tester)})
 	reviewer, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleReviewer)
 	h.ready(reviewer, "ses_reviewer", 1)
 	planner, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RolePlanner)
 	h.ready(planner, "ses_planner", 1)
 
 	began := beganPause(t, h.pauseOK(operatorPauseRoute, OperatorPauseRequest{Reason: "a provider outage"}, bearer))
-	before, err := h.store.EveryClaimOfProject(h.ctx, testProject)
+	before, err := snapshotClaims(h.ctx, h.store, testProject)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +65,7 @@ func TestWhilePausedTheAgentDoorRefusesResumeAndRetryAndStillStopsAndSuspends(t 
 	if podUpdate.Pause == nil || podUpdate.Pause.ID != began.ID || !strings.Contains(podUpdate.Error, "the controller's resume operation") {
 		t.Fatalf("the pod update refused %+v, want it to name pause %d and the controller's resume operation", podUpdate, began.ID)
 	}
-	after, err := h.store.EveryClaimOfProject(h.ctx, testProject)
+	after, err := snapshotClaims(h.ctx, h.store, testProject)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +83,7 @@ func TestWhilePausedTheAgentDoorRefusesResumeAndRetryAndStillStopsAndSuspends(t 
 	wantAgentActionAnswer(t, askAgentAction(t, h.harness, "/legion/v1/agents/suspend", "LEGION-209", claim.RoleReviewer),
 		http.StatusOK, AgentActionResponse{State: "suspended", SuspendedBy: "controller"})
 	wantAgentActionAnswer(t, askAgentAction(t, h.harness, "/legion/v1/agents/stop", "LEGION-209", claim.RolePlanner),
-		http.StatusOK, AgentActionResponse{State: "retired"})
+		http.StatusOK, AgentActionResponse{State: "retired", Claim: string(planner)})
 	if _, open := h.svc.Paused(); !open {
 		t.Fatal("the pause ended under the requests")
 	}

@@ -36,7 +36,6 @@ func SkillScenariosAnchor(live *pmdoc.Node, mark MarkSpec, quote string, occurre
 	if err != nil {
 		return Anchored{}, joinedSchemaError(err, func() error { return nil })
 	}
-	// readForkTree reads treeOfUnshared and counts the service's read. This fork has no service.
 	tree, err := treeOfUnshared(fork)
 	if err != nil {
 		return Anchored{}, joinedSchemaError(err, func() error { return nil })

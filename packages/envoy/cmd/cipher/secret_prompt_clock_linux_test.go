@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/secret_prompt_clock_linux_test.go
 //go:build linux && (amd64 || arm64)
 
 // The value prompt's deadline on a fake clock (promptClock): the timer that wakes the reader at the
@@ -88,8 +87,6 @@ func startDeadlineEntry(t *testing.T, deadline time.Time, atHead func()) (contro
 	}
 	read, ended := stopReaderFirst(t)
 	out := make(chan deadlineStep, 16)
-	// A send never holds the reader: a step past the buffer comes from a prompt the steps
-	// before it have already failed.
 	report := func(step deadlineStep) {
 		select {
 		case out <- step:
@@ -197,8 +194,9 @@ func awaitTerminalInput(t *testing.T, terminal, n int, what string) {
 // watcher's stop answers, whether a death or a stop: the deadline's byte neither ends nor hides it.
 // Alone it is no signal at all. The watcher's next answers it as sig 0, which the reader's signal
 // takes as the deadline's wake: it answers nil, and records no death, stop or resume.
+//
+//nolint:paralleltest // it changes the process's signal handling (watchPromptSignals, signal.Notify until the watcher's stop).
 func TestAPromptWatchReadsTheDeadlinesByteAsNoSignal(t *testing.T) {
-	// Not parallel: it changes the process's signal handling (watchPromptSignals, signal.Notify until the watcher's stop).
 	start := func(t *testing.T) (w *promptWatch, stop func() promptSignal) {
 		t.Helper()
 		w, _, err := watchPromptSignals(func() error { return nil })
@@ -227,7 +225,6 @@ func TestAPromptWatchReadsTheDeadlinesByteAsNoSignal(t *testing.T) {
 					w.deadlinePassed()
 					continue
 				}
-				// The byte the watcher writes for a signal it took (run), with no signal sent.
 				if _, err := w.notify.Write([]byte{byte(sig)}); err != nil {
 					t.Fatal(err)
 				}
@@ -259,11 +256,11 @@ func TestAPromptWatchReadsTheDeadlinesByteAsNoSignal(t *testing.T) {
 // the reader reads on to the line's end, and only then answers errValueTimedOut, nothing left
 // unread. The deadline is on a fake clock (promptClock), which the wrapper moves to the deadline,
 // on the reader's goroutine, as it returns the read of the head.
+//
+//nolint:paralleltest // it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, watchPromptSignals, signal.Notify; (*promptTerminal).raise, a signal to this process, unix.Kill); it sets a package variable the package's other tests read (promptClock, which usePromptClock swaps for a clocktest fake; readTerminal, which stopReaderFirst and the test's own wrapper set).
 func TestAValueDeadlineThatPassesWhileTheReaderHandlesInputReadsTheEntryToItsEnd(t *testing.T) {
-	// Not parallel: it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, watchPromptSignals, signal.Notify; (*promptTerminal).raise, a signal to this process, unix.Kill); it sets a package variable the package's other tests read (promptClock, which usePromptClock swaps for a clocktest fake; readTerminal, which stopReaderFirst and the test's own wrapper set).
 	fake := usePromptClock(t)
 	deadline := fake.Now().Add(2 * time.Second)
-	// The deadline's timer writes its byte as the move fires it, and the move waits for that.
 	controller, terminal, steps := startDeadlineEntry(t, deadline, func() { fake.Set(deadline) })
 	fake.AwaitArmedAt(t, "the value deadline", deadline)
 	if _, err := controller.Write([]byte(deadlineEntryHead)); err != nil {
@@ -284,8 +281,9 @@ func TestAValueDeadlineThatPassesWhileTheReaderHandlesInputReadsTheEntryToItsEnd
 // ends the line. The drain's read after the one that answered the byte is held until the terminal
 // holds what follows the line (awaitTerminalInput), so its quiet window, on the real clock, starts
 // with it there.
+//
+//nolint:paralleltest // it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, watchPromptSignals, signal.Notify; (*promptTerminal).raise, a signal to this process, unix.Kill); it sets a package variable the package's other tests read (promptClock, which usePromptClock swaps for a clocktest fake; readTerminal, which stopReaderFirst and the test's own wrapper set).
 func TestADeadlineByteOnThePipeWhenTheLineEndsEndsNoDrain(t *testing.T) {
-	// Not parallel: it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, watchPromptSignals, signal.Notify; (*promptTerminal).raise, a signal to this process, unix.Kill); it sets a package variable the package's other tests read (promptClock, which usePromptClock swaps for a clocktest fake; readTerminal, which stopReaderFirst and the test's own wrapper set).
 	fake := usePromptClock(t)
 	deadline := fake.Now().Add(2 * time.Second)
 	controller, tty := openPTY(t)
@@ -296,12 +294,8 @@ func TestADeadlineByteOnThePipeWhenTheLineEndsEndsNoDrain(t *testing.T) {
 	read, ended := stopReaderFirst(t)
 	released := make(chan struct{})
 	release := sync.OnceFunc(func() { close(released) })
-	// Registered after stopReaderFirst's cleanup, so it runs first: a drain this test holds below
-	// goes on to the stop.
 	t.Cleanup(release)
-	// steps takes the held read and the answer; each is sent once, so the buffer holds both.
 	steps := make(chan deadlineStep, 2)
-	// The terminal turns the typed carriage return into a line feed.
 	lineEnded, eventAnswered, held := false, false, false
 	readTerminal = func(fd, wake int, buf []byte, timeout int) (int, error) {
 		if eventAnswered && !held {

@@ -7,23 +7,26 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/store/graphmigrationtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const graphProtocolFoundation = 20261221013128
-const graphProtocolFoundationFile = "20261221013128_graph_transaction_protocol.up.sql"
-const graphProtocolArrivalsFile = "20261221013129_graph_transaction_arrivals.up.sql"
+const graphProtocolFoundation = 20261223031940
+const graphProtocolFoundationFile = "20261223031940_graph_transaction_protocol.up.sql"
+const graphProtocolArrivalsFile = "20261223032022_graph_transaction_arrivals.up.sql"
 
 // These test-only versions sort after both protocol migrations on a fresh database.
 const (
@@ -89,13 +92,41 @@ var legacyGraphMigrationHashes = map[string]string{
 
 // landedBeforeProtocolGraphMigrations holds separately receipted graph writers that predate
 // the foundation but are not in the frozen historical inventory. Each writes graph_nodes or
-// graph_tuples directly and may already have been applied, so only its name and receipt admit it.
+// graph_tuples directly (the empty-database baseline restores their seed rows), so only its
+// name and receipt admit it.
 var landedBeforeProtocolGraphMigrations = map[string]struct{ sha256, reason, pullRequest string }{
 	"20261220103500_graph_supertags_version_19.up.sql": {
 		sha256:      "1b3715c16daace56c609f45c40737ebbba7731d1e95ecea5377d549a29568c8a",
 		reason:      "landed before the protocol",
 		pullRequest: "cybermonklabs/legion#9919",
 	},
+	"20261222135642_graph_supertags_plan_task_pull_request.up.sql": {
+		sha256:      "89cdda5797b18750a247feaf4e86c791c301b2944c4c820c8c8a57640e8e162d",
+		reason:      "landed before the protocol",
+		pullRequest: "cybermonklabs/legion#11524",
+	},
+	"20261222135742_graph_supertags_plan_task_needs.up.sql": {
+		sha256:      "e83b28c547ed15aefc3118f7d5260f0c457335f517efd373d0cccc554da98e79",
+		reason:      "landed before the protocol",
+		pullRequest: "cybermonklabs/legion#11564",
+	},
+	"20261222142100_graph_supertags_plan_task_workspace.up.sql": {
+		sha256:      "589920a9f3f77d40c05285e1fe00d0e31435e910122d339fc9018f5a360f4b8a",
+		reason:      "landed before the protocol",
+		pullRequest: "cybermonklabs/legion#11713",
+	},
+	"20261222175100_baseline.up.sql": {
+		sha256:      "0b69195e8efda0ff56e49ef0c2642b1fea42126e7820044de38bad4f79340f13",
+		reason:      "landed empty-database baseline restores pre-protocol seed rows",
+		pullRequest: "cybermonklabs/legion#11002",
+	},
+}
+
+// These two landed files add rowless triggers whose functions are in an earlier file.
+// Their historical receipts admit that schema, not graph writes.
+var landedGraphSchemaReceipts = map[string]string{
+	"20261221015408_backlink_counts_graph_nodes_triggers.up.sql":  "02e84ed8094a94d2ad8eb791efa269ae775c5fac1e86b8ef77bd2158681fc33f",
+	"20261221015409_backlink_counts_graph_tuples_triggers.up.sql": "de6fcad6253c2110c2ba2bf81ebc526430d0aa481d6fce2f37af4fcd991e4f1b",
 }
 
 // pinnedGraphWriter reports whether m is a graph writer the reader admits without the protocol:
@@ -231,6 +262,13 @@ func TestEveryGraphWritingMigrationOpensAndSealsItsTransaction(t *testing.T) {
 		}
 	}
 	historical := graphMigrationHistory(t)
+	for name, receipt := range landedGraphSchemaReceipts {
+		migration, ok := byName[name]
+		if !ok || migration.Version >= graphProtocolFoundation || !graphmigrationtest.ReceiptAdmits(migration, receipt) {
+			t.Errorf("landed graph schema %s is absent, above the foundation, or changed from %s", name, receipt)
+		}
+		historical[name] = receipt
+	}
 	for name, pin := range landedBeforeProtocolGraphMigrations {
 		migration, ok := byName[name]
 		if !ok {
@@ -259,6 +297,45 @@ func TestEveryGraphWritingMigrationOpensAndSealsItsTransaction(t *testing.T) {
 		if !found[name] {
 			t.Errorf("pinned graph migration %s is absent", name)
 		}
+	}
+	for _, tc := range []struct {
+		name      string
+		statement int
+	}{
+		{"20261221081300_text_trees_legacy_check.up.sql", 3},
+		{"20261221081302_text_trees_partitioned.up.sql", 9},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			landed, ok := byName[tc.name]
+			if !ok {
+				t.Fatalf("shipped text-tree migration %s is absent", tc.name)
+			}
+			const rawFormat = "PL/pgSQL EXECUTE format() puts a %s argument into its SQL as raw text"
+			for _, control := range []struct {
+				name, sql, file, want string
+			}{
+				{"changed_header_comment", "-- changed header\n" + landed.SQL, landed.Name, fmt.Sprintf("statement %d: %s", tc.statement, rawFormat)},
+				{"changed_body_bytes", strings.Replace(landed.SQL, "declare h integer;", "declare h integer; -- changed", 1), landed.Name, fmt.Sprintf("statement %d: %s", tc.statement, rawFormat)},
+				{"untrusted_bound", strings.Replace(landed.SQL, ", h);", ", current_setting('test.raw_bound'));", 1), landed.Name, fmt.Sprintf("statement %d: %s", tc.statement, rawFormat)},
+				{"renamed_file", landed.SQL, fmt.Sprintf("%d_other.up.sql", landed.Version), fmt.Sprintf("statement %d: %s", tc.statement, rawFormat)},
+				{"moved_statement", "select 1;\n" + landed.SQL, landed.Name, fmt.Sprintf("statement %d: %s", tc.statement+1, rawFormat)},
+				{"unrelated_execute", landed.SQL + "\ndo $$ begin execute format('select %s', current_setting('test.raw_bound')); end $$;\n", landed.Name, fmt.Sprintf("statement %d: %s", tc.statement+1, rawFormat)},
+				{"unreadable_execute", landed.SQL + "\ndo $$ begin execute 'select from where'; end $$;\n", landed.Name, fmt.Sprintf("statement %d: PL/pgSQL EXECUTE literal does not parse", tc.statement+1)},
+				{"graph_write", landed.SQL + "\nupdate public.graph_nodes set state = 'gone' where kind = 'person' and id = 'control';\n", landed.Name, "writes graph_nodes outside the graph transaction protocol"},
+			} {
+				t.Run(control.name, func(t *testing.T) {
+					if control.sql == landed.SQL && control.file == landed.Name {
+						t.Fatal("control did not change the migration")
+					}
+					changed := landed
+					changed.SQL, changed.Name = control.sql, control.file
+					changed.Checksum = pgmigrate.Checksum([]byte(changed.SQL))
+					if got := graphmigrationtest.GraphMigrationRefusals(changed, graphProtocolFoundation, pinnedGraphWriter(changed), historical); !strings.Contains(strings.Join(got, "; "), control.want) {
+						t.Fatalf("refusals=%q; want one saying %q", got, control.want)
+					}
+				})
+			}
+		})
 	}
 	// A pre-foundation file without a receipt, as an open change below the foundation holds, is
 	// admitted when it writes no graph or protocol table and refused by name when it does, with
@@ -463,10 +540,10 @@ func TestTheReviewedCloseIsTheInstalledInertBody(t *testing.T) {
 	}
 }
 
-// TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks proves the executed paths of every
-// embedded migration and runner fixture against the independent application-table matrix (O3) and
-// records or compares F3 lock fixtures for the three runner fixtures. It proves executed paths,
-// not every SQL branch; categorical branch coverage belongs to the static migration reader.
+// TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks checks the embedded-file inventory,
+// identity and recorder cleanup (I1/O1), and the executed paths against the independent lock
+// matrix (O3). It records or compares F3 lock fixtures for the three runner fixtures. Categorical
+// branch coverage belongs to the static migration reader.
 func TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -476,6 +553,23 @@ func TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks(t *testing.T) 
 	if err := checkObservedVisits(set, observed); err != nil {
 		t.Fatal(err)
 	}
+	assertEmbeddedObserverInventory(t, set, observed)
+	t.Run("runner_skip_visit_control", func(t *testing.T) {
+		const file = graphDocumentFreeFixture
+		fresh := openTestStore(t)
+		all := graphMigrationSet(t, "testdata/graph_migration", file)
+		subset := fstest.MapFS{"migrations/" + file: all["migrations/"+file]}
+		got, err := runObservedGraphMigrationsWith(ctx, fresh, subset, graphObserverOptions{skipVisit: file})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, present := got[file]; present {
+			t.Fatalf("skipVisit control still recorded %s", file)
+		}
+		if err := checkObservedVisits(subset, got); err == nil || !strings.Contains(err.Error(), file) {
+			t.Fatalf("runner skipped-visit control returned %v, want %s named", err, file)
+		}
+	})
 	migrations, err := pgmigrate.Load(set, "migrations")
 	if err != nil {
 		t.Fatal(err)
@@ -653,6 +747,60 @@ func TestGraphArrivalTriggersFireAfterTheOwnerArrival(t *testing.T) {
 	}
 }
 
+// earlierBuildArrival is the publish or registration SQL an earlier build runs in its transaction.
+type earlierBuildArrival struct {
+	name   string
+	arrive func(ctx context.Context, tx pgx.Tx, key string) error
+}
+
+// lockTimeoutPastTheGiveUp rounds the shared wait's remaining time up to a whole millisecond.
+// Zero would turn the PostgreSQL bound off; cap the value at PostgreSQL's largest lock_timeout.
+func lockTimeoutPastTheGiveUp(t *testing.T) time.Duration {
+	t.Helper()
+	const largest = math.MaxInt32 * time.Millisecond
+	giveUp, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return largest
+	}
+	return min(max(time.Until(giveUp).Truncate(time.Millisecond)+time.Millisecond, time.Millisecond), largest)
+}
+
+// setFleetLockTimeout leaves the wait unbounded under -timeout 0. Otherwise the lock wait
+// starts after this call and cannot time out before the shared wait names what it was waiting for.
+func setFleetLockTimeout(ctx context.Context, t *testing.T, tx pgx.Tx) error {
+	if _, bounded := testwait.GiveUpAt(t); !bounded {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, fmt.Sprintf("%dms", lockTimeoutPastTheGiveUp(t).Milliseconds()))
+	return err
+}
+
+// arriveOn runs and commits the arrival on a specific backend so the observer can identify its locks.
+func arriveOn(ctx context.Context, t *testing.T, conn *pgxpool.Conn, arrival earlierBuildArrival, key string) error {
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := setFleetLockTimeout(ctx, t, tx); err != nil {
+		return err
+	}
+	if err := arrival.arrive(ctx, tx, key); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// arrive runs an arrival on a connection of the pool's (arriveOn).
+func arrive(ctx context.Context, t *testing.T, s *Store, arrival earlierBuildArrival, key string) error {
+	conn, err := s.Pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	return arriveOn(ctx, t, conn, arrival, key)
+}
+
 // Both legacy graph arrival triggers must take the published two-key advisory gate exclusively.
 // Only the graph protocol column is omitted: naming this build's owner lock protocol keeps the
 // owner-lock arrival triggers out of the schedule. The holder holds the gate shared, so an
@@ -661,8 +809,7 @@ func TestGraphArrivalTriggersFireAfterTheOwnerArrival(t *testing.T) {
 // must be refused at once with GX012 from graph_legacy_process_arrival, never seen waiting for the
 // gate, although its transaction's own lock_timeout (arriveOn) would let a blocking acquisition
 // wait until the shared wait gives up; the publish meanwhile stays queued. Releasing the holder
-// then admits both arrivals. The same lock observations and arrival runner as the owner-gate tests
-// are used without changing those tests or their helpers.
+// then admits both arrivals.
 func TestBothArrivalTriggersTakeTheGraphArrivalGate(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -700,7 +847,7 @@ func TestBothArrivalTriggersTakeTheGraphArrivalGate(t *testing.T) {
 		Granted bool
 		Blocked bool
 	}
-	// Like gateLock, read this database's exact two-key lock, not a wait event or a lock count.
+	// Read this database's exact two-key lock, not a wait event or a lock count.
 	gateOf := func(pid uint32) gateState {
 		t.Helper()
 		var gate gateState
@@ -714,7 +861,7 @@ func TestBothArrivalTriggersTakeTheGraphArrivalGate(t *testing.T) {
 		}
 		return gate
 	}
-	// Like awaitGateWaitOrEnd: whether pid's arrival ended before it was seen waiting for the gate
+	// Check whether pid's arrival ended before it was seen waiting for the gate
 	// exclusively. The publish must be seen waiting; the registration must end without waiting.
 	waitForGate := func(pid uint32, done <-chan error, what string) (bool, error) {
 		t.Helper()

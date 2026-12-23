@@ -226,20 +226,28 @@ func TestTheRetrosRatingAndALateReportReachTheirStepRecords(t *testing.T) {
 	}
 }
 
-// A late review tells the worker of the input the report of the reviewer's row it carries.
+// A late review tells the worker of the input the report it carries and reads no row: the step that
+// emitted it may have joined the reviewed task again, which leaves the reviewer's row its
+// completion alone (the core's rejoinedRow), as written here. The message carries the test's own
+// data unchanged: the report's body, the review's reason, the summary, the session and the head.
+// The fault it catches: a carrier that reads the report back from that row, finds none and fails
+// the apply.
 func TestALateReviewTellsTheReviewersReport(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Reviewing, nil)
-	report := workflow.Handoff{Word: "review", Version: 2, Role: "reviewer", Session: "ses-reviewer", Head: "h4", Summary: "two findings", Body: `{"head":"h4"}`}
-	r.completed(record.PhaseRow{Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", StepPlace: 4, HandoffCommit: "h4",
-		Summary: "two findings", HandoffRecord: "rec-review", HandoffVersion: 2, HandoffReport: `{"head":"h4"}`, HandoffSession: "ses-reviewer"})
+	report := workflow.Handoff{Word: "review", Version: 2, Role: "reviewer", Session: "ses-reviewer", Head: "h4", Summary: "two findings", Body: `{"findings":2}`,
+		Record: "rec-review"}
+	r.completed(record.PhaseRow{Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", StepPlace: 4})
 	r.carry("late", nil, workflow.Effect{Kind: workflow.EffectLateReview, Late: workflow.LateReview{Claim: "legion-legion-legion-208-implementer",
-		Role: "implementer", Task: "default", Reviewed: "default", Report: report}})
+		Role: "implementer", Task: "default", Reviewed: "default", Report: report, ReviewHead: "h5", ReviewBody: "fix the empty list"}})
 	got := payloads[record.CapPrompt](r, record.CapPrompt{}.OutboxKind())
-	if len(got) != 1 || got[0].Claim != "legion-legion-legion-208-implementer" || got[0].Role != claim.RoleImplementer ||
-		!strings.HasPrefix(got[0].Body, "Task default's rejected review now has its handoff report.") ||
-		!strings.Contains(got[0].Body, "Report: two findings") || !strings.Contains(got[0].Body, "review version 2") {
-		t.Fatalf("the issue's kept prompts = %+v, want the implementer told the reviewer's report", got)
+	if len(got) != 1 || got[0].Claim != "legion-legion-legion-208-implementer" || got[0].Role != claim.RoleImplementer {
+		t.Fatalf("the issue's kept prompts = %+v, want one, to the implementer", got)
+	}
+	for _, mark := range []string{`{"findings":2}`, "fix the empty list", "two findings", "ses-reviewer", "h4"} {
+		if !strings.Contains(got[0].Body, mark) {
+			t.Errorf("the implementer is told %q, want %q in it unchanged", got[0].Body, mark)
+		}
 	}
 }
 
@@ -364,21 +372,76 @@ func TestEveryFieldTheStepWritesLoadsBackAsItLeftIt(t *testing.T) {
 	}
 }
 
-// The loader's contract of the core's readStands (main's merged #9982 row 2, record/attestations.go:152-188
-// at 22fa0ba1): where the task's read:<task> is the digest of the inputs an ancestry read of its head
-// compares now (record.ReadInputs, none for the default task, which needs nothing), the task loads with
-// ReadCompared those inputs and ReadComparedKnown; a digest of other inputs, or none, loads neither.
-func TestTheLoaderReadsTheInputsAReadComparedFromItsDigest(t *testing.T) {
+func TestSavingAMarkKeepsReviewProvenanceAndClearingTheDecisionDropsIt(t *testing.T) {
 	t.Parallel()
+	r := newRig(t, phase.Reviewing, nil)
+	records := record.NewStore()
+	pull := record.StepPullRequest{Repo: "acme/widgets", Number: 42}
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.RoleReviewer,
+			Decision: &record.ReviewDecision{State: "approved", Head: "h1", PullRequest: &pull}})
+	})
+	read := func() *record.ReviewDecision {
+		var decision *record.ReviewDecision
+		r.write(func(ctx context.Context, tx pgx.Tx) error {
+			rows, err := records.Phases(ctx, tx, issueKey)
+			decision = record.RoleRowOfNoStep(rows, claim.RoleReviewer).Decision
+			return err
+		})
+		return decision
+	}
+	change := func(key string, update func(*workflow.ReviewDecision)) {
+		r.carry(key, func(state *workflow.State) {
+			for i := range state.Rows {
+				if state.Rows[i].Role == "reviewer" {
+					update(&state.Rows[i].Decision)
+					return
+				}
+			}
+			t.Fatal("the core did not load the reviewer's decision")
+		})
+	}
+	change("mark", func(decision *workflow.ReviewDecision) { decision.ToldHead = "h1" })
+	if got := read(); got == nil || got.ToldStuckHead != "h1" || got.PullRequest == nil || *got.PullRequest != pull {
+		t.Fatalf("the marked decision = %+v, want the mark and unchanged pull request %+v", got, pull)
+	}
+	change("clear", func(decision *workflow.ReviewDecision) { *decision = workflow.ReviewDecision{} })
+	if got := read(); got != nil {
+		t.Fatalf("the cleared decision = %+v, want none", got)
+	}
+}
+
+// The loader's contract of the core's readStands: where the task's joined inputs name, beside its
+// read's digest (read:<task>), the inputs that read compared with that digest
+// (read:<task>.compared), the task loads with ReadCompared those inputs and ReadComparedKnown,
+// whatever the inputs it needs now; inputs beside another read's digest name none. A digest-only read
+// names the inputs its answer found where their digest is the read's, whatever the inputs at load;
+// else it is known where it is the digest of the inputs an ancestry read of the head compares now
+// (record.ReadInputs, none for the default task, which needs nothing); a digest of other inputs, or
+// none, loads neither.
+func TestTheLoaderReadsTheInputsAReadCompared(t *testing.T) {
+	t.Parallel()
+	other := map[string]string{"b": "h0"}
 	for _, tc := range []struct {
 		name  string
 		read  []workflow.Input
+		want  []workflow.Input
 		known bool
 	}{
-		{name: "the digest of the inputs the task needs now",
+		{name: "the inputs of another join beside their digest",
+			read: []workflow.Input{{Key: "read:default", Head: record.ReadInputsDigest(other)},
+				{Key: "read:default.compared", Head: record.ReadComparedValue(other)}},
+			want: []workflow.Input{{Key: "b", Head: "h0"}}, known: true},
+		{name: "inputs beside another read's digest",
+			read: []workflow.Input{{Key: "read:default", Head: record.ReadInputsDigest(map[string]string{"b": "h1"})},
+				{Key: "read:default.compared", Head: record.ReadComparedValue(other)}}},
+		{name: "the digest alone of the inputs the task needs now",
 			read: []workflow.Input{{Key: "read:default", Head: record.ReadInputsDigest(map[string]string{})}}, known: true},
-		{name: "the digest of other inputs",
-			read: []workflow.Input{{Key: "read:default", Head: record.ReadInputsDigest(map[string]string{"b": "h0"})}}},
+		{name: "the digest alone of the inputs its answer found",
+			read: []workflow.Input{{Key: "b", Head: "h0"}, {Key: "read:default", Head: record.ReadInputsDigest(other)}},
+			want: []workflow.Input{{Key: "b", Head: "h0"}}, known: true},
+		{name: "the digest alone of other inputs",
+			read: []workflow.Input{{Key: "read:default", Head: record.ReadInputsDigest(other)}}},
 		{name: "no digest"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -389,8 +452,8 @@ func TestTheLoaderReadsTheInputsAReadComparedFromItsDigest(t *testing.T) {
 				s.Tasks[0].PassedHead, s.Tasks[0].JoinedHead, s.Tasks[0].JoinedInputs = "h1", "h1", joined
 			})
 			task := r.load(workflow.Event{}).Tasks[0]
-			if task.ReadComparedKnown != tc.known || len(task.ReadCompared) != 0 {
-				t.Errorf("the task loads ReadCompared %v, known %t; want none, known %t", task.ReadCompared, task.ReadComparedKnown, tc.known)
+			if task.ReadComparedKnown != tc.known || !reflect.DeepEqual(task.ReadCompared, tc.want) {
+				t.Errorf("the task loads ReadCompared %v, known %t; want %v, known %t", task.ReadCompared, task.ReadComparedKnown, tc.want, tc.known)
 			}
 		})
 	}

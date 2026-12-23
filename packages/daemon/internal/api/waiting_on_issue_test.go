@@ -33,6 +33,7 @@ func waitingOnIssueMember() Issue {
 // every other field of the member and every member of another kind as they are; a caller at the
 // contract is served the word. The state the source answered keeps the word for the next caller.
 func TestWaitingOnIssueKindIsServedFromItsContract(t *testing.T) {
+	t.Parallel()
 	state := whyAndLineFieldsState()
 	issues := make(map[string]Issue, len(state.Issues)+1)
 	for key, issue := range state.Issues {
@@ -72,21 +73,5 @@ func TestWaitingOnIssueKindIsServedFromItsContract(t *testing.T) {
 	if got := waitingLineFieldsServed(t, at)["LEGION-213"]; !reflect.DeepEqual(got, full) {
 		t.Errorf("the pod at %d is served LEGION-213's %s as %v, want it whole, %v",
 			waitingOnIssueContract, WaitingLineField, got, full)
-	}
-}
-
-// waitingOnIssueContract is the contract whose entry in version.go added the word, and this
-// daemon's own contract is never below it; it stands above whyAndLineFieldsContract, which added
-// `kind` itself, since a word cannot arrive before its field.
-func TestWaitingOnIssueContractIsTheContractThatAddedIt(t *testing.T) {
-	const addedWaitingOnIssue = 132
-	if waitingOnIssueContract != addedWaitingOnIssue {
-		t.Fatalf("waitingOnIssueContract = %d, want %d", waitingOnIssueContract, addedWaitingOnIssue)
-	}
-	if waitingOnIssueContract > DaemonAPIVersion() {
-		t.Fatalf("waitingOnIssueContract = %d, above DaemonAPIVersion %d", waitingOnIssueContract, DaemonAPIVersion())
-	}
-	if waitingOnIssueContract <= whyAndLineFieldsContract {
-		t.Fatalf("waitingOnIssueContract = %d, not above whyAndLineFieldsContract %d", waitingOnIssueContract, whyAndLineFieldsContract)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -298,10 +299,10 @@ func TestADrawnTreeKeepsItsMemoryGroupThroughEveryLaterPass(t *testing.T) {
 	// re-admission does too, since an answer is a row of its own and record.Store.PutStanding writes
 	// none — so what the tree reads afterwards is what the draw wrote and nothing else.
 	inTx(t, pool, func(tx pgx.Tx) {
-		if _, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
+		if _, err := treelifecycle.ReserveCleanup(testpg.Held(t, ctx), tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("reserve the tree's cleanup: %v", err)
 		}
-		if err := treelifecycle.ConfirmCleanup(ctx, tx, "legion", root, 1); err != nil {
+		if err := treelifecycle.ConfirmCleanup(testpg.Held(t, ctx), tx, "legion", root, 1); err != nil {
 			t.Fatalf("confirm the tree's cleanup: %v", err)
 		}
 	})
@@ -390,7 +391,7 @@ func TestARootWithNoMemoryBeforeThisReleaseIsNeverDrawnAndItsChildCarriesNone(t 
 	// The tree as the release found it: a lifecycle row opened before the experiments existed, and
 	// a root recorded with no answer of its own.
 	inTx(t, pool, func(tx pgx.Tx) {
-		if _, err := treelifecycle.Open(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
+		if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the tree's lifecycle as the release found it: %v", err)
 		}
 	})
@@ -439,17 +440,16 @@ func TestARootWithNoMemoryBeforeThisReleaseIsNeverDrawnAndItsChildCarriesNone(t 
 // A child handed over from a tree nothing ever drew for is never drawn either: a root that leaves
 // another tree takes that tree's answers at the hand-over, and the answer of a tree opened before
 // an experiment was declared is no arm at all. The carry has nothing to copy and settles the child
-// at no arm for every experiment declared at that moment, which is the answer its own first
-// promotion then writes nothing over (record.Store.CarryAssignments, which the lifecycle row this
-// test seeds for the old tree is what it reads). The project here is at `on` with a source nothing
-// may read, so a draw would be loud: the child would carry `memory` and `deep`, drawn as `on`, at
-// the hour of its hand-over, where the tree it left holds nothing at all.
+// at no arm for the other experiments, so promotion cannot draw over the absence of an arm.
+// An issue that never enrolled in the hash experiment must not gain a row at hand-over.
 func TestAChildHandedOverFromAnUndrawnTreeIsNeverDrawn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	admission, source := quietDrawing(t, 2)
-	admission.UseExperiments(declaring(config.ExperimentOn))
+	hash := config.Experiment{Name: "live-v1", Mode: config.ExperimentHash, Unit: config.ExperimentIssue,
+		StartsAt: fixedNow, Variants: []config.Variant{{Name: "current", Weight: 1}, {Name: "rewrite", Weight: 1}}}
+	admission.UseExperiments(append(declaring(config.ExperimentOn), hash))
 	source.next = refusingSource(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
@@ -457,7 +457,7 @@ func TestAChildHandedOverFromAnUndrawnTreeIsNeverDrawn(t *testing.T) {
 	// The tree as the release found it: a lifecycle row opened before the experiments existed, and
 	// a root recorded with no answer of its own.
 	inTx(t, pool, func(tx pgx.Tx) {
-		if _, err := treelifecycle.Open(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
+		if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the tree's lifecycle as the release found it: %v", err)
 		}
 	})
@@ -492,6 +492,9 @@ func TestAChildHandedOverFromAnUndrawnTreeIsNeverDrawn(t *testing.T) {
 	}
 	if got := memoryOf(t, pool, child); got != settled {
 		t.Fatalf("after its own tree opened at epoch %d the child was drawn %s, want %s", epoch, got, settled)
+	}
+	if got := answerFor(t, pool, child, hash.Name); got != noDraw {
+		t.Fatalf("the handed-over child acquired a hash experiment row %s; want no row", got)
 	}
 	if got := memoryOf(t, pool, root); got != noDraw {
 		t.Fatalf("after the hand-over the old root was drawn %s, want %s", got, noDraw)

@@ -39,18 +39,6 @@ func (s *server) replayOutage(w http.ResponseWriter, _ *http.Request, point outa
 	WriteJSON(w, http.StatusOK, point.Answer)
 }
 
-// callerIsProjectDaemon is isIssueDaemon's proven branch, scoped to one project: the caller's broker
-// credential proves session legion-daemon:<key>, names project key, holds legion-status and holds
-// no person scope. Generic issue-create permission is not consulted and is unchanged.
-func (s *server) callerIsProjectDaemon(r *http.Request, key string) bool {
-	caller, _, err := s.optionalActor(r)
-	if err != nil || caller.Credential.Holds(model.ScopePerson) || !credentialProvesSession(caller) {
-		return false
-	}
-	named, ok := s.callerProject(r)
-	return caller.ID == legionDaemonSessionOf(key) && ok && named == key && caller.Credential.Holds(model.ScopeLegionStatus)
-}
-
 func (s *server) postLegionOutage(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[legionOutageInput](r)
 	writer, err := s.requestWriter(r, nil)
@@ -66,7 +54,7 @@ func (s *server) postLegionOutage(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, outsideProjectScopeError(covers))
 		return
 	}
-	if !s.callerIsProjectDaemon(r, project) {
+	if !writer.provesProjectDaemon(project) {
 		writeError(w, r, apicode.RoleHolderForbidden, "only the proven daemon of this project can write its outage")
 		return
 	}

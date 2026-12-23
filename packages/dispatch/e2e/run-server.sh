@@ -80,6 +80,11 @@ unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 # (DISPATCH_SERVED_ORIGINS), as a deployment serves its second hostname through that one callback.
 # DISPATCH_E2E_SERVER_LOG_DIR, when set, gets a copy of the server's log as
 # dispatch-<DISPATCH_E2E_PROCESS_NAME>.log, which the account rows read for token values.
+#
+# The CI reconcile: DISPATCH_TEST_CI_RECONCILE_INTERVAL and DISPATCH_TEST_CI_RECONCILE_AT_START pass
+# through, under DISPATCH_TEST_HOOKS=1, to a server whose caller sets them. Unset is the server's
+# own five minutes and a first pass five minutes after startup; a driver of the CI reconcile
+# (acceptance/ci-reconcile-reads.sh) sets both.
 case "${DISPATCH_E2E_PROCESSES:-1}" in
   1)
     own_port_variable=DISPATCH_E2E_PORT
@@ -143,7 +148,7 @@ if [ -n "$own_port" ]; then
   port_env=(DISPATCH_PORT="$own_port" DISPATCH_SERVER_URL="${dashboard_origin:-http://127.0.0.1:$own_port}"
     DISPATCH_GITHUB_LINK_CALLBACK_URL="${dashboard_origin:-http://127.0.0.1:$own_port}/auth/github/callback")
 else
-  listen=(python3 "$held_port" exec)
+  listen=(python3 -S "$held_port" exec)
   if [ -n "${DISPATCH_E2E_LISTEN_FROM:-}" ]; then
     listen+=(--from "$DISPATCH_E2E_LISTEN_FROM")
   fi
@@ -186,7 +191,7 @@ case "$identity" in
       echo "run-server.sh: DISPATCH_E2E_IDENTITY=iap is a pair behind its IAP fixture proxy: it needs DISPATCH_E2E_PROCESSES=2 and no DISPATCH_E2E_SIGNIN" >&2
       exit 2
     fi
-    : "${DISPATCH_E2E_IAP_SERVER_BIN:?DISPATCH_E2E_IAP_SERVER_BIN must name the test-only IAP process entry (the cmd/dispatch test binary: the Bazel-built dispatch-iap-e2e, or go test -c ./cmd/dispatch)}"
+    : "${DISPATCH_E2E_IAP_SERVER_BIN:?DISPATCH_E2E_IAP_SERVER_BIN must name the test-only IAP process entry (the cmd/dispatch test binary: the Bazel-built dispatch-iap-e2e, or go test -c -tags testhooks ./cmd/dispatch)}"
     : "${DISPATCH_E2E_IAP_AUDIENCE:?DISPATCH_E2E_IAP_AUDIENCE must name the audience the IAP fixture proxy signs for}"
     : "${DISPATCH_E2E_SIGNING_KEY:?DISPATCH_E2E_SIGNING_KEY must give both processes of the IAP pair one signing key}"
     # GO_TEST_WRAP=0: a test binary rules_go built (the Bazel-built dispatch-iap-e2e) that finds
@@ -413,6 +418,10 @@ if [ -n "$server_bin" ]; then
   fi
 fi
 
+# The harness sets this for each server in a two-process run. Only the candidate in a mixed-build
+# run gets 1, after the earlier server is healthy.
+migrate_step="${DISPATCH_E2E_MIGRATE_STEP:-}"
+
 # The roots of The Spec, read before the sweep below: DISPATCH_E2E_SPEC_ROOTS names the issue
 # keys, separated by commas, that the server takes as DISPATCH_SPEC_ROOTS, so Dispatch refuses an
 # approval request of a document under one of them that breaks the form of The Spec
@@ -485,11 +494,27 @@ pool_budget="${DISPATCH_TEST_POOL_BUDGET-30}"
 # same DISPATCH_TEST_HOOKS=1. Unset is the server's own five minutes
 # (delivery.ReconcileInterval), which is longer than any row's window, so nothing changes for a
 # caller that does not ask. A caller that sets it (a run proving a row survives a pass landing
-# inside its window) gets passes at that interval instead.
+# inside its window) gets passes at that interval instead. Beside it, and the same way,
+# DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY: how long a pass leaves an open pull request of a
+# fork's parent after its last read before it reads it again, unset the server's own hour
+# (delivery.ParentPullRequestReadEvery), which e2e/acceptance/parent-pull-requests.sh shortens to
+# read such a row within its polls.
 delivery_reconcile_env=()
 if [ -n "${DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL:-}" ]; then
   delivery_reconcile_env=(DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL="$DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL")
 fi
+if [ -n "${DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY:-}" ]; then
+  delivery_reconcile_env+=(DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY="$DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY")
+fi
+
+# How often the CI reconcile pass runs, and whether its loop ticks at startup, read before the sweep
+# below and passed under the same DISPATCH_TEST_HOOKS=1.
+ci_reconcile_env=()
+for name in DISPATCH_TEST_CI_RECONCILE_INTERVAL DISPATCH_TEST_CI_RECONCILE_AT_START; do
+  if [ -n "${!name:-}" ]; then
+    ci_reconcile_env+=("$name=${!name}")
+  fi
+done
 
 # How often the server stamps its row in the registry of live processes, read before the sweep
 # below and passed under the same DISPATCH_TEST_HOOKS=1. Unset is the server's own five seconds
@@ -502,14 +527,12 @@ if [ -n "${DISPATCH_TEST_PROCESS_HEARTBEAT:-}" ]; then
   process_heartbeat_env=(DISPATCH_TEST_PROCESS_HEARTBEAT="$DISPATCH_TEST_PROCESS_HEARTBEAT")
 fi
 
-# Whether the server keeps a parent's status in line with its children's
-# (DISPATCH_PARENT_STATUS_RULE), read before the sweep below. Unset is the server's own off, which
-# every e2e run keeps, since none sets it. A caller that sets it
-# (`DISPATCH_PARENT_STATUS_RULE=on bun run dispatch:local`) gets that value passed on as it set it,
-# and the server refuses a value other than on or off.
+# Read the project list before the environment sweep so the close-rule stack can pass the
+# project it created on its first boot (e2e/acceptance/writer-refusals.sh). The ordinary stack
+# passes no project because its fixtures create projects only after boot.
 parent_status_rule_env=()
-if [ -n "${DISPATCH_PARENT_STATUS_RULE+set}" ]; then
-  parent_status_rule_env=(DISPATCH_PARENT_STATUS_RULE="$DISPATCH_PARENT_STATUS_RULE")
+if [ -n "${DISPATCH_PARENT_STATUS_RULE_PROJECTS+set}" ]; then
+  parent_status_rule_env=(DISPATCH_PARENT_STATUS_RULE_PROJECTS="$DISPATCH_PARENT_STATUS_RULE_PROJECTS")
 fi
 
 # The addresses the server answers at beside its dashboard origin (DISPATCH_SERVED_ORIGINS) and the
@@ -599,9 +622,9 @@ fi
 # starts a NATS and names it in DISPATCH_E2E_NATS_URLS, which this script hands the server as its
 # NATS_URLS and which turns the publisher on: the `chromium-bus` project's stacks each run a natsd
 # of their own for it (e2e/harness-bus.ts), and a driver of its own names a bus that already holds
-# ENVOY_NOTIFICATIONS, since the server exits 1 on a bus that answers without it: natsd with
-# -envoy-stream once it logs `natsd: provisioned ENVOY_NOTIFICATIONS`, or the bus of a shared Envoy
-# listener once that listener's /readyz answers 200.
+# ENVOY_NOTIFICATIONS, since the server exits 1 on a bus that answers without it.
+# A fixture whose private-projects writer must run also provisions the private-projects topology
+# row, as natsd's -private-projects does before it reports ENVOY_NOTIFICATIONS ready.
 # It is a variable of this rig's own rather than NATS_URLS itself because a developer's shell
 # exports NATS_URLS for the Envoy listener, and a server that took it would publish test
 # notifications to the bus that listener delivers to real sessions. Every NATS_* variable a shell
@@ -653,9 +676,28 @@ cd "$(dirname "$0")/../../envoy"
 # inode it started from. The port is chosen only after the build, and held-port.py execs `env`,
 # which execs the server, so the pid a caller started is still the server's.
 if [ -z "$server_bin" ]; then
-  flock ./.dispatch-e2e.lock go build -o ./dispatch-e2e ./cmd/dispatch
+  flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch
   server_bin=./dispatch-e2e
 fi
+migrate_env=()
+if [ "$migrate_step" = "1" ]; then
+  if ! env -i "$server_bin" migrate --help >/dev/null; then
+    echo "run-server.sh: the mixed-build candidate does not support migrate" >&2
+    exit 1
+  fi
+  # Publish the same web dist the serving process will use. The release step needs
+  # neither the browser's cookie identity nor the fixture endpoints.
+  (
+    export DATABASE_URL="$database_url" DISPATCH_WEB_DIST="$web_dist"
+    export DISPATCH_AGENT_TOKEN=e2e-token DISPATCH_IDENTITY=header:X-Dispatch-User
+    export DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1
+    export HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent
+    [ "${#parent_status_rule_env[@]}" -eq 0 ] || export "${parent_status_rule_env[@]}"
+    exec "$server_bin" migrate
+  )
+  migrate_env=(DISPATCH_MIGRATE_STEP=on)
+fi
+
 # The server inherits the database URL, App key and sign-in keys through its
 # process environment, not through command arguments. The two-build fixture
 # also exports its public browser monitoring application ID and client token.
@@ -692,9 +734,11 @@ exec "${listen[@]}" env \
   "${nats_env[@]}" \
   "${port_env[@]}" \
   "${delivery_reconcile_env[@]}" \
+  "${ci_reconcile_env[@]}" \
   "${process_heartbeat_env[@]}" \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \
+  "${migrate_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \
   DISPATCH_TEST_EMBEDDER_OFF="$embedder_off" \
   DISPATCH_TEST_HOOKS=1 \

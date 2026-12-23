@@ -25,8 +25,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { ProjectsSection } from "./ProjectsSection";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -40,16 +38,11 @@ const core: Project = {
   proven_sessions: false,
 };
 
-// Dispatch made the project and lost its answer (`409 KEY_COMMITTED`): the form lets go of the key
-// and name and says what was made, the list is read again, and a second press - with nothing in
-// the form - creates nothing, where the old draft would have tried the same project again.
 test("a create answered KEY_COMMITTED clears the form, says the project was made, and a second press sends nothing", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([core]);
   const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]);
-  // Held, and given inside `act` after the press, as docs/testing.md ("The act rule of a Dispatch
-  // unit test") says.
   const lostCreate = Promise.withResolvers<never>();
   const createProject = spyOn(api, "createProject").mockReturnValue(lostCreate.promise);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -80,7 +73,6 @@ test("a create answered KEY_COMMITTED clears the form, says the project was made
     expect(screen.getByLabelText<HTMLInputElement>("Name").value).toBe("");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     await waitFor(() => expect(listProjects.mock.calls.length).toBeGreaterThan(1));
-    // The project list carries no default: the new project's is read from the defaults read.
     await waitFor(() => expect(listDefaults.mock.calls.length).toBeGreaterThan(1));
 
     // The form submitted with no control pressed: user-event has no form for submit.
@@ -97,9 +89,6 @@ test("a create answered KEY_COMMITTED clears the form, says the project was made
   }
 });
 
-// While the create is out, Key, Name and New project are held, by `aria-disabled`, never
-// `disabled` (`pressHeld`): the control the reader submitted from keeps the focus, and a second
-// press sends nothing.
 test.each([
   { label: "Key", role: "textbox" },
   { label: "Name", role: "textbox" },
@@ -110,7 +99,6 @@ test.each([
     const user = userEvent.setup();
     const listProjects = spyOn(api, "listProjects").mockResolvedValue([core]);
     const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]);
-    // The create's answer, held until the case refuses it inside `act`.
     const answer = Promise.withResolvers<never>();
     const createProject = spyOn(api, "createProject").mockReturnValue(answer.promise);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -142,9 +130,6 @@ test.each([
   }
 );
 
-/** The section over CORE, which names alice until a save names another, with `readUsers`
- *  answering the people list and `whoAmI` the viewer; every create and default-assignee save is
- *  recorded. */
 function renderSection({
   readUsers = () => Promise.resolve([{ login: "alice" }, { login: "bob" }, { login: "carol" }]),
   whoAmI = () => Promise.resolve({ event_head: "0", kind: "user", login: "alice" }),
@@ -189,12 +174,6 @@ function renderSection({
   };
 }
 
-// INFRA-3135, R3: "Every list of options a reader picks from holds a text box that narrows the
-// options." The New project form's Default assignee offers everyone who has signed in, who grow
-// with the deployment: opened from its trigger it holds a text box of its own, says the people
-// are loading while their read is out, then a word typed there leaves only the people it
-// matches, and the pick is the person the project is created with, with the focus back on the
-// trigger.
 test("the New project form's Default assignee list holds a text box that narrows the people, and a pick is who the project names", async () => {
   const user = userEvent.setup();
   const people = Promise.withResolvers<DispatchUser[]>();
@@ -212,7 +191,6 @@ test("the New project form's Default assignee list holds a text box that narrows
     ).toHaveLength(1);
     const list = listOf(own[0] as HTMLElement);
     await user.type(own[0] as HTMLElement, "car");
-    // Until the people are read the list holds the viewer alone, whom "car" leaves out.
     expect(list).toHaveTextContent("Loading people…");
 
     await act(async () => {
@@ -240,9 +218,6 @@ test("the New project form's Default assignee list holds a text box that narrows
   }
 });
 
-// INFRA-3135, R3, for each project's Default assignee: the same people, in a list of its own per
-// row. A word leaves only the people it matches, Escape closes the list with nothing picked and
-// nothing saved, and a pick saves the project's default with the focus back on the trigger.
 test("a project's Default assignee list holds a text box that narrows the people, and a pick saves the default", async () => {
   const user = userEvent.setup();
   const view = renderSection();
@@ -276,8 +251,6 @@ test("a project's Default assignee list holds a text box that narrows the people
   }
 });
 
-// A pick of the person a project already names saves nothing, as the select the list replaced
-// fired nothing for the value it held; and a list whose people could not be read says so.
 test("a project's Default assignee list says the people could not be loaded, and a pick of the person it names saves nothing", async () => {
   const user = userEvent.setup();
   const view = renderSection({ readUsers: () => Promise.reject(new Error("people unreachable")) });
@@ -297,9 +270,6 @@ test("a project's Default assignee list says the people could not be loaded, and
   }
 });
 
-// The Default assignee list is a button, which no `required` holds: while the viewer has not
-// resolved it names nobody and takes no pick, and the form files no project then, whatever
-// submits it.
 test("with no default assignee picked, New project files nothing", async () => {
   const user = userEvent.setup();
   const view = renderSection({ whoAmI: () => new Promise(() => {}) });
@@ -318,9 +288,6 @@ test("with no default assignee picked, New project files nothing", async () => {
   }
 });
 
-/** The project routes' server state as the section reaches it: `list` answers what the default
- *  repository writes have left, and `put` stores the name in lower case, as the server does. A
- *  project with no default carries no `default_repo`. */
 interface ProjectServer {
   list: () => Promise<Project[]>;
   put: (project: string, input: { repo: string | null }) => Promise<ProjectDefaultRepository>;
@@ -344,8 +311,6 @@ function projectServer(initial: Project[]): ProjectServer {
   };
 }
 
-/** Renders the section over `server`'s projects, with no default assignee read for any of them.
- *  `done` unmounts it and restores the stubs. */
 function renderOverServer(server: ProjectServer) {
   const listProjects = spyOn(api, "listProjects").mockImplementation(server.list);
   const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]);
@@ -367,7 +332,6 @@ function renderOverServer(server: ProjectServer) {
   };
 }
 
-/** CORE with a default repository, and OPS with none. */
 const withDefault: Project[] = [
   { ...core, default_repo: "acme/widgets" },
   { ...core, key: "OPS", name: "Operations" },
@@ -388,7 +352,6 @@ test("the default repository cell reads the project's default, and None for a pr
     const opsBox = await repositoryBox("OPS");
     expect(opsBox.value).toBe("");
     expect(opsBox.placeholder).toBe("None");
-    // Nothing to clear on a project with no default.
     expect(
       screen.queryByRole("button", { name: "Clear the default repository of OPS" })
     ).not.toBeInTheDocument();
@@ -397,9 +360,6 @@ test("the default repository cell reads the project's default, and None for a pr
   }
 });
 
-// Each project's row draws its default assignee's list and its default repository's box, so the
-// projects' table box takes no Tab stop of its own (`TableShell`'s `holdsControls`); with no
-// project it draws no control, and its box keeps the browser's default.
 test("the projects' box takes tabindex -1 while a project is listed, and none while there is none", async () => {
   const listed = renderOverServer(projectServer(withDefault));
   try {
@@ -431,7 +391,6 @@ test("Save sends the typed owner/name to the project's default repository, and t
     await waitFor(() =>
       expect(put).toHaveBeenCalledWith("OPS", { repo: "Acme/Gadgets" }, keyedAttempt)
     );
-    // The answer is the stored value, in lower case, and the project list is read again.
     await waitFor(() => expect(opsBox.value).toBe("acme/gadgets"));
     await waitFor(() => expect(listProjects.mock.calls.length).toBeGreaterThan(reads));
     expect(
@@ -467,8 +426,6 @@ test("Clear sends null, and the cell reads None", async () => {
   }
 });
 
-// A typo belongs at the box, not in a 400 a round trip later: the cell reads `owner/name` itself,
-// sends nothing, and keeps what was typed for the reader to correct.
 test("a default repository that is not owner/name is refused at the box and sends nothing", async () => {
   const user = userEvent.setup();
   const put = spyOn(api, "putProjectDefaultRepository");
@@ -487,7 +444,6 @@ test("a default repository that is not owner/name is refused at the box and send
       expect(opsBox).toHaveAttribute("aria-invalid", "true");
     }
     expect(put).not.toHaveBeenCalled();
-    // An edit takes the refusal off.
     await user.type(opsBox, "x");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   } finally {
@@ -496,10 +452,6 @@ test("a default repository that is not owner/name is refused at the box and send
   }
 });
 
-// What the box lets through, the server decides on: its refusal shows under the cell, the box
-// reads the stored default again, and Retry sends the refused value again. The box holds a name
-// to the server's own rule, so the server refuses this one for what the box cannot see: the
-// credential it was sent with names one project, and the default belongs to the deployment.
 test("a default repository the server refuses shows the server's reason under the cell", async () => {
   const user = userEvent.setup();
   const server = projectServer(withDefault);
@@ -533,11 +485,6 @@ test("a default repository the server refuses shows the server's reason under th
   }
 });
 
-// A defaults read asked while a pick's save is out - after the press cancelled the reads out then
-// - can reach Dispatch before the save and still be out when the save's answer lands. Landing
-// after the answer, it would put back the person the pick replaced. The answer gives that read up
-// and asks for the defaults again. Dispatch's own client, as the app runs, holds each refetch
-// behind the read out rather than cancelling it, so no refetch drops that read's answer either.
 test("a defaults read asked while a pick saved does not put back the assignee the pick replaced", async () => {
   const user = userEvent.setup();
   const alice: ProjectDefaultAssignee[] = [{ assignee: "alice", project: "CORE" }];
@@ -572,7 +519,6 @@ test("a defaults read asked while a pick saved does not put back the assignee th
     );
     const control = await screen.findByLabelText("Default assignee of CORE");
     await waitFor(() => expect(control).toHaveTextContent("alice"));
-    // Reaching for the picker reads who may be picked.
     await user.click(control);
     await waitFor(() =>
       expect(within(panelOf(control)).getByRole("option", { name: "bob" })).toBeDefined()
@@ -582,19 +528,16 @@ test("a defaults read asked while a pick saved does not put back the assignee th
       expect(putDefault).toHaveBeenCalledWith("CORE", { assignee: "bob" }, keyedAttempt)
     );
 
-    // Asked while the save is out, as another surface's refresh would ask it.
     await act(async () => {
       void queryClient.invalidateQueries({ queryKey: projectDefaultAssigneesQuery().queryKey });
     });
     expect(listDefaults).toHaveBeenCalledTimes(2);
-    // The save's answer gives that read up and asks for the defaults again, after the save.
     await act(async () => {
       saved.resolve({ assignee: "bob", project: "CORE" });
     });
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
     expect(control).toHaveTextContent("bob");
 
-    // That read reached Dispatch before the save did, and answers the person from before it.
     await act(async () => {
       staleRead.resolve(alice);
       await settle();
@@ -602,8 +545,6 @@ test("a defaults read asked while a pick saved does not put back the assignee th
     expect(control).toHaveTextContent("bob");
     expect(listDefaults).toHaveBeenCalledTimes(3);
 
-    // The read asked again answers what the save left. The refetch the save made as it settled
-    // waited behind it, and asks once it is in: Dispatch still holds the save then.
     await act(async () => {
       freshRead.resolve(bob);
     });
@@ -624,17 +565,10 @@ test("a defaults read asked while a pick saved does not put back the assignee th
   }
 });
 
-// A row's Retry is of the project's newest save. Here the reader stopped a save of alice, picked
-// alice again and stopped that save too, so the two picks read alike. A default assignee is a
-// `PUT`, which sends no key, so Dispatch could not tell the two apart and keeps nothing under
-// either: the key each call is handed is the page's own, a key of its own for each press, and
-// what it shows here is which press the Retry made again - the newer save, the one the refusal
-// on screen is about, and never the older one.
 test("Retry after two stopped saves of the same default assignee makes the newer save again", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([core]);
-  // Every project names a person (#3707), so the control is read from a stored default.
   const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([
     { assignee: "bob@example.com", project: "CORE" },
   ]);
@@ -656,8 +590,6 @@ test("Retry after two stopped saves of the same default assignee makes the newer
 
     await pick(user, "Default assignee of CORE", "alice@example.com");
     await stopTheLateWrite(queryClient);
-    // A `PUT` carries no `Idempotency-Key`: the key a call is handed in its bounds is the page's
-    // own name for the press the call is of, and what these lines compare is which press it is.
     const firstPress = putDefault.mock.calls[0]?.[2]?.key;
 
     await pick(user, "Default assignee of CORE", "alice@example.com");
@@ -666,8 +598,6 @@ test("Retry after two stopped saves of the same default assignee makes the newer
     expect(secondPress).not.toBe(firstPress);
     await stopTheLateWrite(queryClient);
 
-    // The Retry is a write of its own: the last call is otherwise the stopped save's own attempt,
-    // which carries the newer key too, so a Retry that sent nothing would read as one that did.
     const sentBeforeRetry = putDefault.mock.calls.length;
     putDefault.mockResolvedValueOnce({ assignee: "alice@example.com", project: "CORE" });
     await user.click(screen.getByRole("button", { name: "Retry" }));
@@ -685,9 +615,6 @@ test("Retry after two stopped saves of the same default assignee makes the newer
   }
 });
 
-// A create the reader stopped may have made the project, so the form does not say it failed. Its
-// Retry makes that create again under its key (`retryLast`, then `retry`), and the form says what
-// that does.
 test("a new project the reader stopped says Retry makes it again, not that it failed", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -713,7 +640,6 @@ test("a new project the reader stopped says Retry makes it again, not that it fa
     await user.click(screen.getByRole("button", { name: "New project" }));
     await stopTheLateWrite(queryClient);
 
-    // The alert's paragraph, without its Retry button's name.
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the new project", "made", {
         method: "POST",
@@ -730,14 +656,10 @@ test("a new project the reader stopped says Retry makes it again, not that it fa
   }
 });
 
-// The row reads its refusal from the mutation cache, not from the write's own result, so a save
-// the reader stopped reaches it by that road: the row says the save may have been made and what
-// its Retry does, not that it failed.
 test("a default assignee save the reader stopped says Retry makes it again, not that it failed", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([core]);
-  // Every project names a person (#3707), so the control is read from a stored default.
   const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([
     { assignee: "bob@example.com", project: "CORE" },
   ]);

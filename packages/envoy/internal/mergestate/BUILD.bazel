@@ -1,0 +1,146 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+
+go_library(
+    name = "mergestate",
+    srcs = [
+        "bound.go",
+        "bucket.go",
+        "github.go",
+        "listener.go",
+        "move.go",
+        "reader.go",
+        "record.go",
+        "resolver.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/mergestate",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/kvwatch",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+MODEL_TESTS = [
+    "TestMergeStateAgreesWithTheModel",
+    "TestMergeStateCanonicalDiscoveryAgreesWithTheModel",
+    "TestMergeStateClaimClockAgreesWithTheModel",
+    "TestMergeStateReadmeClaimsMatchTheManifest",
+]
+
+go_test(
+    name = "mergestate_test",
+    srcs = [
+        "canonical_replay_test.go",
+        "claim_clock_replay_test.go",
+        "closed_identity_review_test.go",
+        "delivery_review_test.go",
+        "interest_review_test.go",
+        "mergestate_test.go",
+        "model_readme_test.go",
+        "move_review_test.go",
+        "namespace_review_test.go",
+        "number_review_test.go",
+        "replay_test.go",
+        "resolver_test.go",
+        "retention_review_test.go",
+        "retirement_review_test.go",
+        "review_test.go",
+        "terminal_review_test.go",
+        "unsubscribed_trigger_review_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(MODEL_TESTS),
+    ],  # keep
+    data = [
+        "//tests/models:stall_notice_envoy",  # keep
+    ],
+    embed = [":mergestate"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/modelreplay",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# keep
+with_tools_test(
+    name = "formal_model_stall_notice_envoy_quint",
+    size = "medium",
+    args = [
+        "--",
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "stall-notice-envoy/quint",
+    ],
+    data = [
+        "//tests/models:model_reads",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 300,
+    env = {"MODELS_JOB_LIMIT": "6"},
+    tags = [
+        "block-network",
+        "cpu:16",
+        "resources:memory:20000",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "jq",
+        "model_tools",
+        "source_tree",
+    ],
+)
+
+# keep
+with_tools_test(
+    name = "formal_model_stall_notice_envoy_go_tests",
+    size = "medium",
+    args = [
+        "--",
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "stall-notice-envoy/go-tests",
+    ],
+    data = [
+        "//tests/models:model_reads",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 300,
+    tags = [
+        "block-network",
+        "cpu:16",
+        "resources:memory:4000",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "jq",
+        "model_tools",
+        "source_tree",
+    ],
+)
+
+# The source files of the packages the stall-notice-envoy model's Go tests compile and of every
+# package of this repository they import, for the tree of the models targets' declared files
+# (//tests/models:model_reads).
+# keep
+go_srcs(
+    name = "formal_model_go_srcs",
+    testonly = True,
+    visibility = ["//tests/models:__pkg__"],
+    deps = [":mergestate_test"],
+)

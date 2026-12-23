@@ -1,19 +1,19 @@
 package api
 
 import (
+	"crypto/subtle"
 	"net/http"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// claimWithoutSecret is the claim a route reads when the caller cannot prove it holds the claim:
-// the claim of its machine while the daemon holds one (held), else the stored claim of this
-// project (found). Retirement and failure clear the secret, so the claim's state decides what such
-// a caller is told. A store read that fails is logged and answered 500 here, naming the request
-// (one: "a report"; the: "the report"), and read is false.
-func (s *server) claimWithoutSecret(w http.ResponseWriter, r *http.Request, token claim.Token, one, the string) (c supervise.Claim, held, found, read bool) {
-	if machine, ok := s.supervisor.Machine(token); ok {
+// claimWithoutSecret looks in the machine first and uses a project-scoped store lookup.
+// After failed secret authentication, read the store even for a held claim so a store failure
+// cannot reveal that the daemon holds it. The boot-token path has already proved its launch.
+func (s *server) claimWithoutSecret(w http.ResponseWriter, r *http.Request, token claim.Token, one, the string, afterSecretFailure bool) (c supervise.Claim, held, found, read bool) {
+	machine, held := s.supervisor.Machine(token)
+	if held && !afterSecretFailure {
 		return machine.Claim(), true, true, true
 	}
 	c, found, err := s.supervisor.ClaimOfProject(r.Context(), token)
@@ -22,22 +22,29 @@ func (s *server) claimWithoutSecret(w http.ResponseWriter, r *http.Request, toke
 		s.refuse(w, r, http.StatusInternalServerError, "could not read the claim of "+the)
 		return supervise.Claim{}, false, false, false
 	}
+	if held {
+		return machine.Claim(), true, true, true
+	}
 	return c, false, found, true
 }
 
-// refuseReportClaim names a retired claim after a report's authentication fails. A live
-// machine's state takes precedence over the row; a machine absent from memory is read from the
-// store. Neither report records anything on this path.
-func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token claim.Token) {
-	c, _, found, read := s.claimWithoutSecret(w, r, token, "a report", "the report")
+func provesTerminalClaim(c supervise.Claim, secret string) bool {
+	return c.TerminalCapabilityGeneration != 0 && c.TerminalCapabilityGeneration == c.Generation &&
+		len(c.TerminalCapabilityHash) != 0 &&
+		subtle.ConstantTimeCompare(c.TerminalCapabilityHash, capabilityHash(secret)) == 1
+}
+
+func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token claim.Token, secret string) string {
+	c, _, found, read := s.claimWithoutSecret(w, r, token, "a report", "the report", true)
 	if !read {
-		return
+		return "could not read the claim of the report"
 	}
-	if found && c.State == supervise.StateRetired {
+	if found && c.State == supervise.StateRetired && provesTerminalClaim(c, secret) {
 		s.refuseRetiredReport(w, r)
-		return
+		return retiredReportRefusal
 	}
 	s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
+	return claim.InvalidSecret.Message
 }
 
 const retiredReportRefusal = "the claim is retired; the report was not recorded"

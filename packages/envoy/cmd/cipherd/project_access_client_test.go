@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,7 +52,7 @@ func newHeldRounds(t *testing.T) *heldRounds {
 		case <-r.Context().Done():
 			return
 		}
-		project := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		project := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/projects/"), "/membership")
 		_, _ = fmt.Fprintf(w, `{"project":%q,"visibility":"public","owner":"alice@example.com","visible":true}`, project)
 	}))
 	h.server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
@@ -75,11 +74,11 @@ func newHeldRounds(t *testing.T) *heldRounds {
 	return h
 }
 
-// runRound asks requests.MaySeeAtOnce questions at once through ask, releases them once all have
+// round asks requests.MaySeeAtOnce questions at once through ask, releases them once all have
 // arrived or an ask fails early, keeps the release channel closed until every goroutine finishes so
-// late-starting handlers never block on the next round, and answers how many connections the round
-// opened alongside the joined errors.
-func (h *heldRounds) runRound(t *testing.T, ask func(i int) error) (int, error) {
+// late-starting handlers never block on the next round, fails t if any ask returned an error, and
+// answers how many connections the round opened.
+func (h *heldRounds) round(t *testing.T, ask func(i int) error) int {
 	t.Helper()
 	before := h.opened.Load()
 	var (
@@ -117,96 +116,10 @@ func (h *heldRounds) runRound(t *testing.T, ask func(i int) error) (int, error) 
 	h.mu.Lock()
 	h.release = make(chan struct{})
 	h.mu.Unlock()
-	return int(h.opened.Load() - before), errors.Join(errs...)
-}
-
-// round asks requests.MaySeeAtOnce questions at once through ask, releases them once all have
-// arrived, fails t if any ask returned an error, and answers how many connections the round opened.
-func (h *heldRounds) round(t *testing.T, ask func(i int) error) int {
-	t.Helper()
-	n, err := h.runRound(t, ask)
-	if err != nil {
+	if err := errors.Join(errs...); err != nil {
 		t.Fatal(err)
 	}
-	return n
-}
-
-// TestHeldRoundsDoesNotDeadlockOnEarlyError proves that heldRounds.runRound does not hang when one
-// ask fails before reaching the server while another handler is arriving and a late request starts
-// only after the early-error release has fired: the closed release unblocks both stages and stays
-// closed until wg.Wait completes, so the late request completes cleanly and server.Close never hangs.
-func TestHeldRoundsDoesNotDeadlockOnEarlyError(t *testing.T) {
-	t.Parallel()
-	dispatch := newHeldRounds(t)
-	client := projectAccessHTTPClient()
-	t.Cleanup(client.CloseIdleConnections)
-
-	dispatch.mu.Lock()
-	release := dispatch.release
-	dispatch.mu.Unlock()
-
-	ctx := testwait.Context(t)
-	errEarly := errors.New("early ask failure before reaching server")
-	sent := make(chan struct{})
-	var sentOnce sync.Once
-	var lateCompleted atomic.Bool
-
-	_, err := dispatch.runRound(t, func(i int) error {
-		switch i {
-		case 0:
-			select {
-			case <-sent:
-				return errEarly
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		case requests.MaySeeAtOnce - 1:
-			select {
-			case <-release:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, dispatch.server.URL+"/late", nil)
-			if err != nil {
-				return err
-			}
-			res, err := client.Do(req)
-			if err != nil {
-				return err
-			}
-			_, _ = io.Copy(io.Discard, res.Body)
-			if err := res.Body.Close(); err != nil {
-				return err
-			}
-			lateCompleted.Store(true)
-			return nil
-		default:
-			reqCtx := ctx
-			if i == 1 {
-				reqCtx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-					WroteRequest: func(httptrace.WroteRequestInfo) {
-						sentOnce.Do(func() { close(sent) })
-					},
-				})
-			}
-			req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, dispatch.server.URL+"/arriving", nil)
-			if err != nil {
-				return err
-			}
-			res, err := client.Do(req)
-			if err != nil {
-				return err
-			}
-			_, _ = io.Copy(io.Discard, res.Body)
-			return res.Body.Close()
-		}
-	})
-	if !errors.Is(err, errEarly) {
-		t.Fatalf("runRound error = %v, want %v", err, errEarly)
-	}
-	if !lateCompleted.Load() {
-		t.Fatal("late request started after early-error release did not complete cleanly")
-	}
+	return int(h.opened.Load() - before)
 }
 
 // TestTheProjectAccessClientReusesItsConnectionsRoundAfterRound: the client the broker reads

@@ -57,11 +57,6 @@ import (
 // names its chunks under another prefix.
 const Prefix = "=chunk."
 
-// manifestPrefix begins a manifest: the opening of a JSON object and its first member's name, which
-// holds the layout. A record stored whole is its own JSON object, whose first member is never
-// "chunked" (each store's record type opens with session_id), so a manifest is told apart by this
-// prefix alone, and a build that does not know the member decodes the rest of the object - the
-// store's view of the record - as a record.
 var manifestPrefix = []byte(`{"chunked":`)
 
 // HeaderBytes is the room a value leaves under the server's max payload for the headers nats.go
@@ -82,9 +77,6 @@ const WriteBound = time.Minute
 // and the server's can shorten it.
 const Grace = 10 * time.Minute
 
-// readAttempts bounds the times a read from the bucket reads a record again after a rewrite
-// deleted one of its chunks under it (Read). A record is rewritten seconds apart at the most, so a
-// read is overtaken that often only by a burst of writes, past which the caller sees ErrMoved.
 const readAttempts = 5
 
 var (
@@ -95,8 +87,7 @@ var (
 	ErrDamaged = errors.New("the chunked record is damaged")
 	// ErrMoved is a read from the bucket that every rewrite of readAttempts overtook. It is not
 	// the bucket's answer about the record: the next read can succeed.
-	ErrMoved = errors.New("the chunked record was rewritten under every read of it")
-	// errMissing is a chunk a manifest names that a reader could not find.
+	ErrMoved   = errors.New("the chunked record was rewritten under every read of it")
 	errMissing = errors.New("a chunk the manifest names is not there")
 )
 
@@ -130,12 +121,6 @@ func (l Layout) key(index int) string { return Prefix + l.Generation + "." + str
 // IsChunkKey reports whether key is a chunk's, which no record's key is.
 func IsChunkKey(key string) bool { return strings.HasPrefix(key, Prefix) }
 
-// wellFormed reports whether key has the shape of a chunk key this build writes: Prefix, a
-// generation of crypto/rand.Text's length and alphabet (validGeneration), `.`, and a decimal index
-// with no sign and no leading zero. IsChunkKey reserves the whole prefix for chunks, but a key
-// under it reaches a store from whatever a writer of the bucket stored there, so only a well-formed
-// one is turned into a purge filter (PurgeMarkers), tracked for its purge (Markers) or collected
-// (Chunks.Unnamed): a key holding a wildcard would widen a purge to every chunk of the bucket.
 func wellFormed(key string) bool {
 	rest, ok := strings.CutPrefix(key, Prefix)
 	if !ok {
@@ -153,7 +138,6 @@ func wellFormed(key string) bool {
 	return true
 }
 
-// generation is the generation a chunk's key names.
 func generation(key string) string {
 	generation, _, _ := strings.Cut(strings.TrimPrefix(key, Prefix), ".")
 	return generation
@@ -173,18 +157,6 @@ func (key ReservedKey) Error() string {
 
 func (ReservedKey) Is(target error) bool { return target == bus.ErrRefused }
 
-// layOut lays record out for a bucket whose messages take at most maxPayload bytes: the value for
-// the record's key and the chunks it names. A record that fits one message with room for its
-// headers is that value itself, on a server of any max payload. A larger one is chunks under a new
-// generation, and a manifest naming them; a chunk is three quarters of that room less HeaderBytes,
-// so the answer of the leader's read of it (Read), which carries the chunk in base64 inside a JSON
-// object, fits under the max payload too, and a server that holds an answer to it - a leafnode
-// connection does - takes it. A max payload that leaves a chunk no room refuses the larger record.
-//
-// The manifest is the layout's member followed by view's members: view is called with the bytes
-// the manifest leaves it, and must answer a JSON object no longer than that, or an error (a
-// bus.ErrTooLarge when no view of the record fits), which refuses the write before anything is
-// sent. A nil view is the empty object.
 func layOut(record []byte, maxPayload int, view func(room int) ([]byte, error)) ([]byte, Layout, [][]byte, error) {
 	whole := maxPayload - HeaderBytes
 	if len(record) <= whole {
@@ -225,9 +197,6 @@ func layOut(record []byte, maxPayload int, view func(room int) ([]byte, error)) 
 	return manifest, layout, chunks, nil
 }
 
-// generationLength is the length of a generation, the 26 characters of crypto/rand.Text, from the
-// alphabet of RFC 4648 base32 (A to Z and 2 to 7), every one of them a character a KV key and a
-// subject token take.
 const generationLength = 26
 
 // ReadLayout is the layout a value under a record's key names: the zero layout for a record stored
@@ -280,11 +249,6 @@ func lowerHex(text string, size int) bool {
 	return true
 }
 
-// join joins the layout's chunks, each read by chunk, and returns the record when it is the one the
-// manifest names: its length and its SHA-256, ErrDamaged otherwise. An error chunk returns,
-// errMissing among them, is returned as it is. It allocates by the bytes the chunks hold, never by
-// the manifest's claim, and builds each chunk's key as it reads it, so a manifest that claims more
-// than its record holds ends at its first missing chunk.
 func (l Layout) join(chunk func(key string) ([]byte, error)) ([]byte, error) {
 	var record []byte
 	for index := range l.Chunks {
@@ -383,38 +347,31 @@ type Written struct {
 	Stored   bool
 }
 
-// Sent counts a bucket write when its path sends it: Write, Delete and Collect count each call
-// they make inside its bus.BoundedOn closure, the moment it is sent, before its answer and whether
-// or not one comes. A call whose key the handle refuses before sending anything - its own
-// preflight, bus.KeyValue.RefusesWrite for a create or an update and bus.KeyValue.RefusesDelete
-// for a delete - sends nothing and takes no count; the call is still made, and answers that
-// refusal. A nil Sent counts nothing and asks no preflight, and a nil *metrics.Counter counts
-// nothing.
-type Sent interface {
-	Inc(labels ...[2]string)
-}
+// Sent counts a bucket write when its path sends it: Write, Delete and Collect send each write
+// through kv counting on it (bus.KeyValue.CountingSends), so each send is counted the moment it
+// goes out, before its answer and whether or not one comes, each send again of a write or delete
+// no stream took included. A call whose key the handle refuses before sending anything sends
+// nothing and takes no count; the call is still made, and answers that refusal. A nil Sent adds no
+// series of its own: the call sends through kv as it is handed, so each send counts on kv's own
+// series (CountingSends), and none where kv counts none. A Sent holding a nil *metrics.Counter is
+// not nil: it takes the place of kv's series and counts nothing. It is bus.Sent, so one value
+// counts the writes of this package and of bus's own deletes (bus.KeyValue.CountingSends).
+type Sent = bus.Sent
 
-// sentWrite counts on sent the create or update of key that is about to go out through kv, unless
-// kv refuses the key before sending anything (bus.KeyValue.RefusesWrite).
-func sentWrite(sent Sent, kv bus.KeyValue, key string) {
-	if sent != nil && kv.RefusesWrite(key) == nil {
-		sent.Inc()
+func countingOn(kv bus.KeyValue, sent Sent) bus.KeyValue {
+	if sent == nil {
+		return kv
 	}
-}
-
-// SentDelete counts on sent the delete of key that is about to go out through kv, unless kv
-// refuses the key before sending anything (bus.KeyValue.RefusesDelete).
-func SentDelete(sent Sent, kv bus.KeyValue, key string) {
-	if sent != nil && kv.RefusesDelete(key) == nil {
-		sent.Inc()
-	}
+	return kv.CountingSends(sent)
 }
 
 // Write writes record under key through kv, laid out for the max payload the connection reads now:
 // its chunks first, each created, then its head - the record itself, or the manifest naming the
 // chunks - through head, the write the store makes of a whole record (a compare-and-swap, or a
-// put), which Write hands its ctx. replaced is the layout of the record head replaces. A write
-// that stops at any step leaves the record it would have replaced as it was.
+// put), which Write hands its ctx and the handle to send it through: kv counting on sent
+// (bus.KeyValue.CountingSends), or kv itself for a nil sent, so head sends through the handle it is
+// handed, never one it captured. replaced is the layout of the record head replaces. A write that
+// stops at any step leaves the record it would have replaced as it was.
 //
 // What the write leaves unnamed it deletes once the bucket has answered for it (Delete): the
 // chunks of replaced once head landed, and its own chunks once the bucket refused head - a
@@ -438,9 +395,10 @@ func SentDelete(sent Sent, kv bus.KeyValue, key string) {
 // during a handshake that ctx ends first sends nothing and answers the error Bounded gives, which
 // names the reconnect. now is the store's clock, and WriteBound is read off its wall time, so a
 // host that slept between the chunks and the head counts the sleep. what names the record in the
-// line a chunk left behind logs (Delete). sent counts each write it sends (Sent): each chunk's
-// create, the head, and each delete of a chunk it leaves unnamed, the deletes after a refused head
-// included; nil counts none.
+// line a chunk left behind logs (Delete). sent counts each write it sends (Sent): each send of each
+// chunk's create, of the head, and of each delete of a chunk it leaves unnamed, the deletes after a
+// refused head included, and each send again of one no stream took; a nil sent counts them on kv's
+// own series, none where kv counts none.
 //
 // view is the store's view of the record for a reader that does not join chunks - an earlier
 // build - which the manifest carries beside its layout (layOut): called only for a record past one
@@ -448,7 +406,7 @@ func SentDelete(sent Sent, kv bus.KeyValue, key string) {
 // that an earlier build reads as the same session, or a bus.ErrTooLarge that refuses the write
 // before anything is sent. nil carries no view.
 func Write(ctx context.Context, kv bus.KeyValue, key string, record []byte, view func(room int) ([]byte, error), replaced Layout,
-	head func(ctx context.Context, value []byte) (uint64, error), now func() time.Time, log *slog.Logger, what string, sent Sent) (Written, error) {
+	head func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error), now func() time.Time, log *slog.Logger, what string, sent Sent) (Written, error) {
 	if IsChunkKey(key) {
 		return Written{}, ReservedKey(key)
 	}
@@ -462,10 +420,10 @@ func Write(ctx context.Context, kv bus.KeyValue, key string, record []byte, view
 	}
 	started := now().Round(0)
 	keys := layout.Keys()
+	counting := countingOn(kv, sent)
 	for index, chunk := range chunks {
 		_, answered, err := bus.BoundedOn(ctx, kv, func() (uint64, error) {
-			sentWrite(sent, kv, keys[index])
-			return kv.CreateWithin(ctx, keys[index], chunk)
+			return counting.CreateWithin(ctx, keys[index], chunk)
 		})
 		if !answered || err != nil {
 			if answered {
@@ -480,8 +438,7 @@ func Write(ctx context.Context, kv bus.KeyValue, key string, record []byte, view
 			what, key, len(chunks), took, WriteBound)
 	}
 	revision, answered, err := bus.BoundedOn(ctx, kv, func() (uint64, error) {
-		sentWrite(sent, kv, key)
-		return head(ctx, value)
+		return head(ctx, counting, value)
 	})
 	if !answered {
 		return Written{}, fmt.Errorf("write the %s %s: %w", what, key, err)
@@ -503,14 +460,15 @@ func Write(ctx context.Context, kv bus.KeyValue, key string, record []byte, view
 
 // Delete deletes chunks, chunks of the record under key that no record names any more, each within
 // ctx and the connection it went out on (bus.BoundedOn) and sent under ctx
-// (bus.KeyValue.DeleteWithin), and counts each delete it sends on sent (Sent). A chunk it could
-// not delete is logged at WARN, naming what and key, and left to the store's collection: the write
-// or delete that unnamed it has already landed, and a chunk no record names is read by nothing.
+// (bus.KeyValue.DeleteWithin) through kv counting on sent, or on kv's own series for a nil sent
+// (Sent), so each send of each delete is counted. A chunk it could not delete is logged at WARN,
+// naming what and key, and left to the store's collection: the write or delete that unnamed it has
+// already landed, and a chunk no record names is read by nothing.
 func Delete(ctx context.Context, kv bus.KeyValue, chunks []string, log *slog.Logger, what, key string, sent Sent) {
+	counting := countingOn(kv, sent)
 	for _, chunk := range chunks {
 		_, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) {
-			SentDelete(sent, kv, chunk)
-			return struct{}{}, kv.DeleteWithin(ctx, chunk)
+			return struct{}{}, counting.DeleteWithin(ctx, chunk)
 		})
 		if !answered || err != nil {
 			log.Warn("chunks of a record are left to the store's collection",
@@ -522,13 +480,14 @@ func Delete(ctx context.Context, kv bus.KeyValue, chunks []string, log *slog.Log
 
 // Collect deletes chunks, the keys a store's collection found no record names (Chunks.Unnamed),
 // each within ctx and the connection it went out on (bus.BoundedOn) and sent under ctx
-// (bus.KeyValue.DeleteWithin), counts each delete it sends on sent (Sent), and reports how many it
-// deleted. A delete that failed ends it with that error.
+// (bus.KeyValue.DeleteWithin) through kv counting on sent, or on kv's own series for a nil sent
+// (Sent), so each send of each delete is counted, and reports how many it deleted. A delete that
+// failed ends it with that error.
 func Collect(ctx context.Context, kv bus.KeyValue, chunks []string, sent Sent) (int, error) {
+	counting := countingOn(kv, sent)
 	for collected, chunk := range chunks {
 		if _, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) {
-			SentDelete(sent, kv, chunk)
-			return struct{}{}, kv.DeleteWithin(ctx, chunk)
+			return struct{}{}, counting.DeleteWithin(ctx, chunk)
 		}); !answered || err != nil {
 			return collected, fmt.Errorf("collect chunk %s: %w", chunk, err)
 		}

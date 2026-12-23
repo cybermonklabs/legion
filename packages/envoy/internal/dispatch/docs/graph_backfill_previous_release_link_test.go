@@ -48,8 +48,6 @@ func TestALinkThePreviousReleaseAddsAfterTheBackfillReachesTheStore(t *testing.T
 	const slug = "linked"
 	document := createOwedDocument(t, database, service, "CORE-1", "", slug, nestedSpec(slug), "")
 	settle(t, database, document)
-	// Rows of every other kind the census reads, as TestTheBlockParentCensusReachesZeroAfterTheBackfill
-	// seeds them, so the census can pass only on agreement and never refuses an empty kind here.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comments (issue_key, author, body) values
 			('CORE-1', '{"kind":"user","id":"Alice"}', 'A remark written before the store existed.'),
@@ -58,7 +56,6 @@ func TestALinkThePreviousReleaseAddsAfterTheBackfillReachesTheStore(t *testing.T
 	`); err != nil {
 		t.Fatalf("seed the comments and the route: %v", err)
 	}
-	// The document as a build before the store wrote it: its rows, and nothing of the store.
 	drainBlockIndex(t, service, "seed")
 	takeTheStoreOff(t, database)
 	var refKey string
@@ -85,10 +82,6 @@ func TestALinkThePreviousReleaseAddsAfterTheBackfillReachesTheStore(t *testing.T
 	added := blockLinkRow{blockID: middle, kind: dropped.kind, toKind: dropped.toKind, toID: dropped.toID}
 	innerAddress := refKey + "#" + inner
 
-	// The previous release's version 2, written after the backfill: the innermost callout and its
-	// paragraph go, and the middle paragraph starts citing CORE-2. Its index pass deletes the
-	// dropped blocks' rows and the inner paragraph's link row, and inserts the middle paragraph's
-	// link naming no node.
 	indexAsThePreviousRelease(t, database, service, document, func(tree *pmdoc.Node) *pmdoc.Node {
 		if !cutInnermostHolding(tree, "callout", "Inner of "+slug) {
 			t.Fatalf("no callout of %s holds %q, so the edit drops no block", slug, "Inner of "+slug)
@@ -111,7 +104,6 @@ func TestALinkThePreviousReleaseAddsAfterTheBackfillReachesTheStore(t *testing.T
 		t.Fatalf("the document holds the backfill's mark %d time(s) (%v) after the previous release's version, want it kept", marked, err)
 	}
 
-	// This build serves again and drains the mark.
 	drainBlockIndex(t, service, "after the previous release's version")
 
 	middleAddress := refKey + "#" + middle
@@ -146,8 +138,6 @@ func TestALinkThePreviousReleaseAddsAfterTheBackfillReachesTheStore(t *testing.T
 	}
 }
 
-// cutInnermostHolding removes from the tree under node the innermost block of type kind whose
-// text holds words, and reports whether it removed one.
 func cutInnermostHolding(node *pmdoc.Node, kind, words string) bool {
 	for index, child := range node.Children {
 		if !nodeHoldsText(child, words) {
@@ -165,7 +155,6 @@ func cutInnermostHolding(node *pmdoc.Node, kind, words string) bool {
 	return false
 }
 
-// blockRowsOf is how many document_blocks rows document holds of block.
 func blockRowsOf(t *testing.T, database *store.Store, document, block string) int {
 	t.Helper()
 	var rows int
@@ -177,9 +166,6 @@ func blockRowsOf(t *testing.T, database *store.Store, document, block string) in
 	return rows
 }
 
-// requireDroppedBlockGone holds the block at address, which a version of the release before this
-// one dropped, to what this build's drain of its document states of it: its node gone, stated by
-// a state tuple as a block a version drops is, and link, the link the block held, retracted.
 func requireDroppedBlockGone(t *testing.T, database *store.Store, address string, link blockLinkRow) {
 	t.Helper()
 	ctx := context.Background()

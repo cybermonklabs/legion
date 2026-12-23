@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -25,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // pullRequestsProject is the Dispatch project the issues below are recorded under,
@@ -201,6 +201,7 @@ func stateServedAt(t *testing.T, handler http.Handler, target string, contract i
 // own served with the decision of a linked pull request's round (the issue in reviewing); and a body below the
 // entry that carries `pullRequests`, which that reader refuses whole.
 func TestACallerBelowTheContractSeesTheTasksOwnPullRequest(t *testing.T) {
+	t.Parallel()
 	entry := pullRequestsEntry(t)
 	ctx := context.Background()
 	st := testpg.CloneStore(t, "legion_api_test")
@@ -267,7 +268,7 @@ func TestACallerBelowTheContractSeesTheTasksOwnPullRequest(t *testing.T) {
 			want: servedPullRequests{pullRequest: `acme/widgets#45 merged decision=""`, set: []string{
 				`acme/gadgets#14 open task="" linked=true decision="approved"`, `acme/widgets#45 merged task="default" linked=false decision=""`}}},
 	}
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, st.Pool(), "record the issues", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range issues {
 			written := record.Issue{Key: issue.key, Tree: issue.key, Project: pullRequestsProject, Title: issue.key,
 				Phase: issue.phase, Generation: 1, Status: issue.status, Rank: "A", HandedOver: true, LastDispatchSeq: 1, Repo: "acme/widgets",

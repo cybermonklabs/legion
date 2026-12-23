@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -71,7 +72,7 @@ func TestAnAppJWTAnswerIsCountedUnderTheApp(t *testing.T) {
 	counter := NewCounter()
 	counter.Register("ghs_first", "101")
 	calls := recording(counter)
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 	app := func(caller string) context.Context {
 		ctx := context.Background()
 		if caller != "" {
@@ -88,10 +89,10 @@ func TestAnAppJWTAnswerIsCountedUnderTheApp(t *testing.T) {
 		"Authorization": {"Bearer app-jwt"}, "If-None-Match": {`"abc"`},
 	})
 	calls.wantCalls(t, "the App's calls",
-		Call{Installation: "app-4242", Resource: Core, Caller: "rate_reading", StatusClass: "2xx"},
-		Call{Installation: "app-4242", Resource: Core, Caller: "webhook_redelivery", StatusClass: "2xx"},
-		Call{Installation: "app-4242", Resource: Core, Caller: "webhook_redelivery", StatusClass: "2xx"},
-		Call{Installation: "app-4242", Resource: Core, Caller: Other, StatusClass: "2xx"},
+		Call{Installation: "app-4242", Resource: Core, Caller: "rate_reading", StatusClass: "2xx", Status: http.StatusOK},
+		Call{Installation: "app-4242", Resource: Core, Caller: "webhook_redelivery", StatusClass: "2xx", Status: http.StatusOK},
+		Call{Installation: "app-4242", Resource: Core, Caller: "webhook_redelivery", StatusClass: "2xx", Status: http.StatusOK},
+		Call{Installation: "app-4242", Resource: Core, Caller: Other, StatusClass: "2xx", Status: http.StatusOK},
 	)
 	wantCounts(t, "the App's calls by caller kind", counter.AppJWT(), map[string]int{"rate_reading": 1, "webhook_redelivery": 2, Other: 1})
 	for _, installation := range []string{"app-4242", "101"} {
@@ -104,12 +105,12 @@ func TestAnAppJWTAnswerIsCountedUnderTheApp(t *testing.T) {
 	call(t, client, server.URL+"/app/installations", "Bearer app-jwt", "rate_reading")
 	callIn(t, client, app("api"), server.URL+"/repos/acme/widgets/pulls/1", "Bearer ghs_first")
 	calls.wantCalls(t, "a GraphQL answer to the App, an App call nothing marked, and a token's call in a marked context",
-		Call{Installation: "app-4242", Resource: GraphQL, Caller: "rate_reading", StatusClass: "2xx"},
-		Call{Installation: None, Resource: Core, Caller: "rate_reading", StatusClass: "2xx"},
-		Call{Installation: "101", Resource: Core, Caller: "api", StatusClass: "2xx"},
+		Call{Installation: "app-4242", Resource: GraphQL, Caller: "rate_reading", StatusClass: "2xx", Status: http.StatusOK},
+		Call{Installation: None, Resource: Core, Caller: "rate_reading", StatusClass: "2xx", Status: http.StatusOK},
+		Call{Installation: "101", Resource: Core, Caller: "api", StatusClass: "2xx", Status: http.StatusOK},
 	)
 	wantCounts(t, "the App's calls after them", counter.AppJWT(), map[string]int{"rate_reading": 2, "webhook_redelivery": 2, Other: 1})
-	_, _, appPoints, appBound := counter.OwnWithPoints("app-4242")
+	_, _, appPoints, appBound := counter.OwnWithPoints("app-4242", false)
 	wantCounts(t, "the App's GraphQL points", appPoints, map[string]int{})
 	wantCounts(t, "the App's GraphQL point bound", appBound, map[string]int{})
 	core, _ := counter.Own("101")
@@ -175,7 +176,7 @@ func TestGraphQLPointsAreTheChangeOfTheUsedCount(t *testing.T) {
 	counter := NewCounterWithClock(func() time.Time { return now })
 	counter.Register("ghs_first", "101")
 	calls := recording(counter)
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 	points := func(what string, want ...int) {
 		t.Helper()
 		var got []int
@@ -188,7 +189,7 @@ func TestGraphQLPointsAreTheChangeOfTheUsedCount(t *testing.T) {
 	}
 	// spent is the GraphQL points installation's own calls cost in its window.
 	spent := func(installation string) map[string]int {
-		_, _, cost, _ := counter.OwnWithPoints(installation)
+		_, _, cost, _ := counter.OwnWithPoints(installation, false)
 		return cost
 	}
 
@@ -232,30 +233,31 @@ func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) 
 // githubapp's classifier does, still records the call's Duration to the answer's headers, as Call
 // says, and not through that read.
 func TestACountedCallIsTimedToItsAnswersHeadersOverAReceiptLayer(t *testing.T) {
-	counter := NewCounter()
-	calls := recording(counter)
-	const bodyRead = 300 * time.Millisecond
-	network := roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
+	synctest.Test(t, func(t *testing.T) {
+		counter := NewCounter()
+		calls := recording(counter)
+		const headers = 20 * time.Millisecond
+		network := roundTripFunc(func(*http.Request) (*http.Response, error) {
+			time.Sleep(headers)
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
+		})
+		receipts := counter.ReceiptTransport(network)
+		reading := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			response, err := receipts.RoundTrip(request)
+			time.Sleep(300 * time.Millisecond)
+			return response, err
+		})
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.invalid/repos/acme/widgets", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := counter.CountingTransport("", reading).RoundTrip(request); err != nil {
+			t.Fatal(err)
+		}
+		if len(calls.calls) != 1 || calls.calls[0].Duration != headers {
+			t.Fatalf("recorded %+v, want one call timed to the %v header arrival", calls.calls, headers)
+		}
 	})
-	receipts := counter.ReceiptTransport(network)
-	reading := roundTripFunc(func(request *http.Request) (*http.Response, error) {
-		response, err := receipts.RoundTrip(request)
-		time.Sleep(bodyRead)
-		return response, err
-	})
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.invalid/repos/acme/widgets", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := counter.CountingTransport(reading).RoundTrip(request); err != nil {
-		t.Fatal(err)
-	}
-	calls.mu.Lock()
-	defer calls.mu.Unlock()
-	if len(calls.calls) != 1 || calls.calls[0].Duration >= bodyRead {
-		t.Fatalf("recorded %+v, want one call timed to its headers, under the %v body read", calls.calls, bodyRead)
-	}
 }
 
 // A call a closed receipt stream refuses never reaches GitHub, so the counter counts nothing of it
@@ -275,7 +277,7 @@ func TestACallAClosedReceiptStreamRefusesIsNoCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := counter.Transport(network).RoundTrip(request); !errors.Is(err, errReceiptStreamClosed) || sent {
+	if _, err := counter.Transport("", network).RoundTrip(request); !errors.Is(err, errReceiptStreamClosed) || sent {
 		t.Fatalf("a call after the stream closed: err = %v, sent = %v, want errReceiptStreamClosed and nothing sent", err, sent)
 	}
 	calls.wantCalls(t, "a call the closed stream refused")
@@ -303,7 +305,7 @@ func TestAnAnswerNamingAnotherResourceIsCountedUnderIt(t *testing.T) {
 	counter := NewCounter()
 	counter.Register("ghs_first", "101")
 	calls := recording(counter)
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 
 	call(t, client, server.URL+"/search/issues?q=is%3Apr", "Bearer ghs_first", "outbox")
 	call(t, client, server.URL+"/meta", "Bearer ghs_first", "outbox")
@@ -317,7 +319,7 @@ func TestAnAnswerNamingAnotherResourceIsCountedUnderIt(t *testing.T) {
 	call(t, client, unavailable+"/repos/acme/widgets", "Bearer ghs_first", "api")
 
 	refused := errors.New("dial tcp: connection refused")
-	broken := &http.Client{Transport: counter.Transport(roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, refused }))}
+	broken := &http.Client{Transport: counter.Transport(server.URL, roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, refused }))}
 	for _, path := range []string{"/repos/acme/widgets", "/rate_limit"} {
 		request, err := http.NewRequestWithContext(WithCaller(context.Background(), "ci_reconcile"), http.MethodGet, server.URL+path, nil)
 		if err != nil {
@@ -333,12 +335,12 @@ func TestAnAnswerNamingAnotherResourceIsCountedUnderIt(t *testing.T) {
 	}
 
 	calls.wantCalls(t, "every call but GET /rate_limit and the 304",
-		Call{Installation: "101", Resource: "search", Caller: "outbox", StatusClass: "2xx"},
-		Call{Installation: "101", Resource: None, Caller: "outbox", StatusClass: "2xx"},
-		Call{Installation: None, Resource: Core, Caller: "api", StatusClass: "2xx"},
-		Call{Installation: None, Resource: Core, Caller: "api", StatusClass: "2xx"},
-		Call{Installation: "101", Resource: Core, Caller: "api", StatusClass: "4xx"},
-		Call{Installation: "101", Resource: None, Caller: "api", StatusClass: "5xx"},
+		Call{Installation: "101", Resource: "search", Caller: "outbox", StatusClass: "2xx", Status: http.StatusOK},
+		Call{Installation: "101", Resource: None, Caller: "outbox", StatusClass: "2xx", Status: http.StatusOK},
+		Call{Installation: None, Resource: Core, Caller: "api", StatusClass: "2xx", Status: http.StatusOK},
+		Call{Installation: None, Resource: Core, Caller: "api", StatusClass: "2xx", Status: http.StatusOK},
+		Call{Installation: "101", Resource: Core, Caller: "api", StatusClass: "4xx", Status: http.StatusNotFound},
+		Call{Installation: "101", Resource: None, Caller: "api", StatusClass: "5xx", Status: http.StatusBadGateway},
 		Call{Installation: "101", Resource: None, Caller: "ci_reconcile", StatusClass: StatusError},
 	)
 	core, graphql := counter.Own("101")

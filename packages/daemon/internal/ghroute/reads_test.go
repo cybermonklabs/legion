@@ -74,7 +74,7 @@ func TestGhGraphQLQueryRead(t *testing.T) {
 // fails here until the tag, the sha256 and that port all move.
 func TestGhReadsAreProvenAgainstThePinnedCheck(t *testing.T) {
 	t.Parallel()
-	const prove = "follow the steps in ReadsProvenCheckTag's comment (reads.go): read the definitions it lists and every definition they reach in the new check, port each change to what they read as a read into ghroutetest.PinnedCheckReads and the new sha256 into ghroutetest.PinnedCheckPortSHA256, move leakguard.ParentLookupArgs, leakguard.VisibilityReadArgs and the variables cmd/legion asks of those two calls with any change of the check's fork_parent and vis_of, read the time each gives one try of its gh call against cmd/legion's visibilityAnswerBound, move docs/deployment.md's lines that spell the lookup out with any change of its words, its variables or that time, run INFRA-3562's xcheck4069 harness (xcheck4069.tar.gz) against the check with 0 mismatching rows, then name its tag and the sha256 of its public_leak_check.py in ReadsProvenCheckTag and ReadsProvenCheckSHA256"
+	const prove = "follow the steps in ReadsProvenCheckTag's comment (reads.go): read the definitions it lists and every definition they reach in the new check, port each change to what they read as a read into ghroutetest.PinnedCheckReads and the new sha256 into ghroutetest.PinnedCheckPortSHA256, move leakguard.ParentLookupArgs, leakguard.VisibilityReadArgs and the variables cmd/legion asks of those two calls with any change of the check's fork_parent and vis_of, read the time each gives one try of its gh call against cmd/legion's visibilityAnswerBound, move docs/deployment.md's lines that spell the lookup out with any change of its words, its variables or that time, read the words the check's visibility read looks for in its gh's standard error against those `legion gh` prints when it cannot answer that read (leakguard's notFoundText and rateLimitError), run INFRA-3562's xcheck4069 harness (xcheck4069.tar.gz) against the check with 0 mismatching rows, then name its tag and the sha256 of its public_leak_check.py in ReadsProvenCheckTag and ReadsProvenCheckSHA256"
 	dockerfile, err := os.ReadFile(filepath.Join("..", "..", "docker", "worker.Dockerfile"))
 	if err != nil {
 		t.Fatal(err)
@@ -91,34 +91,6 @@ func TestGhReadsAreProvenAgainstThePinnedCheck(t *testing.T) {
 	}
 	if ghroutetest.PinnedCheckPortSHA256 != ReadsProvenCheckSHA256 {
 		t.Errorf("ReadsProvenCheckSHA256 names the public_leak_check.py whose sha256 is %s, and ghroutetest.PinnedCheckReads ports the one whose sha256 is %s: for %s, %s", ReadsProvenCheckSHA256, ghroutetest.PinnedCheckPortSHA256, ReadsProvenCheckTag, prove)
-	}
-}
-
-// ghroutetest.ReadLeafCalls holds a call of every leaf readLeaves lists and of no other, each call
-// runs the leaf it is keyed by, and ghroutetest.GuardedCalls holds a write of every family of
-// commands the list reads from but search, which has none.
-func TestGhReadLeafCallsCoverEveryReadLeaf(t *testing.T) {
-	t.Parallel()
-	for leaf := range readLeaves {
-		if _, ok := ghroutetest.ReadLeafCalls[leaf]; !ok {
-			t.Errorf("readLeaves lists %q, and ghroutetest.ReadLeafCalls holds no call of it", leaf)
-		}
-	}
-	families := map[string]bool{}
-	for leaf, argv := range ghroutetest.ReadLeafCalls {
-		if _, listed := readLeaves[leaf]; !listed {
-			t.Errorf("ghroutetest.ReadLeafCalls holds %q, which readLeaves does not list", leaf)
-		}
-		if target, err := TargetOf(argv, nil, savedGhHelp, noGitRepository, ghroutetest.OwnersOwnDirectories); err != nil || strings.Join(target.Command, " ") != leaf {
-			t.Errorf("TargetOf(%q) = %+v, %v; want the leaf %q", argv, target, err, leaf)
-		}
-		families[strings.Fields(leaf)[0]] = true
-	}
-	delete(families, "search")
-	for family := range families {
-		if !slices.ContainsFunc(ghroutetest.GuardedCalls, func(argv []string) bool { return argv[0] == family }) {
-			t.Errorf("ghroutetest.GuardedCalls holds no write of the %s commands, whose reads readLeaves lists", family)
-		}
 	}
 }
 

@@ -48,9 +48,13 @@ type projectionStore struct {
 	// a worker of it, which is a returning issue's place in the waiting line. The three are what
 	// record.ReadLineFacts reads for the line.
 	lifecycles []string
-	gates      map[string]map[record.DesignStep]record.DesignGate
-	owed       []record.OwedStart
-	rank       record.RankState
+	// heldLifecycles is every other lifecycle row a test gives, by tree, served as it stands: a
+	// tree the operator opened (treelifecycle.AuthorityOperator), or a workflow tree whose cleanup
+	// is reserved. A tree both name reads the row given here.
+	heldLifecycles map[string]treelifecycle.Lifecycle
+	gates          map[string]map[record.DesignStep]record.DesignGate
+	owed           []record.OwedStart
+	rank           record.RankState
 	// assignments is every experiment answer the store holds, by the key of the unit it covers,
 	// in experiment order, as record.Store.Assignments answers them.
 	assignments map[string][]record.Assignment
@@ -90,6 +94,12 @@ func (s projectionStore) TreeLifecycles(_ context.Context, _ pgx.Tx, project str
 	for _, tree := range s.lifecycles {
 		if slices.Contains(trees, tree) {
 			open[tree] = treelifecycle.Lifecycle{Project: project, Tree: tree, Epoch: 1, Authority: treelifecycle.AuthorityWorkflow}
+		}
+	}
+	for tree, lifecycle := range s.heldLifecycles {
+		if slices.Contains(trees, tree) {
+			lifecycle.Project, lifecycle.Tree = project, tree
+			open[tree] = lifecycle
 		}
 	}
 	return open, nil
@@ -214,6 +224,10 @@ func (s projectionStore) DispatchChildren(_ context.Context, _ pgx.Tx, parents [
 	}
 	return children, nil
 }
+
+// BlockerMergesEnabled is false, as for a project that keeps merge-ended waits off: the line and
+// the children-first judgement then read the mirror's status alone.
+func (projectionStore) BlockerMergesEnabled() bool { return false }
 
 // IssuesOf is the record of each of keys this store holds, as the real store reads them by
 // primary key: the children-first judgement reads the record of every child it judges, which
@@ -414,6 +428,92 @@ func TestProjectShowsOperatorSpawnedClaimsWithoutRecordIssue(t *testing.T) {
 	// state-operator-claim fixture.
 	if view.Phase != api.Unrecorded || view.Status != string(api.Unrecorded) {
 		t.Fatalf("operator-spawned issue = phase %q status %q, want both %q", view.Phase, view.Status, api.Unrecorded)
+	}
+}
+
+func TestProjectListsEveryClaimOfARole(t *testing.T) {
+	const issue = "LEGION-209"
+	for _, multiple := range []bool{false, true} {
+		name := "one claim"
+		if multiple {
+			name = "two claims"
+		}
+		t.Run(name, func(t *testing.T) {
+			claims := []supervise.Claim{
+				{Token: "legion-legion-legion-209-implementer", Issue: issue, Role: claim.RoleImplementer, State: supervise.StateReady, Session: "first"},
+			}
+			if multiple {
+				claims = append(claims, supervise.Claim{
+					Token: "legion-legion-legion-209-implementer-2", Issue: issue, Role: claim.RoleImplementer,
+					State: supervise.StateWorking, Session: "second",
+				})
+			}
+			state, err := Project(context.Background(), Inputs{Store: projectionStore{}, Project: "LEGION", Claims: claims, Now: projectedAt})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := json.Marshal(state.Issues[issue])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wire struct {
+				Claims map[string]struct {
+					Role  string `json:"role"`
+					Claim struct {
+						Session string `json:"session"`
+					} `json:"claim"`
+				} `json:"claims"`
+			}
+			if err := json.Unmarshal(body, &wire); err != nil {
+				t.Fatal(err)
+			}
+			if len(wire.Claims) != len(claims) {
+				t.Fatalf("claims = %s, want all %d claims", body, len(claims))
+			}
+			for _, c := range claims {
+				got := wire.Claims[string(c.Token)]
+				if got.Role != string(c.Role) || got.Claim.Session != c.Session {
+					t.Errorf("claim %s = %+v, want role %s and session %s", c.Token, got, c.Role, c.Session)
+				}
+			}
+		})
+	}
+}
+
+func TestOnlyFullStateProjectsClaimsByToken(t *testing.T) {
+	const issue = "LEGION-209"
+	const other = "LEGION-210"
+	claims := []supervise.Claim{
+		{Token: "legion-legion-legion-209-implementer", Issue: issue, Role: claim.RoleImplementer, State: supervise.StateReady, Session: "first"},
+		{Token: "legion-legion-legion-209-implementer-2", Issue: issue, Role: claim.RoleImplementer, State: supervise.StateWorking, Session: "second"},
+		{Token: "legion-legion-legion-210-implementer", Issue: other, Role: claim.RoleImplementer, State: supervise.StateReady, Session: "other"},
+	}
+	store := projectionStore{issues: []record.Issue{treeRoot(issue, "in_progress", phase.Implementing)}}
+	observed, err := Observe(t.Context(), ObservedInputs{Store: store, Project: "LEGION", Claims: claims, Now: projectedAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, ok := observed.Issues[issue]
+	if !ok || view.Workers[claim.RoleImplementer].Claim.Session == "" {
+		t.Fatalf("observed state of %s has no implementer: %+v", issue, view.Workers)
+	}
+	if view.Claims != nil {
+		t.Errorf("observed state built claims by token: %+v", view.Claims)
+	}
+
+	full, err := Project(t.Context(), Inputs{Store: store, Project: "LEGION", Issue: issue, Claims: claims, Now: projectedAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, ok = full.Issues[issue]
+	if !ok || len(full.Issues) != 1 || len(view.Claims) != 2 {
+		t.Fatalf("state scoped to %s has %d issues and %d claims for it, want 1 issue and 2 claims", issue, len(full.Issues), len(view.Claims))
+	}
+	for _, c := range claims[:2] {
+		got := view.Claims[c.Token]
+		if got.Role != c.Role || got.Claim.Session != c.Session || got.Claim.State != string(c.State) {
+			t.Errorf("claim %s = %+v, want role %s, session %s and state %s", c.Token, got, c.Role, c.Session, c.State)
+		}
 	}
 }
 
@@ -1691,7 +1791,7 @@ func TestAnIssueWithNoPlanRowsServesTheWaitOfThePhaseItStandsIn(t *testing.T) {
 }
 
 // The served issue names each start whose row waits because the issue's pod was built before the
-// deployment defined its role, by the role of its step and the token of the claim it starts: such a
+// issue's plan named its role, by the role of its step and the token of the claim it starts: such a
 // start has no claim to show among `workers`, and its row waits on its backoff, which no other part
 // of the state lists. An issue with no such start names none, and its JSON holds no such key.
 func TestTheServedIssueNamesTheStartThatWaitsForItsPod(t *testing.T) {

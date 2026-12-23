@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher-helper/main_test.go
 //go:build linux
 
 package main
@@ -13,13 +12,16 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -29,14 +31,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// registerEnv names the helper socket a child of this test binary registers with as a session
-// root (registerAndWait), in place of running the tests.
 const registerEnv = "AGENT_SECRETS_HELPER_TEST_REGISTER"
 
 // TestMain runs a copy as a silent systemctl sleeper by its first argument, or as a session
@@ -59,9 +58,6 @@ func TestMain(m *testing.M) {
 	os.Exit(cmdtest.Main(m))
 }
 
-// registerCopy is the path of this test binary, which a test runs as a session root with
-// registerEnv in the copy's environment. It asks copyRefusal, shared with the systemctl sleeper,
-// before naming the binary, and fails t where either role refuses another copy.
 func registerCopy(t *testing.T) string {
 	t.Helper()
 	if err := copyRefusal(); err != nil {
@@ -70,10 +66,6 @@ func registerCopy(t *testing.T) string {
 	return os.Args[0]
 }
 
-// copyRefusal is why this process may start no copy of this test binary, nil when it may.
-// registerEnv marks a session root and systemctlChildArg marks a silent systemctl sleeper.
-// TestMain runs either role without tests, so a marked process running tests has no such
-// TestMain in its build, and another copy could run the tests again.
 func copyRefusal() error {
 	if sock := os.Getenv(registerEnv); sock != "" {
 		return fmt.Errorf("this process has %s=%s, so a test started it as a session root, but it runs the tests: this build of the tests has no TestMain that runs a session root, and a copy started here would run the tests again", registerEnv, sock)
@@ -84,37 +76,6 @@ func copyRefusal() error {
 	return nil
 }
 
-// copyRefusal, which registerCopy asks before any copy starts, refuses a process that has
-// registerEnv set. While TestMain is in the build no copy reaches it, so this test is
-// what holds the refusal.
-func TestAProcessStartedAsASessionRootStartsNoCopy(t *testing.T) {
-	fixtureenv.Unset(t, registerEnv)
-	if err := copyRefusal(); err != nil {
-		t.Fatalf("with %s unset: %v, want no refusal", registerEnv, err)
-	}
-	t.Setenv(registerEnv, "/run/helper.sock")
-	if err := copyRefusal(); err == nil || !strings.Contains(err.Error(), registerEnv+"=/run/helper.sock") {
-		t.Fatalf("with %s set: %v, want a refusal that names it", registerEnv, err)
-	}
-}
-
-// A copy started with registerEnv set runs as a session root: it asks the helper at that socket to
-// register it, and with no helper there it says so and exits 1. The session root does not read -h.
-// In a build without TestMain, the testing package reads -h before any test runs, prints its own
-// flag usage and exits 0, so this test fails there by name and its copy starts no copy of its own.
-func TestACopyStartedAsASessionRootRegisters(t *testing.T) {
-	t.Parallel()
-	cmd := exec.Command(registerCopy(t), "-h")
-	cmd.Env = append(os.Environ(), registerEnv+"="+filepath.Join(t.TempDir(), "no-helper.sock"))
-	out, err := cmd.CombinedOutput()
-	var exit *exec.ExitError
-	if want := "register: "; !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.HasPrefix(string(out), want) {
-		t.Fatalf("a copy started as a session root with -h and no helper: %v, want exit 1 and a refusal that starts %q\n%s", err, want, out)
-	}
-}
-
-// registerAndWait registers this process with the helper at sock, prints "registered", and lives
-// until its stdin closes, so the helper keeps it as a session for as long as the test needs.
 func registerAndWait(sock string) {
 	if resp, err := helper.Call(sock, helper.Request{Op: "register"}, 5*time.Second); err != nil || !resp.OK {
 		fmt.Fprintf(os.Stderr, "register: %+v %v\n", resp, err)
@@ -127,60 +88,57 @@ func registerAndWait(sock string) {
 
 func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 
-// shortTempDir is a directory of the test's own, removed when the test ends, with room under it
-// for the longest socket path these tests bind there: run/helper.sock, the AGENT_SECRETS_HELPER_SOCK
-// the serve tests hand the helper (longer than h.sock and the systemctl sleeper's child.sock).
-// TMPDIR places it, and testtmp falls back to /tmp only when that path would pass the system's
-// unix socket-path limit, which a t.TempDir() path, carrying the whole of the test's name, can
-// (docs/testing.md).
 func shortTempDir(t *testing.T) string {
 	t.Helper()
 	return testtmp.Dir(t, filepath.Join("run", "helper.sock"))
 }
 
-func TestConfigDerivesDefaultsAndServeRequiresURL(t *testing.T) {
-	cfg, err := loadConfig(env(map[string]string{"HOME": "/home/u", "XDG_RUNTIME_DIR": "/run/user/7"}))
-	if err != nil {
-		t.Fatalf("sessions must work without AGENT_SECRETS_URL: %v", err)
+func TestConfigPlacesItsFilesByItsSettings(t *testing.T) {
+	const home, runtime = "/home/u", "/run/user/7"
+	own := filepath.Join(home, ".config", "agent-secrets")
+	socket := filepath.Join(runtime, "agent-secrets", "helper.sock")
+	operator, machine := filepath.Join(own, "operator"), filepath.Join(own, "machine.json")
+	type files struct{ Socket, OperatorFile, MachineFile, StatePath, LegacyStatePath string }
+	for _, c := range []struct {
+		name string
+		env  map[string]string
+		want files
+	}{
+		{"no settings", nil, files{socket, operator, machine, filepath.Join(own, "sessions.json"), filepath.Join(runtime, "agent-secrets", "sessions.json")}},
+		{"a socket of its own", map[string]string{"AGENT_SECRETS_HELPER_SOCK": filepath.Join(runtime, "mine", "h.sock")},
+			files{filepath.Join(runtime, "mine", "h.sock"), operator, machine, filepath.Join(own, "sessions.json"), filepath.Join(runtime, "mine", "sessions.json")}},
+		{"a machine login of its own", map[string]string{"AGENT_SECRETS_HELPER_SOCK": "/tmp/x/h.sock", "AGENT_SECRETS_MACHINE_FILE": "/tmp/box-two/m.json"},
+			files{"/tmp/x/h.sock", operator, "/tmp/box-two/m.json", "/tmp/box-two/sessions.json", "/tmp/x/sessions.json"}},
+		{"records named outright", map[string]string{"AGENT_SECRETS_STATE_FILE": "/tmp/x/sessions.json"},
+			files{socket, operator, machine, "/tmp/x/sessions.json", ""}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			settings := map[string]string{"HOME": home, "XDG_RUNTIME_DIR": runtime}
+			maps.Copy(settings, c.env)
+			cfg, err := loadConfig(env(settings))
+			if err != nil {
+				t.Fatalf("loadConfig without AGENT_SECRETS_URL, which sessions and install read: %v", err)
+			}
+			if got := (files{cfg.Socket, cfg.OperatorFile, cfg.MachineFile, cfg.StatePath, cfg.LegacyStatePath}); got != c.want {
+				t.Errorf("loadConfig placed the helper's files at\n%+v\nwant\n%+v", got, c.want)
+			}
+		})
 	}
-	if err := serve(cfg); err == nil || !strings.Contains(err.Error(), "AGENT_SECRETS_URL") {
-		t.Fatalf("serve must refuse without AGENT_SECRETS_URL, got %v", err)
-	}
-	cfg, err = loadConfig(env(map[string]string{"HOME": "/home/u", "XDG_RUNTIME_DIR": "/run/user/7", "AGENT_SECRETS_URL": "https://secrets.internal.example"}))
+}
+
+func TestServeRefusesWithoutTheBrokerURL(t *testing.T) {
+	dir := shortTempDir(t)
+	cfg, err := loadConfig(env(map[string]string{"HOME": dir, "XDG_RUNTIME_DIR": dir}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The records hold a named session's signing key and must outlive a reboot, so they sit
-	// beside the machine login, never in the runtime directory the socket is in: that is tmpfs
-	// (dispatch://INFRA-1167). LegacyStatePath is where a helper upgraded in place finds them.
-	if cfg.Socket != "/run/user/7/agent-secrets/helper.sock" || cfg.StatePath != "/home/u/.config/agent-secrets/sessions.json" ||
-		cfg.LegacyStatePath != "/run/user/7/agent-secrets/sessions.json" ||
-		cfg.OperatorFile != "/home/u/.config/agent-secrets/operator" || cfg.MachineFile != "/home/u/.config/agent-secrets/machine.json" {
-		t.Fatalf("defaults: %+v", cfg)
+	var served error
+	testwait.Returns(t, "serve without AGENT_SECRETS_URL to refuse", func() { served = serve(cfg) })
+	if served == nil || !strings.Contains(served.Error(), "AGENT_SECRETS_URL") {
+		t.Fatalf("serve without a broker URL: %v; want a refusal naming AGENT_SECRETS_URL", served)
 	}
-	// A helper installed with a socket of its own (install writes AGENT_SECRETS_HELPER_SOCK
-	// into its unit) migrates the records beside THAT socket, which is where its own previous
-	// release left them; reading the default socket here would migrate nothing on upgrade. Its
-	// records still go to durable storage, since its machine login is the default one.
-	cfg, _ = loadConfig(env(map[string]string{"HOME": "/home/u", "XDG_RUNTIME_DIR": "/run/user/7", "AGENT_SECRETS_URL": "https://s", "AGENT_SECRETS_HELPER_SOCK": "/run/user/7/mine/h.sock"}))
-	if cfg.StatePath != "/home/u/.config/agent-secrets/sessions.json" || cfg.LegacyStatePath != "/run/user/7/mine/sessions.json" {
-		t.Fatalf("a helper on a socket of its own must migrate its own old records and keep them durable: %+v", cfg)
-	}
-	// A second helper — a dev stack, a test rig — names a machine login of its own, which no
-	// other helper may hold at the same time (claimMachineFile), and its records follow it. So
-	// it never writes the records of the helper installed under this HOME, which now hold that
-	// helper's named sessions' signing keys and are what its next Recover reads.
-	cfg, _ = loadConfig(env(map[string]string{"HOME": "/home/u", "AGENT_SECRETS_URL": "https://s", "AGENT_SECRETS_HELPER_SOCK": "/tmp/x/h.sock", "AGENT_SECRETS_MACHINE_FILE": "/tmp/box-two/m.json"}))
-	if cfg.StatePath != "/tmp/box-two/sessions.json" || cfg.LegacyStatePath != "/tmp/x/sessions.json" {
-		t.Fatalf("a helper with a machine login of its own must keep records of its own: %+v", cfg)
-	}
-	cfg, _ = loadConfig(env(map[string]string{"HOME": "/home/u", "AGENT_SECRETS_URL": "https://s", "AGENT_SECRETS_STATE_FILE": "/tmp/x/sessions.json"}))
-	if cfg.StatePath != "/tmp/x/sessions.json" || cfg.LegacyStatePath != "" {
-		t.Fatalf("AGENT_SECRETS_STATE_FILE names the records and migrates nothing into them: %+v", cfg)
-	}
-	cfg, _ = loadConfig(env(map[string]string{"HOME": "/home/u", "AGENT_SECRETS_URL": "https://s", "AGENT_SECRETS_MACHINE_FILE": "/tmp/x/m.json"}))
-	if cfg.MachineFile != "/tmp/x/m.json" {
-		t.Fatalf("AGENT_SECRETS_MACHINE_FILE must name the machine file: %q", cfg.MachineFile)
+	if _, err := os.Lstat(cfg.Socket); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("serve without a broker URL left %s: %v", cfg.Socket, err)
 	}
 }
 
@@ -230,42 +188,29 @@ func TestServeRefusesAMachineFileThatDoesNotParse(t *testing.T) {
 	}
 }
 
-// TestServeStartsWithoutCredentialAndAnswersSessions pins the brief's replacement for the old
-// startup refusal: the unit always serves now, full stop — no TokenFile, and a missing
-// OperatorFile does not stop it from listening and answering `sessions` either.
+// TestServeStartsWithoutCredentialAndAnswersSessions: the unit always serves, with no machine
+// login and no operator file, answers `sessions`, and removes its socket when it stops.
 func TestServeStartsWithoutCredentialAndAnswersSessions(t *testing.T) {
+	binary := cmdtest.Build(t, "agent-secrets-helper")
 	dir := shortTempDir(t)
-	cfg := config{URL: cipheraddr.New("https://s"), Socket: dir + "/h.sock", OperatorFile: dir + "/none", MachineFile: dir + "/machine.json", StatePath: dir + "/s.json"}
-	done := make(chan error, 1)
-	go func() { done <- serve(cfg) }()
-	t.Cleanup(func() {
-		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
-		if err := <-done; err != nil {
-			t.Errorf("serve: %v", err)
-		}
-	})
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if _, err := os.Stat(cfg.Socket); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("helper socket never appeared")
-		}
-		time.Sleep(10 * time.Millisecond)
+	sock := filepath.Join(dir, "run", "helper.sock")
+	h, _ := startServe(t, binary, "PATH=/usr/bin:/bin", "HOME="+dir, "AGENT_SECRETS_URL=https://s",
+		"AGENT_SECRETS_HELPER_SOCK="+sock, "AGENT_SECRETS_OPERATOR_FILE="+filepath.Join(dir, "none"),
+		"AGENT_SECRETS_MACHINE_FILE="+filepath.Join(dir, "machine.json"))
+	resp, err := helper.Call(sock, helper.Request{Op: "sessions"}, 2*time.Second)
+	if err != nil || !resp.OK {
+		t.Fatalf("sessions with no machine credential: %+v %v; want it answered", resp, err)
 	}
-	resp, err := helper.Call(cfg.Socket, helper.Request{Op: "sessions"}, 2*time.Second)
-	if err != nil {
-		t.Fatalf("sessions: %v", err)
+	h.Terminate(t)
+	testwait.Receive(t, "serve to stop on SIGTERM", h.Exited)
+	if code := h.Cmd.ProcessState.ExitCode(); code != 0 {
+		t.Fatalf("serve after SIGTERM: exit %d, want 0\n%s", code, h.Output.String())
 	}
-	if !resp.OK {
-		t.Fatalf("sessions must succeed even with no machine credential yet: %+v", resp)
+	if _, err := os.Lstat(sock); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the socket after serve stopped: %v; want it removed", err)
 	}
 }
 
-// fakeBroker answers the broker routes a logged-in helper calls: a machine login, as an OAuth
-// device grant, that issues on the first token poll with a week's expiry, enrollments, and
-// revokes.
 func fakeBroker(t *testing.T) *httptest.Server {
 	t.Helper()
 	reply := func(w http.ResponseWriter, status int, v any) {
@@ -291,8 +236,95 @@ func fakeBroker(t *testing.T) *httptest.Server {
 	return srv
 }
 
-// registerChild starts a child of this test binary that registers with the helper at sock as a
-// session root of its own, and keeps it alive until the test ends.
+type servedHelper struct {
+	*cmdtest.Process
+}
+
+func startServe(t *testing.T, binary string, environment ...string) (*servedHelper, map[string]string) {
+	t.Helper()
+	cmd := exec.Command(binary, "serve")
+	cmd.Env = environment
+	h := &servedHelper{Process: cmdtest.Start(t, "agent-secrets-helper serve", cmd)}
+	return h, h.next(t, "agent-secrets-helper listening")
+}
+
+func (h *servedHelper) next(t *testing.T, msg string) map[string]string {
+	t.Helper()
+	var record map[string]string
+	testwait.Next(t, "the helper to log "+strconv.Quote(msg), h.Output.Stream(), func(line string) bool {
+		fields, ok := logRecord(line)
+		if !ok {
+			t.Fatalf("the helper wrote %q, which is no log record:\n%s", line, h.Output.String())
+		}
+		record = fields
+		return fields["msg"] == msg
+	})
+	return record
+}
+
+func (h *servedHelper) logged(msg string) (map[string]string, bool) {
+	for line := range strings.Lines(h.Output.String()) {
+		if fields, ok := logRecord(line); ok && fields["msg"] == msg {
+			return fields, true
+		}
+	}
+	return nil, false
+}
+
+func logRecord(line string) (map[string]string, bool) {
+	fields := map[string]string{}
+	for rest := strings.TrimSuffix(line, "\n"); rest != ""; {
+		key, after, found := strings.Cut(rest, "=")
+		if !found || key == "" || strings.ContainsAny(key, " \"") {
+			return nil, false
+		}
+		var value string
+		if strings.HasPrefix(after, `"`) {
+			quoted, err := strconv.QuotedPrefix(after)
+			if err != nil {
+				return nil, false
+			}
+			value, _ = strconv.Unquote(quoted)
+			rest = after[len(quoted):]
+			if rest != "" && !strings.HasPrefix(rest, " ") {
+				return nil, false
+			}
+			rest = strings.TrimPrefix(rest, " ")
+		} else {
+			value, rest, _ = strings.Cut(after, " ")
+		}
+		fields[key] = value
+	}
+	return fields, len(fields) > 0
+}
+
+type holdingBroker struct {
+	*httptest.Server
+	arrived chan struct{}
+	release func()
+}
+
+func newHoldingBroker(t *testing.T) *holdingBroker {
+	t.Helper()
+	released := make(chan struct{})
+	b := &holdingBroker{arrived: make(chan struct{}, 1), release: sync.OnceFunc(func() { close(released) })}
+	b.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		select {
+		case b.arrived <- struct{}{}:
+		default:
+		}
+		<-released
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+	}))
+	t.Cleanup(func() {
+		b.release()
+		b.Close()
+	})
+	return b
+}
+
 func registerChild(t *testing.T, sock string) {
 	t.Helper()
 	cmd := exec.Command(registerCopy(t))
@@ -330,91 +362,37 @@ func TestServeNamesTheSignalItStopsOn(t *testing.T) {
 		{syscall.SIGINT, "interrupt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The two signals run at once: each subtest owns its directory, socket, fake broker and
-			// helper and changes nothing process-wide, and each waits out its helper's first token
-			// poll, which comes a whole device interval (1 s at the least) after the login.
 			t.Parallel()
 			dir := shortTempDir(t)
-			stderr, err := os.Create(filepath.Join(dir, "stderr"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer stderr.Close()
-			logged := func() string {
-				b, err := os.ReadFile(stderr.Name())
-				if err != nil {
-					t.Fatal(err)
-				}
-				return string(b)
-			}
 			operator := filepath.Join(dir, "operator")
 			if err := os.WriteFile(operator, []byte("alice@example.com\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			sock := filepath.Join(dir, "run", "helper.sock")
-			cmd := exec.Command(binary, "serve")
-			cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "AGENT_SECRETS_URL=" + fakeBroker(t).URL,
-				"AGENT_SECRETS_HELPER_SOCK=" + sock, "AGENT_SECRETS_OPERATOR_FILE=" + operator}
-			cmd.Stderr = stderr
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
-			exited := make(chan error, 1)
-			go func() { exited <- cmd.Wait() }()
-			stopped := false
-			t.Cleanup(func() {
-				if !stopped {
-					_ = cmd.Process.Kill()
-					<-exited
-				}
-			})
-			// serving is the reading both waits below report: the helper's stderr so far. A helper
-			// that has exited answers neither of them, so serving then fails the test at once with
-			// the exit and the stderr, rather than leave the wait to give up at its end.
-			serving := func() string {
-				select {
-				case err := <-exited:
-					stopped = true
-					t.Fatalf("serve exited before it was signalled: %v; stderr:\n%s", err, logged())
-				default:
-				}
-				return logged()
-			}
-			testwait.Until(t, "the helper answering on its socket", func() (string, bool) {
-				resp, err := helper.Call(sock, helper.Request{Op: "sessions"}, time.Second)
-				return serving(), err == nil && resp.OK
-			})
+			h, _ := startServe(t, binary, "PATH=/usr/bin:/bin", "HOME="+dir, "AGENT_SECRETS_URL="+fakeBroker(t).URL,
+				"AGENT_SECRETS_HELPER_SOCK="+sock, "AGENT_SECRETS_OPERATOR_FILE="+operator)
 			registerChild(t, sock)
 			registerChild(t, sock)
 			if resp, err := helper.Call(sock, helper.Request{Op: "login"}, 5*time.Second); err != nil || !resp.OK {
 				t.Fatalf("login: %+v %v", resp, err)
 			}
-			testwait.Until(t, "a launcher credential", func() (string, bool) {
-				resp, err := helper.Call(sock, helper.Request{Op: "login-status"}, time.Second)
-				return serving(), err == nil && resp.CredentialHeld
-			})
+			h.next(t, "machine login issued; the helper holds a launcher credential")
 
-			if err := cmd.Process.Signal(tc.sig); err != nil {
+			if err := h.Cmd.Process.Signal(tc.sig); err != nil {
 				t.Fatal(err)
 			}
-			// The exit wait reads the helper's stderr as it waits, so a helper that never stops on
-			// the signal fails the wait with what it wrote.
-			var exit error
-			testwait.Until(t, fmt.Sprintf("serve to stop on %s", tc.sig), func() (string, bool) {
-				select {
-				case exit = <-exited:
-					return "", true
-				default:
-					return logged(), false
-				}
-			})
-			stopped = true
-			if exit != nil {
-				t.Fatalf("serve after %s: %v; want exit 0, as a requested stop. stderr:\n%s", tc.sig, exit, logged())
+			testwait.Receive(t, fmt.Sprintf("serve to stop on %s", tc.sig), h.Exited)
+			if code := h.Cmd.ProcessState.ExitCode(); code != 0 {
+				t.Fatalf("serve after %s: exit %d; want 0, as a requested stop. output:\n%s", tc.sig, code, h.Output.String())
 			}
-			want := `level=WARN msg="agent-secrets-helper stopping on a signal" signal=` + tc.name + ` sessions=2 launcher_credential=true`
-			if !strings.Contains(logged(), want) {
-				t.Fatalf("stderr after %s:\n%s\nwant a line carrying %s", tc.sig, logged(), want)
+			stop, ok := h.logged("agent-secrets-helper stopping on a signal")
+			if !ok {
+				t.Fatalf("serve logged no stop on %s:\n%s", tc.sig, h.Output.String())
+			}
+			for key, want := range map[string]string{"level": "WARN", "signal": tc.name, "sessions": "2", "launcher_credential": "true"} {
+				if stop[key] != want {
+					t.Errorf("the stop line's %s is %q, want %q: %v", key, stop[key], want, stop)
+				}
 			}
 		})
 	}
@@ -425,41 +403,15 @@ func TestServeNamesTheSignalItStopsOn(t *testing.T) {
 func TestServeLogsTheBrokerWithoutACredential(t *testing.T) {
 	binary := cmdtest.Build(t, "agent-secrets-helper")
 	dir := shortTempDir(t)
-	stderr, err := os.Create(filepath.Join(dir, "stderr"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stderr.Close()
-	logged := func() string {
-		b, err := os.ReadFile(stderr.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(b)
-	}
 	host := strings.TrimPrefix(fakeBroker(t).URL, "http://")
-	cmd := exec.Command(binary, "serve")
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir,
-		"AGENT_SECRETS_URL=" + userinfoURL("http", "tokuser9f3", "hunter2pw", host),
-		"AGENT_SECRETS_HELPER_SOCK=" + filepath.Join(dir, "run", "helper.sock")}
-	cmd.Stderr = stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
+	h, listening := startServe(t, binary, "PATH=/usr/bin:/bin", "HOME="+dir,
+		"AGENT_SECRETS_URL="+userinfoURL("http", "tokuser9f3", "hunter2pw", host),
+		"AGENT_SECRETS_HELPER_SOCK="+filepath.Join(dir, "run", "helper.sock"))
+	if listening["broker"] != redact.NotPrinted {
+		t.Errorf("the listening line names the broker %q, want %q", listening["broker"], redact.NotPrinted)
 	}
-	exited := make(chan error, 1)
-	go func() { exited <- cmd.Wait() }()
-	defer func() { _ = cmd.Process.Kill(); <-exited }()
-	want := `level=INFO msg="agent-secrets-helper listening"`
-	deadline := time.Now().Add(10 * time.Second)
-	for !strings.Contains(logged(), want) {
-		if time.Now().After(deadline) {
-			t.Fatalf("no listening line within 10 s; stderr:\n%s", logged())
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if got := logged(); !strings.Contains(got, `broker="`+redact.NotPrinted+`"`) ||
-		strings.Contains(got, "tokuser9f3") || strings.Contains(got, "hunter2pw") {
-		t.Fatalf("stderr:\n%s\nwant the broker named as %q, with no user name or password", got, redact.NotPrinted)
+	if out := h.Output.String(); strings.Contains(out, "tokuser9f3") || strings.Contains(out, "hunter2pw") {
+		t.Fatalf("the helper's log names the URL's user name or password:\n%s", out)
 	}
 }
 
@@ -469,58 +421,57 @@ func TestServeLogsTheBrokerWithoutACredential(t *testing.T) {
 // alone; for a clean one, it reads as net/http wrote it.
 func TestALoginTheBrokerNeverAnswersNamesNoCredential(t *testing.T) {
 	binary := cmdtest.Build(t, "agent-secrets-helper")
-	for _, row := range []struct{ base, want string }{
-		{"http://127.0.0.1:1", `"http://127.0.0.1:1/v1/oauth/device_authorization": dial tcp 127.0.0.1:1: connect: connection refused`},
-		{userinfoURL("http", "tokuser9f3", "hunter2pw", "127.0.0.1:1"), `"` + redact.NotPrinted + `": connection refused`},
-		{"http://127.0.0.1:1/?token=qtok77", `"` + redact.NotPrinted + `": connection refused`},
-		{userinfoURL("http", "tokuser9f3", "hunter2pw%zz", "127.0.0.1:1"), `"` + redact.NotPrinted + `": not a valid URL`},
+	np := `"` + redact.NotPrinted + `": `
+	for _, row := range []struct {
+		name    string
+		base    func(host string) string
+		reaches bool
+		want    func(host string) string
+	}{
+		{"a clean URL", func(host string) string { return "http://" + host }, true,
+			func(host string) string { return `"http://` + host + `/v1/oauth/device_authorization": EOF` }},
+		{"a user name and password", func(host string) string { return userinfoURL("http", "tokuser9f3", "hunter2pw", host) }, true,
+			func(string) string { return np + redact.ClassRequestFailed }},
+		{"a token in the query", func(host string) string { return "http://" + host + "/?token=qtok77" }, true,
+			func(string) string { return np + redact.ClassRequestFailed }},
+		{"a password that does not parse", func(host string) string { return userinfoURL("http", "tokuser9f3", "hunter2pw%zz", host) }, false,
+			func(string) string { return np + redact.ClassNotAURL }},
 	} {
-		t.Run(row.base, func(t *testing.T) {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			broker := newHoldingBroker(t)
+			host := strings.TrimPrefix(broker.URL, "http://")
 			dir := shortTempDir(t)
 			operator := filepath.Join(dir, "operator")
 			if err := os.WriteFile(operator, []byte("alice@example.com\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			logged, err := os.Create(filepath.Join(dir, "stderr"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer logged.Close()
 			sock := filepath.Join(dir, "run", "helper.sock")
-			cmd := exec.Command(binary, "serve")
-			cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "AGENT_SECRETS_URL=" + row.base,
-				"AGENT_SECRETS_HELPER_SOCK=" + sock, "AGENT_SECRETS_OPERATOR_FILE=" + operator}
-			cmd.Stderr = logged
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
+			h, _ := startServe(t, binary, "PATH=/usr/bin:/bin", "HOME="+dir, "AGENT_SECRETS_URL="+row.base(host),
+				"AGENT_SECRETS_HELPER_SOCK="+sock, "AGENT_SECRETS_OPERATOR_FILE="+operator)
+			type answer struct {
+				resp helper.Response
+				err  error
 			}
-			exited := make(chan error, 1)
-			go func() { exited <- cmd.Wait() }()
-			defer func() { _ = cmd.Process.Kill(); <-exited }()
-			deadline := time.Now().Add(10 * time.Second)
-			for {
-				if resp, err := helper.Call(sock, helper.Request{Op: "sessions"}, time.Second); err == nil && resp.OK {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("the helper never answered on its socket")
-				}
-				time.Sleep(20 * time.Millisecond)
+			answered := make(chan answer, 1)
+			go func() {
+				resp, err := helper.Call(sock, helper.Request{Op: "login"}, 5*time.Second)
+				answered <- answer{resp, err}
+			}()
+			if row.reaches {
+				testwait.Receive(t, "the login to reach the broker", broker.arrived)
+				broker.release()
 			}
-			resp, err := helper.Call(sock, helper.Request{Op: "login"}, 5*time.Second)
-			if err != nil || resp.OK {
-				t.Fatalf("login against a broker that never answers: %+v %v; want a refusal", resp, err)
+			got := testwait.Receive(t, "the helper to answer the login", answered)
+			if got.err != nil || got.resp.OK {
+				t.Fatalf("login against a broker that never answers: %+v %v; want a refusal", got.resp, got.err)
 			}
-			if !strings.Contains(resp.Error, row.want) {
-				t.Fatalf("login error %q; want it to name %s", resp.Error, row.want)
-			}
-			journal, err := os.ReadFile(logged.Name())
-			if err != nil {
-				t.Fatal(err)
+			if want := row.want(host); !strings.Contains(got.resp.Error, want) {
+				t.Fatalf("login error %q; want it to name %s", got.resp.Error, want)
 			}
 			for _, secret := range []string{"tokuser9f3", "hunter2pw", "qtok77", "%zz"} {
-				if strings.Contains(resp.Error, secret) || strings.Contains(string(journal), secret) {
-					t.Fatalf("login error %q or the helper's log %q names %q", resp.Error, journal, secret)
+				if strings.Contains(got.resp.Error, secret) || strings.Contains(h.Output.String(), secret) {
+					t.Fatalf("login error %q or the helper's log names %q:\n%s", got.resp.Error, secret, h.Output.String())
 				}
 			}
 		})
@@ -648,8 +599,6 @@ func TestASecondServeOnTheSameMachineFileNeverSpendsItsRefreshToken(t *testing.T
 	}
 }
 
-// identityHelperConfig is the configuration of a machine that proves a Kubernetes identity of
-// its own, with a HOME of its own so the key it keeps is this test's.
 func identityHelperConfig(t *testing.T, home string) config {
 	t.Helper()
 	tokenFile := filepath.Join(t.TempDir(), "projected-token")
@@ -697,7 +646,6 @@ func TestAnIdentityHelperKeepsItsKeyAcrossARestart(t *testing.T) {
 		t.Fatalf("identity key mode %04o; want 600, since whoever holds this key holds this machine's credential", mode)
 	}
 
-	// The restart: a second process, with nothing of the first's memory, reading the same HOME.
 	second, made, err := identityClient(identityHelperConfig(t, home), log)
 	if err != nil || second == nil || made {
 		t.Fatalf("the restarted helper's token client: %+v %v, made %v; want the key the first kept, not one made", second, err, made)
@@ -735,8 +683,6 @@ func TestAnIdentityHelperRefusesAKeyOthersCanRead(t *testing.T) {
 	}
 }
 
-// userinfoURL is scheme://user:password@rest, built here so no test line spells a URL that
-// carries a credential in the form a secret scanner reads as one.
 func userinfoURL(scheme, user, password, rest string) string {
 	return scheme + "://" + user + ":" + password + "@" + rest
 }

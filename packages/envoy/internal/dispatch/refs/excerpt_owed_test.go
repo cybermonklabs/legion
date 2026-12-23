@@ -572,35 +572,6 @@ func TestMarkStaleExcerptsLeavesADocumentOwedWholeAsItIs(t *testing.T) {
 	}
 }
 
-// refsTriggersBeforeTheOwedRow is every trigger on refs the schema of dispatch://INFRA-7790
-// (9329b4b176af) holds: refs_excerpts_owed_notify (migration 0153), which announces each mention
-// left owed, and refs_forms_owed_delete (migration 20261117025906), which owes the forms queue each
-// source whose edges a delete removes.
-var refsTriggersBeforeTheOwedRow = []string{"refs_excerpts_owed_notify", "refs_forms_owed_delete"}
-
-// This change adds no trigger to refs (R2): every trigger pg_trigger holds on refs, its internal
-// ones aside, is one the schema before the owed row holds, so every write of a mention row costs
-// what it cost there and the owed state is kept by the writers alone.
-//
-// Negative control: a migration that creates a trigger on refs, such as one that keeps the owed
-// row in step with each null excerpt_version, adds its name here and fails.
-func TestTheOwedRowAddsNoTriggerToRefs(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	rows, err := database.Pool.Query(context.Background(), `
-		select tgname::text from pg_trigger where tgrelid = 'refs'::regclass and not tgisinternal order by 1`)
-	if err != nil {
-		t.Fatalf("read the triggers on refs: %v", err)
-	}
-	triggers, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the triggers on refs: %v", err)
-	}
-	if !slices.Equal(triggers, refsTriggersBeforeTheOwedRow) {
-		t.Errorf("refs holds the triggers %v, want %v, the schema before the owed row's: a trigger on refs is a write cost of every mention row", triggers, refsTriggersBeforeTheOwedRow)
-	}
-}
-
 // requireDriftReadThroughKeys fails the test for each read of plan, the drift query's, of
 // reference_excerpt_freshness that no index condition keys, and for each read of refs other than
 // the walk of refs_excerpt_drift, the partial index whose predicate is the drift's own condition

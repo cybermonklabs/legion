@@ -160,18 +160,6 @@ func installed(w http.ResponseWriter) {
 	fmt.Fprint(w, `[{"id":77,"account":{"login":"acme"}}]`)
 }
 
-// bootsOrExits runs the daemon until it answers /healthz or run returns, and says which.
-func bootsOrExits(t *testing.T, cfg config.Config, tokens appauth.Source, within time.Duration) error {
-	t.Helper()
-	return bootsOrExitsLogging(t, cfg, tokens, within, quietLogger())
-}
-
-// bootsOrExitsLogging is bootsOrExits with the daemon logging to log.
-func bootsOrExitsLogging(t *testing.T, cfg config.Config, tokens appauth.Source, within time.Duration, log *slog.Logger) error {
-	t.Helper()
-	return bootsOrExitsOn(t, cfg, tokens, repositoriesGitHub(t), within, log, nil)
-}
-
 // bootsOn is bootsOrExitsLogging with the daemon's start making its App calls on calls.
 func bootsOn(t *testing.T, cfg config.Config, tokens appauth.Source, calls *appCallBounds, within time.Duration, log *slog.Logger) error {
 	t.Helper()
@@ -385,7 +373,7 @@ func bootAndMintTheReviewSet(t *testing.T) {
 			if record := bootLine(t, logged.String()); record["project"] != cfg.Project || record["one_app_for_both_roles"] != tc.oneApp {
 				t.Errorf("the boot line = %v, want project %s and one_app_for_both_roles %t", record, cfg.Project, tc.oneApp)
 			}
-			if _, err := tokens.Token(context.Background(), appauth.Review, "acme", []string{"legion"}); err != nil {
+			if _, err := tokens.Token(context.Background(), appauth.Review, "acme"); err != nil {
 				t.Fatalf("mint the review role's lease on acme: %v", err)
 			}
 			mu.Lock()
@@ -438,11 +426,11 @@ type refusingMints struct {
 // leaseAskedLine is the message of the line refusingMints writes for each lease it is asked for.
 const leaseAskedLine = "test: the token source was asked for a lease"
 
-func (m *refusingMints) Token(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (m *refusingMints) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	return m.refuse(role, owner)
 }
 
-func (m *refusingMints) ReadToken(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (m *refusingMints) ReadToken(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	return m.refuse(role, owner)
 }
 
@@ -473,9 +461,8 @@ func linesBeforeServing(logged, msg string) []string {
 }
 
 // The boot proves each role App's key with GitHub's App-level read of its installations, GET
-// /app/installations under the App's JWT, once for each App, and mints no token for any owner: a
-// project works in each repository both role Apps reach, so no owner's installation is the boot's
-// to prove. A refusal of that read stops the boot, naming the App; an App with no installation
+// /app/installations under the App's JWT, once for each App, and mints no token for any owner.
+// A refusal of that read stops the boot, naming the App; an App with no installation
 // boots, and one WARN line names it, since an operator may install it once the daemon is up. The
 // token source here refuses every mint, of a write lease or a read lease, and the boot comes up
 // all the same.

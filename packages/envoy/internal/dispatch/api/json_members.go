@@ -63,9 +63,9 @@ func collectDeclaredMembers(t reflect.Type, visit func(name string, field reflec
 	}
 }
 
-// undeclaredMembers is the top-level members of body that value's type does not declare, sorted,
-// and nil when value is no struct or body is no JSON object. encoding/json matches a member to a
-// field ignoring case, so this does too.
+// undeclaredMembers reports top-level names absent from the type, sorted, matching names without
+// case as encoding/json normally does. A custom decoder can ignore a case variant this treats as
+// declared. It returns nil when value is no struct or body is no JSON object.
 func undeclaredMembers(value any, body []byte) []string {
 	declared := membersDeclaredBy(reflect.TypeOf(value))
 	if declared == nil {
@@ -85,9 +85,8 @@ func undeclaredMembers(value any, body []byte) []string {
 	return undeclared
 }
 
-// logUndeclaredMembers logs at debug, with r's route pattern, the top-level members of body that
-// value's type does not declare, so a caller sending a member this build ignores can be found. It
-// does no work while debug logging is off.
+// logUndeclaredMembers logs the names undeclaredMembers detects at debug, with r's route pattern.
+// It does no work while debug logging is off.
 func logUndeclaredMembers(r *http.Request, value any, body []byte) {
 	ctx := r.Context()
 	if !slog.Default().Enabled(ctx, slog.LevelDebug) {

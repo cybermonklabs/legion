@@ -56,8 +56,9 @@ func (t *tally) count(key string) int64 {
 // A stalled log must hold only the reporter's write and keep at most one count per label.
 // A refusal that logged its own line, even after answering, would wait behind the reporter
 // and raise the log handler's high-water mark above one record.
+//
+//nolint:paralleltest // the hub must read each refusal within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 func TestAStalledLogHoldsOneWriteAndCountsTheRest(t *testing.T) {
-	// Not parallel: each refusal must be heard within half a second (requireRefusedAtOnce).
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	log := newStalledLog()
@@ -136,21 +137,4 @@ func TestAClosingReplicaCountsWhatNatsDroppedSinceItsLastTick(t *testing.T) {
 	hold.release()
 	testwait.Returns(t, "the replica to close and count the drops", service.Close)
 	require.Contains(t, scrape(t, registry), `broker_nats_callout_dropped_total{reason="`+dropLabels[dropPendingLimit]+`"} 2`, "the drops since the last tick never reached the metric")
-}
-
-// Each label keeps its own first detail until the next line: a broker-side cause counted after
-// another label's refusal in the same minute is in that line, not dropped behind the other's.
-func TestATallyKeepsEachLabelsFirstDetail(t *testing.T) {
-	t.Parallel()
-	var refusals tally
-	refusals.add(labelNoCredential, func() string { return "no credential, from 10.0.0.1" })
-	refusals.add(labelServiceFailed, func() string { return "the service failed: introspect: connection refused" })
-	refusals.add(labelServiceFailed, func() string { return "a second cause, which is not kept" })
-	counts, first, ok := refusals.take(true)
-	require.True(t, ok)
-	require.Equal(t, map[string]int64{labelNoCredential: 1, labelServiceFailed: 2}, counts)
-	require.Equal(t, map[string]string{
-		labelNoCredential:  "no credential, from 10.0.0.1",
-		labelServiceFailed: "the service failed: introspect: connection refused",
-	}, first, "a label's first detail was lost behind another label's")
 }

@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -53,7 +55,7 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			pool := isolatedOutboxPool(t)
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}
@@ -155,7 +157,7 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 			if err != nil || opened.Epoch != 2 {
 				t.Fatalf("re-admission after the closes = %+v, %v; want the tree's epoch 2 opened", opened, err)
 			}
-			claims, err := st.EveryClaimOfProject(ctx, "legion")
+			claims, err := snapshotClaims(ctx, st, "legion")
 			if err != nil {
 				t.Fatalf("read claims: %v", err)
 			}
@@ -209,7 +211,7 @@ func TestAnOrphansClaimsLeaveTheirOldTreeAndStartInTheirOwn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, TreeEpoch: 1, Issue: child.Key, Role: claim.RolePlanner,
+			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, TreeEpoch: 1, Issue: child.Key, Role: claim.RolePlanner,
 				Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses-planner", SessionFile: "/legion/sessions/planner.jsonl"}, "")
 			if err != nil {
 				t.Fatal(err)
@@ -859,13 +861,15 @@ func TestTheCloseRowsOfOneTreeReleaseItOnce(t *testing.T) {
 	var letGo sync.Once
 	finishFirst := func() {
 		letGo.Do(func() { close(held.letGo) })
-		<-firstDone
+		testwait.Receive(t, "the architect's close to end", firstDone)
 	}
 	t.Cleanup(finishFirst)
 	select {
 	case <-held.held:
 	case <-firstDone:
 		t.Fatalf("the architect's close ended (%v) before it released the tree", firstErr)
+	case <-testwait.Context(t).Done():
+		t.Fatal("the architect's close neither released the tree nor ended within its span")
 	}
 
 	// The tester's close reaches the cleanup while the architect's releases.

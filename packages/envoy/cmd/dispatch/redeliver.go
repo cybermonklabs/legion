@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -61,7 +62,8 @@ func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.App
 		}
 		return redeliver.OpenState(ctx, natsClient.Conn, natsClient.JS(), replicas)
 	}
-	return &redeliver.Sweeper{GitHub: github, Hook: hook, Open: open, Limits: limits, AppScope: scope, Logger: slog.Default(), Pace: redeliveryPace}, nil
+	return &redeliver.Sweeper{GitHub: github, Hook: hook, Open: open, Limits: limits,
+		ReportHold: github.ReportCallerHold(string(githubreads.WebhookRedelivery)), AppScope: scope, Logger: slog.Default(), Pace: redeliveryPace}, nil
 }
 
 // redeliveryHook reads DISPATCH_REDELIVERY_HOOK, the hook whose state the sweep keeps: blank keeps

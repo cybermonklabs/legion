@@ -33,8 +33,9 @@ func grantDirOf(t *testing.T, root, grant, path string) string {
 // trust setting, of HOME or of SSL_CERT_DIR is one the command's clients read. The decision reads
 // that environment: such a value that takes a root away gets the bundle, where the inherited
 // environment alone would have skipped it.
+//
+//nolint:paralleltest // swaps systemTrustFiles (useSystemTrustFiles)
 func TestPrepareProxyTrustForCommandDecidesOnTheReleasedValues(t *testing.T) {
-	// Not parallel: swaps systemTrustFiles (useSystemTrustFiles)
 	root, other := proxyTestRoot(t, "test proxy root"), proxyTestRoot(t, "test private authority")
 	system := writeLoginFile(t, "ca-certificates.crt", root)
 	useSystemTrustFiles(t, system)
@@ -291,8 +292,6 @@ func TestPrepareAirlockRunsOfOneTrustShareOneFinishedDirectory(t *testing.T) {
 		var wg sync.WaitGroup
 		start := make(chan struct{})
 		answers := make([]airlockFiles, runs)
-		// Each worker reports with t.Errorf, which may be called from any goroutine, so no failure
-		// waits on a reader: a run that answers nothing fails here rather than stalling the test.
 		for i := range runs {
 			wg.Add(1)
 			go func() {
@@ -336,6 +335,7 @@ func TestPrepareAirlockRunsOfOneTrustShareOneFinishedDirectory(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestTidyAirlockDirsSweepsAnEndedGrantByItsName: each directory of a grant carries the grant's
 // expiry, so once the grant ends a tidy removes every one of them, whatever trust each holds. The
 // running grant's own directories stay whatever their expires files say, as before, and so does

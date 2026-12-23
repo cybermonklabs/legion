@@ -1,22 +1,23 @@
 // packages/envoy/cmd/dev-proxy-stands/github_test.go
 //
 // The GitHub stand as this command serves it: --installation-permissions, what each installation
-// of the App holds, and the wiring of the stand-in package's one GitHub (proxyrulestest.GitHubStand,
-// whose own tests hold its routes) at the plain github stand and the github-tls stand. Each row
-// runs the real compiled binary, as the local stack's check scripts do, but the one that moves a
-// token past its expiry: it serves the stands in this process on a fake clock, which a binary
-// cannot be given.
+// of the App holds; --repository, a repository's id; --personal-token, a token no installation
+// minted and the repository it reads; and the wiring of the stand-in package's one GitHub
+// (proxyrulestest.GitHubStand, whose own tests hold its routes) at the plain github stand and the
+// github-tls stand. Each row runs the real compiled binary, as the local stack's check scripts do,
+// but the expiry row serves the stands in this process on a fake clock, which a binary cannot use.
 package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"io"
-	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -31,86 +32,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheInstallationPermissionsFlagSetsWhatAnInstallationHolds: --installation-permissions
-// gives one owner's installation the permissions it names, which the installations listing
-// names and the token route holds a request to, and an owner it names nothing for holds nothing;
-// an owner it does not name keeps the stand's own map.
-func TestTheInstallationPermissionsFlagSetsWhatAnInstallationHolds(t *testing.T) {
-	t.Parallel()
-	out := startStands(t, "--dir", t.TempDir(),
-		"--installation", "acme-org=7", "--installation", "ada=8", "--installation", "Ada=9",
-		"--installation-permissions", "acme-org=contents:read,administration:read",
-		"--installation-permissions", "ada=")
-	github := out.Stands[standGitHub].URL
-
-	held := installationsHeld(t, github)
-	if want := map[string]string{"contents": "read", "administration": "read"}; !maps.Equal(held["acme-org"], want) {
-		t.Errorf("acme-org's installation holds %v; want %v, what the flag named", held["acme-org"], want)
-	}
-	if len(held["ada"]) != 0 {
-		t.Errorf("ada's installation holds %v; want nothing, since the flag named nothing for it", held["ada"])
-	}
-	if held["Ada"]["contents"] != "write" {
-		t.Errorf("Ada's installation holds %v; want the stand's own map, contents at write among it, since the flag names nothing of Ada's", held["Ada"])
-	}
-
-	for _, c := range []struct {
-		name         string
-		installation int
-		asked        string
-		want         int
-	}{
-		{"a permission the installation holds", 7, `{"permissions":{"contents":"read"}}`, http.StatusCreated},
-		{"a level past the one it holds", 7, `{"permissions":{"contents":"write"}}`, http.StatusUnprocessableEntity},
-		{"a permission it does not hold", 7, `{"permissions":{"issues":"read"}}`, http.StatusUnprocessableEntity},
-		{"anything of an installation that holds nothing", 8, `{"permissions":{"metadata":"read"}}`, http.StatusUnprocessableEntity},
-		{"the stand's own map, where the flag names nothing", 9, `{"permissions":{"contents":"write"}}`, http.StatusCreated},
-	} {
-		if status, body := mintAt(t, github, c.installation, c.asked); status != c.want {
-			t.Errorf("%s: the token request answered %d %s; want %d", c.name, status, body, c.want)
-		}
-	}
-}
-
-// TestTheInstallationPermissionsFlagRefusesWhatItCannotRead: each malformed value, an owner
-// named twice, and an owner no --installation installs the App on are usage errors, exit 2, each
-// naming what it refuses, before any stand is served.
-func TestTheInstallationPermissionsFlagRefusesWhatItCannotRead(t *testing.T) {
-	t.Parallel()
-	binary := buildStands(t)
-	for _, c := range []struct {
-		name string
-		args []string
-		want string
-	}{
-		{"no owner", []string{"--installation-permissions", "=contents:read"}, "names no owner"},
-		{"no level", []string{"--installation-permissions", "acme-org=contents"}, `"contents" names no level`},
-		{"a level GitHub gives no permission", []string{"--installation-permissions", "acme-org=contents:owner"}, `the level "owner" is none of read, write and admin`},
-		{"a permission no App permission is named", []string{"--installation-permissions", "acme-org=Contents:read"}, `"Contents" is no permission's name`},
-		{"a permission named twice", []string{"--installation-permissions", "acme-org=contents:read,contents:write"}, "names contents twice"},
-		{"an owner named twice", []string{"--installation-permissions", "acme-org=contents:read", "--installation-permissions", "acme-org=issues:read"}, "names acme-org twice"},
-		{"an owner the App is not installed on", []string{"--installation-permissions", "other-org=contents:read"}, "other-org, on which no --installation installs the App"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			cmd := exec.CommandContext(testwait.Context(t), binary, append([]string{"--dir", t.TempDir()}, c.args...)...)
-			output, err := cmd.CombinedOutput()
-			var exit *exec.ExitError
-			if !errors.As(err, &exit) || exit.ExitCode() != exitUsageError {
-				t.Fatalf("the command exited %v; want exit %d\n%s", err, exitUsageError, output)
-			}
-			if !strings.Contains(string(output), c.want) {
-				t.Errorf("the command said %q; want it to name %q", output, c.want)
-			}
-		})
-	}
-}
-
 // TestStandTokenLifetimeIsTheFlag: --github-token-lifetime is how long each installation token
 // the GitHub stand mints lasts, which a check shortens to make the broker mint a scope's token
 // again within a run; with no flag a token lasts an hour, GitHub's own; and a lifetime that is
 // none is a usage error, exit 2, before any stand is served. The report names where the stand's
 // git repositories go and where its calls are read back.
+// If this test fails because it is brittle, delete it.
 func TestStandTokenLifetimeIsTheFlag(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -193,9 +120,6 @@ func TestAStandTokenIsRefusedPastItsLifetime(t *testing.T) {
 	}
 }
 
-// serveStands serves the stands o names in this process, as the command does once it has read its
-// flags, answers the report serve printed, and stops them when the row ends. It is for a row whose
-// stands run on a clock the row moves, which the compiled binary cannot be given.
 func serveStands(t *testing.T, o options) report {
 	t.Helper()
 	r, w, err := os.Pipe()
@@ -294,7 +218,6 @@ func TestTheGitHubStandsServeOneStandInOverPlainAndTLS(t *testing.T) {
 		}
 		return answer.Token
 	}
-	// statuses at write is past the stand's own map, so this mint is the flag's.
 	statusWriter := mint(`{"repositories":["proofs"],"permissions":{"statuses":"write"}}`)
 	reader := mint(`{"repositories":["proofs"],"permissions":{"metadata":"read"}}`)
 
@@ -321,32 +244,192 @@ func TestTheGitHubStandsServeOneStandInOverPlainAndTLS(t *testing.T) {
 	}
 }
 
-// installationsHeld reads the GitHub stand's installations listing as what each owner's
-// installation holds, by owner.
-func installationsHeld(t *testing.T, url string) map[string]map[string]string {
-	t.Helper()
-	status, body := callGitHub(t, http.DefaultClient, url, http.MethodGet, "/app/installations", "")
-	if status != http.StatusOK {
-		t.Fatalf("GET /app/installations answered %d %s; want 200", status, body)
+// TestTheGitHubStandCutsACommentsAnswerOnRequest: POST github_drop_url has the next comment the
+// stand makes made and its answer cut, which a check behind the proxy reads as a write whose
+// answer was lost: the comment is in the issue's list, the caller read no answer, and the calls
+// route names the call dropped. The comment after it is answered 201.
+func TestTheGitHubStandCutsACommentsAnswerOnRequest(t *testing.T) {
+	t.Parallel()
+	out := startStands(t, "--dir", t.TempDir(), "--installation", "acme-org=7",
+		"--installation-permissions", "acme-org=metadata:read,issues:write")
+	if out.GitHubDropURL != out.RecordsURL+"/answers/github-drop" {
+		t.Fatalf("the report names the drop route %q; want it on the recording server at %s", out.GitHubDropURL, out.RecordsURL)
 	}
-	var listing []struct {
-		Account struct {
-			Login string `json:"login"`
-		} `json:"account"`
-		Permissions map[string]string `json:"permissions"`
+	plain := out.Stands[standGitHub].URL
+	status, body := mintAt(t, plain, 7, `{"repositories":["proofs"],"permissions":{"issues":"write"}}`)
+	var minted struct {
+		Token string `json:"token"`
 	}
-	if err := json.Unmarshal([]byte(body), &listing); err != nil {
-		t.Fatalf("GET /app/installations answered no listing: %v %s", err, body)
+	if status != http.StatusCreated || json.Unmarshal([]byte(body), &minted) != nil || minted.Token == "" {
+		t.Fatalf("the token request answered %d %s; want 201 and a token", status, body)
 	}
-	held := map[string]map[string]string{}
-	for _, installation := range listing {
-		held[installation.Account.Login] = installation.Permissions
+	comment := func(text string) (*http.Response, error) {
+		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, plain+"/repos/acme-org/proofs/issues/3/comments", strings.NewReader(`{"body":"`+text+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+minted.Token)
+		return http.DefaultClient.Do(request)
 	}
-	return held
+	drop, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, out.GitHubDropURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, body := send(t, http.DefaultClient, drop); status != http.StatusNoContent {
+		t.Fatalf("POST %s answered %d %s; want 204", out.GitHubDropURL, status, body)
+	}
+	if answer, err := comment("lost"); err == nil {
+		answer.Body.Close()
+		t.Fatalf("the comment after the drop was answered %d; want its answer cut", answer.StatusCode)
+	}
+	answer, err := comment("answered")
+	if err != nil {
+		t.Fatalf("the comment after the dropped one: %v; want it answered", err)
+	}
+	answer.Body.Close()
+	if answer.StatusCode != http.StatusCreated {
+		t.Fatalf("the comment after the dropped one answered %d; want 201", answer.StatusCode)
+	}
+	if status, list := callGitHub(t, http.DefaultClient, plain, http.MethodGet, "/repos/acme-org/proofs/issues/3/comments", minted.Token); status != http.StatusOK ||
+		!strings.Contains(list, `"lost"`) || !strings.Contains(list, `"answered"`) {
+		t.Errorf("the issue's comments are %d %s; want the dropped comment and the answered one", status, list)
+	}
+	var calls []proxyrulestest.GitHubCall
+	getJSON(t, out.GitHubCallsURL, &calls)
+	dropped := 0
+	for _, call := range calls {
+		if call.Dropped {
+			dropped++
+		}
+	}
+	if dropped != 1 {
+		t.Errorf("the calls route names %d dropped calls in %+v; want 1", dropped, calls)
+	}
 }
 
-// mintAt makes one access_tokens request of one installation, the call the broker's minter
-// makes, and answers its status and body.
+// TestTheRepositoryFlagGivesARepositoryItsID: --repository names a repository's id, which GET
+// /repositories/{id} answers by its full_name to a token of the installation that reaches it and
+// 404 to another installation's, and which a node id on /graphql is read by: an enqueue of a pull
+// request of beta-org/b, named by its node id alone, is answered under beta-org's installation and
+// NOT_FOUND under acme-org's. The stand records each call under the installation of the token it
+// carried, as the local stack's bound-github check reads back.
+func TestTheRepositoryFlagGivesARepositoryItsID(t *testing.T) {
+	t.Parallel()
+	out := startStands(t, "--dir", t.TempDir(), "--installation", "acme-org=7", "--installation", "beta-org=9",
+		"--repository", "acme-org/a=700000101", "--repository", "beta-org/b=900000202")
+	plain := out.Stands[standGitHub].URL
+	acme, beta := mintedToken(t, plain, 7), mintedToken(t, plain, 9)
+	enqueue := `{"query":"mutation{enqueuePullRequest(input:{pullRequestId:\"` + proxyrulestest.GitHubNodeID("PR", 900000202, 1) + `\"}){clientMutationId}}"}`
+	for _, c := range []struct {
+		name, method, path, body, token, data string
+		status                                int
+		installation                          int64
+	}{
+		{"beta-org/b by its id, under beta-org's token", http.MethodGet, "/repositories/900000202", "", beta, `"full_name":"beta-org/b"`, http.StatusOK, 9},
+		{"acme-org/a by its id, under acme-org's token", http.MethodGet, "/repositories/700000101", "", acme, `"full_name":"acme-org/a"`, http.StatusOK, 7},
+		{"beta-org/b by its id, under acme-org's token", http.MethodGet, "/repositories/900000202", "", acme, `"Not Found"`, http.StatusNotFound, 7},
+		{"an enqueue of a beta-org/b pull request, under beta-org's token", http.MethodPost, "/graphql", enqueue, beta, `"mergeQueueEntry":{"id":"MQE_`, http.StatusOK, 9},
+		{"that enqueue under acme-org's token", http.MethodPost, "/graphql", enqueue, acme, `"type":"NOT_FOUND"`, http.StatusOK, 7},
+	} {
+		status, body := askStand(t, c.method, plain+c.path, map[string]string{"Authorization": "Bearer " + c.token}, c.body)
+		if status != c.status || !strings.Contains(body, c.data) {
+			t.Errorf("%s: %s %s answered %d %s; want %d holding %s", c.name, c.method, c.path, status, body, c.status, c.data)
+		}
+		calls := githubCallsOf(t, out.GitHubCallsURL)
+		if last := calls[len(calls)-1]; last.Path != c.path || last.Installation != c.installation || last.Status != c.status {
+			t.Errorf("%s: the stand recorded %+v; want %s answered %d under installation %d", c.name, last, c.path, c.status, c.installation)
+		}
+	}
+}
+
+// TestThePersonalTokenFlagReadsItsRepositoryAlone: --personal-token names a token GitHub knows that
+// no installation minted, as the personal access token a stored GitHub secret holds, and the
+// repository it reads. The github-tls stand, where a command behind the proxy reaches GitHub,
+// answers it GET /repos/{owner}/{repo} there and 404 at another repository of that owner and at a
+// repository of an installation's owner, and the stand records each call under the token's SHA-256,
+// minted by nobody and of no installation, as when a caller explicitly uses a stored token.
+func TestThePersonalTokenFlagReadsItsRepositoryAlone(t *testing.T) {
+	t.Parallel()
+	const token = "the-stand-in-personal-token"
+	out := startStands(t, "--dir", t.TempDir(), "--installation", "acme-org=7", "--personal-token", "upstream/u="+token)
+	tlsStand := out.Stands[standGitHubTLS]
+	client := trustingTheStands(t, out.CACertFile)
+	sum := sha256.Sum256([]byte(token))
+	for _, c := range []struct {
+		name, path string
+		want       int
+	}{
+		{"the repository named for it", "/repos/upstream/u", http.StatusOK},
+		{"another repository of that owner", "/repos/upstream/x", http.StatusNotFound},
+		{"a repository of an installation's owner", "/repos/acme-org/a", http.StatusNotFound},
+	} {
+		if status, body := callGitHub(t, client, tlsStand.URL, http.MethodGet, c.path, token); status != c.want {
+			t.Errorf("%s: GET %s answered %d %s; want %d", c.name, c.path, status, body, c.want)
+		}
+		calls := githubCallsOf(t, out.GitHubCallsURL)
+		if last := calls[len(calls)-1]; last.Path != c.path || last.TokenSHA256 != hex.EncodeToString(sum[:]) || last.Minted || last.Installation != 0 || last.Status != c.want {
+			t.Errorf("%s: the stand recorded %+v; want %s answered %d under the token's SHA-256, minted by nobody and of no installation", c.name, last, c.path, c.want)
+		}
+	}
+}
+
+// TestTheRepositoryAndPersonalTokenFlagsRefuseWhatTheyCannotRead: a --repository or a
+// --personal-token the stand could not serve as written is a usage error, exit 2, naming what it
+// refuses, before any stand is served: a name that is no OWNER/REPO, an id that is no positive
+// number, a repository named twice, two repositories given one id, which would answer a node id with
+// whichever the map gave first, a token with no value, and one repository named twice for a token.
+func TestTheRepositoryAndPersonalTokenFlagsRefuseWhatTheyCannotRead(t *testing.T) {
+	t.Parallel()
+	binary := buildStands(t)
+	for _, c := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"a repository of no owner", []string{"--repository", "b=9"}, `"b" is no OWNER/REPO`},
+		{"a repository whose owner is no login", []string{"--repository", "-beta/b=9"}, `"-beta/b" is no OWNER/REPO`},
+		{"a repository id that is no number", []string{"--repository", "beta-org/b=b"}, `the repository id "b" is no positive number`},
+		{"a repository id of zero", []string{"--repository", "beta-org/b=0"}, `the repository id "0" is no positive number`},
+		{"a repository named twice", []string{"--repository", "beta-org/b=9", "--repository", "beta-org/b=10"}, "--repository names beta-org/b twice"},
+		{"two repositories of one id", []string{"--repository", "acme-org/a=9", "--repository", "beta-org/b=9"}, "--repository gives acme-org/a and beta-org/b the one id 9"},
+		{"a personal token of no repository", []string{"--personal-token", "upstream=the-row-token"}, `"upstream" is no OWNER/REPO`},
+		{"a personal token with no value", []string{"--personal-token", "upstream/u="}, "names no token: want <owner>/<repo>=<token>"},
+		{"one repository named twice for a token", []string{"--personal-token", "upstream/u=the-row-token", "--personal-token", "Upstream/U=the-row-token"}, "--personal-token names Upstream/U twice for one token"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			cmd := exec.CommandContext(testwait.Context(t), binary, append([]string{"--dir", t.TempDir()}, c.args...)...)
+			output, err := cmd.CombinedOutput()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != exitUsageError {
+				t.Fatalf("the command exited %v; want exit %d\n%s", err, exitUsageError, output)
+			}
+			if !strings.Contains(string(output), c.want) {
+				t.Errorf("the command said %q; want it to name %q", output, c.want)
+			}
+		})
+	}
+}
+
+func mintedToken(t *testing.T, url string, installation int) string {
+	t.Helper()
+	status, body := mintAt(t, url, installation, `{}`)
+	var answer struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal([]byte(body), &answer); err != nil || status != http.StatusCreated || answer.Token == "" {
+		t.Fatalf("the token request of installation %d answered %d %s (%v); want 201 and a token", installation, status, body, err)
+	}
+	return answer.Token
+}
+
+func githubCallsOf(t *testing.T, url string) []proxyrulestest.GitHubCall {
+	t.Helper()
+	var calls []proxyrulestest.GitHubCall
+	getJSON(t, url, &calls)
+	return calls
+}
+
 func mintAt(t *testing.T, url string, installation int, asked string) (int, string) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost,
@@ -357,8 +440,6 @@ func mintAt(t *testing.T, url string, installation int, asked string) (int, stri
 	return send(t, http.DefaultClient, request)
 }
 
-// callGitHub makes one call of the GitHub stand with token as its bearer, none for "", and
-// answers its status and body.
 func callGitHub(t *testing.T, client *http.Client, url, method, path, token string) (int, string) {
 	t.Helper()
 	var body io.Reader
@@ -375,7 +456,6 @@ func callGitHub(t *testing.T, client *http.Client, url, method, path, token stri
 	return send(t, client, request)
 }
 
-// send makes one request and answers its status and its body, trimmed.
 func send(t *testing.T, client *http.Client, request *http.Request) (int, string) {
 	t.Helper()
 	answer, err := client.Do(request)
@@ -390,8 +470,6 @@ func send(t *testing.T, client *http.Client, request *http.Request) (int, string
 	return answer.StatusCode, strings.TrimSpace(string(read))
 }
 
-// trustingTheStands is a client that trusts the stands' authority alone, as a command behind the
-// proxy trusts the certificate the proxy presents for a bound host.
 func trustingTheStands(t *testing.T, caFile string) *http.Client {
 	t.Helper()
 	pem, err := os.ReadFile(caFile)

@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -108,30 +110,58 @@ func TestADroppedHandOverFenceEndsTheMergeItHeldOpen(t *testing.T) {
 // the fence it put. The read takes no fact lock, so here such a fact commits right after it; the
 // drop reads the fence again under the lock every fact applies under and deletes it only while it
 // is still cancelled, so the fence the fact put stands after the drop, not cancelled.
+//
+// The cancel is the one production makes: the root's linger at generation 1 ended and handed the
+// member over, and a re-admission then set the root todo at generation 2, its linger cleared, and
+// cancelled the generation-1 fence in that transaction. The put again at the cancelled fence's own
+// generation is a defence no production fact reaches today, for three reasons. The one writer of a
+// hand-over row, the linger's end (workflow's lingerExpired, through handOver), writes nothing
+// unless the root still stands at the fact's generation and lingers (workflow/linger.go:1245).
+// The only cancel (admit's endTreeGeneration) runs in readmit (admit/admit.go:2541) and in
+// continueChange (admit/merged_new_work.go:125), and both move the root past that generation in
+// the same transaction: readmit writes the root's next generation, and continueChange clears the
+// linger (merged_new_work.go:110) and starts the next change. And StartNextChange's one refusal,
+// of an issue on an open next change (workflow/next_change.go:95-99), which would leave the root
+// at its generation, is not reached there: StartRequestedChange clears the open change of a root
+// at done first (workflow/merge_read.go:339-341), and a merge clears it before verifying
+// (workflow/next_change.go:666). What the guard defends against is any future writer of a
+// hand-over row at a cancelled fence's generation.
 func TestAFenceAFactPutsAgainOutlivesTheDropOfTheCancelledOne(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-	racing := &factPutsTheFenceAgain{Store: records, pool: pool}
+	racing := &factPutsTheFenceAgain{t: t, Store: records, pool: pool}
 	runner := &outbox{pool: pool, records: racing, log: quietLogger(), handlers: []intake.Handler{engine}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
-	lingered := time.Now().Add(time.Hour)
+	// The hand-over row stands only once the root's linger has ended (workflow's lingerExpired).
+	lingered := time.Now().Add(-time.Hour)
 	parent := "LEGION-208"
-	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	ended := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U",
-		LastDispatchSeq: 1, LingerUntil: &lingered})
+		LastDispatchSeq: 1, LingerUntil: &lingered}
+	putOutboxIssue(t, pool, records, ended)
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Parent: &parent, Project: "LEGION", Title: "member", Phase: phase.Testing, Generation: 1,
 		Status: "testing", Rank: "V", LastDispatchSeq: 1})
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutHandover(ctx, tx, record.Handover{Issue: "LEGION-209", Tree: "LEGION-208", Generation: 1}); err != nil {
+		return records.PutHandover(ctx, tx, record.Handover{Issue: "LEGION-209", Tree: "LEGION-208", Generation: 1})
+	}); err != nil {
+		t.Fatalf("seed the member's fence: %v", err)
+	}
+	// The re-admission: the root todo again at generation 2 with no linger, and the generation-1
+	// fence cancelled in the same transaction (admit's readmit and endTreeGeneration).
+	readmitted := ended
+	readmitted.Generation, readmitted.LingerUntil, readmitted.Phase, readmitted.Status = 2, nil, phase.Admitted, "todo"
+	readmitted.DispatchStatus, readmitted.HandedOver, readmitted.LastDispatchSeq = "todo", true, 2
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, records, readmitted, readmitted.Phase); err != nil {
 			return err
 		}
 		return records.CancelTreeHandovers(ctx, tx, "LEGION-208", 1)
 	}); err != nil {
-		t.Fatalf("seed the member's cancelled fence: %v", err)
+		t.Fatalf("re-admit the root and cancel the member's fence: %v", err)
 	}
 
 	payload := record.HandOverStatusWrite("todo", "testing", "LEGION-208", 1)
@@ -143,7 +173,7 @@ func TestAFenceAFactPutsAgainOutlivesTheDropOfTheCancelledOne(t *testing.T) {
 	if holds, err := runner.handOverHolds(ctx, row, payload); err != nil || holds {
 		t.Fatalf("the check of the cancelled hand-over holds %t, %v; want false", holds, err)
 	}
-	if err := <-racing.put; err != nil {
+	if err := testwait.Receive(t, "the fact's put of the fence", racing.put); err != nil {
 		t.Fatalf("the fact's put of the fence: %v", err)
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -163,9 +193,11 @@ func TestAFenceAFactPutsAgainOutlivesTheDropOfTheCancelledOne(t *testing.T) {
 // factPutsTheFenceAgain is the store, but for its first read of a hand-over fence: right after
 // that read it starts a fact, on a connection of its own under the lock every fact applies under,
 // that puts the fence it read again, not cancelled, and goes on once that fact has committed or
-// waits for the lock. put answers the fact's result.
+// waits for the lock. put answers the fact's result. The read runs on t's goroutine
+// (outbox.handOverHolds), which waits for the fact's connection within testwait's span.
 type factPutsTheFenceAgain struct {
 	record.Store
+	t    *testing.T
 	pool *store.Pool
 	put  chan error
 }
@@ -185,30 +217,34 @@ func (s *factPutsTheFenceAgain) Handover(ctx context.Context, tx pgx.Tx, issue s
 				return err
 			}
 			backend <- pid
-			if err := intake.SerializeFacts(context.Background(), tx); err != nil {
+			if err := testpg.TakeExclusive(context.Background(), tx); err != nil {
 				return err
 			}
 			return s.Store.PutHandover(context.Background(), tx, record.Handover{Issue: issue, Tree: read.Tree, Generation: read.Generation})
 		})
 	}()
-	pid := <-backend
-	for {
+	pid := testwait.Receive(s.t, "the fact's backend pid", backend)
+	var readErr error
+	probe := testwait.Context(s.t)
+	testwait.Eventually(s.t, "the fact to commit or to wait for the lock every fact applies under", func() bool {
 		select {
 		case done := <-s.put:
 			s.put <- done
-			return read, nil
+			return true
 		default:
 		}
 		var waiting bool
-		if err := s.pool.QueryRow(context.Background(), `select exists (select 1 from pg_locks
+		if err := s.pool.QueryRow(probe, `select exists (select 1 from pg_locks
 			where pid = $1 and locktype = 'advisory' and not granted)`, pid).Scan(&waiting); err != nil {
-			return nil, fmt.Errorf("read whether the fact waits for the lock: %w", err)
+			readErr = fmt.Errorf("read whether the fact waits for the lock: %w", err)
+			return true
 		}
-		if waiting {
-			return read, nil
-		}
-		time.Sleep(5 * time.Millisecond)
+		return waiting
+	})
+	if readErr != nil {
+		return nil, readErr
 	}
+	return read, nil
 }
 
 // mergeEndsOf is the result of each queued step record of issue's merge that ends it, in the
