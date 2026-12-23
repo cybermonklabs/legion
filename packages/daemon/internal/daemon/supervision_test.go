@@ -255,6 +255,66 @@ func TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven(t *testing.T) 
 	}
 }
 
+func TestEngineWorkerLaunchUsesRepositoryDefaultBranch(t *testing.T) {
+	t.Parallel()
+	repo, err := ghrepo.Parse("test repository", "example/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const issue = "LEGION-71"
+	const defaultBranch = "trunk"
+	builder := specs{
+		repository: func(_ context.Context, key string) (launchRepository, error) {
+			if key != issue {
+				t.Fatalf("repository lookup for %q, want %q", key, issue)
+			}
+			return launchRepository{Repo: repo, DefaultBranch: defaultBranch}, nil
+		},
+		hostWorkspaces: true,
+		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error {
+			t.Fatal("the daemon provisioned a worker workspace before the runtime resolved its checkout")
+			return nil
+		},
+	}
+	start := runtime.SessionStart{Issue: issue, Role: string(claim.RoleImplementer), Mode: "a2", RuntimeHandle: "rh_worker"}
+	spec, err := builder.EngineSpawnSpec(t.Context(), supervise.Claim{Issue: issue, Role: claim.RoleImplementer}, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.DefaultBranch != defaultBranch {
+		t.Fatalf("worker launch default branch = %q, want the repository's %q", spec.DefaultBranch, defaultBranch)
+	}
+}
+
+func TestEngineArchitectPromptIncludesDeploymentRolesAndPlanGuidance(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "plan-guidance.md")
+	const guidance = "Review each migration before deployment."
+	if err := os.WriteFile(path, []byte(guidance+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	builder := specs{
+		planGuidance: path,
+		roles:        []config.Role{{Name: "migration-checker", Type: "testing"}},
+	}
+	c := supervise.Claim{Tree: "LEGION-71", Issue: "LEGION-71", Role: claim.RoleArchitect}
+	spec, err := builder.EngineSpawnSpec(t.Context(), c, runtime.SessionStart{Issue: c.Issue, Role: string(c.Role), Mode: "a2", Architect: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := runtime.ComposePrompt(spec.Prompt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "The roles of this deployment, each with the type of its step:") ||
+		!strings.Contains(text, "migration-checker (testing)") {
+		t.Errorf("the architect's prompt lacks the deployment roles sentence: %q", text)
+	}
+	if spec.Prompt.PlanGuidancePath != path || !strings.Contains(text, guidance) {
+		t.Errorf("architect plan guidance: path %q, prompt %q", spec.Prompt.PlanGuidancePath, text)
+	}
+}
+
 // Boot copies the operator's plan guidance under the state directory before the first pane opens,
 // as config.WritePlanGuidance writes it, and an owner's launch reads that copy, never the
 // operator's own path; a phase worker's launch of the same daemon reads none.

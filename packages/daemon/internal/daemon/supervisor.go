@@ -52,7 +52,8 @@ type supervisor struct {
 	restored chan struct{}
 	// durableState is the one callback every machine of this supervisor reports its durable
 	// transitions to (supervise.Machine.OnDurableState): ready, working and failed.
-	durableState func(supervise.Claim, supervise.ClaimState)
+	durableState     func(supervise.Claim, supervise.ClaimState)
+	findEngineLaunch func(context.Context, supervise.Claim) (runtime.Locator, bool, error)
 	// beforeDecision is overrides.beforeDecision, run on a claim's feed before its machine decides
 	// each event (add); nil runs nothing. It is set before the first machine is added.
 	beforeDecision func(claim.Token, supervise.Event)
@@ -354,6 +355,22 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		// Before the repair below moves a ready, working or idle claim to launch_uncertain: the
 		// start failure goes by the state the claim's agent last reached.
 		dropped := supervise.DropStaleStartFailure(&c)
+		adopted := false
+		if s.findEngineLaunch != nil && c.Locator == nil && c.UnfinishedLaunch() {
+			reading, endReading := s.claimCall(ctx, "find unreceipted engine launch "+string(c.Token))
+			locator, found, err := s.findEngineLaunch(reading, c)
+			endReading()
+			if err != nil {
+				return nil, fmt.Errorf("recover engine launch for %s: %w", c.Token, err)
+			}
+			if found {
+				known := runtime.Known{Claim: c.Token, Locator: &locator}
+				if err := known.Validate(); err != nil {
+					return nil, err
+				}
+				c.Locator, c.State, adopted = &locator, supervise.StateLaunching, true
+			}
+		}
 		repaired := c.UnfinishedLaunch()
 		if repaired {
 			s.log.Warn("supervise: restoring a launch the previous daemon did not finish as launch_uncertain; no process is recorded for it",
@@ -361,7 +378,7 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 			c.State = supervise.StateLaunchUncertain
 		}
 		enrollment, normalized := supervise.NormalizeClaim(&c)
-		normalized = normalized || repaired || dropped
+		normalized = normalized || repaired || dropped || adopted
 		if normalized {
 			writing, endWriting := s.claimCall(ctx, restoreWriteCall(c.Token))
 			err := s.deps.Store.PutClaim(writing, supervise.StoredClaim(c))

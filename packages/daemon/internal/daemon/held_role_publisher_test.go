@@ -241,6 +241,10 @@ type fakeRoleListener struct {
 	holders map[string]string
 }
 
+func (*fakeRoleListener) Send(context.Context, notify.Message) error {
+	return errors.New("unexpected exact-session message in a role-publish fixture")
+}
+
 // RoleHolder is the listener's answer for role, as a forget and the outbox's publisher ask it.
 func (l *fakeRoleListener) RoleHolder(_ context.Context, role string) (string, string, error) {
 	l.mu.Lock()

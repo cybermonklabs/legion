@@ -568,12 +568,25 @@ func TestTreeCatchUpIsTheQueuedCatchUpsTreeReadWithoutAWrite(t *testing.T) {
 // so the issue's new run is the one reason the task no longer holds.
 func TestAReadyTesterHoldingAnEndedLooksTaskIsSentItsPhaseTask(t *testing.T) {
 	t.Parallel()
+	t.Run("A1 continues its legacy phase", func(t *testing.T) { readyTesterWithOldLook(t, "a1") })
+	t.Run("A2 requests its work", func(t *testing.T) { readyTesterWithOldLook(t, "a2") })
+}
+
+func readyTesterWithOldLook(t *testing.T, mode string) {
+	t.Helper()
 	opened := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
 	const lookID = "LOOKIDREADYTESTER000000001"
 	pool := migratedPool(t)
 	issue := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 2, Status: "testing", Rank: "U", HandedOver: true}
 	seedAt(t, pool, issue, phase.Testing)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		_, err := record.PutEngineIssue(t.Context(), tx, record.EngineIssue{
+			IssueKey: issue.Key, Project: issue.Project, Status: issue.Status, Mode: mode,
+			ModeEpoch: 1, RunEpoch: 1, Revision: 4, AppliedEventSeq: 4,
+		})
+		return err
+	})
 	seedSlot(t, pool, record.Slot{Issue: issue.Key, Index: 0})
 	putProductionCheck(t, pool, record.ProductionCheck{
 		Issue: issue.Key, Project: "LEGION", Tree: issue.Tree, Repo: "acme/widgets", Number: 42, MergeSHA: "merge-42",
@@ -595,6 +608,12 @@ func TestAReadyTesterHoldingAnEndedLooksTaskIsSentItsPhaseTask(t *testing.T) {
 	}
 
 	starts := superviseRowsOf(t, pool, issue.Key, "start")
+	if mode == "a2" {
+		if len(starts) != 0 {
+			t.Fatalf("an A2 ready report started legacy phase work: %+v", starts)
+		}
+		return
+	}
 	if len(starts) != 1 || !starts[0].ResumeTask || starts[0].Phase != phase.Testing || starts[0].Task != phaseResumeTask(t, pool, engine, issue.Key) {
 		t.Fatalf("the starts after the ready = %+v, want the phase's resume task alone: the task of a look that no longer holds is no work", starts)
 	}

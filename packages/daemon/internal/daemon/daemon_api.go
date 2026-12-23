@@ -100,8 +100,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// (workflow.Engine.WorkingCopyArg); a daemon without a workflow names the issue's for every
 	// branch.
 	var workingCopyArg func(record.Issue, string) string
+	var engineWaitChanged func()
 	if workflow != nil {
 		catchUps = workflow.catchUps
+		engineWaitChanged = workflow.signalEngineWait
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
 		claimReady, prepare, unread, await = workflow.claimReady, workflow.prepareObserved, workflow.repositoryUnread, workflow.awaitRecovery
 		handoffCompleted = workflow.handoffCompleted
@@ -180,6 +182,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Pool:                 st.Pool(),
 		StateTransactions:    st.Pool(),
 		Handlers:             handlers,
+		EngineWaitChanged:    engineWaitChanged,
 		PrepareRepository:    prepare,
 		RepositoryUnread:     unread,
 		AwaitRecovery:        await,

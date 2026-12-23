@@ -1,0 +1,20 @@
+{
+  "answers": [
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "engineAttempts",
+        "engineAttempts.*",
+        "engineAttempts.*.attemptId",
+        "engineAttempts.*.issue",
+        "engineAttempts.*.requestId",
+        "engineAttempts.*.role",
+        "engineAttempts.*.sessionId",
+        "engineAttempts.*.state"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

@@ -680,6 +680,7 @@ type Message struct {
 	InReplyTo      string
 	IdempotencyKey string
 	LiveOnly       bool
+	ConnectedOnly  bool
 }
 
 // Send posts m through the listener's direct-message route (POST /v1/messages/send, sendHandler in
@@ -701,6 +702,7 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 			Source: "agent", SourceSession: m.SourceSession, Message: m.Text, IdempotencyKey: m.IdempotencyKey,
 		},
 		TargetSession: m.Target,
+		ConnectedOnly: m.ConnectedOnly,
 	}
 	if m.InReplyTo != "" {
 		send.InReplyTo = &m.InReplyTo
@@ -730,6 +732,9 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 	if answer != fault.EnvoyWithBody {
 		refusal, cut, _ := redact.ReadBounded(response.Body, refusalBodyLimit)
 		err := fmt.Errorf("send the message to %s: listener returned %s: %s", m.Target, response.Status, excerpt(refusal, cut))
+		if m.ConnectedOnly && (response.StatusCode == http.StatusConflict || response.StatusCode == http.StatusNotFound) {
+			return fmt.Errorf("%w: %w: %w", err, ErrRefused, ErrSessionNotConnected)
+		}
 		if failure.Class == fault.Permanent {
 			return fmt.Errorf("%w: %w", err, ErrRefused)
 		}
@@ -741,3 +746,6 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 
 // ErrRefused is a message the listener refused for good (Send's 4xx that is no outage).
 var ErrRefused = errors.New("the listener refused the message")
+
+// ErrSessionNotConnected means a connected-only send did not find a running recipient.
+var ErrSessionNotConnected = errors.New("the target session is not connected")

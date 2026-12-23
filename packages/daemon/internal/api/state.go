@@ -37,6 +37,15 @@ import (
 // such an issue: stateevent.Unrecorded, the one source of the word for both wire shapes.
 const Unrecorded = stateevent.Unrecorded
 
+type EngineAttemptView struct {
+	AttemptID string `json:"attemptId"`
+	RequestID string `json:"requestId,omitempty"`
+	Issue     string `json:"issue"`
+	Role      string `json:"role"`
+	SessionID string `json:"sessionId,omitempty"`
+	State     string `json:"state"`
+}
+
 // State is the daemon's own facts, and nothing another system owns (spec: State and store).
 type State struct {
 	Daemon DaemonInfo `json:"daemon"`
@@ -48,6 +57,7 @@ type State struct {
 	Contract            *ContractView        `json:"contract,omitempty"`
 	Admission           Admission            `json:"admission"`
 	Issues              map[string]Issue     `json:"issues"`
+	EngineAttempts      []EngineAttemptView  `json:"engineAttempts,omitempty"`
 	PendingStatusWrites []PendingStatusWrite `json:"pendingStatusWrites"`
 	// HeldOutboxRows is every due lifecycle outbox row held behind its issue's running lifecycle
 	// row (record.Store.HeldRows), in the order the store lists them: next_at, then id. Never null;
