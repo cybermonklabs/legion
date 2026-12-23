@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/jackc/pgx/v5"
 
@@ -401,6 +402,61 @@ func TestAOneWordEditWritesOnlyTheNodesOfTheBlocksItMoved(t *testing.T) {
 		t.Errorf("the typed-node pass of the one-word edit wrote the nodes %v, want none: every decision and reading already stands as the version leaves it", typed)
 	}
 	t.Logf("the one-word edit wrote the block nodes %v and no typed node of its own", blocks)
+}
+
+// The typed facts of a version read its blocks where they stand: they borrow the version's
+// blocks rather than copy every block of the document, and the types they read the tree's typed
+// nodes against are those of its decisions, readings and asks alone, so the facts of a long
+// document holding a few typed blocks cost those blocks and not the document (R1). They answer as
+// the facts of a copy holding each id's first block alone do, beside a later block repeating an id.
+func TestTheTypedFactsReadTheVersionsBlocksWhereTheyStand(t *testing.T) {
+	t.Parallel()
+	database := parentDatabase(t)
+	ctx := context.Background()
+	document := newParentDocument(t, database, "TYP", "decisions-md")
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	spec := "dispatch://" + document.issue + "/artifact/decisions-md#b-r1"
+	var markdown strings.Builder
+	markdown.WriteString(":::requirement{#r1}\nA requirement.\n:::\n\n")
+	for paragraph := range 200 {
+		fmt.Fprintf(&markdown, "Paragraph %d of the prose around the typed blocks.\n\n", paragraph)
+	}
+	markdown.WriteString("::::decision{#d1 shaped=\"" + spec + "\"}\nWe chose REST.\n\n:::reading{#g1}\nThe agent reads it as REST.\n:::\n::::\n\n" +
+		"::::ask{#a1}\nWhich transport?\n\n:::reading{#g2}\nThe agent reads the answer as REST.\n:::\n::::\n")
+	version := renderTypedVersion(t, markdown.String())
+	// A later block repeating the decision's id, as a rendered version can (pmdoc/block_ids.go),
+	// which no fact reads.
+	end := version.blocks[len(version.blocks)-1].To
+	version.blocks = append(version.blocks, model.ArtifactBlock{ID: "d1", Type: "paragraph", From: end, To: end})
+	document.writeVersion(t, 1, version.markdown, alice)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the read: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	facts, err := versionFacts(ctx, tx, document.artifact, 1, version, writerSources(tx, document.artifact, alice))
+	if err != nil {
+		t.Fatalf("read the version's typed facts: %v", err)
+	}
+	if unsafe.SliceData(facts.nodes.blocks) != unsafe.SliceData(version.blocks) {
+		t.Errorf("the typed facts hold a copy of the version's %d blocks, want the version's own", len(version.blocks))
+	}
+	if got, want := typedBlockTypes(facts.nodes), map[string]string{"d1": decisionType, "g1": readingType, "a1": "ask", "g2": readingType}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the facts read the tree's typed nodes against the types %v, want the typed blocks' alone %v", got, want)
+	}
+	whole := version
+	whole.blocks = uniqueBlocks(version.blocks)
+	want, err := versionFacts(ctx, tx, document.artifact, 1, whole, writerSources(tx, document.artifact, alice))
+	if err != nil {
+		t.Fatalf("read the typed facts of the version's first blocks: %v", err)
+	}
+	if got, wanted := pairKeys(facts.typedPairs()), pairKeys(want.typedPairs()); len(got) == 0 || !reflect.DeepEqual(got, wanted) {
+		t.Errorf("the typed facts pair %v, want %v, the pairs of the version's first blocks", got, wanted)
+	}
+	facts.nodes, want.nodes = versionNodes{}, versionNodes{}
+	if !reflect.DeepEqual(facts, want) {
+		t.Errorf("the typed facts read in place are %+v, want %+v, the facts of the version's first blocks", facts, want)
+	}
 }
 
 // sorted is ids in order.

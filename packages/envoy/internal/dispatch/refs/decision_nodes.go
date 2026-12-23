@@ -86,9 +86,10 @@ type TypedFacts struct {
 	bare     bool
 	unread   []model.ArtifactBlock
 	document IndexedVersion
-	// nodes is the version's blocks as PlanBlocks reads them (uniqueBlocks), which the pass places
-	// and pairs above the deferral bound.
-	nodes []model.ArtifactBlock
+	// nodes is the version's blocks as PlanBlocks reads them (versionNodes over the blocks, with
+	// their repeated ids), which the pass places and pairs above the deferral bound. It borrows the
+	// caller's blocks: a version write's typed facts copy none of them.
+	nodes versionNodes
 	// supertags is each block of the version that is a node of its own type's supertag, by id:
 	// every decision, and every reading but one standing in an ask a person has not answered,
 	// which settlement flags (docs' flagReadingsWithoutAnswers) and which is a node of the
@@ -213,15 +214,12 @@ func DecisionFacts(ctx context.Context, q store.Queryer, artifactID string, reco
 	if !HoldsTypedBlocks(blocks) {
 		return TypedFacts{bare: true, unread: blocks, document: record}, nil
 	}
-	nodes := uniqueBlocks(blocks)
+	nodes := versionNodes{blocks: blocks, repeated: repeatedBlockIDs(blocks)}
 	facts := TypedFacts{
 		read: true, document: record, nodes: nodes,
 		supertags: map[string]string{}, askBlocks: map[string]string{},
 	}
-	types := make(map[string]string, len(nodes))
-	for _, node := range nodes {
-		types[node.ID] = node.Type
-	}
+	types := typedBlockTypes(nodes)
 	decisionAttributes, _ := pmdoc.BlockTypeAttributes(decisionType)
 	facts.serverDecided = decisionAttributes.Get(graphstore.TupleDecidedBy).Server
 	// The readings of each holder, in document order, before the asks say which of them stand in
@@ -297,9 +295,9 @@ func DecisionFacts(ctx context.Context, q store.Queryer, artifactID string, reco
 		facts.supertags[reading.id] = readingType
 		facts.readings = append(facts.readings, reading.id)
 	}
-	for _, node := range nodes {
-		if _, typed := facts.supertags[node.ID]; typed {
-			facts.typed = append(facts.typed, node.ID)
+	for position, block := range nodes.blocks {
+		if _, typed := facts.supertags[block.ID]; typed && nodes.node(position) {
+			facts.typed = append(facts.typed, block.ID)
 		}
 	}
 	facts.foreign = foreignTies(record.Issue, facts.shaped, facts.ties)
@@ -307,6 +305,19 @@ func DecisionFacts(ctx context.Context, q store.Queryer, artifactID string, reco
 		return TypedFacts{}, err
 	}
 	return facts, nil
+}
+
+// typedBlockTypes is the type of each node of a version (versionNodes.node) that is a decision, a
+// reading or an ask block, by id: the blocks DecisionFacts reads the tree's typed nodes against. A
+// map of every node's type would cost the document rather than the typed blocks it holds.
+func typedBlockTypes(nodes versionNodes) map[string]string {
+	types := map[string]string{}
+	for position, block := range nodes.blocks {
+		if (block.Type == decisionType || block.Type == readingType || pmdoc.TypeWaitsOnPerson(block.Type)) && nodes.node(position) {
+			types[block.ID] = block.Type
+		}
+	}
+	return types
 }
 
 // HoldsTypedBlocks reports whether blocks hold a block the typed-node pass reads: a decision, a
@@ -509,7 +520,7 @@ func PlanDecisionNodes(ctx context.Context, q store.Queryer, index BlockIndex, a
 		authors, values := facts.typedValues(versionAt)
 		nodes, tuples = slices.Concat(nodes, unheld, authors), values
 	case facts.bare:
-		blocks := uniqueBlocks(facts.unread)
+		blocks := versionNodes{blocks: facts.unread, repeated: repeatedBlockIDs(facts.unread)}
 		unheld, err := unheldTypedNodes(ctx, q, artifactID, facts.document, versionAt, blocks, nil)
 		if err != nil {
 			return DecisionIndexing{}, err
@@ -548,7 +559,8 @@ func (d *DecisionIndexing) planTies(ctx context.Context, q store.Queryer, index 
 	for _, id := range facts.typed {
 		only[id] = struct{}{}
 	}
-	nodes := versionNodes{blocks: facts.nodes, refKey: facts.document.RefKey}
+	nodes := facts.nodes
+	nodes.refKey = facts.document.RefKey
 	parents, placed, err := d.blocks.planBlockParents(ctx, q, index, nodes, facts.askParents, only, writer)
 	if err != nil {
 		return err
@@ -613,7 +625,8 @@ func (d DecisionIndexing) Queue(batch *store.WriteBatch) error {
 // and restated with the supertag block where it holds the block under another type, as
 // PlanBlocks writes the node of a retyped block, which keeps the state it holds (blockNode).
 // supertags is each block the version holds as a decision or a reading (TypedFacts.supertags),
-// whose node the typed-node pass writes itself.
+// whose node the typed-node pass writes itself. The version's blocks are read where they stand
+// (versionNodes), each id at its first node.
 //
 // It reads only what the store places in the document, each by its own key: the decisions and
 // readings its document_blocks rows hold, the block nodes whose current part_of is the document's
@@ -622,7 +635,7 @@ func (d DecisionIndexing) Queue(batch *store.WriteBatch) error {
 // those decisions or an ask whose block the document holds. A node outside the document - the
 // reading of a copy of one of its asks on another document - is no node of it. The read is the
 // plan's, in its write's read phase.
-func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, document IndexedVersion, versionAt time.Time, blocks []model.ArtifactBlock, supertags map[string]string) ([]graphstore.Node, error) {
+func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, document IndexedVersion, versionAt time.Time, version versionNodes, supertags map[string]string) ([]graphstore.Node, error) {
 	refKey := document.RefKey
 	rows, err := q.Query(ctx, `
 		with candidates as (
@@ -682,9 +695,9 @@ func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, d
 	if len(held) == 0 {
 		return nil, nil
 	}
-	present := make(map[string]string, len(blocks))
-	for _, block := range blocks {
-		if blockIDFits(refKey, block.ID) {
+	present := make(map[string]string, len(version.blocks))
+	for position, block := range version.blocks {
+		if version.node(position) && blockIDFits(refKey, block.ID) {
 			present[blockNodeAddress(refKey, block.ID)] = block.ID
 		}
 	}
