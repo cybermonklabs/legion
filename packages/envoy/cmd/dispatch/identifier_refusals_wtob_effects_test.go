@@ -2407,18 +2407,23 @@ func wtobFxXid(v any) (uint64, bool) {
 	return xid, err == nil
 }
 
-// requestKey takes out the new request_keys row of a keyed write, holding B's answer as its stored
-// status and response, and WB-4a's headers: Vary as WB-4c's one line and the private recipients
-// header beside them where the answer is a 204, which B stores through writeRecipientWriter
-// (api/write_recipients.go:134-137, api/request_keys.go:1764-1773 at B). It also permits the answer's
-// echo of the request's key.
+// requestKey takes out the new request_keys row of a keyed write (wtobFxTakeRequestKey).
 func (r *wtobFxRefusedWrite) requestKey() error {
-	key := r.c.Request.IdempotencyKey
+	return wtobFxTakeRequestKey("WB-11b", r.c, r.b, r.out)
+}
+
+// wtobFxTakeRequestKey takes out, for entry, the new request_keys row of a keyed write, holding
+// B's answer as its stored status and response, and WB-4a's headers: Vary as WB-4c's one line and
+// the private recipients header beside them where the answer is a 204, which B stores through
+// writeRecipientWriter (api/write_recipients.go:134-137, api/request_keys.go:1764-1773 at B). It
+// also permits the answer's echo of the request's key.
+func wtobFxTakeRequestKey(entry string, c *identifierWToBCase, b *identifierRequestEffectDelta, out *identifierWToBRules) error {
+	key := c.Request.IdempotencyKey
 	if key == "" {
 		return nil
 	}
 	var rows []r4TableRow
-	for _, row := range wtobFxAdded(r.b, "request_keys") {
+	for _, row := range wtobFxAdded(b, "request_keys") {
 		if wtobFxText(wtobFxImage(row, "after")["idempotency_key"]) == key {
 			rows = append(rows, row)
 		}
@@ -2427,19 +2432,19 @@ func (r *wtobFxRefusedWrite) requestKey() error {
 		return fmt.Errorf("B stored %d request_keys rows for the request's key", len(rows))
 	}
 	after := wtobFxImage(rows[0], "after")
-	if status, _ := wtobFxInt(after["status"]); int(status) != r.c.B.Status {
-		return fmt.Errorf("B's stored status %d is not its answer's %d", status, r.c.B.Status)
+	if status, _ := wtobFxInt(after["status"]); int(status) != c.B.Status {
+		return fmt.Errorf("B's stored status %d is not its answer's %d", status, c.B.Status)
 	}
 	response, _ := after["response"].(map[string]any)
-	if raw, ok := identifierEffectBytes(response["raw"]); !ok || !bytes.Equal(raw, r.c.B.Body) {
+	if raw, ok := identifierEffectBytes(response["raw"]); !ok || !bytes.Equal(raw, c.B.Body) {
 		return fmt.Errorf("B's stored response is not its answer's body")
 	}
 	headers, _ := after["headers"].(map[string]any)
-	if err := wtobFxStoredHeaders(headers, r.c); err != nil {
+	if err := wtobFxStoredHeaders(headers, c); err != nil {
 		return err
 	}
-	r.out.TakeOuts = append(r.out.TakeOuts, identifierWToBTakeOut{Entry: "WB-11b", Source: "the write's request key", Side: 1, Table: "request_keys", Rows: []string{rows[0].Key}})
-	r.out.Answer = append(r.out.Answer, identifierCompatibilityRule{ID: "WB-11b", HeaderChecks: map[string]identifierCompatHeaderCheck{
+	out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: entry, Source: "the write's request key", Side: 1, Table: "request_keys", Rows: []string{rows[0].Key}})
+	out.Answer = append(out.Answer, identifierCompatibilityRule{ID: entry, HeaderChecks: map[string]identifierCompatHeaderCheck{
 		"Idempotency-Key": func(_ []string, lPresent bool, rVals []string, rPresent bool, _ *identifierComparisonResult) bool {
 			return !lPresent && rPresent && slices.Equal(rVals, []string{key})
 		},
