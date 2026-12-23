@@ -744,5 +744,91 @@ def staleAbortPrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix Origi
 
 #print axioms staleAbortPrefix
 
+private theorem tickDrainKeepsRows (d : NativeDrain.State) (f t : TimedFleet.State) :
+    d.afterFleet f .tick t = d := by
+  have rows : (d.afterFleet f .tick t).rows = d.rows := by
+    funext i
+    let r := d.rows i
+    have effects : (fun a => (NativeDrain.captureQueue d f t .tick i a).orElse (fun _ => r.effects a)) =
+        r.effects := by
+      funext a
+      obtain ⟨kind, id⟩ := a
+      cases kind <;> rfl
+    have receipts : (fun a => if NativeDrain.captureCommit f t .tick i a then
+        (r.effects a).map OpaqueModeDrain.Effect.epoch else r.receipts a) = r.receipts := by
+      funext a
+      obtain ⟨kind, id⟩ := a
+      cases kind <;> rfl
+    change {r with effects := _, receipts := _} = r
+    rw [effects, receipts]
+  cases d
+  exact congrArg (NativeDrain.State.mk _) rows
+
+private theorem tickNativeStable (s : RuleRunner.State)
+    (noWorker : ∀ id key, (world s).daemon.attempts id ≠ some ⟨key, .worker, .running⟩)
+    (noRelease : s.native.pendingRelease = none) :
+    (tick s).native = s.native := by
+  have meters : NativeTiming.meters s.fleet s.native.spent (s.fleet.now + 1) = s.native.spent := by
+    funext id
+    unfold NativeTiming.meters
+    cases found : (world s).daemon.attempts id with
+    | none => simp [world, fleet, timed] at found; simp [found]
+    | some a =>
+      obtain ⟨key, role, phase⟩ := a
+      cases role <;> cases phase <;> first
+      | exact (noWorker id key found).elim
+      | simp [world, fleet, timed] at found; simp [found]
+  simp [tick, RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet,
+    tickDrainKeepsRows, NativeDuties.State.captureFleet, NativeChoice.observesFleet, noRelease, meters]
+
+private def staleAbortSample (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  let s := nudged merge
+  {s with fleet := {s.fleet with now := n + 1}}
+
+private theorem tailStep (merge : OpaqueMerge.State) (n : Nat) :
+    RuleRunner.Step Original (staleAbortSample merge n) .daemon (.fleet .tick) (staleAbortSample merge (n + 1)) := by
+  let s := staleAbortSample merge n
+  have noWorker (id : Nat) (other : EscalationKey) :
+      (world s).daemon.attempts id ≠ some ⟨other, .worker, .running⟩ := by
+    intro found
+    by_cases same : id = 3
+    · subst id
+      change some (⟨key, .architect, .running⟩ : Attempt) = some ⟨other, .worker, .running⟩ at found
+      cases found
+    · change put (put (fun _ => none) 3 (some (⟨key, .architect, .pending⟩ : Attempt)))
+        3 (some ⟨key, .architect, .running⟩) id = some ⟨other, .worker, .running⟩ at found
+      simp [put, same] at found
+  have step := clockEdge s (limits := {}) rfl rfl rfl rfl
+  have same : tick s = staleAbortSample merge (n + 1) := by
+    have nEq := tickNativeStable s noWorker rfl
+    change ({s with fleet := {s.fleet with now := s.fleet.now + 1}, native := (tick s).native} :
+      RuleRunner.State) = staleAbortSample merge (n + 1)
+    rw [nEq]
+    rfl
+  rwa [same] at step
+
+/-- After all the genuinely enabled one-shot services, the clock keeps
+running without changing the issue, duty, incumbent, or transport state. -/
+def staleAbortTail (merge : OpaqueMerge.State) : Runner Original where
+  state := staleAbortSample merge
+  owner _ := .daemon
+  event _ := .fleet .tick
+  sender _ := receivedGrant
+  senderEvent _ := none
+  valid n := by
+    simp only [Nat.not_lt_zero, ite_false]
+    exact ⟨tailStep merge n, rfl, Or.inr (Or.inl trivial)⟩
+
+def staleAbortRun (merge : OpaqueMerge.State) : Runner Original :=
+  (staleAbortPrefix merge).join (staleAbortTail merge) rfl rfl rfl
+
+theorem abortTailOldStartStamp (merge : OpaqueMerge.State) (n : Nat) :
+    (((staleAbortTail merge).state n).native.drain.rows 0).effects (.start, 3) = some ⟨3, .start, .a2, 0⟩ :=
+  abortKeepsStartStamp merge
+
+#print axioms staleAbortTail
+#print axioms staleAbortRun
+#print axioms abortTailOldStartStamp
+
 end
 end Engine.V7.Contracts.Proofs.R9ADelivery
