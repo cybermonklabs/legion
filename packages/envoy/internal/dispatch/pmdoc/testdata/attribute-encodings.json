@@ -1,6 +1,6 @@
 {
-  "command": "cd packages/envoy && PMDOC_CAPTURE_BASE=2e0a1c3fcb7111bee39fab60b9d1671fc89cc7bb PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
-  "base": "2e0a1c3fcb7111bee39fab60b9d1671fc89cc7bb",
+  "command": "cd packages/envoy && PMDOC_CAPTURE_BASE=a4865042cc1cb7f4b774d745c975df6f06171f77 PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
+  "base": "a4865042cc1cb7f4b774d745c975df6f06171f77",
   "inputs": [
     {
       "source": "corpus",
@@ -4805,17 +4805,17 @@
       "fields": {
         "body.display_json": "sha256:1ac72f53a727fa3891f2c60b35dcd964c2993c5274ce8d3e2536531aa1f8c5fe",
         "body.full_json": "sha256:1ac72f53a727fa3891f2c60b35dcd964c2993c5274ce8d3e2536531aa1f8c5fe",
-        "body.markdown": "sha256:eab4db0494c88289c31a5d69ecb145742c4d078ad892bf2fb8932ffe602fae72",
+        "body.markdown": "sha256:71a8e1f22a0ad3acb3f9f8a94a69910878cc4e9b18dcc5dcb3682d20660f636c",
         "body.token": "sha256:1ac72f53a727fa3891f2c60b35dcd964c2993c5274ce8d3e2536531aa1f8c5fe",
         "body.token_block_spans": "null",
         "latest.display_json": "sha256:1ac72f53a727fa3891f2c60b35dcd964c2993c5274ce8d3e2536531aa1f8c5fe",
         "latest.full_json": "sha256:1ac72f53a727fa3891f2c60b35dcd964c2993c5274ce8d3e2536531aa1f8c5fe",
-        "latest.markdown": "sha256:eab4db0494c88289c31a5d69ecb145742c4d078ad892bf2fb8932ffe602fae72",
+        "latest.markdown": "sha256:71a8e1f22a0ad3acb3f9f8a94a69910878cc4e9b18dcc5dcb3682d20660f636c",
         "latest.token": "sha256:1ac72f53a727fa3891f2c60b35dcd964c2993c5274ce8d3e2536531aa1f8c5fe",
         "latest.token_block_spans": "null",
         "version.display_json": "sha256:1ac72f53a727fa3891f2c60b35dcd964c2993c5274ce8d3e2536531aa1f8c5fe",
         "version.full_json": "sha256:1ac72f53a727fa3891f2c60b35dcd964c2993c5274ce8d3e2536531aa1f8c5fe",
-        "version.markdown": "sha256:eab4db0494c88289c31a5d69ecb145742c4d078ad892bf2fb8932ffe602fae72",
+        "version.markdown": "sha256:71a8e1f22a0ad3acb3f9f8a94a69910878cc4e9b18dcc5dcb3682d20660f636c",
         "version.token": "sha256:1ac72f53a727fa3891f2c60b35dcd964c2993c5274ce8d3e2536531aa1f8c5fe",
         "version.token_block_spans": "null"
       }
