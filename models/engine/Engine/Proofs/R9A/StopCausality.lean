@@ -28,6 +28,7 @@ private theorem stopFeedFromEdge {s t : RuleRunner.State} {p e stop}
     split at seen <;> exact Or.inl seen
   all_goals
     first
+    | solve | cases seen
     | exact Or.inl ((fleetPreservesInput _ _ _ _).symm.trans seen)
     | exact Or.inl ((gapPreservesInput _ _ _ _).symm.trans seen)
 

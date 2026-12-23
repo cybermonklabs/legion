@@ -77,8 +77,10 @@ private theorem failureOnNative {s t : RuleRunner.State} {p e} (step : RuleRunne
     rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with actual | ⟨_, observed⟩
     · exact failureOnTimed actual
     · exact observedFailureFrame observed
-  case expireQueue => exact Or.inr ⟨_, _, _, rfl, by simp [RuleRunner.expireQueueState, NativeTiming.expireQueue,
-    TimedFleet.State.afterFailure, put], rfl⟩
+  case expireQueue =>
+    expose_names
+    change FailureEdge s.fleet (NativeTiming.expireQueue s.fleet id ticket)
+    exact Or.inr ⟨_, _, _, rfl, by simp [NativeTiming.expireQueue, TimedFleet.State.afterFailure, put], rfl⟩
   case workerClock => cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;>
     simp only [RuleRunner.Rules.afterWorkerClock] <;> exact Or.inl rfl
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact Or.inl rfl
@@ -99,7 +101,10 @@ private theorem failureOnNative {s t : RuleRunner.State} {p e} (step : RuleRunne
   case duties =>
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact Or.inl rfl
     case delivery => contradiction
-    case finalized => expose_names; exact Or.inl (finalizationFailureFrame recorded)
+    case finalized =>
+      expose_names
+      have kept := finalizationFailureFrame recorded
+      exact Or.inl kept
   case finalization => exact Or.inl (finalizationFailureFrame (by assumption))
   case eligibility =>
     rcases ‹(_ ∧ _) ∨ (_ ∧ _)› with ⟨_, rfl⟩ | ⟨_, rfl⟩

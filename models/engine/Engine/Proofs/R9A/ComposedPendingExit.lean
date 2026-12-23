@@ -24,9 +24,10 @@ private theorem viaTimed {s t : RuleRunner.State} {p e a id ticket}
 private theorem machineReceiveOther {s : TimedFleet.State} {w : World} {reader id : SessionId} {ticket other : StartClock}
     (receives : Move (NativeDrain.world s) .daemon (.receiveRunning reader) w) (before : s.pending id ticket)
     (distinct : id ≠ reader) : (NativeTiming.acceptReady s reader other w).pending id ticket := by
+  have prior : (NativeDrain.world s).daemon.attempts id = some ⟨ticket.key, ticket.role, .pending⟩ := before.2.2
   have remains : w.daemon.attempts id = some ⟨ticket.key, ticket.role, .pending⟩ := by
     cases receives
-    simpa [put, distinct] using before.2.2
+    simpa [put, distinct] using prior
   unfold NativeTiming.acceptReady
   split <;> exact ⟨before.1, by simpa [put, distinct] using before.2.1, remains⟩
 
@@ -65,7 +66,6 @@ private theorem originalPending {s t : RuleRunner.State} {p e id ticket}
   case gap =>
     cases ‹GapControls.Step _ _ _ _ _› <;> try exact Or.inl before
     case native => exact viaTimed (by assumption) rfl before
-    case skipSnapshot => contradiction
     case retire =>
       expose_names
       exact Or.inl ((timedPendingOrExit actual before).resolve_right (by simp [TimedPendingExit]))
@@ -92,16 +92,18 @@ private theorem originalPending {s t : RuleRunner.State} {p e id ticket}
     expose_names
     by_cases same : id = id_1
     · subst id_1; exact Or.inr (Or.inr (Or.inl rfl))
-    · refine Or.inl ⟨before.1, ?_, ?_⟩
-      · simpa [RuleRunner.expireQueueState, NativeTiming.expireQueue, put, same] using before.2.1
-      · simpa [RuleRunner.expireQueueState, NativeTiming.expireQueue, TimedFleet.State.afterFailure, put, same] using before.2.2
+    · have kept : (NativeTiming.expireQueue s.fleet id_1 ticket_1).pending id ticket := by
+        refine ⟨before.1, ?_, ?_⟩
+        · simpa [NativeTiming.expireQueue, put, same] using before.2.1
+        · simpa [NativeTiming.expireQueue, TimedFleet.State.afterFailure, put, same] using before.2.2
+      exact Or.inl kept
   case workerClock =>
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;>
       simp only [RuleRunner.Rules.afterWorkerClock] <;> try exact Or.inl before
     case exhaust =>
       expose_names
-      by_cases same : id = worker
-      · subst worker
+      by_cases same : id = id_1
+      · subst id_1
         cases Option.some.inj (running.symm.trans before.2.2)
       · exact Or.inl ⟨before.1, before.2.1, by simpa [NativeWorker.endAttempt, NativeTiming.mapDaemon, put, same] using before.2.2⟩
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact Or.inl before
@@ -109,7 +111,8 @@ private theorem originalPending {s t : RuleRunner.State} {p e id ticket}
     expose_names
     by_cases same : id = attempt
     · subst attempt
-      cases Option.some.inj (architect.2.symm.trans before.2.2)
+      have phase := congrArg Attempt.phase (Option.some.inj (architect.2.symm.trans before.2.2))
+      cases phase
     · exact Or.inl ⟨before.1, before.2.1, by simpa [TimedFleet.State.afterFailure, put, same] using before.2.2⟩
   case drain =>
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try exact Or.inl before
@@ -118,8 +121,9 @@ private theorem originalPending {s t : RuleRunner.State} {p e id ticket}
       expose_names
       by_cases same : id = id_1
       · subst id_1; exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨i, rfl⟩))))
-      · exact Or.inl ⟨before.1, by simpa [NativeDrain.retireStart, put, same] using before.2.1,
-          by simpa [NativeDrain.retireStart, put, same] using before.2.2⟩
+      · have prior : (NativeDrain.world s.fleet).daemon.attempts id = some ⟨ticket.key, ticket.role, .pending⟩ := before.2.2
+        exact Or.inl ⟨before.1, by simpa [NativeDrain.retireStart, put, same] using before.2.1,
+          by simpa [NativeDrain.retireStart, put, same] using prior⟩
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact Or.inl before
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
@@ -145,8 +149,8 @@ private theorem originalPending {s t : RuleRunner.State} {p e id ticket}
     expose_names
     by_cases same : id = id_1
     · subst id_1; exact Or.inr (Or.inr (Or.inr (Or.inl rfl)))
-    · exact Or.inl ⟨before.1, by simpa [NativeTiming.retireOlder, put, same] using before.2.1,
-        by simpa [NativeTiming.retireOlder, NativeTiming.mapDaemon, put, same] using before.2.2⟩
+    · refine Or.inl ⟨before.1, ?_, by simpa [NativeTiming.retireOlder, NativeTiming.mapDaemon, put, same] using before.2.2⟩
+      by_cases phase : attempt.phase = .pending <;> simpa [NativeTiming.retireOlder, put, same, phase] using before.2.1
 
 /-- The first departure from a durable pending ticket has an exact modeled
 cause. A composed transport action cannot alter its pending state. -/

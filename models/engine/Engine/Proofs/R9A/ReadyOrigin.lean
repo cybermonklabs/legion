@@ -1,4 +1,6 @@
 import Engine.Contracts
+import Engine.Proofs.R9A.StartOrigin
+import Engine.Proofs.FairContinuation.ClockFrame
 
 namespace Engine.V7.Contracts.Proofs.R9A
 
@@ -88,6 +90,34 @@ theorem savedReadyPersistsUntilExactHandler (r : Runner Original) (n id : Nat)
   · cases guard.2.2.1.symm.trans saved
   · exact (noRecover read).elim
   · exact (noRetire drop).elim
+
+/-- After the exact ticket's deadline, a later stored ready frame must
+already have been stored; another input cannot create a timely frame. -/
+theorem savedReadyAfterDeadlineWasAlreadyStored (r : Runner Original) (n m id : Nat) (ticket : StartClock)
+    (stored : (timed (r.state n)).starts id = some ticket) (elapsed : ticket.dueAt ≤ (timed (r.state n)).now)
+    (later : n ≤ m) (frame : RuleRunner.SavedReady) (saved : (r.state m).native.savedReady id = some frame) :
+    (r.state n).native.savedReady id = some frame := by
+  obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
+  have clock (d : Nat) : ticket.dueAt ≤ (timed (r.state (n + d))).now := by
+    induction d with
+    | zero => exact elapsed
+    | succ d old => exact Nat.le_trans old (FairContinuation.composedClockMonotone (r.valid (n + d)))
+  induction d with
+  | zero => exact saved
+  | succ d earlier =>
+    apply earlier
+    rcases savedChangeAt r (n+d) id with same | ⟨actual, _, _, guard, _⟩ | ⟨_, absent⟩
+    · exact same.symm.trans saved
+    · have valid := guard.2.2.2.2.1
+      have row := startTicketPersists r n id ticket stored (n+d) (Nat.le_add_right _ _)
+      have exactTicket : actual.ticket = ticket := Option.some.inj (valid.1.1.symm.trans row)
+      have timely := valid.2.2.2.1
+      rw [guard.2.2.2.1, exactTicket] at timely
+      exact (Nat.not_lt_of_ge (clock d) timely).elim
+    · cases absent.symm.trans saved
+
+#print axioms savedReadyAfterDeadlineWasAlreadyStored
 
 #print axioms savedReadyComesFromExactRetention
 #print axioms savedReadyPersistsUntilExactHandler
