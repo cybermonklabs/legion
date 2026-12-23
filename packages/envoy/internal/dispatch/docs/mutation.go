@@ -2758,9 +2758,6 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 	}
 	checks := &tableAnchorChecks{}
 	var batchErr error
-	// start is the sparse document the batch ran on, whose blocks a placement refusal's trials
-	// read whole (tryPlacementRetries).
-	var start *pmdoc.Node
 	if _, _, _, err := s.speculateWrite(ctx, write, doc, func(txn *crdt.Transaction) error {
 		layout, markdown := heldLayout(write)
 		sparse, err := s.newSparseBatch(txn, txn.GetXmlFragment(fragmentName), layout, markdown, false)
@@ -2771,19 +2768,26 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 		if err != nil {
 			return err
 		}
-		start = sparse.doc
 		_, batchErr = applyBatch(sparseBatchTree(sparse), ops, checks.collectTableAnchor, before)
 		return nil
 	}); err != nil {
 		return nil, err
 	}
 	snapshots, err := s.checkTableAnchorReads(ctx, artifactID, checks.tableChecks, batchErr)
-	if err != nil {
-		return nil, s.qualifyPlacementRetries(ctx, tx, artifactID, start, refusal, actor, func() (string, error) {
-			return documentMarkdown(start)
-		}, func() (*crdt.Doc, error) { return s.writeStateDocument(write) }, err)
+	var placement *ErrInsertDoesNotFit
+	if !errors.As(err, &placement) {
+		return snapshots, err
 	}
-	return snapshots, nil
+	// A placement refusal's anchors are judged against the whole document, as a cold
+	// prevalidation judges them above: the block-id repair its anchors wait on can stand in a
+	// block the batch did not read. The document is read whole only once the batch is refused.
+	whole, readErr := s.docTree(ctx, artifactID)
+	if readErr != nil {
+		return nil, readErr
+	}
+	return nil, s.qualifyPlacementRetries(ctx, tx, artifactID, whole, refusal, actor, func() (string, error) {
+		return documentMarkdown(whole)
+	}, func() (*crdt.Doc, error) { return s.writeStateDocument(write) }, err)
 }
 
 // tableAskAnchorsQuery and tableCommentAnchorsQuery read each row of their table that is
