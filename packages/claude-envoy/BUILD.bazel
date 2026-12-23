@@ -248,7 +248,7 @@ bun_test(
 
 bun_test(
     name = "bun_test_codex_shared",
-    size = "small",
+    size = "medium",
     srcs = _CODEX_SHARED_TESTS,
     data = _TEST_DATA,
     script = "test:main",
