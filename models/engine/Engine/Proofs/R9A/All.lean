@@ -31,3 +31,4 @@ import Engine.Proofs.R9A.OlderSupport
 import Engine.Proofs.R9A.OlderService
 import Engine.Proofs.R9A.CursorCoherence
 import Engine.Proofs.R9A.ProtectedSettlement
+import Engine.Proofs.R9A.StableArchitect
