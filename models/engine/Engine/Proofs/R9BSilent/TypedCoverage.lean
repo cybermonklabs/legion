@@ -25,20 +25,20 @@ private theorem fenceKeepsProposals (r : Runner Original) (fence issue : Nat) (l
     (fenced : Outbox.FenceLabel (r.state fence) (r.event fence) issue .a1) :
     (r.state (fence + 1)).native.dutyDrain.proposals = (r.state fence).native.dutyDrain.proposals := by
   have pinned : r.policy fence = Original := by simp [Runner.policy]
-  have edge : ∃ p e, RuleRunner.Step Original (r.state fence) p e (r.state (fence+1)) ∧
-      (e = .drain (.fence issue .a1) ∨ e = .mode (.fence .a1)) := by
-    rcases fenced with native | ⟨_, attached⟩
-    · have move := r.nativeStepAt fence _ native (by intro _ impossible; cases impossible)
-      rw [pinned] at move
-      exact ⟨_, _, move, Or.inl rfl⟩
-    · have move := r.nativeStepAt fence _ attached (by intro _ impossible; cases impossible)
-      rw [pinned] at move
-      exact ⟨_, _, move, Or.inr rfl⟩
-  obtain ⟨p, e, move, label⟩ := edge
-  cases Outbox.typedChange move configured with
-  | stable _ proposals => exact proposals
-  | fence _ old _ _ _ _ _ _ _ wrote => rw [wrote]; cases old <;> rfl
-  | record _ _ _ _ _ _ => rcases label with impossible | impossible <;> cases impossible
+  obtain ⟨old, active⟩ := Outbox.fenceRequiresActive r fence issue .a1 configured fenced
+  rcases fenced with native | ⟨bound, attached⟩
+  · have move := r.nativeStepAt fence _ native (by intro _ impossible; cases impossible)
+    rw [pinned] at move
+    rw [nativeDutyWrite (issue := issue) rfl move]
+    cases old <;> simp [Original, RuleRunner.Rules.afterNativeDutyDrain, RuleRunner.Rules.afterDutyDrain,
+      NativeDutyDrain.State.fence, configured, active]
+  · have move := r.nativeStepAt fence _ attached (by intro _ impossible; cases impossible)
+    rw [pinned] at move
+    have seen := move.attachedControlAgreesAtPhaseEdge configured bound rfl
+    have phase := seen.1.symm.trans active
+    rw [attachedDutyWrite bound move]
+    cases old <;> simp [Original, RuleRunner.Rules.afterAttachedDutyDrain, RuleRunner.Rules.afterDutyDrain,
+      NativeDutyDrain.State.fence, configured, phase]
 
 /-- From an actual A2 fence, the finite old typed cut becomes covered once
 its sources each admit an exact disposition. Rows authored after the fence

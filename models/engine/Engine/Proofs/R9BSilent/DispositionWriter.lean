@@ -53,10 +53,16 @@ private theorem nativeWritesDisposition {s t : NativeDrain.State} {f g : TimedFl
     exact Or.inr (Or.inl rfl)
   case transfer =>
     expose_names
-    change ((s.setRows i ((s.rows i).dispose a (.transferred (s.transferTime f (x.key i) effect_1).clock))).rows
-      issue).dispositions address ≠ (s.rows issue).dispositions address at diff
-    obtain ⟨same, exactAddress⟩ := rowChangeMatches diff
-    subst issue address
+    have same : issue = i := by
+      by_contra neq
+      apply diff
+      simp [NativeDrain.State.setRows, neq]
+    subst issue
+    have exactAddress : address = a := by
+      by_contra neq
+      apply diff
+      simp [NativeDrain.State.setRows, NativeDrain.Rows.dispose, put, neq]
+    subst address
     exact Or.inr (Or.inr (Or.inl ⟨_, rfl⟩))
   case finishSwitch =>
     expose_names
