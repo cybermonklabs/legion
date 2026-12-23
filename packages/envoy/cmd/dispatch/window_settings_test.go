@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -122,6 +123,52 @@ func TestMergeWindowQueueCapsSetting(t *testing.T) {
 			}
 			if err != nil || !maps.Equal(boot.MergeWindowQueueCaps, row.want) {
 				t.Fatalf("MergeWindowQueueCaps of %q = %v, %v; want %v", row.value, boot.MergeWindowQueueCaps, err, row.want)
+			}
+		})
+	}
+}
+
+// DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS as the boot reads it: unset, no repository has a
+// running holder; each entry names a repository of DISPATCH_MERGE_WINDOW_REPOS, its name compared
+// without regard to case, once, with a Go duration of at least a minute, and anything else stops
+// startup, naming the setting and the entry.
+func TestMergeWindowRunningHolderLimitsSetting(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, repos, value string
+		want               mergewindow.RunningHolderLimits
+		refusal            string
+	}{
+		{name: "unset", repos: "acme/widgets"},
+		{name: "a limit for each repository", repos: "acme/widgets,Acme/Gadgets", value: " acme/widgets=90m, ACME/gadgets = 2h ",
+			want: mergewindow.RunningHolderLimits{"acme/widgets": 90 * time.Minute, "acme/gadgets": 2 * time.Hour}},
+		{name: "a repository the window does not serve", repos: "acme/widgets", value: "acme/other=90m",
+			refusal: `DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS: entry "acme/other=90m": acme/other is not one of the merge window's repositories`},
+		{name: "a limit with the window off", value: "acme/widgets=90m",
+			refusal: `DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS: entry "acme/widgets=90m": acme/widgets is not one of the merge window's repositories`},
+		{name: "a repository named twice", repos: "acme/widgets", value: "acme/widgets=90m,acme/widgets=1h",
+			refusal: `DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS: entry "acme/widgets=1h": acme/widgets is named twice`},
+		{name: "a limit under a minute", repos: "acme/widgets", value: "acme/widgets=30s",
+			refusal: `DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS: entry "acme/widgets=30s": the limit must be a Go duration of at least 1m`},
+		{name: "a limit that is no duration", repos: "acme/widgets", value: "acme/widgets=90",
+			refusal: `DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS: entry "acme/widgets=90": the limit must be a Go duration of at least 1m`},
+		{name: "an entry with no limit", repos: "acme/widgets", value: "acme/widgets",
+			refusal: `DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS: entry "acme/widgets": want owner/name=<limit>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			boot, err := resolveBootConfig(bootEnvironment(map[string]string{
+				"DISPATCH_MERGE_WINDOW_REPOS":                 row.repos,
+				"DISPATCH_MERGE_WINDOW_WORKER_URL":            "http://merge-window.example:8780",
+				"DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS": row.value,
+			}))
+			if row.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), row.refusal) {
+					t.Fatalf("resolveBootConfig(%q) = %v; want the refusal %q", row.value, err, row.refusal)
+				}
+				return
+			}
+			if err != nil || !maps.Equal(boot.MergeWindowRunningHolderLimits, row.want) {
+				t.Fatalf("MergeWindowRunningHolderLimits of %q = %v, %v; want %v", row.value, boot.MergeWindowRunningHolderLimits, err, row.want)
 			}
 		})
 	}

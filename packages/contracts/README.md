@@ -279,12 +279,14 @@ A page built before the type existed reads it as an unknown event and offers a r
 `notifications.github.{owner}.{repo}.pr.{number}.checks` publishes once a commit of the pull request has its recorded checks and suites settle after the quiet period, whether or not that commit is still the head.
 The payload's `sha` names the commit, and a consumer decides which commit a settlement stands for.
 
-The payload's `check_runs` names the latest run of each check that has a run id, as `{name, id, conclusion, app_id}`, sorted by name.
+The payload's `check_runs` names the latest run of each check that has a run id, as `{name, id, conclusion, status, app_id}`, sorted by name.
 `conclusion` is GitHub's own word for that run (`success`, `failure`, `neutral`, `cancelled`, `skipped`, `timed_out`, `action_required`, `startup_failure` or `stale`), passed on as GitHub gave it, a word GitHub adds later included;
 `fixtures/checks-settlement/listener-rules.json` holds one, `a_conclusion_github_adds_later`.
 It is left out where the listener's record holds no word for the run, and a listener of an earlier release sends it for no run.
 `app_id` is the id of the GitHub App that posted the run, a number, as a base branch's rules name a required check's App (`integration_id`).
 It is left out where the listener's record names no App for the run, a listener of an earlier release sends it for no run, and the snapshot does not include it.
+`status` is GitHub's status of a run that has not completed (`queued`, `in_progress`, or a word GitHub adds later), and is left out for a completed run, for a run the listener's record holds no status of, and by a listener of an earlier release.
+A run with no `conclusion` is either one that has not completed or one that completed with none; `status` tells them apart, and a consumer that counts only a queued or running run reads it.
 A consumer shows a check by its word and decides by the groups, not by the word:
 the groups `failed`, `running`, `passed`, `queued`, `cancelled` and `skipped` are the listener's rule, so a word a consumer does not know still lands in one group, and a completed run whose word the listener does not know is in `failed`.
 `skipped` names each check whose run GitHub concluded `skipped` or `neutral`, neither of which proves a pass:

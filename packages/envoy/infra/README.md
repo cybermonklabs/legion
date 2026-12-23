@@ -1089,6 +1089,7 @@ With `mergeWindowImage`, a separate Deployment runs the conflict worker.
 `mergeWindowRepos` names the repositories whose merge window Dispatch runs.
 It defaults to an empty list, which leaves the window off even if the worker runs.
 `mergeWindowQueueCaps` gives each of those repositories its merge queue cap, and no repository has one by default.
+`mergeWindowRunningHolderLimits` gives each of those repositories its running-holder limit, and no repository has a running holder by default.
 `mergeBotModes` gives each of those repositories its merge bot mode, and every repository's bot is off by default.
 `mergeBotGroupSizes` gives each print, stage, drain or land repository its fixed maximum group size N.
 `mergeBotStacks` names the repositories whose stack route is proven; until a repository is in it, land mode leaves every layer of a GitHub stack out of its groups.
@@ -1528,6 +1529,13 @@ The component renders the caps in `DISPATCH_MERGE_WINDOW_QUEUE_CAPS` as `owner/n
 An empty map is the default: the component omits the variable and no repository has a cap.
 Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, a cap below 1, and the map with `clusterOnly`.
 A change of a cap is a change of the app's environment, so the next update rolls the app, and the window judges by the new cap from its first pass after the restart.
+
+`mergeWindowRunningHolderLimits` is an optional map of a repository's `owner/name` to its running-holder limit, a Go duration of at least `1m`, such as `90m` for `cybermonklabs/legion`.
+A pull request of higher effective delivery rank whose only missing facts of readiness at its head wait for the CI of that head holds lower pull requests whose merge would add a conflict to it, until the first window pass after the limit from the head's first required-check start, and the merge bot still does not take it.
+The component renders the limits in `DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS` as `owner/name=<limit>` entries, in the order of the names, separated by commas.
+An empty map is the default: the component omits the variable and no repository has a running holder.
+Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, a limit that is not such a duration, and the map with `clusterOnly`.
+A change of a limit is a change of the app's environment, so the next update rolls the app, and the window judges by the new limit from its first pass after the restart.
 
 `mergeBotModes` is an optional map of a repository's `owner/name` to its merge bot mode, `off`, `print`, `stage`, `drain` or `land`: in `print` Dispatch records proposed groups and queue outcomes without writing to GitHub.
 Stage also builds, pushes and reads staging groups.

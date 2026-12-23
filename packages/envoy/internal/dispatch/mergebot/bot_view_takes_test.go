@@ -124,3 +124,31 @@ func appendEvent(t *testing.T, w *botWindow, issue, kind string) {
 		t.Fatalf("append %s to %s: %v", kind, issue, err)
 	}
 }
+
+// The bot's view keeps a WouldTake answer by the digest of what it was decided from, and the Apps
+// the rules take each required check from (mergewindow.BranchRules.CheckApps) are part of it:
+// #1's ci-ok passed in GitHub Actions' run, which the rules take it from, so the bot would take #1.
+// The rules then take ci-ok from another App, whose run of it at the same head is still queued, so
+// #1 is one the bot would take once that CI passes, not the take the view kept.
+func TestMergeBotWouldTakeAnswersAgainWhereTheRulesRepinACheck(t *testing.T) {
+	t.Parallel()
+	const repinned int64 = 4242
+	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, Stagings: designGateReads{open: new(true)},
+		Results: func(context.Context, string, string, string, string, int, mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
+			return mergebot.IssueResults{Read: true}, nil
+		}}
+	pr := readyPull(1, 1)
+	pr.ReviewDecision = mergewindow.ReviewDecisionApproved
+	pr.CheckRuns = append(pr.CheckRuns, mergewindow.CheckRun{Name: mergebot.CIOKCheck, App: repinned, Running: true})
+	s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA, RequiredChecks: botRequired,
+		Rules:        mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{mergebot.CIOKCheck: {actionsApp}}},
+		PullRequests: []mergewindow.PullRequest{pr}, Bot: &mergewindow.BotFacts{Revisions: map[int]string{1: "revision-1"}}}
+	view := mergebot.View{Bot: bot, Takes: new(mergebot.TakeCache)}
+	if take := view.WouldTake(t.Context(), s, pr); !take.Take || take.Unread != "" {
+		t.Fatalf("WouldTake of #1 with ci-ok taken from GitHub Actions answers %+v; want it taken", take)
+	}
+	s.Rules.CheckApps = map[string][]int64{mergebot.CIOKCheck: {repinned}}
+	if take := view.WouldTake(t.Context(), s, pr); take.Take || !take.Running || take.Unread != "" {
+		t.Fatalf("WouldTake of #1 with ci-ok taken from App %d, whose run is queued, answers %+v; want it taken once that CI passes", repinned, take)
+	}
+}

@@ -187,28 +187,33 @@ func windowCheckResults(s cistore.Summary) (failed, passed, running, strict []st
 	return failed, passed, running, strict
 }
 
-// windowStatusContexts is the context of each commit status of the reduced view s, sorted, each
-// once, as mergeWindowStatuses keeps a view's statuses, and nil where s holds none:
+// windowStatuses is each commit status of the reduced view s, its context and its state, in
+// context order, as mergeWindowStatuses keeps a view's statuses, and nil where s holds none:
 // windowCheckResults merges a status's result with the check runs' of the same name, so a reader
-// of check runs alone (the merge bot's gate) reads these to tell a name a status shares.
-func windowStatusContexts(s cistore.Summary) []string {
+// of check runs alone (the merge bot's gate) reads their contexts to tell a name a status shares,
+// and R12's running holder reads each status's own state (mergewindow.RunningRequiredChecks).
+func windowStatuses(s cistore.Summary) []mergewindow.CommitStatus {
 	if len(s.Statuses) == 0 {
 		return nil
 	}
-	contexts := make([]string, len(s.Statuses))
+	statuses := make([]mergewindow.CommitStatus, len(s.Statuses))
 	for index, status := range s.Statuses {
-		contexts[index] = status.Context
+		statuses[index] = mergewindow.CommitStatus{Context: status.Context, State: status.State}
 	}
-	return contexts
+	return statuses
 }
 
 // windowPullRequestCheckRuns is each run by App of the reduced view s (windowAppRuns) as the
 // window's readiness reads one (mergewindow.CheckRun), in the order of name and then App: its App
-// (cistore.CheckRunRef.AppID, 0 for none), its conclusion, and whether that conclusion failed or
+// (cistore.CheckRunRef.AppID, 0 for none), its conclusion, whether that conclusion failed or
 // was cancelled (cievidence.Conclusion.Class), read from the run itself and not from the group of
-// its name, which the newest run of the name decides whatever App posted it. A required check that
-// the rules pin to an App is judged by its App's run alone, which the four lists of
-// windowCheckResults, merging every producer of a name, cannot tell. nil where s holds no run.
+// its name, which the newest run of the name decides whatever App posted it, and whether it is
+// queued or in progress (Running), by the status the settlement carries for a run that has not
+// completed (cistore.CheckRunRef.Status). A run that completed with no conclusion, and one whose
+// settlement carries no status, as a listener of the release before settles every run, is not
+// Running: it shows no CI that still runs. A required check that the rules pin to an App is judged
+// by its App's run alone, which the four lists of windowCheckResults, merging every producer of a
+// name, cannot tell. nil where s holds no run.
 func windowPullRequestCheckRuns(s cistore.Summary) []mergewindow.CheckRun {
 	refs := windowAppRuns(s)
 	if len(refs) == 0 {
@@ -218,7 +223,7 @@ func windowPullRequestCheckRuns(s cistore.Summary) []mergewindow.CheckRun {
 	for k, ref := range refs {
 		class := cievidence.Conclusion(ref.Conclusion).Class()
 		runs[k] = mergewindow.CheckRun{Name: ref.Name, Conclusion: ref.Conclusion, App: int64(ref.AppID),
-			Failed: class == cievidence.ClassFail || class == cievidence.ClassCancelled}
+			Failed: class == cievidence.ClassFail || class == cievidence.ClassCancelled, Running: ref.Status == "queued" || ref.Status == "in_progress"}
 	}
 	return runs
 }
@@ -434,13 +439,54 @@ func mergeWindowStatuses(held, incoming []cistore.StatusRef, statusesOnly bool) 
 	return statuses
 }
 
-// recordWindowObservation reduces one observation of a head's checks into the head's row, in one
-// transaction under the row's lock, and clears the head's checks from unread: an observation was
-// read. It answers whether the reduced view changed. A head with no row yet gets the observation
-// reduced into nothing; one with a row, an earlier observation's or one another writer has just
-// inserted, is locked, reduced into and written again. Where then is given, it runs in the same
-// transaction after the checks row is written, before the commit (commitWindowObservation).
-func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cistore.Summary, then func(pgx.Tx) error) (bool, error) {
+// windowCheckRulesOf is repo's required checks and the Apps its rules take each from alone: those
+// ctx carries, where a reconcile's read of repo has just read them (withWindowCheckRules), and
+// else those repo's last complete read recorded (merge_window_repositories), read in tx; known is
+// false where neither holds them.
+func windowCheckRulesOf(ctx context.Context, tx pgx.Tx, repo string) (required []string, apps map[string][]int64, known bool, err error) {
+	if rules, read := ctx.Value(windowCheckRulesKey{}).(windowCheckRules); read && strings.EqualFold(rules.repo, repo) {
+		return rules.required, rules.apps, true, nil
+	}
+	err = tx.QueryRow(ctx, `select required_checks, coalesce(required_check_apps, '{}'::jsonb) from merge_window_repositories where repo = $1`, repo).Scan(&required, &apps)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, false, nil
+	}
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("read the required checks of %s: %w", repo, err)
+	}
+	return required, apps, true, nil
+}
+
+// windowCheckRules is repo's required checks and the Apps its rules take each from alone, as a
+// reconcile's read of its default branch's rules found them.
+type windowCheckRules struct {
+	repo     string
+	required []string
+	apps     map[string][]int64
+}
+
+type windowCheckRulesKey struct{}
+
+// withWindowCheckRules is ctx carrying rules a reconcile's read of rules.repo has just read: the
+// read records them in merge_window_repositories only once every step of it has succeeded, so its
+// reads of that repository's checks judge a head's first required-check start by them.
+func withWindowCheckRules(ctx context.Context, rules windowCheckRules) context.Context {
+	return context.WithValue(ctx, windowCheckRulesKey{}, rules)
+}
+
+// recordWindowObservation reduces one observation of a head's checks into the head's row under
+// the row's lock, and answers whether the row changed. now is Dispatch's own time of the read.
+//
+// Each check fact of the raw observation, before reduction (a run of a name by an App, a commit
+// status, a queued or in-progress run by an App), keeps the earliest read of it in the row
+// (check_first_reads), so a read whose transaction commits after a later read's keeps its own
+// time. The head's first required-check start (required_check_started_at), once the repository's
+// rules are known, is the earliest read that counts by the rules in force at the read that writes
+// it (mergewindow.RequiredCheckStartedAt): where the row holds none, every first read the row
+// holds, also those made before the rules were known; where it holds one, this read alone. The
+// stored start only ever moves earlier (least), never to a later read and never by a change of the
+// rules (spec R12, "The limit").
+func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cistore.Summary, now time.Time, then func(pgx.Tx) error) (bool, error) {
 	if head == "" {
 		return false, errors.New("window checks observation names no head")
 	}
@@ -449,41 +495,76 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	required, apps, rulesKnown, err := windowCheckRulesOf(ctx, tx, repo)
+	if err != nil {
+		return false, err
+	}
+	thisRead := mergewindow.CheckReads{}.Add(windowPullRequestCheckRuns(in), windowStatuses(in), now)
 	first := reduceWindowChecks(nil, in)
 	encoded, err := json.Marshal(first)
 	if err != nil {
 		return false, err
 	}
+	reads, err := json.Marshal(thisRead)
+	if err != nil {
+		return false, err
+	}
+	var start *time.Time
+	if at, started := mergewindow.RequiredCheckStartedAt(thisRead, required, apps); rulesKnown && started {
+		start = &at
+	}
 	tag, err := tx.Exec(ctx, `
-		insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks) values ($1, $2, $3, $4, $5)
-		on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, first.FailedChecks())
+		insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks, check_first_reads, required_check_started_at)
+		values ($1, $2, $3, $4, $5, $6, $7)
+		on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, first.FailedChecks(), reads, start)
 	if err != nil {
 		return false, err
 	}
 	if tag.RowsAffected() == 1 {
 		return true, commitWindowObservation(ctx, tx, then)
 	}
-	var raw []byte
+	var raw, heldReadsRaw []byte
 	var unread bool
+	var heldStart *time.Time
 	if err := tx.QueryRow(ctx, `
-		select settlement, unread from pull_request_window_checks
-		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head).Scan(&raw, &unread); err != nil {
+		select settlement, unread, coalesce(check_first_reads, '{}'::jsonb), required_check_started_at from pull_request_window_checks
+		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head).Scan(&raw, &unread, &heldReadsRaw, &heldStart); err != nil {
 		return false, err
 	}
 	var held cistore.Summary
 	if err := json.Unmarshal(raw, &held); err != nil {
 		return false, fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo, number, head, err)
 	}
+	var heldReads mergewindow.CheckReads
+	if err := json.Unmarshal(heldReadsRaw, &heldReads); err != nil {
+		return false, fmt.Errorf("decode the first check reads of %s#%d at %s: %w", repo, number, head, err)
+	}
 	view := reduceWindowChecks(&held, in)
-	if !unread && windowViewsEqual(held, view) {
+	before, err := json.Marshal(heldReads)
+	if err != nil {
+		return false, err
+	}
+	merged := heldReads.Merge(thisRead)
+	if reads, err = json.Marshal(merged); err != nil {
+		return false, err
+	}
+	if heldStart == nil {
+		start = nil
+		if at, started := mergewindow.RequiredCheckStartedAt(merged, required, apps); rulesKnown && started {
+			start = &at
+		}
+	}
+	moves := start != nil && (heldStart == nil || start.Before(*heldStart))
+	if !unread && !moves && string(before) == string(reads) && windowViewsEqual(held, view) {
 		return false, commitWindowObservation(ctx, tx, then)
 	}
 	if encoded, err = json.Marshal(view); err != nil {
 		return false, err
 	}
 	if _, err := tx.Exec(ctx, `
-		update pull_request_window_checks set settlement = $4, failed_checks = $5, unread = false, updated_at = now()
-		where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, encoded, view.FailedChecks()); err != nil {
+		update pull_request_window_checks set settlement = $4, failed_checks = $5, unread = false, updated_at = now(), check_first_reads = $6,
+			required_check_started_at = least(required_check_started_at, $7::timestamptz)
+		where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, encoded, view.FailedChecks(), reads, start); err != nil {
 		return false, err
 	}
 	return true, commitWindowObservation(ctx, tx, then)

@@ -156,7 +156,7 @@ type ConcludedRunRef struct {
 }
 
 // CheckRunRef names one check, its latest GitHub check-run id, GitHub's own conclusion of that
-// run, and the App that posted it.
+// run, its status while it has not completed, and the App that posted it.
 type CheckRunRef struct {
 	Name string `json:"name"`
 	ID   uint64 `json:"id"`
@@ -165,11 +165,26 @@ type CheckRunRef struct {
 	// the check by GitHub's own word, and left out when the record holds none, as for a run that
 	// has not completed. It decides no group: the groups stay the listener's rule (classify).
 	Conclusion string `json:"conclusion,omitempty"`
+	// Status is the run's status as GitHub gave it and the record holds it (queued, in_progress,
+	// and any word GitHub adds later) while the run has not completed, and is left out for a
+	// completed run and for a record that holds none (openStatus): a run with no conclusion is
+	// either one that has not completed or one that completed with none, and a consumer that counts
+	// only a queued or running run (the merge window's running holder) tells them apart by it.
+	Status string `json:"status,omitempty"`
 	// AppID is the id of the GitHub App that posted the run (Check.AppID), and is left out where
 	// the record names none or one that is no App id (contracts.IsGithubAppID). A base branch's
 	// rules can require a check from one App, so a consumer that judges such a rule needs it. The
 	// snapshot (State.Hash) leaves it out, so it settles nothing by itself.
 	AppID uint64 `json:"app_id,omitempty"`
+}
+
+// openStatus is status, a run's status as the record holds it, as CheckRunRef.Status carries it:
+// "" for a completed run.
+func openStatus(status string) string {
+	if status == "completed" {
+		return ""
+	}
+	return status
 }
 
 // checkAppID is the App id a check's record names, as CheckRunRef.AppID carries it: 0 for none.
@@ -214,7 +229,7 @@ func checkRunsByApp(s State, runs []CheckRunRef) []CheckRunRef {
 	}
 	for name, byApp := range s.ChecksByApp {
 		for app, run := range byApp {
-			keep(CheckRunRef{Name: name, ID: uint64(run.CheckRunID), Conclusion: run.Conclusion, AppID: appIDNumber(app)})
+			keep(CheckRunRef{Name: name, ID: uint64(run.CheckRunID), Conclusion: run.Conclusion, Status: openStatus(run.Status), AppID: appIDNumber(app)})
 		}
 	}
 	if len(newest) == len(runs) {
@@ -258,7 +273,8 @@ func SummaryOf(s State) Summary {
 			name = key
 		}
 		if check.CheckRunID > 0 {
-			checkRuns = append(checkRuns, CheckRunRef{Name: name, ID: uint64(check.CheckRunID), Conclusion: check.Conclusion, AppID: checkAppID(check)})
+			checkRuns = append(checkRuns, CheckRunRef{Name: name, ID: uint64(check.CheckRunID), Conclusion: check.Conclusion, Status: openStatus(check.Status),
+				AppID: checkAppID(check)})
 		}
 		category := classify(check)
 		groups[category] = append(groups[category], name)

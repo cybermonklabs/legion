@@ -92,6 +92,12 @@ type bootConfig struct {
 	// checks include the exact name merge-window; otherwise the effective cap is 0.
 	// A repository it does not name has no cap.
 	MergeWindowQueueCaps mergewindow.QueueCaps
+	// MergeWindowRunningHolderLimits is DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS, each
+	// repository's running-holder limit (mergeWindowRunningHolderLimits): how long from a head's
+	// first required-check start a pull request whose only missing facts wait for the CI of that
+	// head holds lower conflicting pull requests. A repository it does not name has no running
+	// holder.
+	MergeWindowRunningHolderLimits mergewindow.RunningHolderLimits
 	// MergeBotModes is DISPATCH_MERGE_BOT_MODES, each repository's merge bot mode (mergeBotModes);
 	// a repository it does not name is off.
 	MergeBotModes mergebot.Modes

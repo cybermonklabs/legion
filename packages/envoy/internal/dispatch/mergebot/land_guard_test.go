@@ -17,7 +17,7 @@ const actionsApp int64 = 15368
 // from the bot's App alone beside CI's checks, and no merge_queue rule.
 func cutOverRules() mergewindow.BranchRules {
 	return mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{
-		mergebot.CIOKCheck: {actionsApp}, "pr-title": {actionsApp}, checknames.MergeBotCheck: {mergebot.MergeBotApp}}}
+		mergebot.CIOKCheck: {actionsApp}, "pr-title": {actionsApp}, checknames.MergeBotCheck: {mergewindow.MergeBotApp}}}
 }
 
 // recordedWaits is what the group the bot records from its latest window read says it waits for.

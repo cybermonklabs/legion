@@ -27,7 +27,8 @@ import (
 // repository private: false where it found it public or no read recorded it, so the check run
 // writes rank text for every reader of a public repository (rankText). Bot is the merge bot's
 // facts of a repository whose bot mode is not off (BotView.Facts), nil for any other; the
-// evaluator fills it too.
+// evaluator fills it too. RunningHolderLimit is the repository's running-holder limit
+// (RunningHolderLimits.Apply; 0 for none, which makes no running holder).
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
@@ -40,7 +41,8 @@ type Snapshot struct {
 	Queue                        []QueueEntry
 	QueueUnread                  string // "", or "the merge queue of <repo>"
 	QueueCap                     int
-	Unread                       string // "", "GitHub not read yet", or "GitHub not read since <time>"
+	RunningHolderLimit           time.Duration `json:",omitempty"`
+	Unread                       string        // "", "GitHub not read yet", or "GitHub not read since <time>"
 	GiveWay                      bool
 	// readAt is the start of the last complete read (SnapshotInput.ReadAt) that BuildSnapshot
 	// built the snapshot from, for the moment it gives way (giveWayAt).
@@ -231,6 +233,18 @@ type window struct {
 	// flying is whether each pull request is a member of a group of the merge bot in flight at
 	// its head (BotFacts.InFlight).
 	flying []bool
+	// running is each pull request's running hold: where its facts that the window holds make it a
+	// running holder inside its limit (runningHoldOf).
+	running []runningHold
+}
+
+// runningHold is a running holder's facts (spec R12, "Running holders"): ok where the window's
+// facts of the pull request make it one inside its limit, the required checks whose CI still runs
+// at its head, and the end of its limit.
+type runningHold struct {
+	ok     bool
+	checks []RunningCheck
+	ends   time.Time
 }
 
 type rankSources struct {
@@ -242,7 +256,8 @@ func newWindow(s Snapshot) *window {
 	slices.SortFunc(prs, func(a, b PullRequest) int { return cmp.Compare(a.Number, b.Number) })
 	w := &window{s: s, checkMode: s.ApprovalCheck.CheckMode(s.RequiredChecks), prs: prs, readiness: make([]Readiness, len(prs)), priority: make([]rankEligibility, len(prs)),
 		trunk: make([]string, len(prs)), trunkKnown: make([]bool, len(prs)), chain: make([][]int, len(prs)), reach: make([]map[int]bool, len(prs)),
-		sources: make([]rankSources, len(prs)), runSources: make([][]int, len(prs)), atHead: map[string][]int{}, flying: make([]bool, len(prs))}
+		sources: make([]rankSources, len(prs)), runSources: make([][]int, len(prs)), atHead: map[string][]int{}, flying: make([]bool, len(prs)),
+		running: make([]runningHold, len(prs))}
 	byHeadRef := layersByHeadRef(prs)
 	required := s.RequiredChecks
 	if s.BotHeadChecks {
@@ -268,6 +283,7 @@ func newWindow(s Snapshot) *window {
 		w.sources[i].judged = []int{i}
 		w.atHead[p.Head] = append(w.atHead[p.Head], i)
 		w.flying[i] = s.Bot != nil && p.Head != "" && slices.Contains(s.Bot.InFlight, HeadRef{Number: p.Number, Head: p.Head})
+		w.running[i] = runningHoldOf(s, p, required)
 	}
 	w.lend()
 	for i := range prs {
@@ -283,6 +299,21 @@ func newWindow(s Snapshot) *window {
 		}
 	}
 	return w
+}
+
+// runningHoldOf is p's running hold in s, with required the checks the window's readiness requires:
+// its facts make it a running holder (RunningHolder) while s's repository has a running-holder
+// limit, its head's first required-check start is stored (PullRequest.RequiredCheckStart), and the
+// limit from that start has not ended at the pass's now (PullRequest.RunningHolderEnded).
+func runningHoldOf(s Snapshot, p PullRequest, required []string) runningHold {
+	if s.RunningHolderLimit <= 0 || p.RequiredCheckStart.IsZero() || p.RunningHolderEnded {
+		return runningHold{}
+	}
+	checks, ok := RunningHolder(p, s.RequiredChecks, required, s.Rules.CheckApps, s.ApprovalCheck)
+	if !ok {
+		return runningHold{}
+	}
+	return runningHold{ok: true, checks: checks, ends: p.RequiredCheckStart.Add(s.RunningHolderLimit)}
 }
 
 // layersByHeadRef indexes prs by head branch: each pull request that keeps a HeadRef, the layer a
@@ -542,11 +573,34 @@ func (w *window) botTakes(i int) bool {
 	return w.s.Bot.Takes[w.prs[i].Number].Take
 }
 
-// maySetRank identifies candidates the merge bot must judge for a subject-side stack rank or a hold.
-// Queued pull requests and groups in flight need no offer from the merge bot.
+// maySetRank identifies candidates the merge bot must judge for a subject-side stack rank or a hold,
+// a running holder's included (runningCandidate). Queued pull requests and groups in flight need no
+// offer from the merge bot.
 func (w *window) maySetRank(i int) bool {
 	return (w.rankReady(i) || w.readiness[i].Ready && len(w.chain[i]) > 1) &&
-		w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.queued(i) && !w.flying[i]
+		w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.queued(i) && !w.flying[i] || w.runningCandidate(i)
+}
+
+// runningCandidate is whether pull request i may hold lower ones as a running holder (spec R12,
+// "Running holders") before the merge bot's answer: its facts make it one inside its limit
+// (runningHold), its rank is eligible, it lands on the default branch on a run its stack shows now,
+// and it is neither queued nor a member of a group in flight, which hold as such.
+func (w *window) runningCandidate(i int) bool {
+	return w.running[i].ok && w.priority[i] == rankEligible && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch &&
+		!w.stackUnread(i) && !w.queued(i) && !w.flying[i]
+}
+
+// runningHolder is whether pull request i holds lower ones by rank as a running holder: a running
+// candidate that is no ready holder, which the merge bot would take once the facts that wait for the
+// CI of its head pass (BotTake.Running), or, in a repository with no bot facts, whose facts alone
+// make it one. It is not ready (R1): it lends no rank to the layers below it (lend reads ready
+// layers alone), the bot takes it into no group (mergebot.Ready), and it holds no member of a group
+// in flight (ask asks by rank of no subject in flight).
+func (w *window) runningHolder(i int) bool {
+	if !w.runningCandidate(i) || w.holder(i) {
+		return false
+	}
+	return w.s.Bot == nil || w.s.Bot.Takes[w.prs[i].Number].Running
 }
 
 // botUnread is the fact the merge bot could not read of pull request i, which may hold lower
@@ -677,7 +731,7 @@ func (w *window) ask(i, x, q int) (byRank, ok bool) {
 	case p.Head != "" && (p.Head == w.prs[i].Head || p.Head == w.prs[x].Head):
 		// Two pull requests at one head share one change and one verdict.
 		return false, false
-	case !w.holder(q) && !w.stateUnread(q) && !w.inFlight(q):
+	case !w.holder(q) && !w.runningHolder(q) && !w.stateUnread(q) && !w.inFlight(q):
 		return false, false
 	case w.sameStack(i, q) || w.joinsStack(i, q):
 		// Layers of one stack, or of another pull request's stack at i's head, do not hold one another.
@@ -944,13 +998,13 @@ func (w *window) judge(i int, a Answers) judgement {
 			baseConflict = true
 		case answer.Verdict == conflicts.VerdictConflict:
 			// A confirmed merge-queue holder and a member of a group in flight hold at any rank, and a
-			// ready holder whose effective rank is strictly above every effective rank the run is
-			// judged at holds it (outranks), by its head commit (never by an older QueueHead, whose
-			// queue place was not read); a ready holder at the run's effective rank, another issue's
-			// that shares it, holds nothing. Else a rank not read, or the holder's state not read, is
-			// what is missing.
+			// ready holder or a running holder whose effective rank is strictly above every effective
+			// rank the run is judged at holds it (outranks), by its head commit (never by an older
+			// QueueHead, whose queue place was not read); a ready holder at the run's effective rank,
+			// another issue's that shares it, holds nothing. Else a rank not read, or the holder's
+			// state not read, is what is missing.
 			ranks := w.runRanks(i, q.x)
-			if !q.queueHead && (w.queueHolder(q.q) || w.inFlight(q.q) || w.holder(q.q) && q.byRank && w.outranks(q.q, ranks)) {
+			if !q.queueHead && (w.queueHolder(q.q) || w.inFlight(q.q) || (w.holder(q.q) || w.runningHolder(q.q)) && q.byRank && w.outranks(q.q, ranks)) {
 				if !w.s.GiveWay {
 					holders = append(holders, Holder{Number: other.Number, Layer: x.Number, Files: slices.Clone(answer.Files)})
 				}

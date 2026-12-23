@@ -235,6 +235,73 @@ func TestMergeWindowQueueCapsRender(t *testing.T) {
 	}
 }
 
+// mergeWindowRunningHolderLimits renders DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS only where it
+// names a limit: each repository's `owner/name=<limit>`, in the order of their names, joined by
+// commas. Each repository is one of mergeWindowRepos, compared as Dispatch compares them, without
+// case, named once, and each limit is a Go duration of at least 1m; anything else is refused, as
+// Dispatch would refuse to start on it, and a refused limit is named by its repository, never by
+// its value.
+func TestMergeWindowRunningHolderLimitsRender(t *testing.T) {
+	t.Parallel()
+	const variable = "DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS"
+	for _, row := range []struct {
+		name      string
+		repos     []string
+		limits    map[string]string
+		wantValue string
+		wantError string
+	}{
+		{name: "unset", repos: []string{"owner-a/repo-a"}},
+		{name: "empty", repos: []string{"owner-a/repo-a"}, limits: map[string]string{}},
+		{
+			name: "two limits", repos: []string{"owner-a/repo-a", "owner-b/repo-b"}, limits: map[string]string{"owner-b/repo-b": "2h", "owner-a/repo-a": "90m"},
+			wantValue: "owner-a/repo-a=90m,owner-b/repo-b=2h",
+		},
+		{
+			name: "a repository the window does not serve", repos: []string{"owner-a/repo-a"}, limits: map[string]string{"owner-c/repo-c": "90m"},
+			wantError: `mergeWindowRunningHolderLimits["owner-c/repo-c"]: owner-c/repo-c is not a repository mergeWindowRepos names`,
+		},
+		{
+			name: "a limit under a minute", repos: []string{"owner-a/repo-a"}, limits: map[string]string{"owner-a/repo-a": "30s"},
+			wantError: `mergeWindowRunningHolderLimits["owner-a/repo-a"] must be a Go duration of at least 1m`,
+		},
+		{
+			name: "one repository in two cases", repos: []string{"owner-a/repo-a"}, limits: map[string]string{"owner-a/repo-a": "90m", "Owner-A/Repo-A": "1h"},
+			wantError: `mergeWindowRunningHolderLimits names owner-a/repo-a twice`,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
+			if row.repos != nil {
+				inputs["mergeWindowRepos"] = stringArray(row.repos...)
+			}
+			if row.limits != nil {
+				limits := map[string]property.Value{}
+				for repo, limit := range row.limits {
+					limits[repo] = property.New(limit)
+				}
+				inputs["mergeWindowRunningHolderLimits"] = property.New(property.NewMap(limits))
+			}
+			m, _, err := constructDispatch(t, inputs, false)
+			if row.wantError != "" {
+				require.ErrorContains(t, err, row.wantError)
+				for _, limit := range row.limits {
+					require.NotContains(t, err.Error(), `"`+limit+`"`, "the refusal echoes a limit's value")
+				}
+				return
+			}
+			require.NoError(t, err)
+			env := appEnv(t, m)
+			if row.wantValue == "" {
+				require.NotContains(t, env, variable)
+				return
+			}
+			require.Equal(t, row.wantValue, env[variable])
+		})
+	}
+}
+
 // mergeBotModes renders DISPATCH_MERGE_BOT_MODES only where it names a mode: each repository's
 // `owner/name=<mode>`, in the order of their names, joined by commas. Each repository is one of
 // mergeWindowRepos, compared as Dispatch compares them, without case, named once, and each mode is

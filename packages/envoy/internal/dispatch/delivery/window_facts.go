@@ -73,36 +73,39 @@ type PullRequestReview struct {
 // UNKNOWN clears that affirmative answer but retains a known conflict. The window's conflict
 // worker checks against the current base.
 // SuccessfulChecks keeps strict GitHub successes separately from the window's PassedChecks,
-// which can also include neutral and skipped runs. StatusContexts are the contexts of the
-// commit statuses of that view, sorted, each once, nil where it holds none. CheckRuns are the
-// view's newest run of each check name by each App, each with its App and failed by its own
-// conclusion (windowPullRequestCheckRuns).
+// which can also include neutral and skipped runs. Statuses are the commit statuses of that view,
+// each with its context and state, in context order, nil where it holds none. CheckRuns are the
+// view's newest run of each check name by each App, each with its App, failed by its own
+// conclusion and running while it has none (windowPullRequestCheckRuns). RequiredCheckStart is the
+// head's first required-check start its checks row stores (required_check_started_at), zero where
+// none is stored.
 // approvalCheck is the reconcile's last read of the approval check, and approvalCheckAnswered
 // is the greatest run id of that check a read has answered. windowApprovalCheck reads them with
 // checkRuns, the check runs of the view ChecksHead's checks are read from. ReviewDecision is
 // GitHub's review decision as the reconcile's last read answered it at the head row's head, ""
 // where no read at that head answered it.
 type WindowFacts struct {
-	HeadSHA              string
-	Draft                *bool
-	Queued               bool
-	QueueHead            string
-	queueStay            bool // unread place at this head on the repository's queue, with no pending move
-	FailedChecks         []string
-	PassedChecks         []string
-	RunningChecks        []string
-	SuccessfulChecks     []string
-	StatusContexts       []string
-	CheckRuns            []mergewindow.CheckRun
-	ChecksHead           string
-	StackHead, StackBase string
-	StackNumber          *int
-	StackBaseRef         *string
-	Unread               []string
-	UnreadCauses         map[string]string
-	Mergeable            string
-	MergeableReadAt      time.Time
-	ReviewDecision       string
+	HeadSHA               string
+	Draft                 *bool
+	Queued                bool
+	QueueHead             string
+	queueStay             bool // unread place at this head on the repository's queue, with no pending move
+	FailedChecks          []string
+	PassedChecks          []string
+	RunningChecks         []string
+	SuccessfulChecks      []string
+	Statuses              []mergewindow.CommitStatus
+	RequiredCheckStart    time.Time
+	CheckRuns             []mergewindow.CheckRun
+	ChecksHead            string
+	StackHead, StackBase  string
+	StackNumber           *int
+	StackBaseRef          *string
+	Unread                []string
+	UnreadCauses          map[string]string
+	Mergeable             string
+	MergeableReadAt       time.Time
+	ReviewDecision        string
 	// Labels is the label names the reconcile last read, nil where no read has.
 	Labels                []string
 	approvalCheck         *windowApprovalCheckRead
@@ -283,6 +286,13 @@ func windowStoredCause(cause string) string {
 // checks settlement reduces into its head's checks (window_checks.go), which a newer or older
 // read of the same head's CI record reduces into by the same order.
 func RecordWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string, payload string) (bool, error) {
+	return RecordWindowEnvelopeAt(ctx, pool, repos, payload, time.Now())
+}
+
+// RecordWindowEnvelopeAt is RecordWindowEnvelope read at now, Dispatch's own time of the read,
+// which a checks settlement stamps as its head's first required-check start where it is the first
+// (recordWindowObservation).
+func RecordWindowEnvelopeAt(ctx context.Context, pool *store.Pool, repos []string, payload string, now time.Time) (bool, error) {
 	if len(repos) == 0 {
 		return false, nil
 	}
@@ -290,7 +300,7 @@ func RecordWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string,
 	if err := json.Unmarshal([]byte(payload), &fields); err != nil {
 		return false, err
 	}
-	return recordWindowFields(ctx, pool, repos, mergewindow.ApprovalCheck{}, flatPayload(fields), fields)
+	return recordWindowFields(ctx, pool, repos, mergewindow.ApprovalCheck{}, flatPayload(fields), fields, now)
 }
 
 // windowEnvelope is one envelope a repository of the window's sent: the repository as the setting
@@ -312,8 +322,9 @@ func (e windowEnvelope) number() (int, error) {
 
 // recordWindowFields is RecordWindowEnvelope over a payload already decoded: fields, and p, their
 // flat string map (flatPayload), with check, the deployment's approval check, whose runs a checks
-// settlement asks reads of (recordWindowChecks). A repository outside repos records nothing.
-func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, check mergewindow.ApprovalCheck, p map[string]string, fields map[string]json.RawMessage) (bool, error) {
+// settlement asks reads of (recordWindowChecks), read at now, Dispatch's own time of the read. A
+// repository outside repos records nothing.
+func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, check mergewindow.ApprovalCheck, p map[string]string, fields map[string]json.RawMessage, now time.Time) (bool, error) {
 	i := slices.IndexFunc(repos, func(repo string) bool { return strings.EqualFold(repo, p["repo"]) })
 	if i < 0 {
 		return false, nil
@@ -325,7 +336,7 @@ func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, c
 	case "review":
 		return recordWindowReview(ctx, pool, e)
 	case "checks":
-		return recordWindowChecks(ctx, pool, e, check)
+		return recordWindowChecks(ctx, pool, e, check, now)
 	case "merge_group":
 		return recordWindowMergeGroup(ctx, pool, e)
 	case "push":
@@ -567,7 +578,7 @@ func recordWindowReview(ctx context.Context, pool *store.Pool, e windowEnvelope)
 // keys runs by name and names no App, so only GitHub's check run says whose run it is
 // (windowApprovalCheckOf). The ask runs in the observation's transaction, after its checks row is
 // written (recordWindowObservation), so its notifications go with the observation's commit.
-func recordWindowChecks(ctx context.Context, pool *store.Pool, e windowEnvelope, check mergewindow.ApprovalCheck) (bool, error) {
+func recordWindowChecks(ctx context.Context, pool *store.Pool, e windowEnvelope, check mergewindow.ApprovalCheck, now time.Time) (bool, error) {
 	number, err := e.number()
 	if err != nil {
 		return false, err
@@ -587,7 +598,7 @@ func recordWindowChecks(ctx context.Context, pool *store.Pool, e windowEnvelope,
 			}
 		}
 	}
-	wrote, err := recordWindowObservation(ctx, pool, e.repo, number, e.p["sha"], settlement, ask)
+	wrote, err := recordWindowObservation(ctx, pool, e.repo, number, e.p["sha"], settlement, now, ask)
 	return wrote || asked && err == nil, err
 }
 
@@ -1062,13 +1073,13 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 		var checkHead, checkName, checkConclusion *string
 		var checkRun, checkApp *int64
 		var checkCompleted *time.Time
-		var mergeableReadAt *time.Time
+		var mergeableReadAt, requiredCheckStart *time.Time
 		if err := row.Scan(&p.Head.Repo, &p.Head.Number, &p.Head.HeadSHA, &p.Head.HeadRef, &p.Head.BaseRef, &p.Head.State,
 			&p.Head.IssueKey, &p.Head.AttributionSource, &p.Head.Title, &p.Head.URL,
 			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &f.QueueHead, &queueWaits,
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &f.Mergeable, &mergeableReadAt,
-			&checksHead, &settlement, &checksUnread, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
+			&checksHead, &settlement, &checksUnread, &requiredCheckStart, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
 			&checkHead, &checkName, &checkRun, &checkApp, &checkConclusion, &checkCompleted, &f.approvalCheckAnswered, &f.ReviewDecision,
 			&f.Labels); err != nil {
 			return p, err
@@ -1101,8 +1112,11 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 				return p, fmt.Errorf("read the checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
 			}
 			f.ChecksHead = *checksHead
+			if requiredCheckStart != nil {
+				f.RequiredCheckStart = *requiredCheckStart
+			}
 			f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckResults(view)
-			f.StatusContexts, f.CheckRuns = windowStatusContexts(view), windowPullRequestCheckRuns(view)
+			f.Statuses, f.CheckRuns = windowStatuses(view), windowPullRequestCheckRuns(view)
 			f.checkRuns = view.CheckRuns
 		}
 		if checksUnread {
@@ -1168,8 +1182,9 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 
 // windowPullRequestsQuery is readWindowPullRequests' statement of the open head rows of $1 and
 // their facts ($2 is mergewindow.UnreadQueue). After the facts come the checks row of the head
-// row's head (pull_request_window_checks): that head, null where no row is, its reduced view, and
-// whether its checks are unread, true where no row is; then linkedFrom, the SQL of the issue whose
+// row's head (pull_request_window_checks): that head, null where no row is, its reduced view,
+// whether its checks are unread, true where no row is, and its first required-check start, null
+// where none is stored; then linkedFrom, the SQL of the issue whose
 // link names a head row h (windowLinkedFrom); then the issue the claims resolver answers for h
 // (merge_bot_claimed_issue: null while no current claim is read, ” where the read found none the
 // pull request can take) and whether h's stored claim declares a key, which a statement whose
@@ -1202,7 +1217,7 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 				when f.mergeable_head = h.head_sha and f.mergeable_base_ref = h.base_ref then $4::text
 				else $5::text
 			end, f.mergeable_read_at,
-			c.head_sha, c.settlement, coalesce(c.unread, true),
+			c.head_sha, c.settlement, coalesce(c.unread, true), c.required_check_started_at,
 			` + linkedFrom + `, ` + claim + `,
 			f.approval_check_head, f.approval_check_name, f.approval_check_run_id, f.approval_check_app_id,
 			f.approval_check_conclusion, f.approval_check_completed_at,

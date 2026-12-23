@@ -394,7 +394,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		check := displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge,
 			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}}
 		applicable := checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
-		results := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true)
+		results := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true, "acme/widgets")
 		want := mergebot.Readiness{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactIssueResults}
 		if readiness := botReadiness("GATE-1", headCommit, 70, results); readiness != want || results.Read || !slices.Equal(results.Failing, []string{"k1"}) {
 			t.Fatalf("the gate answers %+v and the bot reads %+v; want k1 failing, the results not read, and %+v", results, readiness, want)
@@ -411,7 +411,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			CI:         &model.CheckCI{Run: mergebot.CIOKCheck, State: model.CIStateNoResult, Case: ciCaseAbsent, Commit: headCommit, Repo: "acme/widgets"},
 			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}}
 		applicable := checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
-		results := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true)
+		results := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true, "acme/widgets")
 		if readiness := botReadiness("GATE-1", headCommit, 70, results); !readiness.Ready || !results.Read || !slices.Equal(results.Failing, []string{"c1"}) {
 			t.Fatalf("the gate answers %+v and the bot reads %+v; want c1 failing, the results read, and the pull request ready", results, readiness)
 		}
@@ -426,7 +426,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		check := displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge, CIRepo: "acme/..",
 			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}}
 		applicable := checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
-		results := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true)
+		results := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true, "acme/widgets")
 		want := mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}
 		unreadable := []mergebot.UnreadableCIRepo{{Check: "k1", Value: "acme/.."}}
 		if readiness := botReadiness("GATE-1", headCommit, 70, results); readiness != want || !results.Read ||
@@ -700,7 +700,7 @@ func TestTheGateDecidesEachApplicableCheckByItsAnswerAtTheHead(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			check := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, PassStands: row.answer}
-			got := gateResultsOf([]displaymodel.CheckBlock{check}, row.applicable, row.known)
+			got := gateResultsOf([]displaymodel.CheckBlock{check}, row.applicable, row.known, "acme/widgets")
 			if got.Read != row.read || !slices.Equal(got.Failing, row.failing) {
 				t.Errorf("gate = %+v, want Read %t and failing %v", got, row.read, row.failing)
 			}
@@ -787,7 +787,7 @@ func TestTheGateRequiresACheckWhoseCIRepoIsNoRepositoryAtEveryHead(t *testing.T)
 			check := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, CIRepo: row.ciRepo,
 				PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo}}
 			applicable := checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks([]displaymodel.CheckBlock{check})), "acme/gadgets", "legion/work")
-			if got := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true); !slices.Equal(got.Failing, row.want) {
+			if got := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true, "acme/gadgets"); !slices.Equal(got.Failing, row.want) {
 				t.Errorf("at an acme/gadgets pull request, c1 with ci_repo %q and no pass: the gate answers failing %v, want %v", row.ciRepo, got.Failing, row.want)
 			}
 		})

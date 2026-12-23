@@ -187,6 +187,14 @@ func (r *WindowReconcile) WithEveryPullRequest(repos []string) *WindowReconcile 
 	return r
 }
 
+// WithClock has the reconcile run on c in place of clock.Real: its due times, waits and
+// deadlines, and Dispatch's own time of each read of a head's checks, which stamps the head's
+// first required-check start (recordWindowObservation). A test gives it a clocktest.Fake.
+func (r *WindowReconcile) WithClock(c clock.Clock) *WindowReconcile {
+	r.clock = c
+	return r
+}
+
 // windowRepo is a repository of the setting: full as the setting names it, which keys the
 // window's rows, and owner and name as the read at hand spells them: the setting's spelling for a
 // read, which GitHub matches without case, and GitHub's own (spelledAs) for what is recorded of the
@@ -819,6 +827,7 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	if err != nil {
 		return err
 	}
+	ctx = withWindowCheckRules(ctx, windowCheckRules{repo: full, required: rules.required, apps: rules.checkApps})
 	// Read previously owed attributions before a new head repair can discover an incomplete one.
 	stage = "linked heads"
 	if err := r.readLinkedHeads(ctx, repo, cost, true); err != nil {
@@ -2348,7 +2357,7 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 		return nil, 0, nil, err
 	})
 	if err == nil && present {
-		_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state), func(tx pgx.Tx) error {
+		_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state), r.clock.Now(), func(tx pgx.Tx) error {
 			return clearChecksReasons(ctx, tx, repo, number)
 		})
 		return err

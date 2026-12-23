@@ -1877,3 +1877,137 @@ func TestMissingDirectAliasMarksThatPullUnread(t *testing.T) {
 		}
 	}
 }
+
+// windowTestStartOf is #7's first required-check start at head-7 as a pass judges it: the window's
+// snapshot of acme/widgets loaded at r's now, with a running-holder limit applied
+// (mergewindow.RunningHolderLimits.Apply), zero where none is.
+func windowTestStartOf(t *testing.T, r *WindowReconcile) time.Time {
+	t.Helper()
+	now := r.clock.Now()
+	s, err := NewAttributor().LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", now)
+	if err != nil {
+		t.Fatalf("load the window's snapshot of acme/widgets: %v", err)
+	}
+	s = mergewindow.RunningHolderLimits{"acme/widgets": time.Hour}.Apply(s, now)
+	for _, p := range s.PullRequests {
+		if p.Number == 7 && p.Head == "head-7" {
+			return p.RequiredCheckStart
+		}
+	}
+	t.Fatalf("#7 at head-7 is not in the window's snapshot: %+v", s.PullRequests)
+	return time.Time{}
+}
+
+// A repository's first reconcile records its read in merge_window_repositories only once every
+// step of it has succeeded, after it has read the checks of its pull requests: no row holds the
+// rules it read while it reads them. Its read of #7's checks, ci-ok queued there, is the head's
+// first required-check start, at the read's own time, once a pass judges it by the rules (spec
+// R12, "The limit"). The repository has no row before the pass.
+func TestTheFirstReconcileStoresTheFirstRequiredCheckStart(t *testing.T) {
+	t.Parallel()
+	ci := &windowTestCI{}
+	ci.set(cistore.State{Generation: 1, Checks: map[string]cistore.Check{
+		"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "queued"}}}, true, nil)
+	r, _ := newWindowTestReconcile(t, ci)
+	var rows int
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from merge_window_repositories`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("the repositories before the first reconcile: %d (%v); want none", rows, err)
+	}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the first reconcile: %v", err)
+	}
+	if start := windowTestStartOf(t, r); start.Before(windowTestStart) || start.After(r.clock.Now()) {
+		t.Fatalf("the first required-check start of #7 at head-7 is %v; want the first reconcile's read, from %s to %s", start, windowTestStart, r.clock.Now())
+	}
+}
+
+// The intake can read a head's checks before the repository has its first rules row: the deep
+// review's case of #12545, a checks settlement with ci-ok queued at head-7 recorded ten minutes
+// before the repository's first reconcile. That read is the head's first required-check start,
+// not the reconcile's later read of the same run (spec R12, "The limit": the first time Dispatch
+// reads, at that head, a run of a required check).
+func TestAnIntakeReadBeforeTheRepositorysFirstRulesIsTheFirstRequiredCheckStart(t *testing.T) {
+	t.Parallel()
+	state := cistore.State{Generation: 1, Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "queued"}}}
+	ci := &windowTestCI{}
+	ci.set(state, true, nil)
+	r, _ := newWindowTestReconcile(t, ci)
+	intakeRead := r.clock.Now().Add(-10 * time.Minute).Truncate(time.Microsecond)
+	if _, err := recordWindowObservation(t.Context(), r.pool, "acme/widgets", 7, "head-7", cistore.SummaryOf(state), intakeRead, nil); err != nil {
+		t.Fatalf("the intake's record of #7's checks settlement: %v", err)
+	}
+	var rows int
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from merge_window_repositories`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("the repositories at the intake's read: %d (%v); want none, so no rules were known", rows, err)
+	}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the first reconcile: %v", err)
+	}
+	if start := windowTestStartOf(t, r); !start.Equal(intakeRead) {
+		t.Fatalf("the first required-check start of #7 at head-7 is %v; want the intake's read at %s, before the repository's first rules", start, intakeRead)
+	}
+}
+
+// The deep review's case (2) of #12545: an intake read at T whose transaction commits only after
+// the reconcile's read at T+10m committed keeps its own moment, so the head's first required-check
+// start is T. The intake's observation holds the older run of ci-ok, queued, which the reduction
+// drops for the reconcile's newer completed one, so its moment is taken from the observation as it
+// was read, not from the reduced view.
+func TestADelayedEarlierReadIsTheFirstRequiredCheckStart(t *testing.T) {
+	t.Parallel()
+	ci := &windowTestCI{}
+	ci.set(cistore.State{Generation: 2, Checks: map[string]cistore.Check{
+		"ci-ok": {Name: "ci-ok", CheckRunID: 2, Status: "completed", Conclusion: "success"}}}, true, nil)
+	r, _ := newWindowTestReconcile(t, ci)
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the reconcile: %v", err)
+	}
+	intakeRead := r.clock.Now().Add(-10 * time.Minute).Truncate(time.Microsecond)
+	older := cistore.State{Generation: 1, Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "queued"}}}
+	if _, err := recordWindowObservation(t.Context(), r.pool, "acme/widgets", 7, "head-7", cistore.SummaryOf(older), intakeRead, nil); err != nil {
+		t.Fatalf("the intake's record of #7's older checks settlement: %v", err)
+	}
+	if start := windowTestStartOf(t, r); !start.Equal(intakeRead) {
+		t.Fatalf("the first required-check start of #7 at head-7 is %v; want the intake's earlier read at %s, committed after the reconcile's", start, intakeRead)
+	}
+}
+
+func TestADelayedQueuedAuxiliaryRunStartsTheRequiredCheckClock(t *testing.T) {
+	t.Parallel()
+	const job, app = "test-x86_64 (1)", "15368"
+	completed := cistore.State{Generation: 2, Checks: map[string]cistore.Check{
+		job: {Name: job, AppID: app, CheckRunID: 1, Status: "completed", Conclusion: "success"},
+	}}
+	queued := cistore.State{Generation: 1, Checks: map[string]cistore.Check{
+		job: {Name: job, AppID: app, CheckRunID: 1, Status: "queued"},
+	}}
+	ci := &windowTestCI{}
+	ci.set(completed, true, nil)
+	r, fake := newWindowTestReconcile(t, ci)
+	fake.app.handle("GET /repos/acme/widgets/rules/branches/main", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{map[string]any{
+			"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{
+				map[string]any{"context": "ci-ok", "integration_id": 15368},
+			}},
+		}})
+	})
+
+	// Both reads commit before the first rules read, so only the journal can supply the
+	// start. The later read commits first and leaves the completed job in the reduced view.
+	now := r.clock.Now()
+	earlier := now.Add(-10 * time.Minute)
+	for _, read := range []struct {
+		state cistore.State
+		at    time.Time
+	}{{completed, now}, {queued, earlier}} {
+		if _, err := recordWindowObservation(t.Context(), r.pool, "acme/widgets", 7, "head-7", cistore.SummaryOf(read.state), read.at, nil); err != nil {
+			t.Fatalf("record the auxiliary job's read at %s: %v", read.at, err)
+		}
+	}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the first reconcile: %v", err)
+	}
+	if start := windowTestStartOf(t, r); !start.Equal(earlier) {
+		t.Fatalf("the first required-check start is %v; want %v, when only the queued auxiliary job showed that ci-ok was running", start, earlier)
+	}
+}

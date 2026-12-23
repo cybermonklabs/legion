@@ -88,6 +88,12 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	}
 	problems.invalid("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", err)
 	if mergeWindowReposValid {
+		boot.MergeWindowRunningHolderLimits, err = mergeWindowRunningHolderLimits(env, boot.MergeWindowRepos)
+	} else {
+		err = mergeWindowRunningHolderLimitsWithoutRepos(env)
+	}
+	problems.invalid("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS", err)
+	if mergeWindowReposValid {
 		boot.MergeBotModes, err = mergeBotModes(env, boot.MergeWindowRepos)
 	} else {
 		err = mergeBotModesWithoutRepos(env)

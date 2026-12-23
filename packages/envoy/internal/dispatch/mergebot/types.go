@@ -103,9 +103,10 @@ const (
 type LandingWait string
 
 // WaitsRulesetNotCutOver is a land-mode group recorded while the rules GitHub applies to the
-// default branch, as the window last read them, do not require merge-bot from MergeBotApp or still
-// hold a merge_queue rule (rulesetCutOver). Its staging runs; once it passes it stays in flight,
-// and the bot posts no merge-bot check and merges nothing until the rules are cut over.
+// default branch, as the window last read them, do not require merge-bot from
+// mergewindow.MergeBotApp or still hold a merge_queue rule (rulesetCutOver). Its staging runs; once
+// it passes it stays in flight, and the bot posts no merge-bot check and merges nothing until the
+// rules are cut over.
 const WaitsRulesetNotCutOver LandingWait = "ruleset_not_cut_over"
 
 // Member is one pull request of a Group: its number, the head the group holds it at, and its

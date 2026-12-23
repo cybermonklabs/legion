@@ -123,7 +123,11 @@ type Evaluator struct {
 	// judged (QueueCaps.Apply): the setting's value, so a change of it changes the next pass's
 	// verdicts.
 	QueueCaps QueueCaps
-	Log       *slog.Logger
+	// RunningHolderLimits is each repository's running-holder limit, applied to each snapshot
+	// Load answers at the pass's now (RunningHolderLimits.Apply): the setting's value, so a change
+	// of it changes the next pass's verdicts.
+	RunningHolderLimits RunningHolderLimits
+	Log                 *slog.Logger
 	// Clock is the evaluator's time: clock.Real when nil. A test sets a clocktest.Fake.
 	Clock clock.Clock
 	// Build names the build whose rules judge, which each pass's completed input is of
@@ -394,15 +398,17 @@ func admissionLog(admissions []Admission) []string {
 }
 
 // snapshot is the snapshot one repository's pass judges at now: Load's answer with the cap
-// QueueCaps gives the repository, the one place the setting's value reaches a pass, and the merge
-// bot's facts of it (BotView.Facts). Facts it could not read make the bot's facts unread as a
-// whole, which no fact of the snapshot's can stand in for.
+// QueueCaps gives the repository and the running-holder limit RunningHolderLimits gives it at now,
+// the one place each setting's value reaches a pass, and the merge bot's facts of it
+// (BotView.Facts). Facts it could not read make the bot's facts unread as a whole, which no fact of
+// the snapshot's can stand in for.
 func (e *Evaluator) snapshot(ctx context.Context, repo string, now time.Time) (Snapshot, error) {
 	s, err := e.Load(ctx, repo, now)
 	if err != nil {
 		return Snapshot{}, err
 	}
 	s = e.QueueCaps.Apply(s)
+	s = e.RunningHolderLimits.Apply(s, now)
 	if e.Bot != nil {
 		facts, err := e.Bot.Facts(ctx, s)
 		if err != nil {

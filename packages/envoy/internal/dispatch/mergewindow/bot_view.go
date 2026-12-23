@@ -24,11 +24,12 @@ type BotView interface {
 	// Facts is the bot's facts of s's repository that the verdict reads and GitHub's facts do not
 	// carry, nil where the bot's mode is off. An error reads as every such fact unknown.
 	Facts(ctx context.Context, s Snapshot) (*BotFacts, error)
-	// WouldTake is whether the bot would take pr, a pull request of s, at its
-	// head, leaving the window's own verdict of pr out: the window decides that verdict from the
-	// holders this answer makes. unread names the fact the bot could not read, where it answers
-	// neither way.
-	WouldTake(ctx context.Context, s Snapshot, pr PullRequest) (take bool, unread string)
+	// WouldTake is what the bot would do with pr, a pull request of s, at its head, leaving the
+	// window's own verdict of pr out: the window decides that verdict from the holders this answer
+	// makes. BotTake.Take is whether it would take pr now, BotTake.Running whether it would take pr
+	// once the facts that wait for the CI of its head pass (spec R12, "Running holders"), and
+	// BotTake.Unread names the fact the bot could not read, where it answers neither way.
+	WouldTake(ctx context.Context, s Snapshot, pr PullRequest) BotTake
 }
 
 // BotFacts is what the merge bot told the window of one repository with its snapshot
@@ -52,10 +53,16 @@ type BotFacts struct {
 	Takes map[int]BotTake `json:"-"`
 }
 
-// BotTake is one WouldTake answer.
+// BotTake is one WouldTake answer. Running is whether the bot would take the pull request once
+// the facts that wait for the CI of its head pass: every other fact of R1 holds at its head
+// (RunningHolder), and of its issue's results every fact holds but before_merge results whose
+// answer at that head is not_completed. Checks names the GitHub checks whose runs at that head
+// those results wait for (mergebot.IssueResults.NotCompletedRuns): public evidence, which GitHub
+// shows every reader of the repository, never the results' block ids, which belong to the issue.
 type BotTake struct {
-	Take   bool
-	Unread string
+	Take, Running bool
+	Checks        []string
+	Unread        string
 }
 
 // ApprovalSubject is whether p, of s, is a pull request the window judged before it judged every
@@ -96,7 +103,7 @@ func (e *Evaluator) botTakes(ctx context.Context, s Snapshot, w *window) map[int
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			answers[k].Take, answers[k].Unread = e.Bot.WouldTake(ctx, s, w.prs[i])
+			answers[k] = e.Bot.WouldTake(ctx, s, w.prs[i])
 		})
 	}
 	wg.Wait()

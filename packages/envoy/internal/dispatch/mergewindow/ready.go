@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 )
 
@@ -91,31 +92,11 @@ func ApprovalReadiness(pr PullRequest, required []string, apps map[string][]int6
 
 // ApprovalReadinessWithChecks keeps approval-source selection tied to the ruleset.
 func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, apps map[string][]int64, approval ApprovalCheck) Readiness {
-	short := pr.Head[:min(7, len(pr.Head))]
-	if pr.FactsHead != pr.Head || slices.Contains(pr.Unread, UnreadState) {
-		return pr.unreadAs(UnreadState, fmt.Sprintf("the state of #%d at %s", pr.Number, short))
-	}
-	if pr.Mergeable == MergeableConflicting {
-		return Readiness{Reason: fmt.Sprintf("GitHub answers that #%d at %s conflicts with %s", pr.Number, short, pr.BaseRef)}
-	}
-	checkMode := approval.CheckMode(rules)
-	var approvalCheck ApprovalCheck
-	if checkMode {
-		approvalCheck = approval
-	}
-	var approved Readiness
-	if slices.Contains(pr.Unread, UnreadReviewRules) {
-		approved = Readiness{Unread: fmt.Sprintf("the review rules of #%d's base", pr.Number), Fact: UnreadReviewRules}
-	} else if r := unenforcedRule(pr, checkMode); r.Unread != "" {
-		return r
-	} else if checkMode {
-		approved = checkApproval(pr, approval, short)
-	} else {
-		approved = reviewApproval(pr)
-	}
-	if !approved.Ready && approved.Fact != UnreadCodeOwners && approved.Fact != UnreadReviewRules {
+	approved, approvalCheck, settled := approvalFacts(pr, rules, approval)
+	if settled {
 		return approved
 	}
+	short := pr.Head[:min(7, len(pr.Head))]
 	if pr.ChecksHead == "" || pr.ChecksHead != pr.Head || slices.Contains(pr.Unread, UnreadChecks) {
 		return pr.unreadAs(UnreadChecks, fmt.Sprintf("the checks of #%d at %s", pr.Number, short))
 	}
@@ -123,6 +104,63 @@ func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, apps ma
 		return Readiness{Reason: refusal + " at " + short, Failed: name}
 	}
 	return approved
+}
+
+// approvalFacts is ApprovalReadinessWithChecks before the checks at Head: the head's state, GitHub's
+// conflict answer and the approval of the repository's mode, rules deciding which. It answers that
+// approval, the approval check the checks rule leaves to it (set in check mode alone), and settled,
+// whether approved is ApprovalReadinessWithChecks's answer whatever the checks at Head say: a state
+// not read at Head, a conflict, a rule it does not enforce, or an approval refused or not read, but
+// for code owners or review rules not read, which a check that did not pass answers before.
+func approvalFacts(pr PullRequest, rules []string, approval ApprovalCheck) (approved Readiness, approvalCheck ApprovalCheck, settled bool) {
+	short := pr.Head[:min(7, len(pr.Head))]
+	if pr.FactsHead != pr.Head || slices.Contains(pr.Unread, UnreadState) {
+		return pr.unreadAs(UnreadState, fmt.Sprintf("the state of #%d at %s", pr.Number, short)), ApprovalCheck{}, true
+	}
+	if pr.Mergeable == MergeableConflicting {
+		return Readiness{Reason: fmt.Sprintf("GitHub answers that #%d at %s conflicts with %s", pr.Number, short, pr.BaseRef)}, ApprovalCheck{}, true
+	}
+	checkMode := approval.CheckMode(rules)
+	if checkMode {
+		approvalCheck = approval
+	}
+	if slices.Contains(pr.Unread, UnreadReviewRules) {
+		approved = Readiness{Unread: fmt.Sprintf("the review rules of #%d's base", pr.Number), Fact: UnreadReviewRules}
+	} else if r := unenforcedRule(pr, checkMode); r.Unread != "" {
+		return r, approvalCheck, true
+	} else if checkMode {
+		approved = checkApproval(pr, approval, short)
+	} else {
+		approved = reviewApproval(pr)
+	}
+	return approved, approvalCheck, !approved.Ready && approved.Fact != UnreadCodeOwners && approved.Fact != UnreadReviewRules
+}
+
+// RunningHolder is whether pr's facts of R1 that the window holds make it a running holder at its
+// head (spec R12, "Running holders"), and the required checks whose CI still runs there
+// (RunningRequiredChecks): it is no draft and not queued, its queue place was read, GitHub's review
+// decision at Head is APPROVED and its conflict result MERGEABLE, its state was read at Head, the
+// approval of the repository's mode holds there with every fact it reads read (approvalFacts), its
+// checks were read at Head, and no required check failed, was cancelled, ended without success, or
+// has no run and no check run that shows its CI runs. checks is the checks the window's readiness
+// requires (RequiredHeadChecks), and merge-bot where rules require it, which RunningRequiredChecks
+// judges where the rules take it from an App other than the bot's own. One whose required checks
+// all passed is one whose only fact that can still wait for the CI of its head is a before_merge
+// result. The facts only Dispatch holds, its issue's results and design gate and a group it left at
+// its head, are the merge bot's to judge (BotView.WouldTake, BotTake.Running). A running holder is
+// not ready.
+func RunningHolder(pr PullRequest, rules, checks []string, apps map[string][]int64, approval ApprovalCheck) ([]RunningCheck, bool) {
+	if pr.Draft || pr.Queued || QueuePlaceUnread(pr) || pr.Mergeable != MergeableYes || pr.ReviewDecision != ReviewDecisionApproved {
+		return nil, false
+	}
+	approved, approvalCheck, _ := approvalFacts(pr, rules, approval)
+	if !approved.Ready || pr.ChecksHead == "" || pr.ChecksHead != pr.Head || slices.Contains(pr.Unread, UnreadChecks) {
+		return nil, false
+	}
+	if slices.Contains(rules, checknames.MergeBotCheck) && !slices.Contains(checks, checknames.MergeBotCheck) {
+		checks = append(slices.Clone(checks), checknames.MergeBotCheck)
+	}
+	return RunningRequiredChecks(pr, checks, apps, approvalCheck)
 }
 
 // reviewApproval is review mode's approval of pr under its base's review rules: no writer's

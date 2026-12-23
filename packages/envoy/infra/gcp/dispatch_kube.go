@@ -947,6 +947,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(args.MergeWindowQueueCaps) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", dispatchMergeWindowQueueCaps(args.MergeWindowQueueCaps)))
 	}
+	if len(args.MergeWindowRunningHolderLimits) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS", dispatchMergeWindowRunningHolderLimits(args.MergeWindowRunningHolderLimits)))
+	}
 	if len(args.MergeBotModes) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_MODES", dispatchMergeBotModes(args.MergeBotModes)))
 	}

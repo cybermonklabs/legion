@@ -89,7 +89,7 @@ func TestRenderSummaryCarriesTheAttemptSetSortedByName(t *testing.T) {
 			"lint":  {CheckRunID: 901, Status: "in_progress"},
 		},
 	})
-	want := []CheckRunRef{{Name: "build", ID: 900, Conclusion: "success"}, {Name: "lint", ID: 901}, {Name: "test", ID: 1024, Conclusion: "success"}}
+	want := []CheckRunRef{{Name: "build", ID: 900, Conclusion: "success"}, {Name: "lint", ID: 901, Status: "in_progress"}, {Name: "test", ID: 1024, Conclusion: "success"}}
 	if len(sum.CheckRuns) != len(want) {
 		t.Fatalf("check_runs = %+v, want %+v", sum.CheckRuns, want)
 	}

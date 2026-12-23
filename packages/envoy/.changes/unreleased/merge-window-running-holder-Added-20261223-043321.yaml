@@ -1,0 +1,43 @@
+kind: Added
+body: |-
+  The merge window has running holders (INFRA-7964's R12). A pull request of higher effective
+  delivery rank whose only missing facts of R1 at its head wait for the CI of that head holds lower
+  pull requests whose merge would add a conflict to it, until the first window pass after its
+  running-holder limit, counted from the head's first required-check start. At its head GitHub's
+  review decision is `APPROVED` and its conflict result `MERGEABLE`, every other fact of R1 holds,
+  and no required check failed, was cancelled or ended without success. A required check runs where
+  a counted run has no conclusion yet or a counted status is pending, and a required check with no
+  run yet runs where a check run of the App the rules take it from, or of any App where they name
+  none, is queued or in progress there; a run that completed with no conclusion is no such run.
+  Merge-bot taken from an App other than the bot's own is a required check of it too. A
+  `before_merge` result whose answer at the head is `not_completed` is no missing fact for it
+  either. A running holder is not ready: the bot does not take it, it lends no rank to the layers
+  below it, and it holds no member of a group in flight.
+
+  `DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS` (`owner/name=<duration>`, each a repository of
+  `DISPATCH_MERGE_WINDOW_REPOS`, such as `cybermonklabs/legion=90m`) sets each repository's limit,
+  and the `gcp:Dispatch` input `mergeWindowRunningHolderLimits` renders it. A repository with no
+  entry has no running holder. The first required-check start is Dispatch's own time of its first
+  read, at a head, of a run or a status of a required check or of a check run that counts as
+  evidence for one. The head's checks keep the earliest read of each check fact that can count
+  (`pull_request_window_checks.check_first_reads`), and once the repository's rules are known
+  the read that writes the row stores the start (`required_check_started_at`) by the rules in
+  force then, so a read made before the first rules were recorded counts at its own time. The
+  stored start only moves to an earlier read: a change of the rules moves it nowhere. A new head
+  starts a new limit, a merge of `main` included, and a run again at the same
+  head starts none. The first pass after the limit judges the repository also when nothing else
+  changed. A held verdict names the running holder, the check that shows its CI runs, including the
+  GitHub check a waiting `before_merge` result waits for and never the result's block id, and the
+  end of its limit.
+
+  The gate's results (`api.GateReader.ResultsAt`) name each failing `before_merge` check whose run
+  at the head has not concluded, with no failure standing for it there
+  (`mergebot.IssueResults.NotCompleted`, with the checks they wait for in `NotCompletedRuns`). A
+  checks settlement now carries each run's status while it has not completed
+  (`cistore.CheckRunRef.Status`), and the window's snapshot keeps each run's state and each commit
+  status's state, so a neutral run beside a pending status of the same name no longer reads as
+  running. The merge bot's cached answer of a pull request is keyed by the Apps the rules take each
+  required check from too.
+time: 2026-12-23T04:33:21Z
+custom:
+    Issue: INFRA-7964

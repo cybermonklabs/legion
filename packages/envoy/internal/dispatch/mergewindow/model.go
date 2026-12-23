@@ -159,12 +159,13 @@ type StackPlace struct {
 // status there still running and none failed: delivery derives the three from one view of the
 // head's checks (windowCheckResults), so no name is in two. SuccessfulChecks holds the names
 // GitHub concluded success, excluding neutral and skipped runs. The merge bot requires these
-// strict successes. StatusContexts are the sorted contexts of the commit statuses at ChecksHead,
-// whose results the four lists merge with the check runs' of the same name, so a reader of check
-// runs alone can tell a name a status shares. CheckRuns holds the newest run of each name per
-// App. A rule that pins a check to an App reads that App's run (checkRunOfApp). StackKnown
-// says the stack was read at Head and
-// BaseRef, and Stack nil then means no stack. Unread holds the facts' unread entries, and
+// strict successes. Statuses are the commit statuses at ChecksHead, each with its context and its
+// state (success, failure, error or pending), in context order: the four lists merge their results
+// with the check runs' of the same name, so a reader of check runs alone can tell a name a status
+// shares, and R12's running holder counts each status by its own state (RunningRequiredChecks).
+// CheckRuns holds the newest run of each name per App, each with its own state. A rule that pins a
+// check to an App reads that App's run (checkRunOfApp). StackKnown says the stack was read at Head
+// and BaseRef, and Stack nil then means no stack. Unread holds the facts' unread entries, and
 // UnreadCauses, by the name of an entry, the answer of the read that left it unread, where that
 // read recorded one.
 // QueueHead is the head the last queue read found it queued at, "" where no read found it queued:
@@ -192,6 +193,13 @@ type StackPlace struct {
 // writer approves. ReviewDecision is GitHub's review decision of the pull request as a read at
 // Head answered it (APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED, or NONE where GitHub answered
 // none), "" where no read at Head answered it.
+//
+// RequiredCheckStart is the head's first required-check start as its checks row stores it (spec
+// R12, "The limit"; RequiredCheckStartedAt, judged once, by the rules in force at the read that
+// stored it, and moved only to an earlier read), zero where none is stored. RunningHolderEnded is
+// whether the repository's running-holder limit from that start ended before the pass's now
+// (RunningHolderLimits.Apply), so the first pass after the limit is a change of the input
+// (fingerprintOf) and judges the repository.
 type PullRequest struct {
 	Number                            int
 	Head, FactsHead, HeadRef, BaseRef string
@@ -204,8 +212,8 @@ type PullRequest struct {
 	PassedChecks                      []string
 	RunningChecks                     []string
 	SuccessfulChecks                  []string
-	StatusContexts                    []string   `json:",omitempty"`
-	CheckRuns                         []CheckRun `json:",omitempty"`
+	Statuses                          []CommitStatus `json:",omitempty"`
+	CheckRuns                         []CheckRun     `json:",omitempty"`
 	ChecksHead                        string
 	Stack                             *StackPlace
 	StackKnown                        bool
@@ -220,10 +228,17 @@ type PullRequest struct {
 	CodeOwners                        []CodeOwnerSet
 	ChangesRequested                  []string
 	ReviewDecision                    string
+	RequiredCheckStart                time.Time `json:",omitzero"`
+	RunningHolderEnded                bool      `json:",omitempty"`
 	// Labels is the pull request's label names as the reconcile last read them, or as GitHub
 	// answered the window's own write of HeldLabel; nil where no read has read them. No verdict
 	// reads them: the CI gate compares them with each verdict (Evaluator.CIGate).
 	Labels []string
+}
+
+// CommitStatus is one commit status at a pull request's ChecksHead: its context and its state.
+type CommitStatus struct {
+	Context, State string
 }
 
 // CheckRun is one check run of a pull request's checks at ChecksHead, the newest of its name by
@@ -232,10 +247,13 @@ type PullRequest struct {
 // whether that conclusion failed or was cancelled (Failed). PullRequest.CheckRuns holds one run of
 // each name and App, so a newer run of a name by another App hides no run of the App that the
 // rules pin the check to. A commit status is no check run.
+// Running says GitHub has not completed the run: it is queued or in progress, with no conclusion
+// yet. A run that completed with no conclusion yet is not Running.
 type CheckRun struct {
 	Name, Conclusion string
 	App              int64
 	Failed           bool
+	Running          bool `json:",omitempty"`
 }
 
 // Readiness is Ready's answer: whether the pull request is ready, on what Basis ("queued"; in

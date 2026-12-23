@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -79,6 +80,41 @@ func dispatchMergeWindowQueueCaps(caps map[string]int) string {
 	entries := make([]string, 0, len(caps))
 	for _, repo := range slices.Sorted(maps.Keys(caps)) {
 		entries = append(entries, repo+"="+strconv.Itoa(caps[repo]))
+	}
+	return strings.Join(entries, ",")
+}
+
+// refuseDispatchMergeWindowRunningHolderLimits refuses a mergeWindowRunningHolderLimits the app
+// would refuse at startup: a repository that is not one of repos, compared without case as the app
+// compares them, a limit that is not a Go duration of at least 1m, or one repository named twice
+// in two cases. A refused limit is named by its repository alone, never its value: the component
+// refuses a seed in either before this check (an NKey seed holds no duration), and a value is no
+// key the error should carry.
+func refuseDispatchMergeWindowRunningHolderLimits(limits map[string]string, repos []string) error {
+	named := map[string]bool{}
+	for _, repo := range slices.Sorted(maps.Keys(limits)) {
+		lower := strings.ToLower(repo)
+		limit, err := time.ParseDuration(strings.TrimSpace(limits[repo]))
+		switch {
+		case !slices.ContainsFunc(repos, func(r string) bool { return strings.ToLower(r) == lower }):
+			return core.InputErrorf("mergeWindowRunningHolderLimits", "mergeWindowRunningHolderLimits[%q]: %s is not a repository mergeWindowRepos names", repo, repo)
+		case err != nil || limit < time.Minute:
+			return core.InputErrorf("mergeWindowRunningHolderLimits", "mergeWindowRunningHolderLimits[%q] must be a Go duration of at least 1m", repo)
+		case named[lower]:
+			return core.InputErrorf("mergeWindowRunningHolderLimits", "mergeWindowRunningHolderLimits names %s twice", lower)
+		}
+		named[lower] = true
+	}
+	return nil
+}
+
+// dispatchMergeWindowRunningHolderLimits is limits as the app's
+// DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS: each repository's `owner/name=<limit>`, in the order
+// of the names, joined by commas.
+func dispatchMergeWindowRunningHolderLimits(limits map[string]string) string {
+	entries := make([]string, 0, len(limits))
+	for _, repo := range slices.Sorted(maps.Keys(limits)) {
+		entries = append(entries, repo+"="+strings.TrimSpace(limits[repo]))
 	}
 	return strings.Join(entries, ",")
 }

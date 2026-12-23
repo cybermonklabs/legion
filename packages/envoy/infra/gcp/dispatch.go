@@ -266,6 +266,16 @@ type DispatchArgs struct {
 	// names, joined by commas. Empty by default, it renders no variable, and no repository has a cap.
 	// Refused with clusterOnly.
 	MergeWindowQueueCaps map[string]int `pulumi:"mergeWindowQueueCaps,optional"`
+	// MergeWindowRunningHolderLimits is each repository's running-holder limit, by its owner/name:
+	// a Go duration of at least 1m, such as 90m. A pull request of higher effective delivery rank
+	// whose only missing facts of readiness at its head wait for the CI of that head holds lower
+	// pull requests whose merge would add a conflict to it, until the first window pass after the
+	// limit from the head's first required-check start. Each repository is one of mergeWindowRepos,
+	// compared without case, and named once. The component renders the limits as
+	// DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS, `owner/name=<limit>` in the order of the names,
+	// joined by commas. Empty by default, it renders no variable, and no repository has a running
+	// holder. Refused with clusterOnly.
+	MergeWindowRunningHolderLimits map[string]string `pulumi:"mergeWindowRunningHolderLimits,optional"`
 	// MergeBotModes is each repository's merge bot mode: off, print, stage, drain or land.
 	// Print records groups and queue outcomes without GitHub writes. Stage also builds,
 	// pushes and reads staging groups; land also merges each passed group itself, with no
@@ -1120,6 +1130,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return "mergeWindowQueueCaps", true
 		}
 	}
+	for repo, limit := range args.MergeWindowRunningHolderLimits {
+		if bus.HoldsSeed(repo) || bus.HoldsSeed(limit) {
+			return "mergeWindowRunningHolderLimits", true
+		}
+	}
 	for repo, mode := range args.MergeBotModes {
 		if bus.HoldsSeed(repo) || bus.HoldsSeed(mode) {
 			return "mergeBotModes", true
@@ -1783,6 +1798,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeWindowImage", args.MergeWindowImage != ""},
 		{"mergeWindowRepos", len(args.MergeWindowRepos) > 0},
 		{"mergeWindowQueueCaps", len(args.MergeWindowQueueCaps) > 0},
+		{"mergeWindowRunningHolderLimits", len(args.MergeWindowRunningHolderLimits) > 0},
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
 		{"mergeBotStacks", len(args.MergeBotStacks) > 0},
@@ -2804,6 +2820,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchMergeWindowQueueCaps(args.MergeWindowQueueCaps, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchMergeWindowRunningHolderLimits(args.MergeWindowRunningHolderLimits, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchMergeBotModes(args.MergeBotModes, args.MergeWindowRepos); err != nil {
