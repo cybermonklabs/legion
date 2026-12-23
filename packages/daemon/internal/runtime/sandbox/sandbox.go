@@ -461,17 +461,17 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 	r.sandboxFeed.resource, r.podFeed.resource, r.serviceFeed.resource = "Sandbox", "pod", "Service"
 	project := labelProject + "=" + r.project
 	failed := make(chan struct{}, 1)
-	r.sandboxes = r.informer(&r.sandboxFeed, c.informers.dyn, &unstructured.Unstructured{}, project,
+	r.sandboxes = r.informer(&r.sandboxFeed, failed, c.informers.dyn, &unstructured.Unstructured{}, project,
 		func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) {
 			return sandboxes.List(ctx, o)
 		},
 		func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
 			return sandboxes.Watch(ctx, o)
 		})
-	r.pods = r.informer(&r.podFeed, c.informers.kube, &corev1.Pod{}, project,
+	r.pods = r.informer(&r.podFeed, failed, c.informers.kube, &corev1.Pod{}, project,
 		func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) { return pods.List(ctx, o) },
 		func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) { return pods.Watch(ctx, o) })
-	r.services = r.informer(&r.serviceFeed, c.informers.kube, &corev1.Service{}, "",
+	r.services = r.informer(&r.serviceFeed, failed, c.informers.kube, &corev1.Service{}, "",
 		func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) {
 			return services.List(ctx, o)
 		},
@@ -479,15 +479,6 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 			return services.Watch(ctx, o)
 		})
 	for _, informer := range []cache.SharedIndexInformer{r.sandboxes, r.pods, r.services} {
-		if err := informer.SetWatchErrorHandlerWithContext(func(ctx context.Context, reflector *cache.Reflector, err error) {
-			cache.DefaultWatchErrorHandler(ctx, reflector, err)
-			select {
-			case failed <- struct{}{}:
-			default:
-			}
-		}); err != nil {
-			return fmt.Errorf("sandbox runtime: %w", err)
-		}
 		if _, err := informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
 			AddFunc:    func(obj any) { r.notify(obj, false) },
 			UpdateFunc: func(_, obj any) { r.notify(obj, false) },
@@ -528,22 +519,31 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 	return nil
 }
 
-func (r *Runtime) informer(f *feed, client any, example k8sruntime.Object, selector string,
+func (r *Runtime) informer(f *feed, failed chan<- struct{}, client any, example k8sruntime.Object, selector string,
 	list cache.ListWithContextFunc, watchFn cache.WatchFuncWithContext,
 ) cache.SharedIndexInformer {
 	selected := func(o metav1.ListOptions) metav1.ListOptions {
 		o.LabelSelector = selector
 		return o
 	}
+	record := func(err error) {
+		f.record(err, r.now())
+		if err != nil {
+			select {
+			case failed <- struct{}{}:
+			default:
+			}
+		}
+	}
 	lw := &cache.ListWatch{
 		ListWithContextFunc: func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) {
 			object, err := list(ctx, selected(o))
-			f.record(err, r.now())
+			record(err)
 			return object, err
 		},
 		WatchFuncWithContext: func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
 			w, err := watchFn(ctx, selected(o))
-			f.record(err, r.now())
+			record(err)
 			return w, err
 		},
 	}

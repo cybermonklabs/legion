@@ -185,7 +185,6 @@ go_test(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/sessionproxy",
-        "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg/testdb",
@@ -203,6 +202,7 @@ go_test(
             "//packages/daemon/internal/fault",
             "//packages/daemon/internal/lookpath",
             "//packages/daemon/internal/podsafety",
+            "//packages/daemon/internal/shim",
             "//packages/daemon/internal/vwsclient",
         ],
         "@rules_go//go/platform:linux": [
@@ -210,6 +210,7 @@ go_test(
             "//packages/daemon/internal/fault",
             "//packages/daemon/internal/lookpath",
             "//packages/daemon/internal/podsafety",
+            "//packages/daemon/internal/shim",
             "//packages/daemon/internal/vwsclient",
         ],
         "//conditions:default": [],

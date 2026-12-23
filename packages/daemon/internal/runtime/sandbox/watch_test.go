@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
@@ -86,7 +86,8 @@ func TestStartupReportsAnInitialInformerFailureWithoutWaitingForAPoll(t *testing
 	synctest.Test(t, func(t *testing.T) {
 		kube := kubefake.NewClientset()
 		kube.PrependReactor("list", "pods", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
-			return true, nil, errors.New("the pod list was refused")
+			// An expired list avoids client-go's process-wide logging backoff in fake time.
+			return true, nil, apierrors.NewResourceExpired("the pod list was refused")
 		})
 		clients := kubeClients{dyn: newDynamic(t), kube: kube}
 		r, err := configure(testOptions())
