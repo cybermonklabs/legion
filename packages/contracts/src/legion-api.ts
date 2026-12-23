@@ -326,7 +326,6 @@ const legionWaitView = z.object({
   claim: nonEmptyString.optional(),
   waitingOn: nonEmptyString.optional(),
   wakeAt: timestamp.optional(),
-  ends_on: z.array(LegionWaitEnd).optional(),
   declaredAt: timestamp.optional(),
   takenEntry: z.number().int().nonnegative().optional(),
   takenDelivery: nonEmptyString.optional(),

@@ -1597,6 +1597,10 @@ type Deps struct {
 	Log      *slog.Logger
 	Limits   Limits
 	Timeouts Timeouts
+
+	PrepareEngineLaunch func(context.Context, Claim) (runtime.SessionStart, error)
+	RecordEngineReceipt func(context.Context, Claim) error
+	EngineOwnsIssue     func(context.Context, string) (bool, error)
 	// ControllerSessionMaxAge is `controller_session_max_age_hours`: the age, read from its id (a
 	// UUIDv7), past which the project controller's recorded session is forgotten by a relaunch the
 	// daemon makes, so that relaunch spawns a fresh agent (replaceAgedSession,
@@ -6384,7 +6388,26 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	if byAgent {
 		building.AgentResumeGeneration = m.claim.Generation
 	}
-	spec, err := m.deps.Specs.SpawnSpec(ctx, building)
+	var spec runtime.SpawnSpec
+	var err error
+	var start runtime.SessionStart
+	if m.deps.PrepareEngineLaunch != nil {
+		start, err = m.deps.PrepareEngineLaunch(ctx, building)
+		if err != nil {
+			return runtime.SpawnSpec{}, err
+		}
+	}
+	if start.Mode == "a2" {
+		builder, ok := m.deps.Specs.(interface {
+			EngineSpawnSpec(context.Context, Claim, runtime.SessionStart) (runtime.SpawnSpec, error)
+		})
+		if !ok {
+			return runtime.SpawnSpec{}, errors.New("the runtime has no A2 launch builder")
+		}
+		spec, err = builder.EngineSpawnSpec(ctx, building, start)
+	} else {
+		spec, err = m.deps.Specs.SpawnSpec(ctx, building)
+	}
 	if err != nil {
 		return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)
 	}
@@ -6394,6 +6417,9 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	spec.ResumeSession, spec.ResumeByAgent = "", false
 	spec.InPlaceOfResume = m.lostCause == SessionLossResumeDirectoryUnknown
 	m.tryOn(spec.RoleProfile(), runtime.Of(spec.Backend))
+	if start.Mode == "a2" {
+		return spec, nil
+	}
 	// The head this launch's process will work at, which a build at a later generation replaces.
 	// It reaches the store with the write that records the process the launch started (launchNow);
 	// a try that never starts leaves the head of a generation no process runs at, which no send

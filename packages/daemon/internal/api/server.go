@@ -271,6 +271,9 @@ type Options struct {
 	// outbox and fact handling.
 	Pool     *store.Pool
 	Handlers []intake.Handler
+
+	EngineWaitChanged func()
+
 	// PrepareRepository readies what the workflow reads in memory of a Dispatch issue's repository
 	// before release_children applies its view of a child (the daemon's prepareObserved, handed the
 	// child as Dispatch's row of it shows it, intake.ObservedIssue). Nil prepares nothing.
@@ -516,17 +519,18 @@ type server struct {
 	// experiments, source and now are Options.Experiments, Options.ExperimentSource and
 	// Options.Now: what the spawn's own draw for a tree it opens for the first time reads
 	// (drawExperiments).
-	experiments []config.Experiment
-	source      func(uint64) (uint64, error)
-	now         func() time.Time
-	pool        *store.Pool
-	handlers    []intake.Handler
-	prepare     func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
-	unread      func(resolved string) bool
-	await       func(repo, tree, child, parent string) bool
-	records     record.Store
-	dispatch    dispatch.Client
-	claimReady  func(c supervise.Claim)
+	experiments       []config.Experiment
+	source            func(uint64) (uint64, error)
+	now               func() time.Time
+	pool              *store.Pool
+	handlers          []intake.Handler
+	engineWaitChanged func()
+	prepare           func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
+	unread            func(resolved string) bool
+	await             func(repo, tree, child, parent string) bool
+	records           record.Store
+	dispatch          dispatch.Client
+	claimReady        func(c supervise.Claim)
 	// handoffCompleted is Options.HandoffCompleted.
 	handoffCompleted     func(issue, task string)
 	confirmReportedMerge func(context.Context, record.PullRequest, string, string) (bool, error)
@@ -651,6 +655,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		grants:                   opts.Grants,
 		pool:                     opts.Pool,
 		handlers:                 opts.Handlers,
+		engineWaitChanged:        opts.EngineWaitChanged,
 		prepare:                  opts.PrepareRepository,
 		unread:                   opts.RepositoryUnread,
 		await:                    opts.AwaitRecovery,

@@ -4031,6 +4031,11 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 // whose held task that send drops instead is given the daemon's own delivery there
 // (sendPending's relaunchAfterDrop).
 func finishReady(m *Machine, ctx context.Context) error {
+	if m.deps.RecordEngineReceipt != nil {
+		if err := m.deps.RecordEngineReceipt(ctx, m.current()); err != nil {
+			return err
+		}
+	}
 	if err := m.durableWrite(ctx, StateReady, m.persist); err != nil {
 		return err
 	}

@@ -37,6 +37,10 @@ func ApplyEngineIssueLabels(ctx context.Context, tx pgx.Tx, issue EngineIssue) (
 	return applyEngineIssue(ctx, tx, issue, nil, &issue.Legion)
 }
 
+func ApplyEngineIssueIdentity(ctx context.Context, tx pgx.Tx, issue EngineIssue) (bool, error) {
+	return applyEngineIssue(ctx, tx, issue, nil, nil)
+}
+
 func applyEngineIssue(ctx context.Context, tx pgx.Tx, issue EngineIssue, status *string, legion *bool) (bool, error) {
 	tag, err := tx.Exec(ctx, `insert into engine_issues
 		(issue_key, project, status, revision, run_epoch, mode, mode_epoch, legion, applied_event_seq)
@@ -84,4 +88,33 @@ func PutEngineObligation(ctx context.Context, tx pgx.Tx, obligation EngineObliga
 		  and excluded.applied_event_seq > engine_obligations.applied_event_seq`,
 		obligation.ID, obligation.IssueKey, obligation.OwedSince, obligation.Deadline, obligation.State, obligation.AppliedEventSeq)
 	return tag.RowsAffected() != 0, err
+}
+
+func EngineOwnsIssue(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, issue string) (bool, error) {
+	var engine bool
+	err := db.QueryRow(ctx, `select exists (select 1 from engine_issues where issue_key = $1 and mode = 'a2')`, issue).Scan(&engine)
+	return engine, err
+}
+
+func EngineOwnedIssues(ctx context.Context, db interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, issues []string) (map[string]bool, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	rows, err := db.Query(ctx, `select issue_key from engine_issues where issue_key = any($1) and mode = 'a2'`, issues)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(ids) == 0 {
+		return nil, err
+	}
+	owned := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		owned[id] = true
+	}
+	return owned, nil
 }
