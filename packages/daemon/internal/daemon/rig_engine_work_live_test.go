@@ -70,9 +70,6 @@ func testEngineWorkRecord(t *testing.T) {
 	decision := engineevent.EngineWorkDecisionRequest{RequestID: decisionID, RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision, AuthorityEpoch: new(int64(1)),
 		ObligationIDs: []string{}, Defer: []engineevent.EngineObligationDeferral{}, Actions: []json.RawMessage{action}}
 	decisions := path + "/work-record/decisions"
-	wrongHolder := decision
-	wrongHolder.RequestID = uuid.NewString()
-	send(http.MethodPost, decisions, wrongHolder, worker, http.StatusForbidden)
 	wire, err := json.Marshal(decision)
 	if err != nil {
 		t.Fatal(err)
@@ -96,6 +93,9 @@ func testEngineWorkRecord(t *testing.T) {
 	if !bytes.Equal(first, retry) {
 		t.Fatalf("replayed decision changed: %s / %s", first, retry)
 	}
+	wrongHolder := decision
+	wrongHolder.RequestID = uuid.NewString()
+	send(http.MethodPost, decisions, wrongHolder, worker, http.StatusForbidden)
 	var answer engineevent.EngineHTTPAnswer
 	decode(first, &answer)
 	var recorded engineevent.EngineRequestWorkDecisionResult

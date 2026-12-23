@@ -624,7 +624,7 @@ func (s *server) queueApprovalReviews(
 			return nil, nil, err
 		}
 		appended = append(appended, reviewEvent)
-		if reviewed.IssueKey != nil && reviewed.Role == "verification" {
+		if reviewed.IssueKey != nil && reviewed.Role == model.ArtifactRoleVerification {
 			key := *reviewed.IssueKey
 			if err := ledger.AfterWrites(func(_ *store.WriteBatch) error {
 				return s.refreshEngineCloseBasis(ctx, tx, key, actor)

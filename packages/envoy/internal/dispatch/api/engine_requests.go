@@ -155,7 +155,7 @@ func (s *server) storeEngineRequest(
 	if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		return answer, false, err
 	}
-	issue, err := scanEngineIssue(tx.QueryRow(ctx, `select `+engineIssueColumns+` from issues where key = $1 for update`, key))
+	issue, err := scanEngineIssue(tx.QueryRow(ctx, `select `+engineIssueColumns+` from issues where key = $1`, key))
 	if err != nil {
 		return answer, false, err
 	}

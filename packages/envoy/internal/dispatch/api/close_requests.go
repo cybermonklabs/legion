@@ -113,7 +113,7 @@ func (s *server) applyWorkClose(ctx context.Context, tx pgx.Tx, origin engineIss
 			}
 		}
 		var parent *string
-		if err := tx.QueryRow(ctx, `select parent_key from issues where key=$1 for update`, action.TargetIssue).Scan(&parent); err != nil || parent == nil || *parent != origin.Key {
+		if err := tx.QueryRow(ctx, `select parent_key from issues where key=$1`, action.TargetIssue).Scan(&parent); err != nil || parent == nil || *parent != origin.Key {
 			return engineAnswerRefused("writer_not_permitted"), nil
 		}
 		var err error

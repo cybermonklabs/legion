@@ -228,15 +228,21 @@ func processProtectedBaseSeed(ctx context.Context, pool *store.Pool, client *git
 		if err := lockProtectionPromotion(ctx, tx, repo, bases); err != nil {
 			return nil, err
 		}
-		tag, err := tx.Exec(ctx, `with claimed as (
-			select repo from repository_protected_base_reads where repo=$1 and retry_at=$3 for update
-		)
-		insert into repository_protected_bases as b(repo,base_ref,source)
-		select repo,$2,'github_default' from claimed where
+		var claimed string
+		err := tx.QueryRow(ctx, `select repo from repository_protected_base_reads
+			where repo=$1 and retry_at=$2 for update`, repo, claimedUntil).Scan(&claimed)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		tag, err := tx.Exec(ctx, `insert into repository_protected_bases as b(repo,base_ref,source)
+		select $1,$2,'github_default' where
 			exists (select from (`+configuredRepositories+`) c where c.repo=$1)
 			or exists (select from merge_window_repositories where lower(repo)=$1)
 		on conflict (repo) where source='github_default'
-			do update set base_ref=excluded.base_ref where b.base_ref <> excluded.base_ref`, repo, branch, claimedUntil)
+			do update set base_ref=excluded.base_ref where b.base_ref <> excluded.base_ref`, claimed, branch)
 		if err != nil {
 			return nil, err
 		}

@@ -127,6 +127,7 @@ var Stops = []Exception{
 	// the store sends the batch in a read-only transaction of its own (store.Pool.SendBatch),
 	// which refuses every write.
 	{Function: Function{"internal/dispatch/api/document_as_of.go", "server.versionAtTheCut"}, Reason: "reads at a cut, which no keyed write's context carries"},
+	{Function: Function{"internal/dispatch/delivery/merges.go", "readMerged"}, Reason: "queries attributed merged pull requests without writing, using a composed read statement"},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.QueryRow"}, Reason: pool},
@@ -158,6 +159,8 @@ var Allowed = []Exception{
 	// next, and an admission deletes the rows of every process that is no member, so a count a
 	// crash left behind is cleared rather than replayed.
 	{Function: Function{"internal/dispatch/docs/conditional_edit_queue.go", "Service.releaseConditionalEdit"}, Reason: "writes the queue's own count after the edit, which no key marks"},
+	{Function: Function{"internal/dispatch/delivery/branch.go", "writeBranchCommit"}, Reason: "records GitHub branch membership keyed by repository, branch and commit; replay never repeats the requesting issue's work"},
+	{Function: Function{"internal/dispatch/delivery/merges.go", "storeCommitHolds"}, Reason: "caches immutable GitHub commit ancestry keyed by repository and two commits, independent of the requesting issue's write"},
 }
 
 // WritingSQLFunctions is every SQL function the migrations of internal/dispatch/store/migrations
