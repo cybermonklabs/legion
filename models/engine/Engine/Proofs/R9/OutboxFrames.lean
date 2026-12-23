@@ -196,7 +196,7 @@ private theorem nativeReplyFrame {s t : RuleRunner.State} {p e}
     cases move <;> exact frameOfEqualTables rfl rfl rfl rfl
   case drain =>
     expose_names
-    cases move <;> first | exact frameOfEqualTables rfl rfl rfl rfl | contradiction
+    cases move <;> first | exact frameOfEqualTables rfl rfl rfl rfl | contradiction | skip
     case cancelWorkerReservation =>
       unfold NativeDrain.writeWorkerRedecision
       split <;> exact frameOfEqualTables rfl rfl rfl rfl
