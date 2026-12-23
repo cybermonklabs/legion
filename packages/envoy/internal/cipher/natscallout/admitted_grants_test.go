@@ -13,8 +13,6 @@ var operatorPhases = []natsgrant.OperatorPhase{
 	natsgrant.OperatorPhaseHeld,
 }
 
-// admittedServiceGrants applies scopeGrant and guard to the service's broadest grant for each
-// kind, and each grant of the operator's hold phases.
 func admittedServiceGrants(kind config.NATSServiceKind, phases []natsgrant.OperatorPhase) []natsgrant.Permissions {
 	entry := config.NATSService{Kind: kind, MachineID: "example-machine", AllProjects: true}
 	if kind == config.NATSEdgeListener {

@@ -5,9 +5,6 @@ import (
 	"slices"
 )
 
-// key keys the level's relations by quals until no more is keyed: a relation is keyed once its keys
-// bind it, or once its rows are bound, and a relation keyed keys the ones its columns are compared
-// to.
 func (lv *level) key(quals []qual) {
 	for changed := true; changed; {
 		changed = false
@@ -31,8 +28,6 @@ func (lv *level) key(quals []qual) {
 	}
 }
 
-// boundOutputs is the columns of r, a subquery of the FROM, that quals compare outside any OR or
-// NOT to a bound value.
 func (lv *level) boundOutputs(r *relation, quals []qual) []string {
 	var columns []string
 	for _, q := range quals {
@@ -50,7 +45,6 @@ func (lv *level) boundOutputs(r *relation, quals []qual) []string {
 	return columns
 }
 
-// keysOf is the keys q gives the relations it may key.
 func (lv *level) keysOf(q qual) map[*relation]statementKeys {
 	keys := lv.keysIn(q.expr, q.targets)
 	for _, column := range q.using {
@@ -75,11 +69,6 @@ func (lv *level) keysOf(q qual) map[*relation]statementKeys {
 	return keys
 }
 
-// keysIn is the keys node, a condition, gives targets: every key of an AND's arguments; only the
-// keys every branch of an OR gives a relation; none under a NOT; a key column of a relation
-// compared to a bound value (`c.token = $1`, `i.key = c.issue` once c is keyed, `key = any($1)`);
-// a key column IN a subquery whose one output is a bound value; and a key column an EXISTS
-// compares to a value its subquery binds (semijoin).
 func (lv *level) keysIn(node any, targets []*relation) map[*relation]statementKeys {
 	typed := asMap(node)
 	if boolean := asMap(typed["BoolExpr"]); boolean != nil {
@@ -138,14 +127,6 @@ func (lv *level) keysIn(node any, targets []*relation) map[*relation]statementKe
 	return keys
 }
 
-// semijoin is the keys an EXISTS gives targets through query, its subquery: a key column of a
-// relation of this level that the subquery's WHERE, or an inner join of its FROM, compares outside
-// any OR or NOT to a value the subquery binds with its own keys. `exists (select 1 from issues i
-// where i.key = h.issue and i.tree = $2)` keys h by its issue, as `h.issue in (select i.key from
-// issues i where i.tree = $2)` does: the rows of h it answers are those of tree $2's issues. An
-// EXISTS over an aggregate with no GROUP BY, or with a HAVING, keys nothing: the aggregate answers
-// one row whatever it reads, so `exists (select count(*) from issues i where i.key = h.issue and
-// i.tree = $2)` is true of every row of h.
 func (lv *level) semijoin(query map[string]any, targets []*relation) map[*relation]statementKeys {
 	if query == nil || isSetOperation(query) || query["withClause"] != nil || query["havingClause"] != nil ||
 		(len(asList(query["groupClause"])) == 0 && callsWhere(query["targetList"], lv.aggregate)) {
@@ -174,9 +155,6 @@ func (lv *level) semijoin(query map[string]any, targets []*relation) map[*relati
 	return keys
 }
 
-// equality is the two sides of node, a condition, in both orders, where it is an equality: `a = b`,
-// by PostgreSQL's `=` however it is spelled (`OPERATOR(pg_catalog.=)`), and where orAny holds, also
-// `a = any(b)`. Nil for any other node.
 func equality(node any, orAny bool) [][2]any {
 	expr := asMap(asMap(node)["A_Expr"])
 	kind, _ := expr["kind"].(string)
@@ -189,8 +167,6 @@ func equality(node any, orAny bool) [][2]any {
 	return [][2]any{{expr["lexpr"], expr["rexpr"]}, {expr["rexpr"], expr["lexpr"]}}
 }
 
-// callsWhere is whether node, an expression of one query level, calls a function test answers true
-// of: a subquery inside it is a level of its own, and its calls are not looked at.
 func callsWhere(node any, test func(call map[string]any) bool) bool {
 	switch typed := node.(type) {
 	case []any:
@@ -211,13 +187,10 @@ func callsWhere(node any, test func(call map[string]any) bool) bool {
 	return false
 }
 
-// aggregate is whether call is an aggregate's: `count(*)`, or a function the database holds as an
-// aggregate (schema.aggregates), called with no OVER, which would make it a window function.
 func (lv *level) aggregate(call map[string]any) bool {
 	return call["over"] == nil && (call["agg_star"] == true || lv.sc.s.aggregates[lastName(call["funcname"])])
 }
 
-// conjuncts is the arguments of node's AND, and of the ANDs inside them, or node itself.
 func conjuncts(node any) []any {
 	boolean := asMap(asMap(node)["BoolExpr"])
 	if boolean == nil {
@@ -233,7 +206,6 @@ func conjuncts(node any) []any {
 	return parts
 }
 
-// oneBoundOutput is whether a judged query answers one output, a bound value.
 func oneBoundOutput(j judged) bool {
 	if j.star {
 		return j.bounded && j.starBound && len(j.columns) == 0
@@ -241,11 +213,9 @@ func oneBoundOutput(j judged) bool {
 	return len(j.bound) == 1 && j.bound[0]
 }
 
-// keyOf reports whether a relation's column identifies one issue/tree or part of a pull request.
 func (r *relation) keyOf(column string) statementKeys {
 	switch r.table {
 	case "core_subjects", "core_events", "core_effects":
-		// An event key or effect id is only unique within a subject, not across issues.
 		return statementKeys{column: column == "subject"}
 	}
 	switch {
@@ -259,9 +229,6 @@ func (r *relation) keyOf(column string) statementKeys {
 	return statementKeys{}
 }
 
-// column is the relation of this level that node, a column reference through casts and lower(),
-// names, and the column, where targets holds that relation: by its name, or as the one relation of
-// the level that holds a column of that name. A parameter names none.
 func (lv *level) column(node any, targets []*relation) (*relation, string) {
 	for {
 		typed := asMap(node)
@@ -292,8 +259,6 @@ func (lv *level) column(node any, targets []*relation) (*relation, string) {
 	return r, fields[len(fields)-1]
 }
 
-// reference is the relation a column reference names, in this level or, innermost first, a level
-// that holds it, and the column (empty for `t.*`).
 func (lv *level) reference(ref map[string]any) (*relation, string) {
 	fields := nodeNames(ref["fields"])
 	if len(fields) == 0 {
@@ -318,7 +283,6 @@ func (lv *level) reference(ref map[string]any) (*relation, string) {
 	return nil, ""
 }
 
-// named is the relation of relations that goes by name.
 func named(name string, relations []*relation) *relation {
 	for _, r := range relations {
 		if r.name == name {
@@ -328,8 +292,6 @@ func named(name string, relations []*relation) *relation {
 	return nil
 }
 
-// owner is the one relation of relations that holds column, or the one whose columns are not known
-// where none of the others holds it; nil where it is none, or more than one.
 func owner(column string, relations []*relation) *relation {
 	var holders, unknown []*relation
 	for _, r := range relations {
@@ -348,18 +310,11 @@ func owner(column string, relations []*relation) *relation {
 	return nil
 }
 
-// isStar is whether a column reference is `*` or `t.*`.
 func isStar(ref map[string]any) bool {
 	fields := asList(ref["fields"])
 	return len(fields) != 0 && asMap(fields[len(fields)-1])["A_Star"] != nil
 }
 
-// boundValue is whether node, an expression of the level, is a bound value: it reads a parameter,
-// a bound column (of a keyed relation of this level or of one that holds it, or a bound output of a
-// query's rows), or a subquery whose one output is a bound value, and nothing else: no column of an
-// unkeyed relation, and no value of a function of the database's own whose rows are not values of
-// its arguments (function.argumentRows). A constant alone binds nothing, as a key compared to a
-// constant binds nothing; an EXISTS, which answers true or false, neither binds nor unbinds.
 func (lv *level) boundValue(node any) bool {
 	reads, unbound := false, false
 	var walk func(any)
@@ -406,16 +361,8 @@ func (lv *level) boundValue(node any) bool {
 	return reads && !unbound
 }
 
-// pushedValue is the name a pushed-down equality reads its bound value by (pushedDown).
 const pushedValue = "\x00pushed"
 
-// pushedDown is query, a subquery of the FROM whose output names are names (outputColumns), with
-// its WHERE also requiring each of columns, outputs the level outside compares to a bound value, to
-// equal a bound value, as PostgreSQL pushes such an equality down: only an output that is a plain
-// column, of a subquery with no LIMIT, OFFSET, DISTINCT or window function (a WINDOW clause, or an
-// OVER in its targets, which reads across its partition), and where it groups, a column it groups
-// by. `(select issue, array_agg(repo) from cleared_pull_requests group by issue) cl on cl.issue =
-// i.key` reads the cleared pull requests of i's issue alone. False where no equality can be pushed.
 func pushedDown(query map[string]any, names, columns []string) (map[string]any, bool) {
 	if query == nil || isSetOperation(query) || query["limitCount"] != nil || query["limitOffset"] != nil ||
 		query["distinctClause"] != nil || query["windowClause"] != nil ||

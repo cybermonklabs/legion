@@ -43,16 +43,10 @@ import {
 import { type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
 import { type RowNames, threadRow } from "./thread-row";
 
-/**
- * How a row of Threads names an author (R7, root R9), as the outline's row does (`NodeRow.tsx`): a
- * person by the page's name of them, and an agent by its role's word, out of the title the page
- * names its session by (`agentRoleWord`). `threadRow` names the Legion daemon itself.
- */
 export function useRowNames(
   project: string,
   records: readonly ThreadRecord[] | undefined
 ): RowNames {
-  // A record keeps its ID when replies or its message target change.
   const source = JSON.stringify(
     records?.map((record) => [
       record.kind === "message" ? record.root.target : null,
@@ -70,13 +64,6 @@ export function useRowNames(
   );
 }
 
-/**
- * The rows of Waiting on me (dispatch://INFRA-5704/spec#b-r-waiting, R6): every row of the
- * reader's unread `me/replies` of the issue, less each row whose root the Legion daemon of the
- * issue's project wrote (`isDaemon`, Dashboard's own rule), in that route's order, the newest reply
- * first. Undefined while that read has not answered. The Threads control counts these rows (R1),
- * never the read's `total`, so the count and the choice read one rule.
- */
 function waitingRows(
   replies: Pick<MyRepliesResponse, "rows"> | undefined,
   project: string
@@ -86,12 +73,6 @@ function waitingRows(
     : (replies.rows ?? []).filter((row) => !isDaemon(row.root_author, project));
 }
 
-/**
- * The number of the rows of Waiting on me over the read that Dashboard's threads and the header's
- * count send (`dashboardRepliesQuery`, with no `limit`), so the page sends it once for all three
- * (R1, R6, R15). The view row reads it for the Threads control (`slots/view-row.tsx`), and selects
- * the count alone so a change of rows with the same count does not re-render the row.
- */
 export function useWaitingCount(issueKey: string, project: string): number | undefined {
   return useQuery({
     ...dashboardRepliesQuery(issueKey),
@@ -100,53 +81,31 @@ export function useWaitingCount(issueKey: string, project: string): number | und
   }).data;
 }
 
-/** One read that failed, which the list says with the page's failed-read line and its Retry
- *  (`FailedReadLine`). */
 interface FailedRead {
-  /** Which read it is, which keys its line. */
   readonly id: string;
-  /** The read's own count of failures, which keys the line's alert. */
   readonly failure: number;
-  /** Asks that read alone again. */
   readonly retry: () => void;
   readonly retrying: boolean;
 }
 
-/** What one choice draws. */
 export interface ChoiceView {
-  /** The rows, in the choice's order, or undefined while the choice draws none yet: one of the
-   *  reads its first rows come from is out or failed. */
   readonly rows: readonly ThreadRecord[] | undefined;
-  /** The number the control under the rows says is left (R2). */
   readonly left: number;
-  /** Whether the rows a press of that control asked for wait on a read. */
   readonly busy: boolean;
-  /** The reads that failed, in the order the choice gives its reads. */
   readonly failed: readonly FailedRead[];
-  /** Whether a build from before the thread pages answered a route's bare list
-   *  (`isNotOfferedYet`), which is not read again. */
   readonly olderBuild: boolean;
 }
 
-/** One route's pages as a choice reads them, from its infinite query. */
 interface RouteRead {
   readonly id: string;
-  /** The pages read so far, first to last, or undefined while the first has not answered. */
   readonly pages: readonly ThreadPage[] | undefined;
-  /** The read's error, null while none stands. */
   readonly error: unknown;
   readonly failure: number;
   readonly fetching: boolean;
-  /** Whether the last page read names a next one (`before`). */
   readonly hasNext: boolean;
-  /** Whether the read of the next page failed. */
   readonly nextFailed: boolean;
-  /** Whether a read of the pages again failed, a refresh's after a write (R14): the pages it
-   *  would have replaced stay drawn. */
   readonly refetchFailed: boolean;
-  /** Reads the next page, or joins the read of it that is out. */
   readonly next: () => void;
-  /** Reads the route again from its first page. */
   readonly refetch: () => void;
 }
 
@@ -160,7 +119,6 @@ function routeRead<P extends ThreadPage>(
     fetching: query.isFetching,
     hasNext: query.hasNextPage,
     id,
-    // A press that finds the next page out joins that read rather than sending a second one.
     next: () => void query.fetchNextPage({ cancelRefetch: false }),
     nextFailed: query.isFetchNextPageError,
     pages: query.data?.pages,
@@ -169,9 +127,6 @@ function routeRead<P extends ThreadPage>(
   };
 }
 
-/** The line a route's failure draws: a failed first page, or a failed read of the pages again
- *  after a write (R14), asks the route again from its start, a failed next page asks that page
- *  again, and an older build's answer draws no such line. */
 function failedRoute(route: RouteRead): FailedRead[] {
   if (route.error === null || isNotOfferedYet(route.error)) return [];
   if (route.pages === undefined || route.refetchFailed) {
@@ -184,22 +139,13 @@ function failedRoute(route: RouteRead): FailedRead[] {
     : [];
 }
 
-/**
- * A choice that merges routes - All and Mine over the three routes, Agents over its one
- * (R3 to R5) - by `mergeThreads`, `shown` rows of it asked for. Once a press asks for rows past
- * the pages drawn, the view reads the next page of each route the merge names (`refill`), and
- * the rows wait for those reads, so the next 20 are drawn whole (R3). A read that is out, or whose
- * next page failed, is not sent again here: its line's Retry sends it.
- */
 function useMergedChoice({
   mine,
   on,
   routes,
   shown,
 }: {
-  /** The reader's login, for Mine (R4). */
   readonly mine?: string;
-  /** Whether the reader has turned the choice on, so its reads go (R15). */
   readonly on: boolean;
   readonly routes: readonly RouteRead[];
   readonly shown: number;
@@ -222,7 +168,6 @@ function useMergedChoice({
   };
 }
 
-/** The records of each thread the pages hold, by the thread's id: All's first, then Mine's. */
 function heldThreads(routes: readonly RouteRead[]): ReadonlyMap<string, readonly ThreadRecord[]> {
   const held = new Map<string, readonly ThreadRecord[]>();
   for (const route of routes) {
@@ -237,26 +182,11 @@ function heldThreads(routes: readonly RouteRead[]): ReadonlyMap<string, readonly
   return held;
 }
 
-/** The pages Waiting on me draws: its records, and the number the control under them says is
- *  left. */
 interface DrawnPages {
   readonly rows: readonly ThreadRecord[];
   readonly left: number;
 }
 
-/**
- * Waiting on me (R6): `rows`, 20 of them a page, each drawn from its thread, with the records of
- * one thread together at its row's place. A row whose thread a page of All or
- * Mine holds (`held`) is drawn from it. Every other row of a page drawn is read through its
- * thread's own route, as Dashboard's thread item reads it (`threadQuery`): at most 20 such reads
- * for each page, none for a row not drawn, and none before All's first pages have settled, which
- * may hold it. A page waiting on such a read draws none of its rows, so each page is drawn whole.
- *
- * Once the pages were drawn whole, a row that waits on its thread's read keeps them as they were
- * drawn (R14): a refresh after a write can put a thread no page holds among the rows, and until
- * that thread's read answers the choice draws the rows it drew, then the new pages whole, so no
- * row drawn goes while a later read answers.
- */
 function useWaitingChoice({
   held,
   heldSettled,
@@ -266,7 +196,6 @@ function useWaitingChoice({
   shown,
 }: {
   readonly held: ReadonlyMap<string, readonly ThreadRecord[]>;
-  /** Whether each of All's first pages has answered or failed. */
   readonly heldSettled: boolean;
   readonly issueKey: string;
   readonly on: boolean;
@@ -275,9 +204,6 @@ function useWaitingChoice({
 }): ChoiceView & { readonly read: readonly ThreadRecord[] } {
   const asked = (rows ?? []).slice(0, shown);
   const unheld = on ? asked.filter((row) => !held.has(row.thread_id)) : [];
-  // Each read is Dashboard's thread read, under its key, so the page sends one read for both
-  // (R6). Dashboard's `select` answers only the thread's texts, and Threads draws the whole read,
-  // so the read is taken without it: a `select` is the observer's own, and the key stays shared.
   const reads = useQueries({
     queries: on
       ? unheld.map((row) => {
@@ -286,8 +212,6 @@ function useWaitingChoice({
         })
       : [],
   });
-  // Each unheld row's records: from its own read once that answered, an empty list where that
-  // read failed, and absent while it is out.
   const fetched = new Map<string, readonly ThreadRecord[]>();
   const failed: FailedRead[] = [];
   for (const [at, row] of unheld.entries()) {
@@ -319,7 +243,6 @@ function useWaitingChoice({
           .flatMap((row) => held.get(row.thread_id) ?? fetched.get(row.thread_id) ?? []),
       }
     : undefined;
-  // The pages as the choice drew them last with every row it asked for read.
   const lastWhole = useRef<DrawnPages | undefined>(undefined);
   const whole = on && rows !== undefined && ready === asked.length;
   useLayoutEffect(() => {
@@ -336,7 +259,6 @@ function useWaitingChoice({
   };
 }
 
-/** How many rows each choice draws when Threads opens: its first 20 (R2). */
 const FIRST_SHOWN: Readonly<Record<ThreadChoice, number>> = {
   agents: THREADS_PAGE,
   all: THREADS_PAGE,
@@ -344,42 +266,17 @@ const FIRST_SHOWN: Readonly<Record<ThreadChoice, number>> = {
   waiting: THREADS_PAGE,
 };
 
-/** What the list draws, as `useThreadLists` answers it. */
 export interface ThreadLists {
-  /** The choice that is on. */
   readonly choice: ThreadChoice;
-  /** Turns a choice on, which sends its reads the first time (R15). */
   readonly choose: (next: ThreadChoice) => void;
-  /** What the choice that is on draws. */
   readonly view: ChoiceView;
-  /** Asks the choice that is on for its next 20 rows. */
   readonly showNext: () => void;
-  /** Each record a page or a thread's read that the view holds gives, by the record's id. */
   readonly records: ReadonlyMap<string, ThreadRecord>;
-  /** What each row's mark is read from (R7), once every one of those reads has answered. */
   readonly marks: MarkReads | undefined;
-  /** Whether each of All's first pages has answered or failed: a record no page holds by then is
-   *  one R12's lookups read (R15). All's pages are read whatever choice is on, and none of them
-   *  is ever out again with no answer. */
   readonly settled: boolean;
-  /** Whether a read of a route's pages is out: a first page, a next page, or the pages read
-   *  again after a write (R14). A write can move a thread from one route to another, as a
-   *  person's reply takes a thread between agents out of Agents and into All, and the route it
-   *  leaves can answer before the one it joins: until that read answers, no page holds the
-   *  thread's records, and none of them is gone. */
   readonly reading: boolean;
 }
 
-/**
- * The reads and the state of the list (dispatch://INFRA-5704/spec#b-r-view to #b-r-row): the
- * choice that is on, All when Threads opens (R2), and how many rows each choice has shown, which
- * the view holds apart from the pages, so a choice turned on again draws the rows it drew. A
- * choice reads its own pages when the reader turns it on and not before, and keeps them (R15).
- *
- * Every choice draws its rows only once R7's reads have answered as well - the reader's login,
- * the reader's unread threads, the reader's state and the issue's events - so each row is drawn
- * with its mark, and none gains one later as a read lands.
- */
 export function useThreadLists(issue: IssueDetails): ThreadLists {
   const { key, project } = issue;
   const [choice, setChoice] = useState<ThreadChoice>(FIRST_CHOICE);
@@ -397,8 +294,6 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
     routeRead("messages", useInfiniteQuery(messageThreadsQuery(key, "in"))),
     routeRead("asks", useInfiniteQuery(askThreadsQuery(key))),
   ];
-  // Mine's keys name the reader's login, and with none they would be All's own, so its reads
-  // stand off until the login has answered.
   const mineOn = opened.has("mine") && login !== undefined;
   const mine = [
     routeRead(
@@ -510,7 +405,6 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
   };
 }
 
-/** The line each choice draws where it holds no row. */
 const EMPTY_LINES: Readonly<Record<ThreadChoice, string>> = {
   agents: EMPTY_STATE_LINES.threads_agents,
   all: EMPTY_STATE_LINES.threads,
@@ -518,15 +412,6 @@ const EMPTY_LINES: Readonly<Record<ThreadChoice, string>> = {
   waiting: EMPTY_STATE_LINES.threads_waiting,
 };
 
-/**
- * The list column (dispatch://INFRA-5704/spec#b-r-view, R2): the four choices, then the rows of
- * the choice that is on, then the control that shows the next 20 while rows are left, then New
- * thread. A failed read draws the page's failed-read line with its Retry above the rows, an
- * older build's answer its one sentence, and a choice with no row its empty line.
- *
- * Its groups, top to bottom: the choices; the lines of a read; the rows; the control under them;
- * New thread.
- */
 export function ThreadList({
   issue,
   lists,
@@ -534,7 +419,6 @@ export function ThreadList({
 }: {
   readonly issue: IssueDetails;
   readonly lists: ThreadLists;
-  /** Opens New thread in the main column (R10). */
   readonly onNewThread: () => void;
 }): ReactNode {
   const { choice, choose, marks, showNext, view } = lists;

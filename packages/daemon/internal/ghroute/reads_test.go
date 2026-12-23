@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 )
 
-// TargetOf says a call writes nothing only for a call in a read grammar (writesNothing): a leaf
-// on readLeaves typed by its canonical path with only the options its grammar names, each value
-// in the word after its option, or a `gh api` GET of a relative REST path given only the options
-// apiReadOptions names, each word read as typed. It says every other call writes: a listed leaf
-// typed in another shape, one given --web, and every gh api call of the three cross products with
-// a guarded option or a guarded endpoint, each option before and after each endpoint, among them.
 func TestGhWritesNothingReadsTheLeafAndTheMethod(t *testing.T) {
 	t.Parallel()
 	for _, calls := range []struct {
@@ -42,15 +36,6 @@ func TestGhWritesNothingReadsTheLeafAndTheMethod(t *testing.T) {
 	}
 }
 
-// graphQLQueryRead admits a query of GitHub's GraphQL API that writes nothing (R4 of
-// dispatch://INFRA-3399), and nothing else: `api graphql` typed first and exactly, then only raw
-// and typed fields, headers that name no method override and no Content-Length, the output
-// filters and the pagination switches, in each of their spellings and each value in the next
-// word; exactly one raw `query` field and no other field naming the query; no typed value gh
-// reads from a file; and a query whose text holds neither `mutation` nor `subscription`, in any
-// case and wherever it stands. A call it admits is one TargetOf reads, and still one that does
-// not write nothing by writesNothing's rule, which a caller's guard reads the call by. The rows
-// are ghroutetest.GraphQLQueryCalls.
 func TestGhGraphQLQueryRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range ghroutetest.GraphQLQueryCalls {
@@ -66,12 +51,6 @@ func TestGhGraphQLQueryRead(t *testing.T) {
 	}
 }
 
-// The read rule is proven against the check the worker image pins: the tag ReadsProvenCheckTag
-// names is worker.Dockerfile's `ARG LEAK_CHECK_TAG`, ReadsProvenCheckSHA256 is the sha256 of a
-// public_leak_check.py, and it is the sha256 of the public_leak_check.py the tests' port of the
-// check was written against (ghroutetest.PinnedCheckPortSHA256). That sha256 is the gate
-// `legion gh` hands the guard for every call, whatever checker a role is told. A bump of the pin
-// fails here until the tag, the sha256 and that port all move.
 func TestGhReadsAreProvenAgainstThePinnedCheck(t *testing.T) {
 	t.Parallel()
 	const prove = "follow the steps in ReadsProvenCheckTag's comment (reads.go): read the definitions it lists and every definition they reach in the new check, port each change to what they read as a read into ghroutetest.PinnedCheckReads and the new sha256 into ghroutetest.PinnedCheckPortSHA256, move leakguard.ParentLookupArgs, leakguard.VisibilityReadArgs and the variables cmd/legion asks of those two calls with any change of the check's fork_parent and vis_of, read the time each gives one try of its gh call against cmd/legion's visibilityAnswerBound, move docs/deployment.md's lines that spell the lookup out with any change of its words, its variables or that time, read the words the check's visibility read looks for in its gh's standard error against those `legion gh` prints when it cannot answer that read (leakguard's notFoundText and rateLimitError), run INFRA-3562's xcheck4069 harness (xcheck4069.tar.gz) against the check with 0 mismatching rows, then name its tag and the sha256 of its public_leak_check.py in ReadsProvenCheckTag and ReadsProvenCheckSHA256"
@@ -94,13 +73,6 @@ func TestGhReadsAreProvenAgainstThePinnedCheck(t *testing.T) {
 	}
 }
 
-// Every option a read grammar names (readLeaves, apiReadOptions) is one its leaf's help lists by
-// that spelling, takes a value exactly where the grammar says it does and never only after `=`
-// (pflag's NoOptDefVal), and is neither --web, nor --help, nor an option whose help names the
-// browser, nor one whose value can name a file gh sends (sentFileOptions): so gh reads each word
-// of a call in the grammar as the grammar does, such a call opens no browser, and it sends no
-// file, which Target.WritesNothing relies on. A gh whose help moves an option a grammar names
-// fails this once its help is saved here.
 func TestGhReadGrammarNamesEachOptionAsItsHelpDoes(t *testing.T) {
 	t.Parallel()
 	grammars := maps.Clone(readLeaves)
@@ -137,14 +109,8 @@ func TestGhReadGrammarNamesEachOptionAsItsHelpDoes(t *testing.T) {
 	}
 }
 
-// ghSpelling is a call as typed (argv) and the leaf path its words resolve to (path).
 type ghSpelling struct{ argv, path []string }
 
-// ghAPISpellingGroups are the groups of words ghGeneratedSpellings writes gh api calls of: each
-// read option apiReadOptions names, its value in the next word; and the shapes found to divide
-// gh's parse and the check's collect, and those next to them: an option with an empty value or
-// with none, `--`, a single-dash word holding `=`, a value joined to its option or beginning with
-// `-`, a method other than exactly GET, a field, an input, a second endpoint and a whole URL.
 var ghAPISpellingGroups = [][]string{
 	{"--paginate"}, {"--slurp"}, {"--jq", ".x"}, {"-q", ".[].number"}, {"--template", "{{.}}"}, {"-t", "{{.}}"}, {"--cache", "1h"},
 	{"-X", "GET"}, {"--method", "GET"}, {"-H", "Accept: application/json"}, {"--header", "Accept: application/json"},
@@ -154,10 +120,6 @@ var ghAPISpellingGroups = [][]string{
 	{"graphql"}, {"https://api.github.com/repos/acme/widgets/pulls"},
 }
 
-// ghGeneratedSpellings are the gh api calls of up to three groups of ghAPISpellingGroups, in every
-// order and with repetition, with the endpoint repos/acme/widgets/pulls before, between or after
-// them; and each leaf of readLeaves, by its call in ghroutetest.ReadLeafCalls, given each option
-// its grammar names, with a value where it takes one.
 func ghGeneratedSpellings() []ghSpelling {
 	var spellings []ghSpelling
 	api := []string{"api"}
@@ -187,18 +149,6 @@ func ghGeneratedSpellings() []ghSpelling {
 	return spellings
 }
 
-// A call counts as a read only where the shared check counts it as one, so no read spends a
-// visibility read in the check either.
-//
-// Over the spellings ghGeneratedSpellings writes, the cross products of gh api's read options and
-// of the shapes found to divide gh's parse and collect's, and each listed leaf with each option
-// its grammar names, every call writesNothing admits as a read, whether or not its parse would
-// succeed, is one ghroutetest.PinnedCheckReads reads as a read too: 0 calls read otherwise. So is
-// every call of ghroutetest.ReadCalls, which cmd/legion's TestLegionGhChecksAReadAndReadsNoVisibility
-// runs end to end. This is the test that holds the gh api grammar, -X/--method GET and -H/--header
-// among it, to the pinned check, and it starts no process. What a call outside the read grammar
-// costs end to end, against a stand-in check that reads it as the pinned check does, is
-// cmd/legion's TestLegionGhReadsOnlyWhatTheSharedCheckReadsAsARead.
 func TestGhReadsOnlyWhatTheSharedCheckReadsAsARead(t *testing.T) {
 	t.Parallel()
 	spellings := ghGeneratedSpellings()
