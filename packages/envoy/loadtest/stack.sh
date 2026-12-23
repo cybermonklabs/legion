@@ -689,9 +689,6 @@ launch_dispatch() {
     "ENVOY_URL=http://127.0.0.1:$envoy_port"
     "ENVOY_TOKEN=$(jq -r .listener_token "$STACK")"
     "ENVOY_ACCOUNT_TOKEN_FILE=$ISSUER_TOKEN_FILE")
-  if [ "$migrate_step" != true ]; then
-    dispatch_env+=("DISPATCH_METRICS_ADDR=127.0.0.1:$(port metrics)")
-  fi
   if [ -n "${LOADTEST_DISPATCH_ENV:-}" ]; then
     [ -r "$LOADTEST_DISPATCH_ENV" ] || die "LOADTEST_DISPATCH_ENV=$LOADTEST_DISPATCH_ENV is not readable"
     local line
