@@ -635,20 +635,16 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 	}
 	var cases []hubRow
 	for _, row := range rows {
-		stores := topology.Declared()
-		if row.stream != "" {
-			stores = []topology.Store{rowNamed(t, row.stream)}
-		}
-		cases = append(cases, hubRow{row.name, func(t *testing.T, h *hub) { runCheckRow(t, h, row, stores) }})
+		cases = append(cases, hubRow{row.name, func(t *testing.T, h *hub) { runCheckRow(t, h, row, topology.Declared()) }})
 	}
 	cases = append(cases, hubRow{"consumer replicas", func(t *testing.T, h *hub) {
-		limited := *revisionsRow(t).Stream
+		stores := topology.Declared()
+		limited := *stores[0].Stream
 		limited.Retention = nats.LimitsPolicy
-		stores := []topology.Store{revisionsRow(t)}
 		stores[0].Stream = &limited
 		runCheckRow(t, h, checkRow{"consumer replicas", durableUpdated(func(c *nats.ConsumerConfig) { c.Replicas = 1 }), revisions, durable, "num_replicas", true}, stores)
 	}}, hubRow{"an undeclared metadata key whose name holds a newline", func(t *testing.T, h *hub) {
-		got := runCheckRow(t, h, checkRow{"an undeclared metadata key whose name holds a newline", updated(revisions, func(c *nats.StreamConfig) { c.Metadata[forgedMetadataKey] = "set" }), revisions, "", "metadata." + forgedMetadataKey, true}, []topology.Store{revisionsRow(t)})
+		got := runCheckRow(t, h, checkRow{"an undeclared metadata key whose name holds a newline", updated(revisions, func(c *nats.StreamConfig) { c.Metadata[forgedMetadataKey] = "set" }), revisions, "", "metadata." + forgedMetadataKey, true}, topology.Declared())
 		if line := got.String(); strings.Contains(line, "\n") || !strings.Contains(line, forgedMetadataField) {
 			t.Fatalf("Check printed %q, want one line that names the key as %s", line, forgedMetadataField)
 		}
@@ -658,7 +654,9 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		{"a declared consumer metadata key lacked", durableUpdated(func(c *nats.ConsumerConfig) { delete(c.Metadata, durableMetadataKey) }), revisions, durable, "metadata." + durableMetadataKey, true},
 	} {
 		cases = append(cases, hubRow{row.name, func(t *testing.T, h *hub) {
-			runCheckRow(t, h, row, []topology.Store{withDurableMetadata(revisionsRow(t))})
+			stores := topology.Declared()
+			stores[0] = withDurableMetadata(stores[0])
+			runCheckRow(t, h, row, stores)
 		}})
 	}
 	for _, row := range []struct {
@@ -674,7 +672,7 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		}, []string{"deliver_subject", "max_waiting"}},
 	} {
 		cases = append(cases, hubRow{row.name, func(t *testing.T, h *hub) {
-			stores := []topology.Store{revisionsRow(t)}
+			stores := topology.Declared()
 			h.applied(t, stores)
 			durableRemade(row.change)(t, h)
 			watch := h.watchWrites(t)
