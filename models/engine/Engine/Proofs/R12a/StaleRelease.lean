@@ -66,7 +66,8 @@ private theorem snapshotMove {rules : Rules} {release nextRelease who nextWho en
   have outputExact : output = t := by
     change { s with fleet := t.fleet, native := s.native.captureFleet s.fleet e t.fleet } = t
     rw [same] <;> rfl
-  exact outputExact ▸ actual
+  rw [outputExact] at actual
+  exact actual
 
 private def selectedRules (bad : Bool) : Rules :=
   { fleet := if bad then .staleReleaseCompletion else .original }
@@ -162,45 +163,10 @@ private theorem arrivalIdentity (n index : Nat) (found : staleScriptTrace.arriva
   · exact Option.some.inj found
   · cases found
 
-local macro "stale_cases" n:ident bad:ident : tactic =>
-  `(tactic| rcases $n with _ | (_ | (_ | (_ | (_ | (_ | (_ | (_ | _))))))) <;> cases $bad <;>
-    simp_all [staleRun, staleEvent, staleScript, Seen, timedEvent, RuleRunner.Event.capturedFleet,
-      nativeInputAt, Input.isNativeIntake])
-
 private theorem staleFits (bad : Bool) : FitsInputs (staleRun bad) staleScriptTrace := by
   refine ⟨⟨?forward, ?backward⟩, ?ready, ?stop, ?connected, ?answer, ?beginInput, ?endInput,
     ?loss, ?disconnect, ?agent, ?arrive, ?lost, ?silence, ?controller, ?dispatch,
     ?delivered, ?listed, ?ordered, rfl⟩
-  case forward =>
-    intro n
-    stale_cases n bad
-  case backward =>
-    intro n entry typed arrived
-    stale_cases n bad
-  case ready =>
-    intro n id
-    stale_cases n bad
-  case stop =>
-    intro n receipt
-    stale_cases n bad
-  case connected =>
-    intro n id connected
-    stale_cases n bad
-  case answer =>
-    intro n ask answered
-    stale_cases n bad
-  case beginInput =>
-    intro n episode begun
-    stale_cases n bad
-  case endInput =>
-    intro n episode
-    stale_cases n bad
-  case loss =>
-    intro n id lost
-    stale_cases n bad
-  case disconnect =>
-    intro n disconnected
-    stale_cases n bad
   case agent =>
     intro n event tag agent
     cases agent
@@ -221,6 +187,7 @@ private theorem staleFits (bad : Bool) : FitsInputs (staleRun bad) staleScriptTr
     cases dispatch
   case delivered =>
     intro index entry scripted _
+    change staleScript index = some entry at scripted
     exact ⟨index, by simp [staleScriptTrace, scripted]⟩
   case listed =>
     intro n index arrived
@@ -234,15 +201,18 @@ private theorem staleFits (bad : Bool) : FitsInputs (staleRun bad) staleScriptTr
     intro n m i j before atN atM
     rw [← arrivalIdentity n i atN, ← arrivalIdentity m j atM]
     exact before
+  all_goals
+    intro n
+    rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | (_ | _))))))) <;> cases bad <;>
+      simp [staleRun, staleEvent, staleScript, Seen, timedEvent, RuleRunner.Event.capturedFleet,
+        nativeInputAt, Input.isNativeIntake]
 
 private theorem staleCausal (bad : Bool) : CausalInputs (staleRun bad) staleScriptTrace := by
   refine ⟨staleFits bad, ?_, ?_, ?_⟩
-  · intro n id arrived
-    stale_cases n bad
-  · intro n stop arrived
-    stale_cases n bad
-  · intro n req arrived
-    stale_cases n bad
+  all_goals
+    intro n
+    rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | (_ | _))))))) <;> cases bad <;>
+      simp [staleRun, staleEvent, staleScript]
 
 private theorem staleClockRuns (bad : Bool) : ClockRuns (staleRun bad) := by
   intro n deadline
@@ -261,7 +231,7 @@ private theorem staleOperator (bad : Bool) : ReleaseOperatorService (staleRun ba
   | cases absent
 
 theorem staleCompletionCausalCounterexample :
-    ∃ (good : Runner Original) (bad : Runner { fleet := .staleReleaseCompletion }) input,
+    ∃ (good : Runner Original) (bad : Runner { fleet := .staleReleaseCompletion }) (input : InputTrace),
       Boots good ∧ Boots bad ∧ CausalInputs good input ∧ CausalInputs bad input ∧
       ClockRuns good ∧ ClockRuns bad ∧ ReleaseOperatorService good ∧ ReleaseOperatorService bad ∧
       (∀ n ≤ 6, good.state n = bad.state n ∧ good.sender n = bad.sender n) ∧
