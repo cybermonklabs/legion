@@ -19,8 +19,8 @@ import (
 // Deps.IntentStore).
 const (
 	// adoptionRead is readOwedAttempts, the adoption's read of the attempts an older build left:
-	// its union of both attempt tables, ordered by the created_at the union selects eleventh.
-	adoptionRead = "order by 11"
+	// its union of both attempt tables, ordered by the created_at the union selects thirteenth.
+	adoptionRead = "order by 13"
 	// passRead is loadDuePassIntents, the pass's read of the intents due now, which no other
 	// statement of this package tests D2's newest rule in.
 	passRead = "from delivery_intents newer"
