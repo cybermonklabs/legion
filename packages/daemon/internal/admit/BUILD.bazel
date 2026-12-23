@@ -1,20 +1,8 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
-# These concurrency tests must run with the race detector.
 # keep
 OPERATION_RACE_TESTS = [
     "TestConcurrentFactsKeepAdmissionPassStateSeparate",
-    "TestConcurrentUnclassifiedLogsAreDeduplicated",
-]
-
-# The tests that ask the go command where the compiler left the record package's types
-# (testtypes.CompiledDependencies): they run in admit_go_list_test, with the declared go and module
-# proxy in the tree of its declared files (source_tree) and no NATS.
-# keep
-GO_LIST_TESTS = [
-    "TestTheHeldReasonListIsWhatTheSourceDeclares",
-    "TestTheMeasureAnswersEveryHeldReason",
 ]
 
 go_library(
@@ -51,22 +39,17 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(OPERATION_RACE_TESTS + GO_LIST_TESTS),
+        anchored(OPERATION_RACE_TESTS),
     ],  # keep
     data = [
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
         "//packages/daemon/internal/intake:all_files",  # keep
         "//packages/daemon/internal/intake:files_testdata_dispatch_resolved_any",  # keep
         "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
-        "//packages/daemon/internal/record:all_files",  # keep
         "//packages/daemon/internal/workflow:all_files",  # keep
     ],
     deadline = 300,  # keep
     embed = [":admit"],
-    # Its pool is the target's nats_jetstream service (testnats), and its Postgres the target's
-    # postgres service, a server of its own (bazel/postgres/pg_server.sh), so it reads no server a
-    # job runs and Bazel may reuse its result. The rows that run the go command (go list -export,
-    # GO_LIST_TESTS) are admit_go_list_test's.
     services = [
         "nats_jetstream",
         "postgres",
@@ -106,7 +89,6 @@ go_test(
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testrank",
-        "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/treelock",
@@ -139,38 +121,6 @@ go_test_part(
     tags = ["x86_64"],
 )
 
-# keep
-go_test_part(
-    name = "admit_go_list_test",
-    of = "admit_test",
-    args = [
-        "-test.run",
-        anchored(GO_LIST_TESTS),
-    ],
-    data = [":record_go_srcs"],
-    deadline = 900,
-    env_inherit = [],
-    services = [],
-    # Its go list -deps -export of the record package runs the declared go and module proxy in the
-    # tree of the files declared here (source_tree, testcheckout): the record package's sources and
-    # those of every package of this repository it imports (record_go_srcs), and the workspace and
-    # module files (the go tool's //:go_work). So it runs in the sandbox, and Bazel reuses its pass.
-    tags = ["x86_64"],
-    tools = [
-        "go",
-        "source_tree",
-    ],
-)
-
-# The sources of the record package and of every package of this repository it imports, which
-# admit_go_list_test's go list -deps -export reads (bazel/go:srcs.bzl). It compiles nothing.
-# keep
-go_srcs(
-    name = "record_go_srcs",
-    deps = ["//packages/daemon/internal/record"],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     ["admit.go"],

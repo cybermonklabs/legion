@@ -31,10 +31,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// pauseOperatorToken is the operator bearer of the pause commands' test daemon.
 const pauseOperatorToken = "operator-bearer-for-pause-tests"
 
-// pauseCommandClock is the test daemon's pause clock, moved by the test alone.
 type pauseCommandClock struct {
 	mu sync.Mutex
 	at time.Time
@@ -52,9 +50,6 @@ func (c *pauseCommandClock) advance(d time.Duration) {
 	c.at = c.at.Add(d)
 }
 
-// pauseState is the state route's source for the pause commands' test daemon: the daemon's own
-// read of the project's pause on the state's snapshot (api.PauseStateTx, which the daemon's
-// source.State calls), and the project's claims, under the rest of a state that holds nothing.
 type pauseState struct {
 	store *store.Store
 	now   func() time.Time
@@ -90,9 +85,6 @@ func (s pauseState) Claim(ctx context.Context, tx pgx.Tx, token legionclaim.Toke
 	return s.store.ClaimOfProjectTx(ctx, tx, "legion", token)
 }
 
-// pauseCommandDaemon is a daemon of project LEGION as `legion project` and `legion state` reach it:
-// the real api.NewServer with the real pause service (internal/pause) over a database of the
-// test's own, on a loopback port.
 type pauseCommandDaemon struct {
 	t         *testing.T
 	store     *store.Store
@@ -107,8 +99,6 @@ func newPauseCommandDaemon(t *testing.T) *pauseCommandDaemon {
 	st := testpg.CloneStore(t, "legion_cmd_pause")
 	clock := &pauseCommandClock{at: time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)}
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	// A configuration that can hold a pause: runtime: kubernetes with the idle release on and a
-	// wake pacing of 8 a minute (pause.Unavailable).
 	capable := config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}},
 		WorkerWakesPerMinute: 8}
 	svc, err := pause.New(pause.Options{Store: st, Records: record.NewStore(), Project: "LEGION", Config: capable, Log: quiet, Now: clock.now})
@@ -124,8 +114,6 @@ func newPauseCommandDaemon(t *testing.T) *pauseCommandDaemon {
 		tokenFile: writeFile(t, "operator-token", pauseOperatorToken+"\n")}
 }
 
-// legion runs `legion <args>` against the daemon's port, and holds its output to the one rule every
-// run keeps: the operator token is in neither stream, whatever happened.
 func (d *pauseCommandDaemon) legion(args ...string) (int, string, string) {
 	d.t.Helper()
 	var out, errb bytes.Buffer
@@ -138,7 +126,6 @@ func (d *pauseCommandDaemon) legion(args ...string) (int, string, string) {
 	return code, out.String(), errb.String()
 }
 
-// succeed runs `legion <args>` and requires exit 0 with nothing on stderr.
 func (d *pauseCommandDaemon) succeed(args ...string) string {
 	d.t.Helper()
 	code, out, errb := d.legion(args...)
@@ -148,7 +135,6 @@ func (d *pauseCommandDaemon) succeed(args ...string) string {
 	return out
 }
 
-// pauses is how many pauses the store holds.
 func (d *pauseCommandDaemon) pauses() int {
 	d.t.Helper()
 	var n int
@@ -158,7 +144,6 @@ func (d *pauseCommandDaemon) pauses() int {
 	return n
 }
 
-// stateLines is every line `legion state` printed that begins with prefix.
 func stateLines(out, prefix string) []string {
 	var lines []string
 	for _, line := range strings.Split(out, "\n") {
@@ -180,7 +165,6 @@ func stateLines(out, prefix string) []string {
 func TestPauseCommands(t *testing.T) {
 	t.Run("pause, state, resume, state", func(t *testing.T) {
 		d := newPauseCommandDaemon(t)
-		// A live role of the project, whose stop the pause asks and waits on.
 		if err := d.store.PutClaim(context.Background(), supervise.Claim{Token: "legion-legion-legion-208-implementer",
 			Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: legionclaim.RoleImplementer, Generation: 1,
 			State: supervise.StateIdle}); err != nil {
@@ -189,8 +173,6 @@ func TestPauseCommands(t *testing.T) {
 		reach := []string{"--operator-token-file", d.tokenFile}
 		const reason = "the model provider is refusing every turn"
 
-		// No --reason is a usage error that reaches nothing, a blank one the daemon's refusal, and
-		// a wrong bearer the operator routes' 403: none of them pauses anything.
 		if code, _, errb := d.legion(append([]string{"project", "pause"}, reach...)...); code != 2 || !strings.Contains(errb, "--reason is required") {
 			t.Fatalf("legion project pause with no --reason = %d, stderr %q; want 2 naming --reason", code, errb)
 		}
@@ -254,7 +236,6 @@ func TestPauseCommands(t *testing.T) {
 			t.Fatalf("legion state after the resume printed %q, want no paused line", still)
 		}
 
-		// --json prints the daemon's answer as it served it.
 		var again api.ProjectPauseResponse
 		if err := decodeAnswer([]byte(d.succeed(append([]string{"project", "pause", "--reason", "a second outage", "--json"}, reach...)...)), &again); err != nil ||
 			again.Pause.ID == open.ID || again.Pause.By.Kind != string(store.PauseByOperator) {
@@ -295,8 +276,6 @@ func TestPauseCommands(t *testing.T) {
 		}
 	})
 
-	// `legion config check` names the gap under each setting that turns the pause off, and says
-	// nothing of the pause for a file that can hold one; the exit stays 0 either way.
 	t.Run("config check names the setting that turns the pause off", func(t *testing.T) {
 		legionState(t)
 		tmux, _ := workflowConfig(t, 13370, "")
@@ -325,12 +304,6 @@ func TestPauseCommands(t *testing.T) {
 	})
 }
 
-// scriptedRelease is the daemon's project release as `legion project release` reaches it: the
-// start answers the first of views, and each read after it the next one, the last for ever, so a
-// test scripts a release that runs and then finishes. A dry run answers dry, unless ran says a
-// release already ran in this process, which every start then answers, as the daemon's does. The
-// real release is internal/daemon's, whose own tests run it; this is what the command prints and
-// how it exits.
 type scriptedRelease struct {
 	mu         sync.Mutex
 	noPod      bool
@@ -393,8 +366,6 @@ func (*scriptedRelease) Answer(context.Context, legionclaim.Token, string, uint6
 	return errors.New("the scripted release takes no answer")
 }
 
-// releaseDaemon is the operator surface with release as its project release, and the release's
-// poll shortened so a release that finishes is read without waiting five seconds a read.
 func releaseDaemon(t *testing.T, release *scriptedRelease) *operatorDaemon {
 	t.Helper()
 	poll := projectReleasePoll
@@ -403,8 +374,6 @@ func releaseDaemon(t *testing.T, release *scriptedRelease) *operatorDaemon {
 	return newOperatorDaemon(t, func(o *api.Options) { o.ProjectRelease = release })
 }
 
-// projectRelease runs `legion project release <args>` and holds it to the rule every operator
-// command keeps: the operator token is in neither stream.
 func (d *operatorDaemon) projectRelease(args ...string) (int, string, string) {
 	d.t.Helper()
 	var out, errb bytes.Buffer

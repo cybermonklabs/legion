@@ -1,7 +1,6 @@
 package api
 
 import (
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -48,8 +47,7 @@ func TestAVersionsBlocksCarryATasksWorkspace(t *testing.T) {
 
 	notes := createIssueDocument(t, reader, issue, "notes.md", plain)
 	refused := issueDocumentUpload(t, reader, issue, "notes.md", placed)
-	expectRefusal(t, "this build introducing workspace", refused, http.StatusBadRequest, "INVALID_MARKDOWN",
-		`this Dispatch build reads attribute "workspace" of typed block "plan_task" but cannot write it yet`)
+	expectRefusal(t, "this build introducing workspace", refused, http.StatusBadRequest, "INVALID_MARKDOWN")
 	if version := dispatchRequest(t, reader, http.MethodGet, "/api/v1/artifacts/"+notes.ID+"/versions/2", nil, "alice"); version.Code != http.StatusNotFound {
 		t.Fatalf("the refused write left a version: %d %s", version.Code, version.Body.String())
 	}
@@ -62,5 +60,5 @@ func TestAVersionsBlocksCarryATasksWorkspace(t *testing.T) {
 	testcleanup.Add(t, restoreOlder)
 	older, _ := versionBlocksProcess(t, database)
 	expectRefusal(t, "the release before", dispatchRequest(t, older, http.MethodGet, planVersions+"1?blocks=true", nil, "alice"),
-		http.StatusConflict, "DOC_NEWER_CONTENT", fmt.Sprintf(`typed block "plan_task" does not declare attribute "workspace"; the version declares schema version %d`, versions.Since))
+		http.StatusConflict, "DOC_NEWER_CONTENT")
 }

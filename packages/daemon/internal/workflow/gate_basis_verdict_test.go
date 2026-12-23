@@ -49,11 +49,6 @@ func TestTheVerdictAsksTheAncestorsLeaveWhereNothingElseDecides(t *testing.T) {
 	done, unlabelled := intake.AncestorRead{Status: record.DoneStatus, HandedOver: true}, intake.AncestorRead{Status: "in_progress"}
 	bySession := &intake.BasisClose{Actor: dispatch.Actor{Kind: "session", ID: "session-other"}, State: "resolved"}
 	session, app, bob := dispatch.Actor{Kind: "session", ID: "session-other"}, dispatch.Actor{Kind: "github_app", ID: "acme-checks"}, dispatch.Actor{Kind: "user", ID: "bob"}
-	// review is a review of version by by, of kind, made hours after the person's first approval
-	// of the ancestor's document, Dispatch's carry of the approval of carries where carries is not
-	// 0; approvalOf is Dispatch's approval read showing that review as the document's latest
-	// review, at the latest version latest. Every review from a Dispatch that records carries
-	// holds the carries_version key.
 	review := func(by dispatch.Actor, kind string, version, carries int, state string, hours int) dispatch.Review {
 		shown := dispatch.Review{Version: version, State: state, Actor: by, At: basisApprovedAt.Add(time.Duration(hours) * time.Hour), Kind: new(kind), CarryKnown: true}
 		if carries != 0 {
@@ -68,8 +63,6 @@ func TestTheVerdictAsksTheAncestorsLeaveWhereNothingElseDecides(t *testing.T) {
 	approvedBy := func(by dispatch.Actor, kind string, version, carries int) dispatch.Approval {
 		return approvalOf(review(by, kind, version, carries, "approved", 30), version)
 	}
-	// opensOn is the verdict that opens the step on approval, at its place in the ancestor's event
-	// log and by the person who made it.
 	opensOn := func(approval dispatch.Approval) basisVerdict {
 		return basisVerdict{kind: basisOpens, approval: record.EventMark{Seq: approval.Seq, At: approval.At}, approver: approval.By.Name()}
 	}
@@ -78,14 +71,9 @@ func TestTheVerdictAsksTheAncestorsLeaveWhereNothingElseDecides(t *testing.T) {
 	}
 	leave := basisVerdict{kind: basisEnds, text: "Dispatch shows LEGION-100 done, so LEGION-100 is accepted."}
 
-	// The person's carry to version 6 of their approval of version 4, the read of a step that
-	// waits on version 5 (O below N), and the reviews below it that the rows of that read choose
-	// from, newest first.
 	carriedTwice := review(basisPerson, "person", 6, 4, "approved", 30)
 	carryOnto5 := review(basisPerson, "person", 5, 4, "approved", 20)
 	approvalOf4 := review(basisPerson, "person", 4, 0, "approved", 10)
-	// The person's carry to version 3 of their approval of version 1 across version 2, the approval
-	// Dispatch writes when version 3 restores the text version 2 changed.
 	restored := review(basisPerson, "person", 3, 1, "approved", 30)
 	changes := approvalOf(review(basisPerson, "person", 4, 0, "changes_requested", 30), 4)
 	changes.Reason = new("name the rollback path")
@@ -93,28 +81,19 @@ func TestTheVerdictAsksTheAncestorsLeaveWhereNothingElseDecides(t *testing.T) {
 	standingBelowLatest.LatestVersion, standingBelowLatest.DigestOwed, standingBelowLatest.CurrentSHA256 = 6, new(false), new("6e7d")
 	owed := standingBelowLatest
 	owed.DigestOwed, owed.CurrentSHA256 = new(true), nil
-	// A session's approval of version 4 that Dispatch reports standing at its latest version 5.
 	sessionStanding := approvedBy(session, "person", 4, 0)
 	sessionStanding.LatestVersion, sessionStanding.DigestOwed, sessionStanding.CurrentSHA256 = 5, new(false), new("6e7d")
 	for _, tc := range []struct {
-		name     string
-		approval dispatch.Approval
-		// reviews is the seed's read of the document's reviews (intake.BasisRead.Reviews), newest
-		// first, nil where the seed reads none.
-		reviews []dispatch.Review
-		// waits is the version the step waits on, 4 where it is 0.
-		waits    int
-		ancestor intake.AncestorRead
-		// closed is the seed's read of the request's close, nil for none.
-		closed *intake.BasisClose
-		// accepted is what the daemon's own store shows of the ancestor's acceptance.
-		accepted string
-		want     basisVerdict
-		// decidesNothing says the verdict neither opens nor ends the step and says why in its own
-		// words, which the row does not fix: want is not read.
+		name           string
+		approval       dispatch.Approval
+		reviews        []dispatch.Review
+		waits          int
+		ancestor       intake.AncestorRead
+		closed         *intake.BasisClose
+		accepted       string
+		want           basisVerdict
 		decidesNothing bool
-		// fails says the verdict is an error.
-		fails bool
+		fails          bool
 	}{
 		{name: "an approval naming nobody, the ancestor done", approval: nobody, ancestor: done,
 			want: basisVerdict{kind: basisEnds, text: "Dispatch shows LEGION-100 done, so LEGION-100 is accepted."}},
@@ -139,7 +118,6 @@ func TestTheVerdictAsksTheAncestorsLeaveWhereNothingElseDecides(t *testing.T) {
 			closed: &intake.BasisClose{State: "resolved"}, want: basisVerdict{kind: basisEnds, text: closedSentence("Someone Dispatch does not name")}},
 		{name: "the request closed, with no read of its close", approval: requestClosed(), ancestor: ancestorAtWork, fails: true},
 
-		// Who approved the basis version.
 		{name: "a session's approval of the basis version, the ancestor at work", approval: approvedBy(session, "person", 4, 0), ancestor: ancestorAtWork,
 			decidesNothing: true},
 		{name: "a github_app's approval of the basis version, the ancestor at work", approval: approvedBy(app, "person", 4, 0), ancestor: ancestorAtWork,
@@ -155,7 +133,6 @@ func TestTheVerdictAsksTheAncestorsLeaveWhereNothingElseDecides(t *testing.T) {
 		{name: "a github_app's approval of the basis version, the ancestor done", approval: approvedBy(app, "person", 4, 0), ancestor: done, want: leave},
 		{name: "a person's plan review of the basis version, the ancestor done", approval: approvedBy(basisPerson, "plan_review", 4, 0), ancestor: done, want: leave},
 
-		// Dispatch's carry of an approval, the step waiting on version 4.
 		{name: "waiting on version 4, a person's carry to version 5 of their approval of version 4", approval: approvedBy(basisPerson, "person", 5, 4),
 			ancestor: ancestorAtWork, want: opensOn(approvedBy(basisPerson, "person", 5, 4))},
 		{name: "waiting on version 4, a person's carry to version 6 of their approval of version 5", approval: approvedBy(basisPerson, "person", 6, 5),
@@ -165,8 +142,6 @@ func TestTheVerdictAsksTheAncestorsLeaveWhereNothingElseDecides(t *testing.T) {
 		{name: "waiting on version 4, a person's own approval of version 5", approval: approvedBy(basisPerson, "person", 5, 0),
 			ancestor: ancestorAtWork, want: newer(5, 4)},
 
-		// The person's carry to version 6 of their approval of version 4, the step waiting on
-		// version 5: the reviews decide.
 		{name: "waiting on version 5, a carry to version 6 of version 4 over the person's carry of it to version 5", waits: 5,
 			approval: approvalOf(carriedTwice, 6), reviews: []dispatch.Review{carriedTwice, carryOnto5, approvalOf4}, ancestor: ancestorAtWork,
 			want: opensOn(approvalOf(carriedTwice, 6))},
@@ -193,7 +168,6 @@ func TestTheVerdictAsksTheAncestorsLeaveWhereNothingElseDecides(t *testing.T) {
 				review(basisPerson, "person", 4, 0, "approved", 15), review(basisPerson, "person", 3, 0, "approved", 10)}, ancestor: ancestorAtWork,
 			want: newer(6, 5)},
 
-		// Dispatch's carry onto the version the step waits on.
 		{name: "waiting on version 5, a person's carry to version 5 of their approval of version 4", waits: 5,
 			approval: approvedBy(basisPerson, "person", 5, 4), ancestor: ancestorAtWork, want: opensOn(approvedBy(basisPerson, "person", 5, 4))},
 		{name: "waiting on version 5, a carry to version 5 of a session's approval of version 4", waits: 5,
@@ -201,18 +175,15 @@ func TestTheVerdictAsksTheAncestorsLeaveWhereNothingElseDecides(t *testing.T) {
 		{name: "waiting on version 5, a carry to version 5 of a person's plan review of version 4", waits: 5,
 			approval: approvedBy(basisPerson, "plan_review", 5, 4), ancestor: ancestorAtWork, decidesNothing: true},
 
-		// A carry that skips a version.
 		{name: "waiting on version 1, a person's carry to version 3 of their approval of version 1", waits: 1,
 			approval: approvalOf(restored, 3), ancestor: ancestorAtWork, want: opensOn(approvalOf(restored, 3))},
 		{name: "waiting on version 2, a person's carry to version 3 of their approval of version 1, with no review of version 2", waits: 2,
 			approval: approvalOf(restored, 3), reviews: []dispatch.Review{restored, review(basisPerson, "person", 1, 0, "approved", 10)},
 			ancestor: ancestorAtWork, want: newer(3, 2)},
 
-		// The ancestor's leave before the carry.
 		{name: "waiting on version 4, the ancestor done, a person's carry to version 5 of their approval of version 4",
 			approval: approvedBy(basisPerson, "person", 5, 4), ancestor: done, want: leave},
 
-		// Hash mode: an approval Dispatch reports standing below the latest version.
 		{name: "hash mode, waiting on version 4, a person's carry to version 5 of version 4 that Dispatch reports standing at its latest version 6",
 			approval: standingBelowLatest, ancestor: ancestorAtWork, want: opensOn(standingBelowLatest)},
 		{name: "hash mode, waiting on version 4, the same carry while Dispatch owes the latest version's digest",
