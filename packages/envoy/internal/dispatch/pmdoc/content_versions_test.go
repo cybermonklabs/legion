@@ -19,12 +19,12 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// contentVersionsCorpus is the directory of the shapes a reader is shown and no writer stores
-// (displayCorpusDocuments). For each node type that a manifest gives content_versions and each
-// shape of contentVersionShapes, its content-versions-<type>-<shape>.md holds blocks of that type
-// whose children keep the wider rule and break the type's own, each with a word late in it
-// (late-<type>-<n>) that no other file holds, which a bounded reader cuts and a full-text reader
-// keeps. A type that names parents stands under each of them in every file.
+// contentVersionsCorpus is the display corpus directory (displayCorpusDocuments). For each node
+// type that a manifest gives content_versions and each shape of contentVersionShapes, its
+// content-versions-<type>-<shape>.md holds blocks of that type whose children keep the wider rule
+// and break the type's own, each with a word late in it (late-<type>-<n>) that no other file
+// holds, which a bounded reader cuts and a full-text reader keeps. A type that names parents stands
+// under each of them in every file.
 const contentVersionsCorpus = "testdata/corpus-display"
 
 // contentVersionShapes is each shape of a widened block that its corpus holds: a paragraph then a

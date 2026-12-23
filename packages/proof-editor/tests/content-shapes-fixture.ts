@@ -12,14 +12,14 @@ import type { BlockSchema } from "../src/block-schema.js";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { serverBlockSchema } from "./block-schema-fixture";
 
-/** The one place this package's suites read the corpus from: pmdoc's directory of the shapes a
- *  reader is shown and no writer stores, whose `content-versions-` files are the corpus. */
+/** The one place this package's suites read the corpus from: pmdoc's display corpus directory,
+ *  whose `content-versions-` files are the corpus. */
 const CONTENT_SHAPES_CORPUS = new URL(
   "../../envoy/internal/dispatch/pmdoc/testdata/corpus-display/",
   import.meta.url
 );
 
-/** The typed blocks whose widened shape the manifest reads and no editor of it creates. */
+/** The typed blocks whose content capability widens their own rule to `block+`. */
 export const WIDENED_TYPES = ["requirement", "check", "plan_task", "reading"] as const;
 
 /** E, the schema version from which a build reads the widened shape: the shipped manifest's. */
@@ -27,8 +27,9 @@ export const CONTENT_SHAPE_SINCE = serverBlockSchema.version;
 
 /**
  * The shipped manifest with the content capability on the four types:
- * `{"block+": {"since": E, "creatable_since": creatableSince}}`, null for the reader release, as
- * the shipped manifest holds it, and a version for a manifest whose entry is creatable.
+ * `{"block+": {"since": E, "creatable_since": creatableSince}}`: null for a test manifest whose
+ * entry stays uncreatable, and a version for one whose entry is creatable, as the shipped
+ * manifest's is from E.
  */
 export function withContentCapability(creatableSince: number | null): BlockSchema {
   return {
@@ -47,7 +48,7 @@ export function withContentCapability(creatableSince: number | null): BlockSchem
   };
 }
 
-/** The manifest the reader release ships: the capability read and never created. */
+/** A test manifest whose capability is read and never created: creatable_since null. */
 export const readerBlockSchema = withContentCapability(null);
 
 /** A manifest whose capability an editor of it creates. */

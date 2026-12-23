@@ -163,9 +163,9 @@ func TestCoverageFlagsAMissingPlanTaskOnlyOnceTheIssueHasAPlan(t *testing.T) {
 	}
 }
 
-// contentVersionsCorpus is pmdoc's directory of the shapes a reader is shown and no writer stores,
-// which holds the corpus of typed blocks whose content follows a wider rule than their type's own:
-// a list in a requirement, a check, a plan task or a reading.
+// contentVersionsCorpus is pmdoc's display corpus directory, which holds the corpus of typed blocks
+// whose content follows a wider rule than their type's own: a list in a requirement, a check, a
+// plan task or a reading.
 const contentVersionsCorpus = "../pmdoc/testdata/corpus-display"
 
 // contentVersionsShape is one file of contentVersionsCorpus that holds one typed block: its
@@ -186,10 +186,9 @@ func contentVersionsShape(t *testing.T, name string) (markdown, body string) {
 }
 
 // createStaged makes this process create what its manifest reads and does not create yet
-// (pmdoc.CreateStagedForTest), so a test can write a list into a typed block, as a store of the
-// release that creates it can hold, until restore is called or the test ends. The hook is
-// process-wide, so a test that calls it does not run in parallel, and it restores the hook before
-// its reads, which then run as this build reads.
+// (pmdoc.CreateStagedForTest), until restore is called or the test ends. The hook is process-wide,
+// so a test that calls it does not run in parallel, and it restores the hook before its reads,
+// which then run as this build reads.
 func createStaged(t *testing.T) (restore func()) {
 	t.Helper()
 	restore = pmdoc.CreateStagedForTest()

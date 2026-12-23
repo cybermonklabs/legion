@@ -18,6 +18,7 @@ A row of the Dispatch browser suite (`packages/dispatch/e2e`) follows these rule
   A shape a writer stores is a file in `packages/envoy/internal/dispatch/pmdoc/testdata/corpus/` and
   `bun run gen` in `pmdoc/gen` (`pmdoc/doc.go`), since `testdata/fixtures.json` renders every file there.
   A shape a reader is shown and no writer stores is a file in `pmdoc/testdata/corpus-display/`.
+  So are the widened shapes of a requirement, a check, a plan task and a reading (`content-versions-<type>-<shape>.md`), although writers store them from block schema version 23.
 
 - A row whose next act sends the request a `page.route` answers adds that route before the load
   of the page, not between the load and that act.

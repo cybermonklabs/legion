@@ -125,13 +125,13 @@ func TestSplitKeepsTheTextAsWritten(t *testing.T) {
 	assertSplit(t, body, []typed{{"table", table}, {"bullet_list", list}})
 }
 
-// A body whose parse holds a content element (a typed block whose children keep a wider rule that
-// its type reads and no build creates yet, here a requirement holding a list) is cut as a body the
-// parser refuses: at blank lines, into blocks of type "text", byte for byte the rows a build that
-// reads no such shape writes for it, and split answers no document for it, so Check reads it as that
-// build does. A build of the release before and this build, serving one database during the roll,
-// so write the same rows of the block index for one body (Split). A body holding a paragraph-only
-// requirement is still cut at its blocks.
+// A body whose parse holds a content element (a typed block whose children keep a wider rule than
+// its type's own, here a requirement holding a list) is cut as a body the parser refuses: at blank
+// lines, into blocks of type "text", byte for byte the rows a build that reads no such shape writes
+// for it, and split answers no document for it, so Check reads it as that build does. A build of
+// the release before and this build, serving one database during the roll, so write the same rows
+// of the block index for one body (Split). A body holding a paragraph-only requirement is still cut
+// at its blocks.
 //
 //nolint:paralleltest // it installs the manifest of the build before the shape's since.
 func TestSplitCutsABodyHoldingAContentShapeAsABodyTheParserRefuses(t *testing.T) {

@@ -17,8 +17,7 @@ type Block struct {
 
 // A body whose parse holds a content element (pmdoc.ContentSince), such as a requirement holding a
 // list, splits at blank lines too, as a body the parser refuses: a build that reads no such shape
-// refuses the body and cuts it so, and the two builds serve one database during a roll. The release
-// that makes the shape creatable decides when the cut follows the wider read.
+// refuses the body and cuts it so, and the two builds serve one database during a roll.
 func Split(body string) []Block {
 	blocks, _ := split(body)
 	return blocks
