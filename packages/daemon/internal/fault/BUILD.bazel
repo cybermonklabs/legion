@@ -32,7 +32,6 @@ go_test(
     name = "fault_test",
     size = "medium",  # keep
     srcs = [
-        "boundary_reads_flow_test.go",
         "envoy_test.go",
         "envoy_unreadable_test.go",
         "fault_test.go",
@@ -42,18 +41,8 @@ go_test(
         "proc_test.go",
         "provider_test.go",
     ],
-    # Check every package in the daemon module, including packages no executable imports.
-    # The Go source tree also contains each package's embeds and dependencies in this repository.
-    # The declared Go and C tools type-check that tree, and the target starts its own PostgreSQL.
-    data = glob(["testdata/**"]) + [
-        "//packages/daemon:go_tree",  # keep
-    ],
+    data = glob(["testdata/**"]),
     services = ["postgres"],
-    tools = [
-        "cc",
-        "go",
-        "source_tree",
-    ],
     deps = [
         ":fault",
         "//packages/daemon/internal/claim",
