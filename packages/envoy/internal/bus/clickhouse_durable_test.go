@@ -140,7 +140,7 @@ func TestTheCreateOfClickHousesDurableNeverUpdatesOneThatExists(t *testing.T) {
 	if _, err := client.JS().AddConsumer(Stream, &deployed); err != nil {
 		t.Fatalf("make the differing durable: %v", err)
 	}
-	if _, err := requests.NextMsg(5 * time.Second); err != nil {
+	if _, err := requests.NextMsgWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("read the differing durable's own create: %v", err)
 	}
 	before, _ := durableFilters(t, client)
@@ -149,7 +149,7 @@ func TestTheCreateOfClickHousesDurableNeverUpdatesOneThatExists(t *testing.T) {
 	if !slices.Equal(after, before) || config.MaxAckPending != 5 {
 		t.Fatalf("the create changed the durable (answer %v): filters %v (were %v), max_ack_pending %d (was 5)", err, after, before, config.MaxAckPending)
 	}
-	sent, readErr := requests.NextMsg(5 * time.Second)
+	sent, readErr := requests.NextMsgWithContext(testnats.Context(t))
 	if readErr != nil {
 		t.Fatalf("the create sent the server no request (answer %v): %v", err, readErr)
 	}

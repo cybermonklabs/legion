@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A panic in a call the wait of BoundedOn and BoundedOnConnection runs on a goroutine of its own
@@ -209,13 +210,14 @@ func TestABoundedBesideCallsPanicAfterItsWaitEndedEndsTheProcess(t *testing.T) {
 			t.Parallel()
 			if os.Getenv(latePanicChildEnv) == "" {
 				test, rowName, _ := strings.Cut(t.Name(), "/")
-				child := exec.Command(os.Args[0], "-test.run", "^"+test+"$/^"+rowName+"$", "-test.count=1", "-test.timeout=30s")
-				child.Env = append(os.Environ(), latePanicChildEnv+"=1")
-				output, err := child.CombinedOutput()
+				// Guard 0: the copy takes no -timeout of its own, so only the call's late panic
+				// ends it before this test's give-up, where RunChild kills it.
+				stdout, stderr, err := testwait.RunChild(t, os.Args[0], 0, "^"+test+"$/^"+rowName+"$", latePanicChildEnv+"=1")
+				output := stdout + stderr
 				var exited *exec.ExitError
 				if !errors.As(err, &exited) ||
-					!strings.Contains(string(output), "panic: "+latePanic) ||
-					!strings.Contains(string(output), "created by github.com/sjawhar/envoy/internal/bus.startBounded") {
+					!strings.Contains(output, "panic: "+latePanic) ||
+					!strings.Contains(output, "created by github.com/sjawhar/envoy/internal/bus.startBounded") {
 					t.Fatalf("the copy did not end at the call's late panic, on the goroutine startBounded started: %v\n%s", err, output)
 				}
 				return
@@ -231,7 +233,7 @@ func TestABoundedBesideCallsPanicAfterItsWaitEndedEndsTheProcess(t *testing.T) {
 			}
 			close(release)
 			// Only the call's panic ends this copy. A panic its goroutine swallowed leaves the copy
-			// here until -test.timeout, whose panic the parent does not read as the call's.
+			// here until the parent's give-up, where RunChild kills it and fails the parent.
 			select {}
 		})
 	}

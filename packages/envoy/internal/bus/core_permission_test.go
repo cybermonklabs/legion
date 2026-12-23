@@ -1,7 +1,6 @@
 package bus_test
 
 import (
-	"context"
 	"errors"
 	"os"
 	"strings"
@@ -147,56 +146,51 @@ func TestPublishReportsAJetStreamPublishNATSDenies(t *testing.T) {
 	}
 }
 
-// A role-lane forward the server denies returns the denial at once, before any wait: the listener
-// reports it delivery_failed rather than holding the role send open for its whole window.
+// A role-lane forward the server denies returns the denial, not the end of its window: the
+// listener reports it delivery_failed rather than holding the role send open for its whole window.
+// The window is the test's give-up, so only the denial ends the forward before it.
 //
 //nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in grantedClient).
 func TestStartRequestStoredToReportsAForwardNATSDenies(t *testing.T) {
 	client, _ := grantedClient(t)
-	started := time.Now()
-	_, err := client.StartRequestStoredTo(deniedRole, roleEnvelope(deniedRole), bus.ForwardMsgID("denied-forward", deniedRole), 2*time.Second, bus.Keep{})
+	_, err := client.StartRequestStoredTo(deniedRole, roleEnvelope(deniedRole), bus.ForwardMsgID("denied-forward", deniedRole), testwait.UntilGiveUp(t), bus.Keep{})
 	if !errors.Is(err, bus.ErrPublishDenied) {
 		t.Fatalf("denied forward returned %v, want ErrPublishDenied", err)
 	}
-	if elapsed := time.Since(started); elapsed >= 2*time.Second {
-		t.Fatalf("denied forward waited %s, the whole forward window", elapsed)
-	}
 }
 
-// A window's Request the server denies answers the denial at once, not as a Request nobody
-// answered.
+// A window's Request the server denies answers the denial, not as a Request nobody answered. Its
+// timeout never fires here (WithRequestExpiry hands it a channel nothing sends on), so the denial
+// is the only thing that can answer it.
 //
 //nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in grantedClient).
 func TestAWindowRequestReportsAForwardNATSDenies(t *testing.T) {
-	client, _ := grantedClient(t)
-	started := time.Now()
-	answered := client.WindowUntil(nil).Request(deniedRole, roleEnvelope(deniedRole), bus.RequestOptions{MsgID: bus.ForwardMsgID("denied", deniedRole), Timeout: 2 * time.Second})
+	client, _ := grantedClient(t, bus.WithRequestExpiry(func(time.Time) (<-chan time.Time, func()) {
+		return make(chan time.Time), nil
+	}))
+	answered := client.WindowUntil(nil).Request(deniedRole, roleEnvelope(deniedRole), bus.RequestOptions{MsgID: bus.ForwardMsgID("denied", deniedRole), Timeout: testwait.UntilGiveUp(t)})
 	if err := testwait.Receive(t, "the denied Request to be answered", answered); !errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, bus.ErrNotAcknowledged) {
 		t.Fatalf("denied Request answered %v, want ErrPublishDenied", err)
 	}
-	if elapsed := time.Since(started); elapsed >= 2*time.Second {
-		t.Fatalf("denied Request waited %s, the whole timeout", elapsed)
-	}
 }
 
-// The connection probe's request (RequestCore) the server denies answers the denial at once, not
-// as a subject that kept silent until the deadline: the send route counts the session connected
-// and logs the denial (cmd/listener), and a probe that waited would spend the send's budget.
+// The connection probe's request (RequestCore) the server denies answers the denial as it arrives,
+// not as a subject that kept silent until the deadline: the send route counts the session
+// connected and logs the denial (cmd/listener), and a probe that waited would spend the send's
+// budget. The denial is read from the publish's confirmation, so the request never begins its wait
+// for a reply (OnReplyWaitBegins).
 //
 //nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in grantedClient).
 func TestARequestCoreNATSDeniesAnswersTheDenialAtOnce(t *testing.T) {
 	client, _ := grantedClient(t)
-	// The bound under test, not a wait: a denial answers at once, and a probe that waits for an
-	// answer instead runs out these 2 s, which the row reads below.
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-	defer cancel()
-	started := time.Now()
-	_, err := client.RequestCore(ctx, deniedRole, natsgo.NewInbox(), natsgo.Header{"Envoy-Probe": []string{"1"}})
+	waited := false
+	bus.OnReplyWaitBegins(t, client, func() { waited = true })
+	_, err := client.RequestCore(testwait.Context(t), deniedRole, natsgo.NewInbox(), natsgo.Header{"Envoy-Probe": []string{"1"}})
 	if !errors.Is(err, bus.ErrPublishDenied) {
 		t.Fatalf("denied request answered %v, want ErrPublishDenied", err)
 	}
-	if elapsed := time.Since(started); elapsed >= 2*time.Second {
-		t.Fatalf("denied request waited %s, the whole deadline", elapsed)
+	if waited {
+		t.Fatalf("denied request = %v only after it began its wait for a reply: the denial answers the request as it arrives", err)
 	}
 }
 

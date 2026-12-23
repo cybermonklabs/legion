@@ -38,19 +38,21 @@ func TestNextStoredMessageReadsByFilterAfterASequence(t *testing.T) {
 	}
 	publish("notifications.dispatch.issue.KEY-1.ask.opened", `{"n":1}`)
 	publish("notifications.agent.ses_a", `{"n":2}`)
+	sentFrom := time.Now()
 	third := publish("notifications.dispatch.issue.KEY-1.ask.answered", `{"n":3}`)
 	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 
 	stored, err := client.NextStoredMessage(ctx, "notifications.dispatch.issue.KEY-1.>", 2)
+	readBy := time.Now()
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
 	if stored.Sequence != third || stored.Subject != "notifications.dispatch.issue.KEY-1.ask.answered" || string(stored.Data) != `{"n":3}` {
 		t.Fatalf("stored = %+v, want seq %d on the answered subject with its body", stored, third)
 	}
-	if time.Since(stored.Time) > time.Minute || stored.Time.After(time.Now()) {
-		t.Fatalf("stored time %s is not when it was stored", stored.Time)
+	if stored.Time.Before(sentFrom) || stored.Time.After(readBy) {
+		t.Fatalf("stored time %s is not when it was stored: its publish went out from %s, and the read returned by %s", stored.Time, sentFrom, readBy)
 	}
 
 	if _, err := client.NextStoredMessage(ctx, "notifications.dispatch.issue.KEY-1.>", third+1); !errors.Is(err, nats.ErrMsgNotFound) {

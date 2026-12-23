@@ -387,7 +387,10 @@ func TestAFlushConfirmsNoMarkMadeOrUnwrittenAsItBegan(t *testing.T) {
 // taken, requires ConfirmMarked false and the mark still set; once the write is taken (written), it
 // requires ConfirmMarked true and no mark left, which is the control that the flush answers. The
 // negative control is a ConfirmMarked that answers true whenever its flush answers, whatever the
-// marks: the first half fails and the second stays quiet.
+// marks: the first half fails and the second stays quiet. The first half's flush waits for its
+// answer up to the test's give-up (ConfirmMarkedBy, with a flush under testnats.Context), and the
+// row requires that flush answered, so its false comes from the marks and not from a flush that
+// ran out; the second half's flush is given the time left to the give-up.
 func TestConfirmMarkedConfirmsNoMarkedWriteNatsGoHasNotTaken(t *testing.T) {
 	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
@@ -396,14 +399,23 @@ func TestConfirmMarkedConfirmsNoMarkedWriteNatsGoHasNotTaken(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	written := client.MarkUnconfirmed()
-	if client.ConfirmMarked(10 * time.Second) {
+	flushed := false
+	confirmed := client.ConfirmMarkedBy(func(conn *nats.Conn) error {
+		err := conn.FlushWithContext(testnats.Context(t))
+		flushed = err == nil
+		return err
+	})
+	if !flushed {
+		t.Error("the flush ConfirmMarked made while the marked write had not been taken was not answered, so its answer says nothing of the marks")
+	}
+	if confirmed {
 		t.Error("ConfirmMarked reported every mark confirmed while the marked write had not been taken by nats.go")
 	}
 	if !client.CarriesUnconfirmed() {
 		t.Error("the mark of a write nats.go had not taken was cleared")
 	}
 	written()
-	if !client.ConfirmMarked(10 * time.Second) {
+	if !client.ConfirmMarked(testwait.UntilGiveUp(t)) {
 		t.Error("control: ConfirmMarked did not confirm once the marked write was taken and the flush answered")
 	}
 	if client.CarriesUnconfirmed() {

@@ -151,9 +151,13 @@ func lostWaitEnds(t *testing.T, fake *clocktest.Fake, end time.Time) func(ended 
 
 // readModeBucket has admin create bucket, with AllowDirect, as CreateKeyValue makes every bucket,
 // when direct, and without it, as a stream made otherwise can be, writes key in it, and returns
-// client's handle on it, opened as a rebuild opens one (OpenKeyValue) through a JetStream context
-// whose wait is refusedWait (shortWaitKeyValue), and the key's revision.
-func readModeBucket(t *testing.T, admin *nats.Conn, client *Client, bucket, key string, direct bool) (KeyValue, uint64) {
+// client's handle on it, opened as a rebuild opens one (OpenKeyValue), and the key's revision. A
+// handle whose reads nats.go sends from the JetStream context it was looked up on keeps that
+// context's wait as its read wait, so it is opened through one whose wait is refusedWait
+// (shortWaitKeyValue). A handle of a client that reads with stream message gets
+// (WithStreamMessageReads, messageReads) never reads through that context, so it is opened once,
+// through one whose wait is the test's give-up.
+func readModeBucket(t *testing.T, admin *nats.Conn, client *Client, bucket, key string, direct, messageReads bool) (KeyValue, uint64) {
 	t.Helper()
 	js, err := admin.JetStream(nats.MaxWait(untilGiveUp(t)))
 	if err != nil {
@@ -183,6 +187,17 @@ func readModeBucket(t *testing.T, admin *nats.Conn, client *Client, bucket, key 
 	if err != nil {
 		t.Fatalf("write %s: %v", key, err)
 	}
+	if messageReads {
+		js, err := client.Conn.JetStream(nats.MaxWait(testwait.UntilGiveUp(t)))
+		if err != nil {
+			t.Fatalf("open the client's JetStream context of the give-up's wait: %v", err)
+		}
+		kv, err := OpenKeyValue(testwait.Context(t), client.Conn, js, bucket)
+		if err != nil {
+			t.Fatalf("open the handle on bucket %s: %v", bucket, err)
+		}
+		return kv, revision
+	}
 	return shortWaitKeyValue(t, client.Conn, bucket), revision
 }
 
@@ -208,7 +223,8 @@ func readModeBucket(t *testing.T, admin *nats.Conn, client *Client, bucket, key 
 // takes no context of the read's own: that wait is refusedWait here. A read the row needs answered,
 // the one the relay lets through, is made again until it is answered, and a read whose refusal, or
 // the refusals beside it, the record holds only after its wait is made again until it holds them
-// within it (requireUnansweredBesideInTime, refusedInTime).
+// within it (requireUnansweredBesideInTime, refusedInTime). The open of the handle waits for its
+// answer up to the test's give-up (WithBucketReadTimeout, readModeBucket).
 func TestAReadTakesOnlyTheRefusalOfTheRequestItsHandleSends(t *testing.T) {
 	t.Parallel()
 	const bucket, key = "envoy_read_mode", "key"
@@ -233,11 +249,13 @@ func TestAReadTakesOnlyTheRefusalOfTheRequestItsHandleSends(t *testing.T) {
 		{"stream message Get", true, fromLeader, directByKey, get, messageReads},
 		{"stream message GetRevision", true, fromLeader, directBySequence, getRevision, messageReads},
 	} {
-		options := append([]ConnectOption{WithRequestWait(refusedWait)}, read.client...)
+		options := func(t *testing.T) []ConnectOption {
+			return append([]ConnectOption{WithRequestWait(refusedWait), WithBucketReadTimeout(testwait.UntilGiveUp(t))}, read.client...)
+		}
 		t.Run(read.name+" lost beside a refusal of a request it does not send", func(t *testing.T) {
 			t.Parallel()
-			admin, client, relay := deniedRelayedClientWith(t, options, read.own, read.other)
-			kv, revision := readModeBucket(t, admin, client, bucket, key, read.direct)
+			admin, client, relay := deniedRelayedClientWith(t, options(t), read.own, read.other)
+			kv, revision := readModeBucket(t, admin, client, bucket, key, read.direct, read.client != nil)
 			// The grant covers the handle's own request, so a read the relay lets through is
 			// answered: made again while it ends on its short wait rather than on an answer.
 			testwait.Until(t, "the "+read.name+" the relay lets through to be answered", func() (any, bool) {
@@ -258,8 +276,8 @@ func TestAReadTakesOnlyTheRefusalOfTheRequestItsHandleSends(t *testing.T) {
 		})
 		t.Run(read.name+" whose own request is refused", func(t *testing.T) {
 			t.Parallel()
-			admin, client, relay := deniedRelayedClientWith(t, options, read.own, read.own)
-			kv, revision := readModeBucket(t, admin, client, bucket, key, read.direct)
+			admin, client, relay := deniedRelayedClientWith(t, options(t), read.own, read.own)
+			kv, revision := readModeBucket(t, admin, client, bucket, key, read.direct, read.client != nil)
 
 			err := refusedInTime(t, relay, client, read.name, read.own, func() error {
 				_, err := read.call(kv, revision)

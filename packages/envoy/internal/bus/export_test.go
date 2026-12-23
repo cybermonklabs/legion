@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"reflect"
 	"runtime"
 	"testing"
@@ -194,6 +195,28 @@ func WithSignalledRecordRead(read func(found error)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.signalledRecordRead = read })
 }
 
+// AwaitRefusalRecorded returns once the client's record of refused publishes holds a refusal of a
+// publish to subject (recordPublishDenial), and reports true, or once ctx ends first, and reports
+// false. It takes nothing from the record: the send that earned the refusal still reads it there
+// (deniedPublish). It wakes on the record's refusal signal (refusalSignal), taken before each read
+// of the record, so a refusal recorded between the two wakes it.
+func (c *Client) AwaitRefusalRecorded(ctx context.Context, subject string) bool {
+	for {
+		signal := c.refusalSignal()
+		c.mu.Lock()
+		recorded := len(c.deniedPublishes[subject]) > 0
+		c.mu.Unlock()
+		if recorded {
+			return true
+		}
+		select {
+		case <-signal:
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
 // WithRequestExpiry has each Request's timeout fire when the channel expiry returns for it does,
 // in place of a timer at the request's deadline; a nil channel keeps that timer. The func expiry
 // returns beside it, when not nil, runs once the Request has settled a flush that returned before
@@ -207,6 +230,13 @@ func WithSignalledRecordRead(read func(found error)) ConnectOption {
 // no production connect can set it.
 func WithRequestExpiry(expiry func(deadline time.Time) (expired <-chan time.Time, flushSettled func())) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.requestExpiry = expiry })
+}
+
+// OnReplyWaitBegins runs begins each time a request c builds itself begins its wait for the reply,
+// its publish and flush confirmed (replyWaitBegins), until t ends, for a test outside the package.
+func OnReplyWaitBegins(t testing.TB, c *Client, begins func()) {
+	c.replyWaitBegins.Store(&begins)
+	t.Cleanup(func() { c.replyWaitBegins.Store(nil) })
 }
 
 // WithClosedHook runs hook at the start of the client's handling of each close of a connection it

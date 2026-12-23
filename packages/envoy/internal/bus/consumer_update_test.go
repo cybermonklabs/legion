@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -10,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // An update of a consumer the stream does not hold is the server's refusal, and creates nothing:
@@ -62,8 +62,7 @@ func TestAnUpdateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	requireConsumerActions(t, client)
-	ctx, cancel := context.WithTimeout(t.Context(), RequestTimeout)
-	defer cancel()
+	ctx := testwait.Context(t)
 	config := nats.ConsumerConfig{
 		Durable:        durable,
 		DeliverSubject: "deliver." + durable,
@@ -82,8 +81,8 @@ func TestAnUpdateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 		t.Fatalf("the refused update = %v, want it to name %q", err, want)
 	}
 	if waited {
-		t.Fatalf("the refused update = %v only after it began its wait for a reply: the refusal answers the request as it arrives, not at the end of its own %s wait",
-			err, RequestTimeout)
+		t.Fatalf("the refused update = %v only after it began its wait for a reply: the refusal answers the request as it arrives, not at the end of its wait",
+			err)
 	}
 }
 
