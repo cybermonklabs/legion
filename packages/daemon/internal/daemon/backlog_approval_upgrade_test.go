@@ -27,8 +27,6 @@ func TestAnOlderBuildsApprovalTodoIsRetiredAtUpgrade(t *testing.T) {
 	t.Parallel()
 	r := newPersonHandoverRig(t, 3)
 	ctx := t.Context()
-	// The rig normally clones the current schema. Use a separate empty database
-	// so this boot genuinely upgrades from the older migration set.
 	r.cfg.PostgresDSN = testdb.Database(t, "approval_upgrade")
 	raw, err := pgxpool.New(ctx, r.cfg.PostgresDSN)
 	if err != nil {
@@ -104,13 +102,11 @@ func TestAnOlderBuildsApprovalTodoIsRetiredAtUpgrade(t *testing.T) {
 		if err := records.AddParkedDecision(ctx, tx, kept); err != nil {
 			return err
 		}
-		// Redelivery must not rebuild any of the rows whose survival this boot tests.
 		for _, event := range []scratchEvent{approvalEvent, labelEvent, answerEvent} {
 			if _, err := records.MarkProcessed(ctx, tx, "dispatch", event.factID()); err != nil {
 				return err
 			}
 		}
-		// Use the stored JSON so a stricter enqueue check cannot hide a missing migration.
 		const insert = `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ('dispatch_status', $1, $2::jsonb, 0, now(), '') returning id`
 		if err := tx.QueryRow(ctx, insert, approved.Key, `{"kind":"person-handover","status":"todo","observedStatus":"backlog"}`).Scan(&approvalRow); err != nil {
@@ -123,7 +119,6 @@ func TestAnOlderBuildsApprovalTodoIsRetiredAtUpgrade(t *testing.T) {
 
 	var ranTriageRow atomic.Bool
 	r.tune = func(o *overrides) {
-		// The boot listing can queue a replacement if the migration deletes the triage row.
 		o.beforeOutboxStatusWrite = func(row record.OutboxRow) {
 			if row.ID == triageRow {
 				ranTriageRow.Store(true)
@@ -131,8 +126,6 @@ func TestAnOlderBuildsApprovalTodoIsRetiredAtUpgrade(t *testing.T) {
 		}
 	}
 	r.boot()
-	// The executor commits the Dispatch write before removing its row. Read Dispatch only once
-	// boot or the executor has settled both rows, not while a forbidden write could still land.
 	testwait.Eventually(t, "both historical status rows to settle", func() bool {
 		var pending bool
 		if err := r.pool.QueryRow(ctx, `select exists (select 1 from outbox where id in ($1, $2))`, approvalRow, triageRow).Scan(&pending); err != nil {
@@ -164,8 +157,6 @@ func TestAnOlderBuildsApprovalTodoIsRetiredAtUpgrade(t *testing.T) {
 		t.Fatalf("the upgraded gate of %s = %+v; want the same open gate with approval of version %d", approved.Key, gate, review.Version)
 	}
 
-	// A current approval is read at gate registration. Revise the spec so that the first start
-	// itself must tell the architect which version the person approved.
 	latest := r.revise(approved.PrimaryArtifactID, "behind a flag", "only for opted-in accounts")
 	if latest <= review.Version {
 		t.Fatalf("revising the approved spec returned version %d, want a version after %d", latest, review.Version)

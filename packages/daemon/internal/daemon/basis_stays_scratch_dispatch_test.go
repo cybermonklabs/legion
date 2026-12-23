@@ -1439,8 +1439,6 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	t.Logf("the person's approval of %s opened %s without admitting %s; the person's todo then started it and handed its architect task %s of generation %d",
 		onBacklog.parent.Key, onBacklog.root.Key, onBacklog.parent.Key, started.ID, started.Generation)
 
-	// An unrecorded ancestor has no catch-up of its own. Drop its live approval to make
-	// the dependent gate rely on the boot's pending-basis read.
 	restarted := r.pendingWorld([]string{"Tidal turbine monitor", "Offshore energy pilot"}, pendingOptions{place: ancestorUnrecorded})
 	r.registerOn(restarted.basisRun)
 	r.pendingRegistered(restarted.basisRun, restarted.ask, false, phase.Admitted)

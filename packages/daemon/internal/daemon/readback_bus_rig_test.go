@@ -55,7 +55,6 @@ type busRig struct {
 	nextID int64
 }
 
-// newBusRig readies the daemon over the package's broker for the test to seed and then boot.
 func newBusRig(t *testing.T) *busRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))

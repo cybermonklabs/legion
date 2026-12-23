@@ -59,7 +59,6 @@ type feedRead struct {
 
 func (r feedRead) String() string { return fmt.Sprintf("%s/%d", r.key, r.id) }
 
-// feedStep is one call a handling made of the rig: an event read or a repository preparation.
 type feedStep struct {
 	read       *feedRead
 	repository *DispatchIssue
@@ -73,10 +72,6 @@ func (s feedStep) String() string {
 }
 
 // dispatchFeed is a fake Dispatch's event feed, keyed by issue key and id as Dispatch's GET
-// /api/v1/issues/{key}/events?ids={id} reads it, and the consumers' repository preparer.
-// Its reader answers the event it stores under the key and id, or a miss, or a failure while
-// one is set. It keeps each read and repository preparation in order (steps).
-// PrepareRepository hands the issue on with PreparedAgainst set to marker where one is set.
 type dispatchFeed struct {
 	mu      sync.Mutex
 	events  map[feedRead]json.RawMessage
@@ -181,7 +176,6 @@ func (f *dispatchFeed) reads() []feedRead {
 	return reads
 }
 
-// prepared is every issue handed to repository preparation so far, in order.
 func (f *dispatchFeed) prepared() []DispatchIssue {
 	var prepared []DispatchIssue
 	for _, step := range f.log() {
@@ -192,8 +186,6 @@ func (f *dispatchFeed) prepared() []DispatchIssue {
 	return prepared
 }
 
-// spec sets up the consumers of project ACME with a one-second NakDelay (the production bound),
-// the feed's reader and repository preparer, and JSON logging at readBackNow.
 func (f *dispatchFeed) spec(logs *lockedBuffer) ConsumerSpec {
 	return ConsumerSpec{Project: "ACME", Repositories: capturedRepositories, NakDelay: time.Second,
 		Logger: slog.New(slog.NewJSONHandler(logs, nil)), Clock: clocktest.New(readBackNow),
@@ -520,7 +512,6 @@ func (r *readBack) requireApplied(t *testing.T, want Fact) {
 	}
 }
 
-// requireNothingPrepared fails t when repository preparation ran.
 func (r *readBack) requireNothingPrepared(t *testing.T) {
 	t.Helper()
 	if prepared := r.feed.prepared(); len(prepared) != 0 {
@@ -545,7 +536,6 @@ func (r *readBack) requireProcessedOnce(t *testing.T, eventID string) {
 	}
 }
 
-// requirePreparedWith checks that only a Dispatch issue fact goes to repository preparation.
 func (r *readBack) requirePreparedWith(t *testing.T, fact Fact) {
 	t.Helper()
 	var want []DispatchIssue

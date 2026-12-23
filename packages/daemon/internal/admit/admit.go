@@ -781,10 +781,6 @@ func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record
 	return true, nil
 }
 
-// queuePersonHandover handles a person's legion label on an unrecorded triage root.
-// The outbox checks the status and label again before writing todo. A pending handover
-// already carries that write, so a repeat label event or boot listing queues no second row.
-// The commit log's source distinguishes the live event from the boot listing.
 func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key, observedStatus, source string) error {
 	pending, err := a.store.PersonHandoverPending(ctx, tx, key)
 	if err != nil || pending {

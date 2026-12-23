@@ -423,8 +423,6 @@ func storedBacklog(t *testing.T, pair capturedPair) []byte {
 
 // requireStoredApplies delivers pair's envelope with its feed event stored under its id, and
 // fails t unless the one read is of the subject's key and the envelope's id and the fact the
-// envelope decodes to is applied and recorded under the envelope's id, with repository
-// preparation only for an issue fact.
 func requireStoredApplies(t *testing.T, pair capturedPair) {
 	t.Helper()
 	delivered := decodedEnvelope(t, pair.subject, pair.envelope)

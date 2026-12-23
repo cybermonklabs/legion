@@ -546,8 +546,6 @@ type DispatchArtifact struct {
 	// consumer, the boot catch-up's DecodeDispatchEvent). It is zero for a version event; a fact the
 	// gate seed builds from its read of Dispatch's approval names the reviewer that read showed
 	// (ReadApproval). An approval opens a gate only where Dispatch records it as a person's
-	// (OpensGate: dispatch.ByPerson of Actor and ReviewKind). A review by a session, an App or
-	// Dispatch itself, or a plan review, does not open a gate.
 	Actor dispatch.Actor
 	// ReviewKind, CarriesVersion and CarryKnown are Dispatch's record of the review, decoded from
 	// the payload of artifact.approved and artifact.changes_requested as dispatch.Review holds its
