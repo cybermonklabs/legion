@@ -15,7 +15,8 @@ import (
 // so a string-valued Yjs embed reads as a text node where ReadInTransaction refuses every embed,
 // and the refusal it gives is the refusal ReadUnshared gives reading that block. Every read it
 // makes takes no lock, which the transaction already holds: the element's attributes come from the
-// transaction's own walk of them, which builds no map, and its texts from the item walk.
+// transaction's own walk of them, which builds no map for an element holding only its block id, and
+// its texts from the item walk.
 //
 // The block is not validated: a read of the whole document validates the tree it builds
 // (ValidateReadDocument), and an edit validates the blocks it changes (validateNode).
@@ -38,26 +39,46 @@ func ReadBlockInTransaction(txn *crdt.Transaction, element *crdt.YXmlElement) (*
 	return block, refused, nil
 }
 
+// ReadUnsharedInTransaction is ReadUnshared of frag inside the transaction holding its document:
+// the same tree, read by the same rules, with the same refusals, and validated once, read with
+// the transaction's attribute walk (readElementInTransaction) and each fragment's children walked
+// in place rather than copied out. It takes no lock, which the transaction already holds.
+func ReadUnsharedInTransaction(txn *crdt.Transaction, frag *crdt.YXmlFragment) (ValidDocument, error) {
+	if txn == nil {
+		return ValidDocument{}, fmt.Errorf("%w: ReadUnsharedInTransaction requires transaction", ErrSchema)
+	}
+	children, err := readChildrenInTransaction(txn, frag, 1)
+	if err != nil {
+		return ValidDocument{}, err
+	}
+	return ValidateReadDocument(&Node{Type: "doc", Children: children})
+}
+
 // readElementInTransaction is readElement inside a transaction: the same node, read with the
 // transaction's attribute walk in place of GetAttributeValues, which builds a map of every live
-// attribute, and with ReadUnshared's text walk, which takes no lock. Its values are the caller's
-// own (ownedValue), as Read's and ReadUnshared's are.
+// attribute, and with ReadUnshared's text walk, which takes no lock. The walk takes the block id
+// apart, so an element holding nothing else, as most of a document's do, builds no map at all. Its
+// values are the caller's own (ownedValue), as Read's and ReadUnshared's are.
 func readElementInTransaction(txn *crdt.Transaction, e *crdt.YXmlElement, depth int) (*Node, error) {
 	if err := treeDepthError(depth); err != nil {
 		return nil, err
 	}
 	n := &Node{Type: e.NodeName}
+	var id any
+	var hasID bool
 	var attrs map[string]any
 	txn.EachXMLAttribute(e, func(key string, value any) bool {
+		if key == BlockIDAttr {
+			id, hasID = ownedValue(value), true
+			return true
+		}
 		if attrs == nil {
 			attrs = make(map[string]any)
 		}
 		attrs[key] = ownedValue(value)
 		return true
 	})
-	if len(attrs) > 0 {
-		n.Attrs = decodeNodeAttrs(e.NodeName, attrs, true, false)
-	}
+	n.Attrs = decodeNodeAttrsBesideID(e.NodeName, attrs, id, hasID, true, false)
 	// A typed block an earlier build wrote may lack an attribute added since; it reads with the
 	// attribute's default, as the browser editor reads it.
 	if typ, typed := typedBlock(e.NodeName); typed {

@@ -939,10 +939,17 @@ func carryAll(raw map[string]any, own, node bool) carriedAttrs {
 // A live read supplies the map returned by GetAttributeValues, which it owns;
 // the values must still be copied when the caller is not exclusive.
 func decodeNodeAttrs(nodeType string, raw map[string]any, live, own bool) Attrs {
-	v, present := raw[BlockIDAttr]
+	id, present := raw[BlockIDAttr]
 	if live {
 		delete(raw, BlockIDAttr)
 	}
+	return decodeNodeAttrsBesideID(nodeType, raw, id, present, live, own)
+}
+
+// decodeNodeAttrsBesideID is decodeNodeAttrs of an element whose block id a read took apart from
+// raw, the rest of its attributes: id, where present says the element holds one. A live raw holds
+// no BlockIDAttr, and is nil for an element holding no other attribute.
+func decodeNodeAttrsBesideID(nodeType string, raw map[string]any, id any, present, live, own bool) Attrs {
 	var out Attrs
 	typ, typed := typedBlock(nodeType)
 	if typed {
@@ -960,13 +967,13 @@ func decodeNodeAttrs(nodeType string, raw map[string]any, live, own bool) Attrs 
 		out.carried = carryAll(raw, own, true)
 	}
 	if present {
-		switch id := v.(type) {
+		switch v := id.(type) {
 		case string:
-			out.BlockID = Some(id)
+			out.BlockID = Some(v)
 		case nil:
 			out.BlockID = Null[string]()
 		default:
-			carry(&out.carried, BlockIDAttr, v, own)
+			carry(&out.carried, BlockIDAttr, id, own)
 		}
 	}
 	return out

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  An agent's edit of a document no room holds reads the document it loaded inside a transaction
+  of its own, which builds no attribute map for an element that holds only its block id and
+  copies no list of children. On a 1 MiB document most elements hold only their block id, and the
+  read built about 5 MB of such maps per edit.
+time: 2026-12-23T10:41:00Z
+custom:
+  Issue: INFRA-7430

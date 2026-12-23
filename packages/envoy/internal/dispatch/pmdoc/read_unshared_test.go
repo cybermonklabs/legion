@@ -20,7 +20,8 @@ import (
 
 // ReadUnshared reads a text by walking its items rather than through ygo's ToDelta, which Read
 // keeps using; these tests hold the walk to Read's answer, so a ygo upgrade that changes what
-// ToDelta makes of a text fails them. readersDiffer is their one oracle.
+// ToDelta makes of a text fails them. readersDiffer is that oracle, and transactionReadDiffers
+// holds ReadUnsharedInTransaction, which reads attributes through a transaction, to ReadUnshared.
 
 // readersDiffer is how ReadUnshared's reading of frag differs from Read's, or "" when it does not:
 // both refuse it with the same error, as ErrSchema or not alike, or both read trees whose dumps
@@ -46,6 +47,30 @@ func readersDiffer(frag *crdt.YXmlFragment) string {
 	}
 	if wantDump, gotDump := readerDump(want), readerDump(valid.Node()); wantDump != gotDump {
 		return fmt.Sprintf("Read:\n%s\nReadUnshared:\n%s", wantDump, gotDump)
+	}
+	return ""
+}
+
+// transactionReadDiffers is how ReadUnsharedInTransaction's reading of doc's fragment, inside a
+// transaction of doc that changes nothing, differs from ReadUnshared's, or "" when it does not:
+// both refuse it with the same error, or both read trees whose dumps (readerDump) are equal. Two
+// marks whose values are not objects are refused with the error of whichever of them the map
+// iteration meets first, so there both errors only have to be such refusals.
+func transactionReadDiffers(doc *crdt.Doc) string {
+	want, wantErr := ReadUnshared(doc.GetXmlFragment("prosemirror"))
+	var got ValidDocument
+	var gotErr error
+	doc.Transact(func(txn *crdt.Transaction) {
+		got, gotErr = ReadUnsharedInTransaction(txn, txn.GetXmlFragment("prosemirror"))
+	})
+	if wantErr != nil || gotErr != nil {
+		if wantErr == nil || gotErr == nil || wantErr.Error() != gotErr.Error() && !(isMarkValueError(wantErr) && isMarkValueError(gotErr)) {
+			return fmt.Sprintf("ReadUnshared: %v\nReadUnsharedInTransaction: %v", wantErr, gotErr)
+		}
+		return ""
+	}
+	if wantDump, gotDump := readerDump(want.Node()), readerDump(got.Node()); wantDump != gotDump {
+		return fmt.Sprintf("ReadUnshared:\n%s\nReadUnsharedInTransaction:\n%s", wantDump, gotDump)
 	}
 	return ""
 }
@@ -358,11 +383,15 @@ func textScriptCases() []textScriptCase {
 	}
 }
 
-// readersAgreeOn fails t unless ReadUnshared reads doc's tree as Read does, on doc itself and on
-// the documents its V1 and V2 updates decode into, as the read cache's fold decodes a history.
+// readersAgreeOn fails t unless ReadUnshared reads doc's tree as Read does, and
+// ReadUnsharedInTransaction as ReadUnshared does, on doc itself and on the documents its V1 and V2
+// updates decode into, as the read cache's fold decodes a history.
 func readersAgreeOn(t *testing.T, doc *crdt.Doc) {
 	t.Helper()
 	if diff := readersDiffer(doc.GetXmlFragment("prosemirror")); diff != "" {
+		t.Fatalf("the live document:\n%s", diff)
+	}
+	if diff := transactionReadDiffers(doc); diff != "" {
 		t.Fatalf("the live document:\n%s", diff)
 	}
 	v1 := crdt.New()
@@ -372,11 +401,17 @@ func readersAgreeOn(t *testing.T, doc *crdt.Doc) {
 	if diff := readersDiffer(v1.GetXmlFragment("prosemirror")); diff != "" {
 		t.Fatalf("its V1 update decoded:\n%s", diff)
 	}
+	if diff := transactionReadDiffers(v1); diff != "" {
+		t.Fatalf("its V1 update decoded:\n%s", diff)
+	}
 	v2 := crdt.New()
 	if err := crdt.ApplyUpdateV2(v2, crdt.EncodeStateAsUpdateV2(doc, nil), nil); err != nil {
 		t.Fatalf("decode its V2 update: %v", err)
 	}
 	if diff := readersDiffer(v2.GetXmlFragment("prosemirror")); diff != "" {
+		t.Fatalf("its V2 update decoded:\n%s", diff)
+	}
+	if diff := transactionReadDiffers(v2); diff != "" {
 		t.Fatalf("its V2 update decoded:\n%s", diff)
 	}
 }
@@ -515,11 +550,18 @@ func TestReadUnsharedReadsWhatReadReads(t *testing.T) {
 	}
 	for _, test := range itemsCases() {
 		t.Run("items/"+test.name, func(t *testing.T) {
-			if diff := readersDiffer(itemsDoc(test.items()...).GetXmlFragment("prosemirror")); diff != "" {
+			doc := itemsDoc(test.items()...)
+			if diff := readersDiffer(doc.GetXmlFragment("prosemirror")); diff != "" {
+				t.Fatal(diff)
+			}
+			if diff := transactionReadDiffers(doc); diff != "" {
 				t.Fatal(diff)
 			}
 		})
 	}
+	t.Run("element/a hardbreak holding no attribute", func(t *testing.T) {
+		readersAgreeOn(t, bareHardbreakDoc(t))
+	})
 }
 
 // updatedDoc is a document Update wrote tree into.
@@ -527,6 +569,33 @@ func updatedDoc(t *testing.T, tree *Node) *crdt.Doc {
 	t.Helper()
 	doc := crdt.New(crdt.WithClientID(1))
 	writeUpdate(t, doc, doc.GetXmlFragment("prosemirror"), tree)
+	return doc
+}
+
+// bareHardbreakDoc is a paragraph holding a hardbreak element with no attribute at all, made by
+// hand: an element of a type with an attribute codec that holds none, which every reader decodes
+// as one holding none rather than leaving its attributes undecoded.
+func bareHardbreakDoc(t *testing.T) *crdt.Doc {
+	t.Helper()
+	doc := crdt.New(crdt.WithClientID(1))
+	fragment := doc.GetXmlFragment("prosemirror")
+	doc.Transact(func(txn *crdt.Transaction) {
+		paragraph := crdt.NewYXmlElement("paragraph")
+		fragment.Insert(txn, 0, paragraph)
+		before, after := crdt.NewYXmlText(), crdt.NewYXmlText()
+		paragraph.InsertText(txn, 0, before)
+		paragraph.InsertElement(txn, 1, crdt.NewYXmlElement("hardbreak"))
+		paragraph.InsertText(txn, 2, after)
+		before.Insert(txn, 0, "a", nil)
+		after.Insert(txn, 0, "b", nil)
+	})
+	valid, err := ReadUnshared(fragment)
+	if err != nil {
+		t.Fatalf("the paragraph with a bare hardbreak does not read: %v", err)
+	}
+	if breaks := valid.Node().Children[0].Children; len(breaks) != 3 || breaks[1].Type != "hardbreak" {
+		t.Fatalf("the paragraph reads as\n%s\nwant a hardbreak between two texts", readerDump(valid.Node()))
+	}
 	return doc
 }
 
