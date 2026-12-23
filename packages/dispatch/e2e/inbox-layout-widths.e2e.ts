@@ -79,6 +79,7 @@ test("Inbox rows are 56 px tall at 390 px @phone @phone-only", async ({ page }) 
   await expectCompactRows(page, 390, 844);
 });
 
+// SLOW(>=2s): seed a blocking question, then measure the rendered row at seven widths.
 test("the compact Inbox fits its whole Blocking badge and timestamp without overlap", async ({
   page,
 }) => {
