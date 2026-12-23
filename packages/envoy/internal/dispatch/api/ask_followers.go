@@ -128,8 +128,6 @@ func (s *server) changeAskFollower(w http.ResponseWriter, r *http.Request, follo
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// A follower ID becomes one literal token in a direct subject. Warn before trimming,
-// while a lone carriage return is still visible.
 func followerPathSession(w http.ResponseWriter, r *http.Request, follow bool) (string, bool) {
 	sent := r.PathValue("session_id")
 	warnOfALoneCR(r, "session_id", sent)

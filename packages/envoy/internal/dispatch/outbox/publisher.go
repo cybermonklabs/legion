@@ -752,9 +752,9 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 	if event.failure != nil {
 		return d.backOff(result, event.pendingEvent, event.failureLog, event.failure)
 	}
-	for subject, reason := range event.directRefusals {
-		if event.refused[subject] != reason {
-			result.refused = append(result.refused, refusedDestination{subject: subject, err: reason})
+	for subject := range event.directRefusals {
+		if event.refused[subject] != invalidDirectSubject {
+			result.refused = append(result.refused, refusedDestination{subject: subject, err: invalidDirectSubject})
 		}
 	}
 	if len(result.refused) != 0 {
@@ -1191,7 +1191,7 @@ type destinations struct {
 	delivered      map[string]struct{}
 	mentions       mentionDeliveries
 	mentionPending bool
-	directRefusals map[string]string
+	directRefusals map[string]struct{}
 }
 
 func (d *destinations) add(subject, label, id string) {
@@ -1263,18 +1263,17 @@ func (d *destinations) addWorkingSession(sessionID, label, id string) {
 
 const invalidDirectSubject = "session ID is not one literal NATS subject token"
 
-func (d *destinations) addDirectSession(sessionID, label, id string, working bool) {
+func (d *destinations) addDirectSession(sessionID, label, id string, waitForLiveUnnamedMention bool) {
 	// A dot would put part of the ID in the subject's project slot.
 	if !bus.ValidSubjectToken(sessionID) {
 		if d.directRefusals == nil {
-			d.directRefusals = make(map[string]string)
+			d.directRefusals = make(map[string]struct{})
 		}
-		// This key is for the delivery audit only; no destination or mention action holds it.
-		d.directRefusals[contracts.AgentTopicPrefix+sessionID] = invalidDirectSubject
+		d.directRefusals[contracts.LegacyAgentSubject(sessionID)] = struct{}{}
 		return
 	}
 	subject := contracts.LegacyAgentSubject(sessionID)
-	hold := d.leftToMention(sessionID, subject, working)
+	hold := d.leftToMention(sessionID, subject, waitForLiveUnnamedMention)
 	if hold == copyLeftToTheMention {
 		return
 	}

@@ -191,9 +191,6 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 	}
 }
 
-// Follower paths keep their existing trims. A trimmed ID with interior whitespace cannot
-// name a direct subject. The warning still names the mounted route, not the request path.
-//
 //nolint:paralleltest // it swaps the default logger (identifierWarnings, logtest.SetDefault).
 func TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim(t *testing.T) {
 	logs := identifierWarnings(t)

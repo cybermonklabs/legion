@@ -1,22 +1,21 @@
-// Package sessiontopics keeps direct session subject construction behind the outbox's token check.
 package sessiontopics
 
 import (
 	"go/ast"
-	"go/constant"
 	"go/token"
 	"path/filepath"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
 const (
-	outbox    = "github.com/sjawhar/envoy/internal/dispatch/outbox"
-	contracts = "github.com/sjawhar/envoy/internal/contracts"
-	prefix    = "notifications.agent."
+	outbox        = report.ModulePath + "/internal/dispatch/outbox"
+	contractsPath = report.ModulePath + "/internal/contracts"
 )
 
 // Analyzer reports agent subject construction outside the guarded builder and the paths
@@ -65,7 +64,7 @@ func buildsAgentSubject(pass *analysis.Pass, node ast.Node) bool {
 	switch expr := node.(type) {
 	case *ast.Ident:
 		obj := pass.TypesInfo.Uses[expr]
-		return obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == contracts &&
+		return obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == contractsPath &&
 			(obj.Name() == "AgentSubject" || obj.Name() == "LegacyAgentSubject")
 	case *ast.BinaryExpr:
 		return expr.Op == token.ADD && constantStartsWithPrefix(pass, expr.X)
@@ -76,6 +75,6 @@ func buildsAgentSubject(pass *analysis.Pass, node ast.Node) bool {
 }
 
 func constantStartsWithPrefix(pass *analysis.Pass, expr ast.Expr) bool {
-	value := pass.TypesInfo.Types[expr].Value
-	return value != nil && value.Kind() == constant.String && strings.HasPrefix(constant.StringVal(value), prefix)
+	value, ok := astread.StringValue(pass, expr)
+	return ok && strings.HasPrefix(value, contracts.AgentTopicPrefix)
 }

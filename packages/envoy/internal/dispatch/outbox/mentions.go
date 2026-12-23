@@ -859,14 +859,8 @@ const (
 // that attempt's own lease and no longer; one past that lease leaves the copy to the fallback
 // pass, which reads the comment's attempts as they stand when it publishes the copy, by then
 // naming the session the sender pinned.
-//
-// Only a copy to a session the owner's work names waits for a live mention of a role
-// with no known holder (addWorkingSession). The comment's own followers and authors
-// might not be the eventual holder, so they receive their copies under the event's key.
-// Past the attempt's lease, its state applies to every session (resendingUnnamed):
-// the fallback pass owns each copy until the mention's send is decided.
-func (d *destinations) leftToMention(sessionID, subject string, working bool) copyHold {
-	return d.leftTo(d.mentions.holds(), sessionID, subject, working)
+func (d *destinations) leftToMention(sessionID, subject string, waitForLiveUnnamedMention bool) copyHold {
+	return d.leftTo(d.mentions.holds(), sessionID, subject, waitForLiveUnnamedMention)
 }
 
 type mentionAction struct {
@@ -1454,13 +1448,11 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 			release(held, 0)
 			continue
 		}
-		if sessionID, direct := strings.CutPrefix(held.destination, contracts.AgentTopicPrefix); direct {
-			if !bus.ValidSubjectToken(sessionID) {
-				deps.held.forget(held)
-				records = append(records, fallbackRecord{held: held, settled: true})
-				refused = append(refused, held.eventID)
-				continue
-			}
+		if sessionID, direct := strings.CutPrefix(held.destination, contracts.AgentTopicPrefix); direct && !bus.ValidSubjectToken(sessionID) {
+			deps.held.forget(held)
+			records = append(records, fallbackRecord{held: held, settled: true})
+			refused = append(refused, held.eventID)
+			continue
 		}
 		event, ok := events[held.eventID]
 		if !ok {
