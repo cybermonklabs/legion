@@ -3,6 +3,7 @@ package envoyload
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -83,9 +84,13 @@ func TestEachNativeStepRecordsItsCopyLagNATSCPUAndAPIRequests(t *testing.T) {
 			}
 		}
 		elapsed := float64(time.Since(before)) / float64(time.Millisecond)
-		_, lag := readStoredKinds(ctx, func(string) *nats.Conn { return conn }, nil, nil, sources)
+		_, lags := readStoredKinds(ctx, func(string) *nats.Conn { return conn }, nil, nil, sources)
+		lag := lags.summary()
 		if lag.Count != 2 || lag.P50MS == nil || lag.MaxMS == nil || *lag.P50MS < 1000 || *lag.P50MS > 1000+elapsed || *lag.MaxMS < 2000 || *lag.MaxMS > 2000+elapsed {
 			t.Errorf("the copy lag is %s, want 2 copies, one of 1 to %.0f ms and one of 2 to %.0f ms", workloadRaw(lag), 1000+elapsed, 2000+elapsed)
+		}
+		if len(lags) != 1 || len(lags["ses_lag"]) != 2 {
+			t.Errorf("the copy lags by session are %v, want both copies under ses_lag, whose mailbox holds them", lags)
 		}
 		validatesAs(t, "#/$defs/phase/properties/copy_lag", lag)
 	})
@@ -174,4 +179,71 @@ func TestEachNativeStepRecordsItsCopyLagNATSCPUAndAPIRequests(t *testing.T) {
 		}
 		validatesAs(t, "#/$defs/phase/properties/jetstream_api_requests", got)
 	})
+}
+
+// hotTestLedger gives each source, by its sequence, its eligible session contexts, <sid>/<ctx>.
+type hotTestLedger map[uint64][]string
+
+func (l hotTestLedger) EligibleRecipients(m StoredMessage) EligibleResult {
+	result := EligibleResult{ByKind: map[string]int{}}
+	for _, id := range l[m.StreamSeq] {
+		result.add(RecipientSession, id)
+	}
+	return result
+}
+
+// A window's hot recipient is the session its publication log offered the most copies, with its
+// offered copies a second and the copy lag and receipt latency of its own copies and deliveries.
+// In a 2-second window ses_hot is offered 4 copies, of sources 1 to 4, and receives only the first
+// two, 900 and 2500 ms after storage; ses_busy is offered 3, of sources 1 to 3, and receives each
+// in 10 ms, more receipts than ses_hot; and 100 quiet sessions are offered one copy each, of source
+// 5, received in 10 ms. The reading picks ses_hot, offered 2 copies a second, with its copies' lag
+// of 5, 7, 1200 and 1500 ms and its receipts' p99 of 2500 ms, where every recipient's is 900 ms.
+func TestAWindowsHotRecipientIsTheSessionOfferedTheMostCopies(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
+	var messages []StoredMessage
+	for seq := uint64(1); seq <= 5; seq++ {
+		messages = append(messages, StoredMessage{StreamSeq: seq, Subject: "notifications.team.hot", StoredAt: start.Add(time.Duration(seq) * 100 * time.Millisecond)})
+	}
+	frame := func(sid string, seq uint64, after time.Duration) FrameTranscript {
+		return FrameTranscript{SessionID: sid, Context: "c", StreamSeq: seq, ReceivedAt: messages[seq-1].StoredAt.Add(after)}
+	}
+	ledger := hotTestLedger{1: {"ses_hot/c", "ses_busy/c"}, 2: {"ses_hot/c", "ses_busy/c"}, 3: {"ses_hot/c", "ses_busy/c"}, 4: {"ses_hot/c"}}
+	frames := []FrameTranscript{frame("ses_hot", 1, 900*time.Millisecond), frame("ses_hot", 2, 2500*time.Millisecond)}
+	for seq := uint64(1); seq <= 3; seq++ {
+		frames = append(frames, frame("ses_busy", seq, 10*time.Millisecond))
+	}
+	for i := range 100 {
+		sid := fmt.Sprintf("ses_quiet_%03d", i)
+		ledger[5] = append(ledger[5], sid+"/c")
+		frames = append(frames, frame(sid, 5, 10*time.Millisecond))
+	}
+	lags := copyLags{"ses_hot": {1500, 5, 1200, 7}, "ses_busy": {3, 4, 5}}
+	got := readHotRecipient(messages, ledger, 2, lags, frames, nil)
+	want := &HotRecipient{SessionID: "ses_hot", OfferedCopiesPerS: 2,
+		CopyLag:        LatencySummary{Count: 4, P50MS: new(7.0), P99MS: new(1500.0), MaxMS: new(1500.0)},
+		ReceiptLatency: LatencySummary{Count: 2, P50MS: new(900.0), P99MS: new(2500.0), MaxMS: new(2500.0)}}
+	if !bytes.Equal(workloadRaw(got), workloadRaw(want)) {
+		t.Errorf("the hot recipient is %s, want %s", workloadRaw(got), workloadRaw(want))
+	}
+	validatesAs(t, "#/$defs/hot_recipient", got)
+}
+
+// Sessions offered as many copies tie, and the lower session id is the hot recipient whatever
+// order the ledger names them in; a window that offered no session a copy has none.
+func TestAHotRecipientTieGoesToTheLowerSessionID(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
+	messages := []StoredMessage{{StreamSeq: 1, StoredAt: start}, {StreamSeq: 2, StoredAt: start}}
+	ledger := hotTestLedger{1: {"ses_c/c", "ses_b/c", "ses_a/c"}, 2: {"ses_b/c", "ses_a/c"}}
+	// The readings go over a map of sessions, whose order differs from one to the next.
+	for range 20 {
+		if got := readHotRecipient(messages, ledger, 1, copyLags{}, nil, nil); got == nil || got.SessionID != "ses_a" || got.OfferedCopiesPerS != 2 {
+			t.Fatalf("the hot recipient of ses_a and ses_b, each offered 2 copies, is %s, want ses_a offered 2 a second", workloadRaw(got))
+		}
+	}
+	if got := readHotRecipient(messages, hotTestLedger{}, 1, copyLags{}, nil, nil); got != nil {
+		t.Errorf("a window that offered no session a copy has the hot recipient %s, want none", workloadRaw(got))
+	}
 }

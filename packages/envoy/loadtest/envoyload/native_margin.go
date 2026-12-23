@@ -112,9 +112,11 @@ func offeredCopies(messages []StoredMessage, e eligibility, partitions uint32, f
 	return copies
 }
 
-// storedCopy is one copy ENVOY_MAILBOXES stored: its session's partition, its source's sequence in
-// ENVOY_NOTIFICATIONS, when the stream stored it, and its stored size (storedSize).
+// storedCopy is one copy ENVOY_MAILBOXES stored: its session and the session's partition, its
+// source's sequence in ENVOY_NOTIFICATIONS, when the stream stored it, and its stored size
+// (storedSize).
 type storedCopy struct {
+	session   string
 	partition uint32
 	source    uint64
 	at        time.Time
@@ -143,8 +145,8 @@ func mailboxCopies(conn *nats.Conn, partitions uint32) func(ctx context.Context,
 			if err != nil {
 				return err
 			}
-			sid, _, _ := strings.Cut(strings.TrimPrefix(subject, native.SessionMailboxPrefix), ".")
-			copies = append(copies, storedCopy{partition: native.FanoutPartition(sid, partitions), source: source, at: at, bytes: size})
+			sid := mailboxSession(subject)
+			copies = append(copies, storedCopy{session: sid, partition: native.FanoutPartition(sid, partitions), source: source, at: at, bytes: size})
 			return nil
 		})
 		return copies, err
@@ -161,10 +163,10 @@ func mailboxCopies(conn *nats.Conn, partitions uint32) func(ctx context.Context,
 // under 90% of the copies it was offered. Bytes offered are copies times rung 0's mean stored copy
 // size, since a copy's stored size is fan-out's rebuild, not the driver's. Its window's steady
 // measures, read after the ladder's drain, are the copy lag of its window's sources, their receipt
-// latency, each replica's and each NATS server's container window, the JetStream API requests the
-// replicas' proxies read in it, and the sender latency, the answer times of the harness's publishes
-// answered in it (publishSpans); and fan-out's streams as their leaders answered STREAM.INFO, read
-// as its window ends.
+// latency, its hot recipient, each replica's and each NATS server's container window, the
+// JetStream API requests the replicas' proxies read in it, and the sender latency, the answer
+// times of the harness's publishes answered in it (publishSpans); and fan-out's streams as their
+// leaders answered STREAM.INFO, read as its window ends.
 type MarginRung struct {
 	Rung                 int                         `json:"rung"`
 	From                 time.Time                   `json:"window_from"`
@@ -183,6 +185,7 @@ type MarginRung struct {
 	DriverLimited        bool                        `json:"driver_limited"`
 	Behind               bool                        `json:"behind"`
 	CopyLag              *LatencySummary             `json:"copy_lag,omitempty"`
+	HotRecipient         *HotRecipient               `json:"hot_recipient,omitempty"`
 	ReceiptLatency       *LatencySummary             `json:"receipt_latency,omitempty"`
 	ReplicaWindows       map[string]ReplicaWindow    `json:"replica_windows,omitempty"`
 	NATSWindows          map[string]ReplicaWindow    `json:"nats_windows,omitempty"`
@@ -509,9 +512,11 @@ func (l *marginLadder) judge(counts StorageToReceiptSummary) {
 	l.record.Correctness = &c
 }
 
-// rungLags sets each rung's copy lag: each copy's stored time less its source's, over the copies of
-// the sources stored in the rung's window, read once, after the drain, from rung 0's window on.
-func (l *marginLadder) rungLags(ctx context.Context) error {
+// readRungs reads, once after the drain, each rung's copy lag, each copy's stored time less its
+// source's over the copies of the sources stored in its window, from rung 0's window on; the
+// storage-to-receipt time of those sources' deliveries against frames, the step's transcripts,
+// absent's contexts left out as the step's count leaves them; and its hot recipient.
+func (l *marginLadder) readRungs(ctx context.Context, frames []FrameTranscript, absent map[string]bool) error {
 	if len(l.record.Rungs) == 0 {
 		return nil
 	}
@@ -519,25 +524,29 @@ func (l *marginLadder) rungLags(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("raise_partition: the rungs' copy lag: %w", err)
 	}
+	var errs []error
 	for i := range l.record.Rungs {
 		r := &l.record.Rungs[i]
 		messages, err := l.log(ctx, r.From, r.To)
 		if err != nil {
-			return fmt.Errorf("raise_partition: rung %d's copy lag: %w", r.Rung, err)
+			errs = append(errs, fmt.Errorf("raise_partition: rung %d's sources: %w", r.Rung, err))
+			continue
 		}
 		sources := map[uint64]time.Time{}
 		for _, m := range messages {
 			sources[m.StreamSeq] = m.StoredAt
 		}
-		lags := []float64{}
+		lags := copyLags{}
 		for _, c := range copies {
 			if at, ok := sources[c.source]; ok {
-				lags = append(lags, float64(c.at.Sub(at))/float64(time.Millisecond))
+				lags[c.session] = append(lags[c.session], float64(c.at.Sub(at))/float64(time.Millisecond))
 			}
 		}
-		r.CopyLag = new(latencySummary(lags))
+		r.CopyLag = new(lags.summary())
+		r.ReceiptLatency = new(DeliveryAccounting{}.CountStorageToReceipt(messages, l.eligible, frames, absent).StorageToReceipt)
+		r.HotRecipient = readHotRecipient(messages, l.eligible, r.To.Sub(r.From).Seconds(), lags, frames, absent)
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // publishSpans gives each rung an empty publish summary and answers the spans that writeAnswers
@@ -685,23 +694,13 @@ func (w *loadWorkload) marginOf(phase EffectivePhase) *nativeMargin {
 
 // finishMargin reads, after the margin step's drain and settle, the whole ladder's correctness from
 // counts, the step's own over every source from rung 0's start, and each rung's window measures:
-// the copy lag and receipt latency of its window's sources, each replica's and NATS server's
-// container window, and its JetStream API requests, whose tallies close once the replicas' requests
-// are taken.
-func (w *loadWorkload) finishMargin(ctx context.Context, m *nativeMargin, counts StorageToReceiptSummary, accounting DeliveryAccounting, frames []FrameTranscript, absent map[string]bool, step int) error {
+// the copy lag, receipt latency and hot recipient of its window's sources, each replica's and NATS
+// server's container window, and its JetStream API requests, whose tallies close once the
+// replicas' requests are taken.
+func (w *loadWorkload) finishMargin(ctx context.Context, m *nativeMargin, counts StorageToReceiptSummary, frames []FrameTranscript, absent map[string]bool, step int) error {
 	l := m.ladder
 	l.judge(counts)
-	errs := []error{l.rungLags(ctx)}
-	accounting.OnLost = nil
-	for i := range l.record.Rungs {
-		r := &l.record.Rungs[i]
-		messages, err := l.log(ctx, r.From, r.To)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("raise_partition: rung %d's receipt latency: %w", r.Rung, err))
-			continue
-		}
-		r.ReceiptLatency = new(accounting.CountStorageToReceipt(messages, l.eligible, frames, absent).StorageToReceipt)
-	}
+	errs := []error{l.readRungs(ctx, frames, absent)}
 	for k, tally := range m.tallies {
 		requests := w.native.trace.closeTally(tally)
 		if k < len(l.record.Rungs) {

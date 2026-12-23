@@ -6,10 +6,12 @@ It must fail the copy lag subtest of TestEachNativeStepRecordsItsCopyLagNATSCPUA
 diff --git a/packages/envoy/loadtest/envoyload/native_kinds.go b/packages/envoy/loadtest/envoyload/native_kinds.go
 --- a/packages/envoy/loadtest/envoyload/native_kinds.go
 +++ b/packages/envoy/loadtest/envoyload/native_kinds.go
-@@ -332,5 +332,5 @@
+@@ -331,7 +331,7 @@ func readStoredKinds(ctx context.Context, conn func(stream string) *nats.Conn, f
+ 				return err
+ 			}
  			inside := from != nil && !at.Before(*from)
 -			if stream == native.MailboxStream && header.Get(native.HeaderMarker) == "" {
 +			if stream == native.MailboxStream {
  				seq, err := strconv.ParseUint(header.Get(native.HeaderSourceSeq), 10, 64)
  				if source, ok := sources[seq]; err == nil && ok {
- 					lags = append(lags, float64(at.Sub(source))/float64(time.Millisecond))
+ 					session := mailboxSession(subject)

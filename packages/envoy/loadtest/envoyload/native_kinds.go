@@ -300,13 +300,14 @@ func classifyStored(rows []storedKindRow, stream, subject string, header nats.He
 // stored at or after from, outside where before or where from is nil. burst holds the sequences of
 // the full-store burst's sources. A store whose read fails keeps its error and what it read before.
 // It also answers the copy lag of the copies in ENVOY_MAILBOXES whose source sources holds, with
-// the source's stored time: each copy's stored time less its source's.
-func readStoredKinds(ctx context.Context, conn func(stream string) *nats.Conn, from *time.Time, burst map[uint64]bool, sources map[uint64]time.Time) (StoredKinds, LatencySummary) {
+// the source's stored time: each copy's stored time less its source's, by the session whose
+// mailbox holds the copy.
+func readStoredKinds(ctx context.Context, conn func(stream string) *nats.Conn, from *time.Time, burst map[uint64]bool, sources map[uint64]time.Time) (StoredKinds, copyLags) {
 	ctx, cancel := context.WithTimeout(ctx, storedKindsReadBound)
 	defer cancel()
 	rows := storedKindRows()
 	read := StoredKinds{FullStoreFrom: from, Stores: []StoredKindStore{}, Kinds: []StoredKind{}}
-	lags := []float64{}
+	lags := copyLags{}
 	type rowKind struct {
 		row  int
 		kind string
@@ -333,7 +334,8 @@ func readStoredKinds(ctx context.Context, conn func(stream string) *nats.Conn, f
 			if stream == native.MailboxStream && header.Get(native.HeaderMarker) == "" {
 				seq, err := strconv.ParseUint(header.Get(native.HeaderSourceSeq), 10, 64)
 				if source, ok := sources[seq]; err == nil && ok {
-					lags = append(lags, float64(at.Sub(source))/float64(time.Millisecond))
+					session := mailboxSession(subject)
+					lags[session] = append(lags[session], float64(at.Sub(source))/float64(time.Millisecond))
 				}
 			}
 			split := &store.NoKind
@@ -358,7 +360,7 @@ func readStoredKinds(ctx context.Context, conn func(stream string) *nats.Conn, f
 		}
 		read.Stores = append(read.Stores, store)
 	}
-	return read, latencySummary(lags)
+	return read, lags
 }
 
 // readKinds is a native step's stored kinds, read once its measures are collected, so the read
@@ -366,7 +368,7 @@ func readStoredKinds(ctx context.Context, conn func(stream string) *nats.Conn, f
 // window with their stored times. fill is the step's fill_mailboxes event, nil where it made none:
 // its step, begun at started, is the run's full-store phase, and its burst's sources are kept for
 // the reads of the steps after it.
-func (n *nativeWorkload) readKinds(ctx context.Context, fill *nativeFill, started time.Time, sources map[uint64]time.Time) (*StoredKinds, LatencySummary) {
+func (n *nativeWorkload) readKinds(ctx context.Context, fill *nativeFill, started time.Time, sources map[uint64]time.Time) (*StoredKinds, copyLags) {
 	if fill != nil {
 		if n.fullStoreFrom == nil {
 			from := started
@@ -379,8 +381,95 @@ func (n *nativeWorkload) readKinds(ctx context.Context, fill *nativeFill, starte
 			n.burst[seq] = true
 		}
 	}
-	read, lag := readStoredKinds(ctx, n.storeConnection, n.fullStoreFrom, n.burst, sources)
-	return &read, lag
+	read, lags := readStoredKinds(ctx, n.storeConnection, n.fullStoreFrom, n.burst, sources)
+	return &read, lags
+}
+
+// copyLags is each copy's lag, its stored time less its source's, in milliseconds, by the session
+// whose mailbox holds it.
+type copyLags map[string][]float64
+
+// summary is the lag of every copy, whichever session's.
+func (c copyLags) summary() LatencySummary {
+	var all []float64
+	for _, lags := range c {
+		all = append(all, lags...)
+	}
+	return latencySummary(all)
+}
+
+// HotRecipient is a window's hot recipient, delivery spec v63's "Hot recipient": the session the
+// window's publication log offered the most copies, the lower session id where sessions tie; the
+// copies a second it was offered; the lag of its copies of the window's sources; and the
+// storage-to-receipt time of its deliveries to its healthy contexts, those not absent.
+type HotRecipient struct {
+	SessionID         string         `json:"session_id"`
+	OfferedCopiesPerS float64        `json:"offered_copies_per_s"`
+	CopyLag           LatencySummary `json:"copy_lag"`
+	ReceiptLatency    LatencySummary `json:"receipt_latency"`
+}
+
+// readHotRecipient reads the hot recipient of a window secs seconds long from messages, the
+// publication log's sources stored in it, whose recipients ledger gives; lags, the copy lag of
+// their copies by session; and frames, the transcripts, absent's contexts left out as the step's
+// count leaves them. It is nil where the window offered no session a copy, or has no length.
+func readHotRecipient(messages []StoredMessage, ledger eligibility, secs float64, lags copyLags, frames []FrameTranscript, absent map[string]bool) *HotRecipient {
+	if secs <= 0 {
+		return nil
+	}
+	offered := map[string]int{}
+	for _, m := range messages {
+		for _, r := range ledger.EligibleRecipients(m).Recipients {
+			if sid, ok := recipientSession(r); ok {
+				offered[sid]++
+			}
+		}
+	}
+	hot, most := "", 0
+	for sid, n := range offered {
+		if n > most || n == most && sid < hot {
+			hot, most = sid, n
+		}
+	}
+	if most == 0 {
+		return nil
+	}
+	receipts := DeliveryAccounting{}.CountStorageToReceipt(messages, sessionRecipients{ledger, hot}, frames, absent)
+	return &HotRecipient{SessionID: hot, OfferedCopiesPerS: float64(most) / secs,
+		CopyLag: latencySummary(slices.Clone(lags[hot])), ReceiptLatency: receipts.StorageToReceipt}
+}
+
+// recipientSession is the session of a session recipient, whose id is the session's, or on the
+// native path its context's, <sid>/<ctx>, and whether r is one.
+func recipientSession(r Recipient) (string, bool) {
+	sid, _, _ := strings.Cut(r.ID, "/")
+	return sid, r.Kind == RecipientSession
+}
+
+// sessionRecipients is ledger cut to one session: each message's eligible recipients that are that
+// session's contexts.
+type sessionRecipients struct {
+	ledger  eligibility
+	session string
+}
+
+func (s sessionRecipients) EligibleRecipients(m StoredMessage) EligibleResult {
+	result := s.ledger.EligibleRecipients(m)
+	result.Recipients = slices.DeleteFunc(slices.Clone(result.Recipients), func(r Recipient) bool {
+		sid, ok := recipientSession(r)
+		return !ok || sid != s.session
+	})
+	return result
+}
+
+// mailboxSession is the session whose mailbox subject is, "" for a mailbox of no session.
+func mailboxSession(subject string) string {
+	rest, ok := strings.CutPrefix(subject, native.SessionMailboxPrefix)
+	if !ok {
+		return ""
+	}
+	sid, _, _ := strings.Cut(rest, ".")
+	return sid
 }
 
 // readStoredStore reads store.Stream through conn with a headers-only ordered consumer of

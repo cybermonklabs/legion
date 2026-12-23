@@ -6,7 +6,7 @@ It must fail TestEachRungsPublishHoldsTheSenderAnswersOfItsOwnWindow:
 diff --git a/packages/envoy/loadtest/envoyload/native_margin.go b/packages/envoy/loadtest/envoyload/native_margin.go
 --- a/packages/envoy/loadtest/envoyload/native_margin.go
 +++ b/packages/envoy/loadtest/envoyload/native_margin.go
-@@ -543,13 +543,7 @@ func (l *marginLadder) rungLags(ctx context.Context) error {
+@@ -552,13 +552,7 @@ func (l *marginLadder) readRungs(ctx context.Context, frames []FrameTranscript,
  // publishSpans gives each rung an empty publish summary and answers the spans that writeAnswers
  // fills them from: each rung's measured window.
  func (l *marginLadder) publishSpans() []answerSpan {
