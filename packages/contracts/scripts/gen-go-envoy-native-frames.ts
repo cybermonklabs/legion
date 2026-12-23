@@ -20,8 +20,10 @@ import {
   ENVOY_CONTEXT_PART_ANSWER_MAX_BYTES,
   ENVOY_CONTEXT_PART_KINDS,
   ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES,
+  ENVOY_CONTEXT_READ_FENCE_KEY_TOKEN,
   ENVOY_CONTEXT_REFUSAL_MAX_BYTES,
   ENVOY_CONTEXT_REFUSALS,
+  ENVOY_CONTEXT_SLOT_KEY_TOKEN,
   ENVOY_CONTEXT_STAGED_KEY_TOKEN,
   ENVOY_CONTEXT_SYNC_KEY,
   ENVOY_CONTEXT_SYNC_KEY_SUBJECT,
@@ -44,7 +46,6 @@ import {
 } from "../src/envoy-native-digest";
 import {
   CATCHUP_GAP_KINDS,
-  CATCHUP_ITEM_GAP_KINDS,
   ENVOY_MAILBOXES_STREAM,
   FANOUT_COPY_HEADER_BASE_BYTES,
   FANOUT_COPY_TTL,
@@ -92,9 +93,11 @@ import {
   ROLE_GAP_KINDS,
   ROLE_PREDECESSOR_HEADER,
   ROLE_SERVICE_FRAME_HEADER_MAX_BYTES,
+  ROLE_SERVICE_FRAME_MAX_BYTES,
   SESSION_CONTEXTS_HEADER,
   SESSION_CONTEXTS_MAX_IDS,
   SESSION_CONTEXTS_SEPARATOR,
+  SESSION_FRAME_GAP_KINDS,
   SESSION_GAP_KINDS,
   SESSION_SERVICE_FRAME_HEADER_BASE_BYTES,
   SOURCE_SEQ_HEADER,
@@ -146,7 +149,7 @@ const GAP_KINDS = [
     ...SESSION_GAP_KINDS,
     ...ROLE_GAP_KINDS,
     ...CATCHUP_GAP_KINDS,
-    ...CATCHUP_ITEM_GAP_KINDS,
+    ...SESSION_FRAME_GAP_KINDS,
   ]),
 ];
 
@@ -272,7 +275,7 @@ ${wordList("receiptRefusals", "ReceiptRefusal", ROLE_RECEIPT_REFUSALS)}
 )
 
 ${constBlock(
-  "// The bounds of the native wire, each derived in src/envoy-native-frames.ts. SubjectMaxBytes is\n// SUBJECT_MAX_BYTES of src/subject.ts, the longest subject the bus publishes on.\n// NatsMaxControlLineBytes is nats-server's default max_control_line, the longest protocol line it\n// takes from a client, NatsSizeFieldMaxDigits the widest size field of a PUB or HPUB line it reads,\n// and NatsSubscriptionIDMaxDigits the widest subscription id of a SUB line: inputs of\n// NativeSessionIDMaxBytes, each with its source in src/subject.ts. The largest fan-out copy header\n// and the largest service frame of a session copy are functions of the context cap\n// (FanoutCopyHeaderMaxBytes, ServiceFrameHeaderMaxBytes), of which FanoutCopyHeaderBaseBytes and\n// SessionServiceFrameHeaderBaseBytes are every line but Envoy-Session-Contexts.\n// NotificationsSourceLimitMinBytes is the least source limit every budget takes: a sourced head of\n// 83,154 bytes under its 4,608-byte header block, its subject not counted.",
+  "// The bounds of the native wire, each derived in src/envoy-native-frames.ts. SubjectMaxBytes is\n// SUBJECT_MAX_BYTES of src/subject.ts, the longest subject the bus publishes on.\n// NatsMaxControlLineBytes is nats-server's default max_control_line, the longest protocol line it\n// takes from a client, NatsSizeFieldMaxDigits the widest size field of a PUB or HPUB line it reads,\n// and NatsSubscriptionIDMaxDigits the widest subscription id of a SUB line: inputs of\n// NativeSessionIDMaxBytes, each with its source in src/subject.ts. The largest fan-out copy header\n// and the largest service frame of a session copy are functions of the context cap\n// (FanoutCopyHeaderMaxBytes, ServiceFrameHeaderMaxBytes), of which FanoutCopyHeaderBaseBytes and\n// SessionServiceFrameHeaderBaseBytes are every line but Envoy-Session-Contexts.\n// NotificationsSourceLimitMinBytes is the least source limit every budget takes: a sourced head of\n// 83,154 bytes under its 4,608-byte header block, its subject not counted.\n// RoleServiceFrameMaxBytes is the largest role service frame with its wire overhead, the least\n// byte bound of an ordered role catch-up request.",
   [
     ["SubjectMaxBytes", SUBJECT_MAX_BYTES],
     ["NatsMaxControlLineBytes", NATS_MAX_CONTROL_LINE_BYTES],
@@ -288,6 +291,7 @@ ${constBlock(
     ["RepublishHeaderGrowthBytes", REPUBLISH_HEADER_GROWTH_BYTES],
     ["SessionServiceFrameHeaderBaseBytes", SESSION_SERVICE_FRAME_HEADER_BASE_BYTES],
     ["RoleServiceFrameHeaderMaxBytes", ROLE_SERVICE_FRAME_HEADER_MAX_BYTES],
+    ["RoleServiceFrameMaxBytes", ROLE_SERVICE_FRAME_MAX_BYTES],
     ["StoredReadItemFixedMaxBytes", STORED_READ_ITEM_FIXED_MAX_BYTES],
     ["StoredReadPageMetadataMaxBytes", STORED_READ_PAGE_METADATA_MAX_BYTES],
     ["StoredReadPageMaxItems", STORED_READ_PAGE_MAX_ITEMS],
@@ -302,11 +306,13 @@ ${constBlock("// The words of a role receipt answer (receipt.go).", [
   ...words("ReceiptRefusal", ROLE_RECEIPT_REFUSALS),
 ])}
 ${constBlock(
-  "// The keys of a context's records in envoy_context_records, the domain tags of a context's ckey,\n// of the topic digest and of a binding's history, and the version every form of the context\n// operation carries (context_records.go).",
+  "// The keys of a context's records in envoy_context_records and of a session's slot and read\n// fence there, the domain tags of a context's ckey, of the topic digest and of a binding's\n// history, and the version every form of the context operation carries (context_records.go).",
   [
     ["ContextHeadKeyToken", ENVOY_CONTEXT_HEAD_KEY_TOKEN],
     ["ContextSyncKey", ENVOY_CONTEXT_SYNC_KEY],
     ["ContextSyncKeySubject", ENVOY_CONTEXT_SYNC_KEY_SUBJECT],
+    ["ContextSlotKeyToken", ENVOY_CONTEXT_SLOT_KEY_TOKEN],
+    ["ContextReadFenceKeyToken", ENVOY_CONTEXT_READ_FENCE_KEY_TOKEN],
     ["ContextTopicKeyToken", ENVOY_CONTEXT_TOPIC_KEY_TOKEN],
     ["ContextAuthorityKeyToken", ENVOY_CONTEXT_AUTHORITY_KEY_TOKEN],
     ["ContextStagedKeyToken", ENVOY_CONTEXT_STAGED_KEY_TOKEN],

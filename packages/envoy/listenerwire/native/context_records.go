@@ -10,11 +10,13 @@ import (
 	"time"
 )
 
-// The keys of a session context's records in the envoy_context_records bucket, the topic digest
-// that names a topic's text, the history digest a challenge's binding names, and the codecs of the
-// session's context operation: the commit answer with its watermark, the challenge answer with its
-// binding and the binding's retirement pair, and the part request, the manifest, the part answer
-// and the refusal answer of a change in parts.
+// The keys of a session context's records in the envoy_context_records bucket, and of the session's
+// slot and read fence there, the topic digest that names a topic's text, the history digest a
+// challenge's binding names, and the codecs of the session's context operation: the commit answer
+// with its watermark, the challenge answer with its binding and the binding's retirement pair, and
+// the part request, the manifest, the part answer and the refusal answer of a change in parts. The
+// slot key and the read-fence key each start with a token of their own, so the head source's
+// filters, h.*.* and h.sync, take neither.
 // They are the twins of packages/contracts' src/envoy-native-context-records.ts, and
 // fixtures/envoy-native/context-records.json holds both languages to the same keys and bytes. The
 // values these keys hold, and their maxima, are the catch-up service's contracts, and none is read
@@ -68,6 +70,24 @@ func ContextCkey(sid, ctx string) (string, error) {
 // full, since the source's subject transform copies its tokens to the head subject.
 func ContextHeadKey(sid, ctx string) (string, error) {
 	return underContext(ContextHeadKeyToken+".", sid, ctx)
+}
+
+// ContextSlotKey is a session's slot key, s.<sid>.
+func ContextSlotKey(sid string) (string, error) {
+	return underSession(ContextSlotKeyToken, sid)
+}
+
+// ContextReadFenceKey is a session's read-fence key, r.<sid>.
+func ContextReadFenceKey(sid string) (string, error) {
+	return underSession(ContextReadFenceKeyToken, sid)
+}
+
+// underSession is a key of one session in envoy_context_records: its token and the session id.
+func underSession(token, sid string) (string, error) {
+	if err := checkNativeSessionID(sid); err != nil {
+		return "", err
+	}
+	return token + "." + sid, nil
 }
 
 // ContextTopicKey is the key of one topic's text, <ckey>.topic.<topic>, where topic is the topic's
@@ -130,6 +150,19 @@ func ContextHeadKeySubject(sid, ctx string) (string, error) {
 	return keySubject(ContextRecordsBucket, key, err)
 }
 
+// ContextSlotKeySubject is the subject of a session's slot key, $KV.envoy_context_records.s.<sid>.
+func ContextSlotKeySubject(sid string) (string, error) {
+	key, err := ContextSlotKey(sid)
+	return keySubject(ContextRecordsBucket, key, err)
+}
+
+// ContextReadFenceKeySubject is the subject of a session's read-fence key,
+// $KV.envoy_context_records.r.<sid>.
+func ContextReadFenceKeySubject(sid string) (string, error) {
+	key, err := ContextReadFenceKey(sid)
+	return keySubject(ContextRecordsBucket, key, err)
+}
+
 // ContextTopicKeySubject is the subject of a topic text's key (ContextTopicKey), 161 bytes.
 func ContextTopicKeySubject(sid, ctx, topic string) (string, error) {
 	key, err := ContextTopicKey(sid, ctx, topic)
@@ -153,8 +186,8 @@ func (r *recordReader) contextChange() string {
 	return r.matching("change", isRandomID, "32 lowercase hexadecimal characters")
 }
 
-// landedSeq reads the sequence of a record that landed in a stream, which is at least 1.
-func (r *recordReader) landedSeq(key string) uint64 {
+// recordSeq reads the sequence of a record in a stream, which is at least 1.
+func (r *recordReader) recordSeq(key string) uint64 {
 	seq := r.integer(key, JSONSequenceMax)
 	if r.failed() == nil && seq == 0 {
 		r.fail("%s is not a whole number from 1 to %d", key, uint64(JSONSequenceMax))
@@ -178,10 +211,11 @@ type ContextWatermark struct {
 	At  time.Time
 }
 
-// ContextCommitAnswer is the answer to a change once its commit has landed: the change, the
-// sequence its record landed at in ENVOY_NOTIFICATIONS, which is its cut, the registration in
-// force's registration_seq and registration_stream as its confirmation names them, and the
-// registration's watermark. Each sequence of a landed record is at least 1.
+// ContextCommitAnswer is the answer to a committed change: the change; Seq, which is its cut, the
+// sequence of the change's own record in ENVOY_NOTIFICATIONS, or for a registration its resolved
+// pair's sequence; that resolved pair, the pair ResolveRegistration returns for the registration
+// in force, as RegistrationSeq and RegistrationStream; and the registration's watermark. Seq and
+// RegistrationSeq are each at least 1.
 type ContextCommitAnswer struct {
 	Change             string
 	Seq                uint64
@@ -267,16 +301,16 @@ func EncodeContextCommitAnswer(a ContextCommitAnswer) ([]byte, error) {
 	return raw, nil
 }
 
-// DecodeContextCommitAnswer reads a commit answer. A sequence of a landed record, seq and
-// registration_seq, is at least 1; the watermark's seq, a mailbox tail, may be 0.
+// DecodeContextCommitAnswer reads a commit answer. Its seq and registration_seq, each a sequence of
+// a record in ENVOY_NOTIFICATIONS, are at least 1; the watermark's seq, a mailbox tail, may be 0.
 func DecodeContextCommitAnswer(raw []byte) (ContextCommitAnswer, error) {
 	r := readRecord("context commit answer", raw, ContextCommitAnswerMaxBytes)
 	r.keys([]string{"v", "change", "seq", "registration_seq", "registration_stream", "watermark"})
 	r.version(ContextChangeVersion)
 	a := ContextCommitAnswer{
 		Change:             r.contextChange(),
-		Seq:                r.landedSeq("seq"),
-		RegistrationSeq:    r.landedSeq("registration_seq"),
+		Seq:                r.recordSeq("seq"),
+		RegistrationSeq:    r.recordSeq("registration_seq"),
 		RegistrationStream: r.matching("registration_stream", isDigestHex, "64 lowercase hexadecimal characters"),
 	}
 	a.Watermark = nestedPiece(r, "watermark", DecodeContextWatermark)

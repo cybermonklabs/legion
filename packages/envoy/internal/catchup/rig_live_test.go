@@ -585,7 +585,7 @@ func (c *client) read(msg *natsgo.Msg) delivery {
 		answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupCatchupAnswer](msg.Data)
 		return delivery{msg: msg, requestID: requestID, answer: answer, err: err}
 	}
-	frame, err := native.DecodeFrame(msg.Header)
+	frame, err := native.DecodeFrame(msg.Header, msg.Data)
 	return delivery{msg: msg, frame: frame, err: err}
 }
 
