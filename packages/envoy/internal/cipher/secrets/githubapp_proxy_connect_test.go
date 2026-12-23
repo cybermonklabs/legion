@@ -54,8 +54,6 @@ func TestATokenRequestWhoseProxyRefusedItsTunnelIsSentAgain(t *testing.T) {
 					http.Error(w, "not a CONNECT", http.StatusMethodNotAllowed)
 					return
 				}
-				// The first tunnel carries the installations listing; the second, the token
-				// request's, is refused before anything reaches GitHub.
 				if tunnels.Add(1) == 2 {
 					refused.Add(1)
 					w.WriteHeader(http.StatusBadGateway)

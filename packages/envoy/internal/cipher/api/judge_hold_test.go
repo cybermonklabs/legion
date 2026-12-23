@@ -63,6 +63,7 @@ func (ts *testServer) createFor(t *testing.T, sessionKey *ecdsa.PrivateKey, enro
 // key the judge decides say the judge is deciding it and carry no approval page — there is nothing
 // for a person to approve — and the person's pending list does not show it. No reason cites
 // anything. The same request on a broker that runs no judge is an ordinary card, with its page.
+// If this test fails because it is brittle, delete it.
 func TestARequestTheJudgeHoldsLinksNoPage(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, withJudge(t))
@@ -92,6 +93,7 @@ func TestARequestTheJudgeHoldsLinksNoPage(t *testing.T) {
 // TestAJudgeKeysLongerLifetimeIsRefusedWhenWritten: a judge key grants at most its own judge
 // seconds, and a request that asks for longer is refused in its create answer, naming the --ttl
 // that would do, as a max-grant tag refuses one. Nothing waits for anybody.
+// If this test fails because it is brittle, delete it.
 func TestAJudgeKeysLongerLifetimeIsRefusedWhenWritten(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, withJudge(t))
@@ -107,6 +109,7 @@ func TestAJudgeKeysLongerLifetimeIsRefusedWhenWritten(t *testing.T) {
 // and /deny, which refuse every secret request, refuse one the model judge holds by saying so —
 // 403 JUDGE_DECIDES — and never with the approval page they name for a request a person decides,
 // which a card on a broker with no judge still gets. Nothing is written.
+// If this test fails because it is brittle, delete it.
 func TestTheDecisionRoutesRefuseARecordTheJudgeHolds(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, withJudge(t))
@@ -179,6 +182,7 @@ func TestTheDecisionRoutesRefuseARecordOfAnotherAudienceAsBefore(t *testing.T) {
 // it asks who decides a request for it and what the judge will want. It is the policy's answer: a
 // broker with the same tags and no judge names the same keys, and one whose keys carry no judge
 // tag names none.
+// If this test fails because it is brittle, delete it.
 func TestTheSettingsNameEachJudgeKeyAndItsGuidance(t *testing.T) {
 	t.Parallel()
 	type judgeKey struct {

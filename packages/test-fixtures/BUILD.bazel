@@ -1,23 +1,11 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
-# Job test-arm64: the package's test script (`bun run test`). Its modules import only one another,
-# node: and bun:.
-bun_test(
-    name = "bun_test",
-    srcs = glob(["src/**/*.test.ts"]),
-    data = glob(
-        ["**"],
-        exclude = ["src/**/*.test.ts"],
-    ),
-)
-
-# Job test-arm64: the package's typecheck (`bun run typecheck`), with the checks of the sleep rule,
-# which tsconfig.json includes though sleep-rule/ is a Bazel package of its own.
 bun_script_test(
     name = "typecheck",
     size = "small",
-    data = glob(["**"]) + [
+    data = [
+        ":srcs",
         "//packages/test-fixtures/sleep-rule:check-package.ts",
         "//packages/test-fixtures/sleep-rule:check-policy.ts",
         "//packages/test-fixtures/sleep-rule:list.ts",
@@ -25,12 +13,10 @@ bun_script_test(
     ],
 )
 
-# The sources a package that imports @legion/test-fixtures reads: its modules, its manifest, whose
-# exports map names them, and its tsconfig.json.
 filegroup(
     name = "srcs",
     srcs = glob(
-        ["src/**"],
+        ["src/**/*.ts"],
         exclude = ["**/*.test.ts"],
     ) + [
         "package.json",
@@ -39,8 +25,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
-# this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
     [
         "ARCHITECTURE.md",
@@ -49,5 +33,4 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()

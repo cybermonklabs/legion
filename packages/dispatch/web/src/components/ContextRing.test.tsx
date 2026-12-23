@@ -5,7 +5,6 @@ import { useState } from "react";
 
 import { ContextRing, type ContextUsage, contextShare } from "./ContextRing";
 
-/** The ring as its host drives it: the host owns the panel, as the footer row does. */
 function Host({ usage }: { usage: ContextUsage | undefined }) {
   const [open, setOpen] = useState(false);
   return <ContextRing onOpenChange={setOpen} open={open} usage={usage} />;
@@ -47,7 +46,6 @@ describe("the context ring", () => {
       expect(ring.getAttribute("aria-expanded")).toBe("true");
       expect(panel.textContent).toContain("68,000 of 200,000 tokens · 34%");
       expect(panel.textContent).toContain("When it is nearly full the session drops its oldest");
-      // Nothing in the panel drives the session: no compaction control, no other press.
       expect(panel.querySelectorAll("button, input, select, a")).toHaveLength(0);
     } finally {
       view.unmount();
@@ -75,7 +73,6 @@ describe("the context ring", () => {
   test("a newer figure moves the ring and the open panel where they stand, and an open panel with no figure says so", () => {
     const view = render(<ContextRing onOpenChange={() => {}} open={true} usage={undefined} />);
     try {
-      // The reader opened the panel, so it stays open with no figure, and draws none.
       expect(screen.getByTestId("agent-context-share").textContent).toBe("No reading");
       expect(screen.queryByText(/%/)).toBeNull();
       expect(screen.getByRole("dialog").textContent).toContain(
@@ -116,7 +113,6 @@ describe("the context ring", () => {
       view.unmount();
     }
 
-    // The window below the threshold keeps the plain wording: 79 percent is not nearly full.
     const filling = render(<Host usage={{ contextWindow: 200_000, tokens: 158_000 }} />);
     try {
       await user.click(screen.getByRole("button", { name: "Context window, 79 percent used" }));

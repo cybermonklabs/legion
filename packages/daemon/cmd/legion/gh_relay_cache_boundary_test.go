@@ -580,13 +580,17 @@ func TestACompleteAnswerIsStoredAfterGhHangsUp(t *testing.T) {
 				if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 					t.Fatal(err)
 				}
+				waiting := make(chan struct{})
+				cache.finalizeContext = func(parent context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+					ctx, cancel := context.WithTimeout(parent, bound)
+					return &ghLockWaitContext{Context: ctx, waiting: waiting}, cancel
+				}
 				go func() {
 					defer close(stored)
 					capture.store()
 				}()
-				time.Sleep(200 * time.Millisecond)
+				testwait.Receive(t, "the store to wait for the held cache lock", waiting)
 				hangUp() // gh read the last byte and closed its connection while the store waited
-				time.Sleep(200 * time.Millisecond)
 				_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
 			} else {
 				hangUp() // gh read the last byte and closed its connection before the store began

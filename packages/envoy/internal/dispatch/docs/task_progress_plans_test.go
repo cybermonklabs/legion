@@ -25,32 +25,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// loopMark marks the context of a loop whose statements a loopTracer keeps.
 type loopMark struct{}
 
-// explainingMark marks the context of a statement a loopTracer sends itself, which it neither
-// keeps nor explains.
 type explainingMark struct{}
 
-// loopStatement is one statement a loopTracer kept: its SQL and the arguments it was sent with.
 type loopStatement struct {
 	sql  string
 	args []any
 }
 
-// explainedStatement is a statement a loopTracer explained: its SQL and its plan as it ran.
 type explainedStatement struct {
 	sql  string
 	plan explainedPlan
 }
 
-// loopTracer is a pgx tracer that keeps each statement whose context carries loopMark, with its
-// arguments, in the order they started; and, once armed, first runs `explain (analyze, buffers)` of
-// each such statement on the connection that is about to send it, inside a savepoint it rolls back
-// where that connection is in a transaction, or in a transaction it rolls back where it is not. So
-// each plan reads exactly the state the statement then runs on, the rows its own transaction wrote
-// and deleted included, and leaves nothing of its own behind. It skips the statements of control,
-// those that open and end a transaction.
 type loopTracer struct {
 	control map[string]bool
 	armed   atomic.Bool
@@ -91,28 +79,18 @@ func (l *loopTracer) statements() []loopStatement {
 	return slices.Clone(l.sent)
 }
 
-// since answers what the tracer explained from the first'th statement it explained on, and the
-// failures of its explains.
 func (l *loopTracer) since(first int) ([]explainedStatement, []error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.explained[first:]), slices.Clone(l.failures)
 }
 
-// count is how many statements the tracer has explained.
 func (l *loopTracer) count() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return len(l.explained)
 }
 
-// explainOn runs statement under `explain (analyze, buffers, format json)` on conn, with the
-// arguments it is about to be sent with, inside a savepoint it rolls back where conn is in a
-// transaction, or in a transaction it rolls back where conn is in none, so the statement runs as it
-// is about to and nothing of it stays. The explain runs with no statement_timeout: the loop's bound
-// is for the loop's statements, and a server slower than it for the explain alone would fail the
-// test on the tracer. The rollback restores the transaction's own statement_timeout for the
-// statement the loop then sends (TestTheTracersExplainIsNotBoundByTheLoopsStatementTimeout).
 func explainOn(ctx context.Context, conn *pgx.Conn, statement loopStatement) (explainedPlan, error) {
 	open, undo := "savepoint loop_explain; set local statement_timeout = 0", "rollback to savepoint loop_explain; release savepoint loop_explain"
 	switch conn.PgConn().TxStatus() {
@@ -143,9 +121,6 @@ func explainOn(ctx context.Context, conn *pgx.Conn, statement loopStatement) (ex
 	return plan, nil
 }
 
-// rowsRead is how many rows of table every scan of it in the plan examined as it ran, each scan's
-// rows answered and removed by its filter and its recheck, over every loop of it, and the scans
-// that read them by their node types.
 func (p explainedPlan) rowsRead(table string) (rows float64, scans []string) {
 	p.hasNode(func(node planNode) bool {
 		if node.RelationName == table && strings.HasSuffix(node.NodeType, "Scan") {
@@ -157,7 +132,6 @@ func (p explainedPlan) rowsRead(table string) (rows float64, scans []string) {
 	return rows, scans
 }
 
-// relationsRead is every relation a node that ran at least once scanned.
 func (p explainedPlan) relationsRead() []string {
 	var relations []string
 	p.hasNode(func(node planNode) bool {
@@ -170,9 +144,6 @@ func (p explainedPlan) relationsRead() []string {
 	return relations
 }
 
-// planNode is a node of a plan as `explain (format json)` writes it, with what `analyze` adds:
-// the rows it answered and its loops, and the rows its filter and its recheck removed, each an
-// average over its loops.
 type planNode struct {
 	NodeType                  string     `json:"Node Type"`
 	RelationName              string     `json:"Relation Name"`
@@ -184,13 +155,11 @@ type planNode struct {
 	Plans                     []planNode `json:"Plans"`
 }
 
-// explainedPlan is the plan of one statement, as its nodes and as the text explain wrote.
 type explainedPlan struct {
 	text string
 	root planNode
 }
 
-// hasNode is whether a node of the plan holds.
 func (p explainedPlan) hasNode(holds func(planNode) bool) bool {
 	nodes := []planNode{p.root}
 	for len(nodes) > 0 {
@@ -203,7 +172,6 @@ func (p explainedPlan) hasNode(holds func(planNode) bool) bool {
 	return false
 }
 
-// scansIndex is whether the plan reads rows through index.
 func (p explainedPlan) scansIndex(index string) bool {
 	return p.hasNode(func(node planNode) bool {
 		switch node.NodeType {
@@ -214,18 +182,10 @@ func (p explainedPlan) scansIndex(index string) bool {
 	})
 }
 
-// scansTable is whether the plan reads the whole of table.
 func (p explainedPlan) scansTable(table string) bool {
 	return p.hasNode(func(node planNode) bool { return node.NodeType == "Seq Scan" && node.RelationName == table })
 }
 
-// explainPage runs statement, with the arguments it was sent with, prepared and under `explain
-// (analyze, format json)`, in a transaction of database's pool that it rolls back, under
-// plan_cache_mode mode and each of settings: force_custom_plan plans it for those arguments,
-// force_generic_plan for no value, as a prepared statement may run from its sixth call on. EXPLAIN
-// EXECUTE takes its EXECUTE arguments as SQL expressions, not as bind parameters of the outer
-// statement, so they are written in as literals. The prepared statement outlives the transaction,
-// so it is deallocated before the rollback.
 func explainPage(t *testing.T, database *store.Store, mode string, statement loopStatement, settings ...string) explainedPlan {
 	t.Helper()
 	ctx := context.Background()
