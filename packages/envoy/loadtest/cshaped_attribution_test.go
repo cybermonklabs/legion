@@ -1949,3 +1949,153 @@ echo "infra-7290-cshaped-h14-attribution-try$n cpu: run 16 16;"
 		}
 	}
 }
+
+func TestCshapedAttributionReuseHistories(t *testing.T) {
+	row := "with recursive subjects as (select $1::text as key) select key from subjects"
+	list := cshapedTestList(t, row, "select 1")
+	t0 := time.Date(2026, 12, 22, 21, 0, 0, 0, time.UTC)
+	line := func(ms, pid int, db, kind, text string) string {
+		return cshapedPgLog(t0.Add(time.Duration(ms)*time.Millisecond), pid, db, "LOG", "duration: 0.100 ms  "+kind+" same: "+text)
+	}
+	var log cshapedStatementLog
+	log.reuse = &cshapedReuseLog{}
+	first := line(1, 7, "live", "parse", row) + line(2, 7, "live", "bind", row) +
+		strings.Replace(line(3, 7, "live", "execute", row), "execute same:", "execute same/C_1:", 1) + line(12, 7, "live", "bind", row) +
+		strings.Replace(line(13, 7, "live", "execute", row), "execute same:", "execute same/C_2:", 1) + line(14, 7, "base_a", "bind", row) +
+		line(15, 8, "live", "bind", row) + line(16, 7, "live", "parse", row) +
+		line(17, 7, "live", "bind", row) + line(18, 7, "live", "execute", row) +
+		line(19, 7, "live", "parse", "select 1") + line(20, 7, "live", "bind", row)
+	if err := log.read(strings.NewReader(first), "P1", cshapedTestDBNames(), list); err != nil {
+		t.Fatal(err)
+	}
+	if err := log.read(strings.NewReader(line(114, 7, "live", "bind", row)), "P2", cshapedTestDBNames(), list); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range log.reuse.events {
+		h := log.reuse.histories[e.history]
+		got = append(got, fmt.Sprintf("%s/%s/%d/%s/%d/%s/%s/%d", h.log, h.db, h.pid, h.name, h.epoch, h.coverage, e.kind, e.position))
+	}
+	want := []string{
+		"P1/live/7/same/1/observed_parse/parse/0",
+		"P1/live/7/same/1/observed_parse/bind/1",
+		"P1/live/7/same/1/observed_parse/execute/1",
+		"P1/live/7/same/1/observed_parse/bind/2",
+		"P1/live/7/same/1/observed_parse/execute/2",
+		"P1/base_a/7/same/6/left_censored/bind/1",
+		"P1/live/8/same/7/left_censored/bind/1",
+		"P1/live/7/same/8/observed_parse/parse/0",
+		"P1/live/7/same/8/observed_parse/bind/1",
+		"P1/live/7/same/8/observed_parse/execute/1",
+		"P1/live/7/same/12/unknown/bind/1",
+		"P2/live/7/same/1/left_censored/bind/1",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("histories:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	r := cshapedTestRead("judged", "live", t0.Add(10*time.Millisecond), 3)
+	r.read = cshapedRead{Issue: "PRJC-1", Form: "noform", Pair: 0, Side: "head"}
+	assigned := cshapedAssignSteps([]*cshapedAttribRead{r}, log.Steps)
+	a := cshapedAttribution{reads: []*cshapedAttribRead{r}, assigned: assigned}
+	var events, reads strings.Builder
+	if err := a.writeReuse(&events, &reads, log.reuse); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(events.String(), "\t2\tjudged\t") || !strings.Contains(events.String(), "\tunassigned\t") {
+		t.Fatalf("reuse positions must include the bind outside the window: %s", events.String())
+	}
+	if !strings.Contains(reads.String(), "\tmatched\t1\t") {
+		t.Fatalf("one judged row bind must match: %s", reads.String())
+	}
+	if !strings.Contains(events.String(), "\tsame/C_1\n") || !strings.Contains(events.String(), "\tsame/C_2\n") {
+		t.Fatalf("raw execute names must retain their portals: %s", events.String())
+	}
+}
+
+func TestCshapedAttributionReuseCoverage(t *testing.T) {
+	row := "with recursive subjects as (select $1::text as key) select key from subjects"
+	list := cshapedTestList(t, row)
+	t0 := time.Date(2026, 12, 22, 21, 0, 0, 0, time.UTC)
+	body := cshapedPgLog(t0.Add(12*time.Millisecond), 7, "live", "LOG", "duration: 0.100 ms  bind same: "+row) +
+		cshapedPgLog(t0.Add(13*time.Millisecond), 8, "live", "LOG", "duration: 0.100 ms  bind same: "+row)
+	log := cshapedStatementLog{reuse: &cshapedReuseLog{}}
+	if err := log.read(strings.NewReader(body), "P1", cshapedTestDBNames(), list); err != nil {
+		t.Fatal(err)
+	}
+	ambiguous := cshapedTestRead("two", "live", t0.Add(10*time.Millisecond), 5)
+	missing := cshapedTestRead("none", "live", t0.Add(30*time.Millisecond), 5)
+	rs := []*cshapedAttribRead{ambiguous, missing}
+	a := cshapedAttribution{reads: rs, assigned: cshapedAssignSteps(rs, log.Steps)}
+	var events, reads strings.Builder
+	if err := a.writeReuse(&events, &reads, log.reuse); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(reads.String(), "\tambiguous\t2\t"); n != 2 {
+		t.Fatalf("two candidate binds must remain ambiguous, got %d: %s", n, reads.String())
+	}
+	if n := strings.Count(reads.String(), "\tmissing\t0\t"); n != 1 {
+		t.Fatalf("one missing read must stay missing, got %d: %s", n, reads.String())
+	}
+	log = cshapedStatementLog{reuse: &cshapedReuseLog{}}
+	err := log.read(&cshapedReuseBrokenReader{body: strings.NewReader(body)}, "broken", cshapedTestDBNames(), list)
+	if err == nil || !strings.Contains(err.Error(), "raw stream failed") {
+		t.Fatalf("raw stream error was not retained: %v", err)
+	}
+}
+
+type cshapedReuseBrokenReader struct{ body *strings.Reader }
+
+func (r *cshapedReuseBrokenReader) Read(p []byte) (int, error) {
+	if r.body.Len() == 0 {
+		return 0, fmt.Errorf("raw stream failed")
+	}
+	return r.body.Read(p)
+}
+
+func TestCshapedAttributionReuseFile(t *testing.T) {
+	plan := cshapedAttribTestPlan(t, 7290, 1)
+	args, dir := cshapedAttribFiles(t, cshapedAttribSynth{plan: plan, judged: func(cshapedAttribRow) int { return 30000 }})
+	run := func(extra ...string) (string, []byte, []byte) {
+		var out strings.Builder
+		all := append(slices.Clone(args), "-out", dir+"/judge.json", "-reads-table", dir+"/judge.tsv")
+		if err := cshapedAttributionMain(append(all, extra...), &out); err != nil {
+			t.Fatal(err)
+		}
+		js, err := os.ReadFile(dir + "/judge.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		table, err := os.ReadFile(dir + "/judge.tsv")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.String(), js, table
+	}
+	out, js, table := run()
+	out2, js2, table2 := run("-reuse-prefix", dir+"/reuse")
+	if out != out2 || !bytes.Equal(js, js2) || !bytes.Equal(table, table2) {
+		t.Fatal("reuse diagnostic changed judge output")
+	}
+	data, err := os.ReadFile(dir + "/reuse-reads.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(data), "\tmissing\t0\t"); n != 360 {
+		t.Fatalf("missing row-bind coverage = %d, want 360", n)
+	}
+	var bad strings.Builder
+	err = cshapedAttributionMain(append(slices.Clone(args), "-reuse-prefix", dir+"/absent/reuse"), &bad)
+	if err == nil || bad.Len() != 0 {
+		t.Fatalf("unwritable diagnostic: error %v, printed %d bytes", err, bad.Len())
+	}
+	if fixture := os.Getenv("CSHAPED_REUSE_FIXTURE"); fixture != "" {
+		var events strings.Builder
+		all := append(slices.Clone(args), "-reuse-prefix", fixture+"/reuse")
+		if err := cshapedAttributionMain(all, &events); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(fixture+"/fixture.out", []byte(events.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

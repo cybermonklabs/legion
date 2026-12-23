@@ -255,6 +255,7 @@ type cshapedStatementLog struct {
 	Steps  []cshapedStep
 	Loops  []cshapedLoopStep
 	Parsed map[string]int // the logged steps of each database
+	reuse  *cshapedReuseLog
 }
 
 // cshapedReadStatementLog reads one Postgres log written with log_line_prefix '%m [%p] %d %e ' into
@@ -278,6 +279,10 @@ func (s *cshapedStatementLog) read(r io.Reader, name string, dbs map[string]bool
 		count, write bool
 	}
 	open := map[backend]*tx{}
+	var prepared map[cshapedReuseKey]cshapedReuseState
+	if s.reuse != nil {
+		prepared = map[cshapedReuseKey]cshapedReuseState{}
+	}
 	flush := func(key backend) {
 		if t := open[key]; t != nil && (t.count || t.write) {
 			for _, step := range t.steps {
@@ -322,6 +327,10 @@ func (s *cshapedStatementLog) read(r io.Reader, name string, dbs map[string]bool
 		step := cshapedLoopStep{Log: name, Line: headLine, DB: db, Pid: pid, Kind: kind, StartUs: started, DurUs: dur, Text: text, step: len(s.Steps)}
 		s.Steps = append(s.Steps, cshapedStep{DB: db, Pid: pid, StartUs: started, DurUs: dur, Text: i, Kind: cshapedStepKinds[kind],
 			Exec: kind == "execute" || kind == "statement", Row: listed && strings.HasPrefix(text, cshapedIssueRowStatementStart)})
+		if s.reuse != nil {
+			preparedName := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(m[0], "duration: "+m[1]+" ms  "+kind), ": "))
+			s.reuse.add(prepared, name, headLine, db, pid, preparedName, cshapedStepKinds[kind], text, i, len(s.Steps)-1, at.UnixMicro(), started, dur)
+		}
 		if utf8.RuneCountInString(text) > 120 {
 			step.Text = string([]rune(text)[:120]) + "…"
 		}
@@ -1506,6 +1515,7 @@ func cshapedAttributionMain(args []string, stdout io.Writer) error {
 	out := fs.String("out", "", "where the judgement is written as JSON")
 	perText := fs.String("per-text", "", "where each read's steps by text and step kind are written (tab-separated)")
 	readsTable := fs.String("reads-table", "", "where the per-read table is written (tab-separated)")
+	reusePrefix := fs.String("reuse-prefix", "", "write separate row-event and read-coverage TSV files at this prefix")
 	var logs []string
 	fs.Func("pg-log", "a Postgres log of either instance with its statements logged (give each)", func(s string) error {
 		logs = append(logs, s)
@@ -1549,6 +1559,9 @@ func cshapedAttributionMain(args []string, stdout io.Writer) error {
 		return errors.New("the four databases need four names: a step's database names its instance")
 	}
 	var log cshapedStatementLog
+	if *reusePrefix != "" {
+		log.reuse = &cshapedReuseLog{}
+	}
 	for _, path := range logs {
 		f, err := os.Open(path)
 		if err != nil {
@@ -1587,6 +1600,22 @@ func cshapedAttributionMain(args []string, stdout io.Writer) error {
 	}
 	if *perText != "" {
 		if err := create(*perText, func(w io.Writer) error { return a.writeTexts(w, log.Steps) }); err != nil {
+			return err
+		}
+	}
+	if *reusePrefix != "" {
+		events, err := os.Create(*reusePrefix + "-events.tsv")
+		if err != nil {
+			return err
+		}
+		reads, err := os.Create(*reusePrefix + "-reads.tsv")
+		if err != nil {
+			events.Close()
+			return err
+		}
+		err = a.writeReuse(events, reads, log.reuse)
+		err = errors.Join(err, events.Close(), reads.Close())
+		if err != nil {
 			return err
 		}
 	}
@@ -1688,4 +1717,184 @@ func runCshapedStatementList(args []string) error {
 func cshapedSha256(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
+}
+
+type cshapedReuseKey struct {
+	log, db string
+	pid     int
+	name    string
+}
+
+type cshapedReuseState struct {
+	epoch   int
+	history int
+	text    int
+}
+
+type cshapedReuseHistory struct {
+	log, db, name, coverage string
+	pid, epoch, parseLine   int
+	parseUs                 int64
+	binds                   int
+}
+
+type cshapedReuseEvent struct {
+	history, step, line, position, text int
+	kind                                string
+	rawName                             string
+	endUs, startUs, durUs               int64
+}
+
+type cshapedReuseLog struct {
+	histories []cshapedReuseHistory
+	events    []cshapedReuseEvent
+}
+
+func (s *cshapedReuseLog) add(states map[cshapedReuseKey]cshapedReuseState, log string, line int, db string, pid int,
+	name, kind, text string, textIndex, step int, endUs, startUs, durUs int64,
+) {
+	rawName := name
+	if kind == "bind" || kind == "execute" {
+		name, _, _ = strings.Cut(name, "/")
+	}
+	key := cshapedReuseKey{log, db, pid, name}
+	state, exists := states[key]
+	row := strings.HasPrefix(text, cshapedIssueRowStatementStart)
+	if kind == "statement" {
+		// A simple-query message destroys the unnamed prepared statement without a Parse record.
+		unnamed := cshapedReuseKey{log, db, pid, "<unnamed>"}
+		if old, ok := states[unnamed]; ok {
+			old.history, old.text = -1, -1
+			states[unnamed] = old
+		}
+		if row {
+			s.histories = append(s.histories, cshapedReuseHistory{log: log, db: db, pid: pid, name: "<simple>", coverage: "unknown"})
+			s.events = append(s.events, cshapedReuseEvent{history: len(s.histories) - 1, step: step, line: line, text: textIndex, kind: kind, rawName: strings.Clone(rawName), endUs: endUs, startUs: startUs, durUs: durUs})
+		}
+		return
+	}
+	if kind == "parse" {
+		name = strings.Clone(name)
+		key.name = name
+		state.epoch = line
+		state.history, state.text = -1, -1
+		states[key] = state
+		if !row {
+			return
+		}
+	}
+	if !row {
+		return
+	}
+	if state.history >= 0 && exists {
+		name = s.histories[state.history].name
+	}
+	coverage := "observed_parse"
+	newHistory := kind == "parse"
+	if !newHistory && (!exists || state.history < 0 || state.text != textIndex) {
+		coverage = "unknown"
+		if !exists {
+			coverage = "left_censored"
+		}
+		state.epoch = line
+		newHistory = true
+	}
+	if newHistory {
+		if kind != "parse" {
+			name = strings.Clone(name)
+		}
+		key.name = name
+		h := cshapedReuseHistory{log: log, db: db, pid: pid, name: name, epoch: state.epoch, coverage: coverage}
+		if kind == "parse" {
+			h.parseLine, h.parseUs = line, endUs
+		}
+		s.histories = append(s.histories, h)
+		state.history, state.text = len(s.histories)-1, textIndex
+		states[key] = state
+	}
+	h := &s.histories[state.history]
+	position := 0
+	if kind == "bind" {
+		h.binds++
+	}
+	if kind == "bind" || kind == "execute" {
+		position = h.binds
+	}
+	s.events = append(s.events, cshapedReuseEvent{history: state.history, step: step, line: line, position: position, text: textIndex,
+		kind: kind, rawName: strings.Clone(rawName), endUs: endUs, startUs: startUs, durUs: durUs})
+}
+
+func (a cshapedAttribution) writeReuse(events, reads io.Writer, log *cshapedReuseLog) error {
+	type context struct {
+		set, assignment, side, binary string
+		block, pair                   int
+		kept                          bool
+	}
+	contexts := map[*cshapedAttribRead]context{}
+	for _, set := range a.Sets {
+		for _, pair := range set.Pairs {
+			for side, rs := range [][]*cshapedAttribRead{pair.First, pair.Second} {
+				binary := "base"
+				if side == 0 && pair.Assignment != cshapedAssignBB {
+					binary = "head"
+				}
+				for _, r := range rs {
+					contexts[r] = context{set: set.key(), assignment: pair.Assignment, side: []string{"first", "second"}[side],
+						binary: binary, block: pair.Block, pair: pair.Pair, kept: pair.Lost == "" && set.Blocks[pair.Block].Dropped == ""}
+				}
+			}
+		}
+	}
+	for _, r := range a.reads {
+		if _, ok := contexts[r]; !ok {
+			contexts[r] = context{set: r.read.Issue + "|" + r.read.Form, side: r.read.Side, pair: r.read.Pair}
+		}
+	}
+	byRead := map[*cshapedAttribRead][]int{}
+	for i, e := range log.events {
+		if r := a.assigned[e.step]; r != nil && e.kind == "bind" {
+			byRead[r] = append(byRead[r], i)
+		}
+	}
+	bw := bufio.NewWriter(events)
+	fmt.Fprintln(bw, "log_instance\tdb\tpid\tprepared_name\tepoch\tparse_coverage\tparse_line\tparse_end_us\tline\tend_us\tstart_us\tkind\ttext\tdur_us\tobserved_bind_position\tassignment_status\tua\tset\tassignment\tblock\tpair\tside\tbinary\tread_ok\tblock_kept\traw_prepared_name")
+	for _, e := range log.events {
+		h := log.histories[e.history]
+		position := strconv.Itoa(e.position)
+		if e.position == 0 {
+			position = "unknown"
+		}
+		prefix := fmt.Sprintf("%s\t%s\t%d\t%s\t%d\t%s\t%d\t%d\t%d\t%d\t%d\t%s\t%d\t%d\t%s",
+			h.log, h.db, h.pid, h.name, h.epoch, h.coverage, h.parseLine, h.parseUs, e.line, e.endUs, e.startUs, e.kind, e.text+1, e.durUs, position)
+		if r := a.assigned[e.step]; r != nil {
+			c := contexts[r]
+			fmt.Fprintf(bw, "%s\tjudged\t%s\t%s\t%s\t%d\t%d\t%s\t%s\t%t\t%t\t%s\n",
+				prefix, r.UA, c.set, c.assignment, c.block, c.pair, c.side, c.binary, r.ok(), c.kept, e.rawName)
+		} else {
+			fmt.Fprintf(bw, "%s\tunassigned\t-\t-\t-\t-\t-\t-\t-\t-\t-\t%s\n", prefix, e.rawName)
+		}
+	}
+	rw := bufio.NewWriter(reads)
+	fmt.Fprintln(rw, "set\tassignment\tblock\tpair\tside\tbinary\tdb\tinstance\tua\tread_ok\tblock_kept\tbind_match\trow_binds\tlog_instance\tpid\tprepared_name\tepoch\tparse_coverage\tobserved_bind_position")
+	for _, r := range a.reads {
+		c := contexts[r]
+		matches := byRead[r]
+		status := "ambiguous"
+		if len(matches) == 0 {
+			status = "missing"
+		} else if len(matches) == 1 {
+			status = "matched"
+		}
+		prefix := fmt.Sprintf("%s\t%s\t%d\t%d\t%s\t%s\t%s\t%s\t%s\t%t\t%t\t%s\t%d",
+			c.set, c.assignment, c.block, c.pair, c.side, c.binary, r.db, r.instance, r.UA, r.ok(), c.kept, status, len(matches))
+		if len(matches) == 0 {
+			fmt.Fprintf(rw, "%s\t-\t-\t-\t-\tunknown\tunknown\n", prefix)
+		}
+		for _, i := range matches {
+			e := log.events[i]
+			h := log.histories[e.history]
+			fmt.Fprintf(rw, "%s\t%s\t%d\t%s\t%d\t%s\t%d\n", prefix, h.log, h.pid, h.name, h.epoch, h.coverage, e.position)
+		}
+	}
+	return errors.Join(bw.Flush(), rw.Flush())
 }
