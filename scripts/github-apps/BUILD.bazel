@@ -1,10 +1,9 @@
 load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
-# Job test-arm64: the GitHub App registration script's lint (`bunx biome check --error-on-warnings
-# --diagnostic-level=warn --max-diagnostics=none scripts/github-apps` from the root).
 bun_script_test(
     name = "lint",
+    size = "small",
     command = [
         "bun",
         "x",
@@ -19,10 +18,9 @@ bun_script_test(
     directory = "",
 )
 
-# Job test-arm64: the GitHub App registration script's typecheck (`bunx tsc --noEmit -p
-# scripts/github-apps` from the root).
 bun_script_test(
     name = "typecheck",
+    size = "small",
     command = [
         "bun",
         "x",
@@ -35,5 +33,4 @@ bun_script_test(
     directory = "",
 )
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()

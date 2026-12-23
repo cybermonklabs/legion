@@ -1,4 +1,4 @@
-"""Fetch the Debian additions to an OCI base from the same lock as the host tools."""
+"""Fetch the locked Debian additions to an OCI base."""
 
 load("@rules_distroless//apt:defs.bzl", "dpkg_status")
 load("@rules_distroless//distroless:defs.bzl", "cacerts")
@@ -12,7 +12,7 @@ _ARCHES = {
 
 
 def _debian_image_debs_impl(ctx):
-    locked = json.decode(ctx.read(ctx.attr.lock))["packages"][ctx.attr.package][ctx.attr.arch]
+    locked = json.decode(ctx.read(ctx.attr.lock))[ctx.attr.arch]
     data = []
     controls = []
     ca = None
@@ -31,7 +31,7 @@ def _debian_image_debs_impl(ctx):
         if name == "ca-certificates":
             ca = data[-1]
     if ca == None:
-        fail("%s %s: ca-certificates is missing from the image lock" % (ctx.attr.package, ctx.attr.arch))
+        fail("%s %s: ca-certificates is missing from the image lock" % (ctx.attr.lock, ctx.attr.arch))
     ctx.file("BUILD.bazel", "\n".join([
         'package(default_visibility = ["//visibility:public"])',
         'filegroup(name = "data", srcs = %s)' % repr(data),
@@ -44,8 +44,7 @@ debian_image_debs = repository_rule(
     implementation = _debian_image_debs_impl,
     attrs = {
         "arch": attr.string(mandatory = True, values = _ARCHES.keys()),
-        "lock": attr.label(default = "//bazel/deb:packages.lock.json", allow_single_file = True),
-        "package": attr.string(mandatory = True),
+        "lock": attr.label(allow_single_file = True, mandatory = True),
     },
 )
 

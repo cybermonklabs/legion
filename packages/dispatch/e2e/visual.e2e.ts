@@ -9,12 +9,10 @@
  *  greps the tag and `visual` inverts it (e2e/playwright.config.ts), so each row runs under
  *  exactly one project and each project writes into its own `__screenshots__` directory.
  *
- *  WHERE IT RUNS. Inside the pinned Playwright image, started by `e2e/visual-run.sh`, and
- *  nowhere else: a baseline a person takes and a baseline CI compares must be the same
- *  rendering, and a host's browser build, fonts and GPU stack are not the image's. Both projects
- *  are declared in every run all the same (e2e/playwright.config.ts says why), so a plain
- *  `bun run e2e`, which passes no `--project`, reaches these rows - and every one of them skips
- *  itself, because `DISPATCH_E2E_VISUAL_SEED` is unset outside that container.
+ *  WHERE IT RUNS. `//packages/dispatch:e2e_visual` uses Chromium and fonts that Bazel extracts
+ *  from the pinned Playwright image. `e2e/visual-run.sh` runs that image manually. Both provide the
+ *  shared seed; a plain `bun run e2e` selects these rows but does not provide that seed,
+ *  so the rows skip themselves.
  *
  *  WHAT IT MAY IMPORT. Nothing that reaches `./psql`: not `./seed`, not `./review-seed`, not
  *  `./delivery-seed`. The image carries no `psql` binary. `e2e/visual-seed.ts` runs on the host
@@ -77,8 +75,7 @@
  *    never reaches, so the rail's Inbox entry is masked (the mask list below says what was
  *    measured).
  *
- *  @stack real it compares a page against a committed baseline inside the pinned Playwright image,
- *  which is its own pair of projects
+ *  @stack real it compares a page against a committed baseline with pinned Chromium and fonts
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -125,14 +122,12 @@ const TOUCH_SCREENS = 8;
  *  below says why it is painted and not masked). */
 const TIME_PAINT = fileURLToPath(new URL("./visual-time.css", import.meta.url));
 
-/** The JSON `e2e/visual-seed.ts` wrote on the host. Unset says this run is not the containerised
- *  one, which is every run but `e2e/visual-run.sh`'s. */
+/** The JSON `e2e/visual-seed.ts` wrote before Playwright started. */
 const seedPath = process.env.DISPATCH_E2E_VISUAL_SEED;
 
 const SKIP_REASON =
-  "This layer compares baselines, which are only the same rendering inside the pinned " +
-  "Playwright image: run `e2e/visual-run.sh` from packages/dispatch, which " +
-  "seeds on the host and takes every shot in that container. DISPATCH_E2E_VISUAL_SEED is unset.";
+  "Run `bazel test //packages/dispatch:e2e_visual` or `e2e/visual-run.sh` from " +
+  "packages/dispatch to supply the pinned browser and shared seed.";
 
 // The live registry, put back after Playwright's own `globalSetup` cleared it. The host's seed
 // runs before Playwright starts (`e2e/visual-run.sh`), and `e2e/global-setup.ts:198` resets the
@@ -358,8 +353,7 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
         //
         // So the honest picture is drift 7 < bound 20 < nearest measured real change 79: a
         // factor of 3.95, not the 22,572 the canvas alone suggests. A token drawn over less
-        // than about 20 pixels of a page is outside this gate, and the kept row of
-        // `e2e/theme.stub.e2e.ts` is what binds an element to its swatch there.
+        // than about 20 pixels of a page is outside this gate.
         //
         // Eleven sources of difference were measured on the way here and nine removed rather
         // than tolerated - two races in the seeded corpus, a reconcile tick jittered across

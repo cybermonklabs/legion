@@ -38,8 +38,6 @@ import (
 func TestARowFromBeforeTheIssuerColumnKeepsItsFirstIssuer(t *testing.T) {
 	t.Parallel()
 	const (
-		// oldLogin's credential and its pod's enrollment stand for rows a broker from before
-		// migration 0058 wrote; newLogin's credential is one this broker made.
 		oldLogin = "system:serviceaccount:legion-system:legion-daemon-old"
 		newLogin = "system:serviceaccount:legion-system:legion-daemon-new"
 		podUID   = "pod-of-the-old-login"
@@ -50,13 +48,10 @@ func TestARowFromBeforeTheIssuerColumnKeepsItsFirstIssuer(t *testing.T) {
 	a, b := oidctest.New(t), oidctest.New(t)
 	aKey := a.PublishKey(t, "a-key")
 	b.PublishKey(t, "b-key")
-	// env is the broker's environment with BROKER_K8S_OIDC_ISSUER set to issuers and each login's
-	// entry naming no issuer.
 	env := func(issuers string) []string {
 		return namedIssuersEnv(t, databaseURL, issuers,
 			"BROKER_SERVICE_LOGINS="+namedService+"="+oldLogin+" "+namedService+"="+newLogin)
 	}
-	// stop asks broker to stop and fails t unless it exits cleanly.
 	stop := func(broker *brokerProcess) {
 		t.Helper()
 		broker.Terminate(t)
@@ -65,8 +60,6 @@ func TestARowFromBeforeTheIssuerColumnKeepsItsFirstIssuer(t *testing.T) {
 		}
 	}
 
-	// The old rows: written by this broker, and then made to record no issuer, as a broker from
-	// before migration 0058 writes them.
 	broker := startBroker(t, brokerOptions{Binary: binary, Env: env(bothIssuers(a, b))})
 	client := namedClient{t: t, base: "http://" + broker.Addr}
 	got, old := client.tokenLogin(clusterToken(t, a, aKey, oldLogin, ""), proofKey(t))
@@ -94,8 +87,6 @@ func TestARowFromBeforeTheIssuerColumnKeepsItsFirstIssuer(t *testing.T) {
 		googleID, uuid.NewString(), google.MachineSubject(google.Identity{Account: "fleet@example-project.iam.gserviceaccount.com"}, "machine-key")); err != nil {
 		t.Fatalf("insert a Google machine's credential: %v", err)
 	}
-	// recordsIssuers runs a subtest for each row, failing it unless the row records A's URL, or none
-	// for the Google machine's credential.
 	recordsIssuers := func(prefix string) {
 		t.Helper()
 		for _, row := range []struct {
