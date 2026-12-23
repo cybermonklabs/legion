@@ -1,0 +1,403 @@
+package e2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+)
+
+const a40MiB = 1 << 20
+
+// This witness is added by the worker's Go overlay, not by a CI test target.
+func TestActiveLoadMemory(t *testing.T) {
+	m := mode(os.Getenv("A40_MODE"))
+	n, tokens, toolBytes := a40Int(t, "A40_TURNS"), a40Int(t, "A40_TOKENS"), a40Int(t, "A40_TOOL_BYTES")
+	if m != together && m != apart || toolBytes%65536 != 0 || toolBytes > 10*a40MiB {
+		t.Fatal("invalid A40 workload")
+	}
+	model := &a40Model{toolBytes: toolBytes}
+	for i := range model.stages {
+		model.stages[i] = a40Stage{seen: make(chan a40Request, n), release: make(chan struct{})}
+	}
+	server := httptest.NewServer(model)
+	t.Cleanup(server.Close)
+	r := newConfiguredRig(t, m, rigOptions{memoryTest: true, memorySpan: 12 * time.Minute,
+		wrapModel: func(string) string { return server.URL }})
+	toolDir, probeDir := r.mkdir("work/a40"), r.mkdir("home/a40-probe")
+	r.file("work/a40/chunk", a40Text(65536, 0))
+	r.file("work/a40/write.sh", `set -eu
+slot=$1
+blocks=$2
+IFS= read -r -d '' chunk < a40/chunk || true
+printf '%s' "$chunk"
+touch "a40/ready-$slot"
+until test -f a40/release; do sleep .05; done
+for ((i=1; i<blocks; i++)); do
+  printf '%s' "$chunk"
+  if ((i%4 == 0)); then sleep .04; fi
+done
+`)
+	phase := func(name string) { r.file("home/a40-probe/phase", name) }
+	phase("idle")
+	for _, role := range r.roles() {
+		switch role {
+		case "run", "driver":
+			// Use deployment lease timings, not the crash rig's 3-second lease.
+			args := append(r.args(role), "--lease", sessionlog.DefaultLease.String(), "--renew", "5s", "--stop", "20s")
+			p := r.spawnCommand(role, r.workDir, args)
+			if role == "run" {
+				r.waitListening(p, r.gatewayAddr)
+			}
+		default:
+			r.start(role)
+		}
+	}
+	c := r.dial()
+	conn, err := pgxConnect(r.ctx, r.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(r.ctx)
+	sids := make([]uuid.UUID, n)
+	actor, err := event.ParseActor(rigOwnerActor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Vary the excerpts by position. Each session starts with 12 persisted non-waking inputs
+	// containing test logs, code and prose, not one sparse string or base64 padding.
+	for i := range sids {
+		sid, err := c.open(r.workDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sids[i] = sid
+		for j := range 12 {
+			end := (j + 1) * 4 * tokens / 12
+			start := j * 4 * tokens / 12
+			body := event.Input{DeliveryID: fmt.Sprintf("excerpt-%d", j), Source: event.SourceACP,
+				Items: []event.Item{event.Text(event.RoleUser, a40Text(end-start, j))}}
+			ev, err := event.New(event.KindInput, event.AuthorGateway, body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, dup, err := r.log.AppendInput(r.ctx, sid, actor, ev, sessionlog.AppendOpts{}); err != nil || dup {
+				t.Fatalf("seed %v: duplicate %v, %v", sid, dup, err)
+			}
+		}
+	}
+	// Let the production idle sampler settle; never request a GC or heap release.
+	a40Wait(r.ctx, t, 11*time.Second)
+	phase("first-stream")
+	pending := make([]*pending, n)
+	for i, sid := range sids {
+		pending[i] = c.prompt(sid, fmt.Sprintf("A40-turn-%d: Inspect the build log and report the failure.", i), "run-load")
+	}
+	a40Await(t, r.ctx, &model.stages[0], n, 4*tokens, true)
+	a40Profile(t, r, probeDir, "first-stream")
+	phase("tool-output")
+	close(model.stages[0].release)
+	a40Poll(t, r.ctx, "all tool calls writing output", func() bool {
+		entries, err := filepath.Glob(filepath.Join(toolDir, "ready-*"))
+		return err == nil && len(entries) == n
+	})
+	// Sample during the output burst (not just while the tool is waiting): the first
+	// chunk has been written in every call, and the rest starts at the same gate.
+	r.file("work/a40/release", "")
+	a40Wait(r.ctx, t, 400*time.Millisecond)
+	a40Profile(t, r, probeDir, "tool-output")
+	a40Await(t, r.ctx, &model.stages[1], n, 4*tokens, true)
+	phase("second-stream")
+	a40Profile(t, r, probeDir, "second-stream")
+	for _, sid := range sids {
+		actorCall[legionacp.Committed](t, c, legionacp.MethodCompact, legionacp.CompactParams{
+			SessionID: sid.String(), Method: string(event.MethodSoft), DeliveryID: "load-compact"})
+	}
+	phase("soft-compaction")
+	close(model.stages[1].release)
+	a40Await(t, r.ctx, &model.stages[2], n, 0, false)
+	a40Profile(t, r, probeDir, "soft-compaction")
+	close(model.stages[2].release)
+	for i, p := range pending {
+		end, err := p.end(time.Until(a40Deadline(r.ctx)))
+		if err != nil || end.Code != "done" {
+			t.Fatalf("turn %d: %+v, %v", i, end, err)
+		}
+	}
+	a40Poll(t, r.ctx, "a durable soft checkpoint per session and full tool output", func() bool {
+		var compacts, calls int
+		if err := conn.QueryRow(r.ctx, `select count(distinct session_id) from events where kind = 'checkpoint' and body->>'method' = 'soft'`).Scan(&compacts); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.QueryRow(r.ctx, `select count(*) from (select session_id, call_id from output_chunks group by session_id, call_id having sum(octet_length(bytes)) = $1) exact`, toolBytes).Scan(&calls); err != nil {
+			t.Fatal(err)
+		}
+		return compacts == n && calls == n
+	})
+	phase("settled")
+	a40Wait(r.ctx, t, 11*time.Second)
+	for _, role := range r.roles() {
+		a40Read(t, r, probeDir, role, n, tokens, toolBytes)
+	}
+}
+
+func a40Int(t *testing.T, name string) int {
+	t.Helper()
+	n, err := strconv.Atoi(os.Getenv(name))
+	if err != nil || n < 1 {
+		t.Fatalf("%s must be a positive integer", name)
+	}
+	return n
+}
+
+func a40Text(size, part int) string {
+	var b strings.Builder
+	for i := 0; b.Len() < size; i++ {
+		switch (i + part) % 3 {
+		case 0:
+			fmt.Fprintf(&b, "--- FAIL: TestReplicaCatchesUp/shard_%d (0.32s)\n    replay_test.go:%d: applied position %d, want %d; backoff exhausted\n", i, 41+i%73, i*83, i*83+1)
+		case 1:
+			fmt.Fprintf(&b, "func (r *Replica) applyBatch%d(ctx context.Context, batch []Entry) error {\n\tfor _, entry := range batch {\n\t\tif err := r.store.Apply(ctx, entry); err != nil { return fmt.Errorf(\"apply %%d: %%w\", entry.Seq, err) }\n\t}\n\treturn nil\n}\n", i)
+		case 2:
+			fmt.Fprintf(&b, "Review note %d: the retry must retain the original position. A delayed acknowledgement can arrive after the next batch starts. Record both positions before changing ownership, then rerun the failing test with the database proxy enabled.\n", i)
+		}
+	}
+	return b.String()[:size]
+}
+
+func a40Deadline(ctx context.Context) time.Time { d, _ := ctx.Deadline(); return d }
+
+func a40Wait(ctx context.Context, t *testing.T, wait time.Duration) {
+	t.Helper()
+	select {
+	case <-time.After(wait):
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
+
+func a40Poll(t *testing.T, ctx context.Context, what string, ready func() bool) {
+	t.Helper()
+	for !ready() {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("waiting for %s: %v", what, ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+type a40Request struct{ slot, bytes int }
+type a40Stage struct {
+	seen    chan a40Request
+	release chan struct{}
+}
+type a40Model struct {
+	stages    [3]a40Stage
+	toolBytes int
+}
+
+var a40Marker = regexp.MustCompile(`A40-turn-([0-9]+):`)
+
+func (m *a40Model) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 8*a40MiB))
+	if err != nil || len(body) == 8*a40MiB || !strings.HasSuffix(r.URL.Path, "/messages") {
+		http.Error(w, "unexpected A40 request", http.StatusBadRequest)
+		return
+	}
+	stage, slot, wireBytes := 0, -1, len(body)
+	if bytes.Contains(body, []byte("You write the summary that replaces the earlier part")) {
+		stage = 2
+	} else {
+		match := a40Marker.FindSubmatch(body)
+		if len(match) != 2 {
+			http.Error(w, "missing A40 marker", http.StatusBadRequest)
+			return
+		}
+		slot, _ = strconv.Atoi(string(match[1]))
+		if bytes.Contains(body, []byte(`"tool_result"`)) {
+			stage = 1
+		}
+	}
+	body = nil
+	w.Header().Set("Content-Type", "text/event-stream")
+	send := func(name string, payload map[string]any) {
+		payload["type"] = name
+		b, _ := json.Marshal(payload)
+		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, b)
+		w.(http.Flusher).Flush()
+	}
+	block := func(index int, kind string, d map[string]any) {
+		if d == nil {
+			d = map[string]any{}
+		}
+		d["type"] = kind
+		send("content_block_start", map[string]any{"index": index, "content_block": d})
+	}
+	delta := func(index int, kind, key, value string) {
+		send("content_block_delta", map[string]any{"index": index, "delta": map[string]any{"type": kind, key: value}})
+	}
+	stopBlock := func(index int) { send("content_block_stop", map[string]any{"index": index}) }
+	send("message_start", map[string]any{"message": map[string]any{
+		"id": fmt.Sprintf("msg_a40_%d_%d", slot, stage), "model": "mock-model", "role": "assistant", "type": "message",
+		"content": []any{}, "usage": map[string]int{"input_tokens": wireBytes / 4, "output_tokens": 1},
+	}})
+	if stage < 2 {
+		block(0, "thinking", map[string]any{"thinking": ""})
+		for i := range 32 {
+			delta(0, "thinking_delta", "thinking", a40Text(1024, i))
+		}
+		delta(0, "signature_delta", "signature", "cHJvZmlsZS10ZXN0")
+		stopBlock(0)
+	}
+	index := 1
+	if stage == 2 {
+		index = 0
+	}
+	block(index, "text", map[string]any{"text": ""})
+	if stage < 2 {
+		for i := range 32 {
+			delta(index, "text_delta", "text", a40Text(1024, i))
+		}
+	} else {
+		delta(index, "text_delta", "text", "The replay failed because the acknowledgement arrived after the next batch began.")
+	}
+	gate := &m.stages[stage]
+	select {
+	case gate.seen <- a40Request{slot, wireBytes}:
+	case <-r.Context().Done():
+		return
+	}
+	select {
+	case <-gate.release:
+	case <-r.Context().Done():
+		return
+	}
+	delta(index, "text_delta", "text", " Now check the durable position.")
+	stopBlock(index)
+	stop := "end_turn"
+	if stage == 0 {
+		block(2, "tool_use", map[string]any{"name": "bash", "id": "toolu_a40", "input": map[string]any{}})
+		args, _ := json.Marshal(map[string]string{"command": fmt.Sprintf("bash a40/write.sh %d %d", slot, m.toolBytes/65536)})
+		delta(2, "input_json_delta", "partial_json", string(args))
+		stopBlock(2)
+		stop = "tool_use"
+	}
+	output := 8192
+	if stage == 2 {
+		output = 32
+	}
+	send("message_delta", map[string]any{"delta": map[string]any{"stop_reason": stop}, "usage": map[string]int{"output_tokens": output}})
+	send("message_stop", map[string]any{})
+}
+
+func a40Await(t *testing.T, ctx context.Context, phase *a40Stage, n, minBytes int, distinct bool) {
+	t.Helper()
+	seen := make(map[int]bool, n)
+	lo, hi := 8*a40MiB, 0
+	for i := range n {
+		select {
+		case req := <-phase.seen:
+			if req.bytes < minBytes || distinct && (req.slot < 0 || req.slot >= n || seen[req.slot]) {
+				t.Fatalf("request %d: %+v, want new session and at least %d wire bytes", i, req, minBytes)
+			}
+			seen[req.slot] = true
+			lo, hi = min(lo, req.bytes), max(hi, req.bytes)
+		case <-ctx.Done():
+			t.Fatalf("model requests: only %d/%d arrived: %v", i, n, ctx.Err())
+		}
+	}
+	t.Logf("A40 requests=%d requestBytes=%d..%d", n, lo, hi)
+}
+
+func a40Profile(t *testing.T, r *rig, dir, phase string) {
+	t.Helper()
+	for _, role := range r.roles() {
+		p := r.proc(role)
+		if err := p.cmd.Process.Signal(syscall.SIGUSR2); err != nil {
+			t.Fatalf("profile %s: %v", role, err)
+		}
+	}
+	for _, role := range r.roles() {
+		path := filepath.Join(dir, fmt.Sprintf("%d-%s.pb.gz", r.proc(role).pid(), phase))
+		a40Poll(t, r.ctx, "profile "+path, func() bool {
+			fi, err := os.Stat(path)
+			return err == nil && fi.Size() > 0
+		})
+		dst := filepath.Join(os.Getenv("A40_PROFILES"), fmt.Sprintf("%s-%s.pb.gz", role, phase))
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+type a40Memory struct {
+	count                                                      int
+	anon, rss, inUse, released, anonPeakHeap, anonPeakReleased uint64
+}
+
+func a40Read(t *testing.T, r *rig, dir, role string, n, tokens, toolBytes int) {
+	t.Helper()
+	path := filepath.Join(dir, fmt.Sprintf("%d.tsv", r.proc(role).pid()))
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("A40_PROFILES"), role+".tsv"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stages := map[string]a40Memory{}
+	baseline := uint64(0)
+	// Ignore an incomplete last line if the reader met a concurrent append.
+	lines := strings.Split(string(data), "\n")
+	for _, line := range lines[:len(lines)-1] {
+		var phase string
+		var stamp int64
+		var anon, rss, inUse, released uint64
+		if _, err := fmt.Sscan(line, &phase, &stamp, &anon, &rss, &inUse, &released); err != nil || rss == 0 || inUse == 0 {
+			t.Fatalf("%s: invalid sampler line %q: %v", role, line, err)
+		}
+		if phase == "idle" {
+			baseline = anon
+		}
+		p := stages[phase]
+		p.count++
+		if anon > p.anon {
+			p.anon, p.anonPeakHeap, p.anonPeakReleased = anon, inUse, released
+		}
+		p.rss, p.inUse, p.released = max(p.rss, rss), max(p.inUse, inUse), max(p.released, released)
+		stages[phase] = p
+	}
+	if baseline == 0 {
+		t.Fatalf("%s: no idle baseline", role)
+	}
+	for _, phase := range []string{"idle", "first-stream", "tool-output", "second-stream", "soft-compaction", "settled"} {
+		p := stages[phase]
+		if p.count == 0 {
+			t.Fatalf("%s: no %s samples", role, phase)
+		}
+		t.Logf("A40 mode=%s role=%s turns=%d tokens=%d toolBytes=%d phase=%s samples=%d idleAnonMiB=%.2f anonPeakMiB=%.2f rssHwmMiB=%.2f heapInUsePeakMiB=%.2f heapReleasedPeakMiB=%.2f heapInUseAtAnonPeakMiB=%.2f heapReleasedAtAnonPeakMiB=%.2f anonGrowthMiBPerTurn=%.3f",
+			r.mode, role, n, tokens, toolBytes, phase, p.count, float64(baseline)/a40MiB, float64(p.anon)/a40MiB, float64(p.rss)/a40MiB,
+			float64(p.inUse)/a40MiB, float64(p.released)/a40MiB, float64(p.anonPeakHeap)/a40MiB, float64(p.anonPeakReleased)/a40MiB, (float64(p.anon)-float64(baseline))/a40MiB/float64(n))
+	}
+}

@@ -10,10 +10,12 @@
 package reqctx
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -111,26 +113,48 @@ func (w Window) body(i int) body {
 	return decodeBody(ev)
 }
 
+// Input returns the decoded input for ev. Its Items must not be changed.
+// The same event may be used by the window fold, core translation, and sizing.
+func (w Window) Input(ev event.Event) (event.Input, error) {
+	events := w.Events
+	i := len(events) - 1
+	if i >= 0 && events[i].Seq != ev.Seq {
+		i, _ = slices.BinarySearchFunc(events, ev.Seq, func(e event.Event, seq int64) int {
+			return cmp.Compare(e.Seq, seq)
+		})
+	}
+	if i >= 0 && i < len(events) && events[i].Seq == ev.Seq && events[i].Kind == event.KindInput {
+		b := w.body(i)
+		return *b.input, b.err
+	}
+	return event.Decode[event.Input](ev.Body)
+}
+
 // WindowOf is the window the checkpoint event cp opens, out of events that hold every event after
 // the seq it covers. Other checkpoints and events at or before that seq are left out.
 func WindowOf(cp event.Event, events []event.Event) (Window, error) {
+	return (Window{Events: events}).atCheckpoint(cp)
+}
+
+func (w Window) atCheckpoint(cp event.Event) (Window, error) {
 	body, err := event.Decode[event.Checkpoint](cp.Body)
 	if err != nil {
 		return Window{}, err
 	}
-	w := Window{Checkpoint: &body}
-	for _, ev := range events {
+	next := Window{Checkpoint: &body}
+	for i, ev := range w.Events {
 		if ev.Seq > body.CoversToSeq && ev.Kind != event.KindCheckpoint {
-			w.Append(ev)
+			next.Events = append(next.Events, ev)
+			next.bodies = append(next.bodies, w.body(i))
 		}
 	}
-	return w, nil
+	return next, nil
 }
 
 // Rebase replaces the live window at every committed checkpoint. Cached messages and provider
 // encodings never cross the boundary, even if the checkpoint keeps some of the old tail.
 func (w *Window) Rebase(checkpoint event.Event) error {
-	next, err := WindowOf(checkpoint, w.Events)
+	next, err := w.atCheckpoint(checkpoint)
 	if err != nil {
 		return err
 	}

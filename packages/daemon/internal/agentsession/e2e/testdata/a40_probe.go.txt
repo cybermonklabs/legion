@@ -1,0 +1,90 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime/metrics"
+	"runtime/pprof"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// Linked only into the worker's A40 process by the Go overlay. No port, GC, or runtime tuning.
+func init() {
+	dir := filepath.Join(os.Getenv("HOME"), "a40-probe")
+	if _, err := os.Stat(dir); err != nil {
+		return
+	}
+	pid := strconv.Itoa(os.Getpid())
+	f, err := os.Create(filepath.Join(dir, pid+".tsv"))
+	if err != nil {
+		panic(err)
+	}
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGUSR2)
+	go func() {
+		for range sig {
+			phase, err := os.ReadFile(filepath.Join(dir, "phase"))
+			if err != nil {
+				panic(err)
+			}
+			path := filepath.Join(dir, pid+"-"+string(phase)+".pb.gz")
+			p, err := os.Create(path + ".tmp")
+			if err != nil {
+				panic(err)
+			}
+			if err := pprof.WriteHeapProfile(p); err != nil {
+				panic(err)
+			}
+			if err := p.Close(); err != nil {
+				panic(err)
+			}
+			if err := os.Rename(path+".tmp", path); err != nil {
+				panic(err)
+			}
+		}
+	}()
+	go func() {
+		samples := []metrics.Sample{
+			{Name: "/memory/classes/heap/objects:bytes"},
+			{Name: "/memory/classes/heap/unused:bytes"},
+			{Name: "/memory/classes/heap/released:bytes"},
+		}
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		for now := range ticker.C {
+			phase, err := os.ReadFile(filepath.Join(dir, "phase"))
+			if err != nil || len(phase) == 0 {
+				continue
+			}
+			status, err := os.ReadFile("/proc/self/status")
+			if err != nil {
+				panic(err)
+			}
+			anon := a40ProcBytes(status, "RssAnon:")
+			peak := a40ProcBytes(status, "VmHWM:")
+			metrics.Read(samples)
+			if _, err := fmt.Fprintf(f, "%s %d %d %d %d %d\n", phase, now.UnixMilli(), anon, peak,
+				samples[0].Value.Uint64()+samples[1].Value.Uint64(), samples[2].Value.Uint64()); err != nil {
+				panic(err)
+			}
+		}
+	}()
+}
+
+func a40ProcBytes(status []byte, name string) uint64 {
+	for line := range strings.SplitSeq(string(status), "\n") {
+		if value, ok := strings.CutPrefix(line, name); ok {
+			kb, err := strconv.ParseUint(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(value), "kB")), 10, 64)
+			if err != nil {
+				panic(err)
+			}
+			return kb * 1024
+		}
+	}
+	panic("/proc/self/status did not report " + name)
+}

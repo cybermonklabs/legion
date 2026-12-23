@@ -436,6 +436,30 @@ func TestDecodeWorkDoesNotGrowOverATurn(t *testing.T) {
 	}
 }
 
+func TestRebaseDoesNotDecodeTheRetainedTailAgain(t *testing.T) {
+	var w Window
+	s := &script{t: t}
+	covers := s.input("summarize this")
+	tail := strings.Repeat("unanswered work\n", 32_000)
+	s.input(tail)
+	for _, ev := range s.events {
+		w.Append(ev)
+	}
+	s.add(event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{Method: event.MethodSoft, CoversToSeq: covers,
+		WindowItems: []event.Item{SummaryItem("earlier work")}})
+	before := DecodeCount()
+	if err := w.Rebase(s.events[2]); err != nil {
+		t.Fatal(err)
+	}
+	items, err := Items(w, target)
+	if err != nil || len(items) != 2 || items[1].Content[0].Text != tail {
+		t.Fatalf("the checkpoint did not preserve the unanswered input: %d items, %v", len(items), err)
+	}
+	if delta := DecodeCount() - before; delta != 0 {
+		t.Fatalf("rebasing decoded %d previously decoded events, want zero", delta)
+	}
+}
+
 func TestAWindowAtTheCompactionSizeKeepsItsBodiesOnce(t *testing.T) {
 	const count = 100
 	const textBytes = 200_000 * 85 / 100 * 4

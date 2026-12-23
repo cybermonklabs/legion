@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 )
 
 // requestTokens is the size, in input tokens, of the request the window builds next. The newest
@@ -72,10 +73,11 @@ func windowHeadTokens(head *event.WindowHead) int {
 type imageEstimate struct {
 	kind   agentloop.Kind
 	vision bool
+	window *reqctx.Window
 }
 
 func (s *session) imageEstimate() imageEstimate {
-	return imageEstimate{kind: s.apiKind(), vision: len(s.routes) == 0 || s.routes[0].Entry.Vision}
+	return imageEstimate{kind: s.apiKind(), vision: len(s.routes) == 0 || s.routes[0].Entry.Vision, window: &s.window}
 }
 
 func (s imageEstimate) imageTokens(data, detail, mediaType string) int {
@@ -95,7 +97,7 @@ func (s imageEstimate) imageTokens(data, detail, mediaType string) int {
 func (s imageEstimate) eventTokens(ev event.Event) int {
 	switch ev.Kind {
 	case event.KindInput:
-		if in, err := event.Decode[event.Input](ev.Body); err == nil {
+		if in, err := s.window.Input(ev); err == nil {
 			return s.itemTokens(in.Items)
 		}
 	case event.KindModelReply:

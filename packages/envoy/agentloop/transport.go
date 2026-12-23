@@ -151,27 +151,23 @@ const defaultRetryWait = time.Second
 func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	posted := req.URL.String()
 	t.posted.Store(&posted)
-	var body []byte
-	if req.Body != nil {
-		var err error
-		body, err = io.ReadAll(req.Body)
-		_ = req.Body.Close()
+	original, reopen, size := req.Body, req.GetBody, req.ContentLength
+	// The SDK already has the serialized bytes and a reader for a resend. Only
+	// read them again when we must change those bytes or supply a missing reader.
+	if original == nil || reopen == nil || t.prompt != nil || t.final != nil || t.tools.choice != nil {
+		body, err := t.requestBytes(req)
+		original = nil
 		if err != nil {
 			return nil, err
 		}
+		reopen = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+		size = int64(len(body))
 	}
-	if t.prompt != nil {
-		var err error
-		body, err = t.prompt.apply(body)
-		if err != nil {
-			return nil, &ownFailure{err}
+	defer func() {
+		if original != nil {
+			_ = original.Close()
 		}
-	}
-	body = t.inFinalOrder(body)
-	body, err := t.tools.apply(body)
-	if err != nil {
-		return nil, &ownFailure{err}
-	}
+	}()
 	betas, err := t.tools.betas(req.Header)
 	if err != nil {
 		return nil, &ownFailure{err}
@@ -191,9 +187,16 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 		}
 		r := req.Clone(ctx)
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		r.ContentLength = int64(len(body))
-		r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+		r.Body = original
+		original = nil // The underlying RoundTripper closes the reader it receives.
+		if r.Body == nil {
+			var err error
+			r.Body, err = reopen()
+			if err != nil {
+				return nil, err
+			}
+		}
+		r.ContentLength, r.GetBody = size, reopen
 		switch t.kind {
 		case AnthropicMessages:
 			r.Header.Set("X-Api-Key", key)
@@ -264,6 +267,30 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return resp, nil
 	}
+}
+
+func (t *modelTransport) requestBytes(req *http.Request) ([]byte, error) {
+	var body []byte
+	if req.Body != nil {
+		var err error
+		body, err = io.ReadAll(req.Body)
+		_ = req.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if t.prompt != nil {
+		var err error
+		body, err = t.prompt.apply(body)
+		if err != nil {
+			return nil, &ownFailure{err}
+		}
+	}
+	body, err := t.tools.apply(t.inFinalOrder(body))
+	if err != nil {
+		return nil, &ownFailure{err}
+	}
+	return body, nil
 }
 
 func (t *modelTransport) pause(ctx context.Context, wait time.Duration, limited bool) bool {

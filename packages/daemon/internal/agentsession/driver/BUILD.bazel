@@ -51,6 +51,7 @@ go_test(
     srcs = [
         "driver_test.go",
         "rig_test.go",
+        "size_test.go",
     ],
     args = [
         "-test.skip",
