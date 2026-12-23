@@ -57,12 +57,32 @@ type pastCapBusyError struct {
 
 func (e *pastCapBusyError) Error() string {
 	if e.cause == nil {
-		return "the history is past GitHub's commit cap, and " + e.reason
+		return "the history is at GitHub's commit cap, and " + e.reason
 	}
-	return fmt.Sprintf("the history is past GitHub's commit cap, and %s: %v", e.reason, e.cause)
+	return fmt.Sprintf("the history is at GitHub's commit cap, and %s: %v", e.reason, e.cause)
 }
 
 func (e *pastCapBusyError) Unwrap() error { return e.cause }
+
+// pastCapLeftError is a failed read of a history its comparison's page 1 found at GitHub's cap
+// (comparisonPastCap) that is none of the lasting answers the same read meets again
+// (commitReadRefusedForGood), so a later results read can take the history: one that missed its
+// turn (*pastCapBusyError), one its history deadline stopped while it waited or read
+// (historyStoppedError), one whose counts do not add up yet for an open pull request, or one
+// GitHub failed now. It says what the failure says and unwraps to it.
+type pastCapLeftError struct{ err error }
+
+func (e *pastCapLeftError) Error() string { return e.err.Error() }
+
+func (e *pastCapLeftError) Unwrap() error { return e.err }
+
+// leftForResultsRead reports whether err, a failed history read, left a history at GitHub's cap to
+// a later results read: a read with no history deadline (errPastCapNeedsResultsRead) or one whose
+// failure another read can get past (pastCapLeftError).
+func leftForResultsRead(err error) bool {
+	var left *pastCapLeftError
+	return errors.Is(err, errPastCapNeedsResultsRead) || errors.As(err, &left)
+}
 
 // comparisonPastCap reports whether first, page 1 of a history's comparison, is at GitHub's cap,
 // so that the history is read through its gap (readPastCap): total_commits at the cap. That holds
@@ -112,7 +132,7 @@ func (m *CommitHistories) takePastCap(ctx context.Context) (func(), error) {
 	select {
 	case m.pastCap <- struct{}{}:
 	case <-ctx.Done():
-		return nil, &pastCapBusyError{reason: "another history past GitHub's cap was being read", cause: context.Cause(ctx)}
+		return nil, &pastCapBusyError{reason: "another history at GitHub's cap was being read", cause: context.Cause(ctx)}
 	}
 	release := func() { <-m.pastCap }
 	if err := tooLate(); err != nil {

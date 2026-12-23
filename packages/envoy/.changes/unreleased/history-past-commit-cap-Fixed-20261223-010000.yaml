@@ -11,8 +11,9 @@ body: |-
   at most 40,000 and its dates read in at most 10 queries. A comparison at 10,000 whose `ahead_by`
   is smaller or absent stays refused. Each Dispatch process reads one such history at a time, and
   only a results read does: a results read that does not get its turn within its deadline leaves
-  the history for a later read, while an intake's head write or a reconcile pass stamps the row
-  read and incomplete and does not read it again.
+  the history for a later read. A reader with no results read's deadline reads it once: the
+  reconcile's pass over stale heads stamps the row read and incomplete, with no refusal a results
+  read waits out, and its later passes, the attribution backfill and the closer ask nothing more.
 time: 2026-12-23T01:00:00Z
 custom:
   Issue: INFRA-8661

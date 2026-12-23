@@ -39,7 +39,6 @@ The three share one module, which pins their dependency versions, and one image;
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
 
 - Dispatch credits a pull request to an issue from its whole commit history: where GitHub's list of the pull request's commits holds 250, the most GitHub's REST documentation says it lists, and the pull request counts more, it reads the history through GitHub's comparison of the base and head (`internal/dispatch/delivery/commit_history.go`).
-  At GitHub's 10,000-commit cap a results read takes the rest through comparisons from the merge base, and the history is whole only where it read exactly the comparison's `ahead_by` (`internal/dispatch/delivery/commit_history_gap.go`).
   A complete write of a pull request's head row stores a whole-read marker (`attribution_whole_read_at`), and the record of a commit's answered pull requests holds one of its own (`commit_pull_reads.answered_whole_at`); a trigger clears each marker on a write that changes what it marks and names no marker, an older build's included.
   A head row of a source a history can change (any but a branch, an external link or a GitHub issue link) that is not both complete and marked is unproven, and a results read that names no commit trusts no unproven credit.
   A results read takes a record of a commit's answered pull requests as an answer only where the record holds its marker.

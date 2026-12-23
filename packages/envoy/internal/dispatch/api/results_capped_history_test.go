@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -186,5 +187,42 @@ func TestACutWritersReadFinishesAHistoryPastGitHubsCap(t *testing.T) {
 				t.Fatalf("the next read answered %s, want k1's pass standing", summary)
 			}
 		})
+	}
+}
+
+// TestAResultsReadTakesAnIssuesOwnHeadAtGitHubsCapThatAReconcileLeftToIt: pull request 62, credited
+// to the rig's issue at an earlier head and now past GitHub's cap, whose trailer naming the issue
+// is among the commits the comparison leaves out, is read with no results read's
+// history deadline, as the reconcile's pass over stale heads reads it
+// (delivery.Attributor.RefreshPullRequestHead), which writes its new head read and incomplete and
+// keeps its issue. The next writer's results read reads its history, as an unproven head of the
+// issue (resolveUnproven), and answers k1's pass at its head as standing. Its control is a stamp at that
+// write's read time, which the results path reads as a refusal and skips the head on for an hour
+// (refusedRecently).
+func TestAResultsReadTakesAnIssuesOwnHeadAtGitHubsCapThatAReconcileLeftToIt(t *testing.T) {
+	t.Parallel()
+	rig := newDiscoveryRig(t, fixtureAppPEM(t), "FCR")
+	rig.upload(t, parityBeforeMergeCheck)
+	rig.record(t, "k1's pass at the capped head", "k1", "pass", pastHeadCommit)
+	pull := newCappedPull(10_844)
+	pull.commits[10]["commit"].(map[string]any)["message"] = "step 10\n\nDispatch: " + rig.issue
+	pull.serve(t, rig)
+	storeParityHead(t, rig.stack.rig.database, 62, headCommit, rig.issue, time.Date(2026, 11, 5, 7, 0, 0, 0, time.UTC))
+	pool := rig.served.deps.Store.Pool
+	if err := delivery.NewAttributor().RefreshPullRequestHead(t.Context(), pool, rig.served.deps.GitHub, nil, nil, parityRepo, 62, time.Now()); err != nil {
+		t.Fatalf("the read with no history deadline: %v", err)
+	}
+	var head, issue string
+	var complete bool
+	if err := pool.QueryRow(t.Context(), `select head_sha, coalesce(issue_key, ''), attribution_complete from pull_request_heads
+		where repo = $1 and number = 62`, parityRepo).Scan(&head, &issue, &complete); err != nil {
+		t.Fatalf("read the head of #62: %v", err)
+	}
+	if head != pastHeadCommit || issue != rig.issue || complete {
+		t.Fatalf("after the read with no history deadline #62 is at %s, credited to %q, complete = %t; want it at %s, credited to %s, incomplete", head, issue, complete, pastHeadCommit, rig.issue)
+	}
+	read, asked := rig.read(t, discoveryWriter, "the next writer's read")
+	if summary := rig.summary(read); !strings.Contains(summary, "k1 compared with [pull request 62 at c4c4c4c], pass_stands yes") || asked[parityCompare+" of "+parityRepo] == 0 {
+		t.Fatalf("the read answered %s and asked GitHub %v, want it to read #62's history and k1's pass at its head to stand", summary, asked)
 	}
 }

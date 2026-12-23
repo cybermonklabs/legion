@@ -29,7 +29,8 @@ Delivery's lines of the attributions a results read makes go through the read's 
 A results read at the present time writes `dispatch: a results read could not learn a fact its answer rests on`, at INFO, for each check whose pass or a result's commit reads `unknown`, whose CI reads `unread`, or a subject of whose pass reads `unknown` for `read_failed` or has its CI `unread`:
 one line for each cause the read met reading that check, written once however many checks it serves.
 The line's fields are `dependency`, what the read was of (such as `a commit's pull requests` or `a pull request's history`); `issue`, `repo`, `commit`, `branch`, `merge` and `number`, those that name that read; `checks`, the block ids of the checks the cause served; and `error`.
-`earlier_at` and `earlier_error`, with `earlier_log_id` where that read had an id, name the earlier read whose failure the cause rests on, as a failed claim, a hold, a stored row's stamp or another read's fetch that the read joined records it: when it was made, its error and its id.
+`earlier_error`, with `earlier_at` where that read named its moment and `earlier_log_id` where it had an id, name the earlier read whose failure the cause rests on, as a failed claim, a hold, a stored row's stamp or another read's fetch that the read joined records it: its error, when it was made and its id.
+A stamp that leaves a history at GitHub's 10,000-commit cap to a later results read names no moment.
 The stamp the database gives a row it judges incomplete for want of a whole read's marker names no id, so a line resting on it has no `earlier_log_id`, and its `earlier_error` is `judged before the whole commit-history read`.
 A row left incomplete before migration `20261223050004` added the stamp holds none until a later write gives it one, and an older build's write, while a release rolls or after a rollback, can leave an incomplete row with none; a line resting on such a row has none of the three fields.
 

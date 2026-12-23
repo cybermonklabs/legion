@@ -2987,7 +2987,8 @@ func headInOwnRepository(repoFull, headRepo string) bool {
 // failed, which a successful read of a pull request with no commits does not say.
 // commitReadUnanswered says its failure is not one the same read meets again
 // (commitReadRefusedForGood). incompleteErr is why an incomplete attempt is so, the history read's
-// error among them, which its write's stamp names (incompleteRead).
+// error among them, which its write's stamp names (incompleteRead). leftForResultsRead says the
+// history is at GitHub's cap and this read left it to a later results read (leftForResultsRead).
 type headAttributionResult struct {
 	issueKey             *string
 	source               string
@@ -2999,6 +3000,7 @@ type headAttributionResult struct {
 	complete             bool
 	commitReadRefused    bool
 	commitReadUnanswered bool
+	leftForResultsRead   bool
 	incompleteErr        error
 }
 
@@ -3027,10 +3029,16 @@ func (r headAttributionResult) history() (*commitKeys, bool) {
 }
 
 // incompleteRead is the stamp an incomplete attempt's write carries (PullRequestHead.incomplete):
-// the read by, at, and why the attempt is incomplete; none for a complete attempt.
+// the read by, at, and why the attempt is incomplete; none for a complete attempt. An attempt that
+// left its history to a results read (leftForResultsRead) names no moment: its write can carry a
+// read time, and a moment at it would read as a refusal (headRefused), which keeps results reads
+// off the row for CommitPullSettledFor, while they are the readers that take the history.
 func (r headAttributionResult) incompleteRead(by string, at time.Time) EarlierRead {
 	if r.complete {
 		return EarlierRead{}
+	}
+	if r.leftForResultsRead {
+		return EarlierRead{By: by, Cause: causeText(r.incompleteErr)}
 	}
 	return EarlierRead{By: by, At: at, Cause: causeText(r.incompleteErr)}
 }
@@ -3049,11 +3057,8 @@ var errEnvelopeBodyCut = errors.New("the envelope's body was cut, so a trailer p
 // CheckResponse made of a page whose status is no outage (httpoutage.Is), a page past
 // commitPageLimit (*githubapp.ResponseTooLargeError), a page that does not decode
 // (githubapp.ErrCommitPageUndecodable), a repository the App cannot read (RepositoryUnreadable:
-// githubapp.ErrNoInstallation or githubapp.ErrRepositoryUnreadable), a history whose answers do
-// not add up for a pull request that is not open (a *commitListIncompleteError that is Final), a
-// comparison past maxHistoryCommits (errHistoryTooLong), one at GitHub's cap that counts no
-// history (errHistoryAtCap), or a history at GitHub's cap met with no results read's history
-// deadline (errPastCapNeedsResultsRead): historyRefusedForGood.
+// githubapp.ErrNoInstallation or githubapp.ErrRepositoryUnreadable), or one historyRefusedForGood
+// refuses.
 func commitReadRefusedForGood(err error) bool {
 	var refused *githubapp.StatusError
 	var tooLarge *githubapp.ResponseTooLargeError
@@ -3222,6 +3227,7 @@ func (a *Attributor) attributeWithHistory(ctx context.Context, logger *slog.Logg
 		githubreads.NoteFailuref(ctx, "attribute the head of %s PR #%d without its commit messages: %w", pullRepo, number, readErr)
 		attributed.refuseCommitRead()
 		attributed.commitReadUnanswered = !commitReadRefusedForGood(readErr)
+		attributed.leftForResultsRead = leftForResultsRead(readErr)
 		attributed.incompleteErr = readErr
 		return attributed, nil
 	}

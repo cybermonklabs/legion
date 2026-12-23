@@ -164,7 +164,7 @@ func cutByItsDeadline(cause readCause) bool {
 // attrs is the cause's line's fields after the log_id its logger names: the dependency, each key
 // field that names the read, the checks it served and the error, and where the error rests on an
 // earlier read's failure (delivery.EarlierReadError), that read: its id where it names one
-// (earlier_log_id), its moment (earlier_at) and its error (earlier_error).
+// (earlier_log_id), its moment where it names one (earlier_at) and its error (earlier_error).
 func (c readCause) attrs(checks []string) []any {
 	attrs := []any{"dependency", c.key.dependency}
 	for _, field := range []struct{ name, value string }{
@@ -185,7 +185,10 @@ func (c readCause) attrs(checks []string) []any {
 	if earlier.Read.By != "" {
 		attrs = append(attrs, "earlier_log_id", earlier.Read.By)
 	}
-	return append(attrs, "earlier_at", earlier.Read.At, "earlier_error", earlier.Read.Cause)
+	if !earlier.Read.At.IsZero() {
+		attrs = append(attrs, "earlier_at", earlier.Read.At)
+	}
+	return append(attrs, "earlier_error", earlier.Read.Cause)
 }
 
 // causeFrame is the causes one capture met (comparisonReader.capture), each once.

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -611,5 +612,118 @@ func TestAReconcilePassAsksNothingOfAHistoryPastGitHubsCapThatItCannotRead(t *te
 	}
 	if asked := pageOnes.Load() - first; asked != 0 || g.compares.Load() != 0 {
 		t.Fatalf("the second pass asked the comparison's page 1 %d times and %d gap comparisons, want none", asked, g.compares.Load())
+	}
+}
+
+// TestAWriteThatLeavesAHistoryAtGitHubsCapToAResultsReadIsNoRefusal: a write whose history read
+// left a history at the cap to a later results read stamps the row with the read and its cause but
+// no moment, so the results path never reads it as a refusal (headRefused), which it skips the head
+// on for CommitPullSettledFor: a results read with under 16 s of its deadline left, on its own
+// repository's row, which it leaves unread, and on a parent's row (read_via), which it writes read;
+// a results read of a parent's row that waits for the process's read of such a history until its
+// deadline stops it; and the reconcile's pass over stale heads, with no history deadline, which
+// writes the row read. Its control is a stamp at the write's read time. A lasting answer past page
+// 1, a gap comparison that does not decode, still stamps a parent's row at its read time, which
+// reads as a refusal: its control marks every failure past page 1 as left to a results read.
+func TestAWriteThatLeavesAHistoryAtGitHubsCapToAResultsReadIsNoRefusal(t *testing.T) {
+	t.Parallel()
+	short := (&pastCapBusyError{reason: fmt.Sprintf("less than %s of the read's GitHub deadline is left", pastCapLeastLeft)}).Error()
+	for _, row := range []struct {
+		name    string
+		number  int
+		parent  bool
+		write   string
+		read    bool
+		refused bool
+		cause   string
+	}{
+		{name: "a short results read of its own repository's row", number: 6163, write: "short", cause: short},
+		{name: "a short results read of a parent's row", number: 6164, parent: true, write: "short", read: true, cause: short},
+		{name: "a results read of a parent's row stopped while it waits for its turn", number: 6166, parent: true, write: "stopped", read: true, cause: "stopped at its deadline"},
+		{name: "a reconcile pass after a short results read", number: 6165, write: "reconcile", read: true, cause: errPastCapNeedsResultsRead.Error()},
+		{name: "a results read of a parent's row whose gap comparison does not decode", number: 6167, parent: true, write: "undecodable", read: true, refused: true,
+			cause: githubapp.ErrCommitPageUndecodable.Error()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issues := seedFirstSourceIssues(t, ctx, pool)
+			g := cappedGraph("acme/gadgets", row.number, 10_844, 10, issues.own)
+			asked := make(chan struct{}, 1)
+			g.headPage = func(page int) {
+				if page == 1 {
+					select {
+					case asked <- struct{}{}:
+					default:
+					}
+				}
+			}
+			fake := newFakeGitHub(t)
+			serveGraphHistory(t, fake, g)
+			client, broker := fake.newTestClient(), events.NewBroker()
+			memo := newCommitHistories(1<<30, 1<<30)
+			attributor := NewAttributor().WithCommitHistories(memo)
+			refresh := func(ctx context.Context) error {
+				return attributor.RefreshPullRequestHead(ctx, pool, client, broker, &CommitMessageReads{Writer: true}, g.repo, row.number, time.Now())
+			}
+			if row.parent {
+				if err := refresh(ctx); err != nil {
+					t.Fatalf("the first read of #%d: %v", row.number, err)
+				}
+				if _, err := pool.Exec(ctx, `update pull_request_heads set read_via = $1 where repo = $1 and number = $2`, g.repo, row.number); err != nil {
+					t.Fatalf("store #%d as read through %s: %v", row.number, g.repo, err)
+				}
+				<-asked
+			}
+			switch row.write {
+			case "undecodable":
+				g.hold = func(w http.ResponseWriter, _ *http.Request) bool {
+					_, _ = w.Write([]byte("not a comparison"))
+					return true
+				}
+				if err := refresh(onAHistoryDeadline(t, ctx)); err != nil {
+					t.Fatalf("the read of #%d: %v", row.number, err)
+				}
+			case "stopped":
+				release, err := memo.takePastCap(onAHistoryDeadline(t, ctx))
+				if err != nil {
+					t.Fatalf("hold the process's read: %v", err)
+				}
+				defer release()
+				stop, end := context.WithTimeout(context.WithoutCancel(ctx), time.Hour)
+				defer end()
+				read := make(chan error, 1)
+				go func() { read <- refresh(WithHistoryDeadline(ctx, stop, nil)) }()
+				testwait.Receive(t, "the read to ask its comparison's page 1", asked)
+				testwait.Quiet(t, "the read while another holds the process's read", read, 300*time.Millisecond,
+					"no state shows a read waiting for the process's read, and one that does not wait ends at once")
+				end()
+				if err := testwait.Receive(t, "the read to end at its deadline's stop", read); err != nil {
+					t.Fatalf("the stopped read of #%d: %v", row.number, err)
+				}
+			default:
+				soon, end := context.WithTimeout(context.WithoutCancel(ctx), pastCapLeastLeft-time.Second)
+				defer end()
+				if err := refresh(WithHistoryDeadline(ctx, soon, nil)); err != nil {
+					t.Fatalf("the short read of #%d: %v", row.number, err)
+				}
+			}
+			if row.write == "reconcile" {
+				if err := NewReconcile(pool, client, broker, NewAttributor()).reconcilePullRequestHeads(ctx, time.Now()); err != nil {
+					t.Fatalf("the reconcile pass: %v", err)
+				}
+			}
+			var checked, at *time.Time
+			var cause string
+			var refused, complete bool
+			if err := pool.QueryRow(ctx, `select h.checked_at, `+headRefused("h")+`, h.attribution_complete, coalesce(h.attribution_incomplete_cause, ''), h.attribution_incomplete_at
+				from pull_request_heads h where h.repo = $1 and h.number = $2`, g.repo, row.number).Scan(&checked, &refused, &complete, &cause, &at); err != nil {
+				t.Fatalf("read the head of #%d: %v", row.number, err)
+			}
+			if (checked != nil) != row.read || refused != row.refused || complete || (at != nil) != row.refused || !strings.Contains(cause, row.cause) {
+				t.Fatalf("the head of #%d is read at %v, refused = %t, complete = %t, stamped at %v for %q; want it read = %t, refused = %t, incomplete, stamped at a moment only where refused, for %q",
+					row.number, checked, refused, complete, at, cause, row.read, row.refused, row.cause)
+			}
+		})
 	}
 }
