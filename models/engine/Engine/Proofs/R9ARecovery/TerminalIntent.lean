@@ -11,10 +11,10 @@ private def TerminalRowsNext (s t : Fleet.State) (id : Nat) : Prop :=
   TerminalRows t id ∧ (s.finalRequests id = none → t.finalReplies id = none)
 
 private theorem terminalPutKeeps {s t : TerminalState} {p e}
-    (move : TerminalStep s p e t) (allowed : Fleet.allowTerminal e) (id : Nat)
+    (move : TerminalStep s p e t) (id : Nat)
     (good : s.outbox id = none → s.replies id = none) :
     (t.outbox id = none → t.replies id = none) ∧ (s.outbox id = none → t.replies id = none) := by
-  cases move <;> first | exact ⟨good, good⟩ | contradiction
+  cases move <;> try exact ⟨good, good⟩
   case submit =>
     rename_i wrote req fresh authorized
     refine ⟨?_, good⟩
@@ -45,7 +45,7 @@ private theorem terminalPutKeeps {s t : TerminalState} {p e}
 private theorem fleetKeepsTerminalRows {s t : Fleet.State} {p e} (move : Fleet.Step s p e t)
     (id : Nat) (good : TerminalRows s id) : TerminalRowsNext s t id := by
   cases move <;> try exact ⟨good, good⟩
-  exact terminalPutKeeps (‹TerminalStep _ _ _ _›) (by assumption) id good
+  exact terminalPutKeeps (‹TerminalStep _ _ _ _›) id good
 
 private theorem timedKeepsTerminalRows {s t : TimedFleet.State} {p e} (move : TimedFleet.Step s p e t)
     (id : Nat) (good : TerminalRows s.fleet id) : TerminalRowsNext s.fleet t.fleet id :=
@@ -121,8 +121,10 @@ private theorem noReplyWithoutRequest (r : Runner Original) (boot : Boots r) (n 
   induction n with
   | zero =>
     obtain ⟨_, _, _, initial⟩ := boot.1
-    change TerminalRows (timed (r.state 0)).fleet id
-    rw [initial]; exact fun _ => rfl
+    have same := congrArg TimedFleet.State.fleet initial
+    change TerminalRows (r.state 0).fleet.fleet id
+    rw [same]
+    exact fun _ => rfl
   | succ n ih =>
     have valid := r.valid n
     cases tag : r.senderEvent n with
