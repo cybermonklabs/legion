@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "holdrecord",
@@ -49,10 +49,15 @@ go_test(
         "model_transitions_test.go",
         "table_test.go",
     ],
+    # TestTheHoldJournalModel runs in holdrecord_model_test below.
+    args = [
+        "-test.skip",
+        anchored(["TestTheHoldJournalModel"]),
+    ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     embed = [":holdrecord"],
     services = ["postgres"],
-    tags = ["resources:memory:1400"],  # keep
+    tags = ["resources:memory:DBMEM"],  # keep
     deps = [
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
@@ -64,4 +69,19 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+# TestTheHoldJournalModel walks the hold record's model on every CPU it is given, for tens of
+# seconds. It runs as a part of its own, so that the database tests' process and timeout carry none
+# of that walk.
+# keep
+go_test_part(
+    name = "holdrecord_model_test",
+    of = "holdrecord_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheHoldJournalModel"]),
+    ],
+    services = [],
+    tags = ["resources:memory:MODELMEM"],  # keep
 )

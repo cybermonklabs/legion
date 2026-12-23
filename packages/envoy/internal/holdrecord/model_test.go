@@ -469,6 +469,10 @@ var failWalks = make(chan struct{}, 4)
 // over an earlier run's change (classEveryRun). At every hub-restore state of the current rules the
 // package's Step1, Proven, Epoch, Expected and Moved read the record as the model does.
 func TestTheHoldJournalModel(t *testing.T) {
+	// Parallel, so that no test of the package waits for the model: a parallel test starts only
+	// once every sequential top-level test has returned, and the database tests make their
+	// template database under the binary's give-up.
+	t.Parallel()
 	if os.Getenv("HOLDRECORD_MODEL_BOUND3") != "1" {
 		prev := debug.SetMemoryLimit(4 << 30)
 		t.Cleanup(func() { debug.SetMemoryLimit(prev) })
