@@ -27,9 +27,9 @@
 #                           reply chains' comments.reply_to in one SQL statement before seed-finish.
 #                           --corpus dispatch-seed first fills the database with cmd/dispatch-seed
 #                           --scale 1 --no-migrate, from the tree the Dispatch build was made from,
-#                           once that build's boot has migrated it, and runs loadgen seed-lists after
+#                           once that build has migrated it, and runs loadgen seed-lists after
 #                           seed-refs; --corpus issue-lists first writes the issue list's corpus
-#                           (loadgen seed-issue-lists) on the database that build's boot migrated,
+#                           (loadgen seed-issue-lists) on the database that build migrated,
 #                           and runs loadgen seed-tokens after seed-refs (common.sh seed_writes); a
 #                           seed of another corpus is refused unless --force.
 #   stack.sh reset [LOG]    what run-step.sh does before each step: stop Dispatch and the listener,
@@ -1187,7 +1187,8 @@ seed_database_url() { printf 'postgres://postgres@127.0.0.1:%s/dispatch?sslmode=
 seed_step() {
   case $1 in
     start-dispatch)
-      # Its boot migrates the database the seed builds.
+      # The build migrates the database the seed builds: its migrate step where it has one (stack.sh
+      # launch_dispatch runs migrate first), else its own boot.
       LOADTEST_ENVOY_RTT='' start_dispatch "$LOGS/dispatch-seed.log"
       ;;
     seed)
@@ -1220,8 +1221,9 @@ seed_step() {
     seed-issue-lists)
       # The issue list's corpus (issuelistseed.Production, or the profile
       # LOADTEST_ISSUE_LIST_PROFILE names: tenfold for the issue list's Job's v2-explain) by SQL on
-      # the database Dispatch serves, which its boot migrated, before the stack's own seed; it keeps
-      # the corpus in $ROOT/issue-list-corpus.json, which the issue list's route mix reads.
+      # the database Dispatch serves, which the Dispatch build migrated, before the stack's own
+      # seed; it keeps the corpus in $ROOT/issue-list-corpus.json, which the issue list's route mix
+      # reads.
       note "writing the issue list's corpus; log $LOGS/seed-issue-lists.log"
       loadgen seed-issue-lists ${LOADTEST_ISSUE_LIST_PROFILE:+-profile "$LOADTEST_ISSUE_LIST_PROFILE"} 2>&1 | tee "$LOGS/seed-issue-lists.log" >&2
       ;;

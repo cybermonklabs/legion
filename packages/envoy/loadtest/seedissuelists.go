@@ -370,7 +370,7 @@ func writePrivateProject(ctx context.Context, db issueListDB, corpus issuelistse
 }
 
 // runSeedIssueLists is `loadgen seed-issue-lists`, which `stack.sh seed --corpus issue-lists` runs
-// first on the database the seed builds, once the selected Dispatch build's boot has migrated it
+// first on the database the seed builds, once the selected Dispatch build has migrated it
 // and while that Dispatch serves it: the issue list's corpus (issuelistseed.Seed at the profile
 // -profile names, issuelistseed.Production by default, the one body the issue list's tests seed
 // too), over a direct connection to Postgres, kept in $LOADTEST_ROOT/issue-list-corpus.json, and

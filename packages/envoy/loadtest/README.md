@@ -1162,7 +1162,8 @@ artifact versions and 10,004 events.
 with the lists at the sizes its page tests bound, so `stack.sh seed --corpus dispatch-seed`
 writes, on the database the seed builds, in this order (`common.sh` `seed_writes`):
 
-1. Dispatch starts on the new database, and its own boot migrates it; then it stops.
+1. Dispatch starts on the new database, which the build migrates: `envoy-dispatch migrate` before
+   it starts, on a build with the migrate step, or its own boot on an older build; then it stops.
 2. `cmd/dispatch-seed --scale 1 --no-migrate`, run with `go run` from the tree the Dispatch build was
    made from (`bin/envoy-dispatch.json`'s `dispatch_src`: the checkout, or the export of
    `LOADTEST_DISPATCH_COMMIT`, run as it was built, with `GOWORK=off GOTOOLCHAIN=local`), with no
@@ -1208,7 +1209,8 @@ while a step runs (the template and the step's clone), so `LOADTEST_ROOT` needs 
 trees and priorities at their sizes of 2026-12-03, so `stack.sh seed --corpus issue-lists`
 writes, on the database the seed builds, in this order (`common.sh` `seed_writes`):
 
-1. Dispatch starts on the new database, and its own boot migrates it.
+1. Dispatch starts on the new database, which the build migrates: `envoy-dispatch migrate` before
+   it starts, on a build with the migrate step, or its own boot on an older build.
 2. `loadgen seed-issue-lists` (log `$LOADTEST_ROOT/logs/seed-issue-lists.log`), while that
    Dispatch serves the database: the issue list's corpus
    (`internal/dispatch/store/storetest/issuelistseed`, the one body the issue list's tests seed,

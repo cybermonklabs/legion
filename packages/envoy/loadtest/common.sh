@@ -1303,11 +1303,12 @@ dispatch_seed_tree() {
 }
 
 # run_dispatch_seed TREE URL LOG: cmd/dispatch-seed at scale 1, from TREE, on the database URL
-# names, with --no-migrate: the database is the one the build's own boot has migrated, so the
-# template holds exactly that build's migrations, at the base and at the head alike. A tree that
-# build_dispatch_at exported under $ROOT/dispatch-src is run as it was built, with GOWORK=off and
-# GOTOOLCHAIN=local; the checkout's own tree is run as setup builds it. Its output goes to LOG and,
-# line by line, to stderr, so a run whose disk is gone (a Job's pod) still has it in its log.
+# names, with --no-migrate: the database is the one the build has migrated (its migrate step, or
+# its own boot on an older build), so the template holds exactly that build's migrations, at the
+# base and at the head alike. A tree that build_dispatch_at exported under $ROOT/dispatch-src is
+# run as it was built, with GOWORK=off and GOTOOLCHAIN=local; the checkout's own tree is run as
+# setup builds it. Its output goes to LOG and, line by line, to stderr, so a run whose disk is gone
+# (a Job's pod) still has it in its log.
 run_dispatch_seed() {
   local tree=$1 url=$2 log=$3
   local -a env=()
@@ -1316,8 +1317,9 @@ run_dispatch_seed() {
 }
 
 # seed_writes CORPUS POLLS: the seed's writes, in their order, on the database the seed builds
-# (README.md, "The seed"): Dispatch starts on it, and its boot migrates it; with CORPUS
-# dispatch-seed, Dispatch stops, cmd/dispatch-seed fills the database from the build's own tree
+# (README.md, "The seed"): Dispatch starts on it, which the build migrates (its migrate step, or
+# its own boot on an older build); with CORPUS dispatch-seed, Dispatch stops, cmd/dispatch-seed
+# fills the database from the build's own tree
 # (run_dispatch_seed) with no server's loops writing beside it (cmd/dispatch-seed's Seed: "rather
 # than by booting a server, whose loops would write to the data set it is building"), and Dispatch
 # starts again; with CORPUS issue-lists, the issue list's corpus by SQL (loadgen
