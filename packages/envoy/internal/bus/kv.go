@@ -742,7 +742,7 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 			return zero, false, closedIfStopped(err)
 		}
 	}
-	return boundedBeside(ctx, client.log, watchBefore(client, client.Connection()), func() connWatch {
+	return boundedBeside(ctx, client.log, connWatch{}, func() connWatch {
 		if client.jetStreamWatchTaken != nil {
 			client.jetStreamWatchTaken()
 		}
