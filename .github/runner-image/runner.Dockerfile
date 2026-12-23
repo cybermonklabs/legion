@@ -61,7 +61,7 @@ RUN set -eu; \
     fetch "$bazelisk_url" /usr/local/bin/bazel "$bazelisk_sha"; \
     fetch "https://releases.bazel.build/${BAZEL_VERSION}/release/bazel-${BAZEL_VERSION}-linux-${bazel_arch}" \
       "$bazel_bin" "$bazel_sha"; \
-    fetch "https://ziglang.org/download/${ZIG_VERSION}/zig-${machine}-linux-${ZIG_VERSION}.tar.xz" \
+    fetch "https://pkg.hexops.org/zig/zig-${machine}-linux-${ZIG_VERSION}.tar.xz" \
       "$distfiles/zig-${machine}-linux-${ZIG_VERSION}.tar.xz" "$zig_sha"; \
     chmod 0755 /usr/local/bin/bazel "$bazel_bin"; \
     printf '%s' "$bazel_sha" > "$downloads/metadata/bazelbuild/bazel-${BAZEL_VERSION}-linux-${bazel_arch}"; \
