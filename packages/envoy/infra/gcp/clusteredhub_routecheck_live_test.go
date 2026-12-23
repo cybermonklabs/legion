@@ -31,7 +31,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		args.RouteAuthorization = routeAuthorization(stage)
 		renders[stage] = renderClusteredHubArgs(t, keys, args)
 	}
-	natsServer := hubFixturePath(t, "TESTNATS_SERVER_2_15_4")
+	natsServer := hubFixturePath(t, natsServerTool)
 	password := "routePassword" + strings.Repeat("Ef", 16)
 	ctx := context.Background()
 	record := func(t *testing.T, h *stagedHub) routes.Record {

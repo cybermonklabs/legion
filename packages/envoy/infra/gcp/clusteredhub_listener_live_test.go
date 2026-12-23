@@ -29,6 +29,8 @@ const (
 
 	clusteredHubListenerOtherHost = "envoy.example.invalid"
 
+	clusteredHubListenerPodIP = "127.0.0.2"
+
 	clusteredHubListenerLiveMachineID = "clustered-hub-live"
 
 	clusteredHubListenerBindDeadline = 135 * time.Second
@@ -163,30 +165,6 @@ func liveListenerLogLines(process *cmdtest.Process, text string) int {
 	return lines
 }
 
-func nonLoopbackIPv4(t *testing.T) string {
-	t.Helper()
-	addrs, err := net.InterfaceAddrs()
-	require.NoError(t, err)
-	examined := 0
-	for _, addr := range addrs {
-		ipnet, ok := addr.(*net.IPNet)
-		if !ok {
-			continue
-		}
-		ip := ipnet.IP.To4()
-		if ip == nil {
-			continue
-		}
-		examined++
-		if ip.IsLoopback() {
-			continue
-		}
-		return ip.String()
-	}
-	t.Fatalf("none of the %d IPv4 interface addresses of this machine is off loopback, so nothing here can reach a listener the way a pod's clients do: %v", examined, addrs)
-	return ""
-}
-
 func TestClusteredNatsHubListenerServesItsPodEnvironment(t *testing.T) {
 	t.Parallel()
 	binary := buildLiveListener(t)
@@ -231,7 +209,7 @@ func TestClusteredNatsHubListenerServesItsPodEnvironment(t *testing.T) {
 	_, _, err = liveListenerHealthz(controlPort)
 	require.Error(t, err, "something answered /healthz on the refused listener's port %d", controlPort)
 
-	addr := net.JoinHostPort(nonLoopbackIPv4(t), strconv.Itoa(port))
+	addr := net.JoinHostPort(clusteredHubListenerPodIP, strconv.Itoa(port))
 	served, body := liveListenerAnswer(t, addr, "/v1/sessions", clusteredHubListenerLiveHost)
 	answers++
 	require.Equal(t, http.StatusOK, served,
@@ -296,7 +274,7 @@ func TestClusteredNatsHubListenerRefusesAnInClusterCallWithoutAToken(t *testing.
 	require.NotZero(t, reads, "no /healthz answer was read while waiting for the listener to hold its durable")
 	t.Logf("the listener held its durable after %.1fs: %s", waited.Seconds(), strings.TrimSpace(healthy))
 
-	addr := net.JoinHostPort(nonLoopbackIPv4(t), strconv.Itoa(port))
+	addr := net.JoinHostPort(clusteredHubListenerPodIP, strconv.Itoa(port))
 	host := "envoy-nats-listener.envoy.svc.cluster.local"
 	for _, call := range []struct {
 		name, token string

@@ -4,6 +4,7 @@ package gcp_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -40,24 +41,90 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
-const helmVersion = "v3.20.2"
+var (
+	helmTool       = liveTool{binary: "helm", variable: "CLUSTERED_HUB_HELM", version: "v3.20.2", fetch: "helm", versionArgs: []string{"version", "--template", "{{.Version}}"}}
+	natsServerTool = liveTool{binary: "nats-server", variable: "CLUSTERED_HUB_NATS_SERVER", version: "v2.15.4", module: "packages/envoy", path: "github.com/nats-io/nats-server/v2", pkg: "github.com/nats-io/nats-server/v2"}
+	reloaderTool   = liveTool{binary: "nats-server-config-reloader", variable: "CLUSTERED_HUB_RELOADER", version: "v0.24.0", module: "tools/pinned/nats-server-config-reloader", path: "github.com/nats-io/nack", pkg: "github.com/nats-io/nack/cmd/nats-server-config-reloader"}
+	exporterTool   = liveTool{binary: "prometheus-nats-exporter", variable: "CLUSTERED_HUB_EXPORTER", version: "v0.20.2", fetch: "prometheus-nats-exporter"}
+)
 
 const (
 	clusteredHubChartSHA256 = "b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1"
 )
 
-func hubFixturePath(t *testing.T, variable string) string {
-	t.Helper()
-	path := os.Getenv(variable)
-	require.NotEmpty(t, path, "%s must name a test fixture", variable)
-	if filepath.IsAbs(path) {
-		return path
+type liveTool struct {
+	binary, variable, version, fetch, module, path, pkg string
+	versionArgs                                         []string
+}
+
+var fetchedVersion = regexp.MustCompile(`(?m)^fetch-ci-tool\.sh: \S+ (\S+), the \S+ row of`)
+
+func installTool(ctx context.Context, dir string, tool liveTool) (string, error) {
+	if path := os.Getenv(tool.variable); path != "" {
+		info, err := os.Stat(path)
+		if err != nil {
+			return "", fmt.Errorf("%s names %s: %w", tool.variable, path, err)
+		}
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+			return "", fmt.Errorf("%s names %s, which is no executable file", tool.variable, path)
+		}
+		return path, nil
 	}
-	runfiles := os.Getenv("TEST_SRCDIR")
-	require.NotEmpty(t, runfiles, "TEST_SRCDIR must be set to resolve %s=%q", variable, path)
-	return filepath.Join(runfiles, filepath.FromSlash(path))
+	if os.Getenv("TEST_SRCDIR") != "" {
+		return "", fmt.Errorf("%s names no program; under Bazel run these tests as //packages/envoy/infra/gcp:gcp_natslive_test, whose clustered_hub tool sets it", tool.variable)
+	}
+	if tool.versionArgs != nil {
+		if onPath, err := exec.LookPath(tool.binary); err == nil {
+			if out, err := exec.CommandContext(ctx, onPath, tool.versionArgs...).Output(); err == nil && strings.TrimSpace(string(out)) == tool.version {
+				return onPath, nil
+			}
+		}
+	}
+	pkg, err := testcheckout.Find()
+	if err != nil {
+		return "", err
+	}
+	root := filepath.Join(pkg, "..", "..", "..", "..")
+	path := filepath.Join(dir, tool.binary)
+	if tool.fetch != "" {
+		cmd := exec.CommandContext(ctx, "bash", filepath.Join(root, ".github", "scripts", "fetch-ci-tool.sh"), tool.fetch, path)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return "", fmt.Errorf(".github/scripts/fetch-ci-tool.sh %s: %v\n%s", tool.fetch, err, out)
+		}
+		m := fetchedVersion.FindSubmatch(out)
+		if m == nil || "v"+string(m[1]) != tool.version {
+			return "", fmt.Errorf(".github/scripts/fetch-ci-tool.sh %s fetched another version than %s:\n%s", tool.fetch, tool.version, out)
+		}
+		return path, nil
+	}
+	module := filepath.Join(root, filepath.FromSlash(tool.module))
+	list := exec.CommandContext(ctx, "go", "-C", module, "list", "-m", "-f", "{{.Version}}", tool.path)
+	list.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
+	pinned, err := testgo.Output(list)
+	if err != nil {
+		return "", fmt.Errorf("go list -m %s in %s: %v", tool.path, tool.module, err)
+	}
+	if got := strings.TrimSpace(string(pinned)); got != tool.version {
+		return "", fmt.Errorf("%s/go.mod pins %s %s, and this test runs %s", tool.module, tool.path, got, tool.version)
+	}
+	build := exec.CommandContext(ctx, "go", "-C", module, "build", "-o", path, tool.pkg)
+	build.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
+	if _, err := testgo.Output(build); err != nil {
+		return "", fmt.Errorf("go build %s in %s: %v", tool.pkg, tool.module, err)
+	}
+	return path, nil
+}
+
+func hubFixturePath(t *testing.T, tool liveTool) string {
+	t.Helper()
+	path, err := installTool(gcp.UntilTheTestDeadline(t), t.TempDir(), tool)
+	require.NoError(t, err)
+	return path
 }
 
 type liveHubKeys struct {
@@ -145,7 +212,7 @@ func renderClusteredHubArgs(t *testing.T, keys liveHubKeys, args *gcp.ClusteredN
 	data := r.one(t, "ConfigMap", release+"-config")["data"].(map[string]any)
 	r.natsConf, r.authConf = data["nats.conf"].(string), data[clusteredHubAuthConfKey].(string)
 	t.Logf("helm %s rendered release %s in namespace %s from %s (sha256 %s) with the values of the hub's chart registration: %d manifests",
-		helmVersion, release, namespace, archive, clusteredHubChartSHA256, len(r.manifests))
+		helmTool.version, release, namespace, archive, clusteredHubChartSHA256, len(r.manifests))
 	return r
 }
 
@@ -156,11 +223,8 @@ func helmTemplate(t *testing.T, archive, release, namespace string, values any) 
 	require.NoError(t, err)
 	valuesFile := filepath.Join(dir, "values.json")
 	require.NoError(t, os.WriteFile(valuesFile, encoded, 0o600))
-	helm, err := exec.LookPath("helm")
+	helm, err := installTool(gcp.UntilTheTestDeadline(t), dir, helmTool)
 	require.NoError(t, err)
-	version, err := exec.CommandContext(gcp.ScriptContext(t), helm, "version", "--template", "{{.Version}}").CombinedOutput()
-	require.NoError(t, err, "helm version: %s", version)
-	require.Equal(t, helmVersion, strings.TrimSpace(string(version)), "Helm version")
 	home := filepath.Join(dir, "helm-home")
 	cmd := exec.CommandContext(gcp.ScriptContext(t), helm, "template", release, archive, "-n", namespace, "-f", valuesFile)
 	cmd.Env = append(os.Environ(), "HELM_CACHE_HOME="+home, "HELM_CONFIG_HOME="+home, "HELM_DATA_HOME="+home)
@@ -841,7 +905,7 @@ func awaitLastSeqs(t *testing.T, ports []int, stream string, want int, value flo
 
 func startRenderedHub(t *testing.T, r *clusteredHubRender) ([]*hubServer, []string) {
 	t.Helper()
-	natsServer := hubFixturePath(t, "TESTNATS_SERVER_2_15_4")
+	natsServer := hubFixturePath(t, natsServerTool)
 	host := testport.LoopbackIP().String()
 	servers := startHubServers(t, "the hub's three servers", host, 3, func(ports []int) []*hubServer {
 		return r.newHubCluster(t, natsServer, host, ports)
@@ -860,7 +924,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	t.Parallel()
 	r := renderClusteredHub(t)
 	servers, urls := startRenderedHub(t, r)
-	exporter := hubFixturePath(t, "NATS_PROMETHEUS_EXPORTER")
+	exporter := hubFixturePath(t, exporterTool)
 	byName := map[string]*hubServer{}
 	for _, s := range servers {
 		byName[s.name] = s
@@ -1268,7 +1332,7 @@ func TestClusteredNatsHubReload(t *testing.T) {
 	t.Parallel()
 	r := renderClusteredHub(t)
 	servers, urls := startRenderedHub(t, r)
-	reloader := hubFixturePath(t, "NATS_CONFIG_RELOADER")
+	reloader := hubFixturePath(t, reloaderTool)
 
 	reloaderArgs := stringList(t, r.container(t, "reloader")["args"])
 	startReloader := func(s *hubServer) {

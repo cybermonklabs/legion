@@ -168,7 +168,7 @@ func TestClusteredNatsHubRoutesKeepTheirPingBesideACallout(t *testing.T) {
 	const clientInterval = "ping_interval: \"20s\""
 	require.Contains(t, r.authConf, clientInterval)
 	fast.authConf = strings.Replace(r.authConf, clientInterval, "ping_interval: \"2s\"", 1)
-	natsServer := hubFixturePath(t, "TESTNATS_SERVER_2_15_4")
+	natsServer := hubFixturePath(t, natsServerTool)
 	t.Run("pinned", func(t *testing.T) {
 		t.Parallel()
 		require.NoError(t, pinnedRouteKept(drainARoute(t, &fast, natsServer, fastPin, "load.burst")))

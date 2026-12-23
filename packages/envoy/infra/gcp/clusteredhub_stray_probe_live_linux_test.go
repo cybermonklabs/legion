@@ -63,7 +63,7 @@ func TestAStrayAddressProbeIdentifiesAPulumiMonitor(t *testing.T) {
 
 	host := testport.LoopbackIP().String()
 	const name = "stray-probe-control"
-	natsServer := hubFixturePath(t, "TESTNATS_SERVER_2_15_4")
+	natsServer := hubFixturePath(t, natsServerTool)
 	_, err = startReady(t, name, exec.Command(natsServer, "-a", host, "-p", portText, "-n", name), func(p *cmdtest.Process) error {
 		if strings.Contains(p.Output.String(), "Server is ready") {
 			return nil

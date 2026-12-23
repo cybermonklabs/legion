@@ -75,7 +75,7 @@ func TestClusteredNatsHubRouteAuthorizationRendersAndRuns(t *testing.T) {
 		}
 	})
 
-	natsServer := hubFixturePath(t, "TESTNATS_SERVER_2_15_4")
+	natsServer := hubFixturePath(t, natsServerTool)
 	t.Run("nats-server -t", func(t *testing.T) {
 		password := "routePassword" + strings.Repeat("Ab", 16)
 		vars := func(password string) []string {

@@ -45,7 +45,7 @@ var exporterConsumerMetrics = []string{
 
 func TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAloneOnEveryRender(t *testing.T) {
 	t.Parallel()
-	exporter := hubFixturePath(t, "NATS_PROMETHEUS_EXPORTER")
+	exporter := hubFixturePath(t, exporterTool)
 	for _, row := range []struct {
 		name string
 		args func() *gcp.ClusteredNatsHubArgs

@@ -593,7 +593,6 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 		if t.Failed() {
 			return
 		}
-		before := measurements.clientCounts(sessions)
 		testwait.Eventually(t, fmt.Sprintf("the sessions on member %d to reconnect", i), func() bool {
 			for _, session := range victims {
 				if session.reconnects.Load() <= beforeReconnects[session.id] || !session.conn.IsConnected() {
@@ -602,20 +601,13 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 			}
 			return true
 		})
-		if !t.Run(fmt.Sprintf("resume after stopping member %d", i), func(t *testing.T) {
-			for _, session := range victims {
-				t.Run(session.id, func(t *testing.T) {
-					t.Parallel()
-					require.NoError(t, session.conn.FlushWithContext(testwait.Context(t)))
-					registerRollSession(t, listenerPort, session.id, 1+session.reconnects.Load())
-				})
-			}
-		}) {
-			return
+		testnats.AwaitStreamLeader(t, js, bus.Stream, server.Name())
+		for _, session := range sessions {
+			item, data := rollEnvelope(session.id, -1-i)
+			ack, err := js.Publish(item.Topic, data, natsgo.MsgId(item.EventID), natsgo.Context(ctx))
+			require.NoError(t, err, "publish for %s while member %d is stopped", session.id, i)
+			measurements.recordPublish(session.id, ack, nil)
 		}
-		testwait.Eventually(t, fmt.Sprintf("each session to have a new PubAck while member %d is stopped", i), func() bool {
-			return measurements.allAdvanced(before)
-		})
 		restartedAt := time.Now()
 		if firstRestart.IsZero() {
 			firstRestart = restartedAt
@@ -624,6 +616,21 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 		testnats.AwaitStreamCopies(t, js, bus.Stream, len(cluster.Servers))
 		address, _ := rollWebsocketAddress(t, server)
 		route.set(i, address)
+		awaitListenerStatus(t, listener, listenerPort, `"status":"healthy"`)
+		if !t.Run(fmt.Sprintf("resume after restarting member %d", i), func(t *testing.T) {
+			for _, session := range victims {
+				t.Run(session.id, func(t *testing.T) {
+					t.Parallel()
+					name, ok := bus.SessionConsumerName(session.id)
+					require.True(t, ok)
+					testnats.AwaitConsumerCopies(t, js, bus.Stream, name, len(cluster.Servers))
+					require.NoError(t, session.conn.FlushWithContext(testwait.Context(t)))
+					registerRollSession(t, listenerPort, session.id, 1+session.reconnects.Load())
+				})
+			}
+		}) {
+			return
+		}
 		var first map[string]time.Time
 		testwait.Eventually(t, fmt.Sprintf("every session to finish a frame after member %d restarted", i), func() bool {
 			var complete bool

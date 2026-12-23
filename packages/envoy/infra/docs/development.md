@@ -22,7 +22,12 @@ See the [data-disk tests](../gcp/data_disk_test.go) and [tailnet Service tests](
 for the shell fixture setup.
 The `natslive` tests run a real NATS server. Bazel's package build files
 ([core](../core/BUILD.bazel), [seed](../seed/BUILD.bazel), [gcp](../gcp/BUILD.bazel)) declare their
-tools and other inputs. Read the package's test setup before running it directly with Go.
+tools and other inputs. The Google Cloud targets use the `clustered_hub` tool for Helm, the
+NATS server, the configuration reloader and the Prometheus exporter. Under Bazel they run
+these programs from runfiles and do not fetch or build them during the test. The pod tests
+dial `127.0.0.2`, which a wildcard bind serves but a bind to `127.0.0.1` does not.
+When run directly with Go, the Google Cloud tests use the same pinned releases. Read the
+package's test setup before running it directly.
 
 The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
 `ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.
