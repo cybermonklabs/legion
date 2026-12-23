@@ -12,10 +12,6 @@ import (
 	"time"
 )
 
-// The clean stop is one DELETE of the session's own key, with the listener's bearer, and it names
-// both of the conditions it holds under: the client instance whose registration it means to
-// remove (client_instance_id) and the moment the stop belongs to (if_not_registered_after). An
-// instance id is a client's own string, so it is escaped rather than written into the query raw.
 func TestDeleteSessionAsksTheSessionRouteWithTheBearerTheMomentAndTheInstance(t *testing.T) {
 	var method, path, query, bearer string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -42,11 +38,6 @@ func TestDeleteSessionAsksTheSessionRouteWithTheBearerTheMomentAndTheInstance(t 
 	}
 }
 
-// An entry that names no client process — one a client predating the field wrote — leaves the
-// moment to judge the delete alone, and the parameter is left out rather than sent empty: the
-// listener compares no instance for an empty value as for an absent one
-// (session.InstanceMatches), so the two are the same delete and the query states only the
-// condition the stop really holds.
 func TestDeleteSessionLeavesOutAnInstanceTheEntryDoesNotName(t *testing.T) {
 	var query string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -65,9 +56,6 @@ func TestDeleteSessionLeavesOutAnInstanceTheEntryDoesNotName(t *testing.T) {
 	}
 }
 
-// A listener that kept the registration says so, and the caller is told which it was: that answer
-// is the one that stops a slow stop deleting the registration a relaunched process wrote under
-// the same session id (dispatch://INFRA-392).
 func TestDeleteSessionReportsARegistrationTheListenerKept(t *testing.T) {
 	const reason = "the registration belongs to another client instance"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -86,9 +74,6 @@ func TestDeleteSessionReportsARegistrationTheListenerKept(t *testing.T) {
 	}
 }
 
-// A registry that holds no record for the session has already reached the outcome the stop asks
-// for, so its 404 is no failure; a refusal that leaves the registration standing is one, and says
-// what the listener answered so an operator can see why the session still holds its role.
 func TestDeleteSessionTellsAnAlreadyGoneSessionFromARefusal(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -124,14 +109,6 @@ func TestDeleteSessionTellsAnAlreadyGoneSessionFromARefusal(t *testing.T) {
 	}
 }
 
-// The read before the stop is one GET of the session's registry entry, with the listener's bearer
-// and the session id escaped into the path, and it asks for both selectors. view=registration is
-// the registration-only answer, which a listener carrying it gives from the session bucket alone
-// — no claims view and no interest record, so no read that the stop does not need can refuse it.
-// include=unresponsive is what a listener predating that selector needs in order to answer a
-// record past its live window at all, which is every record the stop is owed for: it ignores the
-// unknown selector and answers the full row. What the read answers is the entry's own client
-// instance and its last registration.
 func TestReadSessionRegistrationAsksTheRegistryForTheEntrysInstance(t *testing.T) {
 	var method, path, query, bearer string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -157,9 +134,6 @@ func TestReadSessionRegistrationAsksTheRegistryForTheEntrysInstance(t *testing.T
 	}
 }
 
-// A registry that holds no record of the session answers 404, and that is the outcome the stop
-// wanted rather than a failure: the caller is told there is no registration, with no error, and
-// sends no delete.
 func TestReadSessionRegistrationReadsA404AsNoRegistration(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
@@ -176,11 +150,6 @@ func TestReadSessionRegistrationReadsA404AsNoRegistration(t *testing.T) {
 	}
 }
 
-// A listener predating the view selector answers the whole session row — its topics, its roles,
-// its capabilities — and nothing bounds how many topics a long-lived session subscribes to, so
-// the entry is read within answerBodyLimit rather than refusalBodyLimit, which bounds
-// an error body. A row cut off at that limit would not decode, and the stop of the busiest
-// session would be reported as a listener that did not answer and send no delete at all.
 func TestReadSessionRegistrationReadsAnEntryPastTheRefusalBodyLimit(t *testing.T) {
 	topics := make([]string, 0, 400)
 	for i := range 400 {
@@ -212,9 +181,6 @@ func TestReadSessionRegistrationReadsAnEntryPastTheRefusalBodyLimit(t *testing.T
 	}
 }
 
-// An answer this client cannot read is no registration it may name in a delete, and neither is a
-// listener that refused the read: both are failures, and the refusal names the status so an
-// operator can see why no stop was sent.
 func TestReadSessionRegistrationTellsARefusalFromAnEntry(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

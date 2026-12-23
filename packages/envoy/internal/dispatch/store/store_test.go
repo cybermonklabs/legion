@@ -294,6 +294,31 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("first migrate: %v", err)
 	}
+	// The first migrate of an empty database, which starts from the baseline where the set holds one,
+	// records every version the set holds, the baseline's and those of the files it covers among
+	// them, and nothing the next run refuses.
+	assertRecordsEveryVersion(t, store)
+	read, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the read of the unapplied migrations: %v", err)
+	}
+	unapplied, err := UnappliedRequiredMigrations(ctx, read)
+	_ = read.Rollback(ctx)
+	if err != nil {
+		t.Fatalf("read the unapplied migrations: %v", err)
+	}
+	if len(unapplied) != 0 {
+		t.Errorf("after the first migrate the database owes the versions %v, want none", unapplied)
+	}
+	check, err := CheckVersions(ctx, store.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("check the recorded versions: %v", err)
+	}
+	if !check.OK() {
+		var report strings.Builder
+		check.Write(&report)
+		t.Errorf("after the first migrate the version check is not OK:\n%s", report.String())
+	}
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("second migrate: %v", err)
 	}
@@ -314,6 +339,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"comments",
 		"messages",
 		"message_deliveries",
+		"delivery_intents",
 		"refs",
 		"reference_excerpt_freshness",
 		"reference_excerpt_owed",
@@ -414,6 +440,10 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_post_text_changes",
 		"comment_deliveries_session",
 		"message_deliveries_session_taken",
+		"delivery_intents_attempt",
+		"delivery_intents_dedupe_id",
+		"delivery_intents_pending",
+		"delivery_intents_event_id",
 		"embeddings_window_owner",
 		"asks_issue_key",
 		"messages_issue_roots",
@@ -554,6 +584,10 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"message_deliveries_reply_id_fkey",
 		"message_deliveries_delivery_check",
 		"message_deliveries_state_check",
+		"delivery_intents_pkey",
+		"delivery_intents_post_kind_check",
+		"delivery_intents_reason_check",
+		"delivery_intents_state_check",
 		"refs_pkey",
 		"events_pkey",
 		"events_issue_key_fkey",
@@ -640,6 +674,19 @@ func TestTheFirstLockOfEveryMigrationTakesEachTableItLocksInAModeAnAutovacuumBlo
 	ctx := context.Background()
 	conn := connectForTest(t, ctx, openEmptyTestStore(t))
 	if err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, migrationFiles, "migrations"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The first-lock check runs no baseline: it applies each file of a set on an empty database in
+// version order, and a baseline, which builds again what the files it covers built, runs only on a
+// version table that records nothing. Over failingBaselineSet, whose baseline fails where it runs,
+// the check passes.
+func TestTheFirstLockCheckRunsNoBaseline(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connectForTest(t, ctx, openEmptyTestStore(t))
+	if err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, failingBaselineSet(t), "migrations"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1253,16 +1300,10 @@ func migrateThrough(t *testing.T, store *Store, maxVersion int) {
 // (applyAbove).
 func migrateAbove(t *testing.T, store *Store, after, maxVersion int) {
 	t.Helper()
-	applyAbove(t, store, shippedMigrations(t), after, maxVersion, nil)
+	applyAbove(t, store, shippedMigrations(t), after, maxVersion)
 }
 
-// applyAbove applies, in order, the migrations of the set numbered above after and up to
-// maxVersion, on a database the set's migrations up to after have already been applied to, and
-// runs before, when it is not nil, just before it applies each of them. The ones up to after are
-// not judged again: each would be a transaction of its own that only finds its version recorded
-// (applyMigrationOnce's RecheckRecorded), one per migration of the history every time a test moves
-// a database forward.
-func applyAbove(t *testing.T, store *Store, migrations []pgmigrate.Migration, after, maxVersion int, before func(pgmigrate.Migration)) {
+func applyAbove(t *testing.T, store *Store, migrations []pgmigrate.Migration, after, maxVersion int) {
 	t.Helper()
 	ctx := context.Background()
 	// The runner's own table (prepareVersionTable), bigint and identity columns included: a test
@@ -1278,9 +1319,6 @@ func applyAbove(t *testing.T, store *Store, migrations []pgmigrate.Migration, af
 		if migration.Version > maxVersion {
 			break
 		}
-		if before != nil {
-			before(migration)
-		}
 		if err := store.applyMigration(ctx, migrations, migration); err != nil {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
@@ -1295,7 +1333,7 @@ var shipped struct {
 	err        error
 }
 
-func shippedMigrations(t *testing.T) []pgmigrate.Migration {
+func shippedMigrations(t testing.TB) []pgmigrate.Migration {
 	t.Helper()
 	shipped.once.Do(func() { shipped.migrations, shipped.err = pgmigrate.Load(migrationFiles, "migrations") })
 	if shipped.err != nil {
@@ -1321,22 +1359,10 @@ const latestVersion = math.MaxInt
 // template already built waited 1.0 to 9.8 s behind builds of other versions, 49.6 s of 131 s of
 // test time blocked on that lock (a block profile in the pod).
 type templateLadder struct {
-	// migrations is the set the ladder applies: the shipped set for the package's ladder
-	// (migratedTemplates), a set of a test's own for a ladder that test builds.
-	migrations func(t *testing.T) []pgmigrate.Migration
-	// applying, when it is not nil, runs on the building test's goroutine just before a build
-	// applies each migration: a test's hook to hold a build open. The package's ladder has none.
-	applying func(t *testing.T, migration pgmigrate.Migration)
-	// atHead, when it is not nil, runs on the template of latestVersion once its migrations are
-	// applied, before it is published: the package's ladder builds the search indexes there, as a
-	// boot does after its migrations on a table this small (Store.BuildSearchIndexes), so a test
-	// at the head reads a database as a booted server left it. A template of an earlier version
-	// holds none, as that release's boot left it.
-	atHead func(t *testing.T, database *Store)
+	migrations  func(t *testing.T) []pgmigrate.Migration
+	migrateHead func(t *testing.T, database *Store)
 
-	// mu guards the fields below and nothing else.
-	mu sync.Mutex
-	// rungs holds each version's entry from the moment the version's first ask makes it.
+	mu    sync.Mutex
 	rungs map[int]*templateRung
 	// made names every template database the ladder created, published or not, for dropAll.
 	made []string
@@ -1362,13 +1388,17 @@ func newTemplateLadder(migrations func(t *testing.T) []pgmigrate.Migration) *tem
 	}
 }
 
-// migratedTemplates is the package's ladder, over the shipped set, whose head template holds the
-// search indexes (atHead). openMigratedTestStore clones one of its templates for each test that
-// starts from a migrated schema. TestMain drops its templates (dropAll).
+// migratedTemplates builds historical versions from the shipped migrations. For the current
+// version it uses Store.Migrate and builds the search indexes, as boot does.
 var migratedTemplates = func() *templateLadder {
-	ladder := newTemplateLadder(shippedMigrations)
-	ladder.atHead = func(t *testing.T, database *Store) {
+	ladder := newTemplateLadder(func(t *testing.T) []pgmigrate.Migration {
+		return shippedMigrations(t)
+	})
+	ladder.migrateHead = func(t *testing.T, database *Store) {
 		t.Helper()
+		if err := database.Migrate(context.Background()); err != nil {
+			t.Fatalf("migrate the head template using the production baseline: %v", err)
+		}
 		if _, err := database.BuildSearchIndexes(context.Background()); err != nil {
 			t.Fatalf("build the search indexes on the head template: %v", err)
 		}
@@ -1424,9 +1454,11 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 	rung := &templateRung{version: version, name: name, built: make(chan struct{})}
 	l.rungs[version] = rung
 	var base *templateRung
-	for _, other := range l.rungs {
-		if other.version < version && !other.failed && (base == nil || other.version > base.version) {
-			base = other
+	if version != latestVersion || l.migrateHead == nil {
+		for _, other := range l.rungs {
+			if other.version < version && !other.failed && (base == nil || other.version > base.version) {
+				base = other
+			}
 		}
 	}
 	l.mu.Unlock()
@@ -1465,13 +1497,10 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	// A migration that fails ends the test here; the deferred close still lets the pool go, so a
 	// failed build leaves no connections behind for the tests after it. Close is idempotent.
 	defer database.Pool.Close()
-	applyAbove(t, database, l.migrations(t), from, rung.version, func(migration pgmigrate.Migration) {
-		if l.applying != nil {
-			l.applying(t, migration)
-		}
-	})
-	if l.atHead != nil && rung.version == latestVersion {
-		l.atHead(t, database)
+	if l.migrateHead != nil && rung.version == latestVersion {
+		l.migrateHead(t, database)
+	} else {
+		applyAbove(t, database, l.migrations(t), from, rung.version)
 	}
 	// Postgres refuses to copy a database a session is connected to, so the template is left
 	// with none, and refuses connections from here on so a stray one cannot make a copy fail.
@@ -1779,6 +1808,52 @@ func TestMigrate0009DropsMalformedArtifactReferences(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("0009 migration record count = %d, want 1", count)
+	}
+}
+
+// The first deployment cannot know which saved file lists preceded a base move.
+func TestMigrateInvalidatesPreviouslySavedWindowFileLists(t *testing.T) {
+	t.Parallel()
+	const version = 20261222175400
+	ctx := t.Context()
+	store := openMigratedTestStore(t, version-1)
+	if _, err := store.Pool.Exec(ctx, `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ('acme/widgets', 'main', 'replacement-tip', '{}', clock_timestamp());
+		insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at) values
+			('acme/widgets', 7, 'head-7', 'stack/base', array['README.md'], '', clock_timestamp()),
+			('acme/widgets', 8, 'head-8', 'stack/base', array['README.md'], '', clock_timestamp()),
+			('acme/widgets', 9, 'head-9', 'Stack/base', array['README.md'], '', clock_timestamp()),
+			('acme/other', 7, 'head-7', 'stack/base', array['README.md'], '', clock_timestamp()),
+			('acme/widgets', 10, 'head-10', 'main', array['README.md'], '', clock_timestamp() - interval '1 second');
+		insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
+		values ('acme/widgets', 0, 'replacement-tip', 'main_push', 'github', 'replacement-tip', clock_timestamp(), clock_timestamp())`); err != nil {
+		t.Fatalf("seed saved file lists: %v", err)
+	}
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate saved file lists: %v", err)
+	}
+	var marked, saved, current int
+	if err := store.Pool.QueryRow(ctx, `
+		select
+			(select count(*) from merge_window_base_force_pushes),
+			(select count(*) from pull_request_window_files),
+			(select count(*) from merge_window_current_file_lists)`).Scan(&marked, &saved, &current); err != nil {
+		t.Fatal(err)
+	}
+	if marked != 4 || saved != 5 || current != 0 {
+		t.Fatalf("after migrating a repository with a recorded default-branch push: %d marked bases, %d saved lists, %d current; want 4, 5, 0", marked, saved, current)
+	}
+	if _, err := store.Pool.Exec(ctx, `
+		update pull_request_window_files set read_at = clock_timestamp()
+		where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Pool.QueryRow(ctx, `select count(*) from merge_window_current_file_lists`).Scan(&current); err != nil {
+		t.Fatal(err)
+	}
+	if current != 1 {
+		t.Fatalf("after one fresh listing: %d current lists, want 1", current)
 	}
 }
 
@@ -2401,5 +2476,223 @@ func TestMigrateLegionCurrentHoldsTheNewestRowOfEachFieldAlreadyStoredAndKeepsIt
 	kept := []string{`INFRA-1/claim.planner=null@2`, `INFRA-1/phase="reviewing"@4`, `INFRA-2/phase=null@3`}
 	if got := current(); !slices.Equal(got, kept) {
 		t.Fatalf("legion_current after two more rows = %v, want %v", got, kept)
+	}
+}
+
+// legionCurrentChangedAtVersion is 20261222194300_legion_current_changed_at, which gives
+// legion_current and legion_observations changed_at and replaces the trigger's function so every
+// insert after it keeps it. 20261222194310_legion_current_changed_at_fill, after it, fills the rows
+// legion_current held before it.
+const legionCurrentChangedAtVersion = 20261222194300
+
+// The two migrations' files, which a test reads from migrations/ so it runs what ships.
+const (
+	legionCurrentChangedAtFile     = "20261222194300_legion_current_changed_at.up.sql"
+	legionCurrentChangedAtFillFile = "20261222194310_legion_current_changed_at_fill.up.sql"
+)
+
+// TestMigrateLegionCurrentChangedAtIsTheNewestChangeOfEachField: a database that held
+// observations before 20261222194300, a history the intake could write (no row repeats the value
+// before it: legion's recordObservations and recordEvents write a row only where the value moved),
+// reads after the fill (20261222194310) each field's newest row's moment, its newest change or its
+// first sight; and every insert after it moves changed_at only where the value moves or the field
+// is first seen: a first row takes its moment, a moved value takes its row's moment, a repeated
+// value keeps the moment it began at, a row older than the one held moves nothing, a statement that
+// moves a field and back takes the moment it came back, and a state event's row takes the
+// message's `at` it carries.
+func TestMigrateLegionCurrentChangedAtIsTheNewestChangeOfEachField(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, legionCurrentChangedAtVersion-1)
+	hour := func(hours int) time.Time { return time.Date(2026, 12, 21, hours, 0, 0, 0, time.UTC) }
+	observe := func(issue, field, value string, at time.Time) {
+		t.Helper()
+		if _, err := store.Pool.Exec(ctx, `
+			insert into legion_observations (project, issue_key, field, value, observed_at)
+			values ('INFRA', $1, $2, $3::jsonb, $4)
+		`, issue, field, value, at); err != nil {
+			t.Fatalf("record %s's %s at %s: %v", issue, field, at, err)
+		}
+	}
+	if _, err := store.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('INFRA', 'Infra', 'alice@d.example')`); err != nil {
+		t.Fatalf("seed the project: %v", err)
+	}
+	// INFRA-1's phase moved twice, the newest at hour 3; its slot was observed once; its claim went
+	// to `null` and back, so it began again at hour 4; INFRA-2's phase moved once, at hour 5. The
+	// rows are inserted out of order, so legion_current holds each field's newest by its moment.
+	observe("INFRA-1", "phase", `"implementing"`, hour(3))
+	observe("INFRA-1", "phase", `"planning"`, hour(1))
+	observe("INFRA-1", "phase", `"design"`, hour(2))
+	observe("INFRA-1", "slot", `0`, hour(1))
+	observe("INFRA-1", "claim.planner", `"working"`, hour(1))
+	observe("INFRA-1", "claim.planner", `null`, hour(2))
+	observe("INFRA-1", "claim.planner", `"working"`, hour(4))
+	observe("INFRA-2", "phase", `"testing"`, hour(1))
+	observe("INFRA-2", "phase", `"reviewing"`, hour(5))
+
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate through legion_current's changed_at and its fill: %v", err)
+	}
+	current := func() []string {
+		t.Helper()
+		rows, err := store.Pool.Query(ctx, `
+			select issue_key || '/' || field || '=' || value::text
+				|| '@' || extract(hour from observed_at at time zone 'UTC')
+				|| ' changed ' || coalesce(extract(hour from changed_at at time zone 'UTC')::text, 'null')
+			from legion_current where project = 'INFRA' order by issue_key, field
+		`)
+		if err != nil {
+			t.Fatalf("read legion_current: %v", err)
+		}
+		listed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read legion_current: %v", err)
+		}
+		return listed
+	}
+	filled := []string{
+		`INFRA-1/claim.planner="working"@4 changed 4`,
+		`INFRA-1/phase="implementing"@3 changed 3`,
+		`INFRA-1/slot=0@1 changed 1`,
+		`INFRA-2/phase="reviewing"@5 changed 5`,
+	}
+	if got := current(); !slices.Equal(got, filled) {
+		t.Fatalf("legion_current after the migration = %v, want the newest change of each field the history holds, %v", got, filled)
+	}
+
+	// Each statement below is the trigger's: a moved value, a repeated one, an older row, a new
+	// field, and one statement that moves a field and back.
+	observe("INFRA-1", "phase", `"testing"`, hour(6))
+	observe("INFRA-1", "slot", `0`, hour(6))
+	observe("INFRA-2", "phase", `"accepting"`, hour(0))
+	observe("INFRA-3", "phase", `"queued"`, hour(6))
+	if _, err := store.Pool.Exec(ctx, `
+		insert into legion_observations (project, issue_key, field, value, observed_at)
+		values ('INFRA', 'INFRA-1', 'claim.planner', 'null'::jsonb, $1), ('INFRA', 'INFRA-1', 'claim.planner', '"working"'::jsonb, $2)
+	`, hour(7), hour(8)); err != nil {
+		t.Fatalf("record INFRA-1's claim leaving and coming back in one statement: %v", err)
+	}
+	kept := []string{
+		`INFRA-1/claim.planner="working"@8 changed 8`,
+		`INFRA-1/phase="testing"@6 changed 6`,
+		`INFRA-1/slot=0@6 changed 1`,
+		`INFRA-2/phase="reviewing"@5 changed 5`,
+		`INFRA-3/phase="queued"@6 changed 6`,
+	}
+	if got := current(); !slices.Equal(got, kept) {
+		t.Fatalf("legion_current after five more statements = %v, want %v", got, kept)
+	}
+
+	// A state event's row, as the intake writes it (legion's recordEvents): the message's `at` in
+	// changed_at, and observed_at 1 µs after the held row, since the daemon's `at`, hour 4, is
+	// before the moment of the row legion_current holds, hour 5. The field changed at the message's
+	// `at`, which is the moment the trigger keeps; the row's order is its observed_at.
+	if _, err := store.Pool.Exec(ctx, `
+		insert into legion_observations (project, issue_key, field, value, observed_at, changed_at)
+		values ('INFRA', 'INFRA-2', 'phase', '"accepting"'::jsonb, $1, $2)
+	`, hour(5).Add(time.Microsecond), hour(4)); err != nil {
+		t.Fatalf("record INFRA-2's state event at hour 4: %v", err)
+	}
+	var observedAt, changedAt time.Time
+	if err := store.Pool.QueryRow(ctx, `
+		select observed_at, changed_at from legion_current where project = 'INFRA' and issue_key = 'INFRA-2' and field = 'phase'
+	`).Scan(&observedAt, &changedAt); err != nil {
+		t.Fatalf("read INFRA-2's phase row: %v", err)
+	}
+	if !observedAt.Equal(hour(5).Add(time.Microsecond)) || !changedAt.Equal(hour(4)) {
+		t.Fatalf("INFRA-2's phase after a state event at hour 4 observed at %s and changed at %s, want observed 1 µs after hour 5 and changed at the event's hour 4", observedAt, changedAt)
+	}
+}
+
+// TestTheChangedAtFillHoldsOffNoReadOfLegionCurrent: while the fill (20261222194310) runs in its
+// transaction, after its schema migration (20261222194300) committed in a transaction of its own,
+// a read of legion_current under a 100 ms statement_timeout answers, the rows as they stood before
+// the fill; and once the fill commits, each row holds its observed_at as its changed_at, the field
+// that moved and the field seen once alike. Control: the two files' statements in one transaction,
+// as the one migration they replace ran them, hold the read past its timeout, behind the schema
+// migration's ACCESS EXCLUSIVE locks. Each runs the files migrations/ holds.
+func TestTheChangedAtFillHoldsOffNoReadOfLegionCurrent(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		open    []string
+		blocked bool
+	}{
+		{"the fill in its own transaction", []string{legionCurrentChangedAtFillFile}, false},
+		{"control: the schema migration and the fill in one transaction", []string{legionCurrentChangedAtFile, legionCurrentChangedAtFillFile}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			store := openMigratedTestStore(t, legionCurrentChangedAtVersion-1)
+			hour := func(hours int) time.Time { return time.Date(2026, 12, 21, hours, 0, 0, 0, time.UTC) }
+			if _, err := store.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('INFRA', 'Infra', 'alice@d.example')`); err != nil {
+				t.Fatalf("seed the project: %v", err)
+			}
+			// The history the intake wrote before the schema migration: INFRA-1's phase moved at
+			// hour 2, and INFRA-2's was observed once.
+			for _, seeded := range []struct {
+				issue, value string
+				at           time.Time
+			}{{"INFRA-1", `"planning"`, hour(1)}, {"INFRA-1", `"implementing"`, hour(2)}, {"INFRA-2", `"testing"`, hour(1)}} {
+				if _, err := store.Pool.Exec(ctx, `
+					insert into legion_observations (project, issue_key, field, value, observed_at)
+					values ('INFRA', $1, 'phase', $2::jsonb, $3)
+				`, seeded.issue, seeded.value, seeded.at); err != nil {
+					t.Fatalf("record %s's phase at %s: %v", seeded.issue, seeded.at, err)
+				}
+			}
+			if !row.blocked {
+				applyMigrationFile(t, store, legionCurrentChangedAtFile)
+			}
+
+			tx, err := store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the migrations' transaction: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			for _, name := range row.open {
+				statements, err := migrationFiles.ReadFile("migrations/" + name)
+				if err != nil {
+					t.Fatalf("read %s: %v", name, err)
+				}
+				if _, err := tx.Exec(ctx, string(statements)); err != nil {
+					t.Fatalf("run %s in the open transaction: %v", name, err)
+				}
+			}
+
+			read, err := store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the read: %v", err)
+			}
+			defer read.Rollback(ctx)
+			if _, err := read.Exec(ctx, `set local statement_timeout = 100`); err != nil {
+				t.Fatalf("bound the read: %v", err)
+			}
+			var rows int
+			err = read.QueryRow(ctx, `select count(*) from legion_current where project = 'INFRA'`).Scan(&rows)
+			var pgErr *pgconn.PgError
+			switch {
+			case row.blocked && (!errors.As(err, &pgErr) || pgErr.Code != pgerrcode.QueryCanceled):
+				t.Fatalf("the read beside the open transaction answered %d rows, %v, want it held past its 100 ms timeout", rows, err)
+			case row.blocked:
+				return
+			case err != nil || rows != 2:
+				t.Fatalf("the read beside the open fill answered %d rows, %v, want both rows within 100 ms", rows, err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit the fill: %v", err)
+			}
+			var first, second *time.Time
+			if err := store.Pool.QueryRow(ctx, `
+				select (select changed_at from legion_current where project = 'INFRA' and issue_key = 'INFRA-1' and field = 'phase'),
+					(select changed_at from legion_current where project = 'INFRA' and issue_key = 'INFRA-2' and field = 'phase')
+			`).Scan(&first, &second); err != nil {
+				t.Fatalf("read the filled rows: %v", err)
+			}
+			if first == nil || !first.Equal(hour(2)) || second == nil || !second.Equal(hour(1)) {
+				t.Fatalf("after the fill INFRA-1 changed at %v and INFRA-2 at %v, want hour 2 and hour 1, each row's observed_at", first, second)
+			}
+		})
 	}
 }

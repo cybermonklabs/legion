@@ -60,7 +60,6 @@ func privateNamesWrite(cmd *ghCommand, parsed ghArgs, named []ghNamed) (protecte
 	if command[1] == "revert" && (lastOption(parsed, "title") == "" || !explicitBody) {
 		return false, "", errors.New("a pull request revert can generate text that the private-name check cannot read. Supply --title and --body or --body-file")
 	}
-	// gh overrides autofill with explicit flags.
 	if pr && command[1] == "create" && (parsed.booleans["fill"] || parsed.booleans["fill-first"] || parsed.booleans["fill-verbose"]) {
 		if len(parsed.values["title"]) == 0 || !explicitBody || parsed.booleans["web"] {
 			return false, "", errors.New("pull request autofill can send text that the private-name check cannot read. Supply --title and --body or --body-file without opening the browser")
@@ -70,7 +69,6 @@ func privateNamesWrite(cmd *ghCommand, parsed ghArgs, named []ghNamed) (protecte
 }
 
 func privateNamesTarget(pr bool, parsed ghArgs, named []ghNamed) bool {
-	// A pull request or issue URL selects its own repository, even with -R.
 	allURLs := len(parsed.positionals) != 0
 	for _, arg := range parsed.positionals {
 		u, err := url.Parse(arg)
@@ -102,9 +100,6 @@ func isLegionRepository(owner, repo string) bool {
 	return ghrepo.IsLegion(owner, ghconfig.RepositoryName(repo))
 }
 
-// These REST routes write pull request or issue text, or write into the repository's history.
-// GitHub also routes numeric parameters with a suffix or a sign, so each ID is a path segment,
-// not a sequence of digits.
 var privateNamesRESTPaths = map[string]*regexp.Regexp{
 	http.MethodPost:   regexp.MustCompile(`^(issues(/[^/]+(/comments)?|/comments/[^/]+)?|pulls(/[^/]+(/(comments(/[^/]+/replies)?|reviews(/[^/]+/events)?))?|/comments/[^/]+)?|merges|git/(blobs|trees|commits|tags|refs))$`),
 	http.MethodPatch:  regexp.MustCompile(`^(issues|pulls)/(comments/)?[^/]+$`),
@@ -168,8 +163,6 @@ func privateNamesRESTResource(endpoint string) string {
 	if err != nil || (u.Host != "" && !strings.EqualFold(u.Host, "api.github.com")) {
 		return ""
 	}
-	// An escaped slash belongs to its ID segment. Split before decoding, and
-	// leave literal slashes and dot segments as the caller sent them.
 	parts := strings.SplitN(strings.TrimPrefix(u.EscapedPath(), "/"), "/", 4)
 	if len(parts) != 4 {
 		return ""
@@ -221,7 +214,6 @@ func privateNamesBranchEndpoint(parsed ghArgs, readBranch func() (string, error)
 	if err != nil {
 		return "", errors.New("cannot resolve the branch placeholder in the GitHub API endpoint. Name the branch or repository explicitly")
 	}
-	// The CLI must treat braces supplied by the branch as data, not replace them again.
 	branch = ghBranchBraces.Replace(branch)
 	return ghBranchPlaceholder.ReplaceAllStringFunc(endpoint, func(string) string { return branch }), nil
 }

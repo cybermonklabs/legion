@@ -221,7 +221,6 @@ func TestPatchProbeKeepsCleanHunks(t *testing.T) {
 			dir := testrepo.Init(t, map[string]string{"f.txt": source})
 			baseOID := testrepo.Git(t, dir, "rev-parse", "HEAD:f.txt")
 			testrepo.Write(t, dir, map[string]string{"f.txt": patched})
-			// Git's binary literal records require a blank line after the encoded data.
 			patch := testrepo.Git(t, dir, "diff", "--full-index", "--binary") + "\n\n"
 			input := testrepo.Commit(t, dir, map[string]string{"f.txt": branch}, nil, "branch edit")
 			r := open(t, dir)

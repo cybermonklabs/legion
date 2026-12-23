@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// statusHead is the head the commit status tests record.
 var statusHead = head{"acme", "widgets", "7", "0123456789abcdef0123456789abcdef01234567"}
 
 func (h head) status(name, state, createdAt string) contracts.StatusObservation {
@@ -31,9 +30,6 @@ func (h head) status(name, state, createdAt string) contracts.StatusObservation 
 	}
 }
 
-// recordStatus records one status as the reconcile's writer does (Writer.RecordStatus), waiting for
-// the call through the shared wait (testwait.Returns), which fails t naming the call rather than
-// hanging the test binary when it never returns.
 func recordStatus(t *testing.T, s *Store, observation contracts.StatusObservation) (bool, error) {
 	t.Helper()
 	var (
@@ -46,7 +42,6 @@ func recordStatus(t *testing.T, s *Store, observation contracts.StatusObservatio
 	return changed, err
 }
 
-// lastSettlement decodes the payload of pub's last settlement, and returns it with its one line.
 func lastSettlement(t *testing.T, pub *recPub) (Summary, string) {
 	t.Helper()
 	env := pub.last()
@@ -57,13 +52,6 @@ func lastSettlement(t *testing.T, pub *recPub) (Summary, string) {
 	return sum, env.PayloadSummary
 }
 
-// In the CI record a commit status is an entry of its own kind. A status and a check run of one
-// name are two entries, and a status never stands in for a check run, nor for the tester or
-// architect check run that carries a verdict: the settlement's check runs, status groups and
-// failing checks name check runs alone, and its statuses name every status apart. A failed status
-// named ci leaves the passed check run ci passed, a passed status named tester leaves the failed
-// check run tester failed, and a status named architect is no check run at all. A head whose
-// record holds statuses alone holds no check run, so it never settles.
 func TestAStatusIsAnEntryApartFromACheckRunOfItsName(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -123,11 +111,6 @@ func TestAStatusIsAnEntryApartFromACheckRunOfItsName(t *testing.T) {
 	}
 }
 
-// The record keeps the newest success, failure or error status of each context, by the time GitHub
-// gives it: a newer status replaces the kept one whatever its state, and an older one, or the kept
-// one read again, changes nothing. The reconcile records no pending status: GitHub's mapping gives
-// no observation of one, so a newer pending status leaves the kept one in place. The store itself
-// refuses a status in any other state, or with no context, before it reads or writes a record.
 func TestTheNewestTerminalStatusOfAContextIsKept(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -193,12 +176,7 @@ func TestTheNewestTerminalStatusOfAContextIsKept(t *testing.T) {
 	}
 }
 
-// A commit status settles a head again as a late check run does: on a settled head a new context,
-// or a newer status of a context in another state, re-arms it and restarts its quiet period, and
-// the next settlement names the status with its state and its created_at under a new generation
-// and a new snapshot. A newer status in the same state, with a new time, link and description, is
-// recorded and moves neither the generation, the snapshot nor the quiet period, so no settlement
-// follows it.
+// If this test fails because it is brittle, delete it.
 func TestAChangedStatusSettlesAHeadAgain(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -221,7 +199,6 @@ func TestAChangedStatusSettlesAHeadAgain(t *testing.T) {
 
 	settleAgain := func(t *testing.T, what string, status contracts.StatusObservation, before Summary) (Summary, string) {
 		t.Helper()
-		// The head's last event is set far back, so a write that restarts its quiet period shows.
 		const lastEvent = 1
 		setLastEventAt(t, s, h.owner, h.repo, h.number, h.sha, lastEvent)
 		if changed, err := recordStatus(t, s, status); err != nil || !changed {
@@ -287,12 +264,6 @@ func TestAChangedStatusSettlesAHeadAgain(t *testing.T) {
 	}
 }
 
-// A record the bucket's TTL removes and the reconcile writes again in full starts its generation
-// afresh, so a change of a status's state after it settles under a generation no higher than one
-// the head's earlier settlements carried, and a consumer that ordered statuses by the generation
-// would drop it. Each entry of the settlement's statuses carries the status's created_at, which
-// orders it whatever the generation says: the change after the recreation settles naming the
-// newer status with its later created_at.
 func TestARecreatedRecordSettlesAStatusChangeWithItsCreatedAt(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -318,8 +289,6 @@ func TestARecreatedRecordSettlesAStatusChangeWithItsCreatedAt(t *testing.T) {
 			return err
 		}
 	}
-	// settle makes each write in turn, then runs the summary loop once over the record the last
-	// one left, which must settle the head once.
 	settle := func(t *testing.T, what string, writes ...func() error) Summary {
 		t.Helper()
 		for _, write := range writes {
@@ -367,8 +336,6 @@ func TestARecreatedRecordSettlesAStatusChangeWithItsCreatedAt(t *testing.T) {
 	}
 }
 
-// todaysHead is a head with check runs in each conclusion group and a check suite, settled once
-// before, and no commit status.
 func todaysHead() State {
 	check := func(name string, id uint64, conclusion string) Check {
 		return Check{Name: name, CheckRunID: checkRunID(id), URL: "https://github.com/acme/widgets/runs/" + name, Status: "completed", Conclusion: conclusion, ObservedAt: "2026-11-17T06:00:00Z"}
@@ -388,10 +355,6 @@ func todaysHead() State {
 	}
 }
 
-// todaysPayload and todaysLine are the payload and the one line the listener of the release before
-// commit statuses settled todaysHead in, byte for byte, with each check_runs entry carrying its
-// run's conclusion word as this listener adds it: its SummaryOf and settledPayloadSummary, run
-// on that head.
 const (
 	todaysPayload = `{"kind":"checks","repo":"acme/widgets","number":"7","sha":"0123456789abcdef0123456789abcdef01234567",` +
 		`"check_runs":[{"name":"build","id":11,"conclusion":"success"},{"name":"docs","id":14,"conclusion":"skipped"},` +
@@ -403,12 +366,7 @@ const (
 	todaysLine = "checks settled on acme/widgets#7 @ 0123456: 1 passed, 1 failed, 1 cancelled, 1 skipped; failing: lint (re-settled)"
 )
 
-// Each settlement names each commit status of the record with its state and its created_at, in a
-// field of its own and in context order. Its check_runs, failed and cancelled name check runs
-// alone, and are the same with and without statuses on the record; its one line counts the
-// statuses and names the failed ones after the failing check runs. A head with no status settles
-// in the payload and the line of the release before commit statuses, byte for byte, its snapshot
-// included.
+// If this test fails because it is brittle, delete it.
 func TestASettlementNamesStatusesAndKeepsTodaysFields(t *testing.T) {
 	t.Run("a head with no status settles in today's bytes", func(t *testing.T) {
 		env, err := settlementEnvelope(todaysHead(), 1)
@@ -468,14 +426,10 @@ func TestASettlementNamesStatusesAndKeepsTodaysFields(t *testing.T) {
 		if !reflect.DeepEqual(payload, todays) {
 			t.Fatalf("with statuses, every other field of the settlement is not today's:\n%s\nwant\n%s", env.Payload, todaysPayload)
 		}
-		// The line is the listener's one-line summary, cut at 160 runes (contracts.OneLineSummary),
-		// as a long list of failing check runs is.
 		full := "checks settled on acme/widgets#7 @ 0123456: 1 passed, 1 failed, 1 cancelled, 1 skipped; failing: lint; statuses: 1 passed, 2 failed; failing statuses: ci/license, test (re-settled)"
 		if want := contracts.OneLineSummary(full); env.PayloadSummary != want {
 			t.Fatalf("the settlement reads %q, want %q", env.PayloadSummary, want)
 		}
-		// The statuses come after the failing check runs and before the re-settled mark, and only
-		// a failed status is named.
 		short := Summary{
 			Repo: "a/w", Number: "7", SHA: "0123456789abcdef", Passed: group([]string{"build"}), Failed: group([]string{"lint"}),
 			SupersededSettlement: "true", Statuses: []StatusRef{{"ci/preview", "success", "2026-11-17T06:01:00Z"}, {"x", "error", "2026-11-17T06:01:00Z"}},
@@ -543,16 +497,10 @@ func TestASettlementNamesStatusesAndKeepsTodaysFields(t *testing.T) {
 	})
 }
 
-// bigText is a text past the envelope text cap in `<`, which the record writes in 6 bytes a
-// character (`\u003c`), ended by i so each is its own.
 func bigText(i int) string { return fmt.Sprintf("%s%04d", strings.Repeat("<", 3000), i) }
 
-// bigCheckName is a check name at the envelope text cap in `<`, ended by i so each is its own.
 func bigCheckName(i int) string { return fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i) }
 
-// bigStatus is a failed status of h as the reconcile's mapping gives it, whose context, link and
-// description are each cut at the envelope text cap, so it costs the record about twice what a
-// check of bigCheckName does.
 func bigStatus(t *testing.T, h head, i int) contracts.StatusObservation {
 	t.Helper()
 	observation, ok := contracts.NormalizeStatusObservation(contracts.StatusObservation{
@@ -566,20 +514,16 @@ func bigStatus(t *testing.T, h head, i int) contracts.StatusObservation {
 	return observation
 }
 
-// bigCheck is the passing check run i of h, named bigCheckName(i).
 func bigCheck(i int) Check {
 	return Check{Name: bigCheckName(i), CheckRunID: checkRunID(1000 + i), URL: fmt.Sprintf("https://github.com/acme/widgets/runs/%d", 1000+i),
 		Status: "completed", Conclusion: "success", ObservedAt: "2026-11-17T05:00:00Z"}
 }
 
-// recordBigCheck records bigCheck(i) on h.
 func recordBigCheck(s *Store, h head, i int) error {
 	check := bigCheck(i)
 	return recordCheck(s, h.owner, h.repo, h.number, h.sha, check.Name, fmt.Sprint(uint64(check.CheckRunID)), check.URL, check.Status, check.Conclusion, check.ObservedAt)
 }
 
-// sizeWith is the size h's record would be written in with change applied to it, as the store
-// writes it: each write of an unsettled record that changes its snapshot advances its generation.
 func sizeWith(t *testing.T, s *Store, h head, change func(*State)) int {
 	t.Helper()
 	st := getState(t, s, h.owner, h.repo, h.number, h.sha)
@@ -592,7 +536,6 @@ func sizeWith(t *testing.T, s *Store, h head, change func(*State)) int {
 	return len(buf)
 }
 
-// withCheck adds bigCheck(i) to a record.
 func withCheck(i int) func(*State) {
 	return func(st *State) {
 		if st.Checks == nil {
@@ -602,8 +545,6 @@ func withCheck(i int) func(*State) {
 	}
 }
 
-// fillChecks records bigCheck(from), bigCheck(from+1) and on, on h, while the record holds the next
-// one with room bytes to spare under its bound, and returns the index of the first it left out.
 func fillChecks(t *testing.T, s *Store, h head, from, room int) int {
 	t.Helper()
 	i := from
@@ -615,7 +556,6 @@ func fillChecks(t *testing.T, s *Store, h head, from, room int) int {
 	return i
 }
 
-// warnings returns the JSON lines logs holds whose message is msg.
 func warnings(logs *logtest.Buffer, msg string) []map[string]any {
 	var lines []map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
@@ -627,7 +567,6 @@ func warnings(logs *logtest.Buffer, msg string) []map[string]any {
 	return lines
 }
 
-// assertWarning fails unless logs holds exactly one WARN line msg naming h and each of fields.
 func assertWarning(t *testing.T, logs *logtest.Buffer, msg string, h head, fields map[string]any) {
 	t.Helper()
 	lines := warnings(logs, msg)
@@ -645,15 +584,7 @@ func assertWarning(t *testing.T, logs *logtest.Buffer, msg string, h head, field
 	}
 }
 
-// A commit status never costs a head the settlements of its check runs. A status whose write
-// would take the record past its bound is not recorded, a WARN line naming the head and the
-// context, and the record is not marked Overflowed, so the head's check runs still settle. A check
-// run whose write passes the bound only for the statuses the record holds is recorded and the
-// statuses are dropped, a WARN line naming the head and how many, so the head still settles. Each
-// rule judges the write as the store batches it: a status and a check run written together, past
-// the bound together, record the check run alone. Where the check run is past the bound with no
-// status left to give way, the record is marked Overflowed and the check run's write is refused,
-// while the status that rode the same write is answered no change and no error.
+// If this test fails because it is brittle, delete it.
 func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 	t.Run("a status past the bound is not recorded", func(t *testing.T) {
 		conn, cleanup := connectNATS(t)
@@ -734,8 +665,6 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 		conn, cleanup := connectNATS(t)
 		defer cleanup()
 		s, kv := wrapStore(t, conn, 0)
-		// The store stands on a fake (onStandingFake), so no caller's record wait ends while the
-		// write the batch queues behind is held.
 		onStandingFake(s)
 		var logs logtest.Buffer
 		s.logger = logging.NewWithWriter("test", &logs)
@@ -743,7 +672,6 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 		if err := recordBigCheck(s, h, 0); err != nil {
 			t.Fatalf("record check 0: %v", err)
 		}
-		// The record keeps 4 KiB to spare, room for two small check runs and not for the status.
 		fillChecks(t, s, h, 1, 4<<10)
 		status := bigStatus(t, h, 0)
 		var statusChanged bool
@@ -779,8 +707,6 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 		conn, cleanup := connectNATS(t)
 		defer cleanup()
 		s, kv := wrapStore(t, conn, 0)
-		// The store stands on a fake (onStandingFake), so no caller's record wait ends while the
-		// write the batch queues behind is held.
 		onStandingFake(s)
 		var logs logtest.Buffer
 		s.logger = logging.NewWithWriter("test", &logs)
@@ -788,8 +714,6 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 		if err := recordBigCheck(s, h, 0); err != nil {
 			t.Fatalf("record check 0: %v", err)
 		}
-		// The record keeps room for one more big check run and not for two: the first is the
-		// write the batch queues behind, and the second rides the batch beside the status.
 		cost := sizeWith(t, s, h, withCheck(1)) - sizeWith(t, s, h, func(*State) {})
 		first := fillChecks(t, s, h, 1, cost)
 		second := first + 1

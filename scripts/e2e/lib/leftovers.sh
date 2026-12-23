@@ -1,22 +1,8 @@
 #!/usr/bin/env bash
-# A stage driver's check that it is not starting beside what an earlier run of the same stage left
-# running. A driver that dies with no chance to clean up (SIGKILL, a crashed host) leaves its daemon,
-# its listener, its agents' processes and its containers behind, and a later run would otherwise
-# start beside them without a word. Everything a run starts carries the pid of the driver that
-# started it: each container is named <prefix>-<role>-<pid>, and every process of the run holds its
-# work directory, <TMPDIR>/<prefix>.<pid>.<random>, in its argv, its working directory or its
-# environment (an agent only as its working directory, a bridge only through the state directories
-# it is handed). A run of the same stage that is still alive owns its own, and two lanes may run a
-# stage at once, so only what a dead driver started is a leftover.
 
-# proc_walk_complaint, which reads the stderr of a walk of every process (lib/process-tree.sh).
 # shellcheck source-path=SCRIPTDIR source=process-tree.sh
 declare -F proc_walk_complaint >/dev/null || . "${BASH_SOURCE[0]%/*}/process-tree.sh"
 
-# leftover_started PID prints the process's start time, in clock ticks since boot (proc(5), stat
-# field 22), and fails for a pid with no process or a zombie. The stat is read whole, in this
-# shell, and cut after its last `) `: the command name, field 2, is parenthesised and may hold
-# spaces, a `) ` or a newline; the fields after it hold none.
 leftover_started() {
   local stat=
   local -a stat_fields
@@ -27,29 +13,12 @@ leftover_started() {
   printf '%s\n' "${stat_fields[19]}"
 }
 
-# leftover_owner OWNER SINCE: OWNER is a live process that started no later than SINCE (clock ticks
-# since boot), so it is the driver that started what SINCE dates, not a later process given its pid.
 leftover_owner() {
   local start
   start=$(leftover_started "$1") || return 1
   [ "$start" -le "$2" ]
 }
 
-# refuse_leftovers PREFIX fails, naming each one and the command that removes it, when a container
-# or a process of an earlier PREFIX run outlived its driver. The caller's `fail` reports it. It
-# reads the processes of `${proc_root:-/proc}`: the host's /proc, unless a test points proc_root at
-# a proc root of its own (links to the /proc entries of the processes it started,
-# scripts/e2e/lib/proc-root.ts), since a walk of the host's whole /proc holds the test to the host's
-# processes, an earlier run's among them. A process names its run by the first of its command line,
-# its environment and its working directory that holds <dir>/<PREFIX>.<driver pid>., in whatever
-# directory the driver's TMPDIR named: the first two are read in this shell (mapfile), and the
-# working directories of the processes neither names a run in are read by one `find` for them all,
-# so the walk starts no program for each process. A
-# proc root that lists no process at all (an empty tmpfs where /proc should be), and a `find` that
-# failed, a signal ended or that is too old to read -files0-from (findutils before 4.9), are
-# reported through `fail`, naming them, with status 2: a walk that read nothing found no leftover
-# only because it saw nothing. A working directory this user may not read, another user's
-# process's, or one whose process ended during the walk, is no complaint (proc_walk_complaint).
 refuse_leftovers() {
   local prefix=$1 proc=${proc_root:-/proc} name owner created p path target since boot ticks i
   local err listing complaint status=0 _unused
@@ -57,8 +26,6 @@ refuse_leftovers() {
   local -A owner_of=()
   boot=$(awk '$1 == "btime" { print $2 }' /proc/stat)
   ticks=$(getconf CLK_TCK)
-  # A host with no docker (a Legion pod) has no container to leave: the listing is not run there,
-  # where its failure in the substitution would fire a caller's ERR trap (`set -E`) as a FAIL line.
   if command -v docker >/dev/null; then
     while read -r name; do
       owner=${name##*-}
@@ -74,11 +41,7 @@ refuse_leftovers() {
     return 2
   }
   for p in "${entries[@]}"; do
-    # A pid is its namespace's own: a process in another pid namespace (an agent box) names a
-    # driver pid that means nothing here, and one of another user's reads as nothing.
     [ "$p/ns/pid" -ef /proc/self/ns/pid ] || continue
-    # A process that ends between the listing and the reads has nothing left to read; it is no
-    # leftover. Each read is guarded, so the caller's ERR trap never sees one fail.
     args=() environ=()
     { mapfile -d '' -t args <"$p/cmdline"; } 2>/dev/null || :
     { mapfile -d '' -t environ <"$p/environ"; } 2>/dev/null || :
@@ -99,10 +62,6 @@ refuse_leftovers() {
       return 2
     }
     # shellcheck disable=SC2185 # find reads its paths from stdin (-files0-from -), not from argv
-    # Bash prints no job notice when a signal ends find inside a command substitution.
-    # Keep find's NUL-separated pairs in the file, since the substitution cannot carry NUL bytes.
-    # Both `||` guards keep the caller's ERR trap from running. `exit "$?"` preserves find's status
-    # even inside an EXIT trap, where a bare `exit` uses the status from before the trap.
     _unused=$(
       printf '%s\0' "${undecided[@]}" |
         LC_ALL=C find -files0-from - -maxdepth 0 -printf '%p\0%l/\0' >"$listing" 2>"$err" || exit "$?"
@@ -111,8 +70,6 @@ refuse_leftovers() {
     rm -f -- "$listing"
     complaint=
     [ "$status" = 0 ] || complaint=$(proc_walk_complaint "$err" "$proc") || complaint=
-    # GNU find exits 0 or 1 of its own accord; any other status is a find that a signal or the shell
-    # ended, and what it printed before is no answer, even when it printed no complaint.
     [ "$status" -le 1 ] || complaint=${complaint:-"find ended with status $status and printed nothing"}
     rm -f -- "$err"
     if [ -n "$complaint" ]; then
