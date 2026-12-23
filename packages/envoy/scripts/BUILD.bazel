@@ -255,8 +255,7 @@ _FORCED_ORDER_V2_10_29 = ["./consumernames"]
 _FORCED_ORDER_V2_10_29_SOURCES = [
     ":forced_order_go_srcs",
     "//:go_work",
-    "//packages/envoy/consumernames:all_files",
-    "//packages/envoy/internal/testnats:all_files",
+    "//packages/envoy/internal/testnats:forced_order_v2_10_29_hooks",
 ]
 
 # keep
@@ -520,7 +519,6 @@ filegroup(
     ],
     visibility = [
         "//.github/scripts:__pkg__",
-        "//packages/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
     ],
 )
@@ -550,7 +548,9 @@ sh_binary(
             name = "dispatch_%s_release" % build,
             source = ":dispatch_%s_release_source" % build,
             tags = ["manual"],
-            visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+            visibility = ["//packages/envoy/cmd/dispatch:__pkg__"] + (
+                ["//packages/dispatch:__pkg__"] if build == "previous" else []
+            ),
         ),
     ]
     for build, pin in [
