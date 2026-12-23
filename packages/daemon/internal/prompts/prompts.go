@@ -19,7 +19,7 @@ import (
 
 // roleParts are the role prompt parts, Markdown files under roles/. No line is in two parts: a
 // role's text is the parts its composition joins, in order. The parts under roles/core/ are also
-// fetched by path, from the default branch, by sjawhar/dotfiles' `sdd` skill, which joins them with
+// fetched by path, from the default branch, by the sdd skill under skills/, which joins them with
 // roles/mechanics/interactive.md for a subagent of an interactive coordinator. So they hold no
 // daemon mechanics, and they keep their paths. The daemon never composes roles/mechanics/, so it
 // embeds none of it.

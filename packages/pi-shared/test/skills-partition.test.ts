@@ -38,6 +38,15 @@ beforeAll(() => {
   legionSkills.push(...readdirSync(legion).sort());
 });
 
+test("shared Oh My Pi sessions receive sdd with its worker brief script and task template", () => {
+  expect(envoySkills).toContain("using-dispatch");
+  expect(legionSkills).toContain("sdd");
+  const skill = path.join(legion, "sdd");
+  for (const file of ["SKILL.md", "scripts/brief-parts.sh", "assets/task-block.md"]) {
+    expect(statSync(path.join(skill, file)).isFile()).toBe(true);
+  }
+});
+
 test("the two partitions together are every skill directory", () => {
   expect([...envoySkills, ...legionSkills].sort()).toEqual(skillDirectories);
 });

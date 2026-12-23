@@ -150,22 +150,27 @@ const SHIPPED_AGENTS = readdirSync(AGENTS_DIR)
   })
   .sort();
 
-/** Runs one pane and returns it: a role the daemon launched, with the daemon's environment and
- *  boot token (`runLegionPane`'s default), or a person's own session. The tester also reads one
- *  reference through `skill://` to exercise the private view's asset links. */
+/** Runs one pane with the daemon's environment and boot token, or a person's own session.
+ *  The reads exercise the filesystem view that backs each session's skill listing. */
 async function pane(
   binary: string,
   nats: string,
   who: "architect" | "tester" | "person"
 ): Promise<LegionPane> {
   const person = who === "person";
-  const read: Reply = [call("read", { path: `skill://ce-dogfood/${DOGFOOD_REFERENCE}:raw` })];
+  const read: Reply =
+    who === "tester"
+      ? [call("read", { path: `skill://ce-dogfood/${DOGFOOD_REFERENCE}:raw` })]
+      : [
+          call("read", { path: "skill://sdd" }),
+          call("read", { path: "skill://sdd/assets/task-block.md" }),
+        ];
   // The pane's stand-in daemon serves no owed route (runLegionPane), so this settle earns no
   // phase reminder and the run ends on it.
   const settle: Reply = [{ type: "text", text: "Done for now." }];
   return runLegionPane(
     binary,
-    who === "tester" ? [read, settle] : [settle],
+    [read, settle],
     {
       name: `role-skills-${who}`,
       role: person ? "implementer" : who,
@@ -212,6 +217,17 @@ test.skipIf(guard.skip)(
     // The one agent catalog: the person's session offers each agent the plugin ships.
     const catalog = taskAgents(person);
     expect(catalog.filter((name) => SHIPPED_AGENTS.includes(name))).toEqual(SHIPPED_AGENTS);
+
+    for (const [who, run] of [
+      ["person", personPane],
+      ["architect", architectPane],
+    ] as const) {
+      const [skill, template] = run.toolResults();
+      expect(skill?.is_error, who).toBe(false);
+      expect(skill?.text, who).toContain("# Subagent-driven development");
+      expect(template?.is_error, who).toBe(false);
+      expect(template?.text, who).toContain("## You lead this task");
+    }
 
     for (const [role, run] of [
       ["architect", architectPane],

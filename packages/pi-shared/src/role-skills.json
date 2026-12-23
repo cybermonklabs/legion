@@ -1,7 +1,7 @@
 {
   "//": "The skills each Legion role sees, by row: `legion` names skills of the repository's skills/ that @sjawhar/pi-legion ships, and each other key names skills of the community package of that name, which @sjawhar/pi-legion bundles and claude-envoy's build copies from its pinned release. role-skills.ts says how each harness delivers a row. Every skill a session finds from another source (pi-envoy's, the repository's, the deployment's) stays visible beside its row. The architect's row holds every other row's skills but the retro's, because it can work any step of its plan itself.",
   "architect": {
-    "legion": ["legion-fast-feedback", "legion-plan-review", "legion-stalled-work"],
+    "legion": ["legion-fast-feedback", "legion-plan-review", "legion-stalled-work", "sdd"],
     "superpowers": [
       "brainstorming",
       "dispatching-parallel-agents",
@@ -23,7 +23,7 @@
     "compound-engineering": ["ce-doc-review"]
   },
   "implementer": {
-    "legion": ["legion-fast-feedback", "legion-retro"],
+    "legion": ["legion-fast-feedback", "legion-retro", "sdd"],
     "superpowers": [
       "dispatching-parallel-agents",
       "executing-plans",
@@ -37,7 +37,7 @@
     "compound-engineering": ["ce-simplify-code"]
   },
   "tester": {
-    "legion": ["legion-fast-feedback"],
+    "legion": ["legion-fast-feedback", "sdd"],
     "superpowers": [
       "systematic-debugging",
       "test-driven-development",
@@ -46,7 +46,7 @@
     "compound-engineering": ["ce-dogfood"]
   },
   "reviewer": {
-    "legion": [],
+    "legion": ["sdd"],
     "superpowers": ["requesting-code-review", "verification-before-completion", "writing-skills"],
     "compound-engineering": []
   },
