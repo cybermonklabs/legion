@@ -135,11 +135,8 @@ func TestAServerWrittenRecordReadsAsAbsent(t *testing.T) {
 // A role claim's refresh of the claimant's registration (roleSetHandler) writes back the stored
 // record's projects. A RePublish of another stream stores, at the claimant's own session key, a
 // record that names that key (so its binding holds and the session cache takes it) and lists a
-// project the claimant's token does not. Before the leader-read confirmation the refresh keeps
-// those projects and writes them back as a writer's record, laundering a project the server wrote
-// into one the edge then grants; the fix confirms the stored record by the stream's leader
-// (session.SessionRegistry.StoredByWriter), finds the server's message, and refreshes the entry
-// with the projects of the token this claim was made with (registeringProjects).
+// project the claimant's token does not. The edge must refuse the claim without
+// promoting the message to a writer's record, even for the original token.
 func TestAnEdgeRoleClaimWritesNoForgedProjectsBack(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -164,20 +161,14 @@ func TestAnEdgeRoleClaimWritesNoForgedProjectsBack(t *testing.T) {
 		entry, _ := rig.deps.sessions.Lookup(outside)
 		return slices.Contains(entry.Projects, forged)
 	})
-	if recorder := rig.call(t, http.MethodPost, token, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true}`, outside, role)); recorder.Code != http.StatusOK {
-		t.Fatalf("O's role claim: status %d (%s)", recorder.Code, recorder.Body.String())
+	recorder := rig.call(t, http.MethodPost, token, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true}`, outside, role))
+	requireEdgeRefusal(t, recorder, http.StatusForbidden, "session_not_bound", "O's role claim after the server overwrites its binding")
+	if _, own, err := rig.deps.sessions.StoredByWriter(context.Background(), outside); err != nil || own {
+		t.Errorf("StoredByWriter(O) after the claim = %t, %v; want false (the claim must not promote the server's message)", own, err)
 	}
-	stored, err := rig.deps.sessions.Refresh(context.Background(), outside)
-	if err != nil {
-		t.Fatalf("read O's record after the claim: %v", err)
-	}
-	if slices.Contains(stored.Projects, forged) {
-		t.Errorf("O's record after the role claim lists %v, which holds the forged project %q: the server-written record's projects were written back as O's own registration", stored.Projects, forged)
-	}
-	if !slices.Equal(stored.Projects, []string{project}) {
-		t.Errorf("O's record after the role claim lists %v, want only its token's project [%s]", stored.Projects, project)
-	}
-	if _, own, err := rig.deps.sessions.StoredByWriter(context.Background(), outside); err != nil || !own {
-		t.Errorf("StoredByWriter(O) after the claim = %t, %v; want true (the refresh wrote a writer's record)", own, err)
+	requireStatus(t, rig.subscribe(t, token, outside), http.StatusOK, "O re-registers with the original token")
+	stored, own, err := rig.deps.sessions.StoredByWriter(t.Context(), outside)
+	if err != nil || !own || !slices.Equal(stored.Projects, []string{project}) {
+		t.Fatalf("O after re-registering: writer=%t projects=%v error=%v, want only %s", own, stored.Projects, err, project)
 	}
 }

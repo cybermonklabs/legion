@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -222,8 +223,8 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/people/{login}/nodes": {target: "/api/v1/people/$person/nodes",
 		statement: statementOf(`\bjoin\s+comments\s+c\s+on\s+h\.from_kind\b`)},
 	"GET /api/v1/whoami": {target: "/api/v1/whoami", fromMemory: "it answers the credential the request resolved", credential: &credentialAnswer{
-		reason:  "whoami answers the credential's own scopes: a read-only one's hold read and never approve, its writer's do not hold read",
-		members: []string{"scopes"},
+		reason:  "each identity answer names its own credential's scopes and, for a personal agent token, its exact token ID",
+		members: []string{"scopes", "token_id"},
 		holds:   holdsReadAndNotApprove,
 	}},
 	"GET /api/v1/dashboard/builds":        {target: "/api/v1/dashboard/builds", statement: statementOf(`\bfrom\s+dashboard_builds\b`)},
@@ -972,6 +973,24 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 		}
 		if refusal := gateRefusalOf(answer).Code; refusal == contracts.DispatchReadOnlyToken || refusal == contracts.DispatchAsOfTokenNotServed {
 			t.Errorf("%s: the gate refused a read: %s", what, answer.Body.String())
+		}
+		if drive.credential != nil && slices.Contains(drive.credential.members, "token_id") && answer.Code == http.StatusOK && answered.Code == http.StatusOK {
+			for _, row := range []struct {
+				answer *httptest.ResponseRecorder
+				want   string
+			}{{answer, w.personalReadOnlyID}, {answered, w.personalWriterID}} {
+				got := decodeBody[map[string]json.RawMessage](t, row.answer)["token_id"]
+				if !readOnly.personal {
+					if got != nil {
+						t.Errorf("%s: a broker answer includes token_id: %s", what, got)
+					}
+				} else {
+					var id string
+					if err := json.Unmarshal(got, &id); err != nil || row.want == "" || id != row.want {
+						t.Errorf("%s: token_id = %q (%v), want %q", what, id, err, row.want)
+					}
+				}
+			}
 		}
 		if difference := answerDifference(answer, answered, drive.volatile, drive.credential); difference != "" {
 			t.Errorf("%s: %s", what, difference)

@@ -85,6 +85,7 @@ type driveWorld struct {
 	// writer the same answer with the project scope person and no read; personalReadOnly is P's
 	// personal token holding read and person, and personalWriter P's holding person.
 	readOnly, writer, personalReadOnly, personalWriter string
+	personalReadOnlyID, personalWriterID               string
 	// untiedReadOnly is readOnly's answer for driveUntiedSession, which no request ties before
 	// the pre-check's read of it (precheck).
 	untiedReadOnly string
@@ -260,11 +261,12 @@ func (w *driveWorld) mintTokens(t *testing.T) {
 	}
 	for _, token := range []struct {
 		target   *string
+		id       *string
 		scopes   []string
 		readOnly bool
 	}{
-		{&w.personalReadOnly, []string{model.ScopeRead, model.ScopePerson}, true},
-		{&w.personalWriter, []string{model.ScopePerson}, false},
+		{&w.personalReadOnly, &w.personalReadOnlyID, []string{model.ScopeRead, model.ScopePerson}, true},
+		{&w.personalWriter, &w.personalWriterID, []string{model.ScopePerson}, false},
 	} {
 		minted := mintPersonalToken(t, w.rig.handler, drivePerson, fmt.Sprintf("the drive's %v token", token.scopes), token.scopes)
 		actor, _, err := w.rig.served.optionalActor(brokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, "Bearer "+minted.Token, ""))
@@ -274,6 +276,7 @@ func (w *driveWorld) mintTokens(t *testing.T) {
 				token.scopes, credential, err, drivePerson, token.readOnly)
 		}
 		*token.target = minted.Token
+		*token.id = minted.ID
 	}
 }
 

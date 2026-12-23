@@ -464,7 +464,11 @@ async function foreignSession(): Promise<void> {
     listed: named,
     ...(atEdge === undefined
       ? {}
-      : { edge_admits_broker: edgeAdmitsBroker, edge_status: atEdge.status, edge_detail: atEdge.detail }),
+      : {
+          edge_admits_broker: edgeAdmitsBroker,
+          edge_status: atEdge.status,
+          edge_detail: atEdge.detail,
+        }),
   });
   setInterval(() => void register().catch(() => undefined), 30_000);
 }
@@ -724,9 +728,10 @@ async function main(): Promise<void> {
       if (answer.status < 300) {
         // A token the agent should never have been given is ended at once, and never printed.
         if (typeof id === "string") {
-          await brokerCall("DELETE", dispatch(`/api/v1/me/agent-tokens/${encodeURIComponent(id)}`)).catch(
-            () => undefined
-          );
+          await brokerCall(
+            "DELETE",
+            dispatch(`/api/v1/me/agent-tokens/${encodeURIComponent(id)}`)
+          ).catch(() => undefined);
         }
         print({ status: answer.status, code: null, detail: null, revoked: typeof id === "string" });
         return;
@@ -764,7 +769,9 @@ async function main(): Promise<void> {
       }
       const own = await ask(relay, `${deliverPrefix}${session()}`);
       if (!own.granted)
-        throw new Unreadable(`the relay socket refused the held session's own subject (${own.code})`);
+        throw new Unreadable(
+          `the relay socket refused the held session's own subject (${own.code})`
+        );
       const registered = await subscribe([]);
       if (registered.status >= 300) {
         throw new Unreadable(`the socket session's registration answered ${registered.status}`);
@@ -785,9 +792,13 @@ async function main(): Promise<void> {
       print(
         flat(
           // A record id is a lowercase hex sha256; this one names no record.
-          await brokerCall("POST", dispatch(`/api/v1/credential-requests/${"0".repeat(64)}/approve`), {
-            code: "ABCD-EFGH",
-          })
+          await brokerCall(
+            "POST",
+            dispatch(`/api/v1/credential-requests/${"0".repeat(64)}/approve`),
+            {
+              code: "ABCD-EFGH",
+            }
+          )
         )
       );
       return;

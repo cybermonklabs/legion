@@ -96,6 +96,14 @@ func (r *edgeRig) awaitCachedRecordReplaced(t *testing.T, sessionID, machine str
 // it, and returns that frame's stream sequence.
 func (r *edgeRig) heals(t *testing.T, token, sessionID string, standIn *sessionStandIn, after string) uint64 {
 	t.Helper()
+	wantPrincipal := edgeTokenPrincipalPrefix + "token-" + sessionID
+	principal, state, err := recordedPrincipal(t.Context(), r.deps.clk(), r.deps.known, sessionID)
+	if err != nil || state != principalRecorded || principal != wantPrincipal {
+		t.Fatalf("before healing %s after %s: known principal %q (state %d, error %v), want %q", sessionID, after, principal, state, err, wantPrincipal)
+	}
+	if entry, writer, err := r.deps.sessions.StoredByWriter(t.Context(), sessionID); err != nil || writer {
+		t.Fatalf("before healing %s after %s: server overwrite is still a writer's record: %+v (writer %t, error %v)", sessionID, after, entry, writer, err)
+	}
 	requireStatus(t, r.subscribe(t, token, sessionID, forgePrivTopic), http.StatusOK, "the registration of "+sessionID+" after "+after)
 	if listed := r.listedSessions(t, token); !slices.Contains(listed, sessionID) {
 		t.Fatalf("after %s and a registration, GET /v1/sessions lists %v, want %s", after, listed, sessionID)
@@ -122,18 +130,12 @@ func (r *edgeRig) relayStops(sessionID string) int {
 	return stops
 }
 
-// G4, A1 and N1 at the edge. S_priv registers with a PRIV token; S_pub (projects [PUB]) and
-// S_none (projects []) registered elsewhere. The server copies S_priv's record onto S_pub's and
-// S_none's keys with a direct get: read plainly, each copy is S_priv's scope under the victim's
-// key, so the edge listed S_pub and S_none to S_priv and took its sends to them. Each copy names
-// S_priv's key, so the edge reads neither victim as a session at all. Then the server writes a
-// stream info answer (A1) and a pull's empty status answer (N1) over S_priv's own record: each
-// reads as no record, and S_priv's next registration is answered 200 and its frames flow again.
-// The A1 and N1 rows pin behaviour the base already had: a record naming no registration time
-// reads gone and an empty one does not decode, and a registration writes the record whole, so
-// they cannot fail for the key binding; they hold that it costs no session its delivery past its
-// next heartbeat. The edge's reading of a record that names no key is held by
-// TestAnEdgeGrantsNoScopeToARecordNamingNoKey.
+// G4 checks that copying a settled registration cannot write to a different key.
+// A copy from a create fixture can land, but the session ID in its body binds it
+// to a different key and the edge must hide it. A1 and N1 replace a registered
+// session's record with server answers. The edge must not read either as a
+// registration, and the token that owns the session must be able to register
+// again and receive frames.
 func TestAnEdgeReadsNoScopeFromAForgedSessionRecord(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -154,13 +156,29 @@ func TestAnEdgeReadsNoScopeFromAForgedSessionRecord(t *testing.T) {
 	acked := frames[0].seq
 
 	t.Run("G4 a copy of S_priv's bound record onto a key no session has used", func(t *testing.T) {
-		// S_priv's record was written by a conditional create, so its copy carries an expectation of
-		// a key with no message (Nats-Expected-Last-Subject-Sequence 0): the server stores it only
-		// on a session key no session has used. Read plainly it is S_priv's scope under that key; it
-		// names S_priv's key, so the edge reads it as no session at all - listed to no one, a missing
-		// session on a registry read, and a send to it answered as to a missing session.
+		// A settled registration replaces its reservation with a conditional update.
+		// Its nonzero expected revision prevents even a copy onto an unused key.
 		const phantom = "ses_forge_phantom"
-		testnats.ServerCopiesKey(t, conn, bus.SessionBucket, phantom, bus.SessionBucket, priv)
+		testnats.ServerCopyRefused(t, conn, bus.SessionBucket, phantom, bus.SessionBucket, priv)
+		// Preserve the original reader-side control with a record whose create
+		// expectation allows a copy onto a never-used key.
+		js, err := conn.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		kv, err := js.KeyValue(bus.SessionBucket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bound, err := kv.Get(priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const createSource = "ses_forge_create_source"
+		if _, err := kv.Create(createSource, bound.Value()); err != nil {
+			t.Fatal(err)
+		}
+		testnats.ServerCopiesKey(t, conn, bus.SessionBucket, phantom, bus.SessionBucket, createSource)
 		rig.awaitCachedRecordReplaced(t, phantom, "shared-listener")
 		if entry, err := rig.deps.sessions.Refresh(context.Background(), phantom); err == nil {
 			t.Errorf("the session registry reads the copy at %s as %+v, want no record", phantom, entry)
@@ -169,10 +187,8 @@ func TestAnEdgeReadsNoScopeFromAForgedSessionRecord(t *testing.T) {
 	})
 
 	t.Run("the same copy onto S_pub's occupied key is refused by the server", func(t *testing.T) {
-		// The copy's expectation of a key with no message makes the server refuse it on S_pub's key,
-		// which holds S_pub's own record: a direct-get copy of a record this build wrote can never
-		// overwrite a different session's live record. S_pub is unchanged. If this ever stores, the
-		// edge's reading of a forged record would be reopened, and this row fails.
+		// The conditional update's expected revision is not S_pub's revision.
+		// The server must refuse it and leave S_pub's own record unchanged.
 		testnats.ServerCopyRefused(t, conn, bus.SessionBucket, pub, bus.SessionBucket, priv)
 		entry, err := rig.deps.sessions.Refresh(context.Background(), pub)
 		if err != nil || entry.MachineID == "" || !slices.Contains(entry.Projects, "PUB") {

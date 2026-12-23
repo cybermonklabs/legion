@@ -3,9 +3,7 @@
   "kind": "agent",
   "owner": null,
   "project": null,
-  "projects": [
-    "PUB"
-  ],
+  "projects": ["PUB"],
   "scopes": [],
   "service": null,
   "session": null,

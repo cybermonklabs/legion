@@ -3,12 +3,8 @@
   "kind": "agent",
   "owner": "liam",
   "project": null,
-  "projects": [
-    "PRIV"
-  ],
-  "scopes": [
-    "person"
-  ],
+  "projects": ["PRIV"],
+  "scopes": ["person"],
   "service": null,
   "session": null,
   "sign_in_required": false,

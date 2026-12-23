@@ -23,7 +23,8 @@ export const INBOUND_UNAVAILABLE_LINES: Record<InboundOutageKind, OutageLines> =
     told: "that its GitHub messages are withheld",
   },
   deferred: {
-    line: (why) => `envoy-channel: registration deferred (${why}); registering again every heartbeat\n`,
+    line: (why) =>
+      `envoy-channel: registration deferred (${why}); registering again every heartbeat\n`,
     told: "that the listener deferred its registration",
   },
   refused: RECEIVES_NOTHING,

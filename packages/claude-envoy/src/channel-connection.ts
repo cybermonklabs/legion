@@ -260,9 +260,7 @@ export async function dialChannelInbound(
       credential: inbound.relayCredential,
       // Until the session opens, the only place to report an upgrade credential error is stderr.
       outage: inboundUnavailable(({ why }) =>
-        warn(
-          `this session's relay socket could not read its credential: ${why}`,
-        ),
+        warn(`this session's relay socket could not read its credential: ${why}`),
       ),
       log: (line) => warn(line),
       // A socket that closes once the stop has begun is not opened again: the stop closes the

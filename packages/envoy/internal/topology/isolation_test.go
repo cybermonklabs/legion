@@ -185,7 +185,7 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 	case config.NATSIntakeReceiver:
 		inbox = bus.IntakeReceiverInbox
 	case config.NATSEdgeListener:
-		machine, scope = "isolation-edge", "PRIV"
+		machine, scope = "isolation-edge", ""
 		inbox = natsgrant.EdgeInboxPrefix(machine)
 	case config.NATSDaemon:
 	case config.NATSMeasure:
@@ -217,7 +217,11 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 		t.Fatalf("no service entry and reply inbox for declared kind %q", kind)
 	}
 	account := "system:serviceaccount:envoy:isolation-" + string(kind)
-	entries, err := config.ParseNATSServices(fmt.Sprintf("%s/%s/%s=%s", kind, machine, scope, account), boot.Settings{})
+	prefix := fmt.Sprintf("%s/%s", kind, machine)
+	if scope != "" {
+		prefix += "/" + scope
+	}
+	entries, err := config.ParseNATSServices(prefix+"="+account, boot.Settings{})
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	return isolationService{entry: entries[0], token: "test-token-" + string(kind), inbox: inbox, reply: reply}

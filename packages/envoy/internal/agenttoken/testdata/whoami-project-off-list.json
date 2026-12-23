@@ -3,12 +3,8 @@
   "kind": "agent",
   "owner": "bob",
   "project": null,
-  "projects": [
-    "PUB"
-  ],
-  "scopes": [
-    "person"
-  ],
+  "projects": ["PUB"],
+  "scopes": ["person"],
   "service": null,
   "session": null,
   "sign_in_required": false,

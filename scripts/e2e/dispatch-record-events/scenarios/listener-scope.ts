@@ -84,7 +84,9 @@ export async function scopeJudge(): Promise<void> {
     end?.verdict === "complete",
     end ?? "no end line"
   );
-  const probes = lines.filter((line) => line.kind === "frame" && typeof line.probe_for === "string");
+  const probes = lines.filter(
+    (line) => line.kind === "frame" && typeof line.probe_for === "string"
+  );
   check(
     "both sessions receive their own probe and neither receives the other's",
     probes.some((line) => line.probe_for === "s1") &&

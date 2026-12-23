@@ -407,8 +407,10 @@ func TestAnOpenSocketClosesWhenDispatchRevokesItsBearer(t *testing.T) {
 	rig.register(t, s, s.token, "epoch-1")
 	rig.tokens.refuse(s.token, http.StatusUnauthorized)
 	requireClosed(t, client, relayLiveCloseBound, 4403, "credential_refused", "Dispatch revoked the bearer")
-	if _, response, err := rig.dial(t, s, rig.b, s.token); err == nil || response == nil || response.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("an upgrade with the revoked bearer = %v (%s), want 401", err, describeUpgrade(response))
+	_, response, err := rig.dial(t, s, rig.b, s.token)
+	refusal := describeUpgrade(response)
+	if err == nil || response == nil || response.StatusCode != http.StatusForbidden || !strings.Contains(refusal, `"reason":"agent_token_refused"`) {
+		t.Fatalf("an upgrade with the revoked bearer = %v (%s), want 403 agent_token_refused", err, refusal)
 	}
 	newBearer := testAgentToken()
 	rig.tokens.answer(newBearer, edgeTokenAnswer{Kind: "agent", Owner: relayLivePerson, TokenID: "replacement", Projects: []string{relayLiveProject}})

@@ -3,13 +3,8 @@
   "kind": "agent",
   "owner": "alice",
   "project": null,
-  "projects": [
-    "PRIV",
-    "PUB"
-  ],
-  "scopes": [
-    "read"
-  ],
+  "projects": ["PRIV", "PUB"],
+  "scopes": ["read"],
   "service": null,
   "session": null,
   "sign_in_required": false,

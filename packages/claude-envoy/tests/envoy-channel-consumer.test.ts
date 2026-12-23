@@ -794,7 +794,9 @@ test("a deferred registration reports the deferral once and then reports accepta
     await waitFor(
       async () =>
         written.some((line) =>
-          line.includes("the session could not be told that the listener deferred its registration"),
+          line.includes(
+            "the session could not be told that the listener deferred its registration",
+          ),
         ),
       "the failed deferral notice on stderr",
     )
@@ -810,7 +812,9 @@ test("a deferred registration reports the deferral once and then reports accepta
     await waitFor(
       async () =>
         written.some((line) =>
-          line.includes("the session could not be told that the listener accepted its registration"),
+          line.includes(
+            "the session could not be told that the listener accepted its registration",
+          ),
         ),
       "the failed acceptance notice on stderr",
     )

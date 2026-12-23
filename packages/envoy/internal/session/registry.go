@@ -1717,7 +1717,9 @@ func readEntryFromLeader(ctx context.Context, kv bus.KeyValue, sessionID string)
 		return SessionEntry{}, 0, false, err
 	}
 	entry, decodeErr := DecodeEntry(sessionID, read.Entry.Value())
-	if decodeErr != nil {
+	// A legacy record can omit its session ID, but no registration omits its
+	// machine or time. Headerless server replies can decode as legacy JSON.
+	if decodeErr != nil || entry.MachineID == "" || entry.UpdatedAt <= 0 {
 		return SessionEntry{}, read.Revision, false, nil
 	}
 	return entry, read.Revision, true, nil

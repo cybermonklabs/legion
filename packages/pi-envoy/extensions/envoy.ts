@@ -9143,7 +9143,9 @@ function subscribedTopics(
   }
   for (const [reason, topics] of byReason) {
     const note =
-      reason === undefined ? "Not registered" : `Refused by the listener ${refusedTopicsWhy(reason)}`;
+      reason === undefined
+        ? "Not registered"
+        : `Refused by the listener ${refusedTopicsWhy(reason)}`;
     lines.push(`${note}: ${topics.join(", ")}`);
   }
   if (warnings.length > 0) lines.push(`Warnings: ${warnings.join("; ")}`);

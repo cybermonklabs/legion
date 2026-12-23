@@ -43,7 +43,12 @@ import { EnvoyApiError, isBusUnanswered } from "./transport";
  * `refused` or `no_relay`. An outage is told once, and a later failure is told once more only
  * where it lets less reach the session than the told one.
  */
-export type InboundOutageKind = "unrecorded" | "github_withheld" | "deferred" | "refused" | "no_relay";
+export type InboundOutageKind =
+  | "unrecorded"
+  | "github_withheld"
+  | "deferred"
+  | "refused"
+  | "no_relay";
 
 /**
  * One failure an outage report told a session of (`inboundUnavailable`): its kind, and `why`, the
@@ -296,7 +301,10 @@ export function inboundUnavailable(
     const wait =
       kind === "deferred" && error instanceof EnvoyApiError ? error.retryAfterSeconds : undefined;
     const why = messageFor(error);
-    told = { kind, why: wait === undefined ? why : `${why} (the listener names a wait of ${wait} s)` };
+    told = {
+      kind,
+      why: wait === undefined ? why : `${why} (the listener names a wait of ${wait} s)`,
+    };
     tell(told);
   };
   return {

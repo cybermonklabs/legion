@@ -907,11 +907,13 @@ describe("which inbound a session takes", () => {
 
   test("ENVOY_INBOUND=listener for a caller that names no session is refused naming it", async () => {
     expect(
-      (await settings(
-        { ...pod(), ENVOY_INBOUND: "listener", ENVOY_TOKEN: AGENT_TOKEN },
-        undefined,
-        {}
-      )).resolved.inbound
+      (
+        await settings(
+          { ...pod(), ENVOY_INBOUND: "listener", ENVOY_TOKEN: AGENT_TOKEN },
+          undefined,
+          {}
+        )
+      ).resolved.inbound
     ).toEqual({
       off: "ENVOY_INBOUND is listener, but this process names no session for its relay socket's token",
       noSessionNamed: true,
