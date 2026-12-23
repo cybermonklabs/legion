@@ -542,7 +542,7 @@ private theorem raceTailsFromPolicies
 private theorem pairedRaceTails :
     ∃ (a : Runner Original) (b : Runner (rules true)), RaceTail false a ∧ RaceTail true b :=
   raceTailsFromPolicies (policy false) (policy true)
-    (Settled.sameClockSchedule (raceQuiet false) (raceQuiet true) .original .stopRace (emptySlots false) (emptySlots true))
+    (Settled.sameClockSchedule (raceQuiet false) (raceQuiet true) .original .stopRace (emptySlots false) (emptySlots true) rfl rfl)
     (fun start follows fair => followsRaceTail (faulty := false) start follows fair)
     (fun start follows fair => followsRaceTail (faulty := true) start follows fair)
 

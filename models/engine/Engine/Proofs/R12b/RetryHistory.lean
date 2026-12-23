@@ -154,6 +154,14 @@ private def resent (merge : OpaqueMerge.State) : RuleRunner.State :=
 def recovered (merge : OpaqueMerge.State) : RuleRunner.State :=
   { resent merge with request := some { id := 5, receipt := some .committed } }
 
+/-- The durable worker request and its captured receipt, not merely the
+Dispatch work-table row, authorize the exact worker on the recovered run. -/
+theorem recoveredWorkerAuthorization (merge : OpaqueMerge.State) :
+    RuleRunner.currentWorkerAuthorization (recovered merge).native.drain (recovered merge).fleet key 9 :=
+  ⟨workKey, work, rfl, rfl, rfl, issue, 4, decision, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+#print axioms recoveredWorkerAuthorization
+
 /-- Dispatch commits the actual authored work request, sends its durable reply,
 and then the wire drops it. Neither the commitment nor its operation changes
 when either transport policy takes the same loss. -/
