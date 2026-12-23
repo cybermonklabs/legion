@@ -1957,7 +1957,7 @@ export function createLegionTool(deps: {
     ...tool,
     description:
       (reporting ? `${REPORT_WORK_DESCRIPTION} ` : "") +
-      "Use declare_wait with a waitId and a nonempty endsOn list when waiting, or read_build to inspect the builds.",
+      "Call declare_wait with a new waitId and a nonempty endsOn list. Reuse the waitId only to retry the same declaration after a lost reply. Use read_build to inspect builds.",
     parameters: z.object({
       op: z.enum(reporting ? workerOps : architectOps),
       waiting_on: phaseOp.waiting_on,
