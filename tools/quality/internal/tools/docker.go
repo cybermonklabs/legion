@@ -36,16 +36,22 @@ func dockerRun(ctx context.Context, dir string, args ...string) (output, error) 
 // The limit: a create the daemon handles after the removal request leaves a created container
 // that never started.
 func dockerRunNamed(ctx context.Context, dir, name string, cleanupWait time.Duration, args ...string) (output, error) {
+	return dockerRunWithCommand(ctx, command, dir, name, cleanupWait, args...)
+}
+
+type runCommand func(context.Context, string, []string, string, ...string) (output, error)
+
+func dockerRunWithCommand(ctx context.Context, run runCommand, dir, name string, cleanupWait time.Duration, args ...string) (output, error) {
 	cancelledAt := make(chan time.Time, 1)
 	stopObservation := context.AfterFunc(ctx, func() { cancelledAt <- time.Now() })
 	defer stopObservation()
-	out, err := command(ctx, dir, nil, "docker", append([]string{"run", "--rm", "--name", name}, args...)...)
+	out, err := run(ctx, dir, nil, "docker", append([]string{"run", "--rm", "--name", name}, args...)...)
 	if ctxErr := ctx.Err(); ctxErr == nil || !errors.Is(err, ctxErr) {
 		return out, err
 	}
 	// The callback only records time: removal must not race a live client's create/start.
 	// Reuse the cancellation-anchored deadline rather than granting a fresh removal budget.
-	cleanupErr := removeContainer(ctx, dir, name, (<-cancelledAt).Add(cleanupWait))
+	cleanupErr := removeContainer(ctx, run, dir, name, (<-cancelledAt).Add(cleanupWait))
 	if cleanupErr != nil {
 		log.Printf("quality: Docker cancellation cleanup: %v", cleanupErr)
 	}
@@ -55,10 +61,10 @@ func dockerRunNamed(ctx context.Context, dir, name string, cleanupWait time.Dura
 // removeContainer removes the container named name and its anonymous volumes before deadline.
 // docker rm -f exits 0 for a container that is not there, so --rm's own removal and a container
 // never created are no error.
-func removeContainer(ctx context.Context, dir, name string, deadline time.Time) error {
+func removeContainer(ctx context.Context, run runCommand, dir, name string, deadline time.Time) error {
 	cleanupCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 	defer cancel()
-	out, err := command(cleanupCtx, dir, nil, "docker", "rm", "-f", "-v", name)
+	out, err := run(cleanupCtx, dir, nil, "docker", "rm", "-f", "-v", name)
 	if err != nil {
 		return fmt.Errorf("remove container %s: %w", name, err)
 	}

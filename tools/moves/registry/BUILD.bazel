@@ -16,6 +16,7 @@ registry_test_files(
 # directory/path facts and the complete Git trees and ordering logs for new move maps.
 go_test(
     name = "registry_test",
+    size = "small",  # keep
     srcs = [
         "declared_test.go",
         "registry_test.go",
@@ -29,7 +30,7 @@ go_test(
         "@registry_inputs//:trees.pack",
         "@registry_inputs//:typescript",
     ],  # keep
-    deadline = 900,  # keep
+    deadline = 30,  # keep
     env = {
         "LEGION_REGISTRY_BUN": "$(rlocationpath @registry_inputs//:bun)",
         "LEGION_REGISTRY_COMPARISON": "$(rlocationpath @registry_inputs//:comparison.json)",

@@ -37,6 +37,7 @@ go_binary(
 
 go_test(
     name = "quality_test",
+    size = "small",  # keep
     srcs = [
         "git_environment_test.go",
         "main_test.go",
@@ -52,7 +53,7 @@ go_test(
     data = [
         ":quality",  # keep
     ],
-    deadline = 900,  # keep
+    deadline = 60,  # keep
     embed = [":quality_lib"],
     env = {"QUALITY_TEST_BINARY_RUNFILE": "$(rlocationpath :quality)"},  # keep
     deps = [

@@ -11,6 +11,19 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
+type parseOnlyBridge struct {
+	specBridge
+	parse func([]tsbridge.File) ([]tsbridge.Parsed, error)
+}
+
+func (b parseOnlyBridge) Parse(_ context.Context, files []tsbridge.File) ([]tsbridge.Parsed, error) {
+	return b.parse(files)
+}
+
+func WithTestParser(ctx context.Context, parse func([]tsbridge.File) ([]tsbridge.Parsed, error)) context.Context {
+	return context.WithValue(ctx, specBridgeKey{}, parseOnlyBridge{parse: parse})
+}
+
 // The tests of the specifier pass that need its unexported names. They are in package transform,
 // and so use nothing of internal/testrepo, which imports this package.
 

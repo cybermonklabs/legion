@@ -1,6 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
-load(":npm_cache.bzl", "npm_cache")
 
 go_library(
     name = "tools",
@@ -30,15 +29,13 @@ go_library(
     ],
 )
 
-npm_cache(name = "npm_cache")
-
 _DOCKER_CASES = "^Test(DockerCancellationRemovesOnlyItsOwnedContainer|IntegrationDockerMountReadsARootHoldingAColon)$$"
 
 _DOCKER_IMAGE = "//bazel/images:ci_busybox"
 
 go_test(
     name = "tools_test",
-    size = "large",  # keep
+    size = "small",  # keep
     srcs = [
         "depcruise_test.go",
         "docker_linux_test.go",
@@ -59,19 +56,18 @@ go_test(
     ],
     args = ["-test.skip=" + _DOCKER_CASES],  # keep
     data = glob(["testdata/**"]) + [
-        ":npm_cache",  # keep
+        "@quality_npm_cache//:cache.tar",  # keep
         "//:.dependency-cruiser.json",  # keep
         "//:.markdownlint.jsonc",  # keep
         "//:.ryl.toml",  # keep
         "//:.sqruff",  # keep
-        "//:bun.lock",  # keep
         "//tools:quality/npm/bun.lock",  # keep
         "//tools:quality/npm/package.json",  # keep
     ],
-    deadline = 900,  # keep
+    deadline = 45,  # keep
     embed = [":tools"],
     env = {
-        "QUALITY_NPM_CACHE": "$(rlocationpath :npm_cache)",
+        "QUALITY_NPM_CACHE": "$(rlocationpath @quality_npm_cache//:cache.tar)",
         "QUALITY_REQUIRE_TOOLS": "1",
     },  # keep
     tags = ["block-network"],  # keep

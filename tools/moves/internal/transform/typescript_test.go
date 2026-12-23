@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
+	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
 // The rows of the specifier pass: the specifiers it rewrites and how it resolves them. Each
@@ -62,14 +63,17 @@ type tsLab struct {
 
 func newTSLab(t *testing.T) *tsLab {
 	t.Helper()
-	testrepo.RequireBun(t)
+	return newGitTSLab(t, testrepo.Bridge(t))
+}
+
+func newGitTSLab(t *testing.T, ctx context.Context) *tsLab {
+	t.Helper()
 	testrepo.Isolate(t)
 	r, _, _ := repo(t, nil)
 	empty, err := r.Line(context.Background(), "mktree")
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := testrepo.Bridge(t)
 	return &tsLab{ctx: ctx, r: r, empty: empty}
 }
 
@@ -1508,33 +1512,41 @@ func tsReadStep() []tsRow {
 	}
 }
 
-// A throw in the bridge's parse of a file, other than TypeScript's parser running out of stack on
-// the file itself, is no fault of the file. Here the read of the tsconfig.json that holds the
-// importer throws while the parse gives the importer's specifier its mode: the config nests too
-// deep for TypeScript's JSON parser. Apply fails with an error, and refuses nothing.
 func TestRenameTypeScriptFailsWhereTheBridgeThrows(t *testing.T) {
-	lab := newTSLab(t)
+	wanted := errors.New("bridge could not read project configuration")
+	ctx := transform.WithTestParser(t.Context(), func([]tsbridge.File) ([]tsbridge.Parsed, error) {
+		return nil, wanted
+	})
+	lab := newGitTSLab(t, ctx)
 	tree, _ := lab.plant(t, tsRow{files: map[string]string{
 		"src/ui/foo.ts": tsModule("foo.ts"),
 		"src/main.ts":   `import { foo } from "./ui/foo";` + "\n",
-		"tsconfig.json": `{"a": ` + strings.Repeat("[", 100000) + strings.Repeat("]", 100000) + "}\n",
 	}})
 	_, err := transform.Apply(lab.ctx, lab.r, tree, tsSrcMap("src/ui/foo.ts", "src/lib/foo.ts"))
 	var refusal *refuse.Refusal
-	if err == nil || errors.As(err, &refusal) {
-		t.Fatalf("Apply = %v, want an error that is no refusal", err)
+	if !errors.Is(err, wanted) || errors.As(err, &refusal) {
+		t.Fatalf("Apply = %v, want the bridge's error %v and no refusal", err, wanted)
 	}
 }
 
-// ResolveSpecifiers reads each file with the pass's own read step, which reads no config: a file
-// TypeScript cannot parse gets its diagnostics, as Apply refuses it, though the tree's
-// tsconfig.json nests too deep for TypeScript's JSON parser, which throws on any read of it.
 func TestResolveSpecifiersReadsAsApplyDoes(t *testing.T) {
-	lab := newTSLab(t)
+	ctx := transform.WithTestParser(t.Context(), func(files []tsbridge.File) ([]tsbridge.Parsed, error) {
+		parsed := make([]tsbridge.Parsed, len(files))
+		for i, file := range files {
+			if len(file.At) != 0 || file.Path == "tsconfig.json" {
+				return nil, fmt.Errorf("read step tried to parse %s with project configuration", file.Path)
+			}
+			if file.Path == "src/a.ts" {
+				parsed[i].Diagnostics = []tsbridge.Diagnostic{{Line: 2, Message: "unterminated string"}}
+			}
+		}
+		return parsed, nil
+	})
+	lab := newGitTSLab(t, ctx)
 	tree, _ := lab.plant(t, tsRow{files: map[string]string{
 		"src/a.ts":      `import { foo } from "./ui/foo";` + "\nconst s = \"unterminated\n",
 		"src/ui/foo.ts": tsModule("foo.ts"),
-		"tsconfig.json": `{"a": ` + strings.Repeat("[", 100000) + strings.Repeat("]", 100000) + "}\n",
+		"tsconfig.json": "{}\n",
 	}})
 	m := tsSrcMap("src/ui/foo.ts", "src/lib/foo.ts")
 	_, err := transform.Apply(lab.ctx, lab.r, tree, m)

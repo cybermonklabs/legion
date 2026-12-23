@@ -15,6 +15,22 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
+type specBridge interface {
+	Parse(context.Context, []tsbridge.File) ([]tsbridge.Parsed, error)
+	Resolve(context.Context, []tsbridge.Query) ([]tsbridge.Resolution, error)
+	WriteTree([]tsbridge.TreeFile) (*tsbridge.Tree, error)
+}
+
+type specBridgeKey struct{}
+
+func acquireSpecBridge(ctx context.Context) (specBridge, func() error, error) {
+	if b, ok := ctx.Value(specBridgeKey{}).(specBridge); ok {
+		return b, func() error { return nil }, nil
+	}
+	b, release, err := tsbridge.Acquire(ctx)
+	return b, release, err
+}
+
 // The specifier pass of a file_rename. TypeScript's own parser, run in Bun (tsbridge), reads each
 // relative TypeScript or JavaScript specifier of a file the map's reads select, or of a file the
 // move moves. Each one resolves by the standard APIs alone, against a skeleton of the tree: a
@@ -440,7 +456,7 @@ func newSpecPass(ctx context.Context, r *gitx.Repo, m manifest.Manifest, entries
 // The files go in order, each specifier of a file in order, and the first file the pass refuses,
 // in the read step or at a later parse (parseAgain), is refused before its specifiers, so the
 // first refusal is the one a pass of one specifier at a time gives.
-func (s *specPass) run(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge, contents, written map[string][]byte) (map[string]specified, error) {
+func (s *specPass) run(ctx context.Context, r *gitx.Repo, b specBridge, contents, written map[string][]byte) (map[string]specified, error) {
 	files := make([]gitx.Entry, len(s.files))
 	for i, f := range s.files {
 		files[i] = f.Entry
@@ -510,7 +526,7 @@ func readFiles(files []gitx.Entry, contents map[string][]byte) []specRead {
 // its unscanned-module refusal: that of a file nested too deep for TypeScript's parser (tooDeep),
 // that of a file with TypeScript's parse diagnostics, which names the first of them, and that of a
 // file that holds a specifier whose literal is not valid UTF-8.
-func parseFiles(ctx context.Context, b *tsbridge.Bridge, files []gitx.Entry, read []specRead) error {
+func parseFiles(ctx context.Context, b specBridge, files []gitx.Entry, read []specRead) error {
 	var parse []tsbridge.File
 	var at []int // at[k] is the index in files of parse[k].
 	for i, f := range files {
@@ -649,7 +665,7 @@ func casesOf(read []specRead, list []int) []*specCase {
 // firstBatch is the first batch of the pass: it resolves with b the value of each specifier of
 // cases from its file's path in the skeleton of the tree (inTree), in its mode there. That gives
 // the specifier its targets. The answers are in cases' order.
-func firstBatch(ctx context.Context, b *tsbridge.Bridge, cases []*specCase) ([]tsbridge.Resolution, error) {
+func firstBatch(ctx context.Context, b specBridge, cases []*specCase) ([]tsbridge.Resolution, error) {
 	queries := make([]tsbridge.Query, len(cases))
 	for k, c := range cases {
 		queries[k] = c.query(inTree, c.sp.Value)
@@ -669,7 +685,7 @@ func firstBatch(ctx context.Context, b *tsbridge.Bridge, cases []*specCase) ([]t
 // which the second batch resolves the same value, in its mode there, and the third, for each
 // specifier the move rewrites to one text, that text, in that mode. A file that one of the two
 // parses refuses (parseAgain) has its refusal in read, and goes to no later batch.
-func (s *specPass) resolve(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge, files []gitx.Entry, read []specRead, resolved []int, written map[string][]byte) (err error) {
+func (s *specPass) resolve(ctx context.Context, r *gitx.Repo, b specBridge, files []gitx.Entry, read []specRead, resolved []int, written map[string][]byte) (err error) {
 	tree, err := writeSkeleton(ctx, r, b, s.entries)
 	if err != nil {
 		return err
@@ -750,7 +766,7 @@ func (s *specPass) resolve(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge
 }
 
 // writeSkeleton writes with b the skeleton of the tree whose entries are entries (skeletonFiles).
-func writeSkeleton(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge, entries []gitx.Entry) (*tsbridge.Tree, error) {
+func writeSkeleton(ctx context.Context, r *gitx.Repo, b specBridge, entries []gitx.Entry) (*tsbridge.Tree, error) {
 	blobs, err := skeletonBlobs(ctx, r, entries)
 	if err != nil {
 		return nil, err
@@ -843,7 +859,7 @@ func ResolveSpecifiers(ctx context.Context, r *gitx.Repo, tree string, selected 
 	if err != nil {
 		return nil, err
 	}
-	b, release, err := tsbridge.Acquire(ctx)
+	b, release, err := acquireSpecBridge(ctx)
 	if err != nil {
 		return nil, err
 	}

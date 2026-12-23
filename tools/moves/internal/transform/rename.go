@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
-	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
 func init() { Register(manifest.FileRename, renameTree) }
@@ -291,7 +290,7 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 	}
 	var passed map[string]specified
 	if len(pass.files) > 0 {
-		b, release, err := tsbridge.Acquire(ctx)
+		b, release, err := acquireSpecBridge(ctx)
 		if err != nil {
 			return "", err
 		}

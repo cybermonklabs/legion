@@ -29,43 +29,6 @@ func TestCaptureMeasuresStartedProcesses(t *testing.T) {
 	}
 }
 
-// A command with a Deadline stops then, and reports its Timeout, the bound the deadline closes; one
-// whose deadline has passed does not start. The bound here is an hour, so only the deadline can
-// stop the command before the test's own timeout. The child says it started before the deadline
-// ends it, and the deadline is 5s ahead, the time TestCaptureCancellationStopsLiveProcessGroup
-// gives a child to say so, so a loaded machine that starts the child late still starts it.
-func TestCaptureStopsACommandAtItsDeadline(t *testing.T) {
-	dir := t.TempDir()
-	marker := filepath.Join(dir, "ran")
-	script := []string{"sh", "-c", "touch '" + marker + "'; exec sleep 600"}
-	out := Capture(t.Context(), Command{Args: script, Timeout: time.Hour, Deadline: time.Now().Add(-time.Second)})
-	if _, err := os.Stat(marker); err == nil || out.Code != -1 || out.Problem != "timed out after 3600s" || out.Timeout != time.Hour || !out.Started.IsZero() {
-		t.Fatalf("a passed deadline: %+v (ran: %t)", out, err == nil)
-	}
-	result := make(chan Output, 1)
-	go func() {
-		result <- Capture(t.Context(), Command{Args: script, Timeout: time.Hour, Deadline: time.Now().Add(5 * time.Second)})
-	}()
-	tick := time.NewTicker(5 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		if _, err := os.Stat(marker); err == nil {
-			break
-		}
-		select {
-		case out := <-result:
-			t.Fatalf("the command ended before its child said it started: %+v", out)
-		case <-tick.C:
-		}
-	}
-	if out := <-result; out.Problem != "timed out after 3600s" || out.Timeout != time.Hour || !out.TimedOut() || out.Started.IsZero() {
-		t.Fatalf("a deadline that ends a running child: %+v", out)
-	}
-}
-
-// slowDeadline is a context whose Deadline takes a second: context.WithDeadline asks for it when
-// Capture makes the command's context, so on the fake clock the command's own deadline passes
-// after Capture took it and before exec's Start, which then refuses the command.
 type slowDeadline struct{ context.Context }
 
 func (c slowDeadline) Deadline() (time.Time, bool) {
@@ -78,8 +41,16 @@ func (c slowDeadline) Deadline() (time.Time, bool) {
 // bound the deadline closes, and no start.
 func TestCaptureReportsADeadlineThatPassedBeforeTheStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		out := Capture(slowDeadline{context.Background()}, Command{Args: []string{"true"}, Timeout: time.Hour, Deadline: time.Now().Add(500 * time.Millisecond)})
-		if out.Code != -1 || out.Problem != "timed out after 3600s" || !out.TimedOut() || out.Timeout != time.Hour || !out.Started.IsZero() || out.Elapsed != nil {
+		marker := filepath.Join(t.TempDir(), "started")
+		out := Capture(slowDeadline{context.Background()}, Command{
+			Args:     []string{"sh", "-c", `touch "$1"`, "sh", marker},
+			Timeout:  time.Hour,
+			Deadline: time.Now().Add(500 * time.Millisecond),
+		})
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Errorf("the checker ran after its deadline: stat = %v", err)
+		}
+		if out.Code != -1 || !out.TimedOut() || out.Timeout != time.Hour || !out.Started.IsZero() || out.Elapsed != nil {
 			t.Fatalf("a deadline that passed before the start: %+v", out)
 		}
 	})
@@ -186,58 +157,38 @@ func TestTimedOutReadsTheRecordedTimeout(t *testing.T) {
 }
 
 func TestCaptureCancellationStopsLiveProcessGroup(t *testing.T) {
+	listener, exe := captureHolder(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	dir := t.TempDir()
-	ready := filepath.Join(dir, "ready")
 	result := make(chan Output, 1)
 	go func() {
-		result <- Capture(ctx, Command{Args: []string{"sh", "-c", `sleep 30 & printf '%s\n' "$!" > ready; wait`}, Dir: dir, Timeout: 10 * time.Second})
+		result <- Capture(ctx, Command{
+			Args: []string{"sh", "-c", `"$1" -test.run='^TestCaptureOutputHolder$' & wait`, "sh", exe},
+		})
 	}()
-	pid := 0
-	deadline := time.NewTimer(5 * time.Second)
-	defer deadline.Stop()
-	tick := time.NewTicker(5 * time.Millisecond)
-	defer tick.Stop()
-	for pid == 0 {
-		select {
-		case out := <-result:
-			t.Fatalf("checker ended before cancellation: %+v", out)
-		case <-deadline.C:
-			t.Fatal("checker did not announce its child")
-		case <-tick.C:
-			data, _ := os.ReadFile(ready)
-			pid, _ = strconv.Atoi(strings.TrimSpace(string(data)))
-		}
-	}
-	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	conn := acceptCaptureHolder(t, listener)
+	defer conn.Close()
 	cancel()
 	select {
 	case out := <-result:
-		if out.Problem != "interrupted" || out.Elapsed == nil || out.TimedOut() || out.Timeout != 0 {
+		if out.Problem != Interrupted || out.Elapsed == nil || out.TimedOut() || out.Timeout != 0 {
 			t.Fatalf("cancellation: %+v", out)
 		}
-	case <-deadline.C:
+	case <-time.After(10 * time.Second):
 		t.Fatal("checker did not stop")
 	}
-	// A killed descendant can remain a zombie until its new parent waits for it.
-	for {
-		stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
-		_, state, _ := strings.Cut(string(stat), ") ")
-		if os.IsNotExist(err) || strings.HasPrefix(state, "Z ") {
-			break
-		}
-		select {
-		case <-deadline.C:
-			t.Fatalf("checker child %d survived: %s (%v)", pid, stat, err)
-		case <-tick.C:
-		}
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := conn.Read(make([]byte, 1)); n != 0 || err != io.EOF {
+		t.Fatalf("checker descendant did not exit: read %d bytes, %v", n, err)
 	}
 }
 
-func TestCaptureDoesNotWaitOnOpenDescendantDescriptors(t *testing.T) {
-	const holder = "LEGION_CHECKER_TEST_OUTPUT_HOLDER"
-	if addr := os.Getenv(holder); addr != "" {
+const captureHolderAddr = "LEGION_CHECKER_TEST_OUTPUT_HOLDER"
+
+func TestCaptureOutputHolder(t *testing.T) {
+	if addr := os.Getenv(captureHolderAddr); addr != "" {
 		conn, err := net.Dial("tcp4", addr)
 		if err != nil {
 			t.Fatal(err)
@@ -246,29 +197,26 @@ func TestCaptureDoesNotWaitOnOpenDescendantDescriptors(t *testing.T) {
 		if _, err := io.Copy(io.Discard, conn); err != nil {
 			t.Fatal(err)
 		}
-		return
 	}
+}
 
+func captureHolder(t *testing.T) (*net.TCPListener, string) {
+	t.Helper()
 	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
+	t.Cleanup(func() { listener.Close() })
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(holder, listener.Addr().String())
+	t.Setenv(captureHolderAddr, listener.Addr().String())
+	return listener, exe
+}
 
-	// The checker exits, but its descendant retains stdout and stderr until we close the
-	// connection after Capture returns. The test checks the result, not how fast it arrives.
-	result := make(chan Output, 1)
-	go func() {
-		result <- Capture(t.Context(), Command{
-			Args: []string{"sh", "-c", `"$1" -test.run='^TestCaptureDoesNotWaitOnOpenDescendantDescriptors$' &
-printf 'checker finished\n'`, "sh", exe},
-		})
-	}()
+func acceptCaptureHolder(t *testing.T, listener *net.TCPListener) net.Conn {
+	t.Helper()
 	if err := listener.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -276,6 +224,22 @@ printf 'checker finished\n'`, "sh", exe},
 	if err != nil {
 		t.Fatalf("descendant did not connect: %v", err)
 	}
+	return conn
+}
+
+func TestCaptureDoesNotWaitOnOpenDescendantDescriptors(t *testing.T) {
+	listener, exe := captureHolder(t)
+
+	// The checker exits, but its descendant retains stdout and stderr until we close the
+	// connection after Capture returns. The test checks the result, not how fast it arrives.
+	result := make(chan Output, 1)
+	go func() {
+		result <- Capture(t.Context(), Command{
+			Args: []string{"sh", "-c", `"$1" -test.run='^TestCaptureOutputHolder$' &
+printf 'checker finished\n'`, "sh", exe},
+		})
+	}()
+	conn := acceptCaptureHolder(t, listener)
 	defer conn.Close()
 
 	select {

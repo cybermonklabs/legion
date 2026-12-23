@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -524,21 +526,62 @@ func TestUsageIsARefusal(t *testing.T) {
 	}
 }
 
-// A SIGTERM ends the command through its deferred calls: legion-carry specifiers, built and
-// started on a tree of 2,000 importers, gets the signal once the bridge's temporary directory is
-// there, so while the pass works; it removes that directory and exits non-zero on its own.
-func TestASignalEndsTheCommandThroughItsDeferredCalls(t *testing.T) {
-	testrepo.RequireBun(t)
-	testrepo.Isolate(t)
-	files := map[string]string{"lib/lib.ts": "export const x = 1;\n"}
-	for i := range 2000 {
-		files[fmt.Sprintf("app/m%04d.ts", i)] = "import { x } from \"../lib/lib\";\nexport const y = x;\n"
+const signalBridgeAddr = "LEGION_TEST_SIGNAL_BRIDGE_READY"
+
+func TestSignalBridgeHelper(t *testing.T) {
+	addr := os.Getenv(signalBridgeAddr)
+	if addr == "" {
+		return
 	}
-	dir := testrepo.Init(t, files)
+	if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.Dial("tcp4", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := io.Copy(io.Discard, conn); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestASignalEndsTheCommandThroughItsDeferredCalls(t *testing.T) {
+	testrepo.Isolate(t)
+	dir := testrepo.Init(t, map[string]string{
+		"lib/lib.ts": "export const x = 1;\n",
+		"app/a.ts":   "import { x } from '../lib/lib';\nexport const y = x;\n",
+	})
 	bin := testrepo.LegionCarry(t, ".")
 
 	tmp := t.TempDir()
-	cmd := exec.Command(bin, "specifiers", "-C", dir)
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shim := t.TempDir()
+	script := `#!/bin/sh
+if [ "$1" = install ]; then
+	mkdir -p node_modules/typescript/lib && : > node_modules/typescript/lib/typescript.js
+	exit $?
+fi
+exec "$LEGION_TEST_SIGNAL_BINARY" '-test.run=^TestSignalBridgeHelper$'
+`
+	if err := os.WriteFile(filepath.Join(shim, "bun"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv(signalBridgeAddr, listener.Addr().String())
+	t.Setenv("LEGION_TEST_SIGNAL_BINARY", exe)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "specifiers", "-C", dir)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "TMPDIR="+tmp)
 	var stderr bytes.Buffer
@@ -548,13 +591,14 @@ func TestASignalEndsTheCommandThroughItsDeferredCalls(t *testing.T) {
 	}
 	ended := make(chan error, 1)
 	go func() { ended <- cmd.Wait() }()
-	for len(bridgeDirs(t, tmp)) == 0 {
-		select {
-		case err := <-ended:
-			t.Fatalf("legion-carry specifiers ended (%v) before the bridge's temporary directory was in %s:\n%s", err, tmp, stderr.String())
-		case <-time.After(time.Millisecond):
-		}
+	if err := listener.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
 	}
+	conn, err := listener.Accept()
+	if err != nil {
+		t.Fatalf("legion-carry did not send work to its bridge: %v", err)
+	}
+	defer conn.Close()
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}

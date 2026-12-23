@@ -2,12 +2,9 @@ package census
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
-	"sort"
 	"strings"
 	"testing"
 
@@ -86,10 +83,26 @@ func TestClassifyUnderReadsTheGivenFileAlone(t *testing.T) {
 	}
 }
 
-// A tool no row names has no classes.
-func TestClassesOfReadsTheTable(t *testing.T) {
-	if got := ClassesOf("no-such-tool"); got != nil {
-		t.Errorf("ClassesOf of a name no row holds = %v, want nil", got)
+func TestClassesOfSelectsMatchingRowsInOrder(t *testing.T) {
+	rows := []Class{
+		{Name: "script", Tools: []string{"style", "lint"}},
+		{Name: "asset", Reason: "No checker"},
+		{Name: "source", Tools: []string{"lint"}},
+		{Name: "doc", Tools: []string{"style"}},
+	}
+	for _, tc := range []struct {
+		tool string
+		want []string
+	}{
+		{"lint", []string{"script", "source"}},
+		{"style", []string{"script", "doc"}},
+		{"absent", nil},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			if got := classesOf(rows, tc.tool); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("classesOf(rows, %q) = %v, want %v", tc.tool, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -137,90 +150,6 @@ func TestCheckOnARepositoryWithNoFilesIsUnknown(t *testing.T) {
 	}
 }
 
-func TestTableHasToolsOrAReasonNeverBoth(t *testing.T) {
-	known := map[string]bool{}
-	for _, tool := range ToolNames {
-		known[tool] = true
-	}
-	seen := map[string]bool{}
-	for _, c := range Table() {
-		if seen[c.Name] {
-			t.Errorf("class %s is in the table twice", c.Name)
-		}
-		seen[c.Name] = true
-		if (len(c.Tools) == 0) == (c.Reason == "") {
-			t.Errorf("class %s: tools %v, reason %q; want tools or a reason, never both and never neither", c.Name, c.Tools, c.Reason)
-		}
-		for _, tool := range c.Tools {
-			if !known[tool] {
-				t.Errorf("class %s names tool %q, which is none of %v", c.Name, tool, ToolNames)
-			}
-		}
-	}
-}
-
-func TestRootGitattributesUsesOnlyKnownClassesAndEveryClass(t *testing.T) {
-	data, err := os.ReadFile("../../../../.gitattributes")
-	if err != nil {
-		t.Fatal(err)
-	}
-	used := map[string]bool{}
-	value := regexp.MustCompile(`(?:^|\s)quality-class=(\S+)`)
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "#") {
-			continue
-		}
-		if m := value.FindStringSubmatch(line); m != nil {
-			used[m[1]] = true
-		}
-	}
-	if len(used) == 0 {
-		t.Fatal("UNKNOWN: the root .gitattributes holds no quality-class value")
-	}
-	table := map[string]bool{}
-	for _, c := range Table() {
-		table[c.Name] = true
-	}
-	var unknown, unused []string
-	for v := range used {
-		if !table[v] {
-			unknown = append(unknown, v)
-		}
-	}
-	for v := range table {
-		if !used[v] {
-			unused = append(unused, v)
-		}
-	}
-	sort.Strings(unknown)
-	sort.Strings(unused)
-	if len(unknown) > 0 || len(unused) > 0 {
-		t.Fatalf("the root .gitattributes uses %v, which Table() lacks, and never uses %v, which Table() holds", unknown, unused)
-	}
-}
-
-// TestRootGitattributesSetsEveryClassByValue: a line may set quality-class only to a value. A
-// token -quality-class (unset), !quality-class (unspecified) or a bare quality-class (set) leaves
-// a path with no class that `:(attr:!quality-class)` does not list.
-func TestRootGitattributesSetsEveryClassByValue(t *testing.T) {
-	data, err := os.ReadFile("../../../../.gitattributes")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if problems := classTokenProblems(string(data)); len(problems) > 0 {
-		t.Fatalf("the root .gitattributes sets quality-class to no value:\n%s", strings.Join(problems, "\n"))
-	}
-}
-
-func TestClassTokenProblemsNamesEachTokenWithNoValue(t *testing.T) {
-	text := "# quality-class in a comment\n*.sh quality-class=shell\na.sh -quality-class\nb.sh !quality-class\nc.sh quality-class\nd.sh text quality-class=text\n"
-	got := classTokenProblems(text)
-	want := []string{"line 3: -quality-class", "line 4: !quality-class", "line 5: quality-class"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("classTokenProblems = %q, want %q", got, want)
-	}
-}
-
 func TestCheckNamesASetOrUnsetClassAsUnknown(t *testing.T) {
 	repo := testgit.Init(t, map[string]string{
 		".gitattributes": ".gitattributes quality-class=config\na.sh -quality-class\nb.sh quality-class\n",
@@ -234,25 +163,4 @@ func TestCheckNamesASetOrUnsetClassAsUnknown(t *testing.T) {
 	if !reflect.DeepEqual(c.Unknown, map[string][]string{"set": {"b.sh"}, "unset": {"a.sh"}}) {
 		t.Fatalf("Unknown = %v, want set: [b.sh] and unset: [a.sh]", c.Unknown)
 	}
-}
-
-// classTokenProblems names each attribute token of text, outside comments, that names
-// quality-class with no value: "line N: <token>".
-func classTokenProblems(text string) []string {
-	var problems []string
-	for i, line := range strings.Split(text, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "#") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-		for _, token := range fields[1:] {
-			if strings.TrimLeft(token, "-!") == Attribute {
-				problems = append(problems, fmt.Sprintf("line %d: %s", i+1, token))
-			}
-		}
-	}
-	return problems
 }

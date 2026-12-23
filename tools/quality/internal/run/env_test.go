@@ -3,6 +3,8 @@ package run
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -402,9 +404,23 @@ func TestFindingClassReadCancellationNamesTheReportCause(t *testing.T) {
 	}
 }
 
-// The base side of a file tool with no base worktree reads each file's blob from the base commit
-// (root's gitx.Blobs) on the report's context. A report that ends during that read names its own
-// cause, not the error of the git process it stopped.
+const blobReadReady = "QUALITY_TEST_BLOB_READING"
+
+func TestBlockedBlobReader(t *testing.T) {
+	addr := os.Getenv(blobReadReady)
+	if addr == "" {
+		return
+	}
+	conn, err := net.Dial("tcp4", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := io.Copy(io.Discard, conn); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestBaseBlobReadCancellationNamesTheReportCause(t *testing.T) {
 	if runtime.GOOS == "windows" || runtime.GOOS == "plan9" {
 		t.Skip("the blocking Git wrapper requires a POSIX shell")
@@ -426,11 +442,18 @@ func TestBaseBlobReadCancellationNamesTheReportCause(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin := t.TempDir()
-	reading := filepath.Join(t.TempDir(), "reading")
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	script := `#!/bin/sh
 if [ "$3" = cat-file ] && [ "$4" = --batch ]; then
-	: > "$QUALITY_TEST_BLOB_READING"
-	exec sleep 60
+	exec "$QUALITY_TEST_BLOB_HELPER" '-test.run=^TestBlockedBlobReader$'
 fi
 exec "$QUALITY_TEST_REAL_GIT" "$@"
 `
@@ -438,7 +461,8 @@ exec "$QUALITY_TEST_REAL_GIT" "$@"
 		t.Fatal(err)
 	}
 	t.Setenv("QUALITY_TEST_REAL_GIT", realGit)
-	t.Setenv("QUALITY_TEST_BLOB_READING", reading)
+	t.Setenv(blobReadReady, listener.Addr().String())
+	t.Setenv("QUALITY_TEST_BLOB_HELPER", exe)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	tool := shellTool()
 	done := make(chan Row, 1)
@@ -456,24 +480,14 @@ exec "$QUALITY_TEST_REAL_GIT" "$@"
 			t.Error("the base blob read did not finish cancellation")
 		}
 	})
-	// The wrapper marks the read before it blocks, so the report ends while git holds the read.
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if _, err := os.Stat(reading); err == nil {
-			break
-		} else if !errors.Is(err, os.ErrNotExist) {
-			t.Fatal(err)
-		}
-		select {
-		case row := <-done:
-			t.Fatalf("the row ended before the base blob read started: %+v", row)
-		default:
-		}
-		if !time.Now().Before(deadline) {
-			t.Fatal("the base side's blob read did not start")
-		}
-		time.Sleep(10 * time.Millisecond)
+	if err := listener.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
 	}
+	conn, err := listener.Accept()
+	if err != nil {
+		t.Fatalf("the base side's blob read did not start: %v", err)
+	}
+	defer conn.Close()
 	cause := errors.New("the job's deadline left no time for the quality report")
 	cancel(cause)
 	select {
