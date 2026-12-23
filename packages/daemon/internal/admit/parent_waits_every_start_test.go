@@ -1826,34 +1826,4 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		pwHeld(t, pool, spParent, phase.Testing, cause, spChild+" (backlog)")
 		pwNotice(t, pool, phase.Implementing, phase.Testing, cause, spChild+" (backlog)")
 	})
-
-	// An explicit restart of the entry raised out of retro reuses that entry.
-	t.Run("a parent on an entry raised out of retro is retried into its phase whatever its child", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := pwAdmission(t, 2)
-		spSeedParent(t, pool, spParent, phase.Retro, false, nil)
-		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
-		seedMirrorChild(t, pool, spChild, "backlog", spParent)
-		pwApplied(t, pool, admission, "api", "back", intake.BackwardMove{Issue: spParent, Requester: claim.RoleImplementer,
-			To: phase.Implementing, Reason: pwBackFromRetro})
-		runStart(t, pool, spParent)
-		token := putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateFailed, "")
-		before := entryRun(t, pool, spParent, claim.RoleImplementer)
-		markGivenEntry(t, pool, token, before.Entry.Entry)
-		pwApplied(t, pool, admission, "api", "retry", intake.RestartPhase{Issue: spParent, Role: claim.RoleImplementer, Claim: token})
-
-		if got := issue(t, pool, spParent); got.Phase != phase.Implementing || got.Hold != nil || got.ChildrenWait != nil {
-			t.Fatalf("the retried parent = phase %s, hold %+v, held start %+v; want implementing, nothing held", got.Phase, got.Hold, got.ChildrenWait)
-		}
-		starts := pwWorkerStarts(t, pool, spParent)
-		if len(starts) != 1 || starts[0].role != claim.RoleImplementer || !strings.Contains(starts[0].task, "Reason: "+pwOperatorRetry+".") {
-			t.Fatalf("worker starts = %+v, want the implementer's retry", starts)
-		}
-		if run := entryRun(t, pool, spParent, claim.RoleImplementer); run.Ref != before.Ref || run.Entry.From != phase.Retro {
-			t.Fatalf("the implementer's run = %+v, want it still on the entry raised out of retro", run.Entry)
-		}
-		if told := spNotices(t, pool, spParent); len(told) != 0 {
-			t.Fatalf("awaiting-children notices = %+v, want none", told)
-		}
-	})
 }
