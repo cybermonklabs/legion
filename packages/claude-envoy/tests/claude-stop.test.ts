@@ -34,6 +34,7 @@ import type { TakenMessage } from "../src/taken-messages"
 import {
   bridgeWithdrewReply,
   createUserTurnRouter,
+  HANDOFF_ROUTE_RECHECK_MS,
   NATIVE_WRITE_UNKNOWN_REPLY,
   STOP_WITHDREW_SEND,
   type UserTurnRouterOptions,
@@ -98,7 +99,11 @@ interface Request {
  *  clock the turn state times its withdrawals by. A card whose event cut its body is read whole
  *  from a Dispatch whose HTTP answer the rig holds back until the test sends it (`wholeRead`), and
  *  the card holds its place in claude-envoy's queue until then, as a card does while Dispatch is
- *  slow to answer that read. */
+ *  slow to answer that read. Dispatch holds the handoff of each accept pending where
+ *  `handoffPending` says so of its message, and answers each handoff record as `handoff` says:
+ *  undefined takes it, and an error refuses it; `handoffsAsked` lists the message of each record
+ *  asked for, and `handoffsRecorded` each one taken. `retryAfter` is the router's retry timer of an
+ *  owed handoff record. */
 async function bridge(
   beforeAccept?: (id: string) => Promise<void> | Promise<string | undefined>,
   withdrawing?: { readonly entered: () => void; readonly written: Promise<void> },
@@ -118,6 +123,9 @@ async function bridge(
     readonly waiting?: boolean
     /** Records each take the router records; none where not given. */
     readonly taken?: UserTurnRouterOptions["taken"]
+    readonly handoffPending?: (id: string) => boolean
+    readonly handoff?: (id: string) => Error | undefined
+    readonly retryAfter?: UserTurnRouterOptions["retryAfter"]
   } = {},
 ) {
   const socketPath = join(scratch(), "inbox.sock")
@@ -169,6 +177,8 @@ async function bridge(
   const recoveries: string[] = []
   /** Each attempt whose write receipt the session posted, as `<message>#<attempt>`. */
   const written: string[] = []
+  const handoffsAsked: string[] = []
+  const handoffsRecorded: string[] = []
   const replies: { id: string; body?: string; error?: string }[] = []
   // A guarded bridge, whose guard variable names its own inbox.
   const notifier = createInboxNotifier(
@@ -233,6 +243,7 @@ async function bridge(
         body,
         delivery: "steer",
         ...(options.receipts === true ? { write_receipt: "pending" } : {}),
+        ...(options.handoffPending?.(id) === true ? { handoff: "pending" } : {}),
       })
       return {
         acceptMessageDelivery: async (id: string) => {
@@ -246,6 +257,13 @@ async function bridge(
         },
         confirmMessageDeliveryWritten: async (id: string, attempt: number) => {
           written.push(`${id}#${attempt}`)
+        },
+        recordMessageDeliveryHandoff: async (id: string) => {
+          handoffsAsked.push(id)
+          const refusal = options.handoff?.(id)
+          if (refusal !== undefined) throw refusal
+          handoffsRecorded.push(id)
+          return { ...stored(id, `Dispatch stored ${id}`), handoff: "recorded" }
         },
         ...(options.thread === undefined
           ? {}
@@ -268,6 +286,7 @@ async function bridge(
     warn: (line) => logs.push(line),
     effortPicked: () => undefined,
     refreshSettings: () => undefined,
+    ...(options.retryAfter === undefined ? {} : { retryAfter: options.retryAfter }),
   })
   type WholeRead = { readonly path: string; readonly answer: () => void }
   const wholeReads: WholeRead[] = []
@@ -316,6 +335,8 @@ async function bridge(
     accepted,
     recoveries,
     written,
+    handoffsAsked,
+    handoffsRecorded,
     delivery,
     logs,
     notifier,
@@ -4851,3 +4872,216 @@ test.each(["turn", "state", "session", "abort", "deadline", "aborted-completion"
     }
   },
 )
+
+/** The router's retry timer of an owed handoff record as a row drives it: each wait the router asks
+ *  is listed in `waits`, and its try runs only at `fire`. */
+function manualRetries() {
+  const waits: number[] = []
+  const pending: (() => void)[] = []
+  return {
+    waits,
+    waiting: () => pending.length,
+    retryAfter: (retry: () => void, ms: number): void => {
+      waits.push(ms)
+      pending.push(retry)
+    },
+    fire: (): void => {
+      for (const retry of pending.splice(0)) retry()
+    },
+  }
+}
+
+/** Dispatch's router's answer to a route its build does not serve (`writeNoRoute`), as a Dispatch
+ *  older than the handoff record answers that record. */
+function noHandoffRoute(): DispatchServiceError {
+  return new DispatchServiceError("NO_ROUTE", 404, "no route for POST /api/v1/messages/handoff", {
+    hint: "GET /api/v2 lists every route",
+  })
+}
+
+/** Resolves once the rig's held handoff record waits for its next try, or a line reached the
+ *  bridge. */
+async function heldOrWritten(
+  rig: Awaited<ReturnType<typeof bridge>>,
+  retries: ReturnType<typeof manualRetries>,
+): Promise<void> {
+  await until(
+    "the held record's next try, or a line at the bridge",
+    () => retries.waiting() > 0 || rig.requests.length > 0,
+  )
+}
+
+// In a session that keeps records, an owed handoff record Dispatch's router answers 404 NO_ROUTE
+// holds its frame in place, so a later Send queued behind it waits unwritten; at
+// HANDOFF_ROUTE_RECHECK_MS the frame is handed over and the later Send follows, in order, and the
+// record is asked again late until Dispatch takes it, which stderr names. Controls: the
+// fail-and-resend form, under which the frame fails and the later Send goes first; one that never
+// records the Send after the bound.
+test("in a session that keeps records, a Send whose owed handoff record Dispatch's router answers 404 NO_ROUTE holds its place with a later Send behind it, goes at HANDOFF_ROUTE_RECHECK_MS with the later Send after it, and gets its record late", async () => {
+  let now = Date.now()
+  const start = now
+  const retries = manualRetries()
+  let refusal: () => Error | undefined = noHandoffRoute
+  const rig = await bridge(undefined, undefined, {
+    receipts: true,
+    now: () => now,
+    handoffPending: (id) => id === messageId(1),
+    handoff: () => refusal(),
+    retryAfter: retries.retryAfter,
+  })
+  try {
+    const sends = [
+      rig.delivery.enqueue(send(1), openDelivery),
+      rig.delivery.enqueue(send(2), openDelivery),
+    ]
+    await heldOrWritten(rig, retries)
+    expect(rig.requests).toEqual([])
+    now = start + HANDOFF_ROUTE_RECHECK_MS - 1
+    retries.fire()
+    await until("the record asked again", () => rig.handoffsAsked.length === 2)
+    await heldOrWritten(rig, retries)
+    expect(rig.requests).toEqual([])
+    now = start + HANDOFF_ROUTE_RECHECK_MS
+    retries.fire()
+    const first = await rig.next(0)
+    expect(first.line.message).toBe(messageId(1))
+    expect(rig.handoffsRecorded).toEqual([])
+    expect(retries.waiting()).toBe(1)
+    refusal = () => undefined
+    retries.fire()
+    await until("the late record", () => rig.handoffsRecorded.length > 0)
+    expect(rig.handoffsRecorded).toEqual([messageId(1)])
+    first.answer({ ok: true })
+    const later = await rig.next(1)
+    expect(later.line.message).toBe(messageId(2))
+    later.answer({ ok: true })
+    await Promise.all(sends)
+    expect(
+      rig.logs.filter(
+        (line) => line.includes("took the handoff record") && line.includes(messageId(1)),
+      ),
+    ).toHaveLength(1)
+  } finally {
+    rig.close()
+  }
+})
+
+// So does every failure of the record that says nothing of whether Dispatch can take it, with no
+// bound: a rate limit, an authentication failure, a 5xx, a timeout and a Dispatch that is down each
+// hold the frame in place past the route's bound, on the same timer, so no later Send overtakes
+// it, and both go in order once Dispatch takes the record. Control: a version that gives up on
+// every refusal.
+for (const [answer, error] of [
+  [
+    "Dispatch's 429",
+    () => new DispatchServiceError("RATE_LIMITED", 429, "too many requests", {}, 1_000),
+  ],
+  [
+    "Dispatch's 401",
+    () =>
+      new DispatchServiceError("UNAUTHENTICATED", 401, "the session's credentials are not taken"),
+  ],
+  ["Dispatch's 500", () => new DispatchServiceError("INTERNAL", 500, "internal server error")],
+  ["a timeout", () => new DOMException("The operation timed out.", "TimeoutError")],
+  ["no answer from a Dispatch that is down", () => new TypeError("fetch failed")],
+] as const) {
+  test(`in a session that keeps records, a Send whose owed handoff record is answered with ${answer} holds its place past the route's bound with a later Send behind it, and both go in order once Dispatch takes the record`, async () => {
+    let now = Date.now()
+    const retries = manualRetries()
+    let refusal: Error | undefined = error()
+    const rig = await bridge(undefined, undefined, {
+      receipts: true,
+      now: () => now,
+      handoffPending: (id) => id === messageId(1),
+      handoff: () => refusal,
+      retryAfter: retries.retryAfter,
+    })
+    try {
+      const sends = [
+        rig.delivery.enqueue(send(1), openDelivery),
+        rig.delivery.enqueue(send(2), openDelivery),
+      ]
+      await heldOrWritten(rig, retries)
+      now += HANDOFF_ROUTE_RECHECK_MS
+      for (const asked of [2, 3]) {
+        retries.fire()
+        await until("the record asked again", () => rig.handoffsAsked.length === asked)
+        await heldOrWritten(rig, retries)
+      }
+      expect(rig.requests).toEqual([])
+      expect(retries.waits).toHaveLength(3)
+      refusal = undefined
+      retries.fire()
+      const first = await rig.next(0)
+      expect(first.line.message).toBe(messageId(1))
+      first.answer({ ok: true })
+      const later = await rig.next(1)
+      expect(later.line.message).toBe(messageId(2))
+      later.answer({ ok: true })
+      await Promise.all(sends)
+      expect(rig.handoffsRecorded).toEqual([messageId(1)])
+      expect(rig.replies).toEqual([])
+      expect(
+        rig.logs.filter(
+          (line) =>
+            line.includes("has no route for a Send's handoff record") ||
+            line.includes("refused the handoff record"),
+        ),
+      ).toEqual([])
+    } finally {
+      rig.close()
+    }
+  })
+}
+
+// Dispatch's own refusal of the record for good gives the Send up there too: its frame settles with
+// nothing handed over, its reservation retired with no reply owed, stderr names the cause, and the
+// later Send goes on.
+for (const [refusal, error] of [
+  [
+    "404 MESSAGE_NOT_FOUND",
+    () => new DispatchServiceError("MESSAGE_NOT_FOUND", 404, "message not found"),
+  ],
+  [
+    "403 ACCEPT_FORBIDDEN",
+    () =>
+      new DispatchServiceError(
+        "ACCEPT_FORBIDDEN",
+        403,
+        "only the session that accepted this attempt records its handoff",
+      ),
+  ],
+] as const) {
+  test(`in a session that keeps records, a Send whose handoff record Dispatch refuses with its own ${refusal} is given up unhanded with no reply, and the later Send goes on`, async () => {
+    const retries = manualRetries()
+    const rig = await bridge(undefined, undefined, {
+      receipts: true,
+      handoffPending: (id) => id === messageId(1),
+      handoff: (id) => (id === messageId(1) ? error() : undefined),
+      retryAfter: retries.retryAfter,
+    })
+    try {
+      const first = rig.delivery.enqueue(send(1), openDelivery)
+      let settledFirst: unknown
+      void first.then((outcome) => {
+        settledFirst = outcome
+      })
+      const second = rig.delivery.enqueue(send(2), openDelivery)
+      const later = await rig.next(0)
+      expect(later.line.message).toBe(messageId(2))
+      expect(settledFirst).toBe("refused")
+      later.answer({ ok: true })
+      await second
+      expect(rig.requests).toHaveLength(1)
+      expect(rig.handoffsAsked).toEqual([messageId(1)])
+      expect(retries.waits).toEqual([])
+      expect(rig.state.canRecover(`${messageId(1)}#1`)).toBe(false)
+      expect(rig.replies).toEqual([])
+      const said = rig.logs.filter((line) => line.includes("refused the handoff record"))
+      expect(said).toHaveLength(1)
+      expect(said[0]).toContain(messageId(1))
+    } finally {
+      rig.close()
+    }
+  })
+}

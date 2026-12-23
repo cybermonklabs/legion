@@ -279,10 +279,15 @@ export interface InboxReceiptsHost {
   taken(hold: InboxHold, taken: InboxTakenReport): Promise<void>
   /** Takes the bridge's `handoff` line of a person's Send `hold` names: the bridge hands the line
    *  to Claude Code once this session acknowledges it. It resolves once Dispatch holds the Send's
-   *  handoff record, or with none where Dispatch serves no route for that record, and the notifier
-   *  acknowledges the line only then; a record not taken rejects, and the line comes again on the
-   *  reopened connection. */
-  handedOver(hold: InboxHold): Promise<void>
+   *  handoff record, or the Send may go with none, and the notifier acknowledges the line only then.
+   *  It resolves `wait` where Dispatch has not taken the record and the Send waits for it: the
+   *  notifier asks again after `HANDOFF_RETRY_MS`, each wait doubling up to
+   *  `RECEIPTS_BACKOFF_MAX_MS`, with the line's ack pending and the receipts connection open, so
+   *  its other lines keep their acks. It resolves `refused` where Dispatch refused the record for
+   *  good: the notifier then acknowledges the line `handoff_refused` (`handoffRefusedAck`), and the
+   *  bridge retires it, never handing it to Claude Code. One that rejects leaves the line
+   *  unacknowledged, and it comes again on the reopened connection. */
+  handedOver(hold: InboxHold): Promise<"refused" | "wait" | undefined>
 }
 
 export interface InboxReceipts {
@@ -391,8 +396,16 @@ export class InboxDropError extends Error {
 
 const RECEIPTS_RECONNECT_MS = 250
 /** The longest wait before the receipts connection reopens while what its lines change cannot be
- *  saved: each failure in a row doubles the wait from `RECEIPTS_RECONNECT_MS`, up to this. */
-const RECEIPTS_BACKOFF_MAX_MS = 30_000
+ *  saved: each failure in a row doubles the wait from `RECEIPTS_RECONNECT_MS`, up to this. It caps
+ *  the wait between the tries of a handoff record too (`HANDOFF_RETRY_MS`). */
+export const RECEIPTS_BACKOFF_MAX_MS = 30_000
+/**
+ * The first wait before a handoff record that Dispatch did not take is asked again; each wait after
+ * it doubles, up to `RECEIPTS_BACKOFF_MAX_MS`. During a rolling deploy an early try soon reaches a
+ * newer replica, a Dispatch that cannot take the record meanwhile gets at most two tries a minute
+ * from a session, and a held Send goes within that cap of Dispatch taking records again.
+ */
+export const HANDOFF_RETRY_MS = 1_000
 /** The refusal numbers remembered, so a refused line the bridge sends again after a lost
  *  acknowledgement counts once: each held delivery is refused at most
  *  `RELAY_ATTEMPTS_BEFORE_FAILED` times, the refusal at which the bridge drops it and the session
@@ -460,6 +473,14 @@ export function receiptAck(line: ReceiptLine) {
   }
 }
 
+/** The acknowledgement this session writes of the bridge's `handoff` line `line` in place of
+ *  `receiptAck`'s where Dispatch refused the Send's handoff record for good: the bridge retires the
+ *  line and answers it refused, and Claude Code never gets it. A bridge that reads no such ack holds
+ *  the line, since it writes a line only on its `handoff` ack. */
+export function handoffRefusedAck(line: Extract<ReceiptLine, { kind: "handoff" }>) {
+  return { kind: "ack", id: line.id, uuid: line.uuid, of: "handoff_refused" }
+}
+
 /** The code of a bridge's answer that holds a line, or undefined. A person's Send (`person`) is
  *  never held unrecorded: the bridge keeps no line of it and refuses it
  *  (`InboxUnrecordedSendError`). */
@@ -524,6 +545,9 @@ export interface InboxNotifierOptions {
   /** Reopens the receipts connection after `ms`, and answers how to cancel that: `setTimeout`
    *  unless a test names another. */
   readonly reopenAfter?: (reopen: () => void, ms: number) => () => void
+  /** Asks a handoff record the host answered `wait` again after `ms`, and answers how to cancel
+   *  that (`InboxReceiptsHost.handedOver`): `setTimeout` unless a test names another. */
+  readonly retryHandoffAfter?: (retry: () => void, ms: number) => () => void
   /** The value of `INBOX_WAITING_VARIABLE`: the notifier announces waiting frames only where it
    *  names the inbox socket itself. */
   readonly waiting?: string | undefined
@@ -596,7 +620,12 @@ export function createInboxNotifier(
   receiptsVariable?: string,
   options: InboxNotifierOptions = {},
 ): InboxNotifier {
-  const { signal, log, reopenAfter = reopenWithTimer } = options
+  const {
+    signal,
+    log,
+    reopenAfter = reopenWithTimer,
+    retryHandoffAfter = reopenWithTimer,
+  } = options
   const rows: InboxRows = attemptRows === socketPath ? "attempt" : "message"
   const takesReceipts = receiptsVariable === socketPath
   const announces = options.waiting === socketPath
@@ -640,6 +669,12 @@ export function createInboxNotifier(
   let receipts: Socket | undefined
   /** Cancels the pending reopening of the receipts connection, if one is pending. */
   let reconnect: (() => void) | undefined
+  /** The tries of the handoff record of each bridge's handoff line that have not ended, by
+   *  `holdKey`: the bridge sends the line again on each receipts connection it opens, and that
+   *  line waits for the same tries (`handoffRecorded`). */
+  const handoffs = new Map<string, Promise<"refused" | undefined>>()
+  /** Cancels each pending wait before a handoff record is asked again. */
+  const handoffRetries = new Set<() => void>()
   /** How many effects in a row failed to save since the last ack after one (`acknowledgeAfter`):
    *  the receipts connection reopens after a wait that doubles with each, and the failing state
    *  is logged once as it starts and once as it ends. */
@@ -777,17 +812,23 @@ export function createInboxNotifier(
   }
 
   /** Acknowledges `line` on `socket` once `effect`, what the line changes, is saved (see
-   *  `InboxReceiptsHost`). An effect that rejects closes the connection unacknowledged, so the
-   *  next one gets the line again; one that closed meanwhile cannot carry the ack either. Each
-   *  connection so closed in a row counts one failure (`failures`); the first is logged, and so
-   *  is the ack that ends them. */
-  const acknowledgeAfter = (socket: Socket, line: ReceiptLine, effect: Promise<void>): void => {
+   *  `InboxReceiptsHost`), with the ack `ack` makes of what the effect answers, `receiptAck`'s by
+   *  default. An effect that rejects closes the connection unacknowledged, so the next one gets the
+   *  line again; one that closed meanwhile cannot carry the ack either. Each connection so closed
+   *  in a row counts one failure (`failures`); the first is logged, and so is the ack that ends
+   *  them. */
+  const acknowledgeAfter = <T>(
+    socket: Socket,
+    line: ReceiptLine,
+    effect: Promise<T>,
+    ack: (answer: T) => object = () => receiptAck(line),
+  ): void => {
     applying += 1
     void effect
       .then(
-        () => {
+        (answer) => {
           if (socket.destroyed) return
-          acknowledge(socket, line)
+          socket.write(`${JSON.stringify(ack(answer))}\n`)
           if (failures === 0) return
           log?.(
             `the Legion inbox saves what the bridge's receipts lines change again, after ${failures} failed attempts`,
@@ -881,6 +922,31 @@ export function createInboxNotifier(
     }
   }
 
+  /** Asks `recorder` for the handoff record of the bridge's handoff line `hold`, and resolves with
+   *  its answer (`InboxReceiptsHost.handedOver`): while it answers `wait`, it is asked again after
+   *  `HANDOFF_RETRY_MS`, each wait doubling up to `RECEIPTS_BACKOFF_MAX_MS`. */
+  const handoffRecorded = (
+    recorder: InboxReceiptsHost,
+    hold: InboxHold,
+  ): Promise<"refused" | undefined> => {
+    const key = holdKey(hold[0], hold[1])
+    const asking = handoffs.get(key)
+    if (asking !== undefined) return asking
+    const recording = (async (): Promise<"refused" | undefined> => {
+      for (let wait = HANDOFF_RETRY_MS; ; wait = Math.min(wait * 2, RECEIPTS_BACKOFF_MAX_MS)) {
+        const handoff = await recorder.handedOver(hold)
+        if (handoff !== "wait") return handoff
+        const waited = Promise.withResolvers<void>()
+        const cancel = retryHandoffAfter(waited.resolve, wait)
+        handoffRetries.add(cancel)
+        await waited.promise
+        handoffRetries.delete(cancel)
+      }
+    })().finally(() => handoffs.delete(key))
+    handoffs.set(key, recording)
+    return recording
+  }
+
   const receiptLine = (socket: Socket, text: string): void => {
     const line = ReceiptLineSchema.parse(JSON.parse(text))
     const key = holdKey(line.id, line.uuid)
@@ -891,7 +957,10 @@ export function createInboxNotifier(
       acknowledgeAfter(
         socket,
         line,
-        host === undefined ? Promise.resolve() : host.handedOver([line.id, line.uuid]),
+        host === undefined
+          ? Promise.resolve(undefined)
+          : handoffRecorded(host, [line.id, line.uuid]),
+        (handoff) => (handoff === "refused" ? handoffRefusedAck(line) : receiptAck(line)),
       )
       return
     }
@@ -1006,6 +1075,8 @@ export function createInboxNotifier(
   signal?.addEventListener("abort", () => {
     reconnect?.()
     reconnect = undefined
+    for (const cancel of handoffRetries) cancel()
+    handoffRetries.clear()
     receipts?.destroy()
     receipts = undefined
   })
@@ -1227,8 +1298,8 @@ export function createInboxNotifier(
         ...(takesReceipts ? { take_receipts: true } : {}),
         ...(marked ? { rehand_uuid: true } : {}),
         // A Send this session accepted as its user's turn is handed to Claude Code only once its
-        // handoff is recorded in Dispatch, or Dispatch serves no route for the record
-        // (`InboxReceiptsHost.handedOver`).
+        // handoff is recorded in Dispatch, or it may go with none, and never where Dispatch refused
+        // the record for good (`InboxReceiptsHost.handedOver`).
         ...(marked && notification.nativeAttempt !== undefined ? { handoff_record: true } : {}),
       })}\n`
       return deliver(id, uuid, text, person, marked)
