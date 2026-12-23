@@ -826,7 +826,8 @@ With Dispatch configured, the `dispatch-first` hook puts its routing text into e
 The `hooks/hooks.json` bullet of "Architecture" describes the events.
 
 The other root skills stay out of this plugin because they belong to Legion's roles (`packages/pi-shared/src/role-skills.json` names each role's; the partition is in `scripts/pi-plugin-prepack.sh` at the repository root).
-A phase worker on Claude Code gets them from its role's generated plugins under `legion/` (below).
+A phase worker on Claude Code loads this plugin alongside its role's generated plugins under `legion/` (below).
+The generated role plugins omit skills the base plugin already provides.
 Link another root skill here only when a standalone Claude Code session needs it.
 
 ## Legion phase workers

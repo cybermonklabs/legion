@@ -1,0 +1,122 @@
+import { expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import * as path from "node:path";
+import { temporaryTmpdir } from "@legion/test-fixtures/temporary-tmpdir";
+
+const skill = path.resolve(import.meta.dir, "../../../skills/sdd");
+const script = path.join(skill, "scripts/brief-parts.sh");
+const approve = " <!-- review_on_github: approve -->";
+const comment = " <!-- review_on_github: comment -->";
+const commit = "a".repeat(40);
+const repo = "cybermonklabs/legion";
+const roles = "packages/daemon/internal/prompts/roles";
+const mechanics = "## How you run\n\n- Text from Legion's mechanics fragment.\n";
+const scratch = temporaryTmpdir("sdd-brief-parts");
+
+function run(args: string[], tmp: string) {
+  const result = Bun.spawnSync(["bash", script, ...args], {
+    env: { ...process.env, PATH: `${tmp}:${process.env.PATH ?? ""}` },
+  });
+  return {
+    code: result.exitCode,
+    stdout: result.stdout.toString(),
+    stderr: result.stderr.toString(),
+  };
+}
+
+function filter(mode: "--approve" | "--cut", text: string) {
+  const tmp = mkdtempSync(path.join(scratch, "case-"));
+  const file = path.join(tmp, "part.md");
+  writeFileSync(file, text);
+  return run([mode, file], tmp);
+}
+
+function whole(above: string) {
+  return `# Reviewer\n\n## Principles\n\n${above}\n## Working with Legion\n\n- daemon step\n`;
+}
+
+function serve(layout: "core" | "whole", fragment: string | null) {
+  const tmp = mkdtempSync(path.join(scratch, "case-"));
+  // Keep the real script and replace only the HTTP reads. A wrong URL or commit is a 404.
+  writeFileSync(
+    path.join(tmp, "curl"),
+    `#!/usr/bin/env bash
+fixture="\${0%/*}/\${6#https://}"
+if [[ -f "$fixture" ]]; then
+  cat "$fixture" > "$3"
+  printf 200
+else
+  printf 404
+fi
+`,
+    { mode: 0o755 },
+  );
+  const listing = path.join(tmp, `api.github.com/repos/${repo}/contents/${roles}?ref=${commit}`);
+  const raw = path.join(tmp, `raw.githubusercontent.com/${repo}/${commit}/${roles}`);
+  const roleDir = layout === "core" ? path.join(raw, "core") : raw;
+  mkdirSync(path.dirname(listing), { recursive: true });
+  mkdirSync(roleDir, { recursive: true });
+  const names = layout === "core" ? ["core", "mechanics"] : ["common.md", "implementer.md", "mechanics"];
+  writeFileSync(listing, JSON.stringify(names.map((name) => ({ name }))));
+  writeFileSync(path.join(roleDir, "common.md"), "# Common\n");
+  writeFileSync(
+    path.join(roleDir, "implementer.md"),
+    layout === "core" ? "# Implementer\n" : "# Implementer\n\n## Working with Legion\n\n- daemon step\n",
+  );
+  if (fragment !== null) {
+    mkdirSync(path.join(raw, "mechanics"));
+    writeFileSync(path.join(raw, "mechanics/interactive.md"), fragment);
+  }
+  return run(["implement", commit], tmp);
+}
+
+test("cuts the daemon section and keeps only the approving variant", () => {
+  const result = filter("--cut", whole(`- plain\n- approve line${approve}\n- comment line${comment}\n`));
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stdout).toBe("# Reviewer\n\n## Principles\n\n- plain\n- approve line\n\n");
+});
+
+test.each([
+  ["# Reviewer\n\n- plain\n", '0 "## Working with Legion" headings'],
+  [`${whole("- plain\n")}## Working with Legion\n`, '2 "## Working with Legion" headings'],
+  ["\n## Working with Legion\n\n- daemon step\n", "no text above"],
+  [whole("- maybe line <!-- review_on_github: maybe -->\n"), "names neither approve nor comment"],
+  [whole("- an <!-- aside --> in text\n"), "still holds <!--"],
+])("rejects an unreadable old role file: %s", (text, why) => {
+  const result = filter("--cut", text);
+  expect(result.code).toBe(1);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toContain(why);
+  expect(result.stderr).toContain("role prompt unavailable");
+});
+
+test("filters the common fragment and rejects a stray comment", () => {
+  const kept = filter("--approve", `## In every role\n\n- plain\n- approve line${approve}\n- comment line${comment}\n`);
+  expect(kept.code, kept.stderr).toBe(0);
+  expect(kept.stdout).toBe("## In every role\n\n- plain\n- approve line\n");
+  const refused = filter("--approve", "## In every role\n\n- an <!-- aside --> in text\n");
+  expect(refused.code).toBe(1);
+  expect(refused.stdout).toBe("");
+  expect(refused.stderr).toContain("still holds <!--");
+  expect(refused.stderr).toContain("role prompt unavailable");
+});
+
+test.each(["core", "whole"] as const)("uses the mechanics at the %s role commit", (layout) => {
+  expect(existsSync(path.join(skill, "references/worker-mechanics.md"))).toBe(false);
+  const result = serve(layout, mechanics);
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stdout).toBe(`# Common\n\n# Implementer\n\n${mechanics}`);
+});
+
+test.each([
+  [null, "HTTP 404"],
+  ["", "empty body"],
+  ["\n\t \n", "no text for approve"],
+  [`- for comment-only projects${comment}\n`, "no text for approve"],
+])("does not print a brief with unavailable mechanics: %s", (fragment, why) => {
+  const result = serve("core", fragment);
+  expect(result.code).toBe(1);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toContain("mechanics/interactive.md");
+  expect(result.stderr).toContain(why);
+});

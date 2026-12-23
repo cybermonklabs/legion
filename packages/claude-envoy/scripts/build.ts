@@ -309,6 +309,7 @@ async function writeLegionHooks(root: string): Promise<void> {
 
 export async function buildLegionPlugin(outdir: string): Promise<string[]> {
   const reads: string[] = []
+  const baseSkills = new Set(await readdir(join(packageRoot, "skills")))
   let rebuiltAgents: ProfileAgents | undefined
   const versions = new Map<CommunityPackage, string>()
   for (const source of COMMUNITY_PACKAGES) {
@@ -336,8 +337,9 @@ export async function buildLegionPlugin(outdir: string): Promise<string[]> {
       name: "legion",
       description: `Legion's skills, task agents and phase reminder for the ${row} on Claude Code, generated from the repository's skills/ and packages/pi-legion/agents by packages/claude-envoy/scripts/build.ts.`,
     })
-    reads.push(...(await copyRowSkills(row, "legion", skills.legion, join(root, "skills"))))
-    const staged = new Set(skills.legion)
+    const localSkills = skills.legion.filter((name) => !baseSkills.has(name))
+    reads.push(...(await copyRowSkills(row, "legion", localSkills, join(root, "skills"))))
+    const staged = new Set(localSkills)
     rebuiltAgents ??= await shippedAgents()
     reads.push(...(await writeAgents(rebuiltAgents, join(root, "agents"), staged)))
     await writeLegionHooks(root)
