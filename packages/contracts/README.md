@@ -118,6 +118,7 @@ Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, po
 Each takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate, and refuses a body that is not UTF-8, as Go does, where a lenient decoder would read U+FFFD in place of the bytes.
 Of two fields a record does not name, the refusal names the first in the byte order of their UTF-8, as Go's does, so one body is refused alike in both languages.
 The shared vectors in `fixtures/envoy-native/` hold both readers to these refusals; a vector's `splice` puts raw bytes in place of a marker in its text, and its `reason` ends each decoder's refusal.
+The role receipt request and role lease read decoders answer `undefined` for every body they refuse, so they name no reason, and their refused vectors give none.
 
 ## Browser snippet authority and accounts
 
