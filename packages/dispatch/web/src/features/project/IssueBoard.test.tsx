@@ -15,7 +15,11 @@ import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { testBoardMoveView } from "../../__tests__/board-move-view";
-import { answerBoardReads, installBoardViewport } from "../../__tests__/board-reads";
+import {
+  answerBoardReads,
+  type BoardFixtureIssue,
+  installBoardViewport,
+} from "../../__tests__/board-reads";
 import { controlBar } from "../../__tests__/chips-line";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
@@ -72,7 +76,7 @@ function CurrentRoute(): ReactNode {
   return <output data-testid="current-route">{location.pathname}</output>;
 }
 
-function issue(overrides: Partial<IssueSummary> = {}): IssueSummary {
+function issue(overrides: Partial<BoardFixtureIssue> = {}): BoardFixtureIssue {
   return {
     advances: [],
     advances_revision: 0,
@@ -118,7 +122,7 @@ const issues: IssueSummary[] = [
 function renderBoard(
   state: UserState = {},
   showEdges?: boolean,
-  list: IssueSummary[] = issues,
+  list: BoardFixtureIssue[] = issues,
   initialEntry = "/projects/CORE",
   lanes?: boolean
 ) {

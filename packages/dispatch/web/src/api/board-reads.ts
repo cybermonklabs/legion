@@ -127,7 +127,8 @@ function keepOneBoardPopulation(cached: unknown, next: unknown): unknown {
   if (hasBoardPages(next) && next.pages.length > 1) {
     // A later page may have restarted from zero after losing the roster. Drop
     // the earlier population before React Query publishes this window.
-    const start = next.pages.findLastIndex((page) => page.offset === 0);
+    let start = next.pages.length - 1;
+    while (start > 0 && next.pages[start]?.offset !== 0) start -= 1;
     if (start > 0) {
       return replaceEqualDeep(cached, {
         pages: next.pages.slice(start),

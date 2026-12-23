@@ -33,7 +33,7 @@ test("the viewer's read mark changes only unread counts in the event's project",
   const unread = boardCountQuery("CORE", { unread: true }, cell).queryKey;
   const other = boardCountQuery("OTHER", { unread: true }, cell).queryKey;
   const plain = boardCountQuery("CORE", {}, cell).queryKey;
-  for (const key of [unread, other, plain]) client.setQueryData(key, 1);
+  for (const key of [unread, other, plain]) client.setQueryData(key, { total: 1 });
   const mark: Extract<DispatchEvent, { type: "user_state.updated" }> = {
     ...ownerEvent,
     type: "user_state.updated",
@@ -56,7 +56,7 @@ test("a released claim can bring an unseen issue into its takeable column", () =
   const todo = boardCountQuery("CORE", { claim: "takeable" }, { status: "todo" }).queryKey;
   const done = boardCountQuery("CORE", { claim: "takeable" }, { status: "done" }).queryKey;
   const all = boardCountQuery("CORE", {}, { status: "todo" }).queryKey;
-  for (const key of [todo, done, all]) client.setQueryData(key, 1);
+  for (const key of [todo, done, all]) client.setQueryData(key, { total: 1 });
   expect(
     refreshed(client, {
       ...ownerEvent,

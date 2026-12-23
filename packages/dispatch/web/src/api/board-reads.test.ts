@@ -131,7 +131,7 @@ for (const refusal of ["ENVOY_UNAVAILABLE", "ENVOY_REFILLING"] as const) {
   });
 }
 
-test("a second-page outage restarts at zero and keeps only unclaimed pages", async () => {
+test.each([50, 75])("a second-page outage restarts at zero with %i free cards", async (count) => {
   const client = new QueryClient();
   const observer = new InfiniteQueryObserver(client, {
     ...boardPageQuery("CORE", { claim: "takeable" }, cell),
@@ -139,7 +139,7 @@ test("a second-page outage restarts at zero and keeps only unclaimed pages", asy
     retry: false,
   });
   const sent: string[] = [];
-  const free = Array.from({ length: 75 }, (_, i) => ({ key: `CORE-${i + 1}`, claim: null }));
+  const free = Array.from({ length: count }, (_, i) => ({ key: `CORE-${i + 1}`, claim: null }));
   const takeable = [
     ...free.slice(0, 25),
     ...Array.from({ length: 25 }, (_, i) => ({ key: `LAPSED-${i + 1}` })),
@@ -167,11 +167,19 @@ test("a second-page outage restarts at zero and keeps only unclaimed pages", asy
     await observer.refetch({ throwOnError: true });
     const fallback = await observer.fetchNextPage({ throwOnError: true });
     expect(fallback.data?.pages).toMatchObject([
-      { offset: 0, total: 75, items: free.slice(0, 50) },
+      { offset: 0, total: count, items: free.slice(0, 50) },
     ]);
-    const tail = await observer.fetchNextPage({ throwOnError: true });
-    expect(tail.data?.pages.flatMap((page) => page.items ?? [])).toEqual(free);
-    expect(sent).toEqual(["takeable:0", "takeable:50", "unclaimed:0", "unclaimed:50"]);
+    expect(fallback.hasNextPage).toBe(count > 50);
+    const tail = count > 50 ? await observer.fetchNextPage({ throwOnError: true }) : fallback;
+    expect(tail.data?.pages.flatMap((page) => page.items?.map((row) => row.key) ?? [])).toEqual(
+      free.map((row) => row.key)
+    );
+    expect(sent).toEqual([
+      "takeable:0",
+      "takeable:50",
+      "unclaimed:0",
+      ...(count > 50 ? ["unclaimed:50"] : []),
+    ]);
   } finally {
     observer.destroy();
     client.clear();

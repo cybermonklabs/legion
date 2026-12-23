@@ -17,7 +17,9 @@ export function installBoardViewport(): () => void {
   ).restore;
 }
 
-export function answerBoardReads(initial: IssueSummary[], state: UserState = {}) {
+export type BoardFixtureIssue = IssueSummary & { readonly holder_state?: "gone" | "live" };
+
+export function answerBoardReads(initial: BoardFixtureIssue[], state: UserState = {}) {
   const list = jest.fn(async (options: ListOptions = {}) => {
     const labels = options.label ?? [];
     return initial.filter((issue) => labels.every((label) => issue.labels?.includes(label)));
@@ -32,7 +34,7 @@ export function answerBoardReads(initial: IssueSummary[], state: UserState = {})
       requests.push(params);
       const project = String(path.key);
       const labels = params.getAll("label");
-      let rows: IssueSummary[];
+      let rows: BoardFixtureIssue[];
       try {
         rows = await list({ project, ...(labels.length === 0 ? {} : { label: labels }) });
       } catch (error) {
