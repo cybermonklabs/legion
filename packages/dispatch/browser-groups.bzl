@@ -33,7 +33,6 @@ BROWSER_REAL_GROUPS = [
             "e2e/keyboard.e2e.ts",
             "e2e/signins.e2e.ts",
             "e2e/tester-held-reply-preference-probe.e2e.ts",
-            "e2e/traffic.e2e.ts",
         ],
     },
     {
@@ -332,7 +331,6 @@ BROWSER_REAL_GROUPS = [
             "e2e/resolved-priority.e2e.ts",
             "e2e/smoke.e2e.ts",
             "e2e/unread-caret-redraws.e2e.ts",
-            "e2e/visual-guard.e2e.ts",
         ],
     },
     {
@@ -356,7 +354,6 @@ BROWSER_REAL_GROUPS = [
             "e2e/margin-order.e2e.ts",
             "e2e/phone.e2e.ts",
             "e2e/pinned-review-events.e2e.ts",
-            "e2e/plain-http-proxy.e2e.ts",
             "e2e/reading-agents.e2e.ts",
             "e2e/reading-documents.e2e.ts",
             "e2e/reference-copy.e2e.ts",

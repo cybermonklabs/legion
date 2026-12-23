@@ -10,9 +10,6 @@ import (
 	"strings"
 )
 
-// A payload is held as a JSON value that keeps each object's keys in the order its file gives
-// them, so the body the corpus writes is the payload's own, compacted: an *object, a []any, a
-// string, a json.Number, a bool or nil.
 type object struct {
 	members []member
 }
@@ -31,7 +28,6 @@ func (o *object) index(key string) int {
 	return -1
 }
 
-// decodeJSON reads exactly one JSON value.
 func decodeJSON(b []byte) (any, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
@@ -85,8 +81,6 @@ func decodeValue(dec *json.Decoder) (any, error) {
 	return nil, fmt.Errorf("unexpected %v", delim)
 }
 
-// compact writes v as compact JSON, strings escaped as encoding/json does but for <, > and &,
-// which it leaves as they are.
 func compact(v any) []byte {
 	var buf bytes.Buffer
 	writeValue(&buf, v)
@@ -131,11 +125,10 @@ func writeValue(buf *bytes.Buffer, v any) {
 func writeString(buf *bytes.Buffer, s string) {
 	enc := json.NewEncoder(buf)
 	enc.SetEscapeHTML(false)
-	_ = enc.Encode(s)           // a bytes.Buffer takes every write
-	buf.Truncate(buf.Len() - 1) // Encode's newline
+	_ = enc.Encode(s)
+	buf.Truncate(buf.Len() - 1)
 }
 
-// parent finds the object that holds the last key of a dotted path, and that key.
 func parent(root any, path string) (*object, string, error) {
 	keys := strings.Split(path, ".")
 	cur := root
@@ -157,7 +150,6 @@ func parent(root any, path string) (*object, string, error) {
 	return o, keys[len(keys)-1], nil
 }
 
-// lookup answers the value at a dotted path, and whether the path holds one.
 func lookup(root any, path string) (any, bool) {
 	o, key, err := parent(root, path)
 	if err != nil {
@@ -170,7 +162,6 @@ func lookup(root any, path string) (any, bool) {
 	return o.members[i].value, true
 }
 
-// addField adds a key the path's object does not hold yet, last.
 func addField(root any, path string, v any) error {
 	o, key, err := parent(root, path)
 	if err != nil {
@@ -183,7 +174,6 @@ func addField(root any, path string, v any) error {
 	return nil
 }
 
-// setField gives a key the path's object holds another value, in its place.
 func setField(root any, path string, v any) error {
 	o, key, err := parent(root, path)
 	if err != nil {
@@ -197,7 +187,6 @@ func setField(root any, path string, v any) error {
 	return nil
 }
 
-// removeField takes a key the path's object holds out of it.
 func removeField(root any, path string) error {
 	o, key, err := parent(root, path)
 	if err != nil {
@@ -211,8 +200,6 @@ func removeField(root any, path string) error {
 	return nil
 }
 
-// walkStrings calls each with the jq path of every string value under v, and with the key that
-// holds it ("" in a list).
 func walkStrings(v any, path string, each func(path, key, s string)) {
 	switch t := v.(type) {
 	case *object:

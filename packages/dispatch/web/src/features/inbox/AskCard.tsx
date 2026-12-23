@@ -297,9 +297,7 @@ export function AskCard({
     key: replyQuoteKey,
     ref: completed === null ? openThreadQuoteRef : settledRef,
   };
-  // The two mounts share no spread, because the composer census reads each mount's address
-  // props as they are written here (`__tests__/composer-census`).
-  // jscpd:ignore-start: the composer census reads each mount's props as they are written
+  // jscpd:ignore-start: the collapsed disclosure and inline thread have separate composer controls
   const threadNode =
     thread === "collapsed" ? (
       <AskThreadDisclosure

@@ -1,8 +1,16 @@
 import { afterEach, beforeEach, type Mock, spyOn } from "bun:test";
 
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
-import type { CommentRead, CredentialPendingRow, InboxRow } from "../../api/types";
+import type {
+  Comment,
+  CommentRead,
+  CredentialPendingRow,
+  InboxRow,
+  MyRepliesResponse,
+  MyReplyRow,
+} from "../../api/types";
 
 /** The mocks every Inbox render needs: the signed-in login, and the credential requests waiting
  *  on it; an open ask card also reads its owner's subscribers and its backlinks. */
@@ -57,6 +65,38 @@ export function installInboxApiMocks(): InboxApiMocks {
     mocks.artifactRetired.mockRestore();
   });
   return mocks;
+}
+
+/** The comment Dispatch answers a posted question back or reply with: `body` under `askId`, on
+ *  `issueKey`, by alice. */
+export function postedComment(issueKey: string, askId: string, body: string): Comment {
+  return {
+    anchor: null,
+    ask_id: askId,
+    author: { id: "alice", kind: "user" },
+    body,
+    created_at: "2026-09-11T02:00:00Z",
+    edited_at: null,
+    id: `${askId}-comment`,
+    issue_key: issueKey,
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: "agent",
+    ...commentDeliveryFields(),
+  };
+}
+
+export function threadsAnswer(rows: readonly MyReplyRow[]): MyRepliesResponse {
+  return {
+    as_of: "2026-10-12T02:00:00Z",
+    limit: 0,
+    offset: 0,
+    rows: [...rows],
+    total: rows.length,
+  };
 }
 
 export function secretRequest(overrides: Partial<CredentialPendingRow> = {}): CredentialPendingRow {

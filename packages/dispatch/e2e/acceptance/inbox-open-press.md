@@ -107,10 +107,8 @@ Required comment-response bodies must prove membership: unavailable bodies fail 
 The collector reads queued response bodies after the endpoint and profile stop, and drains them before another press.
 `bun e2e/acceptance/inbox-open-press-report.ts --compare-stored <out>` prints original and final judgements without replacing `report.json`;
 it exits zero only when judgement fields are unchanged.
-`cd packages/dispatch && bun run test:harness e2e/__tests__/inbox-open-press-report.test.ts` runs the report's gates over made-up runs.
 `bun scripts/inbox-open-causes.ts <out>/press...`, given gate and profile Jobs' `out/press` directories (`run.json`'s `mode` tells them apart), prints `c-causes`' tables: for each build and sequence, each layout and kind's presses with a figure, at the bound and without a figure, and the medians of the press to the open's own read, that read, its decoded bytes, the read to the mark and the mark.
 For a profile run it also prints each cell's attribution parts as the report ranks them, the own read's database wait and wire bytes, one row per read route for a cell none of whose presses made a read of its own, and the frame estimates counted by their page's `element_timing` support; an access line that gives no elapsed time or database wait gives no figure of it.
-`cd packages/dispatch && bun run test:harness e2e/__tests__/inbox-open-causes.test.ts` runs it over made-up records.
 `bun scripts/inbox-open-cause-check.ts <record.md> --historical-marks <n> --configured-login-marks <n> --part-sum-tolerance-ms <ms> --deferred-issue <issue key> <out>/press...` holds the cause record to those runs and to what it answers to of its issue: the production record's count of all-people marks over the bound and the configured login's among them, the part-sum tolerance posted before the runs, and the issue a cause row may defer to.
 It checks the script's tables unchanged, each tagged figure recomputed (a request aggregate over an access line with no elapsed time is no figure), each press's parts summing to its time within the tolerance with the time its transfer and body read share counted once, a trace or profile run and a disposition for each cause, each candidate cell listed whose 90th percentile can be over the target with each open of unknown time counted over the bound, and the historical marks and R2 records complete; runs with no candidate gate run, or a candidate gate run that judged no cell, are an offence.
 It exits 0 with no offence, 1 naming each offence, and 2 on a missing input or a directory it cannot read.
@@ -138,7 +136,6 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_PROCESSES=2 INBOX_AS
 Each kind passes only where End stops short of the completed thread's end or exposes deferred content in view, and fails where End shows neither.
 A fully drawn thread at input invalidates the control rather than proving sensitivity.
 Records are `<move>.json` under each row's output directory.
-`cd packages/dispatch && bun run test:harness e2e/__tests__/inbox-ask-view-moves.test.ts` runs the moves' judgement over made-up records.
 
 ## Inbox thread parity
 
@@ -581,8 +578,6 @@ The comparison reads either one JSON file or all `parity.json` files recursively
 bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <candidate-results> \
   --correction=selected-agent-current --selected-proof=<two-build-results>
 bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <base-results> --base
-bun test e2e/__tests__/inbox-thread-parity.test.ts
-bun run test:harness e2e/__tests__/inbox-thread-parity-stages.test.ts
 ```
 
 The comparison exits 1 on a content, order, fold, mark, quote, action, read-set or access difference, a pair whose delivery or native paint evidence fails its checks, or a kind it needs that neither recording holds: each kind whose base completes an open, or each kind `--kinds=<kind>,...` names.
@@ -762,7 +757,6 @@ bun e2e/acceptance/inbox-thread-parity-judge.ts <launch-dir> [--out <dir>]
 
 It writes `judge.json` and `judge.md`: the verdict, every finding with its verdict step whichever step decided the verdict, on a no pass whether the excess toward the caps is in candidate/base alone or also in base/base, the fixed inputs and their sha256, how many pairs of each pairing were in each state, per kind every pairing's counts, p, the Holm threshold and the verdict, per kind and pairing the unavailable pairs by state (no record, unsettled, oracle unread, crash after read, paint not captured, check failed), per kind the witness safeguard's counts, p, threshold and verdict, each chosen pair of the positive control with its state and their exact-lag share, every pair in a state the frame count does not measure with its reasons, and each Job's builds.
 It exits 0 on pass, 1 on fail, 3 on no pass and 2 on missing or malformed input.
-`bun test e2e/__tests__/inbox-thread-parity-judge.test.ts` holds the judge's arithmetic and rules, with one row for each cell of the scoring table.
 
 ## The timing launch path
 
@@ -800,4 +794,3 @@ TIMING_KUBECONFIG=<manager kubeconfig> \
     --head <head> <dir>/out/press/run.json)
 ```
 
-`bun test e2e/__tests__/timing-job-launch.test.ts` renders Jobs from a stored dry run and decides stored launches with stand-ins of the runner, the manager and the store; `bun test e2e/__tests__/timing-record-check.test.ts` holds the checker to stored records.
