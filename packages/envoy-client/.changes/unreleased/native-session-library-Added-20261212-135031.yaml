@@ -11,8 +11,11 @@ body: |-
   `Envelope.Validate` reads one of its text fields as blank), is dead-lettered before its position
   passes it, or refused to the role service for a held role; a copy whose envelope names a newer
   `format` waits for a newer reader with no receipt, dead letter or position move, counted and
-  reported once to `waitsForNewerReader`. Up to 16 of the context's own copies are with the host
-  at once, their `handle` calls started and their receipts written in stored order; after a
+  reported once to `waitsForNewerReader`. A copy whose envelope's `source` the contracts'
+  `publisherSourceAllowed` refuses from its `Envoy-Origin-Subject` is refused the same way, with
+  the reason `forged_source`, and counted (`forgedSource`). Up to 16 of the context's own copies
+  are with the host at once, their `handle` calls started and their receipts written in stored
+  order; after a
   `wait`, no later copy starts, and after the retry period the calls start again from the copy
   that waited. A catch-up `withheld` item moves the position past the copy it stands for with no
   host call but one `withheldCopies` count per request, and a refusal marker reaches the host

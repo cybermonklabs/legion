@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { issueReloadHints } from "@legion/contracts";
+import { agentSubject, issueReloadHints } from "@legion/contracts";
 import {
   type CatchupRegisterRequest,
   type EnvoyNativePosition,
   registrationStream,
   sessionMailboxSubject,
+  type TokenAnswer,
+  tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
@@ -22,12 +24,14 @@ import { REGISTRATION_STREAM_ID, registrationMarkerSource } from "../../test/nat
 import { answered, type HostStandIn, hostStandIn, shown } from "../../test/native/host-stand-in";
 import {
   clusterHooks,
+  PROJECT,
   positionWhen,
   requestsAnswered,
   START_MS,
   sessionUser,
   startSession,
   storeCopy,
+  TOKEN,
   watchPosition,
 } from "../../test/native/session-harness";
 import { nativePeriods } from "../native/clock";
@@ -38,10 +42,11 @@ import type { NativeSession } from "../native/session";
 // context's own mailbox that names another pair than its position makes the library ask catch-up
 // with a tail check, which commits nothing; on `registered` with another pair it writes
 // `registered` with that pair, the answer's first watermark and read_seq 0 and reads its merged
-// view again from 0, activating only at a marker stored above the mailbox_seq it kept; a marker
-// of its own pair, a rebuilt one included, changes nothing; on a challenge it reports before it
-// registers again; and an equal registration answered with the registration in force's change id
-// keeps read_seq and the position. Run it alone:
+// view again from 0, a sibling context's copies among it, activating only at a marker stored
+// above the mailbox_seq it kept; a marker of its own pair, a rebuilt one included, changes
+// nothing, and a marker a restore kept at or below restored_through activates nothing; on a
+// challenge it reports before it registers again; and an equal registration answered with the
+// registration in force's change id keeps read_seq and the position. Run it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 src/__tests__/native-pair-change.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
@@ -56,7 +61,19 @@ const NEW_STREAM_ID = "q8Xe3rTyUi0oPaSd";
 
 const SEED = "notifications.dispatch.issue.QA.*.comment.created";
 
-const CHANGED = sessionUser("sess-pair-changed");
+/** A context's token of the named scope, whose merged view holds the copies of its session's other
+ *  contexts that the scope permits, which TOKEN's session scope permits none of; and the token of
+ *  such another context. */
+const NAMED: TokenAnswer = { ...TOKEN, scope: "named", projects: [PROJECT, "QA"] };
+const SIBLING: TokenAnswer = { ...TOKEN, scope: "named", projects: ["QA"] };
+
+/** Session `sid`'s context under `token`. */
+function contextOf(token: TokenAnswer, sid: string): NativeSessionUser {
+  return { sid, ctx: tokenAnswerContextId(token, sid) };
+}
+
+const CHANGED = contextOf(NAMED, "sess-pair-changed");
+const CHANGED_SIBLING = contextOf(SIBLING, CHANGED.sid);
 const REBUILT = sessionUser("sess-pair-rebuilt");
 const BACK = sessionUser("sess-pair-back");
 const BACK_RESTART = sessionUser("sess-pair-back-restart");
@@ -73,7 +90,8 @@ const HISTORIES = (
 const EQUAL = sessionUser("sess-pair-equal");
 const RETRIED = sessionUser("sess-pair-retried");
 const LATE = sessionUser("sess-pair-late-marker");
-const KEPT = sessionUser("sess-pair-kept-marker");
+const KEPT = contextOf(NAMED, "sess-pair-kept-marker");
+const KEPT_SIBLING = contextOf(SIBLING, KEPT.sid);
 
 describe.skipIf(!nativeClusterEnabled)("a registration marker that names a new pair", () => {
   const cluster = nativeCluster(clusterDirectory, {
@@ -111,11 +129,12 @@ describe.skipIf(!nativeClusterEnabled)("a registration marker that names a new p
     await Promise.all(sessions.splice(0).map((session) => session.close()));
   });
 
-  /** `user`'s session on a driven clock with a host following SEED on `directory`, once its
-   *  context passed its activation point and its first read was answered. */
+  /** `user`'s session under `token` on a driven clock with a host following SEED on `directory`,
+   *  once its context passed its activation point and its first read was answered. */
   async function active(
     user: NativeSessionUser,
-    directory: string = hostDirectory()
+    directory: string = hostDirectory(),
+    token: TokenAnswer = TOKEN
   ): Promise<{
     readonly clock: DrivenClock;
     readonly host: HostStandIn;
@@ -124,7 +143,7 @@ describe.skipIf(!nativeClusterEnabled)("a registration marker that names a new p
   }> {
     const clock = drivenClock(START_MS);
     const host = hostStandIn({ directory, now: () => clock.now(), follows: [SEED] });
-    const session = await startSession({ cluster, user, clock, host, periods });
+    const session = await startSession({ cluster, user, clock, host, periods, token });
     sessions.push(session);
     const position = await positionWhen(
       harness,
@@ -136,9 +155,9 @@ describe.skipIf(!nativeClusterEnabled)("a registration marker that names a new p
     return { clock, host, session, position };
   }
 
-  test("(1) a marker naming another pair is answered by a tail check: the library writes registered with the tail's pair, its first watermark and read_seq 0, keeping mailbox_seq, reads its merged view again from 0, and activates at that marker", async () => {
+  test("(1) a marker naming another pair is answered by a tail check: the library writes registered with the tail's pair, its first watermark and read_seq 0, keeping mailbox_seq, reads its merged view again from 0, its host gets a sibling context's copy at new37 through that read, and it activates at that marker", async () => {
     const { sid, ctx } = CHANGED;
-    const { host, position } = await active(CHANGED);
+    const { host, position } = await active(CHANGED, hostDirectory(), NAMED);
     const old = await storeCopy(cluster, harness, CHANGED, { label: "under the old pair" });
     const handled = await positionWhen(
       harness,
@@ -151,9 +170,21 @@ describe.skipIf(!nativeClusterEnabled)("a registration marker that names a new p
     const first = { accounted_seq: 3, accounted_at: "2027-01-15T08:00:00.123Z" };
     const watch = await watchPosition(harness, CHANGED);
     try {
+      // A sibling context's copy of source 37 of the new identity, followed by the context and
+      // stored before fan-out appends the marker at new40: only a merged read under new40, whose
+      // cut is 40, holds it, since the sibling's live subject is not the context's.
+      const sibling = await storeCopy(cluster, harness, CHANGED_SIBLING, {
+        label: "a sibling's copy at new37",
+        originSubject: "notifications.dispatch.issue.QA.QA-7.comment.created",
+        originProject: "QA",
+        sourceStreamId: NEW_STREAM_ID,
+        sourceSeq: 37n,
+      });
       const pair = await catchup.rebind(sid, ctx, NEW_STREAM_ID, 40, first);
       expect(pair.registration_stream).not.toBe(position.registration_stream);
       const marker = await catchup.storeRegistrationMarker(sid, ctx);
+      await positionWhen(harness, CHANGED, "the marker passed", (p) => p.mailbox_seq >= marker);
+      expect(shown(host, sid)).toEqual([old.digest, sibling.digest]);
       const registered = await until("the new pair's registered write", () =>
         watch.writes.find((write) => write.outcome === "registered")
       );
@@ -187,7 +218,7 @@ describe.skipIf(!nativeClusterEnabled)("a registration marker that names a new p
         (p) => p.mailbox_seq === later.seq
       );
       expect(after).toMatchObject({ ...pair, read_seq: later.seq, outcome: "handled" });
-      expect(shown(host, sid)).toEqual([old.digest, later.digest]);
+      expect(shown(host, sid)).toEqual([old.digest, sibling.digest, later.digest]);
       // Every registered write is of the new pair: the library kept no write of the old one.
       for (const write of watch.writes.filter((each) => each.outcome === "registered")) {
         expect(write).toMatchObject({ ...pair, read_seq: 0 });
@@ -452,7 +483,8 @@ describe.skipIf(!nativeClusterEnabled)("a registration marker that names a new p
     });
   }
 
-  test("(3) R1 retired for absence before the library read its marker: the library registers R2 and keeps its mailbox_seq floor, and R1's marker read afterwards is answered by a tail check naming R2, which changes nothing", async () => {
+  // The last two rows replace the stream every row above them stores in.
+  test("(3) R1 retired for absence before the library read its marker: the library registers R2 and keeps its mailbox_seq floor, and R1's marker read afterwards is answered by a tail check naming R2, which changes nothing; after a later restore that keeps R1's marker at or below restored_through, the rebuilt marker names R2, and neither marker changes the position or the activation point", async () => {
     const { sid, ctx } = LATE;
     catchup.leaveUnmarked(sid, ctx);
     const clock = drivenClock(START_MS);
@@ -493,15 +525,44 @@ describe.skipIf(!nativeClusterEnabled)("a registration marker that names a new p
       });
       expect(catchup.requestsOf("tail", LATE)).toHaveLength(tails + 1);
       expect(watch.writes.filter((write) => write.outcome === "registered")).toEqual([]);
+      // A later restore of ENVOY_MAILBOXES keeps R1's marker at or below restored_through, and
+      // fan-out rebuilds R2's marker above it.
+      const identity = await cluster.replaceMailboxes();
+      const kept = await storePairMarker(LATE, r1?.registration_seq ?? 0);
+      catchup.restoredThrough(identity, kept);
+      await until("the restored stream read past R1's kept marker", () =>
+        watch.writes.some((write) => write.mailbox_stream_id === identity && write.read_seq >= kept)
+      );
+      // R1's kept marker activated nothing: the context still reads its merged view, so no write
+      // under the new identity moved mailbox_seq.
+      const restored = watch.writes.filter((write) => write.mailbox_stream_id === identity);
+      expect(restored.map((write) => write.mailbox_seq)).toEqual(restored.map(() => 0));
+      const rebuilt = await catchup.storeRegistrationMarker(sid, ctx, randomId128());
+      expect(rebuilt).toBeGreaterThan(kept);
+      const activated = await positionWhen(
+        harness,
+        LATE,
+        "R2's rebuilt marker activates",
+        (p) => p.mailbox_stream_id === identity && p.mailbox_seq >= rebuilt
+      );
+      expect(activated).toMatchObject({
+        registration_seq: r2?.registration_seq,
+        registration_stream: r2?.registration_stream,
+        mailbox_seq: rebuilt,
+        read_seq: rebuilt,
+      });
+      expect(watch.writes.filter((write) => write.outcome === "registered")).toEqual([]);
+      expect(
+        watch.writes.filter((write) => write.registration_seq !== r2?.registration_seq)
+      ).toEqual([]);
     } finally {
       watch.stop();
     }
   });
 
-  // Last: it replaces the stream every row above stores in.
-  test("(2) after R2, a restore of ENVOY_MAILBOXES keeps R1's marker at or below restored_through: the library's tail check on it answers R2's pair, no position of R1 is written, and the context activates at R2's marker stored above restored_through", async () => {
+  test("(2) after R2, a restore of ENVOY_MAILBOXES keeps R1's marker at or below restored_through: the library's tail check on it answers R2's pair, no position of R1 is written, its host gets a sibling context's rebuilt copies through its merged view, and the context activates at R2's marker stored above restored_through", async () => {
     const { sid, ctx } = KEPT;
-    const run = await active(KEPT);
+    const run = await active(KEPT, hostDirectory(), NAMED);
     const r1 = catchup.registered(sid, ctx)[0]?.commit;
     catchup.tailState(sid, ctx, { state: "retired", retirementSeq: 3 });
     await heartbeat(run.clock);
@@ -519,6 +580,19 @@ describe.skipIf(!nativeClusterEnabled)("a registration marker that names a new p
       const identity = await cluster.replaceMailboxes();
       const kept = await storePairMarker(KEPT, r1?.registration_seq ?? 0);
       catchup.restoredThrough(identity, kept);
+      // A sibling context's copies that the rebuild stores above restored_through, before R2's
+      // rebuilt marker: direct mail to the session, which only the merged view up to that marker
+      // reads, since the sibling's live subject is not the context's.
+      const rebuiltCopies = [
+        await storeCopy(cluster, harness, KEPT_SIBLING, {
+          label: "rebuilt sibling copy 1",
+          originSubject: agentSubject(PROJECT, sid),
+        }),
+        await storeCopy(cluster, harness, KEPT_SIBLING, {
+          label: "rebuilt sibling copy 2",
+          originSubject: agentSubject(PROJECT, sid),
+        }),
+      ];
       await until("the restored stream read", () =>
         watch.writes.some((write) => write.mailbox_stream_id === identity && write.read_seq >= kept)
       );
@@ -534,6 +608,7 @@ describe.skipIf(!nativeClusterEnabled)("a registration marker that names a new p
         registration_seq: r2?.registration_seq,
         registration_stream: r2?.registration_stream,
       });
+      expect(shown(run.host, sid)).toEqual(rebuiltCopies.map((copy) => copy.digest));
       expect(
         watch.writes.filter((write) => write.registration_seq === r1?.registration_seq)
       ).toEqual([]);
@@ -544,6 +619,10 @@ describe.skipIf(!nativeClusterEnabled)("a registration marker that names a new p
         "a live copy after activation",
         (p) => p.mailbox_seq === later.seq
       );
+      expect(shown(run.host, sid)).toEqual([
+        ...rebuiltCopies.map((copy) => copy.digest),
+        later.digest,
+      ]);
     } finally {
       watch.stop();
     }

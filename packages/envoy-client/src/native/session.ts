@@ -20,6 +20,7 @@ import {
   type EnvoyContextChallenge,
   type EnvoyContextCommitAnswer,
   encodeCatchup,
+  FORGED_SOURCE_REASON,
   fanoutMarkerId,
   gapChallengeRecordKey,
   gapLossRecordKey,
@@ -30,6 +31,7 @@ import {
   type NativeOrigin,
   type ProgressReport,
   parseSessionMailboxSubject,
+  publisherSourceAllowed,
   type RoleCatchupAnswer,
   type RoleCatchupRequest,
   type RoleReceiptRequestRefusal,
@@ -165,14 +167,16 @@ import { wireText } from "./wire-text";
  *    outstanding.
  * 7. Hand each accepted frame to the host in delivery order: a copy with its verified origin,
  *    after which its position is written; a copy the host must never see, an agent-input copy the
- *    origin rule refuses or one whose body holds no envelope `readEnvelope` takes
- *    (`envelope_refused`), is dead-lettered through catch-up and its position written as
- *    `refused` only once the dead letter is durable; a copy whose envelope names a newer format
- *    waits for a newer reader, counted and reported to the host once, and nothing after it in its
- *    own order is handed over while every other order goes on: a role copy's order is its role
- *    mailbox's, whose position the role service keeps, and any other copy's the context's own; a
- *    replay of one holds up nothing. Up to HANDLE_CALLS_IN_FLIGHT calls of the context's own
- *    order are out at once, its copies' handle calls and dead letters and its refusal markers'
+ *    origin rule refuses, one whose body holds no envelope `readEnvelope` takes
+ *    (`envelope_refused`), or one whose envelope's source the contracts' `publisherSourceAllowed`
+ *    refuses from its `Envoy-Origin-Subject` (`forged_source`), is dead-lettered through catch-up
+ *    and its position written as `refused` only once the dead letter is durable; a copy whose
+ *    envelope names a newer format waits for a newer reader, counted and reported to the host
+ *    once, and nothing after it in its own order is handed over while every other order goes on:
+ *    a role copy's order is its role mailbox's, whose position the role service keeps, and any
+ *    other copy's the context's own; a replay of one holds up nothing. Up to
+ *    HANDLE_CALLS_IN_FLIGHT calls of the context's own order are out at once, its copies' handle
+ *    calls and dead letters and its refusal markers'
  *    notices, started in stored order, and each item's position is written only after every item
  *    before it, so a refused copy's dead letter is durable before the position passes it; every
  *    other item, a role copy among them, goes alone. A gap goes alone with its report, whose
@@ -319,6 +323,9 @@ export interface NativeSessionCounters {
   readonly refused: Readonly<Record<AgentInputRefusalCase, number>>;
   /** The copies refused because their body holds no envelope `readEnvelope` takes. */
   readonly envelopeRefused: number;
+  /** The copies refused because the contracts' `publisherSourceAllowed` refuses their envelope's
+   *  source from their `Envoy-Origin-Subject` (`forged_source`). */
+  readonly forgedSource: number;
   /** The copies that wait for a newer reader because their envelope names a newer format, each
    *  counted once. */
   readonly newerFormat: number;
@@ -518,7 +525,11 @@ type CopyRead =
 /**
  * How the library reads `accepted`: an agent-input copy the origin rule refuses
  * (`agent_input_refused` with its case), then a body `readEnvelope` reads as a newer format or as
- * no envelope, in the order Go's native client reads a copy.
+ * no envelope, in the order Go's native client reads a copy, then an envelope whose source the
+ * contracts' `publisherSourceAllowed` refuses from the copy's `Envoy-Origin-Subject`
+ * (`forged_source`). The table alone answers: a native session publishes directly and its grant
+ * decides only the subject, so a source only its publishers send is taken from their subjects
+ * and never from the field the publisher writes.
  */
 function readCopy(accepted: AcceptedCopy): CopyRead {
   const verified = copyOrigin(accepted);
@@ -527,9 +538,12 @@ function readCopy(accepted: AcceptedCopy): CopyRead {
     return { refused: { reason, detail: refusalCase }, agentInput: refusalCase };
   }
   const read = readEnvelope(accepted.payload);
-  if ("envelope" in read) return verified;
   if ("newerFormat" in read) return read;
-  return { refused: envelopeRefusal(read.error) };
+  if (!("envelope" in read)) return { refused: envelopeRefusal(read.error) };
+  if (!publisherSourceAllowed(read.envelope.source, verified.origin.subject)) {
+    return { refused: { reason: FORGED_SOURCE_REASON } };
+  }
+  return verified;
 }
 
 /** A header block as the contracts read one: each name with each value, in order. The native
@@ -721,6 +735,7 @@ class Session implements NativeSession {
   private readonly controlDrops = zeroCounts(AGENT_STREAM_CONTROL_DROP_REASONS);
   private readonly refusedCases = zeroCounts(AGENT_INPUT_REFUSAL_CASES);
   private envelopeRefused = 0;
+  private forgedSource = 0;
   private newerFormat = 0;
   /** The orders (`orderOf`) parked behind a copy only a newer reader reads, which the host was
    *  told of. */
@@ -767,6 +782,7 @@ class Session implements NativeSession {
       control: { ...this.controlDrops },
       refused: { ...this.refusedCases },
       envelopeRefused: this.envelopeRefused,
+      forgedSource: this.forgedSource,
       newerFormat: this.newerFormat,
       deadLettersNotFound: this.deadLettersNotFound,
       roles: this.roles.counters(),
@@ -2486,10 +2502,12 @@ class Session implements NativeSession {
     return read;
   }
 
-  /** Counts a copy's refusal: by its agent-input case, or as `envelopeRefused`. */
+  /** Counts a copy's refusal: by its agent-input case, as `forgedSource`, or as
+   *  `envelopeRefused`. */
   private counted(read: Extract<CopyRead, { readonly refused: unknown }>): void {
-    if (read.agentInput === undefined) this.envelopeRefused += 1;
-    else this.refusedCases[read.agentInput] += 1;
+    if (read.agentInput !== undefined) this.refusedCases[read.agentInput] += 1;
+    else if (read.refused.reason === FORGED_SOURCE_REASON) this.forgedSource += 1;
+    else this.envelopeRefused += 1;
   }
 
   /**

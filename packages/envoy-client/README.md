@@ -571,14 +571,18 @@ handled position, traversal position and expiry floor stay separate. The ordered
 the declared role catch-up endpoint on NATS; each copy's receipt goes to the role service
 (`RoleReceipts`).
 A copy the host must never see reaches no host: an agent-input copy the origin rule refuses
-(`agent_input_refused`), and a copy whose body holds no envelope (`envelope_refused`): one the
+(`agent_input_refused`); a copy whose body holds no envelope (`envelope_refused`): one the
 contracts' format-first `decodeEnvelope` refuses, or one whose text field Go's
 `listenerwire.Envelope.Validate` reads as blank, a one-line message whose `payload_summary` is only
-white space among them. Such a copy is dead-lettered through catch-up, and its position passes it
-only once the dead letter is durable; a held role's goes to the role service as a refusal receipt
-instead. A copy whose envelope names a newer `format` waits for a newer reader: no receipt, no dead
-letter and no position move, with nothing after it handed over, counted once (`newerFormat`) and
-reported once to the host's `waitsForNewerReader`.
+white space among them; and a copy whose envelope's `source` the contracts' publisher-source table
+refuses from the copy's `Envoy-Origin-Subject` (`publisherSourceAllowed`, `forged_source`, counted
+as `forgedSource`), since a native session publishes directly and its grant decides only the
+subject, so a source that only its publishers send is taken only from their subjects; the library
+keeps no lane list of its own. Such a copy is dead-lettered through catch-up, and its position
+passes it only once the dead letter is durable; a held role's goes to the role service as a
+refusal receipt instead. A copy whose envelope names a newer `format` waits for a newer reader: no
+receipt, no dead letter and no position move, with nothing after it handed over, counted once
+(`newerFormat`) and reported once to the host's `waitsForNewerReader`.
 `prepareSend(subject, body)` reads a send's body once and draws its
 publication id; each `publish()` of it stores one message in ENVOY_NOTIFICATIONS under that id,
 reserving through the sender budget first where the deployment sets a rate, and settling the

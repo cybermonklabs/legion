@@ -47,6 +47,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A host makes each copy's record durable in the order its call started and answers only once it is, so the position moves over a recorded prefix alone.
   After a `wait`, no later copy starts until the retry period, and the calls go again from the waiting copy; role receipts stay one at a time.
 
+- A native session hands its host no copy whose envelope's source the contracts' `publisherSourceAllowed` refuses from the copy's `Envoy-Origin-Subject`, and keeps no lane list of its own.
+  A session publishes directly and its grant decides only the subject, so a source that only its publishers send is taken only from their subjects, never from a field the publisher writes.
+
 - A native session replaces no recovery state before its host has reported that state's gap, or has answered `new` over a missing head.
   A challenge withholds the registration until then, and only the registration that acknowledges the challenge's binding replaces the state.
 

@@ -146,7 +146,8 @@ import {
  *   registration as an equal registration that writes no record: the result of the registration
  *   in force, under its own change id. Told `rebind`, it resolves the registration in force to
  *   another pair, as a restore of ENVOY_NOTIFICATIONS makes the resolver give one, which its tail
- *   answers and its next marker name from then on;
+ *   answers and its next marker name from then on, and whose sequence is the cut its merged view
+ *   reads topic mail by;
  * - it keeps each request it serves under the id the service stores a queued request under, the
  *   authenticated session and context of its subject with its request id, so two contexts'
  *   requests that carry one request id are both kept and both served. Made with
@@ -548,8 +549,8 @@ export interface CatchupStandIn {
    * Resolves the context's registration in force to the pair at `seq` of the ENVOY_NOTIFICATIONS
    * identity `streamId`, with `first` as its first watermark (the stream's tail and the
    * stand-in's clock now unless given), as a restore of ENVOY_NOTIFICATIONS makes the resolver
-   * give another pair; its tail answers name that pair and its next marker carries it. It
-   * returns the pair.
+   * give another pair; its tail answers name that pair, its next marker carries it, and its merged
+   * view holds topic mail whose source is before `seq`, the pair's cut. It returns the pair.
    */
   rebind(
     sid: string,
@@ -2042,6 +2043,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       const pair = { registration_seq: seq, registration_stream: registrationStream(streamId) };
       inForce.set(context, {
         ...held,
+        cut: seq,
         streamId,
         result: {
           ...held.result,
