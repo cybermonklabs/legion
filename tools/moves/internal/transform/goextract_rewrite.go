@@ -18,13 +18,11 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 )
 
-// splice replaces src[start:end] with text.
 type splice struct {
 	start, end int
 	text       string
 }
 
-// spliced is src with splices, which do not overlap, applied.
 func spliced(src []byte, splices []splice) []byte {
 	slices.SortStableFunc(splices, func(a, b splice) int { return cmp.Compare(a.start, b.start) })
 	var out bytes.Buffer
@@ -39,10 +37,8 @@ func spliced(src []byte, splices []splice) []byte {
 	return out.Bytes()
 }
 
-// generate writes nothing yet: it computes every file the move writes and every file it
-// deletes, refuses a destination the tree holds otherwise, and returns the tree edits.
 func (e *extraction) generate(ctx context.Context) ([]gitx.Edit, error) {
-	out := map[string][]byte{} // path -> new content
+	out := map[string][]byte{}
 	var deleted []string
 
 	if len(e.moving) > 0 {
@@ -113,11 +109,9 @@ func (e *extraction) generate(ctx context.Context) ([]gitx.Edit, error) {
 	return edits, nil
 }
 
-// destination is the destination file: the package clause, the imports the moved declarations
-// use, and each moved declaration's text as its file holds it, in file and then position order.
 func (e *extraction) destination() ([]byte, error) {
-	specs := map[string]string{} // the name a moved declaration uses -> its import spec
-	paths := map[string]string{} // the name -> its path
+	specs := map[string]string{}
+	paths := map[string]string{}
 	for _, md := range e.moving {
 		g := md.file
 		ast.Inspect(md.decl, func(n ast.Node) bool {
@@ -206,14 +200,11 @@ func (e *extraction) destination() ([]byte, error) {
 	return formatted, nil
 }
 
-// isStd reports whether p is a standard library path: its first element has no dot.
 func isStd(p string) bool {
 	first, _, _ := strings.Cut(p, "/")
 	return !strings.Contains(first, ".")
 }
 
-// destLocal is the name f refers to the destination package by: its import's name where f
-// imports it, else the package's name, or a name built on it that taken does not hold.
 func (e *extraction) destLocal(f *ast.File, taken func(string) bool) (string, bool) {
 	if name := importedAs(f, e.x.DestPackage, e.destName); name != "" {
 		return name, true
@@ -225,10 +216,6 @@ func (e *extraction) destLocal(f *ast.File, taken func(string) bool) (string, bo
 	return name, false
 }
 
-// editSource is g after the move: each moved declaration replaced by its forwarders, or removed;
-// without aliases, each reference to a moved name rewritten to the destination; its imports
-// made to match. It is nil where the move does not touch g, and emptied where nothing but its
-// imports is left of a file the move took declarations from.
 func (e *extraction) editSource(g *goFile) ([]byte, bool, error) {
 	took := slices.ContainsFunc(e.moving, func(md *movedDecl) bool { return md.file == g })
 	if !took && len(e.refs[g]) == 0 {
@@ -284,7 +271,6 @@ func (e *extraction) editSource(g *goFile) ([]byte, bool, error) {
 	return content, false, nil
 }
 
-// destSpec is the import spec of the destination package under the name local.
 func (e *extraction) destSpec(local string) string {
 	if local == e.destName {
 		return strconv.Quote(e.x.DestPackage)
@@ -292,9 +278,6 @@ func (e *extraction) destSpec(local string) string {
 	return local + " " + strconv.Quote(e.x.DestPackage)
 }
 
-// forwarders is what a moved declaration leaves at the source package with aliases: a
-// //go:fix inline alias, const or forwarding function for each exported name it declares, none
-// for a method or an unexported name.
 func (e *extraction) forwarders(md *movedDecl, local string) string {
 	g := md.file
 	var out []string
@@ -326,8 +309,6 @@ func (e *extraction) forwarders(md *movedDecl, local string) string {
 	return strings.Join(out, "\n\n")
 }
 
-// typeParams is a type parameter list as declared ("[K comparable, V any]") and as passed
-// ("[K, V]"), or "" for none.
 func typeParams(g *goFile, list *ast.FieldList) (string, string) {
 	if list == nil || len(list.List) == 0 {
 		return "", ""
@@ -344,9 +325,6 @@ func typeParams(g *goFile, list *ast.FieldList) (string, string) {
 	return "[" + strings.Join(params, ", ") + "]", "[" + strings.Join(args, ", ") + "]"
 }
 
-// forwardFunc is a function of d's signature that calls local's function of d's name with its
-// parameters and returns what it returns. A parameter with no name, or the blank one, is given
-// one the signature does not use.
 func forwardFunc(g *goFile, d *ast.FuncDecl, local string) string {
 	taken := identNames(d.Type)
 	fresh := 0
@@ -388,7 +366,6 @@ func forwardFunc(g *goFile, d *ast.FuncDecl, local string) string {
 	return fmt.Sprintf("func %s%s(%s)%s {\n\t%s%s.%s%s(%s)\n}", d.Name.Name, params, strings.Join(decl, ", "), results, ret, local, d.Name.Name, targs, strings.Join(call, ", "))
 }
 
-// identNames is every identifier name in n.
 func identNames(n ast.Node) map[string]bool {
 	names := map[string]bool{}
 	ast.Inspect(n, func(n ast.Node) bool {
@@ -400,9 +377,6 @@ func identNames(n ast.Node) map[string]bool {
 	return names
 }
 
-// fixImports removes only imports the edit made unused: a name used before the splice but not
-// after it. It adds addSpec (none for "") as an import of addPath, formats the file, and reports
-// whether the file declares nothing but imports.
 func fixImports(name string, wasUsed map[string]bool, src []byte, nameOf func(path string) string, addSpec, addPath string) ([]byte, bool, error) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, name, src, parser.ParseComments)
@@ -473,8 +447,6 @@ func fixImports(name string, wasUsed map[string]bool, src []byte, nameOf func(pa
 	return formatted, emptied, nil
 }
 
-// wholeLines widens [start, end) to the whole lines it is on, their newline included, where only
-// blanks stand beside it on them.
 func wholeLines(src []byte, start, end int) (int, int) {
 	s, e := start, end
 	for s > 0 && (src[s-1] == ' ' || src[s-1] == '\t') {
@@ -492,9 +464,6 @@ func wholeLines(src []byte, start, end int) (int, int) {
 	return start, end
 }
 
-// addImport adds spec, an import of p, to src: into its last parenthesized import block, as a
-// group of its own after standard library imports when p is not one; as a block with its last
-// single import; or after the package clause where it has none.
 func addImport(name string, src []byte, spec, p string) ([]byte, error) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, name, src, parser.ImportsOnly|parser.ParseComments)
@@ -531,12 +500,6 @@ func addImport(name string, src []byte, spec, p string) ([]byte, error) {
 	return spliced(src, []splice{{start, end, "import (\n\t" + old + "\n" + gap + "\t" + spec + "\n)"}}), nil
 }
 
-// rewriteImporters rewrites, without aliases, every Go file that imports the source package and
-// refers to a name that moved: each such reference to the destination package, adding its
-// import, and dropping the source package's import where nothing else uses it. The importers are
-// the tree's Go files naming the source package's import path, but for the source package's own
-// files, which cannot import it, and the test files that move, which are read at their
-// destination in out, where the move already wrote them.
 func (e *extraction) rewriteImporters(ctx context.Context, out map[string][]byte) error {
 	hits, err := e.r.Grep(ctx, e.tree, []string{strconv.Quote(e.x.SourcePackage)}, []string{"*.go"})
 	if err != nil {
@@ -575,8 +538,6 @@ func (e *extraction) rewriteImporters(ctx context.Context, out map[string][]byte
 	return nil
 }
 
-// rewriteImporter is one importer of the source package with each reference to a moved name
-// rewritten, or nil where it refers to none.
 func (e *extraction) rewriteImporter(p string, src []byte) ([]byte, error) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, p, src, 0)
@@ -635,8 +596,6 @@ func (e *extraction) rewriteImporter(p string, src []byte) ([]byte, error) {
 	return content, err
 }
 
-// checkDestination refuses a destination the tree already holds with other content than the
-// move writes there.
 func (e *extraction) checkDestination(out map[string][]byte) {
 	for p, old := range e.existing {
 		if content, writes := out[p]; writes && !bytes.Equal(content, old) {
@@ -645,9 +604,6 @@ func (e *extraction) checkDestination(out map[string][]byte) {
 	}
 }
 
-// localNames maps each import path of g to the name g refers to it by: the import's own name, or
-// the package's. A package name that is only a guess is settled by the qualifiers g uses that no
-// other import explains; one left unsettled maps to "". It is computed once per file.
 func (e *extraction) localNames(g *goFile) map[string]string {
 	if local, ok := e.local[g]; ok {
 		return local
@@ -688,8 +644,6 @@ func (e *extraction) localNames(g *goFile) map[string]string {
 	return local
 }
 
-// qualifiersOf is every name f uses as X in X.Sel that resolves to nothing in f itself: an
-// import's name, or a package-level declaration of another file.
 func qualifiersOf(f *ast.File) map[string]bool {
 	qualifiers := map[string]bool{}
 	ast.Inspect(f, func(n ast.Node) bool {

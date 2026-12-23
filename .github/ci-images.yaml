@@ -341,3 +341,8 @@ images:
   - built: .github/tar-build/tar-build.Dockerfile
     tag: tar-build-50cf277a
     digest: sha256:50cf277aa7cece98e4b857322b723a7f6d258da610edadb5cc8d65dc67c38ec5
+
+  # The Linux Bazel runner for amd64 and arm64. No CI job uses it yet.
+  - built: .github/runner-image/runner.Dockerfile
+    tag: runner-b9acd316
+    digest: sha256:b9acd316eee1ebeb961a097f203398df6779f4b3038d9a4d641edea98ea8a353

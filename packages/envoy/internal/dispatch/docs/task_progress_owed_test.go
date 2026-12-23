@@ -16,18 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// oweProbe is a transaction of TestTwoCommitsThatOweTwoIssuesInOppositeOrderBothCommit: its name
-// in the test's failures, the transaction, and its backend.
 type oweProbe struct {
 	name string
 	tx   pgx.Tx
 	pid  uint32
 }
 
-// lockWaitsNamed names each lock backend pid waits for, by its type and mode, and the backends
-// that block it (pg_blocking_pids), each by its name in names where it has one; the empty text
-// where it waits for none. It reads pg_locks and pg_stat_activity through the pool, outside any
-// transaction, so each read is fresh, and only for a backend of this test's database.
 func lockWaitsNamed(t *testing.T, database *store.Store, pid uint32, names map[uint32]string) string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -113,7 +107,6 @@ func TestTwoCommitsThatOweTwoIssuesInOppositeOrderBothCommit(t *testing.T) {
 		names[probe.pid] = name
 		return probe
 	}
-	// pending holds the answer of each step that waited, which a later step or a commit ends.
 	var pending []<-chan error
 	var whats []string
 	owe := func(probe *oweProbe, key string) {

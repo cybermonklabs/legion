@@ -1,37 +1,8 @@
-/** `bun e2e/tools/row-map.ts [--write]`: the map of what moved to the stubbed layer and what
- *  stayed on the real stack. The tool prints the map, and `--write` writes it to
- *  `e2e/row-map.md`, which git ignores.
- *
- *  dispatch://INFRA-1407's k2 asks, for every row the change moved, what it asserted before and
- *  what it asserts after, and for every row it did not move, the server behaviour its assertion
- *  depends on. At 994 declared rows the second half is hundreds of lines, so the map is not
- *  in the pull-request body. A reader generates it.
- *
- *  The map is generated, and git does not keep it. A map that git kept would change on each
- *  pull request that adds a row, and two such pull requests would conflict in it.
- *  `e2e/__tests__/row-map.test.ts` generates the map on each run and fails on each refusal of
- *  this tool.
- *
- *  Where each half comes from:
- *
- *  - **A row that moved** is a row of a `*.stub.e2e.ts` file. A move renames the file and lifts
- *    the shared seeding into the fixture, and usually changes no line of what the row asserts,
- *    which is what makes "before and after" a mechanical claim rather than a prose one. A row
- *    where something did change says so, from `e2e/stub/moved-row-notes.ts`. The `@stack stub`
- *    text in its file says why it may be stubbed.
- *  - **A row that stayed** carries its file's `@stack real` text, which says what server
- *    behaviour its rows need.
- *
- *  `--search` also reads each moved row's recording for the literals its assertions name and
- *  prints the hits, which is k2's negative control made mechanical: a row whose asserted text is
- *  in its own recording is reading back something the server wrote rather than something the
- *  page computed, and a reviewer reads that short list rather than hundreds of lines of prose.
- */
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { listing, projectArguments } from "../__tests__/playwright-listing";
 import {
+  type Listing,
   multiprocessSpecs,
   outOfDefaultProjectNames,
   rowsOfListing,
@@ -48,9 +19,10 @@ import {
 } from "../stub/recordings";
 import { stackDeclarations } from "../stub/stack-declaration";
 
-// A listing names a file relative to the config's own directory, which is `e2e/`.
 const suiteDirectory = fileURLToPath(new URL("..", import.meta.url));
+const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const mapPath = fileURLToPath(new URL("../row-map.md", import.meta.url));
+const listingTimeout = 360_000;
 
 const declarations = stackDeclarations(suiteDirectory);
 
@@ -62,43 +34,35 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
   ].join("\n");
 }
 
-// The two `playwright test --list` subprocesses this map is read from, started together so the
-// second collects while the first does. Each runs through `e2e/__tests__/playwright-listing.ts`,
-// which holds the argv, the working directory, the environment floor and what a non-zero exit
-// says. Each is a bounded child, so what it cost is in the line this generation prints on its
-// own stderr when that child ends (`e2e/__tests__/bounded-subprocess.ts`).
-//
-// The second names the clock, on-demand view timing and bus projects (`outOfDefaultProjectNames`
-// in e2e/configurations.ts), in one listing. They carry `default: false`, so a listing that names
-// no project holds none of their rows: no clock row, no row of `issue-page-view-ack.e2e.ts` and
-// no row of `answer-parties.bus.e2e.ts`. With only the default
-// listing, this tool originally refused with "the listing names no real-stack row in them:
-// heavy-bodies.e2e.ts, nested-directive.e2e.ts", when those two were the whole clock set.
-// Neither listing names a process count, so both run
-// one Dispatch process, which is the only mode whose project list declares these projects at all.
+async function listing(extra: readonly string[]): Promise<Listing> {
+  const argv = ["bunx", "playwright", "test", "--config", "e2e/playwright.config.ts", ...extra];
+  const child = Bun.spawn([...argv, "--list", "--reporter=json"], {
+    cwd: dispatchPackage,
+    env: { HOME: process.env.HOME ?? "", PATH: process.env.PATH ?? "" },
+    stderr: "pipe",
+    stdout: "pipe",
+    timeout: listingTimeout,
+  });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  if (code !== 0) {
+    const command = ["playwright test --list", ...extra].join(" ");
+    throw new Error(`${command} exited ${code}:\n${stderr}\n${stdout}`);
+  }
+  return JSON.parse(stdout) as Listing;
+}
+
 const [defaultListing, clockListing] = await Promise.all([
-  listing(import.meta.url, "e2e/playwright.config.ts", {}),
-  listing(
-    import.meta.url,
-    "e2e/playwright.config.ts",
-    {},
-    projectArguments(outOfDefaultProjectNames)
-  ),
+  listing([]),
+  listing(outOfDefaultProjectNames.map((project) => `--project=${project}`)),
 ]);
 const rows = [...rowsOfListing(defaultListing), ...rowsOfListing(clockListing)];
 const moved = rows.filter((row) => stubProjectNames.includes(row.project));
 const real = rows.filter((row) => !stubProjectNames.includes(row.project));
 
-// One entry per moved row and not one per project it runs in: `stub` runs every stubbed row but
-// the layout rows, which `stub-layout` runs, and `stub-phone` runs the `@phone` ones again at a
-// phone's width, so each of those rows is listed twice by the listing and once here. What the
-// map says of a row - the file it lives in, what the move did to what it asserts, and why a
-// recording can answer it - is true of the row rather than of the viewport it ran at.
-//
-// The usual sentence is that the move touched no line of what the row asserts, which is what
-// k2 is read from. A row where that is false carries its own note instead
-// (`e2e/stub/moved-row-notes.ts`), because a reviewer reads this map rather than the diff and
-// a row the usual sentence covers is a row nobody looks at.
 const noteKey = (row: { file: string; title: string }): string => `${row.file} › ${row.title}`;
 const movedLines = [
   ...new Map(
@@ -114,10 +78,6 @@ const movedLines = [
   ).values(),
 ].sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
 
-// A note for a row the listing does not name reads as a current account of a row that is gone
-// or renamed, which is the same fault the map itself exists to prevent. The other direction
-// cannot be checked here: nothing in this checkout holds a row's assertions before the move,
-// so whether a row needs a note is a person's reading.
 const named = new Set(moved.map(noteKey));
 const strayNotes = Object.keys(movedRowNotes).filter((key) => !named.has(key));
 if (strayNotes.length > 0) {
@@ -135,28 +95,6 @@ if (strayFiles.length > 0) {
   );
 }
 
-// Every committed recording belongs to a row the listing still names and expects to run.
-// Nothing else before a change merges checks this: record mode writes the path of the row it is
-// running and deletes nothing, so a row that is renamed or removed leaves its `.har` and
-// `.scene.json` behind, the contract test goes on reading them because they are still valid
-// bodies, and the change merges green. The first nightly on `main` then re-records,
-// finds a committed file no row wrote, and fails - with the full lane in that same run red
-// beside it. This is the one-way half of that comparison, and it needs no harness: the
-// listing names the rows, and `recordingFor` is the same rule the fixture writes by.
-//
-// A row the listing marks `skipped` owns nothing, because it will not run: that is a row
-// skipped where it is declared - `test.fixme`, which is how a flaky row is parked,
-// `test.skip(title, fn)`, a `describe.skip`, or a describe-level `test.skip(true)` or
-// `test.fixme()`. Each is decided when the file is read, so the row runs no fixture at all,
-// and the replay's own guard cannot see it; this is where it is caught instead.
-//
-// What is left to the replay is the row the listing cannot read: one that skips itself inside
-// its body, and one that has stopped taking `scene`. Both are listed and expected to run, so
-// they own their file here, and only the run knows otherwise (`deadRecordingGuard`,
-// `e2e/stub/stub-test.ts`). A describe-level modifier whose condition is a function of a
-// worker fixture is seen by neither: the listing marks its rows `passed`, and Playwright runs
-// it before any test-scoped fixture. `packages/dispatch/e2e/stub/README.md`, "The stubbed layer",
-// says so, and every stubbed row skips inside its own body.
 const owned = new Set(
   moved.filter((row) => row.expectedStatus !== "skipped").map((row) => recordingFor(row, ".har"))
 );
@@ -171,9 +109,6 @@ if (unowned.length > 0) {
   );
 }
 
-// One entry per real-stack file, which is the granularity the declarations are written at, with
-// the rows it still holds. A file with real-stack rows that does not declare the real stack would
-// carry no sentence on the server behaviour those rows need.
 const realFileSet = new Set(real.map((row) => row.file));
 const realFiles = [...realFileSet].sort();
 const missing = realFiles.filter((file) => declarations[file]?.choice !== "real");
@@ -183,10 +118,6 @@ if (missing.length > 0) {
       `declaration and the project that lists it:\n  ${missing.join("\n  ")}`
   );
 }
-// And the other direction: a file that declares the real stack and whose every row moved, or that
-// no listed project runs any more, tells a reader something that is no longer true. No project of
-// these two listings runs the multiprocess files or the verified GitHub specs, which list only in
-// their own two-process profiles and declare the real stack all the same.
 const unused = Object.entries(declarations)
   .filter(
     ([file, { choice }]) =>
@@ -208,7 +139,6 @@ const document = `# The row map of dispatch://INFRA-1407
 
 Generated by \`bun e2e/tools/row-map.ts\` from \`playwright test --list\`, and git does not keep
 it. The tool prints this map, and \`--write\` writes it to \`e2e/row-map.md\`, which git ignores.
-\`e2e/__tests__/row-map.test.ts\` generates it on each run and fails on each refusal of the tool.
 
 It carries no counts, deliberately. Every tree that works on this suite adds and removes rows,
 and a map that counted them would change with each of their pull requests, for a change that
@@ -236,9 +166,6 @@ ${table(["file", "row", "assertion before and after", "why a recording can answe
 ## The rows that stayed, and the server behaviour they depend on
 
 One line per file, with the text of its \`@stack real\` declaration.
-The rows of \`e2e/issue-page-view-ack.e2e.ts\` are manual-only: no CI job runs them.
-Every other row of these files runs on the full lane: in the merge queue, which gates \`main\`,
-and on the nightly.
 
 ${table(["file", "the server behaviour its rows depend on"], realLines)}
 `;
@@ -251,16 +178,6 @@ if (process.argv.includes("--write")) {
 }
 
 if (process.argv.includes("--search")) {
-  // k2's negative control, made mechanical. For each stub spec file, the literals its rows
-  // assert that its own recordings also hold.
-  //
-  // What a hit means, and what it does not. Most hits are the file's own seeding read back: a
-  // row that seeds "Review this tablet issue." and asserts the page shows it will find that
-  // text in its recording, and that is the layer working. A hit is worth a look when the
-  // literal is something **the server wrote rather than the row** - a key it minted, a count it
-  // computed, a message it chose - because then the recording answers the claim and the
-  // server's own rule is no longer exercised. The tool cannot tell the two apart, so it prints
-  // the list and a reviewer reads it; that is the division k2 asks for.
   const literal = /(?:toHaveText|toContainText|getByText|toHaveValue)\(\s*"([^"]{4,})"/g;
   const files = [...new Set(moved.map((row) => row.file))].sort();
   const committed = recordingsUnder(committedRecordings);
@@ -277,8 +194,6 @@ if (process.argv.includes("--search")) {
   for (const file of files) {
     const source = readFileSync(`${suiteDirectory}${file}`, "utf8");
     const family = familyOf(file);
-    // A row that runs in both `stub` and `stub-phone` has a recording under each, so a family's
-    // recordings are every committed path the layout reads that family out of.
     const recorded = new Map<string, string>();
     for (const name of committed.filter((path) => recordingFamily(path) === family)) {
       recorded.set(name, readFileSync(join(committedRecordings, name), "utf8"));
