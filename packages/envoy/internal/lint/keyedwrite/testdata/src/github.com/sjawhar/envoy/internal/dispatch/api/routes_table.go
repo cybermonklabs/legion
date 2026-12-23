@@ -84,3 +84,20 @@ var _ = declareRow(func(s *server) routeRow {
 		Recovery: bindRecoveryRoute(recoveryHandle[replyPoint]{}, s.createReplyV2, s.replayReply, nil).onlyWhen(hasReply),
 	}
 })
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{
+		Method: http.MethodPost, Pattern: "/notes", Versions: onlyV2,
+		Recovery: bindRecoveryRoute(recoveryHandle[notePoint]{}, s.createNoteV2, s.replayNote, nil),
+	}
+})
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/pins", Recovery: func(s *server) recoveryRoute {
+	return bindRecoveryRoute[pinPoint](recoveryHandle[pinPoint]{}, s.createPin, s.replayPin, nil)
+}})
+
+// The binding of /api/v1/drafts is no single return, so the reader cannot read what serves it.
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/drafts", Recovery: func(s *server) recoveryRoute {
+	route := bindRecoveryRoute(recoveryHandle[replyPoint]{}, s.createReply, s.replayReply, nil)
+	return route
+}})

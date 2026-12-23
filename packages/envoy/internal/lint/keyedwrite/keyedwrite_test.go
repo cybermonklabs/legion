@@ -47,6 +47,9 @@ func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 			at(104, "api.server.reset, a bare write: truncate notes"),
 			recovered(33, "the function literal at internal/dispatch/api/recovery.go:32 in api.server.createReply, a bare write: insert into replies (id) values ($1)"),
 			recovered(44, "api.server.storeReply, a bare write: update replies set body = $2 where id = $1"),
+			recovered(60, "api.server.storeNote, a bare write: insert into notes (id) values ($1)"),
+			recovered(74, "api.server.storePin, a bare write: insert into pins (id) values ($1)"),
+			fmt.Sprintf("%s: internal/dispatch/api/routes_table.go:100: keyedwrite: the route reader cannot read the Handler of a route of package api (a Recovery the reader cannot read", root),
 		)
 	}
 	slices.Sort(want)

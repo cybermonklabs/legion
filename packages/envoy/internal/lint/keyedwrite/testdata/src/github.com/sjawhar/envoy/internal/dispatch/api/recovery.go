@@ -48,3 +48,31 @@ func (s *server) replayReply(w http.ResponseWriter, r *http.Request, point reply
 }
 
 func hasReply(r *http.Request) bool { return r.ContentLength > 0 }
+
+type notePoint struct{}
+
+// createNoteV2 is a writer factory that returns a method of the package, which serves the route.
+func (s *server) createNoteV2(handle recoveryHandle[notePoint]) http.HandlerFunc {
+	return s.storeNote
+}
+
+func (s *server) storeNote(w http.ResponseWriter, r *http.Request) {
+	_ = s.pool.Exec(r.Context(), "insert into notes (id) values ($1)")
+}
+
+func (s *server) replayNote(w http.ResponseWriter, r *http.Request, point notePoint, stored []byte) {
+}
+
+type pinPoint struct{}
+
+// createPin is the factory of a binding that instantiates bindRecoveryRoute explicitly.
+func (s *server) createPin(handle recoveryHandle[pinPoint]) http.HandlerFunc {
+	return s.storePin
+}
+
+func (s *server) storePin(w http.ResponseWriter, r *http.Request) {
+	_ = s.pool.Exec(r.Context(), "insert into pins (id) values ($1)")
+}
+
+func (s *server) replayPin(w http.ResponseWriter, r *http.Request, point pinPoint, stored []byte) {
+}
