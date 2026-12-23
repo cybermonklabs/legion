@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -19,7 +20,7 @@ import (
 // (blockVerbatimText), and an agent edit of a document holding a flagged block renders whole.
 //
 // The block that follows is read with it because a start of a block of HTML of kinds 1, 2, 3, 4
-// and 5 outlives a blank line: an open `<pre>`, `<script>`,
+// and 5 outlives a blank line (HTMLBlockStartOutlivingABlankLine): an open `<pre>`, `<script>`,
 // `<style>` or `<textarea>` tag, an unclosed `<!--`, `<?`, `<!` and a letter, or `<![CDATA[`
 // takes every line up to its own end marker, so a block holding one can read back by itself and
 // still swallow the block after it. The document's last block has no follower and is read by
@@ -42,7 +43,8 @@ import (
 // such a document either.
 //
 // The measurement reads the same rule: NarrowedVerbatimBlocks for a state read as the tree it
-// stands as, which is the layout's own flag.
+// stands as, which is the layout's own flag, and NarrowedMarkdownBlocks for a state read only as
+// the stored markdown of the version standing at its cursor.
 
 // NarrowedVerbatimBlocks is the top-level blocks of tree that the narrowed flag marks, ascending,
 // whether the blocks' parses define two footnote labels that the parser reads as one, and the
@@ -62,6 +64,57 @@ func NarrowedVerbatimBlocks(tree *Node) (blocks []int, folded bool, err error) {
 		}
 	}
 	return blocks, layout.folded, nil
+}
+
+// NarrowedMarkdownBlocks is the round-trip reading of markdown, the stored rendering M of one
+// version: the top-level blocks of M's own parse that the narrowed flag marks, ascending,
+// whether that parse's footnote definitions spell two labels the parser reads as one, and the
+// refusal of the parse or of the render, which leaves the state uncertain.
+//
+// M is the rendering of the tree the version was written from, and where that tree read back,
+// rendering M's parse gives M again. So M is parsed as the store reads it (ParseRendering's
+// read-back budget), that parse is rendered again (RenderWithLayout), and each top-level node
+// the writer rule marks is compared: its bytes in M, from the start of the line its block starts
+// on to the start of the next block's line, against its bytes in the new rendering
+// (SameRendering). A node whose bytes differ marks the state; a rendering equal to M, or one
+// that differs only in nodes the rule does not mark, marks none.
+//
+// The folded answer comes from the same parse, each label as its source bytes spell it
+// (goldmark's Ref, before decodeMarkdownText), read from goldmark's tree before pmdoc converts
+// it: a parse that conversion then refuses still answers its labels, and the rendering of M's
+// parsed tree writes each label from its decoded node and so could not show two spellings.
+func NarrowedMarkdownBlocks(markdown string) (blocks []int, folded bool, err error) {
+	var starts []int
+	var labels []string
+	tree, err := parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
+		starts = startsInMarkdown(sourceStarts(doc, root, rest), offsets)
+		labels = sourceFootnoteLabels(root)
+	})
+	if err != nil {
+		return nil, foldedLabels(sourceLabelsAt(markdown, true)), err
+	}
+	ensureBlockIDs(tree, mintBlockID)
+	folded = foldedLabels(labels)
+	rendering, _, layout, err := RenderWithLayout(tree)
+	if err != nil {
+		return nil, folded, err
+	}
+	if len(layout.ends) != len(tree.Children) {
+		return nil, folded, fmt.Errorf("the render recorded %d blocks of a parse of %d", len(layout.ends), len(tree.Children))
+	}
+	if SameRendering(rendering, markdown) {
+		return nil, folded, nil
+	}
+	for index, block := range tree.Children {
+		if VerbatimTextCause(block, index == 0) == "" {
+			continue
+		}
+		stored, held := storedBlockBytes(markdown, starts, index)
+		if !held || !SameRendering(stored, rendering[layout.start(index):int(layout.ends[index])]) {
+			blocks = append(blocks, index)
+		}
+	}
+	return blocks, folded, nil
 }
 
 // followerOf is the top-level block the narrowed rule reads block index of l's rendering together
@@ -281,4 +334,27 @@ func foldedLabels(labels []string) bool {
 		held[key] = label
 	}
 	return false
+}
+
+// storedBlockBytes is the bytes of the top-level block index in markdown, a stored rendering,
+// from the start of the line its block starts on to the start of the next block's line, the
+// blank line between them included, which SameRendering takes off. starts are the source starts
+// of markdown's own parse; a block that starts at no byte of it is held by none.
+func storedBlockBytes(markdown string, starts []int, index int) (string, bool) {
+	if index >= len(starts) || starts[index] < 0 {
+		return "", false
+	}
+	to := len(markdown)
+	if index+1 < len(starts) && starts[index+1] >= 0 {
+		to = startOfLine(markdown, starts[index+1])
+	}
+	return markdown[startOfLine(markdown, starts[index]):to], true
+}
+
+// startOfLine is the first byte of the line position stands on.
+func startOfLine(markdown string, position int) int {
+	for position > 0 && markdown[position-1] != '\n' {
+		position--
+	}
+	return position
 }

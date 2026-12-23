@@ -1,0 +1,34 @@
+kind: Changed
+body: |-
+  An agent's edit of a document costs memory and allocation in proportion to the change it makes,
+  not to the size of the document; CPU work still streams the document to collect block ids,
+  positions and tokens. Each edit runs its operations as a speculation on the live document, which
+  leaves that document as it was; it reads only the top-level blocks its operations touch, taking
+  the block ids, the positions and the document token it needs from streamed passes that hold no
+  block; and it renders the blocks it changed into the rendering the room already holds and writes
+  only those blocks back. Streamed lookups keep the edit's quote precedence and marked-span guards,
+  and a markdown match reads its spelling from the selected text alone. The version the edit's
+  settlement writes is written from that same rendering, and its open anchors are refreshed from
+  one streamed pass.
+
+  A later operation of a live write is released, and answered 503 for its caller to retry, where a
+  commit between its operations changed what it holds; `dispatch_rooms.live_write_releases` in
+  `/debug/vars` counts the releases by cause.
+
+  Markdown the renderer writes as it stands (front matter, inline HTML, a verbatim attribute, or a
+  code span across lines) renders the whole document only where the block holding it, read
+  together with its next nonempty follower, does not read back as written. Each committed agent
+  edit logs one `dispatch: agent edit` line with the whole reads and renders it made and the cause
+  of each.
+
+  A live write's update rows take the time of their commit, not of their transaction's start, and
+  compaction's tail rule no longer folds away a document update younger than the tail.
+
+  `envoy-dispatch agent-edit-share` reads request-log lines on stdin and the stored document
+  histories, and reports the share of a window's agent edits whose document held verbatim text
+  that does not read back at its place, with a verdict; it writes no data and prints no document
+  text, id, path or caller. `--print-filter` prints the log filter of the window, and `--tally`
+  counts the paths and whole-render causes of the `dispatch: agent edit` lines without a database.
+time: 2026-12-04T07:15:24Z
+custom:
+  Issue: pr8985
