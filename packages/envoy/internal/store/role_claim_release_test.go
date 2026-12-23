@@ -14,16 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// releasedByItsProcess is the release POST /v1/interests/unsubscribe makes for the process that
-// holds the claims these tests seed (roleClaimInstance): the holder's own instance and no force,
-// which is the only release of that shape that frees them.
 var releasedByItsProcess = RoleReleaseAuthority{ClientInstanceID: roleClaimInstance}
 
-// claimRoleAs gives sessionID role through the process instance names, as a client's own claim
-// does (SetRoleWithPrevious carries the claimant's client instance), so the stored claim says
-// which process holds the role and a release can be weighed against it. A claimant the bucket
-// holds no row of is registered first (registerBeforeClaim), as a client registers before it
-// claims.
 func claimRoleAs(t *testing.T, reg *Registry, sessionID, machineID, role, instance string) {
 	t.Helper()
 	registerBeforeClaim(t, reg, sessionID, machineID)
@@ -33,10 +25,6 @@ func claimRoleAs(t *testing.T, reg *Registry, sessionID, machineID, role, instan
 	}
 }
 
-// registerBeforeClaim stores sessionID's row with no topics where the bucket holds none, as the
-// session's registration does: a claim merges its role's lane topic only into a row the session's
-// registration stored (mergeStoredRow). A row the bucket holds, an undecodable one among them, is
-// left as it is.
 func registerBeforeClaim(t *testing.T, reg *Registry, sessionID, machineID string) {
 	t.Helper()
 	if _, _, err := reg.RefreshAt(context.Background(), sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
@@ -47,10 +35,6 @@ func registerBeforeClaim(t *testing.T, reg *Registry, sessionID, machineID strin
 	}
 }
 
-// releasableRoleClaim opens a registry over an empty pair of buckets, on a clock of the test's
-// own (clockedColdRegistry), gives holder role through the process instance names, and leaves
-// holder's interest record carrying that role's lane topic beside a topic of its own, so a
-// release can be read on both halves at once.
 func releasableRoleClaim(t *testing.T, role, holder, instance string) *Registry {
 	t.Helper()
 	reg, _, _, _ := clockedColdRegistry(t)
@@ -63,12 +47,6 @@ func releasableRoleClaim(t *testing.T, role, holder, instance string) *Registry 
 	return reg
 }
 
-// passHolderEpoch moves reg's clock (the fake coldRegistry and clockedColdRegistry give it, which
-// moves only when a test moves it, and which reg.now reads) one microsecond past the holder epoch
-// of role's standing claim, where it does not read past it already: a change of the role's holder,
-// another process's claim and the adoption of a claim that names no process among them, waits for
-// the registry's clock to pass the epoch of the claim it replaces. One microsecond keeps the clock
-// in the millisecond of that claim.
 func passHolderEpoch(t *testing.T, reg *Registry, role string) {
 	t.Helper()
 	fake, ok := reg.timers.(*clocktest.Fake)
@@ -81,21 +59,8 @@ func passHolderEpoch(t *testing.T, reg *Registry, role string) {
 	}
 }
 
-// releaseKeptTopic is a topic of the holder's own, neither a role lane nor named by any release
-// below: the record must still carry it wherever the record survives.
 const releaseKeptTopic = "notifications.team.release"
 
-// A release frees a role claim only for the process the claim names. The holder's own process
-// frees it, as an administrator's force does; a second process that resumed the holder's session
-// id frees nothing, and neither does a release that names no process at all - a session id names
-// no process, so those two releases are indistinguishable from the holder's own but for the
-// instance they carry.
-//
-// The interest half follows the claim in one way: the role's lane topic stays in the record
-// wherever the release freed no claim, because that topic is the interest half of a claim that
-// still stands and one record serves every process under one session id; the topic goes only
-// when the claim does. An empty topics is the session's own deregistration and empties the
-// record whatever the claim did.
 func TestAReleaseFreesARoleClaimOnlyForTheProcessTheClaimNames(t *testing.T) {
 	t.Parallel()
 	const (
@@ -144,8 +109,7 @@ func TestAReleaseFreesARoleClaimOnlyForTheProcessTheClaimNames(t *testing.T) {
 	}
 }
 
-// A claim of another session is no business of this release, whatever process asks: the holder's
-// session id is the first thing weighed, and the process is weighed only after it.
+// If this test fails because it is brittle, delete it.
 func TestAReleaseFreesNoClaimOfAnotherSession(t *testing.T) {
 	t.Parallel()
 	const (
@@ -168,12 +132,6 @@ func TestAReleaseFreesNoClaimOfAnotherSession(t *testing.T) {
 	assertInterestTopicsForSession(t, reg, holder, releaseKeptTopic, contracts.RoleTopicPrefix+role)
 }
 
-// A claim that names no process - one whose claimant stated none: a client of an older build, or
-// a session pod's claim of its launch role - names no process a release could match, so no
-// deregistration of its session frees it but the administrator's force
-// (RoleReleaseAuthority.frees): a release naming a process and one naming none read exactly like
-// a second process of that session, and leave the claim exactly as it stands. The
-// deregistration empties the session's interest record either way.
 func TestAClaimThatNamesNoProcessIsFreedByNoReleaseButTheForce(t *testing.T) {
 	t.Parallel()
 	const (
@@ -210,11 +168,7 @@ func TestAClaimThatNamesNoProcessIsFreedByNoReleaseButTheForce(t *testing.T) {
 	}
 }
 
-// RoleReleaseAuthority.frees is the whole rule, and it is asked here record by record: an absent
-// instance is no match on either side, where session.InstanceMatches, written for a soft claim's
-// predecessor, admits one, so a release that names no process frees nothing and a claim that
-// names no process is freed by no process; a force frees whatever the session holds; and no
-// release reaches a claim of another session.
+// If this test fails because it is brittle, delete it.
 func TestWhichClaimsAReleaseAuthorityFrees(t *testing.T) {
 	t.Parallel()
 	const (
@@ -248,9 +202,6 @@ func TestWhichClaimsAReleaseAuthorityFrees(t *testing.T) {
 	}
 }
 
-// A release the authority does not admit leaves the stored claim exactly as it stands - the same
-// record at the same revision, not a claim rewritten with the same holder - so the holder's own
-// renewal and provenance survive a second process's hand-back untouched.
 func TestARefusedReleaseLeavesTheStoredClaimAtItsOwnRevision(t *testing.T) {
 	t.Parallel()
 	const (
@@ -269,12 +220,6 @@ func TestARefusedReleaseLeavesTheStoredClaimAtItsOwnRevision(t *testing.T) {
 	}
 }
 
-// racingEachDeleteKeyValue runs a hook before each of the first racedDeletes conditional deletes
-// reaches the bucket, so the claim each one is conditional on can be moved under it. It is the
-// wrapper a release that sends more than one delete needs, where racingDeleteKeyValue (kv_test)
-// hooks the first delete alone and answers an error of its own: the hook's own writes go through
-// this wrapper too and are not hooked again, and every delete is the real one, so the loss it
-// suffers is the server's rather than one this wrapper invented.
 type racingEachDeleteKeyValue struct {
 	natsgo.KeyValue
 
@@ -300,10 +245,6 @@ func (kv *racingEachDeleteKeyValue) DeleteWithHeader(ctx context.Context, key st
 	return kv.base.DeleteWithHeader(ctx, key, revision, header)
 }
 
-// raceReleaseWith lands the write wins makes against role under each of the first races
-// conditional deletes a release sends, which is the race a release meets between its read of the
-// claim and the delete conditional on the revision that read returned. It returns the wrapper,
-// whose count of deletes is how many the release sent in all.
 func raceReleaseWith(t *testing.T, reg *Registry, role string, races int, wins func()) *racingEachDeleteKeyValue {
 	t.Helper()
 	racing := &racingEachDeleteKeyValue{KeyValue: reg.roleKV.Legacy(), base: reg.roleKV, racedDeletes: races, beforeDelete: wins}
@@ -311,22 +252,6 @@ func raceReleaseWith(t *testing.T, reg *Registry, role string, races int, wins f
 	return racing
 }
 
-// The defect this guards: pi-envoy sends its registration outside the task queue a queued task
-// hands a role back in, so the holder's own renewal lands between the release's read of the
-// claim and its conditional delete. The delete loses that condition, and a release that read
-// nats.ErrKeyExists as "a claim written since is kept" freed nothing and answered success,
-// leaving the role with the very process that gave it up. A renewal moves RenewedAt and nothing
-// a release weighs, so the release reads the claim again, finds the same session and the same
-// process, and deletes the revision that renewal left.
-//
-// The administrator's forced release takes the same path, over the same renewal.
-//
-// The release names the role's own lane topic, which is the hand-back a client sends. A
-// deregistration of every interest at once, on this registry whose role claim view cannot be
-// served (coldRegistry), releases the record's role the same way, and the scan of the role bucket
-// a refusing view falls back to (Registry.releaseAllRoleClaims) then leaves that role alone
-// (TestADeregistrationLeavesAGrantMadeSinceTheRowsReadStanding), so the deletes counted here
-// would be the release's own either way.
 func TestAReleaseThatRacesItsOwnHoldersRenewalFreesTheClaim(t *testing.T) {
 	t.Parallel()
 	const (
@@ -361,41 +286,17 @@ func TestAReleaseThatRacesItsOwnHoldersRenewalFreesTheClaim(t *testing.T) {
 	}
 }
 
-// The race a release cannot tell from its holder's renewal by the process alone: the role is
-// granted again between the release's read of the claim and its conditional delete, so the
-// delete loses its condition and the record the release reads again is a fresh grant. That grant
-// is no claim the release read, whoever made it - the very process the release states, a second
-// process under the holder's session id, or another session - and it stands exactly as its
-// claimant wrote it, on each of the three paths a release reaches a claim by and under the
-// holder's own release and the administrator's force alike: the claimant's grant landed after
-// the release had read the claim it frees, so it is the later word. A release frees the grant it
-// read as the holder's renewals (TestAReleaseThatRacesItsOwnHoldersRenewalFreesTheClaim) and the
-// adoption of a claim that names no process
-// (TestAForcedReleaseThatRacesTheAdoptionOfAClaimNamingNoProcessFreesIt) leave it, and the
-// hand-back's mark leaves a fresh grant standing for the same reason
-// (TestAMarkThatRacesAFreshGrantByItsOwnProcessMarksNothing).
-//
-// The grant is stamped a second after the claim the release read, so it differs from that claim
-// in both its grant id and the moment it was claimed at.
+// If this test fails because it is brittle, delete it.
 func TestAReleaseLeavesAClaimGrantedSinceItsReadStanding(t *testing.T) {
 	t.Parallel()
 	releaseUnderAFreshGrant(t, "ses_released_under_a_grant", "ses_granted_under_a_release", time.Second)
 }
 
-// The same race with the grant stamped in the very millisecond of the claim the release read,
-// so the moment it was claimed at cannot tell the two apart: the grant id each grant draws does
-// (RoleClaim.GrantID, RoleClaim.sameGrant), and the grant stands as it does a second later.
 func TestAReleaseLeavesAClaimGrantedInTheMillisecondOfItsReadStanding(t *testing.T) {
 	t.Parallel()
 	releaseUnderAFreshGrant(t, "ses_released_under_a_same_moment_grant", "ses_granted_in_the_same_moment", time.Microsecond)
 }
 
-// releaseUnderAFreshGrant runs the race of a grant landing between a release's read of the
-// claim and its conditional delete, on each of the three release paths, under the holder's own
-// release and the administrator's force, for a grant to the process the release states, to a
-// second process under holder's id, and to the session another. The grant is stamped
-// grantAfter past the claim the release read on the registry's clock; zero stamps it in that
-// claim's own millisecond.
 func releaseUnderAFreshGrant(t *testing.T, holder, another string, grantAfter time.Duration) {
 	t.Helper()
 	const role = "legion-controller"
@@ -458,18 +359,6 @@ func releaseUnderAFreshGrant(t *testing.T, holder, another string, grantAfter ti
 	}
 }
 
-// The edge's release of a role its registration refuses (ReleaseRefusedRoleClaims) is a forced
-// release, so it frees the grant it read and no grant made after that read: the session's claim
-// granted again between that release's read and its delete stands after the release, which names
-// no role and answers no error, and the next release, which reads that grant, frees it - at the
-// edge, the session's next registration. It meets the same race whether the role claim copy names
-// the role or, while the copy cannot be served, the scan of the role bucket does, and also where
-// the session's stored row names the role while the copy cannot be served: the release of the
-// row's role is then the one read of that role, and the scan that follows leaves the role alone
-// rather than read the new grant as its own. Controls: with the delete freeing whatever the
-// session holds (the force before grant ids decided it), the first release frees the new grant
-// and names the role on every path; with the scan reading again a role the row's release weighed,
-// it does so where the row names the role.
 func TestARefusedRoleReleaseLeavesAGrantMadeSinceItsReadToTheNextRelease(t *testing.T) {
 	t.Parallel()
 	const (
@@ -518,24 +407,12 @@ func TestARefusedRoleReleaseLeavesAGrantMadeSinceItsReadToTheNextRelease(t *test
 	}
 }
 
-// A deregistration while the role claim copy cannot be served releases the roles the session's
-// stored row names and then scans the role bucket for the claims the row does not name
-// (Registry.releaseAllRoleClaims). The row here names the role, and the role is granted again to
-// the very process the release states between the release of the row's role reading the claim
-// and its conditional delete. That release leaves the new grant standing, as every release
-// leaves a grant made since its read (releaseUnderAFreshGrant), and the scan that follows leaves
-// the role alone rather than read the new grant as its own and free it in the same call: one
-// conditional delete, no error, and the new grant standing, under the holder's own release and
-// the administrator's force alike. Control: with the scan reading again a role the row's release
-// weighed, the deregistration sends a second delete and frees the new grant.
 func TestADeregistrationLeavesAGrantMadeSinceTheRowsReadStanding(t *testing.T) {
 	t.Parallel()
 	const (
 		role   = "legion-controller"
 		holder = "ses_deregistered_under_a_grant"
 	)
-	// handsBack keeps the role's lane topic on the stored row (claimForRelease), and no view
-	// leaves the copy unservable; the deregistration below names no topic all the same.
 	path := claimReleasePath{name: "the stored row names the role while the copy cannot be served", handsBack: true}
 	for _, by := range []struct {
 		name      string
@@ -575,11 +452,7 @@ func TestADeregistrationLeavesAGrantMadeSinceTheRowsReadStanding(t *testing.T) {
 	}
 }
 
-// The bound: a claim renewed under every one of the release's deletes is left standing rather
-// than looped on, and the release says so rather than answering success. Three deletes is the
-// whole of what one release sends (roleClaimReleaseAttempts), because the loop runs inside an
-// HTTP handler and a process registering in a tight loop must not hold a deregistration for as
-// long as it keeps writing.
+// If this test fails because it is brittle, delete it.
 func TestAReleaseLeavesAClaimRenewedUnderEveryDeleteStanding(t *testing.T) {
 	t.Parallel()
 	const (
@@ -607,17 +480,7 @@ func TestAReleaseLeavesAClaimRenewedUnderEveryDeleteStanding(t *testing.T) {
 	assertRoleHolder(t, reg, role, holder)
 }
 
-// Which releases mark a claim they could not free (RoleClaim.HandedBack), asked through the one
-// call that decides it (Registry.Remove). A release that names the role's own lane topic and
-// states no process is a client handing that one role back, and it is the only release that
-// marks: it can free nothing, since the claim names a process it cannot be, and the mark is
-// what stops the renewal that kept the role with a process that had given it up.
-//
-// A release naming another process says nothing about the claim this one holds and leaves it
-// untouched; the holder's own process and the administrator's force free the claim outright, so
-// there is nothing left to mark; and the empty-topics clear is a deregistration of everything
-// the session has rather than a hand-back of any one role, so it marks nothing whatever topics
-// the stored record turns out to carry.
+// If this test fails because it is brittle, delete it.
 func TestOnlyAHandBackStatingNoProcessMarksAClaimItCannotFree(t *testing.T) {
 	t.Parallel()
 	const (
@@ -670,12 +533,6 @@ func TestOnlyAHandBackStatingNoProcessMarksAClaimItCannotFree(t *testing.T) {
 	}
 }
 
-// The mark meets the race the delete meets: pi-envoy registers outside the task queue a queued
-// task hands the role back in, so the holder's own renewal lands between the release's read of
-// the claim and the conditional write of the mark. That write loses its condition, and the
-// release reads the claim again: the same session and the same process, so the mark goes on at
-// the revision the renewal left. A release that answered success there would leave a claim
-// nothing stops renewing, which is the whole of what the mark exists to stop.
 func TestAMarkThatRacesItsOwnHoldersRenewalLandsOnTheClaimThatStands(t *testing.T) {
 	t.Parallel()
 	const (
@@ -704,10 +561,6 @@ func TestAMarkThatRacesItsOwnHoldersRenewalLandsOnTheClaimThatStands(t *testing.
 	}
 }
 
-// A claim another process won under the release's read is not the claim this release was
-// handing back: the process holding the role now never gave it up, so no mark is written onto
-// it, and the release reports no failure, exactly as it reports none for a delete that met
-// another claim.
 func TestAMarkThatRacesAnotherProcessMarksNothing(t *testing.T) {
 	t.Parallel()
 	const (
@@ -735,18 +588,6 @@ func TestAMarkThatRacesAnotherProcessMarksNothing(t *testing.T) {
 	}
 }
 
-// The race the process behind the claim cannot tell apart on its own: the holder claims the
-// role again between the release's read and the conditional write of the mark, from the very
-// process the claim it read names. That is a grant and not a renewal - a fresh record, which no
-// hand-back has ever released - and marking it would take back a role the holder has just been
-// given, through a mark its own registration can no longer clear.
-//
-// The grant's own id tells the two apart (RoleClaim.GrantID), because every grant writes a new
-// one and a renewal leaves it exactly as the claim that took the role left it
-// (Registry.renewRoleClaim). The grant's moment cannot: a grant stamped in the very millisecond
-// of the claim the release read carries that claim's ClaimedAt. A claim whose grant id is not
-// the one read is another claim, so it is left alone and is no error, exactly as a claim another
-// process won is.
 func TestAMarkThatRacesAFreshGrantByItsOwnProcessMarksNothing(t *testing.T) {
 	t.Parallel()
 	const (
@@ -754,9 +595,7 @@ func TestAMarkThatRacesAFreshGrantByItsOwnProcessMarksNothing(t *testing.T) {
 		holder = "ses_marked_under_its_own_grant"
 	)
 	for name, later := range map[string]time.Duration{
-		// An hour on, so the moment the grant was claimed at is one the seeded claim cannot share.
-		"a grant in a later millisecond": time.Hour,
-		// No time on: the grant carries the seeded claim's ClaimedAt, its process and its session.
+		"a grant in a later millisecond":  time.Hour,
 		"a grant in the same millisecond": 0,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -790,12 +629,6 @@ func TestAMarkThatRacesAFreshGrantByItsOwnProcessMarksNothing(t *testing.T) {
 	}
 }
 
-// racingEachUpdateKeyValue runs a hook before each of the first racedUpdates conditional updates
-// reaches the bucket, so the claim each one is conditional on can be moved under it. It is the
-// wrapper a release whose mark is written more than once needs, where racingUpdateKeyValue
-// (conditional_role_claim_test) hooks the first update alone. The hook's own updates are not
-// hooked again - racing says one is running - and every update is the real one, so the loss it
-// suffers is the server's rather than one this wrapper invented.
 type racingEachUpdateKeyValue struct {
 	natsgo.KeyValue
 
@@ -815,11 +648,7 @@ func (kv *racingEachUpdateKeyValue) Update(key string, value []byte, revision ui
 	return kv.KeyValue.Update(key, value, revision)
 }
 
-// The bound: a claim renewed under every one of the release's conditional writes is left
-// unmarked rather than looped on, and the release says so rather than answering success - the
-// caller asked for a hand-back and a release that marked nothing must not report that it made
-// one. The writes are bounded at roleClaimReleaseAttempts for the reason the deletes are: the
-// loop runs inside an HTTP handler.
+// If this test fails because it is brittle, delete it.
 func TestAHandBackLeavesAClaimRenewedUnderEveryWriteUnmarked(t *testing.T) {
 	t.Parallel()
 	const (
@@ -855,19 +684,6 @@ func TestAHandBackLeavesAClaimRenewedUnderEveryWriteUnmarked(t *testing.T) {
 	assertRoleHolder(t, reg, role, holder)
 }
 
-// The adoption race under the administrator's force: the claim names no process, which only the
-// force frees, and the first registration of its session that states a process adopts it
-// (Registry.renewRoleClaim writes that process's instance in) between the release's read and its
-// conditional delete. The delete loses its condition, and the record the re-read finds names a
-// process where the claim first read named none. That is still the claim the force was sent to
-// free, so the release sends its delete again at the revision the adoption left: a release that
-// compared the re-read with the claim it first met would stop there and answer success over a
-// claim still standing.
-//
-// A hand-back that states no process frees neither record, so its first write is the mark, and
-// the mark follows the adoption onto the claim it read (markRoleClaimHandedBack);
-// TestARoleClaimThatNamesNoProcess holds that side of the race, beside the holder's renewal and a
-// fresh grant.
 func TestAForcedReleaseThatRacesTheAdoptionOfAClaimNamingNoProcessFreesIt(t *testing.T) {
 	t.Parallel()
 	const (

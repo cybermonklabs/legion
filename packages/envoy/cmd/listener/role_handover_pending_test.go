@@ -18,28 +18,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldHandoverLine is the ERROR line a handover pass logs when it holds a handover whose replaced
-// session has no known-session record while a message the pass would copy waits, as the AWS
-// listener's alarm matches it: by its text.
 const heldHandoverLine = "listener held a handover: the replaced session has no known-session record"
 
 const (
 	// replacedProcess is the process gateReplaced registers and claims its roles through: a
 	// release frees only a claim whose process it names (store.RoleReleaseAuthority).
 	replacedProcess = "process-of-" + gateReplaced
-	// replacedStoppedFor is how long before the claim gateReplaced last registered: more than 20
-	// minutes, and inside the gone horizon (session.GoneHorizon), so it is not live and every
-	// listener still holds its session entry.
-	replacedStoppedFor = 25 * time.Minute
-	// mailFound and mailCheckUnfinished are the mail_check values of heldHandoverLine, as the
-	// runbook texts quote them: the pass's check found a message a pass would copy, or ran out of
-	// time before it answered.
+	// More than 20 minutes and inside the gone horizon (session.GoneHorizon): gateReplaced is not
+	// live, and every listener still holds its session entry.
+	replacedStoppedFor  = 25 * time.Minute
 	mailFound           = "found mail"
 	mailCheckUnfinished = "did not finish"
 )
 
-// handoverPendingRecord is one line of a listener's log whose msg is heldHandoverLine: its level
-// and the fields an operator's alarm reads it by.
 type handoverPendingRecord struct {
 	Level        string `json:"level"`
 	Msg          string `json:"msg"`
@@ -50,8 +41,6 @@ type handoverPendingRecord struct {
 	MailCheck    string `json:"mail_check"`
 }
 
-// handoverPendingRecords decodes every line of logs, one listener's log, whose msg is
-// heldHandoverLine.
 func handoverPendingRecords(t *testing.T, logs string) []handoverPendingRecord {
 	t.Helper()
 	var found []handoverPendingRecord
@@ -70,8 +59,6 @@ func handoverPendingRecords(t *testing.T, logs string) []handoverPendingRecord {
 	return found
 }
 
-// handoverRecordOf is role's handover record of gateReplaced to gateClaimant as the stream holds
-// it, and whether role holds one.
 func (rig *gateRig) handoverRecordOf(t *testing.T, role string) (bus.TakeoverRecord, bool) {
 	t.Helper()
 	records, err := rig.harness.client.TakeoverRecords(testwait.Context(t), role)
@@ -86,11 +73,6 @@ func (rig *gateRig) handoverRecordOf(t *testing.T, role string) (bus.TakeoverRec
 	return bus.TakeoverRecord{}, false
 }
 
-// handoverRecordEnds is when role's handover record of gateReplaced to gateClaimant ends: its
-// base time - its claim's time, or the last pass that found the replaced session live or holding
-// the role (HolderSeenAt), where that is later - plus the stream's retention
-// (contracts.DeliveryDuplicateWindow), in UTC in RFC 3339 form, or "" where role holds no such
-// record.
 func (rig *gateRig) handoverRecordEnds(t *testing.T, role string) string {
 	t.Helper()
 	record, ok := rig.handoverRecordOf(t, role)
@@ -100,17 +82,11 @@ func (rig *gateRig) handoverRecordEnds(t *testing.T, role string) string {
 	return time.UnixMilli(max(record.ClaimedAt, record.HolderSeenAt)).Add(contracts.DeliveryDuplicateWindow).UTC().Format(time.RFC3339)
 }
 
-// requireHandoverPendingLines fails the row unless listener's log holds heldHandoverLine want
-// times, each saying the pass's check found mail, as requireHandoverPendingLinesSaying reads them.
 func (rig *gateRig) requireHandoverPendingLines(t *testing.T, listener listenerDeliveryHarness, name, role string, want int) {
 	t.Helper()
 	rig.requireHandoverPendingLinesSaying(t, listener, name, role, mailFound, want)
 }
 
-// requireHandoverPendingLinesSaying fails the row unless listener's log holds heldHandoverLine
-// want times, each at ERROR naming role, gateReplaced, gateClaimant, when the handover record ends
-// (handoverRecordEnds) and mailCheck as what the pass's mail check found, and its count of held
-// handovers reads want too (handoversPendingOn).
 func (rig *gateRig) requireHandoverPendingLinesSaying(t *testing.T, listener listenerDeliveryHarness, name, role, mailCheck string, want int) {
 	t.Helper()
 	records := handoverPendingRecords(t, listener.logs.String())
@@ -128,10 +104,6 @@ func (rig *gateRig) requireHandoverPendingLinesSaying(t *testing.T, listener lis
 	}
 }
 
-// secondListener is a second listener on rig's server: a connection of its own, its own interest
-// and session registries (the session bucket kept past the gone horizon, as rig's keeps it), its
-// own known-session store and count of held handovers (countHandoversPending), and its sweep's
-// passes, run by sweepOnce on its config.
 func (rig *gateRig) secondListener(t *testing.T) listenerDeliveryHarness {
 	t.Helper()
 	listener := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, rig.url), session.WithSessionTTL(2*session.GoneHorizon))
@@ -140,8 +112,6 @@ func (rig *gateRig) secondListener(t *testing.T) listenerDeliveryHarness {
 	return listener
 }
 
-// replacedMail is what stopReplaced sent gateReplaced: the message it read, the direct messages
-// and the role messages, by role, it did not read, and each one's stream sequence.
 type replacedMail struct {
 	read    string
 	directs []string
@@ -149,7 +119,6 @@ type replacedMail struct {
 	seqs    map[string]uint64
 }
 
-// unread is every message of m gateReplaced did not read.
 func (m replacedMail) unread() []string {
 	unread := slices.Clone(m.directs)
 	for _, eventID := range m.roles {
@@ -158,9 +127,6 @@ func (m replacedMail) unread() []string {
 	return unread
 }
 
-// registerReplaced starts gateReplaced's process, whose stand-in reads only the messages whose text
-// begins copiesReadMark (copiesHolderAnswer), and registers it as gatePerson through
-// replacedProcess.
 func (rig *gateRig) registerReplaced(t *testing.T) *sessionStandIn {
 	t.Helper()
 	standIn := startCopiesStandIn(t, rig.url, gateReplaced, copiesHolderAnswer)
@@ -181,10 +147,6 @@ func (rig *gateRig) registerReplaced(t *testing.T) *sessionStandIn {
 	return standIn
 }
 
-// stopRegistered stops gateReplaced, whose process standIn is, with no clean stop: its process
-// ends, its consumer stands holding what it did not read, and the session clock of rig and of each
-// of others moves replacedStoppedFor on. It fails the row unless every listener then reads
-// gateReplaced as unresponsive: not live, its session entry still held.
 func (rig *gateRig) stopRegistered(t *testing.T, standIn *sessionStandIn, others ...listenerDeliveryHarness) {
 	t.Helper()
 	rig.crash(t, gateReplaced, standIn)
@@ -201,9 +163,6 @@ func (rig *gateRig) stopRegistered(t *testing.T, standIn *sessionStandIn, others
 	}
 }
 
-// stopReplaced registers gateReplaced (registerReplaced), has its process claim each of roles,
-// sends it a direct message it reads, then two direct messages and one message of each of roles it
-// does not read, and stops it with no clean stop (stopRegistered).
 func (rig *gateRig) stopReplaced(t *testing.T, roles []string, others ...listenerDeliveryHarness) replacedMail {
 	t.Helper()
 	standIn := rig.registerReplaced(t)
@@ -225,9 +184,6 @@ func (rig *gateRig) stopReplaced(t *testing.T, roles []string, others ...listene
 	return mail
 }
 
-// forgetKnownRecord deletes sessionID's known-session record from the bucket directly, as an
-// expiry, a delete race or a restore that lost it leaves the key, and fails the row unless the
-// bucket's leader then holds no record of it (knownRecordFound).
 func (rig *gateRig) forgetKnownRecord(t *testing.T, sessionID string) {
 	t.Helper()
 	kv, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
@@ -242,12 +198,8 @@ func (rig *gateRig) forgetKnownRecord(t *testing.T, sessionID string) {
 	}
 }
 
-// loseKnownRecord removes sessionID's known-session record from the bucket's stream with a purge
-// of its key's subject, as a write the leader lost or a restore that dropped it leaves the key: a
-// stream's purge stores no delete or purge marker (the bucket refuses a delete by sequence), so a
-// listener's copy of the bucket, which only a later message moves, still holds the record. It
-// fails the row unless the bucket's leader then holds no record of it (knownRecordFound) while
-// the listener's copy still does (session.KnownSessions.Get).
+// A stream's purge stores no delete or purge marker (the bucket refuses a delete by sequence), so a
+// listener's copy of the bucket, which only a later message moves, still holds the record.
 func (rig *gateRig) loseKnownRecord(t *testing.T, sessionID string) {
 	t.Helper()
 	subject := "$KV." + bus.KnownSessionBucket + "." + sessionID
@@ -262,8 +214,6 @@ func (rig *gateRig) loseKnownRecord(t *testing.T, sessionID string) {
 	}
 }
 
-// knownRecordFound reports whether the known-session bucket's leader holds a record of sessionID
-// (session.KnownSessions.Read), the read the handover rule takes.
 func (rig *gateRig) knownRecordFound(t *testing.T, sessionID string) bool {
 	t.Helper()
 	_, found, err := rig.deps.known.Read(testwait.Context(t), sessionID)
@@ -273,9 +223,8 @@ func (rig *gateRig) knownRecordFound(t *testing.T, sessionID string) bool {
 	return found
 }
 
-// storeUncopied stores on sessionID's own agent subject a message no handover pass copies
-// (takenFrame answers takenNone): a forward of a topic the session followed, which is that topic's
-// and not the session's own, so the session that replaces it registers for it itself.
+// A forward of a topic the session followed is that topic's and not the session's own, so no
+// handover pass copies it: the session that replaces it registers for it itself.
 func (rig *gateRig) storeUncopied(t *testing.T, sessionID string) {
 	t.Helper()
 	item := listenerTestEnvelope("notifications.github.owner.repo.push", "followed-"+id.New())
@@ -284,9 +233,6 @@ func (rig *gateRig) storeUncopied(t *testing.T, sessionID string) {
 	}
 }
 
-// claimNaming has claimant claim role outright presenting token, naming replaced as the session
-// it replaces, as claimOn does for gateRole, and fails the row unless the claim is granted. It
-// returns the claim's warnings.
 func (rig *gateRig) claimNaming(t *testing.T, token, claimant, role, replaced string) []string {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"session_id": claimant, "role": role, "previous_session_id": replaced})
@@ -304,7 +250,6 @@ func (rig *gateRig) claimNaming(t *testing.T, token, claimant, role, replaced st
 	return answer.Warnings
 }
 
-// envoyNotices is every message from source envoy that sessionID's own agent subject holds.
 func (rig *gateRig) envoyNotices(t *testing.T, sessionID string) []contracts.Envelope {
 	t.Helper()
 	var notices []contracts.Envelope
@@ -316,15 +261,11 @@ func (rig *gateRig) envoyNotices(t *testing.T, sessionID string) []contracts.Env
 	return notices
 }
 
-// requireOneNotice fails the row unless gateClaimant's own subject holds exactly one message from
-// envoy that names gateReplaced (requireOneNoticeOf).
 func (rig *gateRig) requireOneNotice(t *testing.T) string {
 	t.Helper()
 	return rig.requireOneNoticeOf(t, gateClaimant, gateReplaced)
 }
 
-// requireOneNoticeOf fails the row unless successor's own subject holds exactly one message from
-// envoy that names replaced, and returns its text, its summary and its payload.
 func (rig *gateRig) requireOneNoticeOf(t *testing.T, successor, replaced string) string {
 	t.Helper()
 	notices := rig.envoyNotices(t, successor)
@@ -338,9 +279,6 @@ func (rig *gateRig) requireOneNoticeOf(t *testing.T, successor, replaced string)
 	return text
 }
 
-// gatePendingWarning reports whether the claim's warnings hold one that names gateReplaced and
-// does not say that no message of it is handed over (gateWarning): the warning of a handover
-// that is pending, and not refused.
 func gatePendingWarning(warnings []string) bool {
 	if _, refused := gateWarning(warnings); refused {
 		return false
@@ -348,8 +286,6 @@ func gatePendingWarning(warnings []string) bool {
 	return slices.ContainsFunc(warnings, func(warning string) bool { return strings.Contains(warning, gateReplaced) })
 }
 
-// requirePendingClaim fails the row unless the claim's warnings say the handover of gateReplaced
-// to gateClaimant is pending (gatePendingWarning) and role holds that handover's record.
 func (rig *gateRig) requirePendingClaim(t *testing.T, warnings []string, role string) {
 	t.Helper()
 	if !gatePendingWarning(warnings) {
@@ -360,42 +296,8 @@ func (rig *gateRig) requirePendingClaim(t *testing.T, warnings []string, role st
 	}
 }
 
-// utcTimes is every UTC time in RFC 3339 form that text holds.
 var utcTimes = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z`)
 
-// A claim that names the session it replaces while the known-session bucket holds no record of
-// that session - its record expired, lost to a delete race or a restore, or damaged and read as
-// absent - keeps that session's unread messages waiting, tells the claimant, and pages, until a
-// record shows the two sessions register as one principal; an absent record gives the claimant no
-// access to those messages. The replaced session registers as a person, P, through a process of
-// its own, is sent direct messages and a message of a role it holds that it does not read, and
-// stops with no clean stop, more than 20 minutes before the claim and inside the gone horizon
-// (stopReplaced); its claim of the role is freed and its record deleted from the bucket.
-//
-// Each case fails where an absent record refuses the claim: the claim warns that no message is
-// handed over and writes no handover record, so nothing is copied once the record comes back, and
-// the successor gets no message. The main case fails as well where a pending pass on either
-// listener copies anything, where the successor is told more than once, is told anything of the
-// messages that wait or is told another end than the handover record's, where a pending pass with
-// mail does not log the page at ERROR, naming when the handover record ends, and count it, and
-// where a record naming P that comes back does not hand every unread message over, or the count
-// goes on rising after it. The controller-role case fails where the claim's narrowing of the
-// former holder writes a record that names no principal, which turns the handover into a refusal
-// that pages nobody. The other principal's record fails where it is handed over; the claim with
-// another principal's credential is the rule's control, and is refused; and a claim naming an id
-// with no record and no message, or one whose subject holds only a message no pass copies, fails
-// where it pages or counts. Of the two subjects that hold more messages no pass copies than a
-// pass's scan bound, the one with mail behind them fails where the check for mail stops at that
-// bound, or pages once and then passes the mail by, and the one with none fails where a check
-// that reaches the bound counts that as mail. The clean stop of the replaced session after its
-// record is removed with no delete marker, which the listener's copy still holds, fails where the
-// stop writes a record for it, which ends the handover's page. The case whose waiting pass moves
-// the record's end fails where the line or the message names another end than the moved one: the
-// claim's alone, or the pass's own time plus the retention. The stalled mail check fails where a
-// check that runs out of time neither logs the line nor counts. The pass after the record's life
-// fails where the pass that finishes the record pages or tells the successor. The last case reads
-// only its own successors' messages, and fails where the message reads otherwise than where
-// messages wait.
 func TestAMissingPrincipalRecordKeepsTheHandoverPendingUntilAVerifiedLink(t *testing.T) {
 	t.Parallel()
 	t.Run("case: the handover waits, tells the successor once and pages on both listeners until a record names the successor's principal", func(t *testing.T) {
@@ -609,7 +511,6 @@ func TestAMissingPrincipalRecordKeepsTheHandoverPendingUntilAVerifiedLink(t *tes
 
 	for _, row := range []struct {
 		name string
-		// mail is whether an unread direct message follows the messages no pass copies.
 		mail bool
 	}{
 		{name: "case: unread mail behind more messages no pass copies than a pass's scan bound pages at each pass while it waits", mail: true},

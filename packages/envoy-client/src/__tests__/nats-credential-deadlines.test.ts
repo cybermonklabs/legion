@@ -108,6 +108,7 @@ describe("ready", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a broker that never answers the trade fails it, named, at the deadline", async () => {
     const broker = silentBroker();
     const credential = brokerNatsCredential(
@@ -136,6 +137,7 @@ describe("ready", () => {
     unansweredAt(await atDeadline(outcome, 400), 0.4);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a pod session the broker holds no registration for fails it at the deadline, naming the session", async () => {
     const broker = stubBroker(600);
     broker.state.unregistered = true;

@@ -1,10 +1,5 @@
 package main
 
-// private_faults_test.go holds the private rule (private_projects.go, private_frames.go) where a
-// path other than a read's success answers: a role claim refused or landed, a holder a takeover
-// fault or a hand-off names, a successor read that fails, a frame of a listener's own lane or of
-// a Dispatch announcement, and a registration refused for its topics.
-
 import (
 	"encoding/json"
 	"errors"
@@ -28,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// leaderEntry is sessionID's entry as the session bucket's stream leader holds it.
 func leaderEntry(t *testing.T, rig *privateRig, sessionID string) session.SessionEntry {
 	t.Helper()
 	entry, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), sessionID)
@@ -38,10 +32,6 @@ func leaderEntry(t *testing.T, rig *privateRig, sessionID string) session.Sessio
 	return entry
 }
 
-// A role claim that is refused leaves the session's credential as it was: a session a token
-// naming PRIV registered whose soft claim, made with a token naming INFRA, of a role another live
-// session holds is answered 409, still reads as PRIV's. Control: its hard claim of a role nobody
-// holds lands, and the session reads as INFRA's from then on.
 func TestARefusedRoleClaimLeavesTheSessionsCredential(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -64,10 +54,6 @@ func TestARefusedRoleClaimLeavesTheSessionsCredential(t *testing.T) {
 	}
 }
 
-// A session a token naming PUB registered, which claimed a role with a token naming PRIV and then
-// stopped cleanly, is judged by PRIV, the scope its last broker claim recorded on its known-session
-// record: a token naming only INFRA reads it, while PRIV is private, as a session nobody has heard
-// of. Control: while PRIV is public the same read shows it.
 func TestAStoppedSessionIsJudgedByTheScopeOfItsLastBrokerClaim(t *testing.T) {
 	t.Parallel()
 	const claimant = "ses_claimed_then_stopped"
@@ -99,10 +85,6 @@ func TestAStoppedSessionIsJudgedByTheScopeOfItsLastBrokerClaim(t *testing.T) {
 	})
 }
 
-// A takeover claim whose record did not store is answered 503 naming the holder the try read only
-// where the claim's 409 would name it: a holder the caller may not see is left out, the record's
-// failure with it, while a write nothing answered still opens with busUnansweredPrefix. Control: a
-// holder the caller may see is named, and a contended claim answers its own error.
 func TestATakeoverFaultNamesNoHolderTheCallerMayNotSee(t *testing.T) {
 	t.Parallel()
 	refused := takeoverUnrecordedError{previous: privOwner, err: fmt.Errorf("publish %s: %w", bus.TakeoverSubject("lead-reviewer", privOwner, "attempt1"), bus.ErrStreamFull)}
@@ -129,10 +111,6 @@ func TestATakeoverFaultNamesNoHolderTheCallerMayNotSee(t *testing.T) {
 	}
 }
 
-// A role publish handed to a stopped Legion agent names that agent as its recipient only where the
-// private rule shows it: a session whose known-session record scopes it to PRIV alone is no
-// recipient a token naming only INFRA is answered while PRIV is private. Controls: a session scoped
-// to PUB is named, and a send the rule does not hold names it whatever its scope.
 func TestAHandedOffRolePublishNamesNoRecipientThePrivateRuleHides(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -152,10 +130,6 @@ func TestAHandedOffRolePublishNamesNoRecipientThePrivateRuleHides(t *testing.T) 
 	}
 }
 
-// A successor read whose chain holds a successor whose record cannot be read is the retryable 503
-// naming only the session asked about, never that successor; a hidden starting session is answered
-// with no successors before its chain is read, so its unreadable successor costs it nothing.
-// Control: with the successor's record readable, the same read names it.
 func TestASuccessorReadNamesNoSuccessorItCouldNotCheck(t *testing.T) {
 	t.Parallel()
 	const start, privStart, successor = "ses_succ_start", "ses_succ_priv_start", "ses_succ_unreadable"
@@ -234,10 +208,6 @@ func TestASuccessorReadNamesNoSuccessorItCouldNotCheck(t *testing.T) {
 	})
 }
 
-// A visibility check of a successor that could not be made names no successor where the read is
-// held to a scope: its answer is the bus-unavailable 503 whatever the successor's id, its cause
-// kept beneath for the status. Controls: the same failure read by a service credential names the
-// successor, and a list the listener cannot read is private_projects_unknown as it was.
 func TestASuccessorsFailedVisibilityCheckNamesNoSuccessor(t *testing.T) {
 	t.Parallel()
 	logger := logging.New("test")
@@ -266,13 +236,6 @@ func TestASuccessorsFailedVisibilityCheckNamesNoSuccessor(t *testing.T) {
 	}
 }
 
-// A Dispatch frame whose payload is no event passes, to a session whose token names only INFRA while
-// PRIV is private, only as Dispatch's server.started announcement: on that subject, with exactly
-// its {commit, started_at} strings. Any other such payload is withheld as one no read can place: one
-// naming PRIV in any key's spelling or type, one with another key or a missing one, one on another
-// subject, one holding an object, and one that is no JSON. A failed delivery's report is the
-// project's of the subject it reports on: one of a PRIV role lane is dropped, and one of a PUB role
-// lane passes.
 func TestPrivateFramesOfDispatchAnnouncementsAndListenerLanes(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -331,10 +294,6 @@ func TestPrivateFramesOfDispatchAnnouncementsAndListenerLanes(t *testing.T) {
 	}
 }
 
-// A broker token naming only INFRA follows no failed-delivery report of a private project's
-// subjects while PRIV is private: a literal report of a PRIV role lane and a wildcard reaching
-// every role lane's reports are refused 403 topic_not_in_project. Control: a report of a PUB role
-// lane registers.
 func TestAFailedDeliveryReportOfAPrivateProjectIsNotFollowed(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -350,11 +309,6 @@ func TestAFailedDeliveryReportOfAPrivateProjectIsNotFollowed(t *testing.T) {
 	requireStatus(t, rig.subscribe(t, token, privIntruder, bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+"PUB.lead"), http.StatusOK, "control: the registration following a PUB report")
 }
 
-// A registration refused 403 for a topic of a private project still holds what the session had
-// stored to the rule before it answers: a session that followed a PRIV issue topic and held a PRIV
-// role while PRIV was public, whose one registration after PRIV turned private asks for a PRIV topic
-// and is refused, with no retry, holds neither the stored topic nor the role. Control: a public
-// topic it had stored stays.
 func TestARegistrationRefusedForItsTopicsStillDropsWhatTheSessionHeld(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -378,10 +332,6 @@ func TestARegistrationRefusedForItsTopicsStillDropsWhatTheSessionHeld(t *testing
 	}
 }
 
-// A registration refused for a private project's topic decides what to remove from the session's
-// row as the interest bucket's leader holds it, not as this listener's copy does: a topic of PRIV
-// another listener added to the row after this listener's copy stopped following the bucket is
-// removed all the same. Control: the public topic beside it stays.
 func TestARefusedRegistrationRemovesWhatTheLeadersRowHolds(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -419,15 +369,6 @@ func TestARefusedRegistrationRemovesWhatTheLeadersRowHolds(t *testing.T) {
 	}
 }
 
-// A registration refused for a private project's topic whose consumer filter repair fails answers
-// the retryable 503, the row already clean: the repair waits for the session's lock, which another
-// call on the session holds past the repair's own bound, so the filter write itself fails, below
-// the repair, and a best-effort repair would read that failure as done. The next refused
-// registration, the lock free, finds the row clean and repairs the filter all the same, answering
-// the 403. Control: the public topic's subject stays in the filter throughout.
-//
-// What the row decides is an order, not a time: the repair's bound runs on a fake clock the row
-// moves past it once it has seen the repair wait for the lock as its second user.
 func TestARefusedRegistrationRepairsTheFilterAFailedRepairLeft(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -476,13 +417,6 @@ func TestARefusedRegistrationRepairsTheFilterAFailedRepairLeft(t *testing.T) {
 	}
 }
 
-// A registration refused for a private project's topic whose filter repair the listener's grant
-// denies - the consumer update answered as a hub's grant answers it, ErrConsumerNotGranted around
-// ErrPublishDenied (bus.SessionConsumers.SetUpdateFault) - answers the dedicated retryable 503,
-// registration_repair_failed with Retry-After: 1, whose body names no cause, rather than the 403 the
-// store's answer gives a denial and no client retries; the listener logs the denial. The next
-// refused registration, the grant back, repairs the filter and answers the 403. Control: the
-// public topic's subject stays in the filter throughout.
 func TestADeniedFilterRepairAnswersTheRetryable503(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -531,29 +465,12 @@ func TestADeniedFilterRepairAnswersTheRetryable503(t *testing.T) {
 	}
 }
 
-// A registration refused for a private project's topic, whose session's interest row is missing
-// while the session is not gone, answers the 403, whatever the session's delivery. A row missing
-// is no failure of the refusal: a consumer's filter repair holds over it (holdForMissingRow),
-// which keeps the filter and the session held, and the known-session record write it then meets
-// writes nothing, which keeps the record's topics, as for a session with no consumer to repair.
-// Only a registration the rule takes stores the row again, so a 503 there would answer each retry
-// of the refused one alike and its client would never learn to drop the topic. A registration
-// without the refused topic then stores the row, and the minute's re-check drops the hold. A
-// failure that is no missing row still answers the retryable 503, as a denied filter update does
-// (TestADeniedFilterRepairAnswersTheRetryable503): a judgement of the missing row whose leader
-// read fails, and a record write whose read of the row does not answer, for either delivery.
 func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 	t.Parallel()
 	const sessionID = privIntruder
 	stored := "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
 	public := "notifications.dispatch.issue.PUB.PUB-1.comment.created"
 	refusedTopic := "notifications.dispatch.issue.PRIV.PRIV-2.comment.created"
-	// registered registers the session on consumer delivery following topics while PRIV is public,
-	// its listener logging to logs, and turns PRIV private. Where consumer is not set, the session's
-	// entry is then written again naming no delivery, as an earlier build wrote one: a registration
-	// naming none is refused 409, so no session consumer is there to repair. No relay runs for the
-	// session: a relay restart its registration starts would read the row beside the refusal, the
-	// leader reads a case counts and the hold among them.
 	registered := func(t *testing.T, consumer bool, topics ...string) (rig *privateRig, token string, logs *logtest.Buffer) {
 		t.Helper()
 		rig = newPrivateRig(t)
@@ -692,8 +609,6 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 		_, held := heldMetrics(t, rig.sessionConsumerRig)
 		before := filters(t, rig)
 		deleteRow(t, rig)
-		// The first leader read is the repair's own read of what to remove, which finds no row; the
-		// second is the judgement of the missing row, which fails.
 		reads := failLeaderReadsAfter(t, rig.harness.registry, sessionID, 1)
 		retryable(t, refuse(t, rig, token), logs, "set the consumer filter")
 		if got := reads.Load(); got < 2 {
@@ -706,15 +621,12 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 			t.Errorf("after the refusal whose judgement could not read the row the listener serves %d sessions held, want 0", got)
 		}
 	})
-	// The session follows the public topic alone, so the refusal removes nothing, and the record
-	// write's read of the row is the first read of it that does not answer.
 	t.Run("record_read_unanswered_consumer", func(t *testing.T) {
 		t.Parallel()
 		rig, token, logs := registered(t, true, public)
 		var gets *atomic.Int32
 		rig.deps.consumers.afterFilterUpdate = func() {
 			if gets == nil {
-				// The fence's read after the filter write goes through; the record write's does not.
 				gets = holdInterestCopyBy(t, rig.harness.registry, sessionID, func(n int32) (natsgo.KeyValueEntry, error) {
 					if n == 1 {
 						return nil, nil

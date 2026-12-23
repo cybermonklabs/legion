@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A held session that goes leaves the set at the next re-check, though its row is still missing:
-// a gone session has no delivery to hold, and the reaper takes its consumer.
 func TestTheRecheckDropsAHeldSessionThatIsGone(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)

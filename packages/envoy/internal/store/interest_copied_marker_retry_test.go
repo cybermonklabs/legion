@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// countedUpdates counts the conditional writes the registry sends through it, with the revision
-// each was fenced on.
 type countedUpdates struct {
 	natsgo.KeyValue
 
@@ -32,18 +30,6 @@ func (kv *countedUpdates) fences() []uint64 {
 	return append([]uint64(nil), kv.last...)
 }
 
-// An interest write meets a delete marker the server copied onto the session's key from another
-// key's. Every write of a row is one Update at the revision of the key's newest entry its read
-// found (putInterestAt), and a direct get reports the copy at its source's sequence, the
-// Nats-Sequence header the copy carries first, so the first write is refused. The write made again
-// reads the key from the stream's leader (readLeader, PlanInterestAfterConflict), which reports the
-// sequence the marker is stored at, and that one retry lands: the row is the session's own, under
-// its own key, and no third write is sent.
-//
-// Control: with the retry reading the bucket by a direct get as the first try does (readBucket in
-// place of readLeader in PlanInterestAfterConflict), every retry is fenced on the copy's reported
-// revision again and refused, and the planned write ends with ErrInterestPlanConflict after its
-// attempts.
 func TestAnInterestWriteOverACopiedMarkerLandsOnOneRetryFromTheLeader(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)

@@ -15,13 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// countedFollowers is how many sessions follow the topic each publish of the tests below is on.
 const countedFollowers = 3
 
-// newCountedBrokerRig is the broker rig (newBrokerRig) with the known-session store the counts read
-// (listenerDeps.known), and countedFollowers live sessions that follow topic, each with a live
-// session entry, an interest row of the rig's machine and a known-session record. It returns once
-// the three copies a count reads hold every follower.
 func newCountedBrokerRig(t *testing.T, topic string) *brokerRig {
 	t.Helper()
 	rig := newBrokerRig(t)
@@ -54,11 +49,6 @@ func newCountedBrokerRig(t *testing.T, topic string) *brokerRig {
 	return rig
 }
 
-// countedPublishOf is one publish of a message on topic, from no source session as the Legion
-// daemon publishes its notices, through handler: under token, a broker access token the rig's
-// broker answers for, or, where token is empty, under the shared bearer listenerTestToken. It
-// returns the answer and the session id of each record either store's matcher emitted to the
-// publish's count (countVisitsKey), so a publish that makes no count returns none.
 func countedPublishOf(t *testing.T, rig *brokerRig, handler http.Handler, token, topic string) (*httptest.ResponseRecorder, []string) {
 	t.Helper()
 	body := messageJSON(t, map[string]any{"topic": topic, "message": "who reads the daemon"}, nil)
@@ -90,12 +80,6 @@ func countedPublishOf(t *testing.T, rig *brokerRig, handler http.Handler, token,
 	return recorder, visited
 }
 
-// TestADaemonsPublishCarriesNoCount: the Legion daemon reads no recipient count
-// (notify.HTTPPublisher reads only the holder), so a publish under a Legion daemon's own broker
-// token (daemonCaller) is answered with neither recipients nor recipients_connected, and its count
-// visits no record: the listener does no count for it. The controls, on the same followers, are
-// counted and visit each follower: the same daemon session's token without the broker's Legion
-// status (unmarkedDaemonAnswer), which daemonCaller does not name, and a session's own token.
 func TestADaemonsPublishCarriesNoCount(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.team.daemon-uncounted"
@@ -126,10 +110,6 @@ func TestADaemonsPublishCarriesNoCount(t *testing.T) {
 	}
 }
 
-// TestASessionsPublishStillCarriesBothCounts: a publish that daemonCaller does not name keeps both
-// counts. Under a session's own broker token, and under the shared bearer, which the Legion daemon
-// still publishes under (its state events among them) and which no rule tells apart from the other
-// callers whose answers a session may show, each follower is counted, and each is live.
 func TestASessionsPublishStillCarriesBothCounts(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.team.session-counted"

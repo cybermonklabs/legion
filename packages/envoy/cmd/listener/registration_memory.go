@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// registrationCause is one cause that sends a session's registration to the full path: a change
-// of what the session asks, or a repair a full registration makes, which the registration this
-// listener keeps of the session no longer holds. Each is a member of registrationCauses.
 type registrationCause int
 
 const (
@@ -38,11 +35,6 @@ const (
 	causeInterestRowHeld
 )
 
-// causeReach is how a cause reaches the listener that answers the session's registrations, one
-// bit for each way: by a revision that listener compares at each registration (the entry's by its
-// compare-and-swap, the interest row's in its cache, the known record's by the fence), in the task
-// that holds the machine's durable binding and relays the session (local), or by the decision's own
-// read at each registration.
 type causeReach uint8
 
 const (
@@ -51,8 +43,6 @@ const (
 	reachDecision
 )
 
-// registrationCauseEntry is one member of registrationCauses: the cause, what it is, where it
-// arises, and how it reaches the answering listener.
 type registrationCauseEntry struct {
 	cause   registrationCause
 	what    string
@@ -60,7 +50,6 @@ type registrationCauseEntry struct {
 	reaches causeReach
 }
 
-// registrationCauses is every cause of a full registration, one entry for each.
 var registrationCauses = []registrationCauseEntry{
 	{cause: causeFieldChanged, what: "a request field of the full-path class changed, or plugin or plugin_version changed while delivery.consumer is false, or delivery.resume names a stream other than the kept answer's, which the full path answers a gap",
 		arises: "the request (subscribeFieldClasses, keptRegistration.resumesAnotherStream)", reaches: reachDecision},
@@ -108,34 +97,17 @@ var registrationCauses = []registrationCauseEntry{
 		arises: "any listener's held rebuild (holdForMissingRow), which marks the session and asks for the entry's rewrite (filterUnconfirmed, sessionRewrites)", reaches: reachLocal | reachRevision},
 }
 
-// subscribeFieldClass is what a field of POST /v1/interests/subscribe's body
-// (listenerwire.SubscribeRequest, SubscribeDelivery and SubscribeResume) does to the path the
-// registration takes. Each field has one class (subscribeFieldClasses).
 type subscribeFieldClass int
 
 const (
-	// fieldFullPathCause is a field whose change sends the registration to the full path.
 	fieldFullPathCause subscribeFieldClass = iota + 1
-	// fieldRidesEntryWrite is a field only the session entry holds, which the one write of an
-	// unchanged registration carries.
 	fieldRidesEntryWrite
-	// fieldRidesEntryWriteWhileConsumer rides the one write while delivery.consumer is true, and is
-	// a full-path cause while it is false.
 	fieldRidesEntryWriteWhileConsumer
-	// fieldNoChange is a field whose change is no change of the registration: the session's key,
-	// the resume point, and holder_epochs, which the renewal of either path weighs as the request
-	// states it. A resume point that names a stream other than the kept answer's is still a
-	// full-path cause, compared with that answer rather than with the last request
-	// (keptRegistration.resumesAnotherStream).
 	fieldNoChange
-	// fieldHolder holds fields of their own, each classed one by one.
 	fieldHolder
-	// fieldRefusedBeforeEitherPath is a field the route refuses before either path runs.
 	fieldRefusedBeforeEitherPath
 )
 
-// subscribeFieldClasses is the class of each field of the subscribe body, by its JSON path from
-// listenerwire.SubscribeRequest.
 var subscribeFieldClasses = map[string]subscribeFieldClass{
 	"session_id":                fieldNoChange,
 	"dir":                       fieldFullPathCause,
@@ -159,10 +131,6 @@ var subscribeFieldClasses = map[string]subscribeFieldClass{
 	"delivery.resume.seq":       fieldNoChange,
 }
 
-// registrationMemorySize is how many distinct sessions the listener's memory of full registrations
-// holds: each session whose registration it keeps, and each session for which a full registration
-// left a cause generation behind, counted once, whether or not that registration is still running.
-// It is what bounds that memory by the sessions still registered with this listener.
 func (d *listenerDeps) registrationMemorySize() int {
 	if d.consumers == nil {
 		return 0
@@ -173,9 +141,6 @@ func (d *listenerDeps) registrationMemorySize() int {
 	return len(m.sessions)
 }
 
-// keptRegistration is the last complete registration, with the two revisions its heartbeat
-// compares. Its entry carries the stored gap mark and the immutable unknown JSON fields; projects
-// and brokerToken are the credential the registration's token presented, which the entry records.
 type keptRegistration struct {
 	body        listenerwire.SubscribeRequest
 	principal   string
@@ -191,8 +156,6 @@ type registrationState struct {
 	kept       *keptRegistration
 }
 
-// registrationMemory holds one state per session, including registrations still in flight.
-// Marks invalidate an in-flight generation without allocating state for an unremembered session.
 type registrationMemory struct {
 	mu       sync.Mutex
 	sessions map[string]registrationState
@@ -218,16 +181,12 @@ func (m *registrationMemory) get(sessionID string) (*keptRegistration, uint64) {
 	return state.kept, state.generation
 }
 
-// mark drops the retained registration and invalidates a full registration still in flight, for a
-// session a cause of registrationCauses has met.
 func (m *registrationMemory) mark(sessionID string) {
 	m.mu.Lock()
 	delete(m.sessions, sessionID)
 	m.mu.Unlock()
 }
 
-// forgetGeneration drops only the state the request first saw, never a later overlapping
-// registration's result.
 func (m *registrationMemory) forgetGeneration(sessionID string, generation uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -270,9 +229,6 @@ func (m *registrationMemory) written(sessionID string, generation, revision uint
 	m.sessions[sessionID] = state
 }
 
-// sameRequest compares only fields whose changes need a full registration. The entry-only
-// fields and resume point ride the heartbeat, but for a resume point of another stream, which
-// resumesAnotherStream reads; plugin identity also decides unasked delivery.
 func (k *keptRegistration) sameRequest(body listenerwire.SubscribeRequest) bool {
 	before, now := subscribeDelivery(k.body), subscribeDelivery(body)
 	return slices.Equal(k.body.Topics, body.Topics) &&

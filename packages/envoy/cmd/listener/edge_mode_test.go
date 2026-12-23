@@ -1,18 +1,5 @@
 package main
 
-// edge_mode_test.go holds the edge listener's request rules on a real bus: the admission, the
-// topics a session follows and the stored topics a plan brings in, the roles a session claims,
-// the sends and publishes, the reads, the start, and the record of the registering token's
-// projects on each session. The rows of the roles a session brings to the edge and of a role read
-// naming an outside holder are in edge_roles_test.go, the GitHub rows in
-// edge_repositories_test.go, and the rig every one of them runs on is in edge_rig_test.go.
-//
-// Every row reads the projects its listener serves from ENVOY_EDGE_PROJECTS when the test's own
-// environment sets it, and serves PRIV otherwise (edgeTestProjects). So the control every row is
-// run under once is the same command with ENVOY_EDGE_PROJECTS set empty: the listener is in no
-// edge mode, answers as every listener does today, and each row fails naming the call it expected
-// refused.
-
 import (
 	"encoding/json"
 	"errors"
@@ -38,13 +25,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The admission: an edge listener admits a broker token alone, and only one whose projects are
-// all among the ones it serves, of project scope named or person; every other caller is refused
-// before any handler runs, and a refusal names what the token carries and never a project the
-// edge serves that the token does not list, which may be another customer's private project. A
-// job's named token is admitted for its one project as a person's is, and a job's public token is
-// refused naming its scope, whatever it lists: no edge's list bounds the public projects it
-// reaches. The exported admission (EdgeAdmits) is the very rule apiAuth asks.
 func TestEdgeAdmitsOnlyTokensOfItsProjects(t *testing.T) {
 	t.Parallel()
 	projects := edgeTestProjects(t)
@@ -71,8 +51,7 @@ func TestEdgeAdmitsOnlyTokensOfItsProjects(t *testing.T) {
 		header string
 		admit  bool
 		status int
-		// names is what the refusal's text says of the token, where the row holds it.
-		names string
+		names  string
 	}{
 		{name: "a named token of the project it serves", answer: new(answer("ses_named", ciphertoken.ProjectScopeNamed, "PRIV")), admit: true},
 		{name: "a person token listing only that project", answer: new(answer("ses_person", ciphertoken.ProjectScopePerson, "PRIV")), admit: true},
@@ -125,7 +104,6 @@ func TestEdgeAdmitsOnlyTokensOfItsProjects(t *testing.T) {
 			}
 		})
 	}
-	// The exported rule, as apiAuth asks it of each request's caller.
 	for _, tc := range []struct {
 		caller ciphertoken.Caller
 		admit  bool
@@ -149,9 +127,6 @@ func TestEdgeAdmitsOnlyTokensOfItsProjects(t *testing.T) {
 	}
 }
 
-// requireNoServedProjectNamed fails the test when text, an admission refusal's, names a project
-// of served that listed, the refused token's own projects, does not hold: the edge tells a token
-// it refuses nothing of the projects it serves.
 func requireNoServedProjectNamed(t *testing.T, text string, served, listed []string, what string) {
 	t.Helper()
 	for _, project := range served {
@@ -161,8 +136,6 @@ func requireNoServedProjectNamed(t *testing.T, text string, served, listed []str
 	}
 }
 
-// Every subject of no project but GitHub's is refused 403 topic_not_in_project: the
-// intakes, the shared wake, the listener's own lanes.
 func TestAnEdgeRefusesEverySubjectOfNoProjectButGitHub(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -180,14 +153,6 @@ func TestAnEdgeRefusesEverySubjectOfNoProjectButGitHub(t *testing.T) {
 	}
 }
 
-// The topic rule against what an outside agent would name in its own registration: a topic of
-// another project named whole (an INFRA issue's event, in either form), a wildcard where the
-// project would be (an issue event, a role lane and a Legion lane of every project), and a role
-// lane naming under PRIV a Legion role that works for INFRA, read as the claim it names
-// (contracts.RoleClaimOf), as the claim, the publish and the role lane read it. Each is refused
-// 403 topic_not_in_project, named alone. The topics of PRIV beside them, a role lane of PRIV's in
-// either form and a free-form role under PRIV among them, are taken. Control: with edge mode off
-// each refused topic is taken.
 func TestAnEdgeRefusesAnotherProjectsTopicAndEveryWildcardAcrossProjects(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -211,10 +176,6 @@ func TestAnEdgeRefusesAnotherProjectsTopicAndEveryWildcardAcrossProjects(t *test
 	), http.StatusOK, "a registration following PRIV's topics")
 }
 
-// A token that lists two projects the edge serves is admitted and held to both, as a token of
-// one project is held to it: its session follows the topics of each and claims a role of each,
-// and is refused another project's topic and role. Control: with edge mode off (the listener then
-// serves no project) the INFRA topic and the INFRA role are taken.
 func TestAnEdgeHoldsATokenOfTwoServedProjectsToBoth(t *testing.T) {
 	t.Parallel()
 	projects := edgeTestProjects(t)
@@ -237,13 +198,6 @@ func TestAnEdgeHoldsATokenOfTwoServedProjectsToBoth(t *testing.T) {
 	requireEdgeRefusal(t, claim("legion-infra-infra-1-tester"), http.StatusForbidden, "role_not_in_project", "a claim of legion-infra-infra-1-tester")
 }
 
-// The publish rule: an edge session publishes only a role subject of its project in the form
-// that names the project, for a role that works for that project (contracts.ClaimProject): a
-// Legion role of the project, or a free-form role under it. Anything else is 403
-// topic_not_published, a Legion role of another project named under this one among it. A publish
-// the rule takes reaches the role's holder, and one to a role of the project that no session holds
-// is the 404 unclaimed, since the edge's grant keeps no role message for a next holder
-// (keepForNextHolder).
 func TestEdgePublishesOnlyRoleSubjectsOfItsProjects(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -280,9 +234,6 @@ func TestEdgePublishesOnlyRoleSubjectsOfItsProjects(t *testing.T) {
 	requireEdgeRefusal(t, rig.call(t, http.MethodPost, token, "/v1/messages/publish", body), http.StatusNotFound, "unclaimed", "a publish to "+unheld+", a role of PRIV no session holds")
 }
 
-// The send rule: an edge session sends only to a session whose token lists one of its token's
-// projects; a send to any other is answered as to a missing session, and a publish to a role
-// subject names one of its projects.
 func TestEdgeSendsOnlyToSessionsOfTheTokensProjects(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -309,8 +260,6 @@ func TestEdgeSendsOnlyToSessionsOfTheTokensProjects(t *testing.T) {
 	requireEdgeRefusal(t, rig.call(t, http.MethodPost, token, "/v1/messages/publish", body), http.StatusForbidden, "topic_not_published", "a publish to INFRA's role")
 }
 
-// The read rule: the edge's reads answer only the sessions and roles of the token's projects, and
-// the interest list, another session's interests and every delete naming another session are 403.
 func TestEdgeReadsListOnlyTheTokensProjects(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -393,7 +342,6 @@ func TestEdgeReadsListOnlyTheTokensProjects(t *testing.T) {
 	}
 	requireStatus(t, rig.call(t, http.MethodGet, token, "/v1/legion/agents/sessions/"+peer, ""), http.StatusOK, "GET /v1/legion/agents/sessions/"+peer)
 	requireEdgeRefusal(t, rig.call(t, http.MethodPut, token, "/v1/legion/agents", `{"entries":[]}`), http.StatusForbidden, "legion_registry_not_written", "PUT /v1/legion/agents")
-	// A project's answering record is the registry's too, and the edge writes none of it.
 	requireEdgeRefusal(t, rig.call(t, http.MethodPut, token, "/v1/legion/projects/priv", `{"answering":true,"updated_at":"2026-10-26T04:00:00Z"}`),
 		http.StatusForbidden, "legion_registry_not_written", "PUT /v1/legion/projects/priv")
 
@@ -407,10 +355,6 @@ func TestEdgeReadsListOnlyTheTokensProjects(t *testing.T) {
 	}
 }
 
-// Every listener that verifies broker tokens records the registering token's projects on the
-// session's entry, sorted, and [] for a registration that lists none, so the edge's send and read
-// rules can read the target's projects. It holds with edge mode off too: the field is every
-// listener's, and the API's answers do not carry it.
 func TestEdgeSessionEntryRecordsTheRegisteringTokensProjects(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -443,9 +387,6 @@ func TestEdgeSessionEntryRecordsTheRegisteringTokensProjects(t *testing.T) {
 	}
 }
 
-// The start rule: an edge listener refuses to start beside any credential that admits a caller by
-// something other than a broker token, beside webhooks, and without the whole broker-token group;
-// each refusal names the variable. The last row starts the built binary that way.
 func TestEdgeRefusesToStartBesideSharedCredentials(t *testing.T) {
 	t.Parallel()
 	projects := edgeTestProjects(t)
@@ -489,10 +430,6 @@ func TestEdgeRefusesToStartBesideSharedCredentials(t *testing.T) {
 	}
 }
 
-// An edge listener refuses to start beside ENVOY_DISPATCH_PRINCIPAL, in either of its shapes,
-// naming the variable: Dispatch sends its role-marked messages through a shared listener, and no
-// session of the edge sends as Dispatch, so the edge names no principal whose send may carry a
-// role mark. A value of white space alone names no principal, and the edge starts.
 func TestAnEdgeRefusesToStartBesideDispatchsPrincipal(t *testing.T) {
 	t.Parallel()
 	projects := edgeTestProjects(t)
@@ -513,9 +450,6 @@ func TestAnEdgeRefusesToStartBesideDispatchsPrincipal(t *testing.T) {
 	}
 }
 
-// A registration the edge refuses names exactly the topics it refuses, as the
-// registration carried them, so the client drops those and registers the rest again; the allowed
-// topic beside them is named nowhere, and nothing of the registration is stored.
 func TestAnEdgeRefusalNamesOnlyTheRefusedTopics(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -526,21 +460,11 @@ func TestAnEdgeRefusalNamesOnlyTheRefusedTopics(t *testing.T) {
 	if _, err := rig.deps.registry.Get(t.Context(), sessionID); err == nil {
 		t.Fatalf("a refused registration stored %s's interest record", sessionID)
 	}
-	// A refusal of both kinds names every topic it refuses, in the request's order, under the
-	// reason of the kind that is not GitHub's.
 	requireTopicRefusal(t, rig.subscribe(t, token, sessionID, "notifications.slack.>", allowed, refused), "topic_not_in_project",
 		"notifications.slack.>", refused)
 	requireStatus(t, rig.subscribe(t, token, sessionID, allowed), http.StatusOK, "the registration of the allowed topic alone")
 }
 
-// The topics a session's interest row already holds, which another listener stored for it under
-// a token of other projects, are held to the edge's rule as the topics a registration names are:
-// the session registers at the edge naming a topic of PRIV alone, and its row's subject of no
-// project (notifications.slack.>), its INFRA issue topic and its GitHub topic of INFRA's
-// repository are dropped from the row and from its consumer's filter, each named in the answer's
-// warnings, while its GitHub topic of PRIV's repository stays. No event of a dropped topic reaches
-// the session, and another PRIV session's GET /v1/sessions and GET /v1/registry/<id> show none of
-// them.
 func TestAnEdgeDropsTheStoredTopicsOfOtherProjects(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -574,8 +498,6 @@ func TestAnEdgeDropsTheStoredTopicsOfOtherProjects(t *testing.T) {
 	rig.storeEvent(t, "notifications.dispatch.issue.INFRA.INFRA-7.comment.created")
 	rig.storeGithubEvent(t, "acme/priv", "pr.8")
 	priv, _ := rig.storeEvent(t, "notifications.dispatch.issue.PRIV.PRIV-1.comment.created")
-	// The frames go in stream order, so PRIV's event arriving first is the proof that none of
-	// the three before it was relayed.
 	frames := standIn.collect(t, 1, 10*time.Second)
 	if frames[0].item.EventID != priv.EventID {
 		t.Fatalf("the moved session's first frame is %s on %s, want PRIV's event: an event of a stored topic of another project reached it",
@@ -591,12 +513,6 @@ func TestAnEdgeDropsTheStoredTopicsOfOtherProjects(t *testing.T) {
 	}
 }
 
-// A registration's plan made again after a conflict is held as its first plan is: another
-// listener stores the session's row with a subject of no project and an INFRA issue topic while
-// this listener's copy of the row still lacks them, so the registration's first plan, made from
-// the copy, has its write refused, and its second plan, made from the bucket's row, merges them
-// in. The edge drops both from that plan, so the row stored holds neither, and the answer names
-// each.
 func TestAnEdgeHoldsThePlanItMakesAgainAfterAConflict(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -633,12 +549,6 @@ func TestAnEdgeHoldsThePlanItMakesAgainAfterAConflict(t *testing.T) {
 	}
 }
 
-// A read at the edge shows a session's topics of the reader's projects alone, also before the
-// session registers at the edge: a session another listener registered under a PRIV token, whose
-// row holds a subject of no project, an INFRA issue topic and the GitHub topics of an INFRA and a
-// PRIV repository beside its PRIV topic, is listed to a PRIV reader without the first three, by
-// GET /v1/sessions and by GET /v1/registry/<id>, and the session's own GET /v1/interests/<id> at
-// the edge shows its own record the same way.
 func TestAnEdgeReadShowsOnlyTheTopicsOfTheTokensProjects(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -676,10 +586,6 @@ func TestAnEdgeReadShowsOnlyTheTopicsOfTheTokensProjects(t *testing.T) {
 	}
 }
 
-// A send at the edge is the session's own: one under another source (dispatch, human), and one
-// that names no source session, is refused 403 sender_not_session, and the peer receives none of
-// them; a send as agent naming the token's session reaches the peer with that session as its
-// sender. Control: with edge mode off, the first refused send is taken.
 func TestAnEdgeSendNamesItsOwnSession(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -705,10 +611,6 @@ func TestAnEdgeSendNamesItsOwnSession(t *testing.T) {
 	}
 }
 
-// A publish at the edge is the session's own, as a send is: a publish to a role subject of PRIV
-// under another source, or naming no source session, is refused 403 sender_not_session, and the
-// role's holder receives none of them; one as agent naming the token's session reaches the holder
-// with that session as its sender. Control: with edge mode off, the first refused publish is taken.
 func TestAnEdgePublishNamesItsOwnSession(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -736,10 +638,6 @@ func TestAnEdgePublishNamesItsOwnSession(t *testing.T) {
 	}
 }
 
-// The registration view of GET /v1/registry/<session_id> (view=registration) at the edge answers a
-// session of the token's projects, and answers a session of another project, and one with no
-// record, as a session no listener has heard of (unknownSession), naming no state of its own and
-// no last registration. Control: with edge mode off, the other project's session is answered 200.
 func TestAnEdgeRegistrationViewShowsOnlySessionsOfItsProjects(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -753,12 +651,6 @@ func TestAnEdgeRegistrationViewShowsOnlySessionsOfItsProjects(t *testing.T) {
 	}
 }
 
-// GET /v1/registry/<session_id> at the edge names nothing of a session of another project that
-// has no live record: one whose record is gone, which every other listener answers with its last
-// registration (last_seen), and a stopped one the known-session store holds, which every other
-// listener answers 200 with include=stopped (listenerwire.StoppedSessionInfo). The edge answers
-// both as a session no listener has heard of. Control: with edge mode off, the gone session's 404
-// carries its last registration and the stopped one is answered 200.
 func TestAnEdgeRegistryReadNamesNothingOfAGoneOrStoppedSessionOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -770,8 +662,6 @@ func TestAnEdgeRegistryReadNamesNothingOfAGoneOrStoppedSessionOfAnotherProject(t
 		t.Fatalf("open the known-session store: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
-	// The store answers nothing until its watcher's first read of the bucket completes
-	// (session.KnownSessions.Opened), so the row waits for that read, not for a time.
 	if err := known.WaitForCacheReady(t.Context()); err != nil || !known.Opened() {
 		t.Fatalf("UNKNOWN: the known-session store's first read did not complete (WaitForCacheReady %v, Opened %t)", err, known.Opened())
 	}
@@ -793,9 +683,6 @@ func TestAnEdgeRegistryReadNamesNothingOfAGoneOrStoppedSessionOfAnotherProject(t
 	requireUnknownSession(t, rig.call(t, http.MethodGet, token, "/v1/registry/"+stopped+"?include="+sessionStateStopped, ""), "GET /v1/registry/"+stopped+"?include=stopped")
 }
 
-// A write of one Legion agent registry entry (PUT /v1/legion/agents/sessions/<session_id>) is
-// refused at the edge 403 legion_registry_not_written before its body is read, as the batch write
-// is. Control: with edge mode off, the body is read and refused 400 for what it lacks.
 func TestAnEdgeWritesNoLegionAgentEntry(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -806,11 +693,6 @@ func TestAnEdgeWritesNoLegionAgentEntry(t *testing.T) {
 		http.StatusForbidden, "legion_registry_not_written", "a write of "+sessionID+"'s Legion agent entry")
 }
 
-// A registration at the edge follows the session's own agent subject in the form that names a
-// project under one of its token's projects or under every project (the wildcard
-// contracts.CanonicalTopic writes), and refuses it 403 topic_not_in_project under another project,
-// as it refuses another session's agent subject. Control: with edge mode off, each refused topic is
-// taken.
 func TestAnEdgeFollowsOnlyTheSessionsOwnAgentSubject(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)

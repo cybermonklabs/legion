@@ -144,9 +144,6 @@ func TestRepeatedReorderedCallbacksMatchAFullScanOfTheFinalCache(t *testing.T) {
 	}
 }
 
-// A change that lands while the initial snapshot is being read still reaches the source: its
-// callbacks are registered before the snapshot, and the callback reads the newer row once the
-// snapshot is stored.
 func TestAChangeDuringTheInitialSnapshotIsNotMissed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cache := &callbackCache{rows: map[string]session.Registration{"s": {AdmissionToken: token("a")}}}
@@ -189,9 +186,6 @@ func TestCallbackMachineFactsSurviveRenewalAndDeletion(t *testing.T) {
 	}
 }
 
-// A session the listener's cache already holds when the census starts, its admission token long
-// set, has its machine recorded at that first sight: no token change and no callback is needed,
-// so one registration through a third machine keeps the window incomplete.
 func TestASessionInTheFirstSnapshotHasItsMachineRecordedAtFirstSight(t *testing.T) {
 	t.Parallel()
 	window := time.Unix(1000, 0)
@@ -231,9 +225,6 @@ func (caughtUpSource) observe(context.Context) (continuity, error) {
 	return continuity{Sessions: 1, Known: 1, CaughtUp: true}, nil
 }
 
-// registerKnown stores sessionID's known-session record as its registration stores one: admitted
-// first (session.KnownSessions.AdmitRegistration), then written at the admission's revision
-// (RecordRegistrationWithin). No other write creates a record.
 func registerKnown(t *testing.T, known *session.KnownSessions, sessionID string) {
 	t.Helper()
 	admission, err := known.AdmitRegistration(t.Context(), sessionID, "", nil, nil)
@@ -245,9 +236,6 @@ func registerKnown(t *testing.T, known *session.KnownSessions, sessionID string)
 	}
 }
 
-// The census's row bound counts only sessions whose known-session record the bucket can still
-// hold, so a record the copy keeps past the retention, which the sweep has not dropped yet, gets
-// no census row and no refresh of the row it had.
 func TestACachedKnownRecordPastTheRetentionGetsNoCensusRow(t *testing.T) {
 	for _, existingRow := range []bool{false, true} {
 		t.Run(map[bool]string{false: "first write", true: "refresh"}[existingRow], func(t *testing.T) {

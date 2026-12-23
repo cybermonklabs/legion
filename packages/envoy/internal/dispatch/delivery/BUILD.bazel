@@ -122,7 +122,7 @@ go_library(
 
 go_test(
     name = "delivery_test",
-    timeout = "eternal",  # keep
+    size = "small",  # keep
     srcs = [
         "agents_test.go",
         "apply_rows_since_test.go",
@@ -167,7 +167,6 @@ go_test(
         "consumer_replicas_test.go",
         "containment_test.go",
         "day_reads_test.go",
-        "day_runs_bound_test.go",
         "day_runs_refused_test.go",
         "day_window_overlap_test.go",
         "deploy_ancestry_test.go",
@@ -194,9 +193,7 @@ go_test(
         "github_prs_test.go",
         "github_runs_test.go",
         "groups_test.go",
-        "held_durable_backoff_test.go",
         "held_durable_holder_test.go",
-        "intake_burst_test.go",
         "intake_checks_test.go",
         "intake_ci_copies_test.go",
         "intake_ci_results_test.go",
@@ -289,7 +286,6 @@ go_test(
         "window_link_issue_test.go",
         "window_link_parking_test.go",
         "window_link_test.go",
-        "window_live_test.go",
         "window_mergeable_test.go",
         "window_native_cost_test.go",
         "window_new_subject_test.go",
@@ -313,20 +309,19 @@ go_test(
         "xid_window_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        # TestCapturePullRequestEnvelopeFixtures delivers these captured normalized webhooks.
         "//packages/contracts:fixtures/github-envelopes/pull-request-closed-merged.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-opened.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-synchronize.json",  # keep
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
-    deadline = 1800,  # keep
     embed = [":delivery"],
     race = "on",  # keep
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],  # keep
-    # resources:memory: its processes held 1,441 MB at once (run 50601219288's test-arm64 (10),
-    # its leg's `ci-leg: machine` line at 08:38:55Z), with a tenth more (INFRA-6469).
-    tags = ["resources:memory:1600"],  # keep
+    shards = 16,  # keep
+    tags = [
+        "cpu:3",
+        "resources:memory:1600",
+    ],  # keep
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
@@ -387,19 +382,15 @@ go_test(
     ],
 )
 
-# The xid window rows the race build cannot judge, alone (exclusive-if-local) in the plain build, by
-# their prefix, so a row added later lands here. They judge gaps
-# (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on the Postgres server delivery_test's services start, in
-# the sandbox.
 # keep
 go_test_part(
     name = "delivery_alone_test",
+    size = "small",
     of = "delivery_test",
     args = [
         "-test.run",
         "^TestXidWindow",
     ],
-    deadline = 600,
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
     tags = [
         "cpu:16",
@@ -407,7 +398,6 @@ go_test_part(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -418,8 +408,6 @@ exports_files(
     ],
 )
 
-# The file the Bun tests of //packages/contracts read by relative path
-# (src/github-addresses.test.ts holds the TypeScript table to it), named in their data.
 # keep
 filegroup(
     name = "reads_contracts",

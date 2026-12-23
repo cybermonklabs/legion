@@ -22,14 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// knownRig is a listener's routes over one NATS server with the known-session store on a clock the
-// test moves (knownSessionRig), and the bucket handle a test reads revisions from.
 type knownRig struct {
 	*knownSessionRig
 	kv nats.KeyValue
 }
 
-// setupKnownRig is a knownRig over newKnownSessionRig, with options on the listener's client.
 func setupKnownRig(t *testing.T, options ...bus.ConnectOption) *knownRig {
 	t.Helper()
 	rig := &knownRig{knownSessionRig: newKnownSessionRig(t, options...)}
@@ -41,8 +38,6 @@ func setupKnownRig(t *testing.T, options ...bus.ConnectOption) *knownRig {
 	return rig
 }
 
-// subscribe runs one registration of sessionID on topics through the real route, as a plugin in
-// consumer mode sends it on every heartbeat.
 func (r *knownRig) subscribe(t *testing.T, sessionID string, topics []string) {
 	t.Helper()
 	r.register(t, sessionID, map[string]any{
@@ -53,8 +48,6 @@ func (r *knownRig) subscribe(t *testing.T, sessionID string, topics []string) {
 	})
 }
 
-// revision is the bucket revision of sessionID's record, which counts the writes it has taken, or
-// 0 when the bucket holds none.
 func (r *knownRig) revision(t *testing.T, sessionID string) uint64 {
 	t.Helper()
 	entry, err := r.kv.Get(sessionID)
@@ -67,8 +60,6 @@ func (r *knownRig) revision(t *testing.T, sessionID string) uint64 {
 	return entry.Revision()
 }
 
-// knownMatchedIDs is the session ids the known-session store's MatchEach visits for topic,
-// sorted, which is what a publish's recipient count reads it for (recipients.go).
 func knownMatchedIDs(known *session.KnownSessions, topic string) []string {
 	ids := []string{}
 	known.MatchEach(topic, func(record session.KnownSession) { ids = append(ids, record.SessionID) })
@@ -76,12 +67,6 @@ func knownMatchedIDs(known *session.KnownSessions, topic string) []string {
 	return ids
 }
 
-// recordKnown writes record as the registration route writes a session's known-session record:
-// admitted as the record's principal first, then written at the admission's revision
-// (session.KnownSessions.AdmitRegistration, RecordRegistrationWithin). A row that needs the store
-// to know a session its own registration did not record writes the record so, since only a
-// registration creates one: an interest change or a clean stop of a session the bucket holds no
-// record of writes nothing (session.KnownSessions.RecordWithin).
 func recordKnown(t *testing.T, known *session.KnownSessions, record session.KnownSession) {
 	t.Helper()
 	admission, err := known.AdmitRegistration(testwait.Context(t), record.SessionID, record.Principal, nil, nil)
@@ -93,14 +78,8 @@ func recordKnown(t *testing.T, known *session.KnownSessions, record session.Know
 	}
 }
 
-// A registration writes the session's record with the topics the registration stored, which are
-// the filter of the consumer it gave the session: every topic a registration stores is one a
-// stream subject captures, a team topic among them, so the record counts exactly the sessions a
-// stored publish reaches.
 func TestARegistrationWritesTheKnownSessionRecordWithTheRegisteredTopics(t *testing.T) {
 	t.Parallel()
-	// The listener client's own timers and the routes are held to the give-up (heldToTheGiveUp), so
-	// no bucket call, record write or route budget the row needs answered ends on the machine's clock.
 	rig := setupKnownRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
 	rig.deps.clock = heldToTheGiveUp(t)
@@ -138,20 +117,6 @@ func TestARegistrationWritesTheKnownSessionRecordWithTheRegisteredTopics(t *test
 	}
 }
 
-// A registration whose 30-day record write the bucket refuses, with the bucket there, is never
-// read as the bucket missing: it is answered the store's own refusal, 413 for a record past the
-// bucket's message size, as a first registration's refused write is
-// (TestAFirstRegistrationWhoseRecordTheBucketRefusesIsAnsweredTheStoresRefusal), and not 200 with
-// the warning that the known-session bucket is not open, which a bucket deleted under the store
-// answers (TestAListenerWhoseKnownSessionBucketWasDeletedUnderItServesAndHandsNothingOver). The
-// bucket takes no write (its stream's largest message is one byte), so the registration's
-// admission reads the record at the bucket's leader (session.KnownSessions.AdmitRegistration) and
-// only its write fails, after the entry, the interests and the consumer have landed, which stand.
-// A store that reads a refused write as a missing bucket (session's knownBucketGone) answers it
-// 200 with that warning and fails this test. So does a registration that answers every failed
-// write the bus-unavailable 503, or a failed write 200 with a WARN: a refused write that leaves
-// no record is the store's refusal, since a 200 would tell the session it is registered with no
-// record of it.
 func TestARegistrationWhoseRecordWriteFailsWithTheBucketThereIsNotReadAsTheBucketMissing(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_record_refused"
@@ -186,17 +151,8 @@ func TestARegistrationWhoseRecordWriteFailsWithTheBucketThereIsNotReadAsTheBucke
 	}
 }
 
-// A clean stop keeps the record and its topics, and moves only its last_seen: a session that
-// stopped is still a recipient of the topics it followed, since Envoy keeps its messages for 72
-// hours and it can resume under the same id. The stop here lands inside
-// KnownSessionRefreshAge of the registration, which is where a real one lands - a live session
-// rewrites its record at least that often - so the write a stop makes is the one the throttle
-// would skip, and a `last_seen` minutes before the stop is what a send to the stopped session
-// would then answer.
 func TestACleanStopKeepsTheKnownSessionRecordAndMovesLastSeen(t *testing.T) {
 	t.Parallel()
-	// The listener client's own timers and the routes are held to the give-up (heldToTheGiveUp), so
-	// no bucket call, record write or route budget the row needs answered ends on the machine's clock.
 	rig := setupKnownRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
 	rig.deps.clock = heldToTheGiveUp(t)
@@ -228,21 +184,13 @@ func TestACleanStopKeepsTheKnownSessionRecordAndMovesLastSeen(t *testing.T) {
 	}
 }
 
-// 100 heartbeats of a session whose registration never changes, inside the 10-minute refresh
-// age, write the record at most twice. The count is the bucket's own revision, which counts the
-// writes the key took, and the heartbeats run through the registration route itself on a clock
-// this test moves.
 func TestAHundredUnchangedHeartbeatsWriteTheRecordAtMostTwice(t *testing.T) {
 	t.Parallel()
-	// The listener client's own timers and the routes are held to the give-up (heldToTheGiveUp), so
-	// no bucket call, record write or route budget the row needs answered ends on the machine's clock.
 	rig := setupKnownRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
 	rig.deps.clock = heldToTheGiveUp(t)
 	topics := []string{"notifications.team.deploy-squad"}
 	const heartbeats = 100
-	// 100 heartbeats five seconds apart span 8m15s, inside the refresh age, as a session's own
-	// 90-second heartbeat would not: the point is the number of writes, not the interval.
 	step := 5 * time.Second
 	if total := step * (heartbeats - 1); total >= session.KnownSessionRefreshAge {
 		t.Fatalf("the heartbeats span %s, which is not inside the %s refresh age", total, session.KnownSessionRefreshAge)
@@ -259,7 +207,6 @@ func TestAHundredUnchangedHeartbeatsWriteTheRecordAtMostTwice(t *testing.T) {
 		t.Logf("%d unchanged heartbeats inside %s wrote the record %d time(s)", heartbeats, session.KnownSessionRefreshAge, revision)
 	}
 
-	// A change to the registration is written at once, whatever the throttle's window.
 	rig.subscribe(t, "ses_heartbeat", append(slices.Clone(topics), "notifications.team.another-squad"))
 	record, ok := rig.known.Get("ses_heartbeat")
 	if !ok {
@@ -270,15 +217,8 @@ func TestAHundredUnchangedHeartbeatsWriteTheRecordAtMostTwice(t *testing.T) {
 	}
 }
 
-// A subscription change writes the record too: the unsubscribe route writes it from the topics
-// the interest bucket still holds for the session, beside the refollow that sets its consumer's
-// filter to what is left. Neither waits on the other, so the record is right whatever the consumer
-// call did.
 func TestARefollowWritesTheKnownSessionRecord(t *testing.T) {
 	t.Parallel()
-	// The listener client's own timers, the routes and the session delivery's consumer calls are
-	// held to the give-up (heldToTheGiveUp), so no bucket call, record write, route budget or consumer
-	// call the row needs answered ends on the machine's clock: the refollow's filter fence among them.
 	rig := setupKnownRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
 	rig.deps.clock = heldToTheGiveUp(t)
@@ -321,19 +261,11 @@ func TestARefollowWritesTheKnownSessionRecord(t *testing.T) {
 	}
 }
 
-// A session whose interests an operator removes through the admin route stops being counted too:
-// that route is the unsubscribe's other call site, and a record left naming the topics the
-// session no longer follows would keep telling a publish that it gets the message.
 func TestRemovingASessionsInterestsThroughTheAdminRouteEmptiesItsRecord(t *testing.T) {
 	t.Parallel()
-	// The listener client's own timers and the routes are held to the give-up (heldToTheGiveUp), so
-	// no bucket call, record write or route budget the row needs answered ends on the machine's clock.
 	rig := setupKnownRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
 	rig.deps.clock = heldToTheGiveUp(t)
-	// The admin interests route reads the routes' clock once, as it is mounted
-	// (registerV1Routes), and the rig mounted its routes before the hold above: the DELETE below
-	// goes through routes mounted now, so its budget is armed on the held clock too.
 	held := http.NewServeMux()
 	registerV1Routes(held, rig.deps, "test-machine", rig.harness.config.logger)
 	team := "notifications.team.deploy-squad"
@@ -368,29 +300,13 @@ func TestRemovingASessionsInterestsThroughTheAdminRouteEmptiesItsRecord(t *testi
 	}
 }
 
-// deniedBucketOpenWait is the wait the bucket-open row gives the store's one request for the
-// bucket in place of the 2 s production wait, nats.go's own MaxWait in the test's process, set
-// per client. The server drops that request, so it ends at whatever wait it is given, and the row
-// reads the server's refusal of it rather than the wait's end.
 const deniedBucketOpenWait = 50 * time.Millisecond
 
-// A listener whose NATS user may not open the bucket yet carries neither recipient count, as one
-// with no store at all does (TestAListenerWithNoKnownSessionStoreCarriesNeitherCount): the count
-// it could make is the live sessions alone, and the records that make it whole are the ones its
-// grant does not let it read. This is a listener whose hub's grant does not carry the bucket, and
-// the store it holds there is open for business in every way but the bucket. The store reports
-// the bucket not open, and the listener's connection reports the server's refusal of the store's
-// request for it, so the bucket is shut by the grant and not by the short wait the request is
-// given (deniedBucketOpenWait).
 func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, listenerGrantBeforeSessionConsumers()...)
 	connectionLog := &cmdtest.LockedBuffer{}
-	// The client's own timers are held to the give-up (bus.WithClock(heldToTheGiveUp(t))), so the
-	// harness's stores opened on it end their bucket calls when the server answers them. The store's
-	// request for the bucket the grant refuses is nats.go's own, bounded by deniedBucketOpenWait,
-	// which no clock of the module reaches.
 	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 		bus.WithClock(heldToTheGiveUp(t)),
 		bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithLogger(slog.New(slog.NewJSONHandler(connectionLog, nil))))

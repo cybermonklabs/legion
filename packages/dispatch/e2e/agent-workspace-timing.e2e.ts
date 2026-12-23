@@ -27,8 +27,7 @@ import { asUser } from "./users";
  * on. Four workers put four browsers, four Dispatch servers and four Postgres servers on one
  * machine, and a second of wall clock there holds what the other three workers took as surely as
  * the work the row measured. The untimed half of each of those checks runs in `chromium` and
- * `iphone` as any other row does: the live view's cost in `agent-view-cost.e2e.ts`, and the
- * windowed list's in `agents-window.e2e.ts`.
+ * `iphone` as any other row does: the windowed list's in `agents-window.e2e.ts`.
  */
 
 declare global {

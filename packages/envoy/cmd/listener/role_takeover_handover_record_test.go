@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// handoverRecords is how many of role's takeover records hand previous's messages to successor
-// (bus.HandoverSubject).
 func (rig *copiesRig) handoverRecords(t *testing.T, role, previous, successor string) int {
 	t.Helper()
 	records, err := rig.harness.client.TakeoverRecords(testwait.Context(t), role)
@@ -33,9 +31,6 @@ func (rig *copiesRig) handoverRecords(t *testing.T, role, previous, successor st
 	return n
 }
 
-// The claim route's handover record (publishHandover): one for a claimant and the session it names,
-// however often it claims, and a claim whose record did not store is answered 503 so its client
-// claims again, which writes the record.
 func TestAClaimNamingTheSessionItReplacesWritesOneHandoverRecord(t *testing.T) {
 	t.Parallel()
 	t.Run("a claim made again naming the same session", func(t *testing.T) {
@@ -49,8 +44,6 @@ func TestAClaimNamingTheSessionItReplacesWritesOneHandoverRecord(t *testing.T) {
 		rig.claimReplacing(t, handoverNew, handoverRole, handoverOld, "")
 		received := rig.watch(t, taker, handoverNew, handoverRole, direct...)
 		copiesRequireEach(t, received, handoverNew, direct...)
-		// The plugin claims its role again at each registration, naming the same session, and the
-		// sweep runs the record's passes again.
 		rig.claimReplacing(t, handoverNew, handoverRole, handoverOld, "")
 		rig.awaitHandoverIdle(t, handoverRole)
 		rig.sweepPass()
@@ -108,14 +101,6 @@ func TestAClaimNamingTheSessionItReplacesWritesOneHandoverRecord(t *testing.T) {
 	})
 }
 
-// A previous_session_id no session consumer can be named for (bus.SessionConsumerName: a ".", "*",
-// ">", "/", "\" or whitespace) names no session a handover could copy from, and some such ids are
-// no key the known-session bucket reads at all, whose read the handover's rule would answer 503 on
-// every try while the claim stands, a loop with no end. So the claim route answers 400 naming the
-// field before it writes anything: the role stays unclaimed. Each case fails where such a claim is
-// judged by the rule (503, or 200 with a warning) or lands; the control is the same claim naming a
-// session id a consumer can be named for, which no session registered, so it lands, is judged by
-// the rule as pending - the bucket holds no record of that id - and writes its handover record.
 func TestAClaimNamingAnIDNoConsumerCanBeNamedForIsRefused400(t *testing.T) {
 	t.Parallel()
 	rig := newCopiesRig(t)
@@ -131,7 +116,6 @@ func TestAClaimNamingAnIDNoConsumerCanBeNamedForIsRefused400(t *testing.T) {
 		{"control: an id a consumer can be named for, which no session registered", "ses_never_registered", http.StatusOK},
 	} {
 		// Not parallel: the rows share the rig's one role, whose claim the control writes and every
-		// case reads as unwritten after its own refused claim.
 		t.Run(row.name, func(t *testing.T) {
 			recorder := rig.postClaimReplacing(handoverNew, handoverRole, row.replaced, "")
 			var answer listenerwire.APIError
@@ -161,10 +145,6 @@ func TestAClaimNamingAnIDNoConsumerCanBeNamedForIsRefused400(t *testing.T) {
 	}
 }
 
-// A handover record's pass copies a message that is no role message to the session that replaced
-// the previous one only where its topic is the previous session's own agent subject, in either
-// form; a record of a role taken with no session named copies no such message, and no pass copies
-// a message to another session or a topic the previous session followed.
 func TestAHandoverPassTellsAMessageToTheReplacedSessionByEitherFormOfItsTopic(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -190,14 +170,6 @@ func TestAHandoverPassTellsAMessageToTheReplacedSessionByEitherFormOfItsTopic(t 
 	}
 }
 
-// A message to a session is one message however many handovers carry it, so two sessions that
-// each replaced the other copy it to and fro once each and then no more: the stream drops a copy
-// under a message id it already holds (handedOverMsgID). A message that names no event id, which
-// a reader of the agent subject accepts, is given one on its first copy (handedOverEventID), and
-// each later copy keeps it, so the copy that comes back round to a session carries the id its
-// first copy there was stored under. The case fails where an event-less copy is named by the
-// frame each hop reads it from, which is new at every hop. The control is a message with an event
-// id, which every copy keeps as it is.
 func TestAHandedOverMessageKeepsOneIdentityAcrossHops(t *testing.T) {
 	t.Parallel()
 	type published struct {

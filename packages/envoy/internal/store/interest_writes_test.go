@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// UpsertPlanned returns the failure of its preliminary bucket read rather than comparing the
-// unread row's zero revision against the plan's revision and reporting ErrInterestPlanConflict,
-// and it leaves the stored row unchanged.
 func TestUpsertPlannedPreservesItsPreliminaryReadErrorAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -79,9 +76,6 @@ func TestUpsertPlannedPreservesItsPreliminaryReadErrorAndWritesNothing(t *testin
 	}
 }
 
-// requireRowWithNoTopics fails t unless the bucket holds, under sessionID, the session's own row on
-// machineID with no topics: a stored row, not the absence a delete leaves, whose topics encode as
-// an empty list rather than null, since envoy-client's parse of an interest refuses a null list.
 func requireRowWithNoTopics(t *testing.T, kv natsgo.KeyValue, sessionID, machineID, after string) {
 	t.Helper()
 	entry, err := kv.Get(sessionID)
@@ -102,11 +96,6 @@ func requireRowWithNoTopics(t *testing.T, kv natsgo.KeyValue, sessionID, machine
 	}
 }
 
-// A removal that takes the last topic of a session's row stores the row with no topics rather than
-// deleting it: an unsubscribe of the last topic, an unsubscribe naming every topic, a
-// deregistration, and a role claim that takes the former holder's last topic, its role's lane.
-// The row a bucket read answers is the session's, with no topics, so a reader that finds a row
-// absent while its session stands can take that absence for a lost row.
 func TestARemovalThatEmptiesARowStoresTheRowWithNoTopics(t *testing.T) {
 	t.Parallel()
 	const (
@@ -149,8 +138,6 @@ func TestARemovalThatEmptiesARowStoresTheRowWithNoTopics(t *testing.T) {
 			subscribe(t, reg, sessionID, contracts.RoleTopicPrefix+role)
 			claimRoleAs(t, reg, sessionID, machine, role, roleClaimInstance)
 			assertInterestTopicsForSession(t, reg, sessionID, contracts.RoleTopicPrefix+role)
-			// The successor's claim is a change of holder, which waits for the clock to pass the
-			// standing claim's epoch.
 			passHolderEpoch(t, reg, role)
 			if _, _, err := reg.SetRole("ses_successor", machine, role, false); err != nil {
 				t.Fatalf("ses_successor claims %s from %s: %v", role, sessionID, err)
@@ -174,9 +161,6 @@ func TestARemovalThatEmptiesARowStoresTheRowWithNoTopics(t *testing.T) {
 	}
 }
 
-// A removal from a session whose key holds no row stores none, whether the key never held one or
-// a delete ended the row it held: an unsubscribe and a deregistration alike answer nothing removed
-// and no error, and the key still holds no row.
 func TestARemovalFromASessionWithNoRowStoresNone(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.dispatch.issue.NONE-1.>"
@@ -207,12 +191,6 @@ func TestARemovalFromASessionWithNoRowStoresNone(t *testing.T) {
 	}
 }
 
-// A role claim merges its lane topic only into an interest row of the claimant the bucket holds
-// and this build can decode: a claimant whose key holds no row, or a row this build cannot decode,
-// keeps that key as it was, logged at WARN naming the session and which of the two it is, and the
-// claim itself lands. Only a registration writes such a row; a row of the role topic alone would
-// read as the session's row to cmd/listener's rebuild of its consumer filter. Control: a claimant
-// with a row gets the lane topic merged in.
 func TestARoleClaimMergesItsTopicOnlyIntoARowTheClaimantRegistered(t *testing.T) {
 	t.Parallel()
 	const (

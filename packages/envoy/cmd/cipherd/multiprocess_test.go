@@ -1031,6 +1031,7 @@ func TestABrokerFleetDerivesItsRereadRate(t *testing.T) {
 	binary := buildBroker(t)
 
 	t.Run("1_TheFleetsStoreTrafficStaysInsideWhatOnePodWasAllowed", func(t *testing.T) {
+		t.Parallel()
 		const (
 			onePodRereadsPerSecond    = 4.0
 			onePodGCPRereadsPerSecond = 1.0
@@ -1081,6 +1082,7 @@ func TestABrokerFleetDerivesItsRereadRate(t *testing.T) {
 	})
 
 	t.Run("2_AtThreePodsAPodAcceptsRereadsAtTheRateItDerived", func(t *testing.T) {
+		t.Parallel()
 		const (
 			replicas         = 3
 			sharedRetryAfter = 3
@@ -1103,6 +1105,7 @@ func TestABrokerFleetDerivesItsRereadRate(t *testing.T) {
 	})
 
 	t.Run("3_TheRereadRefusalFollowsThePodCountUpAndBackDown", func(t *testing.T) {
+		t.Parallel()
 		const (
 			atThreePods = 3
 			atTwoPods   = 1

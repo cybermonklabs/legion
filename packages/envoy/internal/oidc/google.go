@@ -9,18 +9,10 @@ import (
 // metadata server, or Cloud Run's, mints for an audience it is asked for.
 const GoogleIssuer = "https://accounts.google.com"
 
-// googleSchemelessIssuer is the second spelling of Google's issuer, which Google documents and
-// go-oidc accepts for a verifier of GoogleIssuer.
 const googleSchemelessIssuer = "accounts.google.com"
 
-// namesIssuer reports whether iss is this verifier's issuer, taking Google's scheme-less spelling
-// as Google's, as the go-oidc verifier underneath does. Verify's classification reads it, and
-// LazyVerifier.Issues reads the same rule (issuerNamed), so a token Verify would accept is never
-// called another issuer's.
 func (v *Verifier) namesIssuer(iss string) bool { return issuerNamed(v.issuer, iss) }
 
-// issuerNamed reports whether iss names issuer, Google's scheme-less spelling naming GoogleIssuer:
-// the one rule Verifier.namesIssuer and LazyVerifier.Issues read.
 func issuerNamed(issuer, iss string) bool {
 	return iss == issuer || issuer == GoogleIssuer && iss == googleSchemelessIssuer
 }

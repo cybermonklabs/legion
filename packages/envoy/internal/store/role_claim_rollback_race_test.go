@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// afterGetKeyValue reads the real bucket, then runs after once before it returns the answer it
-// read: the answer of a claim read made before a concurrent claim landed, which reaches its caller
-// after that claim did. update, when it is set, stands in for the bucket's own Update.
 type afterGetKeyValue struct {
 	natsgo.KeyValue
 	leader bus.KeyValue
@@ -46,12 +43,7 @@ func (kv *afterGetKeyValue) Update(key string, value []byte, revision uint64) (u
 	return kv.KeyValue.Update(key, value, revision)
 }
 
-// A claim that wrote nothing takes the role's lane topic back off its session's interest record,
-// and it decides that on a read of the claim. One interest record serves every process of a
-// session, so another process of the same session can claim the role while that read is in flight:
-// the rollback must not leave the claim that stands without its topic. The first control is a
-// claim that wrote nothing with no winner, whose topic the rollback removes; the second is a winner
-// that landed before the rollback's read, which the rollback reads and leaves alone.
+// If this test fails because it is brittle, delete it.
 func TestAFailedClaimsRollbackKeepsTheTopicOfASameSessionClaimThatLandedMeanwhile(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []string{
@@ -68,7 +60,6 @@ func TestAFailedClaimsRollbackKeepsTheTopicOfASameSessionClaimThatLandedMeanwhil
 			if _, _, err := reg.SetRole(a, "machine", role, false); err != nil {
 				t.Fatal(err)
 			}
-			// b's claims change the role's holder, which waits for the clock to pass a's epoch.
 			passHolderEpoch(t, reg, role)
 			wrapped := &afterGetKeyValue{KeyValue: reg.roleKV.Legacy(), leader: reg.roleKV}
 			reg.roleKV = withTwin(wrapped, reg.roleKV)
@@ -110,9 +101,6 @@ func TestAFailedClaimsRollbackKeepsTheTopicOfASameSessionClaimThatLandedMeanwhil
 	}
 }
 
-// The same race on the other failure path: an outright claim whose write met a real conflict and
-// whose context then ended, while a claim of another process of the same session lands during the
-// rollback's read of the claim.
 func TestAContendedClaimsRollbackKeepsTheTopicOfASameSessionClaimThatLandedMeanwhile(t *testing.T) {
 	t.Parallel()
 	reg, _, _, _ := clockedColdRegistry(t)
@@ -122,7 +110,6 @@ func TestAContendedClaimsRollbackKeepsTheTopicOfASameSessionClaimThatLandedMeanw
 	if _, _, err := reg.SetRole(a, "machine", role, false); err != nil {
 		t.Fatal(err)
 	}
-	// b's claims change the role's holder, which waits for the clock to pass a's epoch.
 	passHolderEpoch(t, reg, role)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -131,8 +118,6 @@ func TestAContendedClaimsRollbackKeepsTheTopicOfASameSessionClaimThatLandedMeanw
 	conflicts := 0
 	wrapped.update = func(key string, value []byte, revision uint64) (uint64, error) {
 		wrapped.update = nil
-		// A real competing write moves the revision, so the claim's own update meets the
-		// server's conflict and not one this wrapper made.
 		if _, err := wrapped.KeyValue.Update(key, []byte(a), revision); err != nil {
 			t.Fatal(err)
 		}
@@ -163,13 +148,6 @@ func TestAContendedClaimsRollbackKeepsTheTopicOfASameSessionClaimThatLandedMeanw
 	}
 }
 
-// unstoredWinKeyValue is the role bucket whose next claim write first lands another claimant's
-// claim through win, so the write loses its compare-and-swap, and whose next leader read after that
-// loss answers before, the record both claimants read: the read a bucket of more than one copy can
-// answer at once after it refused a write while the write that beat it was still being replicated,
-// since its leader stores that write only once a quorum holds it
-// (testnats.Cluster.HoldReplicatingWrite). Every other call is the bucket's own; leader is the
-// bucket's handle, which every other leader read goes to.
 type unstoredWinKeyValue struct {
 	natsgo.KeyValue
 	leader    bus.KeyValue
@@ -183,9 +161,6 @@ func (kv *unstoredWinKeyValue) Update(key string, value []byte, revision uint64)
 	return kv.writing(func() (uint64, error) { return kv.KeyValue.Update(key, value, revision) })
 }
 
-// writing sends write, an update through this handle or its jetstream twin (unstoredWinJS), after
-// win has landed the other claim when it has not yet, and arms the stale read after a write that
-// failed.
 func (kv *unstoredWinKeyValue) writing(write func() (uint64, error)) (uint64, error) {
 	if win := kv.win; win != nil {
 		kv.win = nil
@@ -207,25 +182,16 @@ func (kv *unstoredWinKeyValue) NewestFromLeader(ctx context.Context, key string)
 	return kv.leader.NewestFromLeader(ctx, key)
 }
 
-// A soft claim that loses its write to another claimant is refused naming the claim that stands,
-// the one that beat it, even where its first read after the loss answers the record both read: a
-// bucket of more than one copy refuses a write while the write that won is still being replicated,
-// before its leader stores that write. The loser reads the claim from the leader until it holds a
-// record past the one its write was conditional on, so it never names the holder both claimants
-// took the role from - here a holder the loser itself stated it may supersede.
 func TestASoftClaimThatLosesToAWriteItsLeaderHasNotStoredNamesTheWinner(t *testing.T) {
 	t.Parallel()
 	reg, _, _, _ := clockedColdRegistry(t)
 	const role, seed, winner, loser = "soft-unstored-win", "ses_unstored_seed", "ses_unstored_winner", "ses_unstored_loser"
-	// A claim merges its lane topic only into a row its claimant registered, so without these rows
-	// the loser's topic check below would hold whatever the claim did.
 	for _, session := range []string{seed, winner, loser} {
 		registerBeforeClaim(t, reg, session, "machine")
 	}
 	if _, _, err := reg.SetRole(seed, "machine", role, false); err != nil {
 		t.Fatal(err)
 	}
-	// Both claims change the role's holder, which waits for the clock to pass the seed's epoch.
 	passHolderEpoch(t, reg, role)
 	before, err := reg.roleKV.NewestFromLeader(context.Background(), role)
 	if err != nil {
