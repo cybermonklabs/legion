@@ -703,15 +703,21 @@ func (n *Names) deleteOnce(ctx context.Context, logical string, listed *jetstrea
 		deletion.Floor = sel.Record.Start - 1
 	}
 	if deletion.Deleted, err = n.cfg.Server.Delete(ctx, current); err != nil {
-		if settled.Deleted && !deletion.Deleted {
-			return settled, stepError(logical, OperationDelete, current, err)
-		}
-		return deletion, stepError(logical, OperationDelete, current, err)
+		return orSettled(deletion, settled), stepError(logical, OperationDelete, current, err)
 	}
 	if _, err := n.clearDeleted(ctx, sel); err != nil {
-		return deletion, err
+		return orSettled(deletion, settled), err
 	}
-	return deletion, nil
+	return orSettled(deletion, settled), nil
+}
+
+// orSettled answers a round's own deletion, or, where the server deleted nothing in it, the open
+// delete its Step 0 finished, which no later round can read again.
+func orSettled(own, settled Deletion) Deletion {
+	if settled.Deleted && !own.Deleted {
+		return settled
+	}
+	return own
 }
 
 func (n *Names) RecordLastFloor(ctx context.Context, logical, name string, floor uint64, streamID string) error {
