@@ -191,8 +191,6 @@ func TestPodUpdateTheArchitectAsksForNamesTheArchitectInItsReasons(t *testing.T)
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleArchitect), readyWorker(claim.RoleImplementer))
 	architect := rig.claimOf(claim.RoleArchitect).Token
 
-	// The HTTP precheck is not the grant to open a round. Model a post that reached the
-	// supervisor carrying an architect token that the current owner walk no longer selects.
 	stale := mustClaimToken(t, "LEGION-991", claim.RoleArchitect)
 	answer, err := rig.s.requestPodUpdate(rig.ctx, podUpdateIssue, stale)
 	var denied *record.ArchitectActRefused

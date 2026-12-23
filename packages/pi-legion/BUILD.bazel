@@ -586,8 +586,6 @@ filegroup(
     visibility = ["//packages/claude-envoy:__pkg__"],
 )
 
-# The manifests, community tarballs and packaged agent trees community-packages.test.ts reads,
-# besides its sources.
 filegroup(
     name = "reads_pi_shared_community",
     srcs = ["package.json"] + glob(
@@ -600,8 +598,6 @@ filegroup(
     visibility = ["//packages/pi-shared:__pkg__"],
 )
 
-# The file: tarballs the manifest installs (README.md, "The community packages"), which
-# //:bun_install_inputs holds.
 filegroup(
     name = "community_tarballs",
     srcs = glob([

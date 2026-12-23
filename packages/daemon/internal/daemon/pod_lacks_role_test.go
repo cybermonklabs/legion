@@ -459,9 +459,6 @@ func (r *lacksRoleRig) wantStartWaits(row int64) {
 	}
 }
 
-// podWaitNotices is each pod-wait-held notice queued for the rig's issue's architect, whichever
-// path told it: an update round's keep, the start's fence or the idle release. It holds the daemon
-// to queuing no controller notice of the kind: the project's controller is no relay of a wait.
 func (r *lacksRoleRig) podWaitNotices() []record.Notice {
 	r.t.Helper()
 	var controller int
@@ -496,7 +493,6 @@ func (r *lacksRoleRig) podWaitNotices() []record.Notice {
 	return notices
 }
 
-// wantToldOnce holds the architect's notices of the rig's issue to one pod-wait-held notice, of
 // the checker, naming the checker, the issue and the pod.
 func (r *lacksRoleRig) wantToldOnce(what string) {
 	r.t.Helper()
@@ -514,7 +510,6 @@ func (r *lacksRoleRig) wantToldOnce(what string) {
 	}
 }
 
-// awaitTold waits, for lacksRoleBound of sweeps, for the architect to be told of the checker's
 // wait on the rig's pod, which no round ends while what holds the round back stands, and
 // otherwise fails the test with where the checker's and the implementer's claims stand (standing).
 func (r *lacksRoleRig) awaitTold(what string) {
@@ -526,8 +521,6 @@ func (r *lacksRoleRig) awaitTold(what string) {
 	}
 }
 
-// wantToldNothing holds the architect, and the controller, to no pod-wait-held notice of the rig's
-// issue.
 func (r *lacksRoleRig) wantToldNothing(what string) {
 	r.t.Helper()
 	if notices := r.podWaitNotices(); len(notices) != 0 {

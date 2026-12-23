@@ -16,14 +16,6 @@ import { withinBudget } from "@legion/pi-shared/daemon-client";
  * The controller's re-read: after each compaction and each restart, the first model request of
  * the controller's main loop carries its job and its open records, read from Dispatch again.
  *
- * Dispatch issues are the controller's durable work list. Each request of a person goes on one
- * issue of the controller's project before the controller starts work on it: an issue filed for
- * new work, or the existing issue the request is about (the controller's role text, "Workflow"
- * step 2). The controller puts the label `REQUEST_LABEL` on that issue, and closes the record by
- * closing an issue filed for it or by taking the label off an existing issue. This module reads
- * those labelled issues, their asks, and the records closed since the last read: it keeps no work
- * list of its own, writes nothing to Dispatch, and reads the records afresh at each re-read. Its
- * subset is not the complete issue board.
  *
  * How it finds them, and why. Dispatch's issue list filters by project and label on the server
  * (`GET /api/v1/issues?project=&label=&open=true`, and `&closed_since=` for the issues closed since
@@ -55,7 +47,6 @@ import { withinBudget } from "@legion/pi-shared/daemon-client";
  * whether it resumes the session or starts a new one, reads them again at its first request.
  */
 
-/** The existing issue label used by this read-only projection. */
 export const REQUEST_LABEL = "person-request";
 
 /** The custom entry recording one re-read message a request carried: `{ after, text, readAt }`,

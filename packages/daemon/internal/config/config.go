@@ -532,7 +532,6 @@ var tossedKeys = map[string]string{
 // warnedKeys are the settings that no longer exist and that a file may carry all the same, mapped
 // to why setting one changes nothing and what to do instead. The daemon accepts the key, reads no
 // value from it, and warns: the reviewer's rule for this loader is that a refusal must close a
-// vulnerability, and a key nothing reads closes none, so refusing a boot over it would stop a
 // deployment for a word in a file. The refusal this key would otherwise carry is the warning's
 // own text (Config.Warnings, readKeys), which boot logs and `legion config check`
 // prints, so the operator reads what the refusal would have said and the daemon runs.

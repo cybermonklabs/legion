@@ -1,10 +1,5 @@
 package daemon
 
-// Who is told of an update round a hold keeps past its bound (tellUpdateStalled): the issue's
-// architect, whichever holder holds the round, and the controller's role topic gets nothing. The
-// test drives the rig's real sweep to the round's bound, then runs the rows it wrote through the
-// outbox's own executors, so what it reads is the topic each notice was published on.
-
 import (
 	"encoding/json"
 	"maps"
@@ -50,8 +45,6 @@ func heldRoundRig(t *testing.T, suspendedBy supervise.SuspendSource) *podUpdateR
 // own executors, each row leased as the outbox leases it: a notice is routed by the owner walk
 // over the rig's machines (deliverNotice), and a controller notice is published to the
 // controller's role topic (controllerNotice), whose live holder is the project's registered
-// controller session, so a notice sent there would be seen. It answers the update-stalled notices
-// published, by topic.
 func (r *podUpdateRig) stallDelivery() map[string][]record.Notice {
 	r.t.Helper()
 	registerProjectControllerAs(r.t, r.pool.Config().ConnString(), podUpdateProject, "ses_controller")
@@ -101,8 +94,7 @@ func TestPodUpdateTellsTheArchitectAloneOfTheControllersOrTheOperatorsHold(t *te
 	for _, tc := range []struct {
 		by    supervise.SuspendSource
 		words string
-		// lift is what the notice tells the architect to do to have the hold lifted.
-		lift string
+		lift  string
 	}{
 		{by: supervise.SuspendedByOperator, words: "An operator suspended " + implementer + " (suspended). Only the operator can resume it.",
 			lift: "To have this lifted, ask a person."},

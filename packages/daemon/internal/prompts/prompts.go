@@ -18,7 +18,6 @@ import (
 )
 
 // roleParts are the role prompt parts, Markdown files under roles/. No line is in two parts: a
-// role's text is the parts its composition joins, in order.
 //
 //go:embed roles/*.md
 var roleParts embed.FS
@@ -210,10 +209,6 @@ func syncPrompt(path string, body []byte) error {
 	return nil
 }
 
-// assemblePrompts writes the text of every composition a Composer method gives, its parts joined
-// whole (joinParts), at the path that method returns for those parts (composedPath). Each method
-// builds its parts with the functions this one calls, so every path a method returns names a file
-// written here.
 func (c *Composer) assemblePrompts(source map[string][]byte) error {
 	every := [][]string{replacedParts()}
 	for _, role := range ComposedRoles() {
@@ -244,9 +239,6 @@ func (c *Composer) composed(parts []string) Parts {
 	return Parts{RolePromptPaths: []string{c.composedPath(parts)}}
 }
 
-// joinParts is the text of a composition: each of its parts' files whole, in the order of parts,
-// with one newline between two of them. Every part ends with one newline, so two parts meet at one
-// blank line. No heading of a part is read.
 func joinParts(parts []string, source map[string][]byte) []byte {
 	texts := make([][]byte, len(parts))
 	for i, part := range parts {
@@ -325,10 +317,6 @@ var compositions = map[claim.Role]func(isRoot bool) []string{
 	claim.RoleMerger:      ownPart(claim.RoleMerger),
 }
 
-// issueParts are the parts every role in an issue joins after its own: pod guidance, then shared
-// guidance. They hold the role's task rules, its handoff and its `legion` operations, so they are
-// what a launch keeps of Legion's text where its repository's role file replaces the role's own
-// parts (ComposeReplaced).
 var issueParts = []string{podPart, commonPart}
 
 func ownPart(role claim.Role) func(bool) []string {
@@ -372,9 +360,6 @@ func composeParts(role claim.Role, isRoot bool) []string {
 	return slices.Concat(compositions[role](isRoot), issueParts)
 }
 
-// replacedParts is the parts ComposeReplaced joins and assemblePrompts writes. It stays a function
-// of its own because its one return line is what role-profile-tmux.sh's
-// replace-drops-the-shared-parts control rewrites (scripts/e2e/lib/role-profile-controls.sh).
 func replacedParts() []string {
 	return issueParts
 }

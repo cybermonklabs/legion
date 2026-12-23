@@ -131,11 +131,6 @@ func (r *idleWakeRig) checkerStartTried(issue idleRigIssue) bool {
 	return !untried
 }
 
-// countPodWaitHeld records every pod-wait-held notice the daemon queues from now on, to the
-// issue's architect or to the controller, as a row of a table of the test's own written by a
-// trigger on the outbox: the board lane publishes and deletes such a row as it comes due, so the
-// outbox itself cannot be counted. It answers how many it has recorded for the issue, and fails the
-// test on a controller notice of the kind: the project's controller is no relay of a wait.
 func (r *idleWakeRig) countPodWaitHeld(issue idleRigIssue) func() int {
 	r.t.Helper()
 	ctx := context.Background()

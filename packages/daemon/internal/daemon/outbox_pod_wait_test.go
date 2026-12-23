@@ -359,9 +359,6 @@ func seedKeyedPlanRole(t *testing.T, runner *outbox, issue record.Issue) {
 	}
 }
 
-// outboxPodWaitHeld are the reasons of the pod-wait-held notices to issue's architect that the
-// runner's pool holds. It holds the start's fence to queuing no controller notice of the kind: the
-// project's controller is no relay of a wait.
 func outboxPodWaitHeld(t *testing.T, runner *outbox, issue string) []string {
 	t.Helper()
 	var controller int
@@ -738,10 +735,6 @@ func TestAStartThatWaitsBehindAStandingDeclineIsToldOnce(t *testing.T) {
 	}
 }
 
-// refusePodWaitHeld has pool's database refuse every outbox row of a pod-wait-held notice, to the
-// architect or to the controller, as a store that fails the write does, until the func it answers
-// lifts the refusal. pool must be a database of the test's own (isolatedOutboxPool), since the
-// trigger stays on it.
 func refusePodWaitHeld(t *testing.T, pool *store.Pool) (lift func()) {
 	t.Helper()
 	ctx := context.Background()

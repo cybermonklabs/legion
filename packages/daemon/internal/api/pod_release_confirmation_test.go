@@ -25,8 +25,6 @@ import (
 )
 
 // The confirmation routes of an issue pod that no path can read (the workspace-release-confirmation
-// entry): the controller's or owning architect's under their grant, and the operator's under the
-// operator's bearer. Each uses the harness's store and the pod named by fake.Runtime.ScriptIssuePod.
 
 // podReleaseConfirmationRoute and operatorPodReleaseConfirmationRoute are the two confirmation
 // routes, and podReleaseRecordsRoute the read of an issue's records.
@@ -36,7 +34,6 @@ const (
 	podReleaseRecordsRoute              = "/legion/v1/issues/pod-release-records"
 )
 
-// newPodReleaseHarness serves confirmations against the harness's real store and scripted pods.
 func newPodReleaseHarness(t *testing.T) *harness {
 	t.Helper()
 	h := newHarness(t)
@@ -44,7 +41,6 @@ func newPodReleaseHarness(t *testing.T) *harness {
 	return h
 }
 
-// servePodReleases installs the confirmation routes backed by the harness's real store.
 func (h *harness) servePodReleases(issuePods runtime.IssuePodReader) {
 	h.serveWith(Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
@@ -56,7 +52,6 @@ func (h *harness) servePodReleases(issuePods runtime.IssuePodReader) {
 
 // declinePod records a decline of issue's pod pod by a left pod's close at at, of reason, as the
 // daemon's workspace check records one: a decline of a pod no path can read carries its observation
-// and the architect's notice the daemon writes for it, of kind workspace-no-reader.
 func declinePod(t *testing.T, h *harness, issue, pod, reason string, at time.Time) {
 	t.Helper()
 	decline := store.IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: reason, PodUID: pod}
@@ -403,7 +398,6 @@ func TestPodReleaseConfirmationTakesTheGrantOfTheArchitectThatOwnsTheIssue(t *te
 		len(records.Confirmations) != 1 || !records.Confirmations[0].UsedAt.IsZero() || records.Confirmations[0].UsedAct != "" {
 		t.Fatalf("the confirmation after refused use = %+v, %v; want one unused record", records.Confirmations, err)
 	}
-	// A tagged start is the shim replaying the running turn, not a new run.
 	clock.set(at.Add(2 * time.Minute))
 	if err := childMachine.Handle(ctx, supervise.StreamTurnStart{Claim: child.token, DeliveryID: "outbox:" + string(child.token)}); err != nil {
 		t.Fatalf("replay the architect's recording turn: %v", err)
@@ -422,8 +416,6 @@ func TestPodReleaseConfirmationTakesTheGrantOfTheArchitectThatOwnsTheIssue(t *te
 	}
 	checkUse("after a later turn", got.ID, false)
 
-	// A second untagged start can arrive with no preceding end frame. Once it ends, the
-	// confirmation from the preceding run must still be invalid.
 	clock.set(at.Add(4 * time.Minute))
 	if err := childMachine.Handle(ctx, supervise.StreamTurnStart{Claim: child.token}); err != nil {
 		t.Fatalf("start the turn for a new confirmation: %v", err)
@@ -461,8 +453,6 @@ func TestPodReleaseConfirmationRejectsAnArchitectWhoLostOwnershipAfterPrecheck(t
 	stopRoleInPod(t, h, issue, pod, at.Add(time.Minute))
 	var child liveClaim
 	h.servePodReleases(podReleaseIssuePodFunc(func(key string) (string, bool) {
-		// The route reaches the runtime only after the root passed its owner check. Start the
-		// child's own architect here, then end its turn so only ownership can refuse the write.
 		if child.token == "" {
 			child = newLiveClaimIn(t, h, tree, issue, claim.RoleArchitect)
 			machine, ok := h.supervisor.Machine(child.token)

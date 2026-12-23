@@ -311,7 +311,6 @@ const DaemonLine = z.looseObject({
   report: z.string().optional(),
 });
 const nonEmpty = z.string().min(1);
-/** The test handoff fields (`TestHandoff`), as the `handoff_complete` tool describes them. */
 const TEST_HANDOFF_KEYS = {
   head: z.string().regex(RECORD_HEAD),
   note: z.string().optional(),
@@ -319,9 +318,7 @@ const TEST_HANDOFF_KEYS = {
   failures: z.array(z.looseObject({ check: z.string(), evidence: z.string() })).optional(),
   failed: z.number().int().nonnegative().optional(),
 };
-/** The tester's handoff as `handoff_complete` describes it (the daemon accepts generic JSON):
- * `head`, the commit the tester tested, as 40 lower-case hexadecimal characters (`recordHead`);
- * `note`, whose length the score does not read; the verdict on the implementer's recorded
+/** `note`, whose length the score does not read; the verdict on the implementer's recorded
  * results; and the failures, each naming the check it is against, with their count. What the
  * tester ran is no part of the handoff: it is a result recorded against a `check` block of the
  * issue's Verification document (`dispatch result`), which Dispatch keeps; the pull request body

@@ -282,8 +282,6 @@ test.skipIf(skip)(
   DAEMON_PANE_GUARD_MS
 );
 
-// Addressing names the repository and default branch. Only architects see the available plan
-// roles, models and production check. Only a root architect sees the design gate.
 test.skipIf(skip)(
   "gives architects the plan roles, models and production check, with the design gate only at the root",
   () => {

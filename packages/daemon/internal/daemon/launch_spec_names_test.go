@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// launchSpecNamesList is the tmux runtime's committed inventory of names the daemon supplies in a
-// launch spec, read from this package's directory.
-// The operator-facing runtime.tmux table is in docs/deployment.md.
 const launchSpecNamesList = "../runtime/tmux/testdata/launch_spec_names.txt"
 
 // The tmux runtime's list of the names a launch spec carries is every name the daemon's builders

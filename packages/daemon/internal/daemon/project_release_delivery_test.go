@@ -414,7 +414,6 @@ func TestAMergeForwardMessageHeldThroughAProjectReleaseWaitsForTheBootsStart(t *
 	rig.publisher.setAbsent(topic)
 	rig.enqueue(t, ask)
 	id := noticeRowID(t, rig.pool)
-	// Read the row's key before delivery ends the row.
 	keyOf := publishKey(t, rig.pool, id)
 
 	rig.waits(t, "before the boot's start of the claim has run")

@@ -116,10 +116,6 @@ type PausePodHold struct {
 	// fields. A round can treat the hold as unused when all those claims await that round.
 	// Decline is the issue's decline on record (idle_release_declines, as the idle view reads it,
 	// with the newest confirmation of its pod) beside such a hold, and the zero pods.IdleDecline
-	// otherwise. Decline.LaunchWaitTold records that an update-stalled notice was queued for this
-	// pod. A recent keep with that notice or a no-reader decline can hold back another round;
-	// the caller also checks pause-stop coverage and whether consent can be used
-	// (internal/daemon's podHolds.keptForWaitingLaunch).
 	ClaimsOnlySince time.Time
 	ClaimsOnly      []claim.Token
 	Decline         pods.IdleDecline

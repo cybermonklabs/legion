@@ -725,10 +725,9 @@ func SuspendSessionNotHeld(token claim.Token, reason string) RequestSuspend {
 // only a daemon-placed suspension. The machine judges that restriction before the table because
 // a suspension held for a turn can stand over a claim that is not yet suspended.
 type RequestResume struct {
-	Claim     claim.Token
-	By        SuspendSource
-	Architect claim.Token
-	// AdmissionContext binds the architect's authorization check to the claim admission write.
+	Claim            claim.Token
+	By               SuspendSource
+	Architect        claim.Token
 	AdmissionContext func(context.Context) context.Context
 }
 
@@ -2993,16 +2992,6 @@ func (m *Machine) staleStep(s StreamToolStep) bool {
 	return !connected || s.ConnSequence < conn.Sequence()
 }
 
-// turnStartedWhileBusy is a turn starting in a claim that is already working. Where this daemon
-// read the open turn's start itself (Machine.turnStartRead), a new start that names no delivery is
-// a new run whose earlier run's end never reached the daemon. It writes the turn lines
-// (logRunInOpenTurn) and advances the turn fence without confirming a delivery. A start that
-// names a delivery is the shim's replay of the running turn's start, answering a send of its
-// task again (shimwire's Dedupe), and is no new run. A claim a restart restored in a turn makes
-// no write for the first start it reads, which may be the start an earlier daemon recorded;
-// a later untagged start then records a new run. Under a compaction this daemon took while a turn
-// ran, a new untagged start closes the earlier one's line the same way before its own start line.
-//
 // One is a claim recorded working from the agent's word (busyTurn, recordAgentTurn): the start is
 // the start of the turn the record stands for, the first frame of it this daemon reads. It is
 // decided and recorded as turnStarted decides and records a start (beginTurn): when the turn began
@@ -3085,11 +3074,6 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 // whose start this daemon read last, with no agent_end read between them: Oh My Pi went on from
 // that turn with no end on its RPC stream (a background job's wake, a queued follow-up), or the
 // end's frame never reached the daemon. The agent runs one turn at a time, so the earlier turn is
-// over. The claim stays working and keeps its step record and confirmed delivery. The log writes
-// the earlier turn's end line, naming what its start line named and marked as an end the daemon
-// did not read (endRead false), then this start's line. The new run confirmed no task, so neither
-// its start line nor its end line names a delivery (Machine.turnsDelivery).
-// Without these lines a turn the agent began while the daemon held
 // another open wrote no line at all, and a reader counting starts against ends read one turn as
 // long as several.
 func (m *Machine) logRunInOpenTurn() {
@@ -4103,8 +4087,6 @@ func reready(m *Machine, ctx context.Context, _ Event) error {
 	return finishReady(m, ctx)
 }
 
-// resume starts a suspended agent again in the session its claim records. Machine.handle has
-// already refused an architect's request where a suspension it cannot lift stands.
 func resume(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestResume)
 	by := request.By

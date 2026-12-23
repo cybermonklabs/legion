@@ -90,9 +90,6 @@ func controllerSuspendedImplementer(t *testing.T, h *harness) claim.Token {
 	return token
 }
 
-// daemonSuspendedImplementer is readyImplementer suspended by the daemon's release of its idle pod
-// (supervise.SuspendedByReleased): a suspension the daemon placed, which the architect that owns
-// the issue lifts.
 func daemonSuspendedImplementer(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	token := readyImplementer(t, h)
@@ -566,7 +563,6 @@ func TestAnArchitectsGrantIsRefusedAtEveryAgentDoorButTheResume(t *testing.T) {
 	}
 }
 
-// resumeRoute is the route of the resume, the one agent action an architect's grant opens.
 const resumeRoute = "/legion/v1/agents/resume"
 
 // The architect that owns an issue resumes a suspended agent of that issue with its own grant, so
@@ -637,8 +633,6 @@ func TestTheArchitectsResumeLiftsOnlyASuspensionTheDaemonPlaced(t *testing.T) {
 		t.Fatalf("the refused resume reached the runtime: %v", h.runtime.Methods()[calls:])
 	}
 
-	// The control, on the same issue in a harness of its own: a suspension the daemon's idle
-	// release placed is lifted by the same architect's resume.
 	lifted := freshSessionHarness(t, &phaseRestarter{})
 	owner := treeArchitect(t, lifted)
 	daemonSuspendedImplementer(t, lifted)
@@ -659,8 +653,6 @@ func TestTheArchitectsResumeRefusesANewerHold(t *testing.T) {
 			var stored, current supervise.Claim
 			var calls int
 			race.token = token
-			// startUnderWay checks whether the daemon is stopping after the route builds
-			// the event and before it posts it. Land the new hold between those acts.
 			race.startTurn = func() error {
 				if c := m.View().Claim; c.State != supervise.StateSuspended || c.SuspendedBy != supervise.SuspendedByReleased {
 					t.Fatalf("before the newer suspension the claim is %s suspended by %q, want the daemon's release", c.State, c.SuspendedBy)
@@ -716,8 +708,6 @@ func TestTheArchitectsResumeRefusesAnOwnerThatChangedAfterPrecheck(t *testing.T)
 	var stored, current supervise.Claim
 	var calls int
 	race.startTurn = func() error {
-		// The route has already accepted the root's grant. Only the owner changes here:
-		// the child architect becomes live, but the worker's step and daemon hold stay.
 		child = newLiveClaimIn(t, h, "LEGION-208", issue, claim.RoleArchitect)
 		worker := m.View().Claim
 		if worker.State != supervise.StateSuspended || worker.SuspendedBy != supervise.SuspendedByReleased {

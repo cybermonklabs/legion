@@ -77,9 +77,6 @@ type variantInstructions struct {
 // compiles (compilePrivateNameRules), the daemon's own NATS credential (natsauth.DaemonCredential:
 // its service token's file, else its own nkey seed, else the pane seed, with their refusals), the
 // instructions file, the owners' plan guidance file, every declared variant's instructions file,
-// the file of every hook that reads its words from one (`hooks[].prompt_file`), the Dispatch
-// bearer's file, or under dispatch_token_broker the transition token's file where the configuration
-// names one, and the runtime's own reads (readTmux, readSandbox).
 // hostOMP is whether boot runs the host's Oh My Pi, false only for a test that replaced the
 // runtime, and host the steps readTmux asks this host about the pane user through
 // (paneUserHost): thisHost everywhere but a boot's test, which stands in for them

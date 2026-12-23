@@ -17,12 +17,6 @@ import (
 )
 
 // This file is the record of an issue pod that no path can read: the observation of that read and
-// of its notice to the owning architect, which the decline writes (IdleReleaseDecline.NoReader,
-// recordNoReader); the delivery record each notice writes when its row ends (EndNoReaderNoticeTx),
-// the architect's and a controller's copy that an earlier release queued; a person's confirmation
-// that the pod's workspace may go (ConfirmPodRelease); the read and the use of a confirmation at an
-// act's decision (PodReleaseConfirmationNow, UsePodReleaseConfirmation); and the read of an issue's
-// records (WorkspaceReleaseRecords) and of every issue's of a project
 // (WorkspaceReleaseRecordsOfProjectTx). Migration 20261207034849_workspace_no_reader made the two
 // tables. Nothing deletes a row: the records outlive the decline and the pod.
 
@@ -45,9 +39,7 @@ func (a PodReleaseAct) valid() bool {
 	return a == PodReleaseIdleRelease || a == PodReleaseLeftPodClose || a == PodReleaseUpdateRound
 }
 
-// workspaceNoReaderKind is the kind of the notice of a pod no path can read,
 // record.WorkspaceNoReaderNotice, which this package cannot import (record's own tests import it).
-// TestNoReaderObservationQueuesTheArchitectsNoticeAlone holds the two to one spelling.
 const workspaceNoReaderKind = "workspace-no-reader"
 
 // WorkspaceNoReader is what a decline of a pod no path can read (pods.DeclineWorkspaceNoReader)
@@ -92,31 +84,6 @@ func noReaderNoticeRow(row IdleReleaseRow, kind string) error {
 }
 
 // recordNoReader writes the observation of decline, a decline of a pod no path can read
-// (IdleReleaseDecline.NoReader), with its architect's notice row, in the decline's transaction
-// under the project barrier (recordDecline's callers), and answers whether it queued the notice.
-// It inserts the observation only if none stands for the issue's pod (decline.PodUID). The barrier
-// orders competing declines of that pod; the primary key also refuses a duplicate, rolling back
-// the notice with it. A new observation does not name a controller row (controller_outbox_id is
-// null); only observations from earlier releases can name one.
-//
-// A later read of a pod an observation names records itself on that observation as the pod's last
-// read: its moment (last_read_at, decline.At) and its evidence (last_evidence), as the first read's
-// are stored. A reader of the records can so tell that a read after a start of a role or a
-// confirmation found no reader again, which neither the pod's hold nor the notice says. A read that
-// began before the first read or the last read on record leaves the observation as it is: it is no
-// read after either.
-//
-// Such a later read queues the architect's notice again, and answers true, where the evidence it
-// found is not the evidence the last queued notice carried: the pod shows the architect something
-// it was not told, such as a role shim that now refuses the read where none was asked before. Every
-// read that changes the newest evidence on record (its last read's, else its first read's) queues
-// a notice, so that newest evidence is what the last queued notice carried, and the comparison
-// needs no record of its own. That holds while the notice before it still waits too: its row carries
-// the words of the read before, and a read whose evidence came in that window must reach the
-// architect as well. The observation then names the new row and forgets how the one before it ended,
-// so the record holds the newest telling and its end (EndNoReaderNoticeTx); the end of a row it no
-// longer names writes nothing on it. A later read that finds the evidence the last notice carried
-// queues nothing: the architect was told what it says.
 func recordNoReader(ctx context.Context, tx pgx.Tx, project, issue string, decline IdleReleaseDecline) (bool, error) {
 	read := decline.NoReader
 	evidence := read.Evidence
@@ -161,10 +128,6 @@ func recordNoReader(ctx context.Context, tx pgx.Tx, project, issue string, decli
 	return true, nil
 }
 
-// observedPod is whether an observation of issue's pod pod stands, as tx reads it under the row's
-// lock, with the evidence the last notice it queued carried: the newest evidence it holds, its last
-// read's, else its first read's (recordNoReader). A pod no observation names answers false and no
-// evidence.
 func observedPod(ctx context.Context, tx pgx.Tx, project, issue, pod string) (bool, []string, error) {
 	var evidence, last []string
 	err := tx.QueryRow(ctx, `select evidence, last_evidence from workspace_no_reader_observations
@@ -271,18 +234,14 @@ const PodReleaseByArchitect PauseActorKind = "architect"
 // and Source, the person and the reference to their consent. An operator who omits ConfirmedBy is
 // recorded as `operator`. Every caller supplies Reason.
 type PodReleaseRequest struct {
-	Issue       string
-	PodUID      string
-	By          PauseActor
-	ConfirmedBy string
-	Source      string
-	Reason      string
-	// Architect is the claim from the architect's redeemed grant, never from the request body.
-	Architect claim.Token
-	// CheckOwner authorizes an architect in the transaction that records the confirmation.
-	CheckOwner func(context.Context, pgx.Tx) error
-	// OutOfWorkflow is the workflow's status rule (record.OutOfWorkflow).
-	// When nil, a recorded stop covering the pod always warns.
+	Issue         string
+	PodUID        string
+	By            PauseActor
+	ConfirmedBy   string
+	Source        string
+	Reason        string
+	Architect     claim.Token
+	CheckOwner    func(context.Context, pgx.Tx) error
 	OutOfWorkflow func(status string) bool
 }
 
@@ -508,15 +467,6 @@ func pauseStopWarningTx(ctx context.Context, tx pgx.Tx, project string, request 
 	return true, nil
 }
 
-// confirmationClaims is ConfirmPodRelease's one read of the claims of issue $2 of project $1. It
-// lists each blocking turn (claimInTurn) with a process (locator), as `<token> (<state>)`, "" for
-// none. Only the working architect claim $3 in caller session $4 with a recorded open turn is
-// omitted. It also reads the fence, the newest start row (0 for none) and turn start (null for
-// none) of every claim of the issue, whatever its state, including the caller. A turn counts only
-// where its claim records a process. A claim with none, such as a launch waiting for the update
-// round over this pod, cannot write to the disk now. Launching a process advances the start row
-// past the fence, which ends the confirmation's authority (pods.ReleaseConfirmation.Holds).
-// An act reads that fence again at its decision (PodReleaseConfirmationNow,
 // UsePodReleaseConfirmation).
 const confirmationClaims = `select coalesce(string_agg(token || ' (' || state || ')', ', ' order by token)
 		filter (where locator is not null and ` + claimInTurn + `
@@ -595,10 +545,6 @@ func (s *Store) UsePodReleaseConfirmation(ctx context.Context, project, issue, p
 }
 
 // confirmationHolds is whether confirmed holds over pod against the claims and the decline of
-// issue as tx reads them: no process is in a turn, and the fence (pods.ReleaseConfirmation.Holds)
-// has not been overtaken by a start row or turn start of any claim of the issue, whatever its
-// state, since a start or a turn can change the workspace. The decline must name no work of pod
-// (declinedWorkTx), as pods.IdleDecline.Confirmed also requires.
 func confirmationHolds(ctx context.Context, tx pgx.Tx, project, issue, pod string, confirmed PodReleaseConfirmation) (bool, error) {
 	rows, err := tx.Query(ctx, `select last_start_row, last_turn_start, state, locator is not null from claims where project = $1 and issue = $2`, project, issue)
 	if err != nil {

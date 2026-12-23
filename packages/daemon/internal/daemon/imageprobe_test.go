@@ -690,7 +690,6 @@ func TestTheImageProbesBootRunMakesOnlyThePluginLoadProbe(t *testing.T) {
 		// plugin's manifest.
 		claude, legion string
 		bootRun        bool
-		// prompt is the role prompt roles/planner.md, whose references ProbeImage is given; an
 		// empty one names nothing.
 		prompt string
 		// calls are the probes the stand-in ran, in order; refusal the texts the error holds, nil

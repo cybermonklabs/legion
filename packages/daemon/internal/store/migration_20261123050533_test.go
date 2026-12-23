@@ -22,8 +22,6 @@ const toldPodVersion = 20261125023041
 // back after podReplacementHoldVersion's and before toldPodVersion's.
 const podReplacementsVersion = 20261125023100
 
-// podReplacementHoldVersion adds pod_replacements.pause_hold_id. Its way back is the third of
-// the six selected blocks this test runs, after workspaceNoReaderVersion's and before
 // podReplacementsVersion's.
 const podReplacementHoldVersion = 20261129151407
 
@@ -128,13 +126,6 @@ func TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace(t *testing.T) {
 	t.Logf("the migration dropped workspace_bundles with its row and made idle_release_declines")
 
 	// Run only these higher-stamped ways back before keepsNoWorkspaceVersion's, newest first: the
-	// observation that names no controller row and the architect's confirmation
-	// (podNoticesToArchitectVersion), the reason and the records of a pod no path can read, the
-	// replacement pause hold, the replacement records, then the decline's told pod. This is a
-	// selective fixture, not the guide's full release rollback. Their version rows go, so the roll
-	// forward recreates the tables and columns; all other migration versions remain recorded. The
-	// first changes the tables the second drops: without it, its version stays recorded, and the
-	// roll forward makes those tables again without its change. The second writes the reason check of
 	// idle_release_declines again, which keepsNoWorkspaceVersion's way back then drops with the
 	// table.
 	exec(wayBackOf(t, podNoticesToArchitectVersion, podNoticesToArchitectRelease))

@@ -2022,10 +2022,6 @@ func outboxRowOf(t *testing.T, pool *store.Pool, id int64) (record.OutboxRow, bo
 	return row, true
 }
 
-// publishKey reads outbox row id before it runs, since its run can end it, and answers the dedupe
-// key its publish goes out under: an update ask's claim-qualified key (record.UpdateAskKey),
-// the merger fixtures' keys for messages with their contract (heldKey), a copied notice's
-// publish key (record.Notice.PublishKey), or the row's own timed key (record.OutboxPublishKey).
 func publishKey(t *testing.T, pool *store.Pool, id int64) func(message string) string {
 	t.Helper()
 	var keyed int64
@@ -2268,10 +2264,6 @@ func queueUpdateAsk(t *testing.T, listener *listenerStandIn) (*outbox, int64, st
 	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(tester)
 }
 
-// queueNoReaderNotice queues the architect's notice of LEGION-1's pod pod-a, a read that no path
-// can make, with the store's record of that read, as notice_exceptions_no_reader_test.go's rig
-// records it (newNoReaderReholdRig), and answers the rig's runner, the id of the architect's row and
-// the architect's topic.
 func queueNoReaderNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
 	rig := newNoReaderReholdRig(t, false, listener.publisher)
@@ -2297,11 +2289,6 @@ func queueNoReaderNoticeCopy(t *testing.T, listener *listenerStandIn) (*outbox, 
 	return rig.runner, id, architectTopic(t, "LEGION-1")
 }
 
-// queueNoReaderControllerNotice is queueNoReaderNotice with a controller's copy of the notice as an
-// earlier release queued it beside the architect's row (the rig's earlierControllerCopy), the
-// project's controller registered as ses_controller and that session the live holder of the
-// controller's role at the listener, so the controller's row publishes (controllerHolds). It
-// answers the rig's runner, the id of the controller's row and the controller's role topic.
 func queueNoReaderControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
 	rig := newNoReaderReholdRig(t, false, listener.publisher)

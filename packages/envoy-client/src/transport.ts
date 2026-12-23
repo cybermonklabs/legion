@@ -326,10 +326,6 @@ export type SubscribeInput = {
   readonly clientInstanceID?: string;
   readonly plugin: { readonly name: string; readonly version: string };
   readonly place?: TmuxPlace;
-  /**
-   * Topics followed only for a role. An empty list tells the listener that all topics are the
-   * session's own; omission keeps its behavior for older clients.
-   */
   readonly roleTopics?: readonly string[];
 };
 
@@ -374,7 +370,6 @@ export function expandSubscriptionTopics(
   return [...expanded];
 }
 
-// An expanded role wildcard's base can also be a topic the session follows for itself.
 function roleWireTopics(input: SubscribeInput): readonly string[] {
   const roleTopics = new Set(input.roleTopics);
   const own = new Set(

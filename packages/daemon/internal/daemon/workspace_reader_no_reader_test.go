@@ -25,10 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// noticeRecipients has rig deliver the notice of a pod no path can read: its tree root's architect
-// holds its role (created where noRoleRig has not made it already), and the project's controller is
-// registered and holds its role at the listener the runner publishes to, which it answers and which
-// records every publish, so a notice to the controller would be delivered and seen.
 func noticeRecipients(t *testing.T, rig *idleRig) *outboxPublisher {
 	t.Helper()
 	publisher := &outboxPublisher{}
@@ -56,10 +52,6 @@ func noReaderPublishes(published []outboxPublish, topic string) []record.Notice 
 	return notices
 }
 
-// wantToldTheArchitectOnce holds the workspace-no-reader notices published to one to the issue's
-// owning architect, naming the issue, the pod and the act, and none to the controller, whose role
-// the listener holds; and the records of the read to one, whose architect's notice is delivered and
-// which names no controller row.
 func wantToldTheArchitectOnce(t *testing.T, published []outboxPublish, tree, issue, pod string, act store.PodReleaseAct,
 	observed []store.NoReaderObservation) {
 	t.Helper()
@@ -124,7 +116,6 @@ func noReaderRows(t *testing.T, pool *store.Pool, issue string) int {
 // noReaderToldOnceOverPasses runs an act of rig over a pod no path can read, whose role shim
 // refused the read (readsNoReader), through pass (a pass of its rule and a drain), and holds it to
 // "told once, read on no timer": the first pass keeps the pod, records the read and delivers one
-// notice to the architect and none to the controller; passes
 // past pods.DeclineUnreadRetry with no turn and no start read nothing, queue no row and write
 // neither the decline nor another hold streak; and a turn, then a restarted daemon after another
 // turn, read the pod again and tell nobody, and delete nothing.
@@ -442,8 +433,6 @@ func TestANoReaderDeclineRecordsItsEvidenceBounded(t *testing.T) {
 }
 
 // noReaderNoticesTold is the one workspace-no-reader notice published to the architect of rig's
-// tree, through publisher, and it holds the project's controller to none: the architect alone is
-// told of a pod no path can read.
 func noReaderNoticesTold(t *testing.T, rig *idleRig, publisher *outboxPublisher) []record.Notice {
 	t.Helper()
 	published := publisher.publishes()

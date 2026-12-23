@@ -47,8 +47,6 @@ func newPodReleaseCommandDaemon(t *testing.T) *pauseCommandDaemon {
 }
 
 // declineUnreadablePod records, as the daemon's close of a left pod records it, that no path of
-// podReleaseIssue's pod pod could read its workspace at at: the decline, its observation and the
-// architect's notice of kind workspace-no-reader.
 func declineUnreadablePod(t *testing.T, st *store.Store, pod string, at time.Time) {
 	t.Helper()
 	words := "The daemon keeps the pod " + pod + " of " + podReleaseIssue + ". No path of the pod can read its workspace."

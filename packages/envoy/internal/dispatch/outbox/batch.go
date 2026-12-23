@@ -945,9 +945,6 @@ const standInPayloadFieldBytes = 256
 //     with the document's name, not with the comment's body: a new document's slug may run to
 //     maxNewArtifactKeyBytes (api/artifacts.go) and an older one's has no bound.
 //   - named_targets, on an ask.answered, is each agent and role the answer's text names: the
-//     outbox sends the answer to each of them (addAnswerParties), so a reader learns from it whom
-//     the answer is addressed to. It grows by one route with each party the text names, not with
-//     the answer's text, and eight session routes are already past standInPayloadFieldBytes.
 var standInWholeFields = map[string]bool{
 	"ask_sessions": true, "project_key": true, "artifact_slug": true, "named_targets": true,
 }

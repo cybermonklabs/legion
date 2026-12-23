@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// partSections are the headings each stand-in part holds (syntheticParts): the headings the role
-// files hold, which no composition reads.
 var partSections = []string{"Principles", "Workflow", "Working with Legion"}
 
 // composeRow is the parts Compose joins for a role, in the order its text joins them.
@@ -25,7 +23,6 @@ type composeRow struct {
 
 // composeRows are the texts Compose makes: each role's own parts, then the parts of a role in an
 // issue, the pod part and the common part. An architect, an owner, opens with the architect's part,
-// then the part for its place in the tree.
 var composeRows = []composeRow{
 	{"architect of a root", claim.RoleArchitect, true, []string{"architect.md", "architect-root.md", "pod.md", "common.md"}},
 	{"architect of a child", claim.RoleArchitect, false, []string{"architect.md", "architect-child.md", "pod.md", "common.md"}},
@@ -68,9 +65,6 @@ var controllerRows = []struct {
 // syntheticParts stands in for each embedded role prompt part, under its name: the part's title,
 // then each of partSections under a heading, holding one line that names the part and the section.
 // The pod part and the common part head their sections one level down, as the embedded ones do. The
-// stand-ins hold none of Legion's words, so a test of a composition reads which parts it joins and
-// in what order, and nothing of what a part says; and they hold headings, so a composition that
-// read one and moved a line fails.
 func syntheticParts(t *testing.T) map[string][]byte {
 	t.Helper()
 	source := make(map[string][]byte)
@@ -104,9 +98,6 @@ func syntheticComposer(t *testing.T) (*Composer, map[string][]byte) {
 	return composer, source
 }
 
-// checkJoins fails t unless paths names one text, made from source (syntheticParts), that is each of
-// parts whole, in the order of parts, with one blank line between two of them and one newline at
-// its end.
 func checkJoins(t *testing.T, source map[string][]byte, paths []string, err error, parts []string) {
 	t.Helper()
 	if err != nil || len(paths) != 1 {

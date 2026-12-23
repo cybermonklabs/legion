@@ -35,7 +35,6 @@ describe("the skills this plugin ships and the prepack manifest contract", () =>
     // is absent and `legion.skills` tells the daemon's boot gate where the shipped skills are.
     expect(manifest.omp?.skills).toBeUndefined();
     expect(manifest.legion?.skills).toEqual(["dist/skills"]);
-    // The release workflow rewrites `omp.extensions` to the packed bundle path right
     // before packing; `legion.skills` ships as committed, so it must already be the `dist/` path
     // a packed tarball actually contains, in both source and released manifests.
     expect(manifest.omp?.extensions?.every((entry) => entry.startsWith("extensions/"))).toBe(true);
@@ -105,8 +104,6 @@ describe("the e2e pack (scripts/e2e/lib/pack-plugin.sh)", () => {
     expect(listing.stdout.toString().split("\n")).toContain("package/agents/deep-worker.md");
     expect({ bytes: readFileSync(file, "utf8"), ctime: statSync(file).ctimeMs }).toEqual(before);
 
-    // A checkout-local dependency archive is not available to a consumer. Install the
-    // same tarball outside the workspace with an empty cache and no registry fallback.
     const consumer = path.join(work, "consumer");
     mkdirSync(consumer);
     writeFileSync(

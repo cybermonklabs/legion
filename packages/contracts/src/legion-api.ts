@@ -1146,16 +1146,11 @@ const legionNoReaderNotice = z.object({
  * that read it (`idle_release`, `left_pod_close` or `update_round`), the reader evidence, when the
  * read began, the newest later read of the same pod that found no reader again (`lastReadAt` and
  * `lastEvidence`, absent until a second read of the pod found no reader) and the record of the
- * architect's notice and of the controller's, which is absent where the observation names no
- * controller row (daemon API entry architect-pod-acts); and each person's
  * confirmation that the pod's workspace may go, newest first, with who recorded it (`caller`, the
- * controller or the architect that owns the issue, each with its session, or the operator), the
- * person, the reference to that person's word,
  * why, when the daemon took it, the fence it was taken at (the newest start row and turn start of
  * the issue's claims) and the last act it let through (`usedAt`, `usedAct`), recorded at that act's
  * decision: they do not say that the act took the pod. The records outlive the pod. Each
  * word is a string and not an enum, and the reader takes every member as optional, since no plugin
- * code reads them (LEGION_ANSWER_READS): confirm_pod_release and the controller's read_state hand
  * them to the agent whole. */
 const legionPodReleaseRecords = z.object({
   observations: z
@@ -3213,14 +3208,7 @@ const legionDeliveryView = z.object({
 
 /** Who a suspension is held for (`supervise.SuspendedBy`). `unknown` is a suspension recorded
  * before migration 0038; `released` is one whose idle issue pod the daemon released, which keeps
- * the claim's phase and its pending task until the next wake for its role; `project_release` is
- * one the project release makes when it stops the claim and deletes its pod. It keeps the same
- * phase and pending task for the daemon's next boot. An `operator` and a `controller` suspension
- * hold against the daemon's rules, ranked in that order: the controller's `resume_agent` lifts its
- * own and never the operator's (the agent-actions contract). The owning architect's `resume_agent`
- * lifts only the daemon's own, root-exit and idle-pod suspensions (the architect-pod-acts
- * contract). The operator's claim routes serve every source, subject to the project-release hold
- * on starts. */
+ * the claim's phase and its pending task until the next wake for its role; `project_release` is */
 const legionSuspendedBy = z.enum([
   "unknown",
   "operator",
@@ -3241,8 +3229,6 @@ const legionSuspendedBy = z.enum([
  * a retry the claim's machine ran; and still `failed` or `retired` after a retry of a phase worker
  * whose start its issue's phase queued. `suspendedBy` (while the claim is suspended) and
  * `suspensionHeldBy` (while one is held) say who holds the suspension: `controller` for the
- * controller's own, which the controller's `resume_agent` and the operator's resume lift;
- * and `operator` for the operator's, which only the operator lifts. These
  * routes are the one session-facing surface that names a suspender, since no plugin below
  * the agent-actions contract calls them; the state does not ("no session-facing response carries suspendedBy"
  * in legion-api.test.ts). The `legion` tool hands the answer to its agent whole, which is no
@@ -3265,46 +3251,25 @@ export const LegionAgentActionResponse = z.object({
   phaseNotRestarted: z.string().optional(),
 });
 
-/** `api.PodUpdateRequest`, the project's controller, or the architect that owns the issue, asking
- * the daemon to replace the pod one issue of its project runs in (`POST /legion/v1/issues/pod-update`,
- * the agent-actions contract): its grant and the
- * issue. The daemon opens its update round over that pod as a drift opens one, and over a pod an
+/** issue. The daemon opens its update round over that pod as a drift opens one, and over a pod an
  * earlier round kept as well: each role of the pod is asked to push its work and answer
  * `ready_for_update`, and the round reaches its end once each has answered, no turn runs and each
  * role's report since its last turn names no running background work, or at the round's bound
  * (`pod_update_grace_minutes`). The daemon then reads the pod's workspace and replaces the pod only
  * where that read finds nothing that no branch or tag on origin holds; where it finds such work, or
- * fails, the round keeps the pod and ends with no replacement. It takes a controller grant, or the
- * grant of the architect that owns the issue now (daemon API entry architect-pod-acts): an
- * architect's grant for an issue another architect owns is `ISSUE_NOT_OWNED`, for an issue the
- * daemon records nothing of `ISSUE_NOT_FOUND`, and a phase worker's grant
- * `CONTROLLER_OR_ARCHITECT_REQUIRED`. An issue of another project, or one with no claim the daemon
  * supervises, is `NO_CLAIM`; one whose claims run no worker in a pod is `NO_POD`; one whose pod is
  * being replaced already is `POD_CHANGING`; an opening a limit of the project holds back is
  * `POD_UPDATE_LIMITED`, whose message names the limit; and a round no claim records within the
  * daemon's wait is `POD_UPDATE_NOT_RECORDED` (503), since a 200 is only ever a round a claim
  * records in the daemon's store, which the daemon's sweeps carry across a restart. A request that
  * waits more than the daemon's bound (30 s) for a sweep's walk over the project's issues, or ends
- * before it, opens nothing and is `POD_UPDATE_BUSY` (503, with `Retry-After`, whose wait its
- * sentence names). While the project release holds starts, the request is `PROJECT_RELEASED`
- * (409), before the pause's refusal. While the project is paused it is `PROJECT_PAUSED` (409,
- * with the `pause` that stands). A pod a pause holds that a claim of the issue records, by its
- * process or a launch that waits on it, is `POD_HELD_BY_PAUSE` (409) while the hold is still
- * needed: a pause that began after the daemon read the project as running, or, after the resume,
- * more than a launch that waits for that pod's round still needs the pod. Neither opens a round.
- * A held pod that no claim records is `NO_POD` while its hold is still needed. A held pod that
- * nothing needs after the resume, or only such launches, is not refused: its round replaces it
- * only after the launcher reads every visible jj commit and every Git ref outside jj's own and
- * finds nothing that origin lacks (daemon API entry pod-held-by-pause-after-resume). */
+ * before it, opens nothing and is `POD_UPDATE_BUSY` (503, with `Retry-After`, whose wait its */
 export const LegionPodUpdateRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
 });
 
-/** `api.PodUpdateResponse`, what the pod update answers: the `round` over the issue's
- * pod (`pod:<pod uid>`), the `reasons` it records, which its ask to each role states and which name
- * who asked, and whether
- * this request `opened` it — false for a round already open over the pod, a drift's or an earlier
+/** this request `opened` it — false for a round already open over the pod, a drift's or an earlier
  * request's, which the request leaves as it stands. The `legion` tool's `replace_pod` hands the
  * answer to its agent whole, which is no read, so the reader takes every field as optional
  * (`LEGION_ANSWER_READS`), though the daemon always writes all three. */
@@ -3341,16 +3306,7 @@ export const LegionControllerNoticeResponse = z.object({
   notice: z.record(z.string(), z.unknown()),
 });
 
-/** `api.PodReleaseConfirmationRequest`, the project's controller, or the architect that owns the
- * issue, recording that a person confirmed that the workspace of an issue pod no path can read may
- * go (`POST /legion/v1/issues/pod-release-confirmation`, the workspace-release-confirmation
- * entry): its grant, the issue, the exact uid of the pod the daemon keeps (`podUid`), why, the
- * person (`confirmedBy`) and the reference to that person's word, such as the answered Dispatch ask
- * (`source`). It takes a controller grant, or the grant of the architect that owns the issue now
- * (daemon API entry architect-pod-acts): an architect's grant for an issue another architect owns
- * is `ISSUE_NOT_OWNED`, for an issue the daemon records nothing of `ISSUE_NOT_FOUND`, and a phase
- * worker's grant `CONTROLLER_OR_ARCHITECT_REQUIRED`. The daemon refuses a
- * blank field (`MISSING_FIELD`), an issue of another project (`ISSUE_OF_ANOTHER_PROJECT`), a pod
+/** blank field (`MISSING_FIELD`), an issue of another project (`ISSUE_OF_ANOTHER_PROJECT`), a pod
  * that is not the issue's pod now or not the pod the decline on record names (`POD_UID_MISMATCH`),
  * a runtime that cannot say which pod the issue has (`POD_UNREAD`), a pod it does not keep
  * because no path can read it (`POD_NOT_NO_READER`): a read that found work, or an ordinary failed
@@ -3361,12 +3317,7 @@ export const LegionControllerNoticeResponse = z.object({
  * kind of stop lets idle release, an update round or a launch use the confirmation. Only a later
  * left-pod close may use it once the issue has left the workflow and no retro holds the pod. To
  * preserve work, follow docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md,
- * "Carrying unpushed work out of an issue's pod".
- * The daemon refuses a request while a role of the issue is in a turn (`POD_IN_TURN`), except
- * that the owning architect can confirm during its own turn if no other role is in a turn.
- * No act can use the confirmation before that turn ends. Each refusal records nothing.
- * A daemon before the operation answers 404 `no route`. The confirmation stops no role and
- * ends no turn. */
+ * "Carrying unpushed work out of an issue's pod". */
 export const LegionPodReleaseConfirmationRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
@@ -3376,8 +3327,7 @@ export const LegionPodReleaseConfirmationRequest = z.strictObject({
   source: nonEmptyString,
 });
 
-/** `api.PodReleaseRecordsView`, what the confirmation answers: the issue's records of
- * its pods that no path could read, the confirmation among them (`legionPodReleaseRecords`). The
+/** its pods that no path could read, the confirmation among them (`legionPodReleaseRecords`). The
  * same request for the same pod and fence answers the original record if the refusal checks still
  * pass, with any applicable `LEGION_POD_RELEASE_WARNING_HEADER` warning again. A newly recorded
  * pause stop adds that warning without changing the original record or the HTTP 200 body. The

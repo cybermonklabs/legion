@@ -24,8 +24,6 @@ import (
 )
 
 // noReaderDecline is a decline of rootIssue's pod pod that no path can read, read at at through
-// the architect by act, with the notice the daemon writes for it: the architect's notice of kind
-// workspace-no-reader, encoded as the daemon encodes it.
 func noReaderDecline(t *testing.T, pod string, at time.Time, act PodReleaseAct) IdleReleaseDecline {
 	t.Helper()
 	return noReaderDeclineOf(t, rootIssue, pod, at, act)
@@ -45,9 +43,6 @@ func noReaderDeclineOf(t *testing.T, issue, pod string, at time.Time, act PodRel
 			Architect: IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload}}}
 }
 
-// earlierControllerCopy queues, for the observation of rootIssue's pod pod, the controller's copy
-// of its notice as an earlier release queued it beside the architect's: a controller_notice row of
-// kind workspace-no-reader that the observation names. It answers that row's id.
 func earlierControllerCopy(t *testing.T, st *Store, pod string) int64 {
 	t.Helper()
 	var id int64

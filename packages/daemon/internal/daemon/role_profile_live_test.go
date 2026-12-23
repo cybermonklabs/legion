@@ -463,14 +463,10 @@ func roleProfileDialable(address string, within time.Duration) bool {
 // startListener runs the Envoy listener this checkout builds (LEGION_E2E_LISTENER_BIN), the one
 // every launch registers with and the switch's message travels through, on a port held for it and
 // handed over as its descriptor (ENVOY_LISTEN_FD), as testenvoy.Start does, bound where the
-// launches reach it, with the run's bearer. The run's NATS is given the buckets a listener copies
-// first, since the listener creates none.
 func (r *roleProfileRun) startListener() {
 	t := r.t
 	provision := r.natsURL
 	if !r.tmux {
-		// fixturebuckets provisions only a server on loopback, while the pods dial host; startNATS's
-		// server listens on every interface, so loopback reaches it.
 		_, port, err := net.SplitHostPort(strings.TrimPrefix(r.natsURL, "nats://"))
 		if err != nil {
 			t.Fatalf("read the port of the run's NATS %s: %v", r.natsURL, err)
@@ -2026,7 +2022,6 @@ func (l *roleProfileLeg) composed(paths []string) string {
 }
 
 // checkPrompts holds each first request's system prompt to the composition of its role under the
-// leg's profile (the parts its role shares in its place where its file says `mode: replace`,
 // launchPaths), its backend's part, its repository role file, its addressing and the deployment's
 // instructions, as runtime.ComposePrompt joins them, and finds no composition of the other profile
 // in it.
@@ -2874,8 +2869,6 @@ func newRoleProfileExpectations(t *testing.T, root string) *roleProfileExpectati
 		}
 		// Oh My Pi's controller holds it as its template's post-render pass leaves it.
 		e.controllerTexts = append(e.controllerTexts, text, ompPromptForm(text))
-		// A rebuilt controller whose repository's file says `mode: replace` holds the parts the
-		// controller shares alone (replacedText), as runtime.ComposePrompt ends them.
 		kept, err := replacedText(roleProfileComposer(t), claim.RoleController)
 		if err != nil {
 			t.Fatalf("the controller's shared parts: %v", err)

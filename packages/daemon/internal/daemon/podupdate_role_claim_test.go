@@ -6,8 +6,6 @@ package daemon
 // machine charges nothing, tries again every minute and keeps the pod on the claim, and the walk
 // opens the pod's round through that claim over a reason of runtime.DriftRoles. And the decline
 // of the pod on record, one row of the issue whoever wrote it, holds that round back only where
-// its read came after the oldest wait on the pod began; where it does, the issue's architect is
-// told once.
 
 import (
 	"context"
@@ -161,8 +159,6 @@ var declineWriters = []declineWriter{
 	}},
 }
 
-// podWaitHeldNotices is each pod-wait-held notice queued for the architect of the rig's issue
-// (podUpdateRig.notices, which fails on a controller notice of the kind).
 func (r *podUpdateRig) podWaitHeldNotices() []record.ControllerNotice {
 	r.t.Helper()
 	var held []record.ControllerNotice
@@ -174,7 +170,6 @@ func (r *podUpdateRig) podWaitHeldNotices() []record.ControllerNotice {
 	return held
 }
 
-// wantPodWaitToldOnce holds the pod-wait-held notices queued for the architect of the rig's issue
 // to one, whose role is role and which names role, the issue and its pod, and answers what it
 // says.
 func (r *podUpdateRig) wantPodWaitToldOnce(what string, role claim.Role) string {
@@ -194,7 +189,6 @@ func (r *podUpdateRig) wantPodWaitToldOnce(what string, role claim.Role) string 
 	return notices[0].Reason
 }
 
-// wantPodWaitToldNothing holds the rig's issue to no pod-wait-held notice queued for its architect.
 func (r *podUpdateRig) wantPodWaitToldNothing(what string) {
 	r.t.Helper()
 	if notices := r.podWaitHeldNotices(); len(notices) != 0 {
@@ -712,9 +706,7 @@ func TestALimitHeldClaimThatWaitsOnThePodForAnotherCauseIsToldNothingOfIt(t *tes
 	t.Parallel()
 	const otherIssue, otherPod = "LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47"
 	for _, tc := range []struct {
-		name string
-		// checker adds the operator's resume of the checker, whose claim waits for the role
-		// the pod lacks. The architect is told about that role alone.
+		name    string
 		checker bool
 	}{
 		{name: "the implementer alone"},

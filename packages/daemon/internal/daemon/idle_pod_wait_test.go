@@ -36,9 +36,6 @@ func (r *idleRig) startWaitsForPodClaim(t *testing.T, role claim.Role, named cla
 	}
 }
 
-// podWaitHeldNotices are the reasons of the pod-wait-held notices queued for issue's architect. It
-// holds the idle release to queuing no controller notice of the kind: the project's controller is
-// no relay of a wait.
 func podWaitHeldNotices(t *testing.T, r *idleRig) []string {
 	t.Helper()
 	var controller int

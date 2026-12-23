@@ -5,13 +5,6 @@ import path from "node:path";
 import { COMMUNITY_PACKAGES, everyRowSkills } from "../src/role-skills";
 import { REPO_ROOT } from "./skills-guard";
 
-// The community packages Legion ships (`../src/role-skills.ts`): each installed from a tarball
-// committed beside @sjawhar/pi-legion's manifest and named by the commit it was packed from
-// (packages/pi-legion/README.md, "The community packages"), in that package's `dependencies`, which
-// it bundles, and in claude-envoy's `devDependencies`, from which its build copies each role's
-// skills; bun.lock holding each tarball's own digest, so a frozen install fetches neither from
-// GitHub; and no file of a package copied into a tree Legion packages text from (`PACKAGED_TEXT`).
-
 /**
  * Every tree of this repository a Legion artifact takes skill, agent or prompt text from: the
  * skills both Oh My Pi plugins stage and claude-envoy's build copies (`skills/`; the entries of
@@ -46,9 +39,6 @@ function specs(record: Record<string, unknown>, field: string): Record<string, s
 }
 
 /**
- * Why `spec` names no committed tarball of the community package `name`, or undefined when it
- * does: a `file:` path to `<name>-<whole commit>.tgz`. A GitHub repository, a range and a tarball
- * named by no whole commit name nothing that the checkout holds at one commit.
  */
 function tarballRefusal(name: string, spec: string): string | undefined {
   const match = /^file:(?:[A-Za-z0-9._-]+\/)*([A-Za-z0-9._-]+?)-([0-9a-f]{40})\.tgz$/.exec(spec);
@@ -57,7 +47,6 @@ function tarballRefusal(name: string, spec: string): string | undefined {
   return undefined;
 }
 
-/** The file a `file:` spec of the workspace package in `packages/<dir>` names. */
 function tarballOf(dir: string, spec: string): string {
   return path.resolve(REPO_ROOT, "packages", dir, spec.slice("file:".length));
 }
@@ -89,7 +78,6 @@ test("pi-legion installs each community package from a committed tarball and bun
     expect(tarballRefusal(name, spec), name).toBeUndefined();
     return path.relative(REPO_ROOT, tarballOf("pi-legion", spec));
   });
-  // Committed, not only present: the root .gitignore ignores every *.tgz it names no exception for.
   const tracked = Bun.spawnSync(["git", "ls-files", "--error-unmatch", "--", ...tarballs], {
     cwd: REPO_ROOT,
   });
@@ -113,7 +101,6 @@ test("bun.lock holds the digest of each committed tarball", () => {
   for (const name of COMMUNITY_PACKAGES) {
     const file = tarballOf("pi-legion", specs(manifest("pi-legion"), "dependencies")[name] ?? "");
     const digest = `sha512-${createHash("sha512").update(readFileSync(file)).digest("base64")}`;
-    // Each workspace that installs the package has its entry, with the path from that workspace.
     const entries = [
       ...lock.matchAll(
         new RegExp(`^\\s*"(?:[^"]+/)?${name}": \\["${name}@([^"]+)",.*"(sha512-[^"]+)"\\],?$`, "gm")

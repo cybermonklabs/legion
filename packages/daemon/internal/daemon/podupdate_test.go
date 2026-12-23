@@ -414,8 +414,6 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	// drains ends with no replacement at its first reading (endRoundOverDrainingDrift), so a test
 	// of what such a round does once it goes on starts from drift that breaks; a test of that end
 	// scripts drift that drains over this (driftsBy, ScriptIssuePodDrift). A round the project's
-	// controller or the issue's architect asked for (roundOnRequest) was opened over no drift, so its
-	// pod has none.
 	for _, role := range roles {
 		if role.round == "" || roundOnRequest(role.reasons) {
 			continue
@@ -853,9 +851,6 @@ func (r *podUpdateRig) rows(kind record.OutboxKind) []record.OutboxRow {
 	return rows
 }
 
-// notices is every update-stalled or pod-wait-held notice the sweep wrote for the issue's
-// architect, oldest first, and it holds the sweep to writing no controller notice of either kind:
-// the walk tells the architect, and the project's controller is no relay of a round.
 func (r *podUpdateRig) notices() []record.ControllerNotice {
 	r.t.Helper()
 	var notices []record.ControllerNotice
@@ -2110,8 +2105,6 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	// A round still open at the restart was opened over drift that breaks the pod, which the pod
 	// still has, as the first daemon's rig scripts it (newPodUpdateRigWith): the new runtime answers
 	// it for the claim's pod and for the issue's pod read by the issue alone, until a test scripts
-	// other drift over it. A round the project's controller or the issue's architect asked for was
-	// opened over no drift.
 	for _, c := range stored {
 		if c.UpdateRound == "" || c.Issue != podUpdateIssue || roundOnRequest(c.UpdateReasons) {
 			continue

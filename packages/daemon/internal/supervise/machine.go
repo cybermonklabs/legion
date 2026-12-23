@@ -1705,12 +1705,7 @@ type Deps struct {
 	// (reviewTurnEnded). It is asked only of a review role (reviewsRecordedHead): the reviewer,
 	// or a role of type review the issue's plan defines. nil asks nothing and
 	// holds nothing back.
-	ReviewHead func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
-	// CommentReviews is the project's `review_on_github: comment` (config's
-	// Project.CommentReviews): the reviewer submits each review as a `COMMENT` and its completion's
-	// verdict decides its round, so the round rules each prompt of the reviewer carries say so
-	// (reviewround.Contract), and the merger's rules before a merge ask for no review a base merge
-	// asked for (MergingTask).
+	ReviewHead     func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
 	CommentReviews bool
 	// FirstMessageKeepEnds is when the keep of the first message that gave c its claim ends, the
 	// zero time where c's newest start (Claim.LastStartRow) is no first-message start of the run
@@ -3547,8 +3542,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
 		return err
 	}
-	// Refuse before settlement or the table: a suspension held for a turn must
-	// answer as a hold, not merely as a claim in a turn.
 	if request, ok := ev.(RequestResume); ok && request.Architect != "" {
 		if err := m.architectResumeHold(); err != nil {
 			return &RefusedError{State: m.claim.State, Request: "resume", Err: err}
@@ -4423,7 +4416,6 @@ func (m *Machine) current() Claim {
 	return c
 }
 
-// architectResumeHold reads both forms of suspension under mu, without copying the claim.
 func (m *Machine) architectResumeHold() error {
 	if m.held != nil {
 		if err := architectResumeHoldBy(m.held.By); err != nil {

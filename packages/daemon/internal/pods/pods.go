@@ -155,11 +155,7 @@ type IdleClaim struct {
 	// latest of its pending delivery's send acknowledgement and the confirmation of the turn that
 	// send started, zero for a claim holding no delivery. A session's report counts only when it
 	// was read at or after it (claim.ReadSessionWork).
-	LastTurnAt time.Time
-	// LastTurnStart is the newest turn the claim's agent started, as the daemon recorded it
-	// (claims.last_turn_start, supervise.Claim's LastTurnStart), and zero for a claim that
-	// recorded none. A turn can change the workspace, so a turn that started after the idle
-	// release declined the pod ends that decline (IdleDecline.Stands).
+	LastTurnAt    time.Time
 	LastTurnStart time.Time
 	// ActivityAt, ActivityBackground, ActivityKinds and ActivityNextReminderAt are the last
 	// activity report of the process the claim runs now (POST /legion/v1/claims/activity): when
@@ -890,9 +886,7 @@ func (c ReleaseConfirmation) Holds(pod string, claims []IdleClaim) bool {
 		if held.HasProcess {
 			switch held.State {
 			case supervise.StateReady, supervise.StateIdle, supervise.StateSuspended, supervise.StateFailed, supervise.StateRetired:
-				// These states are not in a turn, even if a locator is still recorded.
 			default:
-				// Match the store's claimInTurn, including a launch not yet known to be idle.
 				return false
 			}
 		}

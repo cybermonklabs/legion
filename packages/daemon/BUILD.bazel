@@ -94,7 +94,6 @@ step_test(
         ":context_tree",
         "//:.dockerignore",
         "//:.omp-pin",
-        # The lock, patches, Bun pin, workspace manifests and local archives the install reads.
         "//:bun_install_inputs",
         "//:go.work",
         "//:go.work.sum",

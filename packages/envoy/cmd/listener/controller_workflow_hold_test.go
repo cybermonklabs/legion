@@ -62,7 +62,6 @@ func TestAHeldControllerRoleIsReadInEitherForm(t *testing.T) {
 	}
 }
 
-// rolesAnswer answers RolesHeldBy with roles and err, and counts the reads.
 type rolesAnswer struct {
 	roles []string
 	err   error
@@ -130,11 +129,6 @@ func TestWithholdingControllerRunsTakesOnlyTheRunsItsClientNamesAsTheRoles(t *te
 	}
 }
 
-// The GitHub topics the rows below register: a watched workflow's default-branch subject, the one
-// a Legion controller of an earlier release follows for its role when its daemon names watched
-// workflows; another workflow's default-branch subject, which a row has the session subscribe to
-// itself; a topic over every default-branch workflow of a repository; a workflow's own subject,
-// which carries a default-branch run too; and a push to a branch, which is no workflow run.
 var (
 	controllerWatchedRun = contracts.GithubDefaultBranchWorkflowSubject("acme", "widgets", "nightly.yaml", "completed", "schedule")
 	controllerOwnRun     = contracts.GithubDefaultBranchWorkflowSubject("acme", "widgets", "release.yml", "completed", "push")
@@ -143,15 +137,11 @@ var (
 	controllerLockPush   = contracts.GithubRepositoryPrefix("acme", "widgets") + ".push.branch.spec-locks"
 )
 
-// workflowRunTopics are the workflow run topics among them, and defaultBranchRunTopics the
-// default-branch ones, which the listener keeps from a controller.
 var (
 	workflowRunTopics      = []string{controllerWatchedRun, controllerCIRun, controllerAllRuns}
 	defaultBranchRunTopics = []string{controllerWatchedRun, controllerAllRuns}
 )
 
-// requireWarnedOf fails the test unless warnings name each of withheld, and none names a topic of
-// kept.
 func requireWarnedOf(t *testing.T, warnings []string, withheld []string, kept ...string) {
 	t.Helper()
 	for _, topic := range withheld {
@@ -166,10 +156,6 @@ func requireWarnedOf(t *testing.T, warnings []string, withheld []string, kept ..
 	}
 }
 
-// markedRegistration is consumerRegistration with role_topics: the topics of topics the session
-// follows only because of a role it holds, as a plugin that names them sends it. An empty
-// roleTopics is sent as an empty list, which says the session follows none of its topics for a
-// role.
 func markedRegistration(sessionID, epoch string, roleTopics []string, topics ...string) string {
 	body, err := json.Marshal(map[string]any{
 		"session_id":      sessionID,
@@ -212,7 +198,6 @@ func TestAControllerWhosePluginNamesItsRoleTopicsKeepsItsOwnDefaultBranchRuns(t 
 				t.Errorf("%s: consumer filters %v and stored topics %v, want %s in neither", sessionID, filters, stored.Topics, topic)
 			}
 		}
-		// A followed topic withheld leaves awaitPending below nothing to find until its give-up.
 		if t.Failed() {
 			t.FailNow()
 		}
@@ -379,8 +364,6 @@ func TestAnUnchangedHeartbeatWithholdsAControllersRunTopicAsTheFullPathDoes(t *t
 func TestAControllersHeartbeatsLogAWithheldRunTopicOnceAndAKeptOneNever(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
-	// The session is this run's own, so no line an earlier run in this process logged for it
-	// stands in for this run's.
 	sessionID := "ses_controller_heartbeats_" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	claimRoles(t, rig.harness.registry, sessionID, "legion-acme-controller")
 	before := rig.harness.logs.Len()
@@ -398,8 +381,6 @@ func TestAControllersHeartbeatsLogAWithheldRunTopicOnceAndAKeptOneNever(t *testi
 	}
 }
 
-// sessionWarnsNaming is how many WARN lines of logged, a listener's JSON log, are sessionID's and
-// name topic in any attribute.
 func sessionWarnsNaming(t *testing.T, logged, sessionID, topic string) int {
 	t.Helper()
 	count := 0

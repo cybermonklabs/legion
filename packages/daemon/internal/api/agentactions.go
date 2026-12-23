@@ -169,11 +169,6 @@ func (s *server) suspendAgent(w http.ResponseWriter, r *http.Request) {
 // resumeAgent is the agent door's `legion claims resume` (resumeEvent): the suspended agent starts
 // again in the session its claim records. The controller's resume_agent lifts every suspension
 // but the operator's own, which only the operator lifts (agentDoor, supervise.RequestResume.By,
-// supervise.Claim.HeldAgainst). The architect that owns the issue lifts only a suspension the
-// daemon placed. The machine checks the placer, and claim admission rechecks the architect's
-// ownership in the write transaction. While the project is paused its builder refuses it
-// PROJECT_PAUSED before the event is posted (refusedWhilePaused), as the operator's resume does:
-// no agent action undoes a project pause.
 func (s *server) resumeAgent(w http.ResponseWriter, r *http.Request) {
 	s.agentEventAction(w, r, resumeOp, func(w http.ResponseWriter, r *http.Request, target claimTarget) (supervise.Event, bool) {
 		if s.releaseRefused(w, r, "resume") || s.refusedWhilePaused(w, r, "resume", target.machine.View().Claim) {
@@ -192,8 +187,6 @@ func (s *server) resumeAgent(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// suspendedByController is the architect's refusal for a suspension that neither the daemon
-// nor the operator placed (supervise.ArchitectResumeHoldError).
 const suspendedByController = "SUSPENDED_BY_CONTROLLER"
 
 func placerName(by supervise.SuspendSource) string {
@@ -289,8 +282,6 @@ func (s *server) agentEventAction(w http.ResponseWriter, r *http.Request, op age
 	s.answerAgentAction(w, r, target, op.did, status, "")
 }
 
-// refuseAgentAction answers an event the claim's machine refused. It names the suspension the
-// caller may not lift before considering which actions reach the claim's state.
 func (s *server) refuseAgentAction(w http.ResponseWriter, r *http.Request, target claimTarget, err error, op agentAction) {
 	var refused *supervise.RefusedError
 	var architectHold *supervise.ArchitectResumeHoldError
@@ -313,27 +304,17 @@ func (s *server) refuseAgentAction(w http.ResponseWriter, r *http.Request, targe
 	}
 }
 
-// holdRefusal is whether err names the operator's suspension, which refuseHold answers. The
-// token fills only the sentences, which this reads none of.
 func holdRefusal(err error) bool {
 	_, _, _, held := holdSentences("", err)
 	return held
 }
 
 // refuseHold is the refusal of a request of the controller's (by) that a suspension it may not get
-// past stands in the way of (refuseHoldOf).
 func (s *server) refuseHold(w http.ResponseWriter, r *http.Request, token claim.Token, op agentAction, by supervise.SuspendSource,
 	err error, outcome string) {
 	s.refuseHoldOf(w, r, token, op, callerName(by), err, outcome)
 }
 
-// refuseHoldOf is the refusal of a request of caller's, in the words its refusals name it by
-// (claimTarget.caller), that a suspension it may not get past stands in the way of, err being the
-// machine's word for which (holdRefusal): the operator's own (suspendedByOperator). The sentence
-// names who lifts the suspension, in the words holdSentences gives it, and outcome says what the
-// request did to the agent (nothingChanged, itsSuspensionTakenOver). An error it does not know is
-// no hold it can name: it is logged and answered 500 in its own words, as the daemon's own
-// failure, rather than given the words of a hold it may not be.
 func (s *server) refuseHoldOf(w http.ResponseWriter, r *http.Request, token claim.Token, op agentAction, caller string,
 	err error, outcome string) {
 	code, heldBy, lifts, held := holdSentences(token, err)

@@ -61,7 +61,6 @@ driver=pass
   # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
   . "$root/scripts/e2e/lib/live-daemon-proof.sh"
   root=$copy
-  # A driver built before the mutation cannot see the extra composition.
   unset LEGION_E2E_DRIVER
   LEGION_E2E_CHECKOUT_ROOT=$copy live_daemon_proof "role prompt rule $arm" "role-prompt-rule-$arm" \
     TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive "$control_evidence"

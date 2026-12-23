@@ -20,15 +20,11 @@ import (
 // (the workspace-release-confirmation entry). An idle release, the close of a left pod and an
 // update round over a drift that does not break the pod each read the issue's workspace before they
 // delete the pod's disk. Where no path of the pod can make that read, the daemon keeps the pod,
-// records the observation and tells the architect that owns the issue (store's recordNoReader). The
-// architect or controller can record the person's consent, name and the reference to their answer
 // (`POST /legion/v1/issues/pod-release-confirmation`, the `legion` tool's confirm_pod_release), and
 // the operator records it under the operator's bearer (`POST
 // /legion/v1/operator/issues/pod-release-confirmation`, `legion issue confirm-pod-release`). Both
 // go through one service (confirmPodRelease): it refuses a pod that is not the issue's pod in the
 // runtime now, then records the confirmation and reads the issue's records in one transaction. The
-// confirmation holds only for its recorded pod and start/turn fence (pods.ReleaseConfirmation.Holds).
-// Pause protection can still prevent an act from using the confirmation. Recording consent stops no
 // role and ends no turn. The two reads (`GET /legion/v1/issues/pod-release-records?issue=` and its
 // operator twin) answer the same records, and the state's issue carries them too
 // (Issue.PodReleaseRecords).
@@ -185,9 +181,7 @@ const (
 	// podUIDMismatch is a pod that is not the issue's pod in the runtime now, or not the pod the
 	// decline on record names (store.ErrPodReleasePodMismatch): a confirmation is for one exact pod.
 	podUIDMismatch = "POD_UID_MISMATCH"
-	// podInTurn is a request while a role of the issue is in a turn, unless the owning architect
-	// records it in its own turn with no other role in a turn (store.ErrPodReleaseInTurn).
-	podInTurn = "POD_IN_TURN"
+	podInTurn      = "POD_IN_TURN"
 	// podUnread is a request the runtime cannot answer which pod the issue has now.
 	podUnread = "POD_UNREAD"
 	// podReleaseUnavailable is a daemon given no store of these records (Options.PodReleases).
@@ -199,17 +193,6 @@ const (
 // podReleaseNothing ends every refusal of a confirmation: what the refusal leaves.
 const podReleaseNothing = " Nothing is recorded."
 
-// issuePodReleaseConfirmation is confirm_pod_release: a controller grant, the controller session's
-// or one the operator's bearer minted, or the grant of the architect that owns the issue
-// (podActorOf, podOwner), records that the person confirmedBy let the workspace of the issue's pod
-// podUid go, with the reference to that person's word and why. Every field is required (400
-// MISSING_FIELD), and a phase worker's grant is refused 403 CONTROLLER_OR_ARCHITECT_REQUIRED. An
-// architect's request is refused, as the controller's is, for an issue key the daemon cannot read
-// (400 INVALID_ISSUE) and an issue of another project (403 ISSUE_OF_ANOTHER_PROJECT), and then for
-// an issue it does not own now (403 ISSUE_NOT_OWNED) and one the daemon records nothing of (404
-// ISSUE_NOT_FOUND). The confirmation is the operator's where the operator's bearer minted the
-// grant, and names the architect and its session where the architect asked. Its answer is a
-// plugin's (AnswerPodReleaseRecords).
 func (s *server) issuePodReleaseConfirmation(w http.ResponseWriter, r *http.Request) {
 	var req PodReleaseConfirmationRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
@@ -280,9 +263,6 @@ func (s *server) podReleaseFields(w http.ResponseWriter, r *http.Request, issue,
 // read found unreadable, one whose decline on record is a read that found work or an ordinary
 // failed read, and one whose decline keeps the work an earlier read of the same pod found (409
 // POD_NOT_NO_READER), a pod other than the one that decline names (409 POD_UID_MISMATCH), a
-// request while a role of the issue is in a turn (409 POD_IN_TURN) unless the caller is the owning
-// architect in the issue's only open turn, and a request that lacks what consent needs
-// (400 MISSING_FIELD). If those checks pass, a recorded pause stop that covers the
 // pod while the workflow or a retro keeps it live adds PodReleaseWarningHeader and a structured
 // would-be refusal log, without changing the 200 body. A repeat at the same pod and fence answers
 // the original record and receives any applicable warning again. The operation stops no role

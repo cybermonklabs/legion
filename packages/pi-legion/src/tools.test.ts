@@ -640,9 +640,6 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
       isError: true,
     });
   }
-  // The controller's state operations belong to no claim, and nothing schedules a worker. The
-  // architect's replace_pod asks for its own issue's pod with its own grant, and a phase worker
-  // holds no pod operation.
   await expect(run(architect, { op: "replace_pod", issue: "LEGION-208" })).resolves.toMatchObject({
     details: {},
   });
@@ -4052,12 +4049,6 @@ test("confirm pod release succeeds with the original records and a visible pause
   }
 });
 
-// The architect that owns an issue asks for the replacement of that issue's pod (replace_pod) and
-// records a person's confirmation that the pod's workspace may go (confirm_pod_release), each with
-// its own claim grant, on the routes the controller uses. It goes through the real daemon client,
-// so each request is the one the contract describes, and each answer is the daemon's golden. The
-// daemon decides which issue the architect owns. A call that leaves out a field, or names one the
-// operation does not take, is refused before any grant is minted.
 test("an architect replaces and confirms the release of its own issue's pod with its own grant", async () => {
   const architect = claimSession("architect", "LEGION-209");
   const grant = {
@@ -4066,7 +4057,6 @@ test("an architect replaces and confirms the release of its own issue's pod with
     tree: "LEGION-208",
     issue: "LEGION-209",
   };
-  // The grant id grant.json answers.
   const grantId = "grant-for-one-command";
   const updateRoute = "/legion/v1/issues/pod-update";
   const confirmRoute = "/legion/v1/issues/pod-release-confirmation";
@@ -4138,12 +4128,6 @@ test("an architect replaces and confirms the release of its own issue's pod with
   expect(posted).toHaveLength(4);
 });
 
-// The architect that owns an issue resumes a suspended agent of that issue (resume_agent) with its
-// own claim grant, on the route the controller uses, so no step sends it to the controller for the
-// resume. It goes through the real daemon client, so the request is the one the contract
-// describes, and the answer is the daemon's golden. The daemon decides which issue the architect
-// owns. A call that leaves out a field, names the controller, or names a field the operation does
-// not take, is refused before any grant is minted.
 test("an architect resumes an agent of its own issue with its own grant", async () => {
   const architect = claimSession("architect", "LEGION-209");
   const resumeRoute = "/legion/v1/agents/resume";
@@ -4201,10 +4185,6 @@ test("an architect resumes an agent of its own issue with its own grant", async 
 
 // The architect's operation set, pinned whole: every `op` the tool's schema lists that an
 // architect's session is not refused as unavailable. It is the tree's workflow operations, the
-// phase ops and read_build, which every session holds, and replace_pod, confirm_pod_release and
-// resume_agent, which the controller holds too; the controller's read_state, set_status, the five
-// other agent actions, pause, resume, set_p0_bound, clear_p0_bound and the intake's replay_give_up
-// and discard_give_up stay the controller's alone.
 test("an architect's operation set is the tree's operations and of the agent actions the resume alone", async () => {
   const opSchema = z.toJSONSchema(toolFor(claimSession("architect")).parameters as z.ZodType)
     .properties?.op;
@@ -4283,9 +4263,6 @@ test("an architect's operation set is the tree's operations and of the agent act
   ]);
 });
 
-// An agent action other than resume_agent from an architect's session, named whole with its issue
-// and role, is refused by the operation's name as every operation outside its kind's list is,
-// before a grant is minted or a request sent.
 test("an architect's agent action other than the resume is refused as unavailable before any grant", async () => {
   for (const architect of [claimSession("architect"), claimSession("architect", "LEGION-209")]) {
     const { calls, daemon } = recordingDaemon({});

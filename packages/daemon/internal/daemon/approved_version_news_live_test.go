@@ -373,8 +373,6 @@ type versionNewsPull struct {
 // before its repository role file (repositoryRole), and which fails the launch when it is
 // answered 404; and each pull request of pulls, by its number, open at its head on its issue's
 // base tip (versionNewsBase), mergeable and clean, from which a reviewer's launch reads its base
-// (readReviewBase). Every other request is answered 404, as repositoriesGitHub answers it: the
-// read of the role file at that commit among them, which is no role file.
 func versionNewsGitHub(t *testing.T, pulls map[int]versionNewsPull) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {

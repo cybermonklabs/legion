@@ -1265,7 +1265,6 @@ func TestSpawnSpecPluginsSkipsAClaudeClaimAndNoOther(t *testing.T) {
 		t.Fatalf("compose the shipped prompts: %v", err)
 	}
 	pair := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion()}
-	// worker_backends can put the built-in implementer on Claude Code, but not a plan role.
 	cfg := config.Config{Runtime: config.Runtime{Name: "kubernetes"},
 		WorkerBackends: map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendClaude}}
 	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, runtimeName: cfg.Runtime.Name, plugins: pair,

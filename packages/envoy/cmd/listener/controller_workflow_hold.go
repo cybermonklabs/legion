@@ -1,22 +1,5 @@
 package main
 
-// controller_workflow_hold.go keeps from a Legion controller each workflow run's default-branch
-// subject it follows only for its role. A Legion daemon from before its alert route names the
-// project's watched workflows to its controller, and the controller's plugin of that release
-// follows each one's default-branch subject for the controller role; a deployment's role topics can
-// name such a subject too. The daemon now sends a failed run of a watched workflow to its alert
-// route, and the controller's plugin drops nothing the listener delivers to it, so the listener
-// keeps those subjects out of the interests of a session that holds a controller role. A client of
-// this release names the topics its session follows only for a role
-// (listenerwire.SubscribeRequest.RoleTopics): only a default-branch subject among them goes, and
-// each one the session subscribed to itself stays. A client that names none, as every client before
-// the field and Claude Code's channel server, gives the listener no word on which topics the session
-// subscribed to itself, so for such a session the hold takes the default-branch family whole; the
-// plugins of the earlier release that follow watched workflows are among those clients. A
-// controller follows every other topic it registers, a workflow's own subject among them, which
-// carries each default-branch run too (contracts.GithubEnvelopes). Only the listener sees every
-// such registration: a daemon of an earlier release still names the list to its own controller.
-
 import (
 	"fmt"
 	"log/slog"
@@ -30,21 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// defaultBranchRunPattern is every subject a workflow run of a repository's default branch is
-// copied to (contracts.GithubDefaultBranchWorkflowSubject), the subject a watched workflow names.
 const defaultBranchRunPattern = contracts.GithubTopicPrefix + "*.*.default_branch.workflow.>"
 
-// defaultBranchRunTopic reports whether every subject topic matches is a default-branch run's
-// (defaultBranchRunPattern): one such subject, or a wildcard over them alone. A workflow's own
-// subject is no such topic, nor is one that also matches other events, such as a topic over a
-// whole repository.
 func defaultBranchRunTopic(topic string) bool {
 	return bus.SubjectContains(defaultBranchRunPattern, topic)
 }
 
-// heldControllerRole is the first Legion controller role among roles, the role claim keys a
-// session holds (store.Registry.RolesHeldBy), read in either form of its name
-// (contracts.ParseRoleClaimKey), and "" when roles hold none.
 func heldControllerRole(roles []string) string {
 	for _, key := range roles {
 		_, role := contracts.ParseRoleClaimKey(key)
@@ -59,15 +33,9 @@ type heldRoles interface {
 	RolesHeldBy(sessionID string) ([]string, error)
 }
 
-// controllerRunsHeld is what withholdControllerRuns decided for a plan: the default-branch run
-// topics it took out and the controller role that made them go, or, where the session's roles
-// could not be read, the read's error, with the topics the plan kept. Its zero value took nothing
-// and read nothing.
 type controllerRunsHeld struct {
 	topics []string
 	role   string
-	// unread is the role read's error; topics are then the default-branch run topics the plan
-	// kept, since the read could not say whether the session holds a controller role.
 	unread error
 }
 
@@ -124,27 +92,13 @@ func controllerRunWarning(topic, sessionID, role string) string {
 		topic, sessionID, role, contracts.GithubTopicPrefix)
 }
 
-// controllerRunLogWindow is how long a registration's line for one session and one withheld topic
-// stands before the same pair is logged again: for the process's life, so the line is logged once
-// per session. A plugin sends every topic it follows again on each heartbeat, and a plugin of an
-// earlier release keeps a withheld subject among them, so a line per registration would repeat
-// every 90 s for as long as the session runs, while each answer names the topic again
-// (controllerRunWarning). The memory holds one entry per controller session and default-branch
-// topic it registered since the process started.
 const controllerRunLogWindow = time.Duration(math.MaxInt64)
 
-// controllerRunLogs limits the line of a withheld topic (controllerRunLogWindow), and
-// controllerRunUnreadLogs the line of a topic a failed role read kept, once per session and topic
-// an hour, as registrationLeftOutLogs limits a left-out topic's line: a role claim view that
-// cannot answer is a state of the process that ends, and a later failure is worth its own line.
 var (
 	controllerRunLogs       = leftOutLogLimiter{window: controllerRunLogWindow}
 	controllerRunUnreadLogs = leftOutLogLimiter{window: registrationLeftOutLogWindow}
 )
 
-// logControllerRuns logs what withholdControllerRuns decided for sessionID's registration, each
-// topic within its limiter (controllerRunLogs, controllerRunUnreadLogs). A plan it left alone logs
-// nothing.
 func logControllerRuns(logger *logging.Logger, sessionID string, held controllerRunsHeld) {
 	if logger == nil {
 		return

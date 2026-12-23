@@ -183,15 +183,6 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 // unconfirmed recipient can still be told. A nil end leaves the row's end to its settle.
 // A held message tells no launch below sentLaunch, the launch the row was sent at
 // (record.MergeForwardMessage.SentLaunch). The row ends undelivered there and logs toldAlready.
-// Zero sets no minimum. mergeRules is whether the message leads the merger to merge or enqueue the
-// issue's pull request, so it ends with the merger's rules before one (supervise.MergingTask),
-// which its caller sets where supervise.MergerRulesApply holds of the message's role and phase: a
-// merge-queue removal, which leads it to enqueue again, and a merge-forward ask or landing to the
-// merger in merging, each of which ends with record.MergedHeadApproval. A hold, which tells the
-// merger not to merge, and a conflict notice do not set it. reviews is whether role is a review
-// role on the issue, which the caller reads once for this attempt (supervise.Deps.RoleCommits;
-// mergeForwardMessage composes its text by it), so the delivery reads no role's definition; the
-// merger, one of Legion's roles, is none.
 type heldMessage struct {
 	issue               record.Issue
 	phase               phase.Phase
@@ -237,18 +228,6 @@ type heldMessage struct {
 // reviewer, or a role of type review the issue's plan defines, as the caller read
 // it for the attempt (m.reviews) — is told nothing by a process launched for a head other than the
 // one its record holds now: the row waits while its machine starts it again, on its session, for
-// the record's head (reviewerAtRecordedHead, supervise's ReviewHeadHolds). A message to a claim
-// whose role is the reviewer ends with the rules of a deciding round, naming the head that process
-// was launched at (supervise's Claim.ReviewContract), since a reviewer down while the head moved
-// can read this message before any task. It is the claim's role that says so, as it is for each
-// send of the claim's machine (supervise's Delivery.message), not m.role, which a row an older
-// release stored can name apart from the claim it goes to. A message that sets mergeRules
-// ends with the merger's rules before a merge or an enqueue (supervise.MergingTask), as its task of
-// merging does, since a repository role file in `mode: replace` takes the place of the merger's
-// own text. The three other answers of the confirmed publish route keep the ordinary retry, as they
-// do for a hook prompt: a holder that did not confirm in time (notify.ErrNotDelivered), one that
-// does not advertise the delivery mode (notify.ErrRefusedByHolder), and a forward the listener's
-// own NATS grant denies (notify.ErrPublishDenied).
 //
 // Each message is for the session of the role's current launch, and the listener's word is the one
 // evidence of who took it: its 200 names the session it stored the message for
@@ -258,14 +237,6 @@ type heldMessage struct {
 // so the message waits while the launch has not registered its session, and once it has, it is
 // delivered unless the listener names a session other than the one the claim records, as the
 // daemon's forget reads the listener's holder (supervise's mayForget). A copy stored for
-// another session tells this launch nothing: the row waits, and its next attempt that composes the
-// same text goes under the same key, so it is answered from the listener's record while that
-// session still holds the role, and forwarded to this launch's session once it claims the role
-// (the listener's settledBeforeForward). Without an added contract, the message uses the
-// timestamped wire key of the row: a previous daemon may have published it but lost the finish.
-// An added contract uses heldKey. If that key changes after the first publish was kept, the old
-// row is settled without publishing it again, and a fresh row takes the current contract. A lost
-// reply may mean the old contract reached the reviewer once; the new message names the current head.
 //
 // Where m has an end, the row ends undelivered at a claim that failed or retired, or delivered
 // after the publish. The delivery credits the launch read before the publish if the listener
@@ -384,7 +355,6 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	return fmt.Errorf("publish %s to its %s: %w", m.what, m.role, published)
 }
 
-// errHeldPublicationReplaced tells settle that the leased row and its successor committed together.
 var errHeldPublicationReplaced = errors.New("the held message's changed contract was queued as a new publication")
 
 func (r *outbox) replaceHeldPublication(ctx context.Context, row record.OutboxRow, token claim.Token) error {
@@ -434,9 +404,6 @@ func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) erro
 	return nil
 }
 
-// heldKey distinguishes a held message with an added contract from the base notice and from a
-// retry whose contract changed. It appends the first 12 hexadecimal characters of the SHA-256
-// of the composed message to the row's wire publish key.
 func heldKey(key, message string) string {
 	sum := sha256.Sum256([]byte(message))
 	return key + ":" + hex.EncodeToString(sum[:6])

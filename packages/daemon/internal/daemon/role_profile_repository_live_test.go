@@ -71,7 +71,6 @@ const (
 	// roleProfileCopyNoFiles holds no role file and no skill: a repository without them.
 	roleProfileCopyNoFiles roleProfileCopy = "no-role-files"
 	// roleProfileCopyLegion holds this checkout's own `.legion/roles/*.md`, as Legion's own
-	// repository holds them, and no skill.
 	roleProfileCopyLegion roleProfileCopy = "legion-own"
 )
 
@@ -118,7 +117,6 @@ func (r *roleProfileRun) checkRepositoryLayerIsolation(onBoot, onOverlay *rolePr
 	if !supplied || strings.Count(fixture, repositoryLayerMarker) != 1 {
 		r.t.Fatal("the scratch repository did not supply exactly one independent marker")
 	}
-	// Separate the complete body sent by GitHub's stand-in from the prompt around it.
 	prefix, rest, hasFixture := strings.Cut(with.req.systemText(), strings.TrimSpace(onOverlay.sent(fixture)))
 	r.check("repository-layer-overlay-keeps-fixture", func(c *roleProfileCheck) {
 		if !hasFixture {
@@ -212,9 +210,6 @@ func (r *roleProfileRun) skillNames() []string {
 }
 
 // copyFiles is every file of the copy served, by its path: a README; under roleProfileCopyLegion
-// each of this checkout's own role files; and under every other copy but roleProfileCopyNoFiles
-// each role file under the copy's front matter and each skill's SKILL.md with its reference file,
-// which the negative control skill-without-reference leaves out.
 func (r *roleProfileRun) copyFiles(served roleProfileCopy) map[string]string {
 	files := map[string]string{"README.md": "# The role-profile proof's scratch repository\n"}
 	switch {
@@ -378,7 +373,6 @@ func (r *roleProfileRun) serveRepoRole(w http.ResponseWriter, req *http.Request,
 	served := r.serving
 	body, held := r.copies[served].files[roleProfileRoleFiles+"/"+file]
 	held = held && ref == r.head
-	// Keep the expected files intact so omission cannot change both the launch and its oracle.
 	if served == roleProfileCopyLegion && r.control == "legion-role-file-omitted" {
 		held = false
 	}
@@ -454,10 +448,6 @@ func (l *roleProfileLeg) replaces(w *roleProfileClaim) bool {
 	return held && l.spec.copy == roleProfileCopyReplace
 }
 
-// roleProfileSharedParts are the parts of Legion's role text role shares, which tell it its task
-// rules, its handoff and its `legion` operations, in the order a composition joins them: what a
-// launch keeps of Legion's role text under its file's `mode: replace` (R14). The controller the
-// run launches is the daemon's, so its part of how it runs is the headless one.
 func roleProfileSharedParts(role claim.Role) []string {
 	if role == claim.RoleController {
 		return []string{"common.md", "controller-headless.md"}
@@ -465,11 +455,6 @@ func roleProfileSharedParts(role claim.Role) []string {
 	return []string{"pod.md", "common.md"}
 }
 
-// replacedText is what a launch of role keeps of Legion's role text under its file's
-// `mode: replace`: the snapshot's parts role shares (roleProfileSharedParts), each whole, with one
-// blank line between two of them, as a composed file holds them. The driver joins the parts itself
-// rather than read the composer's own replaced composition (prompts.Composer.ComposeReplaced), so a
-// composer that drops a shared part fails the read.
 func replacedText(composer *prompts.Composer, role claim.Role) (string, error) {
 	var texts []string
 	for _, part := range roleProfileSharedParts(role) {
@@ -483,8 +468,6 @@ func replacedText(composer *prompts.Composer, role claim.Role) (string, error) {
 }
 
 // launchPaths is the role text w's launch composes: its role's composition and its backend's part
-// (rolePaths), and where its file says `mode: replace` the parts its role shares in place of that
-// composition (replacedText), written to legs/<leg>/<launch>-replaced.md.
 func (l *roleProfileLeg) launchPaths(w *roleProfileClaim) []string {
 	t := l.run.t
 	paths := l.rolePaths(w, l.expected)
@@ -603,9 +586,6 @@ func (l *roleProfileLeg) checkPrecedence(c *roleProfileCheck) {
 }
 
 // replaceHoldsItsFile holds each first request of the leg whose files say `mode: replace`: a launch
-// whose role has a file holds the parts of Legion's role text its role shares, which tell the role
-// its task rules, its handoff and its `legion` operations, and not Legion's whole role text, with
-// the file's marker after them; its first message is its task; and it offers the same tools as the
 // launch with no front matter (plain), whose operations its role text does not change.
 func (r *roleProfileRun) replaceHoldsItsFile(c *roleProfileCheck, replace, plain *roleProfileLeg) {
 	if replace == nil || plain == nil {

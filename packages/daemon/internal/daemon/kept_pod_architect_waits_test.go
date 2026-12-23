@@ -30,13 +30,9 @@ func TestAKeptPodsNoticeIsWrittenOnTheIssueWhenItsArchitectWaitsOnThatPod(t *tes
 				Waiting: []record.UpdateWaiting{{Claim: string(architect), Role: claim.RoleArchitect, State: "queued"}}}}
 	}
 	for _, tc := range []struct {
-		name string
-		// notice is the notice of the kept round, of pod pod; the architect's launch waits on
-		// podUpdatePod.
-		notice func(pod string, architect claim.Token) record.Notice
-		pod    string
-		// written is how many messages on the issue carry the notice's words, and waits whether
-		// the row waits for its architect instead.
+		name    string
+		notice  func(pod string, architect claim.Token) record.Notice
+		pod     string
 		written int
 		waits   bool
 	}{
@@ -64,7 +60,6 @@ func TestAKeptPodsNoticeIsWrittenOnTheIssueWhenItsArchitectWaitsOnThatPod(t *tes
 			runner := noticeRunner(t, rig, publisher)
 			notice := tc.notice(tc.pod, architect)
 			row := leasedOutboxRow(t, rig.pool, rig.records, mustOutboxRow(t, podUpdateIssue, notice, time.Now()))
-			// The row runs twice, as a run whose finish was lost runs again.
 			for range 2 {
 				err := runner.notice(rig.ctx, row, notice)
 				if tc.waits {

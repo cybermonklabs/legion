@@ -483,10 +483,6 @@ func writeGateStanding(task *strings.Builder, start ArchitectStart) {
 // stands at admitted only while its first phase waits, so the task says what the daemon waits
 // for before it starts that phase: an admission slot, which a root released for the wait holds
 // none of, and the open children under it and the issues it is blocked by, which the waiting line
-// reads (blockers.waitsOf). It then says what the architect does about that wait: each open
-// child not released yet waits for its plan and its release, which the architect gives once that
-// child's work is ready (internal/prompts/roles/architect.md), so the task tells it not to wait
-// for that phase.
 func writeGateOpen(task *strings.Builder, start ArchitectStart) {
 	fmt.Fprintf(task, "%s is yours and %s: %s. "+
 		"Take it up in this turn, as your role says: claim it in Dispatch and take the tree up from where it stands. "+

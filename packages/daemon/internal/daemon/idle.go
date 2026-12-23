@@ -589,13 +589,6 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 	if !marked {
 		w.log.Debug("unowned release: the pod is kept", "issue", issue, "hold", decision.Hold.String())
 		// A suspension the operator or the controller holds keeps a pod a role's start waits for,
-		// a wait nothing ends until the one who suspended the claim acts: the issue's architect is
-		// told once for each streak of the hold, at the pass that opens it (HeldFor names no streak
-		// of it yet), in the transaction that records that pass's hold (recordHoldAndTell), so the
-		// notice and the streak it is told once for are written together or not at all. The
-		// architect asks the one who holds the claim to resume or stop it; the project's
-		// controller is no relay of the wait. The hold is one a deployment reads and the pod is
-		// quiet, so that record is the one recordKeptPod would write.
 		if decision.Hold == workflow.IdleHoldUnownedSuspensionHolds && quiet && len(waiting) > 0 &&
 			heldFor != workflow.IdleHoldUnownedSuspensionHolds.String() {
 			waiters := unownedPodWaiters(w.idleRuntime, issue, podUID, waiting)
@@ -617,9 +610,6 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 
 // recordHoldAndTell records hold, the hold a pass of the release of a pod no claim owns read on
 // issue's pod past the idle period, as recordIdleHold records it with no detail
-// (store.RecordPodHoldTx), and queues notice, the issue's architect's notice of the streak that
-// record opens (routed by the owner walk, noticeArchitect), in one transaction on the idle store's
-// pool: both are written or neither. A notice queued
 // apart from its streak is told again at the next pass where the record failed, and never where
 // the notice failed and the record did not, since that pass reads the streak as told
 // (pods.IdleView.HeldFor). A notice of another project's issue is queued by no daemon of this one
@@ -674,10 +664,6 @@ func unownedPodWaiters(rt any, issue, pod string, waiting []pods.PodWaitingStart
 	return waiters
 }
 
-// podWaitHeldWords is what the issue's architect is told of waiters, the waits whose start waits
-// for the pod of issue that a held suspension of its claims keeps, in plain words: their roles,
-// each once (waiterRoles), and what the pod was made without or before (podMadeList). It names
-// who suspended the claims and how to ask the person or controller who can lift the hold.
 func podWaitHeldWords(issue string, waiters []podWaiter, byOperator, byController []string, idle time.Duration) string {
 	roles := runtime.JoinRoles(waiterRoles(waiters))
 	held := ""

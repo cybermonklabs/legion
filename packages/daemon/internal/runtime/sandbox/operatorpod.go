@@ -110,9 +110,6 @@ const agentDirVariable = "PI_CODING_AGENT_DIR"
 // providers volume mounts the session database's URL under, ompsessions.DSNFileName), the worker
 // image (ImageEnv), every launch's spec (the role App's git identity, the table of every role's
 // identity, runtime.RoleIdentitiesVariable, which a workflow role's launch alone carries, the role
-// catalog, runtime.RoleProfileVariable, the type of the step of a custom plan role,
-// runtime.RoleTypeVariable, which that launch alone carries, the git base URL,
-// runtime.GitBaseURLVariable, which a launch
 // of a daemon with git_base_url alone carries, and each launch secret's `<NAME>_FILE` pointer),
 // the pod baseline, the names this
 // runtime composes for each role out of the operator's own value (roleOperatorEnv builds each

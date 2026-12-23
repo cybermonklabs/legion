@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// noReaderReholdRig is LEGION-1's pod pod-a, recorded as a read that no path can make with its
-// architect's notice queued, as the workspace check records it (store.IdleReleaseDecline.NoReader), and a
 // runner over it at the rig's clock whose architect claim works on session ses_arch.
 type noReaderReholdRig struct {
 	pool    *store.Pool
@@ -54,8 +52,6 @@ func newNoReaderReholdRig(t *testing.T, lingers bool, publisher outboxNotices) *
 		t.Fatalf("record the read of pod-a = %t, %v; want its notice queued", told, err)
 	}
 	rig.row = rig.observed(t).Architect.OutboxID
-	// The store queues the row due at its own moment (now()), which is after the clock was
-	// read, so the runner's clock starts there and the row is due at its first run.
 	if err := rig.pool.QueryRow(ctx, `select max(next_at) from outbox where issue = 'LEGION-1'`).Scan(&rig.clock); err != nil {
 		t.Fatalf("read when the row is due: %v", err)
 	}
@@ -63,9 +59,6 @@ func newNoReaderReholdRig(t *testing.T, lingers bool, publisher outboxNotices) *
 	return rig
 }
 
-// earlierControllerCopy queues the controller's copy of the notice of pod-a as an earlier release
-// queued it beside the architect's row: a controller_notice row of kind workspace-no-reader, due at
-// the rig's clock, that the record of the read names. It answers the row's id.
 func (rig *noReaderReholdRig) earlierControllerCopy(t *testing.T) int64 {
 	t.Helper()
 	copied := mustOutboxRow(t, "LEGION-1", record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: rig.notice.Reason}, rig.clock)

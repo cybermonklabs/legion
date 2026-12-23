@@ -42,8 +42,7 @@ func TestANoticeOfAPodNoPathCanReadGoesToTheArchitectAlone(t *testing.T) {
 		// moment of a delivery.
 		architect string
 		delivered bool
-		// written is how many messages the run writes on the issue.
-		written int
+		written   int
 	}{
 		{name: "its_architect_holds_its_role", state: supervise.StateWorking, architect: store.NoReaderDelivered, delivered: true},
 		{name: "its_architect_will_not_hold_its_role_again", state: supervise.StateFailed, absent: true,
@@ -105,7 +104,6 @@ func TestANoticeOfAPodNoPathCanReadGoesToTheArchitectAlone(t *testing.T) {
 			}
 			architectRow.ID, architectRow.LeaseToken = ids.Architect.OutboxID, leaseOutboxRow(t, pool, ids.Architect.OutboxID)
 
-			// The row runs twice, as a run whose finish was lost runs again.
 			for range 2 {
 				if err := runner.notice(ctx, architectRow, architect); err != nil {
 					t.Fatalf("run the architect's row: %v", err)

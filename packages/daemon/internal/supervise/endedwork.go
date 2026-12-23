@@ -358,19 +358,15 @@ type ActivityReport struct {
 // abandonedTask quotes the provider's reason: the quotes bound it, and a newline or a quote inside
 // it is escaped rather than read as a sentence of the daemon's own.
 const (
-	noEnd          = ""
-	endRetired     = "the daemon retired it after its prompts came to nothing"
-	endStalePlugin = "it ran an older plugin and was started again on the current one"
-	endDisplaced   = "its pod was replaced"
-	endFromOutside = "its pod was ended from outside it"
-	endRepointed   = "its address changed"
-	endStopped     = "its claim was stopped"
-	endReviewHead  = "the head it reviews moved, and it was started again at the recorded head"
-	endReviewTurn  = "its last turn ran while the pull request stood at a head other than the one it reads, and it was started again at the recorded head"
-	// endReviewHeadAway is the cause a reviewer's launch records for the process before it where
-	// the head moved while no process ran (launchedAtAnotherHead): the let-go that ended that
-	// process recorded nothing, and it can have been a release, a stop or a death, so the cause
-	// names none of them.
+	noEnd             = ""
+	endRetired        = "the daemon retired it after its prompts came to nothing"
+	endStalePlugin    = "it ran an older plugin and was started again on the current one"
+	endDisplaced      = "its pod was replaced"
+	endFromOutside    = "its pod was ended from outside it"
+	endRepointed      = "its address changed"
+	endStopped        = "its claim was stopped"
+	endReviewHead     = "the head it reviews moved, and it was started again at the recorded head"
+	endReviewTurn     = "its last turn ran while the pull request stood at a head other than the one it reads, and it was started again at the recorded head"
 	endReviewHeadAway = "it ended, and the head it reviews moved before it was started again at the recorded head"
 )
 
@@ -508,10 +504,6 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // behind that record's sentence (Delivery.message). So does a reviewer's relaunch after a turn its
 // process ran at a head the record had left (endReviewTurn): that turn may have been a request the
 // process could not read, and the record's sentence is what prompts the next process to do it at
-// the recorded head (queueRelaunch). So does the let-go of a reviewer holding no task from a head
-// the record has left (leftReviewHead): its next process reads another head and is handed no task,
-// so the record is what carries the contract naming that head to it. A record still untold is
-// replaced by its union with the new one (joined).
 //
 // A claim stored working is in a turn, except where it is working for nothing that runs
 // (endState): while a compaction runs with no turn started under it, since compactStart puts the
@@ -551,7 +543,6 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // task the agent never confirmed, of a claim in no turn, is in no turn the death cut off, and
 // without this the record would be skipped. A claim holding no task is left to the rule above:
 // its death is not charged, and a record kept for it would wake a parked agent with a delivery of
-// its own (queueRelaunch), which only a reviewer whose head the record has left is woken with.
 //
 // fromOutside is whether the end is one from outside the pod, which the record carries from its
 // making (EndedWork.FromOutside): true where endedFromOutside records it (recordDisplaced), and

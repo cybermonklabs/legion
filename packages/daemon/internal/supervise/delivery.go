@@ -650,18 +650,6 @@ type sentences struct{ abandoned, ended bool }
 // reviewround.Split finds, another task at its end, and the relaunch's record after its sentence,
 // so the process a head move started knows the head it reviews.
 //
-// Each task of a reviewer carries, before that head and its closing sentence, the rules of a
-// deciding round (reviewround.Contract): each review through the `legion` tool's submit_review,
-// then one handoff_complete naming that head. The relaunch's record carries them too, naming the
-// head the process was started again at, so a reviewer whose head moved hands off no review of the
-// old head: the record of a let-go that left a head the record no longer holds (leftReviewHead),
-// and that of the process before a launch at another head (launchedAtAnotherHead). Each task of a
-// merger ends with its rules before a merge (MergingTask), unless the task is of a phase other than
-// merging: a wake or an operator's task names no phase (MergerRulesApply). Each is the daemon's
-// because a repository role file in `mode: replace` takes the place of the role's own text, and the
-// daemon reads what these rules produce. comment is the project's `review_on_github: comment`
-// (Deps.CommentReviews), which both rules follow.
-//
 // One case still sends a stale note: the previous release's upsert carries no out_of_memory
 // column, so if an image rollback takes a marked task back again for another end, the row keeps
 // the mark, and a roll-forward sends the note for that end.

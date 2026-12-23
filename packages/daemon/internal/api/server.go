@@ -90,14 +90,7 @@ type Options struct {
 	// listing carries beside the claims (the daemon's podUpdateRoundsView). Nil answers the zero
 	// record, which says the daemon has not swept yet: a deployment that serves the route with no
 	// sweep behind it says so rather than read as a sweep that held no issue back.
-	PodUpdateRounds func() PodUpdateRounds
-	// RequestPodUpdate opens the update round over one issue's pod on the request of the
-	// project's controller, or of the architect that owns the issue (POST
-	// /legion/v1/issues/pod-update; the daemon's requestPodUpdate), through the opening the sweep
-	// makes of a drift's round and under the same project limits. architect is the claim of the
-	// architect that asked, empty where the controller asked. It answers the round, a
-	// *PodUpdateRefused for a request it refused, or another error for a read that failed. Nil
-	// refuses every such request: a deployment with no sweep replaces no pod.
+	PodUpdateRounds  func() PodUpdateRounds
 	RequestPodUpdate func(ctx context.Context, issue string, architect claim.Token) (PodUpdateResponse, error)
 	// BootTokens resolves a registration's boot token.
 	BootTokens *BootTokens

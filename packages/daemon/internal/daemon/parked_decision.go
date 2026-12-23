@@ -145,25 +145,8 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 	return nil
 }
 
-// unheardPodNoticeSource is the processed-event source of the messages the outbox writes on an
-// issue for a pod notice that no architect will hear (writeUnheardPodNotice). The event id is the
-// logical row's key (record.OutboxKey, as record.Notice.Published gives it), not its wire publish
-// key. A re-held copy uses its original row, so all retries write one issue message. The source
-// matches older releases' controller copies, which also suppress a second message.
 const unheardPodNoticeSource = "workspace-kept-controller"
 
-// podNotice is whether kind is a notice of an issue's pod that must not finish with nobody told: a
-// pod the daemon keeps for its disk (record.WorkspaceKeptNotice), a replacement that still took a
-// disk that may hold work (record.WorkspaceTakenNotice), a pod no path can read
-// (record.WorkspaceNoReaderNotice), an update round something holds (record.UpdateStalledNotice),
-// or a wait on the pod whose round something holds back (record.PodWaitHeldNotice). Each goes to
-// the issue's architect alone. Where that architect cannot take it — it will not hold its role
-// again, it stopped with its finished tree, it cannot until what the notice reports lifts
-// (architectCannotTake), its session refuses the notice's delivery mode, the listener's grant
-// denies the forward, or the last copy the re-hold allows was not delivered — the daemon writes its
-// words on the issue (writeUnheardPodNotice). Two endings still tell nobody: a row deleted under its
-// lease before it ran, and a notice of an issue whose tree has no architect it can reach
-// (errNoticeUnroutable), which the daemon logs as an error.
 func podNotice(kind record.NoticeKind) bool {
 	switch kind {
 	case record.WorkspaceKeptNotice, record.WorkspaceTakenNotice, record.WorkspaceNoReaderNotice,
@@ -173,27 +156,6 @@ func podNotice(kind record.NoticeKind) bool {
 	return false
 }
 
-// writeUnheardPodNotice writes a notice of an issue's pod (podNotice) whose owning architect cannot
-// take it, for why, as a message on the issue's Dispatch issue, the way the update round writes on
-// the issue that its pod went (podWentWithoutItsRound): the outbox's Dispatch message row
-// (record.MessagePost) with the notice's words and a person's steps (unheardPodNoticeWords). The
-// daemon counts a kept pod told when it queues the notice (store's recordDecline), and keeps the
-// pod until a read finds it clean, a workspace-taken notice is the one word of a disk that is gone,
-// and the notices of a held round and of a pod no path can read name what only a person can lift,
-// so none of them must finish with nobody told; the project's controller is no relay of them. The
-// row is queued once under key in a transaction that marks key processed, so a row whose finish did
-// not commit runs again and queues nothing more, and copies of one notice write one message. The
-// undelivered row then finishes.
-//
-// It does nothing for a kind that is no pod notice, as parkDecision does nothing for a kind that
-// is no spec decision, so every place a notice finishes undelivered because nobody will take it
-// calls it, before its own line: an architect that will not hold its role again, whose session
-// refuses the delivery mode, or whose forward the listener's grant denies (noticeAnswered); one
-// that stopped with its finished tree, found before a publish (deliverNotice) or before a re-hold
-// (reholdNotice); one that cannot take it until its cause lifts (deliverNotice); and a notice whose
-// copies are spent (reholdNotice). Every outcome logs one line that pairs the undelivered row with
-// what became of its notice, written or handled before under the same key, once the transaction
-// has committed.
 func (r *outbox) writeUnheardPodNotice(ctx context.Context, issue string, row int64, notice record.Notice, key string,
 	architect claim.Token, why string) error {
 	if !podNotice(notice.Kind) {
@@ -226,13 +188,6 @@ func (r *outbox) writeUnheardPodNotice(ctx context.Context, issue string, row in
 	return nil
 }
 
-// unheardPodNoticeWords is the message writeUnheardPodNotice writes on issue: the kind of the
-// notice, the architect it was for and why that architect cannot take it, a person's steps, and
-// the notice's own words. The notice is written for the architect, so the steps say how a person
-// does its acts in the architect's place: a person answers an ask itself, resumes a suspended
-// architect, records a confirmation with the operator's command, and asks the controller for a
-// replacement, which no operator's command makes. A person reads it on Dispatch, so it follows
-// ASD-STE100.
 func unheardPodNoticeWords(issue string, notice record.Notice, architect claim.Token, why string) string {
 	return fmt.Sprintf("The daemon did not give a %s notice of this issue's pod to the issue's architect %s. "+
 		"That architect cannot take it: %s. "+
@@ -248,25 +203,6 @@ func unheardPodNoticeWords(issue string, notice record.Notice, architect claim.T
 		notice.Kind, architect, why, architect, issue, issue, notice.Reason)
 }
 
-// architectCannotTake is why held, the claim of a pod notice's owning architect as heldClaim reads
-// it, cannot take notice, a notice of issue's pod, until what the notice reports lifts,
-// and "" where it can or where notice is no pod notice (podNotice). Two cases make it so, each only
-// for a claim of the notice's own pod (held.Issue is issue), which the owner walk names for a tree
-// root's own notices:
-//
-//   - its launch waits on the pod's update round (supervise.Claim.AwaitsPod), which only that
-//     round's replacement lets into a pod, and where the notice names its pod (an update-stalled
-//     notice's record.UpdateStalled.Pod), that pod. A round that kept the pod made no replacement,
-//     and no later round opens over it while the keep stands (podHolds.keptForWaitingLaunch);
-//   - a suspension that holds (the operator's or the controller's) is over it: that suspension holds
-//     every update round of the pod (heldClaims) and keeps the pod from the idle release, so it is
-//     itself one of the holds the notice reports, and the architect takes no notice until a resume.
-//     A suspension held for the end of a turn is no such case: the architect still holds its role
-//     in that turn.
-//
-// The row would wait for a session that cannot come, so its words go on the issue instead
-// (writeUnheardPodNotice, deliverNotice). The zero view, of a claim this daemon neither supervises
-// nor stores, is of no pod.
 func architectCannotTake(held supervise.ClaimView, issue string, notice record.Notice) string {
 	if !podNotice(notice.Kind) || held.Issue != issue {
 		return ""

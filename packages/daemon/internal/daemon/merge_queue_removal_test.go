@@ -1101,8 +1101,6 @@ func (r *dequeueRig) nothingPublished(t *testing.T, issue dequeueIssue) {
 }
 
 // told holds that issue's merger was delivered one message, the one record.MergeQueueRemoval
-// builds for the pull request at the issue's head, with unread saying no read of GitHub succeeded,
-// followed by the merger's rules before a merge (supervise.MergingTask).
 func (r *dequeueRig) told(t *testing.T, issue dequeueIssue, unread, comment bool) {
 	t.Helper()
 	delivered := r.listener.accepted(issue.topic)

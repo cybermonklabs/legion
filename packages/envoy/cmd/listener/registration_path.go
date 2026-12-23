@@ -82,9 +82,6 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	if err != nil {
 		return registeredSession{}, nil, nil
 	}
-	// The hold of a controller's default-branch run topics decides afresh, as each pass of the full
-	// path does, so a heartbeat whose decision differs from the kept one's, a role claim view that
-	// answers again among them, takes the full path, which writes the row and the filter again.
 	plan, runs := withholdControllerRuns(d.registry, body.SessionID, plan, body.RoleTopics)
 	plan, leftOut := planWithoutLeftOut(body.SessionID, plan)
 	if !slices.Equal(plan.Topics, kept.registered.plan.Topics) || !slices.Equal(plan.Roles, kept.registered.plan.Roles) ||

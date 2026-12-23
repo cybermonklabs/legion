@@ -41,8 +41,6 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# The Envoy image's filtered Bun install reads the lock, manifests, patches, Bun pin and the
-# proof editor's SDK tarball. It selects no workspace that installs Pi Legion's skill archives.
 filegroup(
     name = "bun_web_install_inputs",
     srcs = [
@@ -70,8 +68,6 @@ filegroup(
     visibility = ["//packages/envoy:__pkg__"],
 )
 
-# The full workspace install also reads Pi Legion's file dependencies.
-# Bun targets reach these inputs through bun_install_key or hold them directly.
 filegroup(
     name = "bun_install_inputs",
     srcs = [

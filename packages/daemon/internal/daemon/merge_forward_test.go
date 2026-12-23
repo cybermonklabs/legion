@@ -252,7 +252,6 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 	})
 
 	// The merger's landed in merging is delivered once to the merger's own role topic, as the
-	// message composes it, followed by the merger's rules before a merge (supervise.MergingTask).
 	t.Run("a landed to the merger in merging reaches the merger", func(t *testing.T) {
 		publisher := &holderPublisher{}
 		asked := *landed
@@ -385,8 +384,6 @@ func TestAMergeForwardAskInMergingGoesToTheMerger(t *testing.T) {
 		}
 	})
 
-	// The hold tells the merger not to merge or enqueue while another role's merge forward runs, so
-	// it is published as the message composes it, with no rules before a merge after it.
 	t.Run("the merger's hold is told to the merger with no rules before a merge", func(t *testing.T) {
 		heldBy := &record.MergeForward{Head: "sha-1", Base: "main", Role: claim.RoleImplementer, Phase: phase.Reviewing,
 			Why: record.ConflictCheckNotGreen, AskedAt: time.Now()}

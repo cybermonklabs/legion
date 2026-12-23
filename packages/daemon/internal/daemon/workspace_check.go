@@ -44,8 +44,6 @@ import (
 // head of the disk (payload.Launcher with payload.AllHeads): a role the pause stopped can have
 // left a commit on a head that no working copy and no bookmark reaches, which no role's shim
 // reads. Its ordinary decline tells nobody and keeps the pod under the idle release's names, since
-// live roles run in it. A read of it that finds no reader tells the issue's architect
-// (declineFor).
 //
 // A read that finds nothing lets the release go on to its role stops and its teardown, which
 // deletes the pod's disk: nothing on it is lost, since all of it is on origin. A read that finds
@@ -55,11 +53,6 @@ import (
 // (checkRead, workspaceRead.attrs).
 //
 // A read that finds no path of the pod that can read the workspace (runtime.ErrNoWorkspaceReader,
-// noReaderOf) declines the release too, under hold workspace_no_reader, and tells the architect
-// that owns the issue (noReaderDecline); no timer reads such a pod again
-// (pods.DeclineUnreadRetry is for an ordinary failed read alone). Its decline keeps the
-// work an earlier read of the same pod found, which holds the pod for that work, and the notice
-// names it. Where a person's confirmation that the workspace of that very pod can go holds
 // (store.Store.ConfirmPodRelease, store.Store.PodReleaseConfirmationNow), the release goes on,
 // authorized by that confirmation, which records that it let the release through
 // (declineRelease). That is no clean read: the release's teardown row records the confirmation
@@ -67,7 +60,6 @@ import (
 // clean, so a stop of a project's pause recorded or owed after the check still cancels the
 // teardown. A pod a stop covers never goes on a confirmation: the commit of the confirmation
 // reads the stops (store.NoteConfirmedIssueReleaseTx), the idle rule keeps that pod's decline
-// whatever confirmation holds (workflow.IdleRelease), and the notice for such a pod says so
 // (noReaderStopCovered). The teardown takes the pod the release was marked over or nothing
 // (record.IssueRelease.PodUID).
 //
@@ -330,8 +322,6 @@ func (r *outbox) holdsPod(issue, pod string) bool {
 //
 // A read that finds no path of the pod that can read the workspace (noReaderOf) declines the close
 // under hold workspace_no_reader, or unowned_workspace_no_reader for a launcher's check, and tells
-// the issue's owning architect (noReaderDecline). If a person's confirmation of that pod still
-// holds in the check's transaction (releaseConfirmationNow), the close goes on over that pod
 // alone, and the confirmation records there that it let the close through
 // (useReleaseConfirmation), whatever the suspension then takes.
 //
@@ -450,9 +440,6 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 
 // declineFor is the decline a workspace check records for its read (checkRead), which found work
 // or failed, and the hold and the sentence it is recorded under. A read that found no reader
-// records noReaderDecline, whichever path made it. The architect's notice names the work the
-// decline on record holds for that pod (store.Store.DeclinedWorkOf) and, except for a left-pod
-// close, whether a pause stop covers the pod (stopCoversRead). Otherwise it
 // records the silent decline of a read of every head (silentKeptDecline) where payload.AllHeads,
 // the pod's launcher's (keptDecline) where payload.Launcher, else the claim's the check read
 // through (roleDecline). liveRoles is whether live roles run in the pod, whose holds take the idle
@@ -461,7 +448,6 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 // The read of every head covers a pod a pause holds unused, or a pod a pause stop covers, which
 // may hold a stopped role's work on a head that no working copy and no bookmark reaches. Its
 // ordinary decline tells nobody: the daemon starts no role to push a stopped role's work.
-// A no-reader observation instead tells the issue's architect.
 func (r *outbox) declineFor(ctx context.Context, issue string, payload record.IssueWorkspaceCheck, liveRoles bool, read workspaceRead) (store.IdleReleaseDecline, workflow.IdleHold, string, error) {
 	if noReader := noReaderOf(read.err); noReader != nil {
 		act, role := store.PodReleaseIdleRelease, payload.Role
@@ -497,11 +483,7 @@ func (r *outbox) declineFor(ctx context.Context, issue string, payload record.Is
 }
 
 // stopCoversRead is whether a stop of a project's pause covers pod, the pod in which issue's read
-// found no reader, as the notice of that read names it (noReaderNotice): a stop the store records
-// (store.Store.PauseStopPodsOf, under the pause's Dispatch key, r.dispatchProject) or one that the
-// claims' machines owe it (stopViewsOf). The act's own fences decide whether the pod goes.
 func (r *outbox) stopCoversRead(ctx context.Context, issue, pod string) (bool, error) {
-	// Read the owed stops first so a stop recorded between the reads is still visible.
 	owed := r.stopViewsOf(issue).owed
 	stops, err := r.supervisor.store.PauseStopPodsOf(ctx, r.dispatchProject, []string{issue})
 	if err != nil {
@@ -586,7 +568,6 @@ func noReaderReason(noReader *runtime.NoWorkspaceReaderError) string {
 // quotedEvidence is the evidence of a read that found no reader (runtime.NoWorkspaceReaderError's
 // Evidence), one sentence for each reader the runtime could not use, each kept as a failed read's
 // error is kept (farSideQuoted): the sentences carry a shim's words from the pod, and a notice
-// carries them to the issue's architect or, if it cannot receive the notice, to the issue.
 func quotedEvidence(evidence []string) string {
 	if len(evidence) == 0 {
 		return "the runtime named no reader"
@@ -600,22 +581,10 @@ func quotedEvidence(evidence []string) string {
 
 // noReaderDecline is the decline of a read of issue's pod, made at readAt for act, that found no
 // path of the pod that can read the workspace (noReader): reason pods.DeclineWorkspaceNoReader, the
-// pod the error names, no work and no message of its own, and the record of that read with its
-// notice (store.WorkspaceNoReader) to the issue's owning architect, of kind
-// record.WorkspaceNoReaderNotice: the facts of the read, followed by the architect's steps
-// (noReaderNotice). The project's controller gets no copy.
 // kept is the work the decline on record holds for that pod (store.Store.DeclinedWorkOf), which
-// the store keeps on the row (store's recordDecline) and the notice names. It is read before the
-// decline's own transaction, so a decline written or deleted between the two can make the notice's
 // words stale; the store's refusal of a confirmation (store.Store.ConfirmPodRelease, and at an
 // act's decision store.Store.PodReleaseConfirmationNow) reads the row itself. The record keeps
 // each line of the evidence as the store keeps a far side's text (storetext.FarSideErrorEnds), the
-// bound the notice quotes it under (quotedEvidence), so neither the observation nor a read of the
-// records carries more of the pod's words than that. A later read updates the same observation
-// and queues a notice only when its evidence differs from the last notice (recordNoReader).
-// The decline row names the role read through, or the issue's architect if no role was used.
-// When a recorded or owed pause stop covers the pod, the notice explains which acts cannot use
-// a confirmation (noReaderStopCoveredWords).
 func noReaderDecline(issue string, role claim.Role, act store.PodReleaseAct, readAt time.Time, noReader *runtime.NoWorkspaceReaderError,
 	kept store.DeclinedWork, covered bool, facts ...string) (store.IdleReleaseDecline, error) {
 	architect, err := record.NewOutboxRow(issue, record.Notice{Kind: record.WorkspaceNoReaderNotice, Role: claim.RoleArchitect,
@@ -632,8 +601,6 @@ func noReaderDecline(issue string, role claim.Role, act store.PodReleaseAct, rea
 			Architect: store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload}}}, nil
 }
 
-// noReaderNotice tells the owning architect the facts of the read and act and what work an
-// earlier read found. It then gives the steps for this case (noReaderArchitectSteps).
 func noReaderNotice(issue string, act store.PodReleaseAct, noReader *runtime.NoWorkspaceReaderError, kept store.DeclinedWork,
 	covered bool, facts ...string) string {
 	parts := []string{
@@ -654,8 +621,6 @@ func noReaderNotice(issue string, act store.PodReleaseAct, noReader *runtime.NoW
 	return strings.Join(parts, " ") + " " + noReaderArchitectSteps(issue, noReader.PodUID, noReaderCaseOf(noReader, kept, covered))
 }
 
-// noReaderStopCoveredWords explains that a pause stop requires a clean read of every head
-// before idle release or replacement. It does not change the rule for an explicit close.
 const noReaderStopCoveredWords = "A project's pause stopped a role in this pod, so the disk can hold a commit on a head that no working copy and no bookmark reaches. " +
 	"So no person's confirmation lets the idle release, an update round or a launch delete this disk. " +
 	"Only a read of every head of the disk that finds nothing that origin lacks lets them take the pod. " +
@@ -732,21 +697,15 @@ func noReaderCaseOf(noReader *runtime.NoWorkspaceReaderError, kept store.Decline
 }
 
 // noReaderRules is the last sentence of each notice of a pod no path can read, and of the
-// pod-wait-held notices of such a pod (podWaitDeclinedWords, podWaitDeclinedRoundWords): where the
-// operator's full rules of such a pod are.
 const noReaderRules = "The full rules are in docs/kubernetes/a-pod-no-reader-can-read.md."
 
 // noReaderCarryWork names the runbook that carries the work a decline keeps out of the pod by hand.
 const noReaderCarryWork = "The steps that carry that work out of the pod by hand are in docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md."
 
-// noReaderCarryDisk names the runbook that carries work out of a stop-covered pod by hand.
 const noReaderCarryDisk = "To keep the work on the disk, carry it out of the pod by hand, as “Carrying unpushed work out of an issue's pod” in docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md says."
 
-// noReaderPauseRules names the rules for a pod in which a project's pause stopped a role.
 const noReaderPauseRules = "The rules of a pod in which a pause stopped a role are in “Pausing a project” in docs/kubernetes/pausing-a-project.md."
 
-// noReaderArchitectSteps tells the owning architect when to ask a person, record a
-// confirmation, or resume a role. A pause stop restricts when a confirmation can be used.
 func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 	var steps []string
 	switch shows {
@@ -796,11 +755,6 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 	return strings.Join(append(steps, "Do not delete the pod or its Sandbox.", noReaderRules), " ")
 }
 
-// noReaderPersonSteps is the architect's ask of a person whether issue's pod pod may go
-// (noReaderAsk), where it sends that question when an architect is above it, and what it does with
-// the answer: on `Done`, it records the confirmation itself with the `legion` tool's
-// confirm_pod_release, naming the person and the ask; on `Can't`, nothing. A child's owning architect
-// that sent the question up gets the answer back from the architect above it.
 func noReaderPersonSteps(issue, pod string) []string {
 	steps := noReaderAsk(issue, pod, "the failed read from this notice")
 	return append(steps,
@@ -812,9 +766,6 @@ func noReaderPersonSteps(issue, pod string) []string {
 		"On `Can't`, tell nobody.")
 }
 
-// noReaderAsk is what the architect's ask of a person whether issue's pod pod may go carries: the
-// first words of its question, the pod, the failed read it quotes (quote), what a deletion can
-// lose, the runbook that keeps that work first, and its two options.
 func noReaderAsk(issue, pod, quote string) []string {
 	return []string{
 		fmt.Sprintf("Start its question with `Pod release of %s`.", issue),
@@ -827,13 +778,10 @@ func noReaderAsk(issue, pod, quote string) []string {
 	}
 }
 
-// noReaderPauseWarning describes the confirmation response, not authorization to take the pod.
 const noReaderPauseWarning = "If the stop is recorded and the workflow or a retro keeps the pod live, confirm_pod_release records or returns the confirmation with a warning. " +
 	"A stop still owed by a machine does not trigger this warning. " +
 	"The idle release, an update round and a launch cannot use a confirmation in either case."
 
-// podReleaseActWords names the act in the notice. A launch that keeps a pod records the
-// replacement act, as an update round does (recordPauseStopKept).
 func podReleaseActWords(act store.PodReleaseAct) string {
 	switch act {
 	case store.PodReleaseLeftPodClose:
@@ -852,9 +800,6 @@ func unreadReason(failed error) string {
 // readError is a failed workspace read's error as the daemon keeps it, in a notice, a hold record
 // and a log line (farSideQuoted). The text is the pod's: jj's words about files a role writes, or a
 // path a role wrote that the guard refusing the read names (workspace's sharedRepository). A notice
-// carries it to the issue's architect, and where the architect cannot take it, to a person in a
-// message on the issue (writeUnheardPodNotice), so it goes as one quoted string, which no line of it
-// can leave.
 func readError(failed error) string {
 	return farSideQuoted(failed.Error())
 }
@@ -957,7 +902,6 @@ func keptNoticeDecline(issue, pod string, readAt time.Time, work runtime.Workspa
 // a pause's stop it has not published, the check decides nothing and its row runs again on the
 // outbox's backoff (checkDecidingWait), as the teardown does (teardownDecidingWait): a decline
 // there would turn a confirmation that holds into a recorded decline of the pod.
-// Otherwise the decline is recorded with the read's observation and its architect's notice.
 func (r *outbox) declineRelease(ctx context.Context, issue string, checkRow int64, payload record.IssueWorkspaceCheck, liveRoles bool, read workspaceRead) error {
 	decline, hold, why, err := r.declineFor(ctx, issue, payload, liveRoles, read)
 	if err != nil {
@@ -1013,8 +957,6 @@ func (r *outbox) declineRelease(ctx context.Context, issue string, checkRow int6
 		}
 		pg.OnCommit(ctx, func() {
 			// A launcher's ordinary decline tells the architect, an all-head decline tells nobody,
-			// and a role's tells that role. A no-reader observation tells the issue's architect
-			// and no timer asks again.
 			line := "outbox: the release of an issue's pod is declined, and the pod stays with its workspace"
 			if decline.NoReader != nil {
 				line = "outbox: the release of an issue's pod is declined: no path of the pod can read its workspace, so the pod stays with its workspace and no timer reads it again"
@@ -1103,10 +1045,6 @@ func workSentences(work runtime.WorkspaceWork, holds, unheld string) []string {
 // daemon keeps issue's pod, in which no role process runs, because the pod's launcher read its
 // workspace and found work that no branch or tag on origin holds (failed nil), or could not read it
 // (failed). It names the pod, the state of each claim of the issue, what the read found or why it
-// failed, that the daemon pushes and saves nothing, what ends the hold, and how the work is pushed:
-// a role of the issue pushes it, which the architect resumes itself where none runs
-// (resume_agent). The architect reads it in its session and people read it in its history, so it
-// follows ASD-STE100. The read's error is the far side's text as the daemon keeps it (readError).
 func keptMessage(issue, pod string, claims store.ClaimStates, work runtime.WorkspaceWork, failed error) string {
 	where := "The daemon did not delete the pod of " + issue
 	if pod != "" {

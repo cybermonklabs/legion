@@ -174,9 +174,6 @@ func architectRuns(ctx context.Context, store Store, tx pgx.Tx, project string, 
 		for i, token := range tokens {
 			names[i] = string(token)
 		}
-		// Existing architect claims can change state outside the lifecycle serializer.
-		// Lock them in token order before reading their states. First admission and
-		// changes to the issue's ancestry take the lifecycle serializer.
 		if _, err := tx.Exec(ctx, `select token from claims where token = any($1::text[]) order by token for share`, names); err != nil {
 			return nil, fmt.Errorf("lock the tree's architect claims: %w", err)
 		}

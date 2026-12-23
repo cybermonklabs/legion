@@ -455,7 +455,6 @@ func ReadHookPrompt(index int, hook Hook) (string, error) {
 // readPromptFile is the words of the prompt file at path, which key names, refused naming key and
 // path when the file is missing, unreadable, or blank; where unshaped (the file writes the path in
 // no path's shape, pathShape), the refusal names key and why in fileerr's words (unreadable), never
-// the path.
 func readPromptFile(key, path string, unshaped bool) ([]byte, error) {
 	contents, err := os.ReadFile(path)
 	switch {

@@ -19,8 +19,6 @@ import (
 )
 
 // requestedPodUpdateReasons is the reasons a round the project's controller asked for records
-// (requestPodUpdate), and architectRequestedPodUpdateReasons those of a round the architect that
-// owns the issue asked for. The round's ask states them to each role ("The reasons are: …",
 // supervise.UpdateTask), and every later notice of the round names them, as a drift's round
 // names what drifted.
 const (
@@ -29,16 +27,9 @@ const (
 )
 
 // requestPodUpdate opens the update round over issue's pod on the request of the project's
-// controller, or of the architect that owns the issue, architect, empty where the controller
-// asked (api.Options.RequestPodUpdate, the route POST /legion/v1/issues/pod-update, which judges
-// the grant). The round is the one a drift opens, opened through the sweep's own opening step
 // (openPodUpdateUnderLimits): posted to every claim of the issue that has run a worker, and to
 // every claim whose launch waits on the pod (openPodUpdate, postedClaims), charged to the
 // project's limits as the sweep charges an opening (recordPodUpdateOpening), and carried from then
-// on by the sweep alone. Its reasons say who asked for it (requestedPodUpdateReasons,
-// architectRequestedPodUpdateReasons), and it records the repository the pod was built from at its
-// open, as a drift's round does (podBuiltFrom), so each message of the round on the issue names
-// the work by that repository where a correction has moved the issue's record since (roundMove).
 // The sweep asks each role of the pod, at the first sweep that reads the round recorded on its
 // claim, to push its work and answer ready_for_update (askRound). The round reaches its end once
 // every role it asks has answered, no turn runs and no claim with a process in the pod reports
@@ -258,8 +249,6 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string, 
 	if architect == "" {
 		post(ctx)
 	} else {
-		// The walk decides which round to post. At that point, keep the authorizing owner
-		// fixed until the post is in the claims' queues; those machines record it later.
 		err := store.TransactScoped(ctx, s.supervisor.store.Pool(), "post an architect's pod replacement", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 			if err := record.RequireOwningArchitect(ctx, record.NewStore(), tx, s.plan.project, issue, architect); err != nil {
 				return err

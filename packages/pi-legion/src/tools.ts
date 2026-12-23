@@ -81,12 +81,6 @@ export interface LegionControllerToolSession {
 
 export type LegionToolSession = LegionClaimToolSession | LegionControllerToolSession;
 
-/** The actions on one agent of a project, each naming the agent by `issue` and `role`: the two
- * recoveries and the four the operator runs as `legion claims` commands, which the daemon serves
- * the controller on routes of their own, and `resume_agent` also the architect that owns the
- * issue. Declared before every other list of the tool's operations, which take them from here: an
- * agent action added to this list is offered to the controller, takes the agent's two fields, and
- * reaches its own branch of `execute`, so none can fall through into another operation's. */
 const AGENT_ACTIONS = [
   "fresh_session",
   "compact",
@@ -107,10 +101,7 @@ const AGENT_FIELDS = ["issue", "role", "claim"] as const;
 /** Each session kind's operations, in the order the tool's `op` enum lists them. The phase ops
  * (`@legion/pi-shared/legion-phase-ops`) are an architect's too, and `read_build` is every
  * session's: the controller holds a claim like any other role and reads its own build the same
- * way. An operation two kinds hold is one `op` value, listed once (`toolSchema`). `report_defect`
- * is a phase op, which the architect lists beside its `withdraw_defect`. `replace_pod`,
- * `confirm_pod_release` and `resume_agent` are the architect's and the controller's: the daemon
- * takes the architect's grant for the pod, and for an agent, of an issue that architect owns. */
+ * way. An operation two kinds hold is one `op` value, listed once (`toolSchema`). `report_defect` */
 const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
   architect: [
     "register_gate",
@@ -199,9 +190,6 @@ const ISSUE_STATUSES = ["todo", "backlog", "icebox"] as const;
 const jsonSuccess = (details: Readonly<Record<string, unknown>>): ToolResult =>
   toolSuccess(JSON.stringify(details), details);
 
-/** replace_pod, the controller's or an architect's: the issue alone, validated before `mint` mints
- * the caller's grant. The daemon decides whose pod it opens a round over, and which issues an
- * architect owns, and answers the round whole. */
 async function replacePod(
   client: LegionDaemonClient,
   parameters: Record<string, unknown>,
@@ -211,11 +199,6 @@ async function replacePod(
   return jsonSuccess(await client.issuePodUpdate({ grantId: await mint(), issue }));
 }
 
-/** confirm_pod_release, the controller's or an architect's: a person's confirmation that the
- * workspace of an issue pod may go, validated whole before `mint` mints the caller's grant. The
- * daemon records the person and the reference to their answer with the exact pod, so each is
- * required. A successful warning belongs in the tool's text, not in its records. A daemon older
- * than the operation answers 404 with no code, which the tool names as such. */
 async function confirmPodRelease(
   client: LegionDaemonClient,
   parameters: Record<string, unknown>,
@@ -245,8 +228,6 @@ async function confirmPodRelease(
   }
 }
 
-/** The issue, role and optional claim token are validated before a grant is minted. The
- * controller's own claim, which holds no issue, is no step role. */
 function namedAgent(
   parameters: Record<string, unknown>,
   operation: AgentAction
@@ -1133,10 +1114,6 @@ export function createLegionTool(deps: {
     // after that contract the shared sentences on request_backward_move (an architect's names
     // the issue it returns from accepting) and report_defect, the architect's withdraw_defect, the
     // shared sentence on read_build, then the architect's register_gate
-    // basis, its retry_or_escalate, its register_plan and stop_task, its sign_off, its replace_pod,
-    // confirm_pod_release and resume_agent, and the controller's operations. Keep the child
-    // termination guidance consistent with the daemon's EndChildRule and StatusNotTakenYet
-    // in packages/daemon/internal/record/project.go.
     description: legionToolDescription({
       envoyPublish: "envoy_publish",
       before: PHASE_OP_SENTENCES.readRecord + PHASE_OP_SENTENCES.readReleaseRecords,
@@ -1698,9 +1675,6 @@ export function createLegionTool(deps: {
             const { grantId } = await controllerGrant(active.sessionID);
             return jsonSuccess(await client.intakeDiscard({ grantId, ...selection, reason }));
           }
-          // A person's confirmation that the workspace of an issue pod may go, and the request for
-          // the replacement of an issue's pod, each validated whole before the controller's grant
-          // is minted.
           if (operation === "confirm_pod_release") {
             return await confirmPodRelease(
               client,
@@ -1715,8 +1689,6 @@ export function createLegionTool(deps: {
               async () => (await controllerGrant(active.sessionID)).grantId
             );
           }
-          // set_status, validated whole before its grant is minted. Every other operation of the
-          // controller's is answered above, so one that reaches here is named, never run as it.
           if (operation !== "set_status")
             throw new Error(`Unsupported legion operation: ${operation}`);
           const issue = requiredString(parameters, operation, "issue");
@@ -1975,8 +1947,6 @@ export function createLegionTool(deps: {
               mintClaimGrant(client, active)
             );
           case "resume_agent": {
-            // Validated whole before the architect's grant is minted. The daemon decides which
-            // issue the architect owns, as for replace_pod.
             const agent = namedAgent(parameters, operation);
             const grantId = await mintClaimGrant(client, active);
             return await agentAction(client, operation, { grantId, ...agent });

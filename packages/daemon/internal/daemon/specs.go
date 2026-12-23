@@ -36,8 +36,6 @@ var _ supervise.Specs = specs{}
 // specs builds the part of every launch the claim does not carry. An operator may retain a
 // one-off prompt under the state directory as a test override; otherwise the Go daemon
 // composes the shipped role parts for one of Legion's roles, and for a role of the issue's plan
-// its stored prompt between the shared pod and common guidance. The repository is the one the
-// claim's issue's record names, at the default branch the record names; a runtime that
 // provisions workspaces itself (a Sandbox pod's init containers) provisions the issue's workspace
 // from them, and under any other the daemon makes sure the workspace is on its own host first.
 type specs struct {
@@ -50,9 +48,6 @@ type specs struct {
 	// and a test whose specs literal leaves it out.
 	paneModes paneuser.Modes
 	// instructions is the path of the daemon's copy of the deployment's instructions, "" when the
-	// configuration names none, and copies tracks every instructions file. SpawnSpec reads them
-	// again before it builds a launch (instructionsCopies.refresh), so an edit reaches the next
-	// launch. Boot always sets copies; a test with nil copies launches without refreshing files.
 	instructions string
 	copies       *instructionsCopies
 	// planGuidance is the path of the daemon's copy of the deployment's plan guidance, which copies
@@ -261,12 +256,6 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 
 // repositoryRole is the role file of c's repository as c's launch composes it, with no text for
 // none: read for Legion's six roles (claim.IsBuiltin; an architect's file is
-// `architect.md` for a tree's root and a child alike) and the controller. A custom role takes its
-// prompt from the stored plan, not a repository read at launch. A built-in worker's file comes
-// from its issue's repository at the default branch the issue's record names (repo and branch),
-// never the issue's branch, so a change cannot set the rules it is reviewed by. A worker without a
-// repository reads no file. The controller reads its project's default repository
-// (controllerRoleFile). A read that fails with no copy kept fails the launch, naming its claim.
 func (s specs) repositoryRole(ctx context.Context, c supervise.Claim, repo ghrepo.Repository, branch string) (prompts.RepositoryRole, error) {
 	var role prompts.RepositoryRole
 	var err error
@@ -323,9 +312,6 @@ func OwnsPlan(c supervise.Claim) bool {
 // claim's role once (resolveClaimRole) and derives from that one answer the role prompt, the
 // model, the harness, and the App its git identity and its addressing name: a role the plan of
 // the claim's issue defines runs the plan's prompt and model, and one of Legion's roles the parts
-// boot snapshotted, with the model "" that is the profile's own (runtime.SpawnSpec.Model). For
-// Legion's roles, the repository's role file is read before its role text is chosen, which the
-// file's mode decides (rolePromptPaths). It is the one launch that may run in an experiment: the arms
 // the claim's unit was drawn into (variants), which decide both the overlays each runtime names
 // last in PI_CONFIG_FILES (runtime.SpawnSpec.Variants) and the instructions its prompt ends with.
 // It is the one launch that may stamp an issue key into its commits too (issueTrailer), since it
@@ -447,8 +433,6 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		spec.Variants, spec.Prompt.VariantInstructions = arms.Variants, arms.Instructions
 	}
 	// The claim's own identity is the six variables its commits carry (GitIdentity.Env), and a
-	// failed mint of it fails the launch. The identities of Legion's roles and the claim's own
-	// role form the table the push step of `legion jj` reads to set the author of a commit a push
 	// sends from the role its Legion-Role trailer names, where the step's rules let it
 	// (runtime.RoleIdentitiesVariable): an issue's roles share one working copy, so a commit's author
 	// may be another role's App. The table is built with the claim's own identity for its own App's
@@ -474,8 +458,6 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	// role's launch inputs are merged into whatever map the launch holds by then. The stall limits
 	// are merged after the fork, onto every launch (SpawnSpec).
 	maps.Copy(spec.Env, reviewerEnv)
-	// A custom role is told the type stored in its plan, which picks its skills. Legion's own
-	// roles load their own rows, so they are told no type.
 	if resolved.source == stepplan.SourcePlan && resolved.def.Type != "" {
 		spec.Env[runtime.RoleTypeVariable] = string(resolved.def.Type)
 	}
@@ -982,10 +964,6 @@ func ControllerPromptPaths(composer *prompts.Composer, headless bool, mode promp
 	return composer.ControllerPromptPaths(headless)
 }
 
-// rolePromptPaths keeps Legion's shared parts when a repository replaces a built-in role's own
-// text (prompts.Composer.ComposeReplaced). A plan role instead uses the stored prompt of the plan
-// in force, copied for this claim (writePlanRolePrompt). An explicit test override replaces the
-// prompt alone for a known role.
 func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode prompts.RepositoryRoleMode) ([]string, error) {
 	switch resolved.source {
 	case stepplan.SourceLegion:

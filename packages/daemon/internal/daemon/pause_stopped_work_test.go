@@ -233,7 +233,6 @@ func wantRead(t *testing.T, what string, line map[string]any, pod, scope, found 
 	}
 }
 
-// wantStoppedPodKept checks a keep that sends no notice.
 func (r *podUpdateRig) wantStoppedPodKept(found string, reads ...string) map[string]any {
 	r.t.Helper()
 	kept := r.wantStoppedPodReadKept(found, reads...)
@@ -246,7 +245,6 @@ func (r *podUpdateRig) wantStoppedPodKept(found string, reads ...string) map[str
 	return kept
 }
 
-// wantStoppedPodReadKept checks the read and the keep, regardless of who is waiting.
 func (r *podUpdateRig) wantStoppedPodReadKept(found string, reads ...string) map[string]any {
 	r.t.Helper()
 	if made := r.podDeletions(); len(made) != 0 {
@@ -625,8 +623,6 @@ func TestALaunchsSilentKeepOverAToldFailedReadTakesTheRowBack(t *testing.T) {
 	}
 }
 
-// roundOpenAgainOverTheToldWork starts with a waiting launch and a round that tells the architect
-// about unpushed work. An architect turn lets the sweep open a second round; its ask is unanswered.
 func roundOpenAgainOverTheToldWork(t *testing.T) *podUpdateRig {
 	t.Helper()
 	const tester, architect = claim.RoleTester, claim.RoleArchitect
@@ -659,8 +655,6 @@ func (r *podUpdateRig) turnOpensRound(what string) {
 	r.handle(architect, supervise.StreamTurnEnd{Claim: r.tokens[architect]})
 }
 
-// After the first round reports work, the tester's next try fails to read. Its silent keep moves
-// the decline's reason but leaves the evidence that the architect was told about the work.
 func silentFailedReadAfterToldWork(t *testing.T) *podUpdateRig {
 	t.Helper()
 	rig := roundOpenAgainOverTheToldWork(t)

@@ -494,7 +494,6 @@ func (c *setClock) Sleep(context.Context, time.Duration) error {
 // default is false (approve).
 func TestTheProjectsReviewOnGitHubReachesTheMergeQueueRemoval(t *testing.T) {
 	t.Parallel()
-	// Control: the two settings produce different output, so the test below can tell them apart.
 	const launched = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"
 	if reviewround.Contract(launched, true) == reviewround.Contract(launched, false) {
 		t.Fatal("the round rules are the same under comment and approve, so this test cannot tell them apart")
@@ -505,8 +504,6 @@ func TestTheProjectsReviewOnGitHubReachesTheMergeQueueRemoval(t *testing.T) {
 	for _, comment := range []bool{false, true} {
 		t.Run(fmt.Sprintf("comment=%t", comment), func(t *testing.T) {
 			t.Parallel()
-			// Build the supervisor's deps as daemon_supervision.go does: the config's
-			// CommentReviews reaches the deps, and the outbox reads it.
 			project := config.Project{CommentReviews: comment}
 			sup := newSupervisor(context.Background(), nil, "legion", "LEGION", t.TempDir(), quietLogger())
 			sup.deps = supervise.Deps{CommentReviews: project.CommentReviews}
@@ -516,9 +513,6 @@ func TestTheProjectsReviewOnGitHubReachesTheMergeQueueRemoval(t *testing.T) {
 			}
 		})
 	}
-	// An outbox whose supervisor is nil, a daemon that supervises nothing, returns
-	// false. This case catches a commentReviews that defaults to true or reads from
-	// another field.
 	t.Run("no supervisor", func(t *testing.T) {
 		t.Parallel()
 		if (&outbox{}).commentReviews() {

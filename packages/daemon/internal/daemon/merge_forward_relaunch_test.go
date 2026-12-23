@@ -167,8 +167,6 @@ func relaunched(t *testing.T, machine *supervise.Machine) error {
 
 // askToldOnce fails the test unless ask's role was told ask once in all, the outbox holds no
 // merge-forward row of LEGION-208 any more, and the record's ask keeps launch as the one it was
-// told to. An ask to the merger in merging ends with its rules before a merge, as deliverHeld
-// sends it (supervise.MergingTask).
 func askToldOnce(t *testing.T, pool *store.Pool, publisher *holderPublisher, ask record.MergeForwardMessage, launch uint64) {
 	t.Helper()
 	want := ask.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false)

@@ -68,10 +68,6 @@ const (
 	// payload by at least this much whatever else the envelope holds.
 	refusedPadMargin = 64 << 10
 	// refusedTextSlack bounds the daemon's own words around a padded field in the message it
-	// publishes (the longest, a merge forward's ask to the merger followed by its rules before a
-	// merge, supervise.MergingTask, is under two kilobytes) and the request's other fields: a
-	// role's message rides the request twice, as its message and, encoded, as its payload
-	// (notify.HTTPPublisher.publish).
 	refusedTextSlack = 8 << 10
 	// listenerBodyLimit is the listener's bound on the body of a /v1 request, 4 MiB (apiBodyLimit,
 	// packages/envoy/cmd/listener/body_limit.go at testenvoy.PinnedRevision), past which it answers
@@ -154,9 +150,6 @@ type refusalProof struct {
 }
 
 // refusedRow is one large row the proof put on the outbox: its id, its kind, its producer's dedupe
-// key and the topic its publish goes to. held is whether the daemon holds the row's message for
-// the role's session (deliverHeld: a merge-queue removal, a merge forward's message, a conflict
-// notice), whose publish goes under key followed by the hash of the text it composed (heldKey).
 type refusedRow struct {
 	id    int64
 	kind  record.OutboxKind
@@ -165,7 +158,6 @@ type refusedRow struct {
 	held  bool
 }
 
-// publishedUnder says whether a publish under key is one of the row's.
 func (row refusedRow) publishedUnder(key string) bool {
 	if row.held {
 		return strings.HasPrefix(key, row.key+":")
@@ -371,7 +363,6 @@ func (p *refusalProof) setUp() {
 }
 
 // refusedOnce reads the front's record of each large row's publishes (rigPublishes, by the
-// producer's dedupe key, refusedRow.publishedUnder): within refusedWithin every row has one, which went to the topic of the
 // role the row is for, as a request under the listener's body bound, and the listener answered it
 // 413 with NATS's refusal, whose text the note quotes. It then waits refusedSettle past the last
 // of those answers and reads that each row was published once: a row the daemon retried would
@@ -652,7 +643,6 @@ func (f *rigPublishes) RoundTrip(request *http.Request) (*http.Response, error) 
 	return response, nil
 }
 
-// of is every publish the front carried under a key under accepts, oldest first.
 func (f *rigPublishes) of(under func(key string) bool) []rigPublish {
 	f.mu.Lock()
 	defer f.mu.Unlock()

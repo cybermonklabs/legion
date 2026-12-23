@@ -10,7 +10,6 @@
 # run's; a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checking the committed rules on every
 # event and refusing a list it was handed; a terms run (PRIVATE_NAME_RULES=terms) applying the
 # list alone, refusing an empty list on every event and a public-only run; a scan of another tree
-# (PRIVATE_NAME_SCAN_ROOT) by this checkout's script; the two compound-engineering files in
 # Pi Legion's tree, copied from the installed package, passing only as audited, while a changed
 # byte, a copy elsewhere, another match, a term, another rule and a path are refused; a
 # pull request's text through check-pr-text.sh, list-only (PR_TEXT_LIST_ONLY=yes) too, a
@@ -395,8 +394,6 @@ noun=$company_proper
 caps=${company_proper^^}
 
 echo "case: the packed Pi Legion plugin's audited compound-engineering files pass only as listed"
-# Use the two audited files in the filtered archive that bun.lock pins. Place them at their
-# paths in the packed Pi Legion plugin, relative to the root the release guard scans.
 repo_dir=$(cd "$script_dir/../.." && pwd)
 audited_installed=
 for candidate in "$repo_dir/packages/pi-legion/node_modules/compound-engineering" \
@@ -444,7 +441,6 @@ if [ ${#mismatched[@]} -gt 0 ]; then
   echo "  FAIL: installed compound-engineering files differ from the audit: ${mismatched[*]}" >&2
   exit 1
 fi
-# restore_audited: put the fixture files back as audited and clear the package's own file.
 restore_audited() {
   local file
   for file in "${audited_files[@]}"; do cp "$audited_saved/$file" "$audited_root/$file"; done

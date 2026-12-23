@@ -346,7 +346,6 @@ func TestADeclineIsNotReadAgainstTheWaitsOfAPlanThatCannotBeRead(t *testing.T) {
 	rig.wantPodWaitToldOnce("two sweeps once the plan reads and a try of the start at its fence", checkerRole)
 }
 
-// podWaitHeldReasons is the reason of each pod-wait-held notice to the architect the rig's sweeps wrote,
 // oldest first.
 func (r *podUpdateRig) podWaitHeldReasons() []string {
 	r.t.Helper()

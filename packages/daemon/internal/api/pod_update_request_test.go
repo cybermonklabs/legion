@@ -25,11 +25,6 @@ var podUpdateAnswer = PodUpdateResponse{
 	Opened:  true,
 }
 
-// podUpdateHarness is newHarness's daemon serving the pod update with the daemon's own opening of
-// the round (the daemon's requestPodUpdate, which this package has none of) stood in for by open,
-// and the deployment's Dispatch project set to LEGION, so an issue of another project is one the
-// route can tell by its key. asked is each request the stand-in was given, in order: its issue,
-// and ` by ` and the architect's claim where an architect asked. logs is what the server logged.
 func podUpdateHarness(t *testing.T, open func(issue string) (PodUpdateResponse, error)) (*harness, *[]string, *bytes.Buffer) {
 	t.Helper()
 	h := newHarness(t)
@@ -132,9 +127,6 @@ func TestThePodUpdateTakesTheGrantOfTheArchitectThatOwnsTheIssue(t *testing.T) {
 		t.Fatalf("the daemon was asked for %v, want %v: LEGION-208 and LEGION-209, each by its owner", *asked, bySelf)
 	}
 
-	// An operator's suspension of a claim in a turn waits for that turn to end (202, suspension
-	// held), and the claim holds its role until then, so the child's architect ends the turn
-	// newLiveClaim started first.
 	machine, supervised := h.supervisor.Machine(child.token)
 	if !supervised {
 		t.Fatalf("no machine for %s", child.token)

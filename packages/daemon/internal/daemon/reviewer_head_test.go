@@ -443,17 +443,9 @@ func TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead(t *test
 	})
 }
 
-// The two heads of a held landing (newHeldLanding), each spelled as GitHub spells a head, so the
-// contract a reviewer is given names one (reviewround.IsHead): the head the role's process was
-// launched at, and the head the merge forward landed, which the record holds.
 const heldLaunchedHead, heldLandedHead = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
 
 // heldLanding is a merge forward's landed message of the issue held for role, whose claim is idle
-// in a process launched at heldLaunchedHead while the record holds heldLandedHead, with what a
-// test reads of it: the built-in reviewer's process is an earlier release's, which records no
-// launch head. commits is the reader of whether a role commits in its phase (nil reads the
-// built-in roles), which the supervisor's machines and the held message read
-// (heldMessage.reviews).
 type heldLanding struct {
 	sup       *supervisor
 	rt        *fake.Runtime
@@ -578,9 +570,6 @@ func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan
 	if err := h.attempt(); err != nil {
 		t.Fatalf("the attempt once the reviewer is ready at %s = %v, want the message published", heldLandedHead, err)
 	}
-	// The reviewer's contract is built from a claim held at the head the reviewer was started again
-	// at: a launch head the relaunch left stale fails here, where an expectation read off the claim
-	// under test would carry it too.
 	want := h.held.message
 	if role == claim.RoleReviewer {
 		relaunched := h.machine.Claim()
@@ -744,8 +733,6 @@ func TestAHeldMessageWhoseTextChangedIsPublishedUnderANewKey(t *testing.T) {
 		return published
 	}
 
-	// The first publish reaches an earlier holder while its worker-lane write is owed.
-	// The normal retry commits that write; another publish under the same key records no duplicate.
 	refuseWorkerNotices(t, runner.pool, 1)
 	first := attempt("the first attempt")
 	again := attempt("the attempt that composes the same text")

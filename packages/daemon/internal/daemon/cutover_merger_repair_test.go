@@ -1062,8 +1062,6 @@ func (r *cutoverRig) settled(t *testing.T, issue cutoverIssue) {
 
 // toldOnce holds that issue's merger was given exactly one task over its whole life in this
 // test, and that it is the merging task: the resume task of the phase it holds, as the daemon's
-// engine composes it from the issue as the record holds it now (resumeTaskOf), as a merger in
-// merging is sent it (supervise.MergingTask).
 func (r *cutoverRig) toldOnce(t *testing.T, issue cutoverIssue) {
 	t.Helper()
 	want := supervise.MergingTask(resumeTaskOf(t, r.pool, r.engine, issue.key), issue.key, false)

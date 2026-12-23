@@ -55,9 +55,6 @@ function legionOnly(legion: readonly string[]): RoleSkills {
   return { legion, ...none } as RoleSkills;
 }
 
-/**
- * A custom role takes the row of the built-in role of its plan step's type, when one exists.
- */
 const STEP_TYPE_ROWS: Readonly<Record<string, RoleSkillRow>> = {
   planning: "planner",
   implementation: "implementer",
@@ -65,13 +62,6 @@ const STEP_TYPE_ROWS: Readonly<Record<string, RoleSkillRow>> = {
   review: "reviewer",
 };
 
-/**
- * The controller, both architects and built-in phase workers use their own role's row.
- * A custom role, whether defined in the plan or read from a repository file, uses the row
- * of its pinned step type (`STEP_TYPE_ROWS`).
- * Without a matching row it gets the generic step's Legion skills and no community skills.
- * Other sessions get Legion skills only.
- */
 export function sessionSkills(kind: LegionSessionKind): SessionSkills {
   switch (kind.kind) {
     case "controller":
