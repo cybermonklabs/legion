@@ -1,0 +1,11 @@
+--- a/rebuild-on.sh
++++ b/rebuild-on.sh
+@@ -115,7 +115,7 @@
+ while read -r n name c; do
+   rebuild "step1-$name" "$c"
+   echo "$n $name $rebuilt_tip" >> "$step1_ctl"
+-done < <(awk 'NF >= 3 { last[$2] = $1 " " $2 " " $3; if (!($2 in seen)) { seen[$2] = 1; order[++k] = $2 } } END { for (i = 1; i <= k; i++) print last[order[i]] }' "$(param STEP1_CONTROLS)")
++done < <(awk 'NF >= 3 { if (!($2 in seen)) { last[$2] = $1 " " $2 " " $3; seen[$2] = 1; order[++k] = $2 } } END { for (i = 1; i <= k; i++) print last[order[i]] }' "$(param STEP1_CONTROLS)")
+ while read -r name c _; do
+   [ -n "$name" ] || continue
+   rebuild "clag-$name" "$c"

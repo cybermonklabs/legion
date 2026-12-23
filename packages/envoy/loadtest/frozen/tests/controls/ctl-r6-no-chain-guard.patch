@@ -1,0 +1,11 @@
+--- a/rebuild-on.sh
++++ b/rebuild-on.sh
+@@ -23,7 +23,7 @@
+ case ${4:-} in '') push=0 ;; --push) push=1 ;; *) echo "rebuild-on.sh: the fourth word is --push, not $4" >&2; exit 1 ;; esac
+ repo=${REPO_GIT:-/legion/repos/github.com/cybermonklabs/legion/.git}
+ g() { /usr/bin/git --git-dir="$repo" "$@"; }
+-MAX_CHAIN=5
++MAX_CHAIN=1000
+ [ "$(realpath -m "$in")" != "$(realpath -m "$out")" ] || { echo "rebuild-on.sh: <params out> is <params in>" >&2; exit 1; }
+ N=$(g rev-parse --verify -q "$head_arg^{commit}") || { echo "rebuild-on.sh: no commit $head_arg" >&2; exit 1; }
+ param() { (set -a && . "$in" && printf '%s' "${!1:-}"); }

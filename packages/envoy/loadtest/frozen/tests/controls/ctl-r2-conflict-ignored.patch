@@ -1,0 +1,11 @@
+--- a/rebuild-on.sh
++++ b/rebuild-on.sh
+@@ -43,7 +43,7 @@
+ rebuild_commit() { # rebuild_commit <series> <commit> <rebuilt parent>: 1 after a STOP
+   local s=$1 c=$2 np=$3 p1 tree merged others msg rb p_old p_new same
+   p1=$(g rev-parse "$c^1")
+-  if ! merged=$(g merge-tree --write-tree --name-only --no-messages --merge-base="$p1" "$np" "$c"); then
++  if ! merged=$(g merge-tree --write-tree --name-only --no-messages --merge-base="$p1" "$np" "$c" || true); then
+     stop "$s: $c conflicts with $np in $(tail -n +2 <<< "$merged" | sort -u | paste -sd' ')"
+     return 1
+   fi

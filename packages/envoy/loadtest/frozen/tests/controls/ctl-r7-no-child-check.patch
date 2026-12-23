@@ -1,0 +1,11 @@
+--- a/rebuild-on.sh
++++ b/rebuild-on.sh
+@@ -100,7 +100,7 @@
+ trap 'rm -f "$cpage_ctl" "$step1_ctl" "$clag_ctl"' EXIT
+ while read -r name c _; do
+   [ -n "$name" ] || continue
+-  if [ "$(g rev-parse "$c^1")" != "$(g rev-parse "$(param CPAGE_HEAD)")" ]; then
++  if false; then
+     stop "cpage-$name: $c is no child of CPAGE_HEAD $(param CPAGE_HEAD)"
+     continue
+   fi

@@ -8,7 +8,8 @@
 # runs HEAD against BASE over the record's saved copy (CSHAPED_DUMP, CSHAPED_FILLER, made at
 # DUMP_BASE, schema DUMP_SCHEMA), with the posted seed CSHAPED_SEED and the split CSHAPED_SPLIT
 # (default: cshaped/split.json at the harness commit), 16 CPU (request = limit), 64 Gi, 300 Gi of
-# scratch, compute class default and the zone rule (no node in us-west1-b). Every Job of the check
+# scratch, the deadline CSHAPED_DEADLINE (seconds, on the Job and its pod), compute class
+# CSHAPED_COMPUTE_CLASS and the zone rule (no node in us-west1-b). Every Job of the check
 # runs on the machine type CSHAPED_MACHINE_TYPE and the CPU platform CSHAPED_CPU_PLATFORM that the run
 # names before its Jobs start: the type (and CSHAPED_POOLS) are preferences, since the manager refuses
 # a required machine type or pool, and the run script's PLACE_CPU guard stops a Job on another
@@ -19,6 +20,8 @@ rerun=${4:-}
 if [ -n "${3:-}" ] && { [ "$3" != rerun ] || [ -z "$rerun" ]; }; then echo "cshaped.sh: the third word is rerun, with the kinds" >&2; exit 1; fi
 : "${OUT:?OUT names the Job file}" "${HEAD:?}" "${BASE:?}" "${CSHAPED_HARNESS:?}" "${CSHAPED_SEED:?}"
 : "${CSHAPED_MACHINE_TYPE:?the run names the machine type}" "${CSHAPED_CPU_PLATFORM:?the run names the CPU platform}"
+: "${CSHAPED_DEADLINE:?the run names the deadline of each c-shaped Job}"
+[[ $CSHAPED_DEADLINE =~ ^[1-9][0-9]*$ ]] || { echo "cshaped.sh: CSHAPED_DEADLINE '$CSHAPED_DEADLINE' is no number of seconds" >&2; exit 1; }
 repo=${REPO_GIT:-/legion/repos/github.com/cybermonklabs/legion/.git}
 jobs=/legion/scratch/tmp/i7290/freeze/shaped/jobs
 shaped=/legion/scratch/tmp/i7290/step2-h14/shaped
@@ -64,14 +67,14 @@ run=${OUT%.json}.run.sh
 } > "$run"
 bash -n "$run"
 grep -q '^place_cpu() {$' "$run" || { echo "cshaped.sh: cshaped-v26.sh at $CSHAPED_HARNESS has no CPU guard (place_cpu)" >&2; exit 1; }
-echo "run script $run sha256=$(sha256sum "$run" | cut -d' ' -f1) from cshaped-v26.sh at $CSHAPED_HARNESS; $name; split $split; base_newest $base_newest; type $CSHAPED_MACHINE_TYPE; cpu '$CSHAPED_CPU_PLATFORM'"
+echo "run script $run sha256=$(sha256sum "$run" | cut -d' ' -f1) from cshaped-v26.sh at $CSHAPED_HARNESS; $name; split $split; base_newest $base_newest; type $CSHAPED_MACHINE_TYPE; cpu '$CSHAPED_CPU_PLATFORM'; deadline $CSHAPED_DEADLINE s"
 pg_copy='PG_EXTRA_OPTS=-c shared_buffers=8GB -c effective_cache_size=24GB -c maintenance_work_mem=2GB -c max_wal_size=16GB -c checkpoint_timeout=30min'
 (cd "$jobs" && python3 make-job.py "$name" "$run" "$HEAD" --session "${DISPATCH_SESSION_ID:-01a28e10-4f26-7726-ba42-995ba6615cc5}" \
   "${which[@]}" --env SEED="$CSHAPED_SEED" --env BASE="$BASE" --env "PLACE_CPU=$CSHAPED_CPU_PLATFORM" \
   --env HARNESS="$CSHAPED_HARNESS" --env COMMENT_PER_START=one --exclusive-label infra-7290-freeze=timed --env DRY_RUN=0 --env P=CSHAPED-V26 \
   --env "$pg_copy" --env "BASE_NEWEST=$base_newest" --env "DUMP_BASE=$DUMP_BASE" --env "DUMP_SCHEMA=$DUMP_SCHEMA" \
   --env READ=census-r7-jsonl@v2 --env "COPY_SHAPES=$(cat copy-r7-shapes.json)" --env "COPY_READ=$(cat copy-r7-read.jsonl)" \
-  --env "COPY_DUMP=$DUMP" --env "COPY_FILLER=$FILLER" "${delays[@]}" --deadline 86400 --cpu 16 --memory 64 --storage 300) > "$OUT.raw"
+  --env "COPY_DUMP=$DUMP" --env "COPY_FILLER=$FILLER" "${delays[@]}" --deadline "$CSHAPED_DEADLINE" --cpu 16 --memory 64 --storage 300) > "$OUT.raw"
 jq --argjson pools "$(jq -Rc 'split(" ") | map(select(. != ""))' <<< "$POOLS")" --arg type "$CSHAPED_MACHINE_TYPE" --arg class "$CLASS" --arg cluster "$CLUSTER" '.spec.template.metadata.annotations["theorem.dev/cluster"] = $cluster
   | .spec.template.spec.nodeSelector["cloud.google.com/compute-class"] = $class
   | .spec.template.spec.affinity.nodeAffinity = {

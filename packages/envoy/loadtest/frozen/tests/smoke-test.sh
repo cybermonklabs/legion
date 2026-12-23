@@ -12,7 +12,13 @@
 #                 a smoke Job's end runs no analyzer and the poller's end line says not a reading;
 #                 new-run.sh --smoke gives the run the label <LABEL>-smoke;
 #   full          the full run's Job files from today's dry run's rendered Jobs are byte for byte
-#                 today's (runs/dryrun-m9/specs), and new-run.sh without --smoke keeps every part.
+#                 today's (runs/dryrun-m9/specs), and new-run.sh without --smoke keeps every part;
+#                 the nine c-shaped parts rendered again from today's params (with the c-limits
+#                 names and CSHAPED_DEADLINE=43200 added) are today's rendered Jobs but for
+#                 activeDeadlineSeconds, 43,200 on the Job and its pod (the run script compared
+#                 after gunzip, since gzip stamps its time in the header); CSHAPED_DEADLINE=21600
+#                 gives 21,600; params with no CSHAPED_DEADLINE are refused by the renderer and
+#                 by new-run.sh.
 # Prints PASS or each FAIL; exits non-zero on any.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -22,6 +28,12 @@ stub=/legion/scratch/tmp/i7290/frozen/stub
 T=$(mktemp -d)
 fails=()
 f() { fails+=("$*"); }
+params=$T/params.conf
+{
+  cat /legion/scratch/tmp/i7290/frozen/params-m9-dryrun.conf
+  printf '%s\n' LIMITS_SCRIPTS=0e6dc71787042d74cf6ec774083e5f2adc372062 "LIMITS_COPY='t/copy.tar.zst 1 $(printf '0%.0s' {1..64})'" \
+    LIMITS_INPUTS=/legion/scratch/tmp/i7290/copy/b1.inputs CSHAPED_DEADLINE=43200
+} > "$params"
 
 # ---- selection
 {
@@ -89,7 +101,7 @@ grep -q "end $job .*(not a reading)" "$run/poller.log" 2> /dev/null || f "names:
 jq -e '.not_a_reading == true and .log.whole == true' "$run/ends/$job.json" > /dev/null 2>&1 || f "names: the smoke end file lacks its mark or its whole log"
 unset STUB_STATE STUB_RUN MANAGER_KUBECONFIG CLOUDLOG POLL_SECONDS LOG_SETTLE_SECONDS
 PATH=${PATH#"$stub/bin:"}
-bash "$tools/new-run.sh" "$T/newsmoke" /legion/scratch/tmp/i7290/frozen/params-m9-dryrun.conf --smoke > /dev/null 2>&1 || f "names: new-run.sh --smoke failed"
+bash "$tools/new-run.sh" "$T/newsmoke" "$params" --smoke > /dev/null 2>&1 || f "names: new-run.sh --smoke failed"
 [ "$( (. "$T/newsmoke/run.conf" && echo "$LABEL"))" = dryrun-m9-smoke ] || f "names: new-run.sh --smoke gave the label $( (. "$T/newsmoke/run.conf" && echo "$LABEL"))"
 jq -e -s 'length > 0 and all(.[]; .not_a_reading == true)' "$T/newsmoke/manifest.jsonl" > /dev/null 2>&1 || f "names: new-run.sh --smoke wrote parts not marked not_a_reading"
 
@@ -106,9 +118,33 @@ for id in $(jq -r .id "$today/manifest.jsonl"); do
   cmp -s "$today/specs/$id.json" "$run/specs/$id.json" || f "full: $id.json differs from today's dry run"
 done
 [ "$n" = 55 ] || f "full: $n of today's Job files compared, want 55"
-bash "$tools/new-run.sh" "$T/newfull" /legion/scratch/tmp/i7290/frozen/params-m9-dryrun.conf > /dev/null 2>&1 || f "full: new-run.sh failed"
-(set -a && . /legion/scratch/tmp/i7290/frozen/params-m9-dryrun.conf && bash "$tools/make-manifest.sh") > "$T/direct.jsonl" 2> /dev/null
+bash "$tools/new-run.sh" "$T/newfull" "$params" > /dev/null 2>&1 || f "full: new-run.sh failed"
+(set -a && . "$params" && bash "$tools/make-manifest.sh") > "$T/direct.jsonl" 2> /dev/null
 cmp -s "$T/direct.jsonl" "$T/newfull/manifest.jsonl" || f "full: new-run.sh without --smoke does not keep the manifest as make-manifest.sh writes it"
+norm() { jq -S '.spec.template.spec.containers[0].env |= map(if .name == "RUN_SCRIPT_GZ" then .value = "" else . end)' "$1"; }
+script() { jq -r '.spec.template.spec.containers[0].env[] | select(.name == "RUN_SCRIPT_GZ") | .value' "$1" | base64 -d | gunzip | sha256sum; }
+mkdir -p "$T/cshaped"
+while IFS=$'\t' read -r id args; do
+  now=$T/cshaped/$id.json
+  # shellcheck disable=SC2086
+  if ! (set -a && . "$params" && OUT=$now bash "$tools/render/cshaped.sh" $args) > "$T/cshaped/$id.log" 2>&1; then
+    f "full: $id does not render: $(tail -1 "$T/cshaped/$id.log")"
+    continue
+  fi
+  [ "$(jq -c '[.spec.activeDeadlineSeconds, .spec.template.spec.activeDeadlineSeconds]' "$now")" = "[43200,43200]" ] ||
+    f "full: $id's deadlines are $(jq -c '[.spec.activeDeadlineSeconds, .spec.template.spec.activeDeadlineSeconds]' "$now"), want 43200 on the Job and its pod"
+  jq '(.spec.activeDeadlineSeconds, .spec.template.spec.activeDeadlineSeconds) |= 43200' "$today/specs/$id.rendered.json" > "$T/cshaped/$id.today.json"
+  [ "$(norm "$now")" = "$(norm "$T/cshaped/$id.today.json")" ] && [ "$(script "$now")" = "$(script "$today/specs/$id.rendered.json")" ] ||
+    f "full: $id differs from today's rendered Job beyond its deadline"
+done < <(jq -r 'select(.check == "c-shaped") | [.id, (.render | sub("^bash \\$FROZEN/render/cshaped.sh "; ""))] | @tsv' "$today/manifest.jsonl")
+[ "$(ls "$T/cshaped"/*.today.json 2> /dev/null | wc -l)" = 9 ] || f "full: $(ls "$T/cshaped"/*.today.json 2> /dev/null | wc -l) of the nine c-shaped parts compared"
+(set -a && . "$params" && CSHAPED_DEADLINE=21600 OUT=$T/cshaped/d21600.json bash "$tools/render/cshaped.sh" record b) > /dev/null 2>&1
+[ "$(jq -c '[.spec.activeDeadlineSeconds, .spec.template.spec.activeDeadlineSeconds]' "$T/cshaped/d21600.json" 2> /dev/null)" = "[21600,21600]" ] ||
+  f "full: with CSHAPED_DEADLINE=21600 the deadlines are $(jq -c '[.spec.activeDeadlineSeconds, .spec.template.spec.activeDeadlineSeconds]' "$T/cshaped/d21600.json" 2> /dev/null)"
+grep -v '^CSHAPED_DEADLINE=' "$params" > "$T/params-no-deadline.conf"
+(set -a && . "$T/params-no-deadline.conf" && OUT=$T/cshaped/nodeadline.json bash "$tools/render/cshaped.sh" record b) > /dev/null 2>&1 &&
+  f "full: the renderer took params that name no CSHAPED_DEADLINE"
+bash "$tools/new-run.sh" "$T/nodeadline" "$T/params-no-deadline.conf" > /dev/null 2>&1 && f "full: new-run.sh took params that name no CSHAPED_DEADLINE"
 
 if [ "${#fails[@]}" = 0 ]; then
   echo "PASS smoke-test: selection [$kept]; names, labels and no analyzer; 55 full Job files byte for byte today's"

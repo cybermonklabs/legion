@@ -17,10 +17,18 @@ part() { # part <id> <check> <part> <est_secs> <jobs> <timed> <render> <log> <en
 }
 rt_end='^LEGION_REMOTE_TEST_EXIT='
 
-# c-limits, c-boot-read and c-v1-same: today's one Job (the copy's four Jobs replace it once the
-# limits harness makes them).
-part climits c-limits "c-limits, c-boot-read, c-v1-same in one Job (today's harness, no copy)" 76554 2 true \
-  "bash $F/render/climits.sh" cloudlog '^IR-(DONE|FAILED) ' '{"evidence_re": "^IR-UPLOADED "}'
+# c-limits, c-boot-read and c-v1-same: the four Jobs of the limits harness's split (parts.sh), each
+# restoring the base's copy LIMITS_COPY. est_secs from fastchecks-proposal.md's table: setup (pod,
+# builds, restore with its gates) about 1,000 s, then H9's phases. Each Job's evidence is its phases'
+# uploads, 02-template's copy-restored.json (the copy's sha256 and lineage) among them.
+part climits-lv c-limits "L-V: readback, c-v1-same's captures and comparison, c-boot-read's cases, on the copy" 3447 2 true \
+  "bash $F/render/climits.sh lv" cloudlog '^IR-(DONE|FAILED) ' '{"evidence_re": "^IR-UPLOADED "}'
+part climits-lb c-limits "L-B: readback, the base's dry pass and window, on the copy" 5873 2 true \
+  "bash $F/render/climits.sh lb" cloudlog '^IR-(DONE|FAILED) ' '{"evidence_re": "^IR-UPLOADED "}'
+part climits-lh c-limits "L-H: head-boot, the head's dry pass, the fill window and 30 minutes (c-limits, c-boot-read's windows), on the copy" 8391 2 true \
+  "bash $F/render/climits.sh lh" cloudlog '^IR-(DONE|FAILED) ' '{"evidence_re": "^IR-UPLOADED "}'
+part climits-lc c-limits "L-C: the head's dry pass and the delayed control's window, on the copy" 8190 2 true \
+  "bash $F/render/climits.sh lc" cloudlog '^IR-(DONE|FAILED) ' '{"evidence_re": "^IR-UPLOADED "}'
 
 # c-shaped: the record, the second control and the calibration, each split as split.json splits it.
 for role in record control calibration; do

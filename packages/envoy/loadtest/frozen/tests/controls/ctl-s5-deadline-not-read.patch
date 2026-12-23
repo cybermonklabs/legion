@@ -1,0 +1,11 @@
+--- a/render/cshaped.sh
++++ b/render/cshaped.sh
+@@ -74,7 +74,7 @@
+   --env HARNESS="$CSHAPED_HARNESS" --env COMMENT_PER_START=one --exclusive-label infra-7290-freeze=timed --env DRY_RUN=0 --env P=CSHAPED-V26 \
+   --env "$pg_copy" --env "BASE_NEWEST=$base_newest" --env "DUMP_BASE=$DUMP_BASE" --env "DUMP_SCHEMA=$DUMP_SCHEMA" \
+   --env READ=census-r7-jsonl@v2 --env "COPY_SHAPES=$(cat copy-r7-shapes.json)" --env "COPY_READ=$(cat copy-r7-read.jsonl)" \
+-  --env "COPY_DUMP=$DUMP" --env "COPY_FILLER=$FILLER" "${delays[@]}" --deadline "$CSHAPED_DEADLINE" --cpu 16 --memory 64 --storage 300) > "$OUT.raw"
++  --env "COPY_DUMP=$DUMP" --env "COPY_FILLER=$FILLER" "${delays[@]}" --deadline 43200 --cpu 16 --memory 64 --storage 300) > "$OUT.raw"
+ jq --argjson pools "$(jq -Rc 'split(" ") | map(select(. != ""))' <<< "$POOLS")" --arg type "$CSHAPED_MACHINE_TYPE" --arg class "$CLASS" --arg cluster "$CLUSTER" '.spec.template.metadata.annotations["theorem.dev/cluster"] = $cluster
+   | .spec.template.spec.nodeSelector["cloud.google.com/compute-class"] = $class
+   | .spec.template.spec.affinity.nodeAffinity = {

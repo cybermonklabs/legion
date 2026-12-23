@@ -1,0 +1,11 @@
+--- a/render/cshaped.sh
++++ b/render/cshaped.sh
+@@ -20,7 +20,7 @@
+ if [ -n "${3:-}" ] && { [ "$3" != rerun ] || [ -z "$rerun" ]; }; then echo "cshaped.sh: the third word is rerun, with the kinds" >&2; exit 1; fi
+ : "${OUT:?OUT names the Job file}" "${HEAD:?}" "${BASE:?}" "${CSHAPED_HARNESS:?}" "${CSHAPED_SEED:?}"
+ : "${CSHAPED_MACHINE_TYPE:?the run names the machine type}" "${CSHAPED_CPU_PLATFORM:?the run names the CPU platform}"
+-: "${CSHAPED_DEADLINE:?the run names the deadline of each c-shaped Job}"
++: "${CSHAPED_DEADLINE:=43200}"
+ [[ $CSHAPED_DEADLINE =~ ^[1-9][0-9]*$ ]] || { echo "cshaped.sh: CSHAPED_DEADLINE '$CSHAPED_DEADLINE' is no number of seconds" >&2; exit 1; }
+ repo=${REPO_GIT:-/legion/repos/github.com/cybermonklabs/legion/.git}
+ jobs=/legion/scratch/tmp/i7290/freeze/shaped/jobs

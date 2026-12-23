@@ -21,7 +21,7 @@ cp "$params" "$dir/run.conf"
   set -a
   # shellcheck disable=SC1090
   . "$dir/run.conf"
-  for v in LABEL CAP HEAD BASE CPAGE_HEAD CPAGE_CONTROLS STEP1_CONTROLS CLAG_CONTROLS LIMITS_MEASURE CSHAPED_HARNESS CSHAPED_SEED CSHAPED_MACHINE_TYPE CSHAPED_CPU_PLATFORM; do
+  for v in LABEL CAP HEAD BASE CPAGE_HEAD CPAGE_CONTROLS STEP1_CONTROLS CLAG_CONTROLS LIMITS_MEASURE LIMITS_COPY LIMITS_SCRIPTS LIMITS_INPUTS CSHAPED_HARNESS CSHAPED_SEED CSHAPED_MACHINE_TYPE CSHAPED_CPU_PLATFORM CSHAPED_DEADLINE; do
     [ -n "${!v:-}" ] || { echo "new-run.sh: $params names no $v" >&2; exit 1; }
   done
   [[ $LABEL =~ ^[a-z0-9]([a-z0-9-]{0,14}[a-z0-9])?$ ]] || { echo "new-run.sh: LABEL $LABEL is no short label value" >&2; exit 1; }

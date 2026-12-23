@@ -1,0 +1,11 @@
+--- a/rebuild-on.sh
++++ b/rebuild-on.sh
+@@ -84,7 +84,7 @@
+     fi
+     c=$(g rev-parse "$c^1")
+   done
+-  np=${new[$c]:-$N}
++  np=$N
+   for c in "${chain[@]}"; do
+     rebuild_commit "$s" "$c" "$np" || return 0
+     np=${new[$c]}
