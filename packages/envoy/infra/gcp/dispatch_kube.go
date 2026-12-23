@@ -734,6 +734,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_OIDC_ISSUER"), Value: issuer},
 			valueEnv("DISPATCH_OIDC_AUDIENCE", s.oidcAudience))
 	}
+	if s.sessionMoveConsumers != "" {
+		appEnv = append(appEnv, valueEnv("DISPATCH_SESSION_MOVE_CONSUMERS", s.sessionMoveConsumers))
+	}
 	if s.projectOwnerFallback != "" {
 		appEnv = append(appEnv, valueEnv("DISPATCH_PROJECT_OWNER_FALLBACK", s.projectOwnerFallback))
 	}

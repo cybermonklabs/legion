@@ -369,6 +369,11 @@ All of them are kept in the stream. Some are also delivered straight to an agent
 - On an issue with no route and no session holding its claim, a person's comment, and its edit,
   reach every session that wrote the issue's spec (its primary document), on its own inbox topic.
 
+Following an ask or a comment thread returns `400 FOLLOWER_INPUT` if the trimmed session ID contains a dot, a wildcard (`*` or `>`), whitespace, or a control character.
+Dispatch uses the ID as one UTF-8 token of its NATS address, so a slash is allowed.
+Unfollowing an ask or leaving a comment thread can still remove an older entry with an invalid ID.
+Dispatch skips an invalid stored direct destination without dropping the event for its other recipients.
+
 A session reached more than one of these ways gets one copy. A new comment that mentions a session
 arrives there once, as the mention, when the mention reached it; when the mention's send fails,
 the session still gets the comment on its own inbox topic, as the route, a follower, an author or

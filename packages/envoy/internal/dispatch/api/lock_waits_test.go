@@ -2,17 +2,22 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // Each lock a request writer of this package takes waits for its holder past the role's default
@@ -86,6 +91,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 			return nil
 		})
 	}
+	sessionMoves := func(ctx context.Context, tx pgx.Tx) error { return lockSessionMoves(ctx, tx, "ses_lock_waits") }
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a conversation's artifacts (lockAgentArtifacts)", Hold: agentArtifacts, Wait: agentArtifacts},
 		{Name: "a project's issue dependencies (lockProjectIssueDependencies)", Hold: projectDependencies, Wait: projectDependencies},
@@ -102,6 +108,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "the Agent threads' roots (lockInboxAgentRoots)", Hold: agentRoots, Wait: agentRoots},
 		{Name: "the caller's Agent thread dismissals (lockInboxAgentThreads)", Hold: agentThreads, Wait: agentThreads},
 		{Name: "the caller's Inbox threads (lockInboxThreads)", Hold: threads, Wait: threads},
+		{Name: "a session's moves (lockSessionMoves)", Hold: sessionMoves, Wait: sessionMoves},
 		{
 			Name: "an issue's owner and the issues a PATCH names (lockIssueOwners)",
 			Hold: func(ctx context.Context, tx pgx.Tx) error {
@@ -113,6 +120,46 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 			},
 		},
 	})
+}
+
+//nolint:paralleltest // it runs the move's wait under the 200 ms role default storetest.SetRoleDefault sets, a wall-clock bound parallel tests' load could push past.
+func TestASessionMovesLockSentWithAPlainExecIsCutAtTheRolesDefault(t *testing.T) {
+	ctx := context.Background()
+	const session = "ses_moves_control"
+	const plainLock = `select pg_advisory_xact_lock(hashtextextended('session-moves:' || $1, 0))`
+	database := storetest.Open(t)
+	storetest.SetRoleDefault(t, database, storetest.LockWaitRoleDefault)
+	slow := storetest.Reopened(t, database, func(*pgxpool.Config) {})
+	connection, err := slow.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take the waiter's connection: %v", err)
+	}
+	t.Cleanup(connection.Release)
+	testdb.Warm(t, connection, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, plainLock, session)
+		return err
+	})
+	holder, err := slow.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the holder's transaction: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if err := lockSessionMoves(ctx, holder, session); err != nil {
+		t.Fatalf("hold the session's moves lock: %v", err)
+	}
+	waiter, err := connection.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the waiter's transaction: %v", err)
+	}
+	t.Cleanup(func() { _ = waiter.Rollback(context.Background()) })
+	if before := storetest.StatementTimeoutIn(t, waiter, "in the waiter's transaction before the wait"); before != storetest.LockWaitRoleDefault {
+		t.Fatalf("the waiter's transaction starts at statement_timeout %s, want the role's default %s", before, storetest.LockWaitRoleDefault)
+	}
+	_, err = waiter.Exec(ctx, plainLock, session)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.QueryCanceled {
+		t.Fatalf("a plain Exec of the session's moves lock behind its holder answered %v, want SQLSTATE 57014 at the role's default of %s", err, storetest.LockWaitRoleDefault)
+	}
 }
 
 // The Inbox's mark-all transaction bounds every statement at inboxReadStatementTimeout
