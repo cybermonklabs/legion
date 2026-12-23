@@ -2,17 +2,19 @@
 # If this test fails because it is brittle, delete it.
 set -euo pipefail
 
-# harness.sh runs part i in shard i modulo cluster_test's shard_count (BUILD.bazel). Each line
-# below holds the next part of every shard, in shard order, so that the parts of one column fit
-# its 60 s deadline together: change the columns when the count or a part changes.
-readonly -a cluster_test_parts=(
-  tenfold-seed stand-ins-legion-file-store github-fake-heads migrate-failed prewindow stand-ins replay-mix-fleet layout-json disturbed-pods replay-mix stand-ins-days replay-mix-window-pods background merge-group-cancel tenfold-github-fake stand-ins-refusals bus-allow-batched tenfold replay-mix-kill sign-in restore rolling-updates
-  layout-samples daemons hub-claims migrate-absent render-refusals replay-mix-creds units tenfold-reuse replay-mix-kill-outbox-holder apply-render-refusals replay-prepare-migrate replay-mix-rollout path replay-mix-fault-plant replay-mix-fault-delay copy-pod replay-mix-rollback-after-ddl typing incluster-replay-mix-fleet waits layout-split rollout-split
-  start-sites refusals all-flags run-job cloudsql-broker cloudsql-no-dispatch cloudsql-up copy-broker rollout incluster-up copy-resumes copy reuse-foreign migrate-order errexit-gaps hub-store reuse open-docs runner-job github-fake-up copy-rank-migrate replay-mix-pod
-  render run-job-files-sum
-)
+readonly -a cluster_test_parts=(refusals path typing open-docs units daemons waits rollout runner-job cloudsql-up github-fake-up cloudsql-broker cloudsql-no-dispatch copy copy-broker copy-resumes restore copy-pod replay-mix replay-mix-pod replay-mix-fault-delay replay-mix-fault-plant replay-mix-kill replay-mix-kill-outbox-holder replay-mix-rollout replay-mix-fleet replay-mix-rollback-after-ddl replay-mix-creds run-job incluster-up incluster-replay-mix-fleet reuse reuse-foreign tenfold tenfold-reuse tenfold-github-fake github-fake-heads tenfold-seed migrate-order migrate-failed migrate-absent start-sites layout-split layout-samples layout-json stand-ins stand-ins-days stand-ins-refusals stand-ins-legion-file-store sign-in background prewindow rollout-split merge-group-cancel
+  replay-prepare-migrate copy-rank-migrate rolling-updates errexit-gaps render-refusals all-flags run-job-files-sum replay-mix-window-pods disturbed-pods
+  apply-render-refusals hub-store hub-claims bus-allow-batched render)
 readonly cluster_test_part=${1-}
 if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
+  # harness.sh gives a shard's parts one proof deadline, 30 s short of the shard's own, and a wait
+  # still polling past it gives up: a part that follows another in its shard can fail for time
+  # alone, so each part runs in a shard of its own.
+  if [ -n "${TEST_TOTAL_SHARDS:-}" ] && [ "$TEST_TOTAL_SHARDS" != "${#cluster_test_parts[@]}" ]; then
+    printf 'cluster.test.sh: %s parts in %s shards: give cluster_test (BUILD.bazel) a shard_count of %s, one shard for each part\n' \
+      "${#cluster_test_parts[@]}" "$TEST_TOTAL_SHARDS" "${#cluster_test_parts[@]}" >&2
+    exit 1
+  fi
   printf '%s\n' "${cluster_test_parts[@]}"
   exit 0
 fi
