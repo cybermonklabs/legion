@@ -14,7 +14,7 @@ def AdmittedFenceCoverage (r : Runner Original) : Prop :=
     StartsExactFence r fence key.issue epoch old target →
     (∀ n ≥ fence, (timed (r.state n)).current key ∧ (fleet (r.state n)).hasAdmittedSlot key) →
     (∀ n ≥ fence+1, ¬ Outbox.DrainExitLabel (r.state n) (r.event n) key.issue) →
-    ∃ from ≥ fence+1, ∀ n ≥ from,
+    ∃ coveredFrom ≥ fence+1, ∀ n ≥ coveredFrom,
       (r.state n).native.drain.coveredAtSwitch (timed (r.state n)) key.issue (epoch+2) ∧
       (r.state n).native.dutyDrain.covered (timed (r.state n)) key.issue old epoch
 

@@ -103,4 +103,33 @@ theorem recoveryWorkerFailureRecordsDuty (r : Runner Original) (input : InputTra
 
 #print axioms recoveryWorkerFailureRecordsDuty
 
+/-- Connect the independently proved recovery clauses. The fence
+coverage argument is supplied by the finite native and legacy cut proofs. -/
+theorem recoveryRecordsOfAdmittedFenceCoverage (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (causal : CausalInputs r input) (temporal : Temporal r) (covers : AdmittedFenceCoverage r) :
+    RecoveryRecords r (project r input) := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := causal.1
+  obtain ⟨sources, reports⟩ := recoverySourcesRecordAtomically r input
+  refine ⟨sources, reports, ?_, recoveryDecisionsRecordIntents r input boot, ?_,
+    recoveryWorkerFailureRecordsDuty r input boot causal temporal.2.1⟩
+  · intro n id key debt saved scope authored
+    obtain ⟨m, later, result⟩ := recoveryAuthoredDecisionRecordsOutcome r boot temporal input.limits configured covers
+      n id key debt saved scope authored
+    refine ⟨m, later, ?_⟩
+    rcases result with committed | obsolete | ⟨decision, exactKey, refused⟩ | drained
+    · exact Or.inl committed
+    · exact Or.inr (Or.inl obsolete)
+    · obtain ⟨signed, transport, identity, reply, next, recorded, sourceKey⟩ := refused
+      exact Or.inr (Or.inr (Or.inl ⟨decision, signed, transport, identity, reply, next, recorded, sourceKey.trans exactKey⟩))
+    · exact Or.inr (Or.inr (Or.inr drained))
+  · intro n issue action intent available
+    cases action with
+    | worker request =>
+      exact workerIntentRecordsOutcome r input boot causal temporal input.limits configured covers n issue request intent available
+    | terminal id => exact certifiedTerminalIntentReceivesDisposition r input boot causal temporal n issue id intent
+    | ask id => exact askIntentRecordsOutcome r input boot temporal.2.1 input.limits configured covers n issue id intent
+    | cancel id => exact False.elim intent
+
+#print axioms recoveryRecordsOfAdmittedFenceCoverage
+
 end Engine.V7.Contracts.Proofs.R9ARecovery
