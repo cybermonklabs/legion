@@ -575,7 +575,7 @@ theorem temporalWithOneStart (closed : Calm s mail) (slots : SlotGuards s)
     obtain ⟨time, state⟩ := states m
     rw [state, policy] at move
     exact (dispatchQuiet closed slots unreserved move (chosen e hit)).elim
-  have scoped {selects : RuleRunner.State → RuleRunner.Event → Prop}
+  have scopedService {selects : RuleRunner.State → RuleRunner.Event → Prop}
       (chosen : ∀ s e, selects s e → scopedDispatchSelected s e) : ServicesAt r .dispatch selects := by
     intro n recurs
     obtain ⟨m, _, e, _, hit, _, _⟩ := recurs n (Nat.le_refl _)
@@ -659,13 +659,13 @@ theorem temporalWithOneStart (closed : Calm s mail) (slots : SlotGuards s)
       · rw [detached] at attached; cases attached
     · refine ⟨?_, ?_, ?_⟩
       · intro issue epoch address source
-        exact scoped (fun _ _ h => Or.inl ⟨issue, epoch, address, source, h⟩)
+        exact scopedService (fun _ _ h => Or.inl ⟨issue, epoch, address, source, h⟩)
       · intro issue epoch source
-        exact scoped (fun _ _ h => Or.inr (Or.inl ⟨issue, epoch, source, h⟩))
+        exact scopedService (fun _ _ h => Or.inr (Or.inl ⟨issue, epoch, source, h⟩))
       · intro issue epoch kind
-        exact scoped (fun _ _ h => Or.inr (Or.inr (Or.inl ⟨issue, epoch, kind, h⟩)))
+        exact scopedService (fun _ _ h => Or.inr (Or.inr (Or.inl ⟨issue, epoch, kind, h⟩)))
     · intro obligation decision
-      exact scoped (fun _ _ h => Or.inr (Or.inr (Or.inr ⟨obligation, decision, h⟩)))
+      exact scopedService (fun _ _ h => Or.inr (Or.inr (Or.inr ⟨obligation, decision, h⟩)))
   · refine ⟨?_, ?_, ?_, ?_⟩
     · intro id
       exact daemon (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial))) (by rintro _ _ rfl h; cases h)

@@ -138,35 +138,36 @@ def transmitted (s : RuleRunner.State) (key : EscalationKey) (id : SessionId) : 
   let t := sendFleet s key id
   { s with fleet := t, native := s.native.captureFleet s.fleet (.send id) t }
 
-structure SendCut (s : RuleRunner.State) (id : SessionId) (ticket : StartClock) (row : Issue) : Prop where
+structure SendCut (s : RuleRunner.State) (id : SessionId) (ticket : StartClock) (row : Issue)
+    (address : IssueId) : Prop where
   configured : s.native.limits = some {}
   quiet : s.native.pendingInput = none
   ungapped : s.gap = none
   unattached : s.modeIssue = none
   pending : s.fleet.pending id ticket
   architect : ticket.role = .architect
-  root : ticket.key.issue = 0
+  root : ticket.key.issue = address
   issue : (world s).dispatch.issues ticket.key.issue = some row
   current : ticket.key = row.key ticket.key.issue
   active : row.active
   stepless : row.stepless = true
   openRelease : (fleet s).startsOpen
   epoch : Original.permitsEpoch s.fleet ticket.key
-  intent : (s.native.drain.rows 0).effects (.start, id) = some ⟨id, .start, .a2, 0⟩
-  grantUnwritten : (s.native.drain.rows 0).effects (.executionGrant, id) = none
-  intentActive : (s.native.drain.ledger s.fleet 0).activeAt row ⟨id, .start, .a2, 0⟩
-  grantActive : (s.native.drain.ledger s.fleet 0).activeAt row ⟨id, .executionGrant, .a2, 0⟩
-  noReceipt : (s.native.drain.rows 0).receipts (.start, id) = none
-  noDisposition : (s.native.drain.rows 0).dispositions (.start, id) = none
+  intent : (s.native.drain.rows address).effects (.start, id) = some ⟨id, .start, .a2, 0⟩
+  grantUnwritten : (s.native.drain.rows address).effects (.executionGrant, id) = none
+  intentActive : (s.native.drain.ledger s.fleet address).activeAt row ⟨id, .start, .a2, 0⟩
+  grantActive : (s.native.drain.ledger s.fleet address).activeAt row ⟨id, .executionGrant, .a2, 0⟩
+  noReceipt : (s.native.drain.rows address).receipts (.start, id) = none
+  noDisposition : (s.native.drain.rows address).dispositions (.start, id) = none
 
-theorem send {s : RuleRunner.State} {id ticket row} (cut : SendCut s id ticket row) :
+theorem send {s : RuleRunner.State} {id ticket row address} (cut : SendCut s id ticket row address) :
     RuleRunner.Step Original s .daemon (.fleet (.send id)) (transmitted s ticket.key id) := by
   let t := sendFleet s ticket.key id
   have prior : (world s).daemon.attempts id = some ⟨ticket.key, .architect, .pending⟩ := by
     have found := cut.pending.2.2
     rw [cut.architect] at found
     exact found
-  have atRoot : (world s).dispatch.issues 0 = some row := cut.root ▸ cut.issue
+  have atRoot : (world s).dispatch.issues address = some row := cut.root ▸ cut.issue
   have sent : t.sent id = some () := by simp [t, sendFleet, put]
   have move : TimedFleet.Step s.fleet .daemon (.send id) t :=
     .send s.fleet id ticket _ cut.pending (.engine _ _ _ _
@@ -212,39 +213,39 @@ private theorem retryWritesIntent {s : RuleRunner.State} {key id row} (cut : Ret
 
 /-- Start and send are two consecutive moves in the ready gap. The send
 uses the intent that its own preceding allocation wrote. -/
-theorem retryThenSend {s : RuleRunner.State} {key id row} (cut : RetryCut s key id row)
-    (root : key.issue = 0) (epochKey : key.epoch = 0) (a2 : row.stepless = true) (epoch : row.modeEpoch = 0)
-    (grantFresh : (s.native.drain.rows 0).effects (.executionGrant, id) = none)
-    (noReceipt : (s.native.drain.rows 0).receipts (.start, id) = none)
-    (noDisposition : (s.native.drain.rows 0).dispositions (.start, id) = none) :
+theorem retryThenSend {s : RuleRunner.State} {key id row address} (cut : RetryCut s key id row)
+    (root : key.issue = address) (epochKey : key.epoch = 0) (a2 : row.stepless = true) (epoch : row.modeEpoch = 0)
+    (grantFresh : (s.native.drain.rows address).effects (.executionGrant, id) = none)
+    (noReceipt : (s.native.drain.rows address).receipts (.start, id) = none)
+    (noDisposition : (s.native.drain.rows address).dispositions (.start, id) = none) :
     let t := allocated s key id
     RuleRunner.Step Original s .daemon (.fleet (.start key id)) t ∧
     RuleRunner.Step Original t .daemon (.fleet (.send id)) (transmitted t key id) := by
   let t := allocated s key id
   have mode : NativeDrain.issueMode row = .a2 := by simp [NativeDrain.issueMode, a2]
-  have written : (t.native.drain.rows 0).effects (.start, id) = some ⟨id, .start, .a2, 0⟩ := by
+  have written : (t.native.drain.rows address).effects (.start, id) = some ⟨id, .start, .a2, 0⟩ := by
     have effect := retryWritesIntent cut
     rw [root, epoch, mode] at effect
     exact effect
   have captured : t.native.drain = s.native.drain.afterFleet s.fleet (.start key id) t.fleet := by
     simp [t, allocated, NativeState.captureFleet, cut.configured]
-  have intentActive : (t.native.drain.ledger t.fleet 0).activeAt row ⟨id, .start, .a2, 0⟩ := by
+  have intentActive : (t.native.drain.ledger t.fleet address).activeAt row ⟨id, .start, .a2, 0⟩ := by
     have legal := cut.openMode
     rw [root, mode, epoch] at legal
     rw [captured]
     exact legal
-  have available : (t.native.drain.rows 0).effects (.executionGrant, id) = none := by
+  have available : (t.native.drain.rows address).effects (.executionGrant, id) = none := by
     rw [captured]
     exact grantFresh
-  have unreceived : (t.native.drain.rows 0).receipts (.start, id) = none := by
+  have unreceived : (t.native.drain.rows address).receipts (.start, id) = none := by
     rw [captured]
     exact noReceipt
-  have undisposed : (t.native.drain.rows 0).dispositions (.start, id) = none := by
+  have undisposed : (t.native.drain.rows address).dispositions (.start, id) = none := by
     rw [captured]
     exact noDisposition
   have pending : t.fleet.pending id (startTicket s key) := by
     exact ⟨by simp [t, allocated, beginFleet, put], cut.unanswered, by simp [t, allocated, beginFleet, put, startTicket]⟩
-  have service : SendCut t id (startTicket s key) row :=
+  have service : SendCut t id (startTicket s key) row address :=
     ⟨cut.configured, cut.quiet, cut.ungapped, cut.unattached, pending, rfl, root, cut.issue,
       cut.current, cut.active, a2, cut.openRelease, Rules.permitsEpochZero _ _ _ epochKey, written,
       available, intentActive, intentActive, unreceived, undisposed⟩

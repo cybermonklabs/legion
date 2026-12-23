@@ -73,9 +73,7 @@ private theorem noWorkerSent {s : RuleRunner.State} {id : Nat} (f : Frame s id) 
   rw [sentAttemptFrame] at hit
   by_cases same : j = id
   · subst j
-    have eq : (⟨key, .architect, .pending⟩ : Attempt) = ⟨subject, .worker, .running⟩ :=
-      Option.some.inj (by simpa [put] using hit)
-    cases congrArg Attempt.role eq
+    simp [put] at hit
   · rw [put, ite_eq_right same] at hit
     cases (f.attempts j _ hit).2
 

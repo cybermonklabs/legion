@@ -1,5 +1,6 @@
 import Engine.Proofs.R12a2.Capacity
 import Engine.Proofs.R12a2.ReleaseRetry
+import Engine.Proofs.R12a2.WaitRegistration
 
 namespace Engine.V7.Contracts.Proofs.R12a2.ChildFailureBoot
 
@@ -354,5 +355,209 @@ theorem failedSampleShape (merge : OpaqueMerge.State) :
 #print axioms failedSample
 #print axioms failedDuty
 #print axioms failedSampleShape
+
+private def parentAttempt : SessionId := 5
+private def parentTicket : StartClock := ⟨parent, .architect, 5⟩
+
+private theorem parentRetry (merge : OpaqueMerge.State) :
+    ReleaseRetry.RetryCut (secondFailed merge) parent parentAttempt working := by
+  refine {
+    configured := rfl, quiet := rfl, ungapped := rfl, unattached := rfl, queuePermit := trivial,
+    openRelease := ⟨0, rfl⟩,
+    slot := ⟨parentGrant, List.mem_cons_of_mem _ (List.mem_cons_self ..), rfl, .inr ⟨⟨0, 2⟩, rfl⟩⟩,
+    listedSlot := List.mem_cons_of_mem _ (List.mem_cons_self ..), issue := rfl, current := rfl, active := .inl rfl,
+    unborn := rfl, noPriorTicket := rfl, unanswered := rfl, decider := ⟨working, rfl, rfl, rfl, rfl, rfl⟩,
+    idFresh := (by intro _ _ _ impossible; cases impossible), noPriorEffect := rfl,
+    modeGuard := Rules.permitsEpochZero _ _ _ rfl,
+    openMode := ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩,
+    notWorking := ?_, notWaiting := (by rintro ⟨_, _, absent, _⟩; cases absent), due := Nat.zero_le _ }
+  rintro ⟨j, a, found, same, _⟩
+  change put (put (put (put (fun _ : SessionId => none) 3 (some ⟨child, .architect, .pending⟩))
+    3 (some ⟨child, .architect, .ended⟩)) 4 (some ⟨child, .architect, .pending⟩))
+    4 (some ⟨child, .architect, .ended⟩) j = some a at found
+  by_cases second : j = 4
+  · subst j
+    have h := congrArg Attempt.key (Option.some.inj found)
+    exact (by cases h.trans same)
+  · by_cases first : j = 3
+    · subst j
+      have h := congrArg Attempt.key (Option.some.inj found)
+      exact (by cases h.trans same)
+    · simp [put, first, second] at found
+
+private def parentAllocated (merge : OpaqueMerge.State) := ReleaseRetry.allocated (secondFailed merge) parent parentAttempt
+private def parentSent (merge : OpaqueMerge.State) := ReleaseRetry.transmitted (parentAllocated merge) parent parentAttempt
+
+private def parentBuffered (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := parentSent merge
+  { s with native := s.native.ingest s.fleet.now (.ready parentAttempt) }
+
+private def parentConnectedWorld (merge : OpaqueMerge.State) : World :=
+  let w := world (parentBuffered merge)
+  { w with daemon := { w.daemon with
+    attempts := put w.daemon.attempts parentAttempt (some ⟨parent, .architect, .running⟩)
+    architectAuthority := put w.daemon.architectAuthority parent (some parentAttempt) } }
+
+private def parentConnectedFleet (merge : OpaqueMerge.State) :=
+  NativeTiming.acceptReady (parentBuffered merge).fleet parentAttempt parentTicket (parentConnectedWorld merge)
+
+private def parentConnected (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := parentBuffered merge
+  let t := parentConnectedFleet merge
+  { s with fleet := t,
+    native := { s.native.captureFleet s.fleet (.connected parentAttempt) t with pendingInput := none } }
+
+private theorem parentAccepts (merge : OpaqueMerge.State) (rules : Rules) (mode : rules.mode = .original) :
+    RuleRunner.Step rules (parentBuffered merge) .daemon (.acceptReady parentAttempt) (parentConnected merge) := by
+  let s := parentBuffered merge
+  have row : (world s).dispatch.issues 1 = some working := rfl
+  have prior : (world s).daemon.attempts parentAttempt = some ⟨parent, .architect, .pending⟩ := rfl
+  have running : Move (world s) .daemon (.receiveRunning parentAttempt) (parentConnectedWorld merge) :=
+    .receiveRunning _ parentAttempt ⟨parent, .architect, .pending⟩ working prior rfl row rfl rfl
+  have current : s.fleet.current parent := ⟨working, row, rfl, .inl rfl⟩
+  refine .acceptReady _ _ parentTicket _ rfl ⟨rfl, rfl, prior⟩ rfl
+    ⟨.inl current, .inr (Rules.permitsEpochZero _ _ _ rfl)⟩ (by decide) running
+    (by intro _ impossible; cases impossible) ?_
+  have cfg : s.native.limits = some {} := rfl
+  rw [Rules.permitsDrainFleet, cfg, mode]
+  exact StartReceipt.ready (x := working) (key := parent) (issue := 1) ⟨row, rfl, rfl⟩ rfl prior rfl
+    ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩ rfl rfl
+
+/-- A real parent start and its timely response make the exact parent an
+accountable reader after the child's two recorded failures. -/
+theorem failedChildHasLiveParent (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (failedSample merge) .daemon (.fleet (.start parent parentAttempt))
+      (parentAllocated merge) ∧
+    RuleRunner.Step Original (parentAllocated merge) .daemon (.fleet (.send parentAttempt)) (parentSent merge) ∧
+    RuleRunner.Step Original (parentSent merge) .daemon (.ingress (.ready parentAttempt)) (parentBuffered merge) ∧
+    RuleRunner.Step Original (parentBuffered merge) .daemon (.acceptReady parentAttempt) (parentConnected merge) ∧
+    (world (parentConnected merge)).currentArchitect parent parentAttempt ∧
+    NativeTiming.parentDue {} (parentConnected merge).fleet failedDuty := by
+  obtain ⟨allocate, send⟩ := ReleaseRetry.retryThenSend (parentRetry merge) (address := 1) rfl rfl rfl rfl rfl rfl rfl
+  have due := (repeatedChildFailureFromBoot merge).2.2.2.2.1
+  exact ⟨allocate, send, .ingress _ _, parentAccepts merge Original rfl, ⟨rfl, rfl⟩, due⟩
+
+#print axioms failedChildHasLiveParent
+
+private def parentAsk : PersonAsk := ⟨parent, 0, .workDecision 20⟩
+private def childAsk : PersonAsk := ⟨child, 0, .workDecision 21⟩
+private def parentWait (merge : OpaqueMerge.State) :=
+  WaitRegistration.registered (parentConnected merge) parentAsk 40 parentAttempt
+
+private theorem parentWaitContext (merge : OpaqueMerge.State) :
+    WaitRegistration.Cut (parentConnected merge) parentAsk 40 parentAttempt := by
+  exact {
+    config := rfl, noGap := rfl, detached := rfl, quiet := rfl, row := ⟨working, rfl, rfl, .inl rfl⟩,
+    priorIntent := rfl, noAsk := rfl, noAnswer := rfl, noWait := rfl, reader := ⟨rfl, rfl⟩,
+    writtenSlot := List.mem_cons_of_mem _ (List.mem_cons_self ..),
+    held := ⟨parentGrant, List.mem_cons_of_mem _ (List.mem_cons_self ..), rfl, .inr ⟨⟨0, 2⟩, rfl⟩⟩,
+    writer := .inl ⟨⟨working, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩,
+    askBlank := rfl, receiptBlank := rfl, dispositionBlank := rfl, noControl := rfl }
+
+private def recoveredChildAttempt : SessionId := 6
+private def recoveredChildTicket : StartClock := ⟨child, .architect, 5⟩
+
+private theorem nextChildRetry (merge : OpaqueMerge.State) :
+    ReleaseRetry.RetryCut (parentWait merge) child recoveredChildAttempt working := by
+  refine {
+    configured := rfl, quiet := rfl, ungapped := rfl, unattached := rfl, queuePermit := trivial,
+    openRelease := ⟨0, rfl⟩,
+    slot := ⟨childGrant, List.mem_cons_self .., rfl, .inr ⟨⟨0, 2⟩, rfl⟩⟩,
+    listedSlot := List.mem_cons_self .., issue := rfl, current := rfl, active := .inl rfl,
+    unborn := rfl, noPriorTicket := rfl, unanswered := rfl, decider := ⟨working, rfl, rfl, rfl, rfl, rfl⟩,
+    idFresh := (by intro _ _ _ impossible; cases impossible), noPriorEffect := rfl,
+    modeGuard := Rules.permitsEpochZero _ _ _ rfl,
+    openMode := ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩,
+    notWorking := ?_, notWaiting := (by rintro ⟨_, _, absent, _⟩; cases absent), due := Nat.le_refl _ }
+  rintro ⟨j, a, found, sameKey, _, live⟩
+  change put (put (put (put (put (put (fun _ : SessionId => none)
+    3 (some ⟨child, .architect, .pending⟩)) 3 (some ⟨child, .architect, .ended⟩))
+    4 (some ⟨child, .architect, .pending⟩)) 4 (some ⟨child, .architect, .ended⟩))
+    5 (some ⟨parent, .architect, .pending⟩)) 5 (some ⟨parent, .architect, .running⟩) j = some a at found
+  by_cases atParent : j = 5
+  · subst j
+    cases (congrArg Attempt.key (Option.some.inj found)).trans sameKey
+  · have past : (⟨child, .architect, .ended⟩ : Attempt) = a := by
+      by_cases second : j = 4
+      · subst j; exact Option.some.inj found
+      · by_cases first : j = 3
+        · subst j; exact Option.some.inj found
+        · simp [put, first, second, atParent] at found
+    subst a
+    rcases live with h | h <;> cases h
+
+private def childAllocated (merge : OpaqueMerge.State) :=
+  ReleaseRetry.allocated (parentWait merge) child recoveredChildAttempt
+
+private def childRetrySent (merge : OpaqueMerge.State) :=
+  ReleaseRetry.transmitted (childAllocated merge) child recoveredChildAttempt
+
+private def childBuffered (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := childRetrySent merge
+  { s with native := s.native.ingest s.fleet.now (.ready recoveredChildAttempt) }
+
+private def childConnectedWorld (merge : OpaqueMerge.State) : World :=
+  let w := world (childBuffered merge)
+  { w with daemon := { w.daemon with
+    attempts := put w.daemon.attempts recoveredChildAttempt (some ⟨child, .architect, .running⟩)
+    architectAuthority := put w.daemon.architectAuthority child (some recoveredChildAttempt) } }
+
+private def childConnectedFleet (merge : OpaqueMerge.State) :=
+  NativeTiming.acceptReady (childBuffered merge).fleet recoveredChildAttempt recoveredChildTicket (childConnectedWorld merge)
+
+private def childConnected (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := childBuffered merge
+  let t := childConnectedFleet merge
+  { s with fleet := t,
+    native := { s.native.captureFleet s.fleet (.connected recoveredChildAttempt) t with pendingInput := none } }
+
+private theorem childAccepts (merge : OpaqueMerge.State) (rules : Rules) (mode : rules.mode = .original) :
+    RuleRunner.Step rules (childBuffered merge) .daemon (.acceptReady recoveredChildAttempt) (childConnected merge) := by
+  let s := childBuffered merge
+  have row : (world s).dispatch.issues 0 = some working := rfl
+  have prior : (world s).daemon.attempts recoveredChildAttempt = some ⟨child, .architect, .pending⟩ := rfl
+  have running : Move (world s) .daemon (.receiveRunning recoveredChildAttempt) (childConnectedWorld merge) :=
+    .receiveRunning _ recoveredChildAttempt ⟨child, .architect, .pending⟩ working prior rfl row rfl rfl
+  have current : s.fleet.current child := ⟨working, row, rfl, .inl rfl⟩
+  refine .acceptReady _ _ recoveredChildTicket _ rfl ⟨rfl, rfl, prior⟩ rfl
+    ⟨.inl current, .inr (Rules.permitsEpochZero _ _ _ rfl)⟩ (by decide) running
+    (by intro _ impossible; cases impossible) ?_
+  have cfg : s.native.limits = some {} := rfl
+  rw [Rules.permitsDrainFleet, cfg, mode]
+  exact StartReceipt.ready (x := working) (key := child) (issue := 0) ⟨row, rfl, rfl⟩ rfl prior rfl
+    ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩ rfl rfl
+
+private theorem childWaitContext (merge : OpaqueMerge.State) :
+    WaitRegistration.Cut (childConnected merge) childAsk 41 recoveredChildAttempt := by
+  exact {
+    config := rfl, noGap := rfl, detached := rfl, quiet := rfl, row := ⟨working, rfl, rfl, .inl rfl⟩,
+    priorIntent := rfl, noAsk := rfl, noAnswer := rfl, noWait := rfl, reader := ⟨rfl, rfl⟩,
+    writtenSlot := List.mem_cons_self .., held := ⟨childGrant, List.mem_cons_self .., rfl, .inr ⟨⟨0, 2⟩, rfl⟩⟩,
+    writer := .inl ⟨⟨working, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩,
+    askBlank := rfl, receiptBlank := rfl, dispositionBlank := rfl, noControl := rfl }
+
+def bothWaiting (merge : OpaqueMerge.State) :=
+  WaitRegistration.registered (childConnected merge) childAsk 41 recoveredChildAttempt
+
+theorem childRetriesAfterParentWait (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (parentWait merge) .daemon (.fleet (.start child recoveredChildAttempt)) (childAllocated merge) ∧
+    RuleRunner.Step Original (childAllocated merge) .daemon (.fleet (.send recoveredChildAttempt)) (childRetrySent merge) ∧
+    RuleRunner.Step Original (childRetrySent merge) .daemon (.ingress (.ready recoveredChildAttempt)) (childBuffered merge) ∧
+    RuleRunner.Step Original (childBuffered merge) .daemon (.acceptReady recoveredChildAttempt) (childConnected merge) := by
+  obtain ⟨allocate, send⟩ := ReleaseRetry.retryThenSend (nextChildRetry merge) (address := 0) rfl rfl rfl rfl rfl rfl rfl
+  exact ⟨allocate, send, .ingress _ _, childAccepts merge Original rfl⟩
+
+theorem failureStillDueDuringWaits (merge : OpaqueMerge.State) :
+    NativeTiming.parentDue {} (bothWaiting merge).fleet failedDuty ∧
+    (world (bothWaiting merge)).openPersonWait parent ∧ (world (bothWaiting merge)).openPersonWait child ∧
+    (world (bothWaiting merge)).currentArchitect parent parentAttempt := by
+  have parentRegistered := (WaitRegistration.registers (parentWaitContext merge)).2.2.2.2
+  have childRegistered := (WaitRegistration.registers (childWaitContext merge)).2.2.2.2
+  have stillDue := (repeatedChildFailureFromBoot merge).2.2.2.2.1
+  exact ⟨stillDue, parentRegistered, childRegistered, rfl, rfl⟩
+
+#print axioms bothWaiting
+#print axioms childRetriesAfterParentWait
+#print axioms failureStillDueDuringWaits
 
 end Engine.V7.Contracts.Proofs.R12a2.ChildFailureBoot

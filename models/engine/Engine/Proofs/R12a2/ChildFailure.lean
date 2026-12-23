@@ -1,4 +1,5 @@
 import Engine.Proofs.R9.ParentEnqueue
+import Engine.Proofs.R9.ParentOutbox
 import Engine.Proofs.R12a2.ChildFailureBoot
 import Engine.Proofs.R12a2.CloseMail
 import Engine.Proofs.R12b.Quiet
@@ -174,6 +175,54 @@ theorem bootFailureCut (merge : OpaqueMerge.State) :
   obtain ⟨_, _, _, _, due, unwritten, unowed⟩ := ChildFailureBoot.repeatedChildFailureFromBoot merge
   obtain ⟨configured, quiet, detached, untracked, idle, noWorker⟩ := ChildFailureBoot.failedSampleShape merge
   exact ⟨rfl, configured, due, rfl, unwritten, unowed, quiet, detached, untracked, idle, noWorker⟩
+
+theorem childOriginalCommits (s : RuleRunner.State) (key : ParentDutyKey) (record : ParentDuty)
+    (pending : (fleet s).engine.pending key = some record) (unowed : (fleet s).engine.owed key = none)
+    (unrefused : (fleet s).engine.refused key = none) (current : key.current (world s))
+    (quiet : s.native.pendingInput = none) (detached : s.modeIssue = none) :
+    ∃ e t, timedEvent e = some (.base (.engine (.commit key))) ∧ RuleRunner.Step Original s .dispatch e t ∧
+      RuleRunner.NativeUrgency.permits Original s e ∧ (fleet t).engine.owed key = some record := by
+  have mode : s.keepsMode s.fleet := by
+    intro i attached
+    rw [detached] at attached
+    cases attached
+  obtain ⟨e, t, step, urgency, selected⟩ := R9.exactParentHandlerEnabled s key record pending unowed unrefused quiet mode
+  rcases selected with ⟨hit, owed⟩ | ⟨_, _, stale⟩
+  · exact ⟨e, t, hit, step, urgency, owed⟩
+  · exact (stale current).elim
+
+private def parentRead (s : RuleRunner.State) (key : ParentDutyKey) (id : SessionId) : RuleRunner.State :=
+  let kind : NativeDuties.Duty := .parent key
+  let next := { s.native.duties with reads := put s.native.duties.reads (kind, id) (some key.parent) }
+  { s with fleet := NativeDuties.deliver s.fleet kind id
+    native := s.native.captureDutyInput next s.native.finalization kind id s.fleet.now }
+
+/-- Credit the exact committed failure debt only when the live parent's
+own addressed input writes its first receipt. -/
+theorem readCommittedChildFailure (s : RuleRunner.State) (key : ParentDutyKey) (id : SessionId) (record : ParentDuty)
+    (current : key.current (world s)) (recorded : (fleet s).engine.owed key = some record)
+    (undecided : (fleet s).engine.decisions key = none) (uncancelled : (fleet s).engine.cancelledChoices key = none)
+    (currentParent : s.fleet.current key.parent) (active : s.nativeActiveReader key.parent id)
+    (reader : (world s).currentArchitect key.parent id)
+    (freshRead : s.native.duties.reads (.parent key, id) = none) (freshDelivery : s.fleet.deliveries (key, id) = none)
+    (quiet : s.native.pendingInput = none) (detached : s.modeIssue = none) :
+    RuleRunner.Step Original s .daemon (.dutyInput (.parent key) id) (parentRead s key id) ∧
+    RuleRunner.NativeUrgency.permits Original s (.dutyInput (.parent key) id) ∧
+    (world (parentRead s key id)).currentArchitect key.parent id ∧
+    (parentRead s key id).fleet.current key.parent ∧
+    (parentRead s key id).fleet.deliveries (key, id) = some () := by
+  have openDuty : NativeDuties.Open s.fleet key.parent (.parent key) :=
+    ⟨rfl, current, ⟨record, recorded⟩, undecided, uncancelled⟩
+  have read := NativeDuties.Step.delivery s.native.duties s.fleet s.native.finalization (.parent key) id
+    key.parent openDuty currentParent reader ⟨freshRead, freshDelivery⟩
+  refine ⟨.dutyInput s (.deliver read) (by intro i attached; rw [detached] at attached; cases attached)
+    (s.intakeOfReader (.parent key) id key.parent (.inl active)), ?_, reader, currentParent, ?_⟩
+  · exact .inr (.inl (by simp [Rules.allowsNormal, quiet]))
+  · change put s.fleet.deliveries (key, id) (some ()) (key, id) = some ()
+    simp [put]
+
+#print axioms childOriginalCommits
+#print axioms readCommittedChildFailure
 
 #print axioms bootFailureCut
 
