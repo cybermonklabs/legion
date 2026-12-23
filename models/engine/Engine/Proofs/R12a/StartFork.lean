@@ -88,9 +88,9 @@ theorem rebootPreservesGrant (merge : OpaqueMerge.State) (rules : Rules)
     funext id
     simp [NativeTiming.meters, blank]
   have native : s.native.captureFleet s.fleet rebootEvent s.fleet = s.native := by
-    simp [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, NativeChoice.observesFleet,
-      NativeDuties.State.captureFleet, rebootEvent, sameDrain]
-    first | exact metered | exact ⟨metered, rfl, rfl, rfl⟩
+    change { s.native with spent := NativeTiming.meters s.fleet s.native.spent s.fleet.now,
+      drain := d.afterFleet s.fleet rebootEvent s.fleet } = s.native
+    rw [sameDrain, metered]
   have result := rebootStep rules merge parent
   change RuleRunner.Step rules s .daemon (.fleet rebootEvent)
     { s with native := s.native.captureFleet s.fleet rebootEvent s.fleet } at result
@@ -614,12 +614,12 @@ theorem missedCarry (merge : OpaqueMerge.State) : (missedPrefix merge).ReleaseCa
 #print axioms recoveringCarry
 #print axioms missedCarry
 
-private def missedAt (n : Nat) : Option Input := if missedTakes n then recoveryScript n else none
+def missedAt (n : Nat) : Option Input := if missedTakes n then recoveryScript n else none
 
 def recoveringInput : InputTrace := FiniteInputs.input recoveryScript {}
 def missedInput : InputTrace := FairContinuation.sampleScript recoveryScript missedTakes {}
 
-private theorem keepsMandatory (n : Nat) (entry : Input) (listed : recoveryScript n = some entry)
+theorem keepsMandatory (n : Nat) (entry : Input) (listed : recoveryScript n = some entry)
     (mandatory : ¬ ResponseInput entry) : missedTakes n = true := by
   by_cases suppressed : n = 6 ∨ n = 10 ∨ n = 17
   · rcases suppressed with rfl | rfl | rfl <;> cases listed <;> exact (mandatory trivial).elim
@@ -706,9 +706,9 @@ private theorem missedAtLate {n : Nat} (late : 16 ≤ n) : missedAt n = none := 
   · have left : n = 16 ∨ n = 17 := by omega
     rcases left with rfl | rfl <;> rfl
 
-theorem recoveringFits (merge : OpaqueMerge.State) : FitsInputs (recoveringRun merge) recoveringInput := by
-  apply FiniteInputs.wireFits _ _ _ rfl
-  intro n
+theorem recoveringWirePoint (merge : OpaqueMerge.State) (n : Nat) :
+    FiniteInputs.WirePoint recoveryScript n ((recoveringRun merge).owner n)
+      ((recoveringRun merge).event n) ((recoveringRun merge).senderEvent n) := by
   by_cases early : n < 19
   · obtain ⟨part, label, sender⟩ := ((recoveringPrefix merge).joinBefore (recoveringTail merge) rfl rfl rfl).2 n early
     unfold recoveringRun
@@ -718,10 +718,9 @@ theorem recoveringFits (merge : OpaqueMerge.State) : FitsInputs (recoveringRun m
     simpa [recoveringRun, recoveringTail] using
       FiniteInputs.tickPoint recoveryScript (n := 19 + k) (recoveryScriptLate (by omega))
 
-theorem missedFits (merge : OpaqueMerge.State) : FitsInputs (missedRun merge) missedInput := by
-  apply FiniteInputs.maskedWireFits _ _ _ _ rfl keepsMandatory
-  intro n
-  change FiniteInputs.WirePoint missedAt _ _ _ _
+theorem missedWirePoint (merge : OpaqueMerge.State) (n : Nat) :
+    FiniteInputs.WirePoint missedAt n ((missedRun merge).owner n)
+      ((missedRun merge).event n) ((missedRun merge).senderEvent n) := by
   by_cases early : n < 16
   · obtain ⟨part, label, sender⟩ := ((missedPrefix merge).joinBefore (missedTail merge) rfl rfl rfl).2 n early
     unfold missedRun
@@ -735,6 +734,15 @@ theorem missedFits (merge : OpaqueMerge.State) : FitsInputs (missedRun merge) mi
       simpa [missedRun, missedTail, startRoundLabel, even] using point
     · simpa [missedRun, missedTail, startRoundLabel, even] using FiniteInputs.tickPoint missedAt silent
 
+theorem recoveringFits (merge : OpaqueMerge.State) : FitsInputs (recoveringRun merge) recoveringInput :=
+  FiniteInputs.wireFits _ _ _ rfl (recoveringWirePoint merge)
+
+theorem missedFits (merge : OpaqueMerge.State) : FitsInputs (missedRun merge) missedInput :=
+  FiniteInputs.maskedWireFits _ _ _ _ rfl keepsMandatory (missedWirePoint merge)
+
+#print axioms keepsMandatory
+#print axioms recoveringWirePoint
+#print axioms missedWirePoint
 #print axioms recoveringFits
 #print axioms missedFits
 
@@ -842,26 +850,31 @@ theorem missedBreaksR9A (merge : OpaqueMerge.State) (b : Boundary) : ¬ r9A (mis
 #print axioms missedOutcome
 #print axioms missedBreaksR9A
 
-private theorem recoveryReadyIndex {n id : Nat} (listed : recoveryScript n = some (.ready id)) :
+theorem recoveryReadyIndex {n id : Nat} (listed : recoveryScript n = some (.ready id)) :
     n = 6 ∧ id = 3 := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
     cases listed <;> exact ⟨rfl, rfl⟩
 
-private theorem recoveryStopIndex {n : Nat} {stop : StopReceipt}
+theorem recoveryStopIndex {n : Nat} {stop : StopReceipt}
     (listed : recoveryScript n = some (.stopFeed stop)) : n = 10 ∧ stop = architectStopFeed := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
     cases listed <;> exact ⟨rfl, rfl⟩
 
-private theorem recoveryReplyIndex {n : Nat} {req : RequestRef}
+theorem recoveryReplyIndex {n : Nat} {req : RequestRef}
     (listed : recoveryScript n = some (.senderAccepted req)) :
     (n = 14 ∧ req = .grant 3) ∨ (n = 17 ∧ req = .terminal 2) := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
     cases listed <;> first | exact Or.inl ⟨rfl, rfl⟩ | exact Or.inr ⟨rfl, rfl⟩
 
-private theorem recoveryNoDuty {n : Nat} {duty : DutyId} {attempt : SessionId} :
+theorem recoveryNoDuty {n : Nat} {duty : DutyId} {attempt : SessionId} :
     recoveryScript n ≠ some (.dutyTaken duty attempt) := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
     intro arrived <;> cases arrived
+
+#print axioms recoveryReadyIndex
+#print axioms recoveryStopIndex
+#print axioms recoveryReplyIndex
+#print axioms recoveryNoDuty
 
 private theorem recoveryStopCommitted (merge : OpaqueMerge.State) :
     NewStop (recoveringRun merge) 9 architectStopFeed :=

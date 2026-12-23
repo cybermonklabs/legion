@@ -386,17 +386,17 @@ theorem missedTemporal (merge : OpaqueMerge.State) : Temporal (missedRun merge) 
   (missedPrefix merge).temporalJoin (missedTail merge) rfl rfl rfl
     (missedCarry merge) (missedTailTemporal merge)
 
-private theorem recoveringBoots (merge : OpaqueMerge.State) : Boots (recoveringRun merge) := by
+theorem recoveringBoots (merge : OpaqueMerge.State) : Boots (recoveringRun merge) := by
   refine ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
   · intro _ absent; cases absent
   · intro _ absent; cases absent
 
-private theorem missedBoots (merge : OpaqueMerge.State) : Boots (missedRun merge) := by
+theorem missedBoots (merge : OpaqueMerge.State) : Boots (missedRun merge) := by
   refine ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
   · intro _ absent; cases absent
   · intro _ absent; cases absent
 
-private theorem onlySkippedRecovery : SingleFault fault := by
+theorem onlySkippedRecovery : SingleFault fault := by
   unfold SingleFault
   left
   refine ⟨by decide, ?_⟩
