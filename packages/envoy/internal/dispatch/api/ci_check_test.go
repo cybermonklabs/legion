@@ -42,7 +42,6 @@ const ciCheckSelfDependentNamesText = "Dispatch verification, Legion verificatio
 const ciCheckSelfPostedDescription = "a check that Dispatch's or Legion's own processes post (" + ciCheckSelfDependentNamesText + ")"
 const ciCheckSelfDependentRule = "ci_check names " + ciCheckSelfPostedDescription + ", which is no CI evidence of a check"
 
-// ciCheckSelfDependentNames are the literal names a Verification check cannot take as CI evidence.
 var ciCheckSelfDependentNames = []string{
 	"merge-bot",
 	"merge-window",

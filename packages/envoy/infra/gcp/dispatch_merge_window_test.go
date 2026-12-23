@@ -250,8 +250,6 @@ func TestDispatchRefusesEveryVerificationRepoEntryBootRefuses(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			// Boot uses the first entry for a repository, so preview must keep input order
-			// and accept a separate item naming the same repository in another case.
 			require.Equal(t, "owner-a/repo-a=AAA,Owner-A/Repo-A=ZZZ", appEnv(t, m)["DISPATCH_VERIFICATION_REPOS"])
 		})
 	}

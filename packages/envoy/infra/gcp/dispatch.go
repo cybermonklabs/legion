@@ -1992,9 +1992,6 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	return s, nil
 }
 
-// refuseDispatchVerificationRepos checks each verificationRepos item as Dispatch checks it at
-// startup. A blank item or one containing a comma is refused before parsing: the parser reads
-// those as an off setting or a list, not as one owner/name=PROJECT entry.
 func refuseDispatchVerificationRepos(entries, windowRepos []string) error {
 	for i, entry := range entries {
 		if strings.TrimSpace(entry) == "" || strings.Contains(entry, ",") {

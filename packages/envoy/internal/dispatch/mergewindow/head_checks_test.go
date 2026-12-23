@@ -48,7 +48,6 @@ func TestTheWindowHoldsAPullRequestUntilDispatchVerificationPasses(t *testing.T)
 		s := window(pull(number, issueAt("ACME", 30)))
 		s.RequiredChecks = []string{"ci-ok", verification, "merge-bot"}
 		s.PullRequests[0].SuccessfulChecks = []string{"ci-ok"}
-		// A pull request without an approval run still gets a verdict when bot facts were read.
 		s.Bot = &mergewindow.BotFacts{}
 		return s
 	}
