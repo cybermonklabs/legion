@@ -138,9 +138,9 @@ var (
 // and writesBoxedResultOnly the writesrequest, writesslice, writeskept (and writesmethodexpr) and
 // writesboxed trees': frameResultOnly, and the dump of a request, the gob encoder, the buffered
 // writer and the gob encoder and the buffer it writes into that their rows hand values of the
-// module; and writesFuncResultOnly the writesfunc tree's: frameResultOnly, and the registry of
-// zip's compressors, the func that calls another once and the pull of a sequence its rows hand
-// funcs.
+// module; and writesFuncResultOnly the writesfunc (and writespool) tree's: frameResultOnly, and the
+// registry of zip's compressors, the func that calls another once and the pull of a sequence its
+// rows hand funcs, and the pool whose New its rows store funcs in.
 var (
 	writesResultOnly = func() map[string]string {
 		held := maps.Clone(frameResultOnly)
@@ -191,6 +191,7 @@ var (
 		held["archive/zip"] = "it registers the compressors an archive writes its files through, and writes into the writers it is given"
 		held["sync.OnceValue"] = "it answers a func that calls the func it is handed once and answers its result"
 		held["iter.Pull"] = "it answers a func that runs the sequence it is handed to its next value, and a func that stops the sequence"
+		held["sync.Pool.Get"] = "it answers a value the pool keeps, or what its New makes"
 		return held
 	}()
 )
@@ -610,6 +611,12 @@ var corpusTables = map[string]corpusTable{
 		mappings:        []corpusMapping{frameNoRows},
 	},
 	"writesfunc": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      writesFuncResultOnly,
+		mappings:        []corpusMapping{frameNoRows},
+	},
+	"writespool": {
 		statusAnswerers: frameStatusAnswerers,
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      writesFuncResultOnly,
