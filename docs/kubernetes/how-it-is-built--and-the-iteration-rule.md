@@ -70,8 +70,8 @@ An untested push cannot replace the pending release.
 If the automatic dispatch receives a different commit from the one admission checked, it reports both commit IDs and stays out of the production group.
 To release the commit of a replaced run, rerun it with `gh run rerun <run-id>`, which keeps its source commit.
 The tree check counts only a passing `ci-ok` in the CI run's own check suite.
-A single `Train-Run` claim must name a successful group run that tested the receiving commit's exact tree.
-A split-run claim needs full main CI at that commit.
+A single `Train-Run` claim can use a successful group run that tested the receiving commit's exact tree.
+Full main CI at that commit can also qualify it, including when the claim is stale or names split runs.
 On other arrivals, the check can use the merge-group run at the receiving commit or a successful push or dispatch that tested its tree within the lookback window.
 A dispatch counts only when it ran full main or train CI, not a named job, release comparison, or deep formal-model comparison.
 

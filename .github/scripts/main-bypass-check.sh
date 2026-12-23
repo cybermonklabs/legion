@@ -2,9 +2,8 @@
 # main-bypass-check is the decision half of the bypass check
 # (.github/workflows/main-bypass-check.yaml) and performs none of it: given the head of a push to
 # main, the ci.yaml merge-group runs at that head and its ci-ok check runs, the tree the head names
-# and the ci.yaml dispatch runs of that tree with their own ci-ok check runs, the pull requests
-# GitHub associates with the head with the merge-bot check runs at their own heads, and the run the
-# head's Train-Run trailer names with its head's history, it says whether the head reached main
+# and the ci.yaml dispatch runs of that tree with their own ci-ok check runs, GitHub's associated
+# pull requests, and the run named by the head's Train-Run trailer, it says whether the head reached main
 # untested. The workflow's step starts ci.yaml on that line; this script makes no GitHub call and
 # reads every fact from its environment. It runs git only to parse the head's message for its
 # trailers, and ci-route.sh beside it only to route the accounts that started a dispatch's
@@ -24,26 +23,9 @@
 # it passes as the run's migration-base: main's tip, or the head of the group before it. It tests
 # that head with a workflow_dispatch of ci.yaml, and once the run passes it squash-merges the
 # group's pull requests onto main one by one, a push each, so the landing's commits on main name
-# the trees of the group's merges, in order. The merge bot lands outside the queue as well. It
-# tests a staging ref holding main and every pull request of its batch, then lands them one at a
-# time: it checks that main is the staging's base plus the batch's squash commits so far, posts
-# the check run merge-bot as GitHub App 5341240 on the pull request's head, and squash-merges it
-# with that head pinned, a push each. After the cutover, main's ruleset refuses a merge whose head
-# carries no merge-bot from that App. A native stack lands by one merge-async call: GitHub
-# squash-merges every layer, one commit each in stack order, or none, and refuses the call unless
-# every layer's head carries the App's merge-bot, which the bot posts only once the staging of main
-# and every layer passed. So a push of the bot's has the squash commit of a pull request whose head
-# carries that check as its head, a stack's layers in one push included, where each commit under
-# the top layer's is a layer that carried the check too. As in a train's landing, the commits
-# before a batch's last name trees no run tested alone, and its last names the tree the staging
-# passed. A train or a staging can also land its members by an admin squash-merge each, a push
-# each, outside both of those routes. Each such squash commit's message then ends with two
-# trailers: `Train-Run: <run id>`, the run of ci.yaml that tested the train or the staging, and
-# `Train-Member: #<pull request> <member head sha>`, the member it lands, whose head that run
-# merged and tested with every member under it. As in a train's landing, such a commit names a
-# tree no run tested alone. A push carrying anything no run passed therefore arrives with a head
-# that is the head of no passing merge-group run, ends no passing group's landing, is no landing
-# of the merge bot and is no squash of a member a passing run merged, which is what this reads.
+# the trees of the group's merges, in order. The hand train writes `Train-Run` and `Train-Member`
+# trailers on the squashes for named-run verification. The merge bot writes the same trailers
+# from cutover. A bot App check alone does not establish the staging run or its landing sequence.
 #
 # When the head counts as tested, any of:
 #   A. both of:
@@ -65,13 +47,6 @@
 #         order, and the commit under them names the migration-base's tree,
 #      10. and this push moved main forward from the commit under them or from one of them below
 #          the push's head.
-#   C. it is the squash commit of a pull request the merge bot landed: a pull request GitHub
-#      associates with the head, which
-#      11. is merged, at the head,
-#      12. whose head's latest check run named merge-bot from GitHub App 5341240 concluded
-#          success,
-#      13. and this push moved main forward to the head: the commit main pointed at before it is
-#          in the head's first-parent history, below the head.
 #   D. it is the squash commit of a member of a train or a staging whose run passed, as the head's
 #      message names them, which
 #      14. carries exactly one Train-Run trailer and exactly one Train-Member trailer, as
@@ -90,10 +65,12 @@
 #      18. concluded success,
 #      19. has a check run in its own check suite, named ci-ok (dispatch) for a dispatch and
 #          ci-ok for a push, that concluded success,
-#      20. and merged the member: the member head is a parent, other than the first, of a merge
-#          commit reachable from the run head and not reachable from the first common
-#          commit in the run head's and landing's first-parent histories,
-#      21. and this push moved main forward to the head, as in part 13.
+#      20. and recorded the member above the common first-parent base: as a non-first parent
+#          of a hand-train merge, or as a member of the bot's single-parent staging chain,
+#      21. and this push moved main forward to the head, continuing the named run's landing.
+#          Each hand-train squash above the base claims a distinct ancestor of the tested
+#          head, which may come from an earlier group. Bot squashes match the same-run
+#          staging prefix in order.
 # Neither 1 nor 2 alone is enough: a merge-group run that failed or was cancelled leaves no
 # passing ci-ok, and a passing ci-ok on a commit that is the head of no merge-group run came from
 # somewhere else. Each part of B is there for a run that would otherwise count:
@@ -126,34 +103,6 @@
 #     puts an older tested tree back on main after later commits landed, by a force-push to an
 #     earlier landing's commit or by a commit that restores its tree, is refused, and the run it
 #     gets compares with what it removed.
-# Each part of C is there for a pull request that would otherwise count:
-#   * 11: GitHub associates a commit with pull requests it did not merge at that commit, such as
-#     an open one whose head holds the commit.
-#   * 12: merge-bot is the check main's ruleset requires from App 5341240 after the cutover, and
-#     the App posts it on a head only once the staging of main and its batch passed and main is
-#     still what that staging was built on. Any workflow job named merge-bot posts a check run of
-#     that name too, from GitHub Actions, and answers nothing here. A later run from the App is its
-#     later verdict on the head, so a success it answered with a failure, as a revoked check reads,
-#     does not count.
-#   * 13: a force-push of main back to an earlier landing of the bot's has a head the bot landed,
-#     and takes off main what landed after it; the run it gets compares with the commit it moved
-#     main from, and so with what it removed. A stack's layers in one push move main from under
-#     the lowest layer, which the head's history holds.
-# C trusts a merge-bot success from App 5341240 as main's ruleset does after the cutover. It reads
-# neither who merged the pull request, nor whether main moved after the App posted the check, nor
-# the pull request's base. So these read as tested, though no run tested what they put on main:
-#   * a merge into main after the App posted, once main moved: a person's, a second pull
-#     request's at the same head (a check run belongs to the commit), or the bot's own when main
-#     moved between its post and its merge. GitHub merges on a success posted before main moved,
-#     and nothing here refuses it;
-#   * a fast-forward push to main, which needs a ruleset bypass, whose head is the squash commit of
-#     a pull request merged into another branch and whose head carries the App's success. No base
-#     is read because a native stack's top layer keeps the layer under it as its base after the
-#     stack merged into main. A bypass pusher can already pass over this whole workflow with a
-#     skip marker, so this gives them nothing new;
-#   * a check run any holder of an App 5341240 installation token with checks: write posts. The
-#     App's published permissions include checks: write, so the boundary is Cipher, the secrets
-#     broker, handing that permission to the merge bot alone.
 # Each part of D is there for a head that would otherwise count:
 #   * 14: two Train-Run or two Train-Member trailers name two answers, and a trailer of another
 #     shape names no run or no member, so the decision takes neither. A key in another letter
@@ -162,9 +111,8 @@
 #     trailers under it as none.
 #   * 15: a trailer can name a member the squash did not land: another member of the same run,
 #     or the head the run tested when the pull request's head moved after the run and the squash
-#     took the later one. GitHub's own merge record, the pull requests it associates with the
-#     head and the head each one was merged from, which the decision reads for rule C already,
-#     ties the squash to the member head the run merged. The merge bot's lander merges most
+#     took the later one. GitHub's merge record ties the squash to the member head the run merged.
+#     The merge bot's lander merges most
 #     members from a pin it makes at landing time, a commit whose parents are the member head and
 #     then main's tip, so GitHub's merge record names the pin; its first parent is still the
 #     member head, and a pin with the member head as another parent is no member's. Part 20 then
@@ -201,14 +149,9 @@
 #     does not count. The workflow reads both histories as deep as it takes them to meet, from
 #     100 commits and doubling, so the read can find both the base and the claimed member;
 #     at TRAIN_HISTORY_LIMIT commits (3,200) it stops.
-#   * 21: as part 13: a force-push of main back to an earlier member's squash has a head whose
-#     trailers still name the run, and takes off main what landed after it.
-# D trusts the trailers as far as GitHub's merge record and the run's own history bear them out:
-# the squash is the pull request's merge from the member head, and the run merged that head. It
-# does not read the squash commit's tree, so a squash that lands over commits the run never held
-# reads as tested, as a landing's earlier commits do under B. Trailers reach main only past the
-# queue, by a ruleset bypass, which can already pass over this whole workflow with a skip marker,
-# so they give such a pusher nothing new.
+#   * 21: a push must advance main, and an intervening commit without a matching member
+#     claim stops the proof. A trailer-free stack follows the ordinary main CI route
+#     unless its tree already has queue or group evidence.
 # The bypass check's own dispatched run never counts: its commit is the head of no merge-group run
 # and its branch is main. That is deliberate, and it starts no second dispatch, because this check
 # runs on a push alone and the run it dispatches pushes nothing.
@@ -309,20 +252,15 @@
 #                 only where it meets B.
 #   HEAD_PULLS_FILE path to a JSON array of the pull requests GitHub associates with HEAD_SHA, each
 #                 {"number": …, "mergedAt": "…" or null, "mergeCommitSha": "…" or null,
-#                 "headSha": "…", "mergeBot": [{"id": …, "name": "…", "conclusion": "…", "appId": …},
-#                 …], "headParents": ["…", …]}; a head GitHub associates with none is []. From:
+#                 "headSha": "…", "headParents": ["…", …]}; no associated pull requests is [].
 #                   gh api --paginate -H 'X-GitHub-Api-Version: 2022-11-28' "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/pulls?per_page=100" \
 #                     --jq '.[] | {number, mergedAt: .merged_at, mergeCommitSha: .merge_commit_sha, headSha: .head.sha}'
-#                 then, for each one, every merge-bot check run at its head:
-#                   gh api --paginate "repos/$GITHUB_REPOSITORY/commits/<headSha>/check-runs?check_name=merge-bot&filter=all&per_page=100" \
-#                     --jq '.check_runs[] | {id, name, conclusion, appId: .app.id}'
-#                 and its head's parents, [] when GitHub no longer serves the head:
+#                 then its head's parents, [] when GitHub no longer serves the head:
 #                   git fetch --filter=tree:0 --depth=2 origin <headSha>
 #                   git log -1 --format=%P <headSha>
 #                 The version is named because REST API version 2026-03-10 removed
 #                 merge_commit_sha from pull requests (docs.github.com, "Breaking changes"), and
-#                 2022-11-28 still serves it. `filter=all` and every page, because part 12 reads
-#                 the App's latest run among all of that name, from any app.
+#                 2022-11-28 still serves it.
 #   TRAIN_HISTORY_LIMIT  the most commits the workflow reads of the run's head's history and of
 #                 HEAD_SHA's (its step's env, 3,200): a run head history read to it that holds no
 #                 commit of the push's head's history is refused as read to its limit.
@@ -331,7 +269,7 @@
 #                 "success|failure|…|null", "triggeringActor": "…", "ciOk": [{"name": "…",
 #                 "conclusion": "…"}, …], "inputs": {…} or null, "attempts": […], "latestJobs": […]
 #                 or null, "history": [{"sha": "…", "parents": ["…", …]}, …],
-#                 "memberEvidence": {"base": "…", "member": "…"} or null}, or null for a message with no
+#                 "memberEvidence": {"base": "…", "member": "…", "contiguous": true} or null}, or null for a message with no
 #                 trailer `Train-Run: <digits>` or more than one, and for a run GitHub answers 404
 #                 for. From:
 #                   git interpret-trailers --parse --no-divider <<<"$HEAD_MESSAGE"
@@ -356,22 +294,20 @@
 #                 The decision parses the message's trailers again and holds the run to all of D,
 #                 so a run this read lets through counts only where it meets D.
 #
-# The runs and checks it reads are the push's head's alone, the merge-bot check runs of its pull
-# requests' heads, and the ci-ok check runs of the run its Train-Run trailer names: none at another
-# commit of the push, and no compare route for a payload GitHub cut at its documented 2048-commit
-# cap. The head answers for all of them; the commits under it are read only as the trees part 9
-# matches, the commit parts 13 and 21 find and the commit part 20 bounds the run's merges with. So
-# the check costs the same few API calls per push however many commits the push carries: the two
+# The runs and checks it reads are the push's head's alone and the ci-ok check runs of the run
+# its Train-Run trailer names: no compare route for a payload GitHub cut at its documented
+# 2048-commit cap. The commits under the head establish trees for part 9 and continuity for part 21.
+# The check makes the same API calls regardless of how many commits the push carries: the two
 # reads at the head, a page of dispatch runs for each hundred, and, for each run whose head names
 # the head's tree, its ci-ok read; a dispatch of a force-march/ branch also needs an artifact
 # download, a read of each attempt and, for a run of more than one, a read of its jobs; a page of the
-# head's pull requests, with a merge-bot read at each one's head; and, for a head whose message
+# head's pull requests; and, for a head whose message
 # names one run in a Train-Run trailer, that run's read, its ci-ok read and its head's history,
 # and, for a dispatch of a force-march/ branch, the same reads as for a run of the tree.
 #
 # It prints one line on stdout, `dispatch <sha>`, naming the head when it reached main untested;
-# a head the queue or a group run tested or the merge bot landed, a squash of a member a passing
-# run merged, or one carrying a skip marker, prints nothing. The reasoning — what was read of the
+# a head the queue or a group run tested, a verified squash continuing a train landing, or a head
+# carrying a skip marker prints nothing. The reasoning — what was read of the
 # head and what that made of it, and which rule counted it as tested — goes to stderr, which the
 # workflow puts in the job log and the job summary. It exits 0 whenever it could decide, and
 # non-zero only on a bad input, which it names.
@@ -410,7 +346,6 @@ done
 jq -se 'length == 1 and (.[0] | type == "array" and all(.[]; type == "object"))' "$TREE_RUNS_FILE" >/dev/null 2>&1 ||
   fail "TREE_RUNS_FILE does not contain one JSON array of runs"
 jq -se 'length == 1 and (.[0] | type == "array" and all(.[]; type == "object"
-  and ((.mergeBot // []) | type == "array" and all(.[]; type == "object"))
   and ((.headParents // []) | type == "array" and all(.[]; type == "string"))))' "$HEAD_PULLS_FILE" >/dev/null 2>&1 ||
   fail "HEAD_PULLS_FILE does not contain one JSON array of pull requests"
 # The push's head and its tree open the history, as the workflow's git log gives it.
@@ -605,42 +540,9 @@ def tree_said($tree; $before; $main; $tree_runs):
       | map(run_said($tree; $before; $main)) | join("; "))"
   end;
 
-# The GitHub App main's ruleset requires the merge-bot check from: the merge bot's.
-def merge_bot_app: 5341240;
-
-def bot_runs_said($runs):
-  $runs | sort_by(.id) | map("\(.conclusion // "not finished") from app \(.appId // "none")") | join(", ");
-
-# Rule C of the header, for one pull request of HEAD_PULLS: why it is not the merge bot's landing
-# of this head — the first part it misses, in the header's order — or null when it meets them all.
-# The decision and the reasoning both read this one definition. $main is HEAD_HISTORY, $before
-# BASE_SHA.
-def pull_miss($sha; $before; $main):
-  [(.mergeBot // [])[] | select(.name == "merge-bot")] as $bot
-  | ([$bot[] | select(.appId == merge_bot_app)] | sort_by(.id) | last) as $latest
-  | if .mergedAt == null then "is not merged"
-    elif .mergeCommitSha != $sha then "was merged at \(.mergeCommitSha // "no commit GitHub names"), not at it"
-    elif ($bot | length) == 0 then "carries no merge-bot check run at its head \(.headSha)"
-    elif $latest == null then
-      "has \($bot | length) merge-bot check run(s) at its head \(.headSha), \(bot_runs_said($bot)): none from app \(merge_bot_app)"
-    elif $latest.conclusion != "success" then
-      "has \($bot | length) merge-bot check run(s) at its head \(.headSha), \(bot_runs_said($bot)): the latest from app \(merge_bot_app) concluded \($latest.conclusion // "not finished")"
-    elif (any($main[1:][]; .sha == $before) | not) then
-      "was merged at it, but this push did not move main forward to it: it moved main from \($before), which the head's first-parent history does not hold below it"
-    else null
-    end;
-
-def pull_said($sha; $before; $main):
-  "pull request #\(.number) \(pull_miss($sha; $before; $main)
-    // "was merged at it, the latest merge-bot check run from app \(merge_bot_app) at its head \(.headSha) concluded success, and this push moved main to it from \($before)")";
-
-# Nothing for a head GitHub associates with no pull request: a direct push's reasoning names its
-# runs and its tree alone.
-def pulls_said($sha; $before; $main; $pulls):
+def pulls_said($pulls):
   if ($pulls | length) == 0 then ""
-  else
-    "; \($pulls | length) pull request(s) were read for it: \($pulls
-      | map(pull_said($sha; $before; $main)) | join("; "))"
+  else "; \($pulls | length) pull request(s) were read for it"
   end;
 
 # Rule D of the header. The message's train trailers, from the lines git parsed: each {key,
@@ -739,10 +641,12 @@ def train_miss($claim; $run; $sha; $before; $main; $pulls):
       "names \($named), whose head's first-parent history, read to its limit of \($limit) commits, holds none of the \($main | length) read from this push's head"
     elif $k == null then
       "names \($named), whose head's first-parent history, \($history | length) commit(s) read, holds none of the \($main | length) read from this push's head"
-    elif $run.memberEvidence != {base: $history[$k].sha, member: $member.sha} then
+    elif $run.memberEvidence.base != $history[$k].sha or $run.memberEvidence.member != $member.sha then
       "names \($named) and member #\($member.number) \($member.sha), which no merge in that run's history above \($history[$k].sha), its first commit on main, has as a parent other than its first"
     elif (any($main[1:][]; .sha == $before) | not) then
       "names \($named) and member #\($member.number) \($member.sha), which that run merged, but this push did not move main forward to it: it moved main from \($before), which the head's first-parent history does not hold below it"
+    elif $run.memberEvidence.contiguous != true then
+      "names \($named) and member #\($member.number) \($member.sha), but main after \($history[$k].sha) is not a continuous landing of that run"
     else null
     end;
 
@@ -764,9 +668,8 @@ def train_said($claim; $run; $sha; $before; $main; $pulls):
 | [$runs[] | select(.headSha == $sha)] as $heads
 | (($heads | length) > 0 and ($ci_ok | any(.conclusion == "success"))) as $queue_tested
 | ($tree_runs | any(group_run_miss($tree; $before; $main) == null)) as $group_tested
-| ($pulls | any(pull_miss($sha; $before; $main) == null)) as $bot_landed
 | (train_miss($claim; $train_run; $sha; $before; $main; $pulls) == null) as $train_landed
-| "commit \($sha) (\($message | subject)): \(runs_said($heads)) and \(checks_said($ci_ok)); \(tree_said($tree; $before; $main; $tree_runs))\(pulls_said($sha; $before; $main; $pulls))\(train_said($claim; $train_run; $sha; $before; $main; $pulls))" as $read
+| "commit \($sha) (\($message | subject)): \(runs_said($heads)) and \(checks_said($ci_ok)); \(tree_said($tree; $before; $main; $tree_runs))\(pulls_said($pulls))\(train_said($claim; $train_run; $sha; $before; $main; $pulls))" as $read
 | if $marker != null then
     ["log", "commit \($sha) (\($message | subject)) carries the skip marker \($marker), so no run was ever expected for it: passed over"],
     ["log", "this push's head carries a skip marker, so no run is started"]
@@ -776,9 +679,6 @@ def train_said($claim; $run; $sha; $before; $main; $pulls):
   elif $group_tested then
     ["log", "\($read): tested"],
     ["log", "this push's head ends the landing of a merge-train group whose run passed: no run is started"]
-  elif $bot_landed then
-    ["log", "\($read): tested"],
-    ["log", "this push's head is the squash commit of a pull request the merge bot landed: no run is started"]
   elif $train_landed then
     ["log", "\($read): tested"],
     ["log", "this push's head is the squash commit of pull request #\(train_member($claim).number) from its head \(train_member($claim).sha), which run \($train_run.id) on \($train_run.headBranch) merged and passed, as the head's Train-Run and Train-Member trailers name them: no run is started"]

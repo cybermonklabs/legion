@@ -445,7 +445,7 @@ bypass_tree=0000000000000000000000000011111111111111
 bypass_run_id=50700000001
 bypass_suite=999999990
 
-echo "case: main dispatch with plain ci-ok is released, whatever account started its attempts"
+echo "case: a main rerun whose latest jobs include a skipped test leg is NOT released"
 export STUB_PUSH_RUNS="$no_runs"
 # A workflow_dispatch on main uses ci-ok (plain), not ci-ok (dispatch). The bypass check starts it
 # as github-actions[bot], no train account; on main no job's if: reads the account, so the
@@ -460,6 +460,13 @@ export "STUB_CHECK_RUNS_${bypass_sha}"
 export "STUB_CHECK_RUNS_${bypass_sha}=$(passing_ci_ok_suite ci-ok "$bypass_suite")"
 export "STUB_EVENT_FIELDS_${bypass_run_id}=$(event_fields refs/heads/main)"
 attempts "$bypass_run_id" "github-actions[bot]" "github-actions[bot]"
+export "STUB_JOBS_${bypass_run_id}={\"jobs\":[{\"name\":\"test-arm64 (1)\",\"conclusion\":\"skipped\"},{\"name\":\"test-x86_64 (1)\",\"conclusion\":\"success\"}]}"
+run_tree_check "$bypass_sha" "$bypass_tree"
+check "decides" "$(is "$status" 0)"
+check "skipped test work does not admit the main tree" "$(is "$out" "tested=false")"
+
+echo "case: main dispatch with plain ci-ok and passing test legs is released, whatever account started its attempts"
+export "STUB_JOBS_${bypass_run_id}={\"jobs\":[{\"name\":\"test-arm64 (1)\",\"conclusion\":\"success\"},{\"name\":\"test-x86_64 (1)\",\"conclusion\":\"success\"}]}"
 run_tree_check "$bypass_sha" "$bypass_tree"
 check "decides" "$(is "$status" 0)"
 check "tested" "$(is "$out" "tested=true")"
@@ -592,14 +599,22 @@ run_admission push refs/heads/main "$main_final" "$(push_payload "$main_prefix" 
   STUB_PUSH_RUNS="$route_push_runs" "STUB_CHECK_RUNS_${stage_sha}=$stage_ci_ok"
 check_pin "$main_final"
 
-echo "case: unrelated main CI cannot authorize an intermediate train landing"
+echo "case: main CI on another SHA cannot authorize an intermediate train landing"
 prefix_run=$(jq -c --arg head "$main_prefix" --arg tree "$prefix_real_tree" \
   '.workflow_runs[0] |= (.head_sha = $head | .head_commit.tree_id = $tree)' <<< "$bypass_dispatch")
+foreign_prefix_run=$(jq -c --arg head "$main_final" '.workflow_runs[0].head_sha = $head' <<<"$prefix_run")
 run_admission push refs/heads/main "$main_prefix" "$(push_payload "$project_sha" "$main_prefix")" \
+  STUB_PUSH_RUNS="$route_push_runs" STUB_DISPATCH_RUNS="$foreign_prefix_run" \
+  "STUB_CHECK_RUNS_${main_final}=$(passing_ci_ok_suite ci-ok "$bypass_suite")" \
+  "STUB_CHECK_RUNS_${stage_sha}=$stage_ci_ok"
+check_pin ""
+
+echo "case: full main CI at the exact SHA recovers a stale passing train claim"
+run_admission workflow_run refs/heads/main "$main_prefix" "$(completion_payload "$prefix_run")" \
   STUB_PUSH_RUNS="$route_push_runs" STUB_DISPATCH_RUNS="$prefix_run" \
   "STUB_CHECK_RUNS_${main_prefix}=$(passing_ci_ok_suite ci-ok "$bypass_suite")" \
   "STUB_CHECK_RUNS_${stage_sha}=$stage_ci_ok"
-check_pin ""
+check_pin "$main_prefix"
 
 echo "case: a staging cue names a different CI head but pins the tested receiving source"
 run_admission workflow_run refs/heads/main "$main_final" "$stage_cue" \

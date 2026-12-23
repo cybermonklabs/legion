@@ -55,9 +55,12 @@ A draft pull request runs `gate`, which cancels its older heads' runs and decide
 A pull request that is not a draft runs the cheap checks on each push and on each label added or removed: `gate`, `targets` and `pr-title`, and `build` and the test jobs where [the gate](#the-pull-request-gate) decides `check`; the merge queue or a train runs every required test again before the merge.
 An edit of a pull request's title or body is checked by pr-title.yaml without rerunning CI.
 The push trigger names the merge bot's staging branches alone; `ci.yaml` does not run on a push to `main`.
-The bypass checker dispatches main with `migration-base` for a direct push whose head has no qualifying merge queue, train or merge bot evidence.
-The bypass checker skips a train squash when GitHub's merge record and a passing group run verify the member named by `Train-Run` and `Train-Member`.
+The bypass checker dispatches main with `migration-base` when it cannot prove the push continues a tested queue or group landing.
+For a named `Train-Run`, GitHub's merge record must verify the `Train-Member` and the group run must pass.
+Each hand-train squash since the base must claim a distinct member in the tested head's ancestry, which can include an earlier group.
+Bot squashes must match the staging run's recorded member prefix in order.
 The hand train writes these trailers, and the merge bot writes the same pair at cutover.
+A trailer-free bot squash or stack follows the direct-merge path unless the queue or group tree already proves it tested.
 The release check tests tree equality separately: it does not infer that every member's squash has the group's tested tree.
 The daily schedule tests main's tip, including tests no recent change reached, and runs the daily cache comparison.
 A schedule uses `ci-schedule-<run id>` as its concurrency group so it cannot replace a pending bypass dispatch at the same commit.

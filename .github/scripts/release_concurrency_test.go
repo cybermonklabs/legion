@@ -259,6 +259,19 @@ func TestProductionSlotCoversAllPublishersBeforeAnyBuild(t *testing.T) {
 		want(t, "untested arrival has no pin", expressionText(stopped.outputs["release_sha"]), "")
 		stoppedSlot, _ := repo.admitted(t, stoppedCtx, stopped, abortedTip.id, latest)
 		want(t, "untested arrival has no slot", stoppedSlot, slot{})
+		for _, verdict := range []string{"failure", "cancelled"} {
+			source := bypassCI.at(older).ended(verdict)
+			failedCtx := w.arrivalContext(t, verified.as(source.id, "workflow_run"), &source)
+			failed := repo.preflight(t, older, failedCtx, gateEvidence{})
+			failedSlot, _ := repo.admitted(t, failedCtx, failed, source.id, older)
+			want(t, verdict+" main CI completion has no slot", failedSlot, slot{})
+		}
+		legacy := newQueue()
+		want(t, "legacy publisher running", legacy.enter(production, activePublisher), "running")
+		want(t, "legacy tested push waits", legacy.enter(production, verified.id), "pending")
+		want(t, "legacy failed CI event replaces waiter before its jobs decide",
+			legacy.enter(production, bypassCI.id), "pending")
+		wantSlice(t, "legacy cancels the tested push", legacy.cancelled, []int64{verified.id})
 		wantSlice(t, "no cancellations", q.cancelled, nil)
 		want(t, "publisher still active", q.active[production.group], activePublisher)
 		wantPromoted(t, q, production, verified.id)

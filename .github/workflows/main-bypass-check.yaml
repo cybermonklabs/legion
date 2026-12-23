@@ -48,15 +48,8 @@ on:
 jobs:
   bypass-check:
     runs-on: ubuntu-24.04-arm
-    # The checkout, the decision's reads (two at the push's head, a page of its pull requests for
-    # each hundred, and a merge-bot read and a two-commit fetch at each one's head, a page of
-    # dispatch runs for each hundred, a ci-ok read for each run of the head's tree, an artifact
-    # download, a read of each attempt, for a re-run a read of its jobs, and a history
-    # fetch for each group dispatch, the head's own history, and, for a head whose message names
-    # one run in a Train-Run trailer, that run's read, its ci-ok read, for a group dispatch the same
-    # reads of its artifact, attempts and jobs, and its head's history and the push's head's, each
-    # fetched as deep as it takes them to meet, at most six fetches of each up to 3,200 commits
-    # without trees), and at most one dispatch.
+    # Each history fetch doubles its depth up to 3,200 commits. The decision
+    # reads the push's claims once and starts at most one CI dispatch.
     timeout-minutes: 10
     cache-mode: none
     env:
@@ -119,11 +112,8 @@ jobs:
           CI_OK=$(gh_wait_reset gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?check_name=ci-ok&filter=all&per_page=100" \
             --jq '[.check_runs[] | {name, conclusion}]')
           export CI_OK
-          # The pull requests GitHub associates with the head, for the merge bot's route and for a
-          # train squash's Train-Member trailer, each with every merge-bot check run at its own
-          # head and that head's parents, which name the member head of a pin the merge bot's
-          # lander merged from. The version is named because 2026-03-10 removed merge_commit_sha
-          # from pull requests, which the decision matches to the head.
+          # Read GitHub's merge record and the parent of a pinned pull-request head.
+          # The older API version exposes merge_commit_sha.
           HEAD_PULLS_FILE="$RUNNER_TEMP/main-bypass-head-pulls.json"
           head_pulls_rows="$RUNNER_TEMP/main-bypass-head-pulls.jsonl"
           : > "$head_pulls_rows"
@@ -134,18 +124,14 @@ jobs:
           while IFS= read -r pull; do
             [ -n "$pull" ] || continue
             pull_head=$(jq -r .headSha <<<"$pull")
-            merge_bot=$(gh_wait_reset gh api --paginate \
-              "repos/$GITHUB_REPOSITORY/commits/$pull_head/check-runs?check_name=merge-bot&filter=all&per_page=100" \
-              --jq '.check_runs[] | {id, name, conclusion, appId: .app.id}')
-            merge_bot=$(jq -sc . <<<"$merge_bot")
             # Two commits deep, so the head is no shallow edge and git names its parents; a head
             # GitHub no longer serves has none.
             head_parents='[]'
             if git fetch --quiet --no-tags --filter=tree:0 --depth=2 origin "$pull_head" </dev/null; then
               head_parents=$(git log -1 --format=%P "$pull_head" | jq -Rsc '[splits("\\s+") | select(. != "")]')
             fi
-            jq -nc --argjson pull "$pull" --argjson merge_bot "$merge_bot" --argjson parents "$head_parents" \
-              '$pull + {mergeBot: $merge_bot, headParents: $parents}' >> "$head_pulls_rows"
+            jq -nc --argjson pull "$pull" --argjson parents "$head_parents" \
+              '$pull + {headParents: $parents}' >> "$head_pulls_rows"
           done <<<"$pulls"
           jq -s '.' "$head_pulls_rows" > "$HEAD_PULLS_FILE"
           export HEAD_PULLS_FILE
@@ -286,11 +272,51 @@ jobs:
                     if [[ -z "$train_member_head" || $(jq -r .conclusion <<<"$train_run") != success ]]; then
                       break
                     fi
-                    if git log --merges --format=%P "$train_head" "^$train_base" |
-                      jq -nRe --arg member "$train_member_head" '
-                        reduce inputs as $parents (false; . or ($parents | split(" ") | any(.[1:][]; . == $member)))
-                      ' >/dev/null; then
-                      member_evidence=$(jq -nc --arg base "$train_base" --arg member "$train_member_head" '{base: $base, member: $member}')
+                    # A staging bridge can hold tested members on a side of the first-parent chain.
+                    git log --first-parent --format='%(trailers:key=Train-Run,valueonly,separator=%x7c)%x09%(trailers:key=Train-Member,valueonly,separator=%x7c)' \
+                      "$HEAD_SHA" "^$train_base" |
+                      jq -nRc '
+                        [inputs | split("\t") | if (.[0] | test("^[1-9][0-9]*$")) then
+                          ((.[1] | capture("^#(?<number>[1-9][0-9]*) (?<head>[0-9a-f]{40})$")) + {run: .[0]}) // null
+                        else null end]
+                      ' > "$RUNNER_TEMP/train-landing-members.json"
+                    # The merge bot's cleangroups writer records its single-parent squashes
+                    # as "merge group: #<number> at <head>", in the order it plans to land.
+                    git log --first-parent --format='%P%x09%s' "$train_head" "^$train_base" |
+                      jq -nRc '
+                        [inputs | split("\t") | if (.[0] | test("^[0-9a-f]{40}$")) then
+                          (.[1] | capture("^merge group: #(?<number>[1-9][0-9]*) at (?<head>[0-9a-f]{40})$")) // null
+                        else null end] | reverse
+                      ' \
+                      > "$RUNNER_TEMP/bot-staged-members.json"
+                    if jq -e 'length > 0 and all(.[]; . != null)' "$RUNNER_TEMP/bot-staged-members.json" >/dev/null; then
+                      member_evidence=$(jq -nc --arg base "$train_base" --arg run "$train_run_id" \
+                        --arg member "$train_member_head" \
+                        --slurpfile landing "$RUNNER_TEMP/train-landing-members.json" \
+                        --slurpfile staging "$RUNNER_TEMP/bot-staged-members.json" '
+                          ($landing[0] | reverse) as $landed |
+                          select(any($staging[0][]; .head == $member)) |
+                          {base: $base, member: $member, contiguous:
+                            ($landed | all(.[]; .run == $run)) and
+                            (($landed | map(del(.run))) == $staging[0][0:($landed | length)])}
+                        ')
+                      break
+                    fi
+                    git rev-list "$train_head" | jq -nRc '[inputs]' > "$RUNNER_TEMP/train-ancestors.json"
+                    member_evidence=$(git log --merges --format=%P "$train_head" "^$train_base" |
+                      jq -nRc --arg base "$train_base" --arg member "$train_member_head" \
+                        --slurpfile landing "$RUNNER_TEMP/train-landing-members.json" \
+                        --slurpfile ancestors "$RUNNER_TEMP/train-ancestors.json" '
+                          [inputs | split(" ") | .[1:][]] as $merged |
+                          ($landing[0] | map(.head)) as $landed |
+                          ($ancestors[0] | map({key: ., value: true}) | from_entries) as $tested_ancestry |
+                          select($member | IN($merged[])) |
+                          {base: $base, member: $member, contiguous:
+                            ($landed[0] == $member and ($landed | unique | length) == ($landed | length) and
+                             all($landed[]; $tested_ancestry[(. // "")] == true))}
+                        ')
+                    if [[ -n "$member_evidence" ]] && { jq -e .contiguous <<<"$member_evidence" >/dev/null ||
+                      jq -e 'any(.[]; . == null)' "$RUNNER_TEMP/train-landing-members.json" >/dev/null; }; then
                       break
                     fi
                   fi
@@ -307,7 +333,7 @@ jobs:
               # the 128 KiB Linux takes for one argument.
               printf '%s\n' "$train_history" > "$RUNNER_TEMP/main-bypass-train-history.json"
               jq -n --argjson run "$train_run" --argjson ci_ok "$train_ci_ok" --argjson reads "$train_reads" \
-                --argjson member_evidence "$member_evidence" --slurpfile history "$RUNNER_TEMP/main-bypass-train-history.json" \
+                --argjson member_evidence "${member_evidence:-null}" --slurpfile history "$RUNNER_TEMP/main-bypass-train-history.json" \
                 '$run + {ciOk: $ci_ok} + $reads + {history: $history[0], memberEvidence: $member_evidence} | del(.checkSuiteId, .runAttempt)' > "$TRAIN_RUN_FILE"
             elif grep -qF '(HTTP 404)' "$RUNNER_TEMP/train-run-read"; then
               cat "$RUNNER_TEMP/train-run-read" >&2
@@ -334,7 +360,7 @@ jobs:
           while read -r act sha; do
             case $act in dispatch) ;; *) continue ;; esac
             gh_wait_reset gh workflow run ci.yaml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f migration-base="$BASE_SHA"
-            echo "::notice::$sha reached $GITHUB_REF_NAME with no passing merge-group ci-ok, ending no passing group's landing, landed by no merge bot and naming no passing run that merged it, so ci.yaml was started on $GITHUB_REF_NAME, whose tip contains it"
+            echo "::notice::$sha reached $GITHUB_REF_NAME without a passing queue or train verdict that covers this push, so ci.yaml was started on $GITHUB_REF_NAME"
             {
               echo
               echo "Started \`ci.yaml\` on \`$GITHUB_REF_NAME\` for commit \`$sha\`."

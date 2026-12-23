@@ -22,9 +22,9 @@ Without the pair the release check cannot bind the squash to that specific run.
 A single named group run must have passed with its own `ci-ok` and tested the exact receiving tree.
 This is a tree check, not a check that the squash was last: if a group lands trees `X`, `Y`, `X` and tested `X`, both `X` commits qualify and `Y` does not.
 The main bypass check decides separately whether the train tested the pull request and whether to dispatch main CI.
-A passing group run on a different tree does not let a single-pair claim borrow another run's result.
-With a split run (more than one `Train-Run`), or without a qualifying named run, a claim can qualify only through full CI on `main` for that exact commit.
-The release check does not combine partial runs or take a same-tree result from another branch or commit for these claims.
+A stale, split, or unmatched claim cannot borrow a same-tree result from another commit.
+Full CI on `main` at the receiving commit can supply the proof even when the named run tested a different tree.
+The release check never combines partial runs.
 
 Each package is built by a build job of its own and published by the one publish job. A build job
 versions, installs, packs, builds and tests: it runs the dependencies' code and every third-party

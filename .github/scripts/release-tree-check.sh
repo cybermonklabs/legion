@@ -4,9 +4,9 @@
 #
 # Staging and dispatch runs are matched by tree, not commit, because a tested group lands on main
 # as new squash commits, not as the commit its run tested.
-# A single Train-Run claim is checked against that run. A passing named run on
-# another tree excludes its intermediate squash. Split and invalid claims must
-# earn a passing full main CI result on the receiving commit itself.
+# A single Train-Run claim can qualify through its named run's tested tree.
+# If it does not, or the claim is split or invalid, only passing full main CI
+# on the receiving commit itself can qualify it.
 #
 # A dispatch's inputs are read from its event-fields artifact because no field the runs API serves
 # records its route. A named job, release comparison or deep formal-models
@@ -15,7 +15,7 @@
 # Under force-march/ the account of every attempt is read because each test job's `if:` and
 # ci-ok's read the account that started their attempt, so another account's re-run can skip a
 # failed leg that a later train attempt's ci-ok passes over; no job's `if:` reads it on main.
-# For a rerun the latest jobs must also account for successful test legs.
+# For any rerun the latest jobs must also account for successful test legs.
 #
 # The branch is compared exactly because ci.yaml's conditions ignore case and would read
 # Force-March/x as the train.
@@ -170,9 +170,9 @@ for source in "${sources[@]}"; do
         continue
       fi
     fi
+    why=''
+    attempts=$(jq -r '.runAttempt // ""' <<<"$run")
     if [[ "$event" == workflow_dispatch && "$branch" != main ]]; then
-      why=''
-      attempts=$(jq -r '.runAttempt // ""' <<<"$run")
       if [[ $attempts =~ ^[1-9][0-9]*$ ]]; then
         for ((n = 1; n <= attempts; n++)); do
           account=$(_gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/attempts/$n" \
@@ -193,39 +193,37 @@ for source in "${sources[@]}"; do
       else
         why="has no attempt count to read"
       fi
-      if [[ -z "$why" && "$attempts" -gt 1 ]]; then
-        latest_jobs=$(_gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" \
-          --jq '.jobs[] | {class: (.name | sub(" \\(.*\\)$"; "")), conclusion}')
-        classes=$(jq -rs 'group_by(.class)[] | [.[0].class, all(.[]; .conclusion == "success")] | @tsv' <<<"$latest_jobs")
-        has_test_jobs=false
-        while IFS=$'\t' read -r class passed; do
-          [[ -n "$class" ]] || continue
-          route=$(GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=refs/heads/release-tree-check \
-            GITHUB_TRIGGERING_ACTOR='' CI_JOB="$class" TWO_BUILDS_PREVIOUS='' \
-            "$script_dir/ci-route.sh" 2>/dev/null) || route=''
-          [[ "$route" == named ]] || continue
-          has_test_jobs=true
-          if [[ "$passed" != true ]]; then
-            why="has a latest-attempt $class job that did not pass"
-            break
-          fi
-        done <<<"$classes"
-        [[ $has_test_jobs == true ]] || why="has no latest-attempt test jobs"
-      fi
-      if [ -n "$why" ]; then
-        echo "run $id on $branch $why: not counted" >&2
-        continue
-      fi
+    fi
+    if [[ -z "$why" && "$attempts" =~ ^[1-9][0-9]*$ && "$attempts" -gt 1 ]]; then
+      latest_jobs=$(_gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" \
+        --jq '.jobs[] | {class: (.name | sub(" \\(.*\\)$"; "")), conclusion}')
+      classes=$(jq -rs 'group_by(.class)[] | [.[0].class, all(.[]; .conclusion == "success")] | @tsv' <<<"$latest_jobs")
+      has_test_jobs=false
+      while IFS=$'\t' read -r class passed; do
+        [[ -n "$class" ]] || continue
+        route=$(GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=refs/heads/release-tree-check \
+          GITHUB_TRIGGERING_ACTOR='' CI_JOB="$class" TWO_BUILDS_PREVIOUS='' \
+          "$script_dir/ci-route.sh" 2>/dev/null) || route=''
+        [[ "$route" == named ]] || continue
+        has_test_jobs=true
+        if [[ "$passed" != true ]]; then
+          why="has a latest-attempt $class job that did not pass"
+          break
+        fi
+      done <<<"$classes"
+      [[ $has_test_jobs == true ]] || why="has no latest-attempt test jobs"
+    fi
+    if [ -n "$why" ]; then
+      echo "run $id on $branch $why: not counted" >&2
+      continue
     fi
     ci_ok=$(_gh api --paginate \
       "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=${ci_ok_name// /%20}&filter=all&per_page=100" \
       --jq ".check_runs[] | select(.check_suite.id == $suite and .name == \"$ci_ok_name\" and .conclusion == \"success\") | true")
     if [[ -n "$ci_ok" ]]; then
-      # A passing named run on a different tree is evidence of a train prefix,
-      # not permission to replace that run with an unrelated main result.
       if [[ "$source" == named && $(jq -r .head_commit.tree_id <<<"$named_run") != "$COMMIT_TREE" ]]; then
         printf 'named train CI run %s tested a different tree\n' "$id" >&2
-        break 2
+        continue
       fi
       tested=true
       printf 'tested by %s CI run %s on %s\n' "$event" "$id" "$branch" >&2
