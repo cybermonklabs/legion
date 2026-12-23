@@ -136,16 +136,17 @@ type EnginePlanDisposition struct {
 }
 
 type EngineSessionRequestAction struct {
-	ActionID  UUID           `json:"action_id"`
-	Kind      string         `json:"kind"`
-	TaskID    TaskKey        `json:"task_id"`
-	Role      RoleKey        `json:"role"`
-	Model     *string        `json:"model"`
-	WorkLabel string         `json:"work_label"`
-	AgentKey  *AgentKey      `json:"agent_key"`
-	Brief     string         `json:"brief"`
-	Checkout  EngineCheckout `json:"checkout"`
-	Inputs    []UUID         `json:"inputs"`
+	ActionID     UUID            `json:"action_id"`
+	Kind         string          `json:"kind"`
+	TaskID       TaskKey         `json:"task_id"`
+	TaskIssueKey json.RawMessage `json:"task_issue_key,omitempty"`
+	Role         RoleKey         `json:"role"`
+	Model        *string         `json:"model"`
+	WorkLabel    string          `json:"work_label"`
+	AgentKey     *AgentKey       `json:"agent_key"`
+	Brief        string          `json:"brief"`
+	Checkout     EngineCheckout  `json:"checkout"`
+	Inputs       []UUID          `json:"inputs"`
 }
 
 type EngineSessionCancelAction struct {
@@ -153,6 +154,12 @@ type EngineSessionCancelAction struct {
 	Kind      string `json:"kind"`
 	RequestID UUID   `json:"request_id"`
 	Reason    string `json:"reason"`
+}
+
+type EngineHandoverAcknowledgeAction struct {
+	ActionID    UUID     `json:"action_id"`
+	Kind        string   `json:"kind"`
+	ParentIssue IssueKey `json:"parent_issue"`
 }
 
 type EngineCloseAction struct {

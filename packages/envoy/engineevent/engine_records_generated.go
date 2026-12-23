@@ -96,6 +96,7 @@ type EngineRuntimeHandle struct {
 	IssueKey       IssueKey             `json:"issue_key"`
 	RequestID      UUID                 `json:"request_id"`
 	TaskID         TaskKey              `json:"task_id"`
+	TaskIssueKey   *IssueKey            `json:"task_issue_key,omitempty"`
 	StepID         *StepKey             `json:"step_id"`
 	Role           RoleKey              `json:"role"`
 	RoleDefinition *EnginePlanRole      `json:"role_definition"`
@@ -186,6 +187,7 @@ type EngineWorkDecision struct {
 type EngineWorkSessionRequest struct {
 	RequestID      UUID               `json:"request_id"`
 	TaskID         TaskKey            `json:"task_id"`
+	TaskIssueKey   *IssueKey          `json:"task_issue_key,omitempty"`
 	StepID         *StepKey           `json:"step_id"`
 	Role           RoleKey            `json:"role"`
 	State          EngineRequestState `json:"state"`

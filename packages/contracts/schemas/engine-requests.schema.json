@@ -366,6 +366,9 @@
         "action_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
         "kind": { "const": "session_request" },
         "task_id": { "$ref": "engine-events.schema.json#/$defs/TaskKey" },
+        "task_issue_key": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/IssueKey" }, { "type": "null" }]
+        },
         "role": { "$ref": "engine-events.schema.json#/$defs/RoleKey" },
         "model": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
         "work_label": { "type": "string" },
@@ -386,6 +389,16 @@
         "kind": { "const": "session_cancel" },
         "request_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
         "reason": { "type": "string", "minLength": 1 }
+      }
+    },
+    "EngineHandoverAcknowledgeAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action_id", "kind", "parent_issue"],
+      "properties": {
+        "action_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
+        "kind": { "const": "handover_acknowledge" },
+        "parent_issue": { "$ref": "engine-events.schema.json#/$defs/IssueKey" }
       }
     },
     "EngineCloseAction": {
@@ -444,6 +457,7 @@
       "oneOf": [
         { "$ref": "#/$defs/EngineSessionRequestAction" },
         { "$ref": "#/$defs/EngineSessionCancelAction" },
+        { "$ref": "#/$defs/EngineHandoverAcknowledgeAction" },
         { "$ref": "#/$defs/EngineCloseAction" },
         { "$ref": "#/$defs/EnginePlanSelectAction" },
         { "$ref": "#/$defs/EngineTaskTerminalAction" }

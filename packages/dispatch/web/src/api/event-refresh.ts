@@ -14,6 +14,7 @@ import {
   architectureSourcesQuery,
   inboxQuery,
   inboxThreadsKey,
+  issueWorkRecordQuery,
   myAsksKey,
   myRepliesKey,
   projectArchitectureSourcesQuery,
@@ -2707,6 +2708,18 @@ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
   targets.push(...pageReadRefreshTargets(event, signedInLogin));
   targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
+  if (
+    event.issue_key !== null &&
+    (event.type.startsWith("work.") ||
+      event.type === "request.answered" ||
+      event.type === "session.fact_recorded" ||
+      event.type === "pull_request.finalized" ||
+      event.type === "issue.parent_changed" ||
+      event.type === "issue.status_changed" ||
+      (event.type === "ask.answered" && event.payload.obligation_id !== undefined))
+  ) {
+    targets.push({ queryKey: issueWorkRecordQuery(event.issue_key).queryKey, exact: true });
+  }
   const threadsIssue = askThreadsIssue(event);
   if (threadsIssue !== null) {
     targets.push(askThreadsOn(threadsIssue));

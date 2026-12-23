@@ -230,6 +230,7 @@
         "issue_key": { "$ref": "engine-events.schema.json#/$defs/IssueKey" },
         "request_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
         "task_id": { "$ref": "engine-events.schema.json#/$defs/TaskKey" },
+        "task_issue_key": { "$ref": "engine-events.schema.json#/$defs/IssueKey" },
         "step_id": {
           "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/StepKey" }, { "type": "null" }]
         },
@@ -449,6 +450,7 @@
       "properties": {
         "request_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
         "task_id": { "$ref": "engine-events.schema.json#/$defs/TaskKey" },
+        "task_issue_key": { "$ref": "engine-events.schema.json#/$defs/IssueKey" },
         "step_id": {
           "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/StepKey" }, { "type": "null" }]
         },

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -20,6 +21,8 @@ type engineRequest struct {
 	ID, Kind                              string
 	RunEpoch, ModeEpoch, ExpectedRevision int64
 	MayClose                              bool
+	LocksWorkTree                         bool
+	ReauthorizeReplay                     bool
 }
 
 type engineIssue struct {
@@ -39,6 +42,12 @@ func scanEngineIssue(row pgx.Row) (engineIssue, error) {
 }
 
 type engineCommitEventsKey struct{}
+type engineCommitDeliveriesKey struct{}
+
+type engineMessageDelivery struct {
+	message model.Message
+	mode    string
+}
 
 func (s *server) appendEngineWorkEvent(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, kind string, payload any) error {
 	row, err := events.EngineWorkEvent(issueOwner(issue.Key).event(kind, actor.Recorded(), payload), issue.RunEpoch, issue.Mode, issue.ModeEpoch)
@@ -80,6 +89,8 @@ func (s *server) commitEngineRequest(
 	}
 	var pending []model.Event
 	ctx := context.WithValue(r.Context(), engineCommitEventsKey{}, &pending)
+	var deliveries []engineMessageDelivery
+	ctx = context.WithValue(ctx, engineCommitDeliveriesKey{}, &deliveries)
 	digest := sha256.Sum256(v2BodyBytes(r))
 	answer, committedNow, err := s.storeEngineRequest(ctx, key, req, actor, digest[:], authorize, apply)
 	if err != nil {
@@ -88,6 +99,11 @@ func (s *server) commitEngineRequest(
 	}
 	if committedNow {
 		s.publish(ctx, pending...)
+		for _, delivery := range deliveries {
+			if err := s.sendHeldMessageOn(ctx, delivery.message, delivery.mode); err != nil {
+				slog.Warn("dispatch: send committed work message", "message", delivery.message.ID, "error", err)
+			}
+		}
 	}
 	s.maybeLoseEngineAnswer(r, string(req.Kind), committedNow)
 	status := http.StatusOK
@@ -115,7 +131,7 @@ func (s *server) storeEngineRequest(
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('engine_request:' || $1, 0))`, req.ID); err != nil {
 		return answer, false, err
 	}
-	if req.MayClose && s.deps.ParentStatusRule.On() {
+	if req.LocksWorkTree || req.MayClose && s.deps.ParentStatusRule.On() {
 		if err := lockDeploymentIssueDependencies(ctx, tx); err != nil {
 			return answer, false, err
 		}
@@ -149,6 +165,15 @@ func (s *server) storeEngineRequest(
 		Scan(&matches, &answer.RequestID, &answer.RequestKind, &answer.Answer, &answer.Reason, &answer.CurrentRevision, &answer.Result)
 	if err == nil {
 		if matches {
+			if req.ReauthorizeReplay && authorize != nil {
+				reason, err := authorize(ctx, tx, issue, actor)
+				if err != nil {
+					return answer, false, err
+				}
+				if reason != "" {
+					return engineRequesterRefusal(req, issue, reason), false, nil
+				}
+			}
 			return answer, false, nil
 		}
 		return engineRequesterRefusal(req, issue, "writer_not_permitted"), false, nil
@@ -187,6 +212,8 @@ func (s *server) storeEngineRequest(
 		defer attempt.Rollback(ctx)
 		var actions []model.Event
 		applyCtx := context.WithValue(ctx, engineCommitEventsKey{}, &actions)
+		var deliveries []engineMessageDelivery
+		applyCtx = context.WithValue(applyCtx, engineCommitDeliveriesKey{}, &deliveries)
 		var refusedClose refusedEngineClose
 		applyCtx = context.WithValue(applyCtx, refusedCloseContextKey{}, &refusedClose)
 		answer, err = apply(applyCtx, attempt, issue, actor)
@@ -203,6 +230,9 @@ func (s *server) storeEngineRequest(
 			err = attempt.Commit(ctx)
 			if pending, ok := ctx.Value(engineCommitEventsKey{}).(*[]model.Event); ok {
 				*pending = append(*pending, actions...)
+			}
+			if pending, ok := ctx.Value(engineCommitDeliveriesKey{}).(*[]engineMessageDelivery); ok {
+				*pending = append(*pending, deliveries...)
 			}
 		}
 		if err != nil {

@@ -156,6 +156,12 @@ export const issueStepsQuery = (key: string) =>
     queryFn: () => api.listSteps(key),
   });
 
+export const issueWorkRecordQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["issue", key, "work-record"],
+    queryFn: () => api.getWorkRecord(key),
+  });
+
 /** The issue's asks as the issue page's tree reads them (`features/issue-page/useIssueTree.ts`):
  *  every ask, open or closed (`listIssueAsks` with `all`), under the key the margin, a document's
  *  ask blocks and the feed's ask rules read and refresh (`["asks", key]`). One definition, so a

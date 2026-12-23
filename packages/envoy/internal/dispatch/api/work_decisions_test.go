@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/google/uuid"
@@ -187,4 +188,202 @@ func TestA2ArchitectClaimsCustodyBeforeReadingOrDeciding(t *testing.T) {
 	checkCustody("worker", http.StatusForbidden)
 	decide("worker", http.StatusForbidden)
 	decide("architect", http.StatusOK)
+}
+
+func TestAWorkCancellationCommitsOneReasonToTheRunningSession(t *testing.T) {
+	t.Parallel()
+	rig, caller, key, revision := newWorkLedgerRig(t)
+	path := "/api/v2/issues/" + key
+	decision := workLedgerBody(revision)
+	decision["actions"] = []any{engineevent.EngineSessionRequestAction{
+		ActionID: uuid.NewString(), Kind: "session_request", TaskID: "implementation", Role: "implementer",
+		WorkLabel: "Build", Brief: "Change the implementation", Inputs: []string{},
+		Checkout: engineevent.EngineCheckout{Repo: "example/project"},
+	}}
+	started := rig.serve(caller.presenting(t, http.MethodPost, path+"/work-record/decisions", "architect", decision))
+	requireWorkEngineStatus(t, started, http.StatusOK)
+	answer := decodeBody[engineevent.EngineHTTPAnswer](t, started)
+	var actions engineevent.EngineRequestWorkDecisionResult
+	if err := json.Unmarshal(answer.Result, &actions); err != nil || len(actions.Actions) != 1 || actions.Actions[0].RequestID == nil {
+		t.Fatalf("start has no session request: %s", started.Body)
+	}
+	requestID := *actions.Actions[0].RequestID
+	rig.broker.Says("daemon", liveDaemonTokenOf(caller.jkt, "WORK"))
+	fact := engineevent.EngineSessionFactRequest{
+		RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision,
+		RequestIDOfSession: &requestID, SessionAttempt: uuid.NewString(), SessionID: new("worker"),
+		Role: "implementer", State: "running", Cause: "first_turn",
+	}
+	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPost, path+"/session-facts", "daemon", fact)), http.StatusOK)
+	cancel := workLedgerBody(revision)
+	cancel["expected_record_revision"] = 1
+	const reason = "The upstream change has replaced this work."
+	cancel["actions"] = []any{map[string]any{
+		"action_id": uuid.NewString(), "kind": "session_cancel", "request_id": requestID, "reason": reason,
+	}}
+	first := rig.serve(caller.presenting(t, http.MethodPost, path+"/work-record/decisions", "architect", cancel))
+	requireWorkEngineStatus(t, first, http.StatusOK)
+	retry := rig.serve(caller.presenting(t, http.MethodPost, path+"/work-record/decisions", "architect", cancel))
+	requireSameWorkAnswer(t, first, retry)
+	var state string
+	var messages, facts int
+	var projected bool
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select state,
+		       (select count(*) from messages m join message_deliveries d on d.message_id = m.id
+		        where m.id = $1::text::uuid and m.body = $2 and m.target = 'session:worker' and d.attempt = 1),
+		       (select count(*) from events where issue_key = $3 and type = 'work.session_cancelled'),
+		       exists (select 1 from events where issue_key = $3 and type = 'work.session_cancelled'
+		               and engine_payload->'payload'->>'request_id' = $1 and not (engine_payload->'payload' ? 'reason'))
+		from work_session_requests where request_id = $1::text::uuid
+	`, requestID, reason, key).Scan(&state, &messages, &facts, &projected); err != nil {
+		t.Fatal(err)
+	}
+	if state != "cancelled" || messages != 1 || facts != 1 || !projected {
+		t.Fatalf("request state=%s, reason deliveries=%d, cancel events=%d, reason-free engine projection=%t", state, messages, facts, projected)
+	}
+}
+
+func TestAQualifiedRequestCreditsTheOriginalClaimedTask(t *testing.T) {
+	t.Parallel()
+	rig, caller, parent, revision := newWorkLedgerRig(t)
+	original := createChildIssue(t, rig.handler, "WORK", parent, "Original work")
+	source := original.Key
+	other := createChildIssue(t, rig.handler, "WORK", parent, "Other team").Key
+	for _, name := range []string{"source", "other"} {
+		token := liveNamedToken(caller.jkt)
+		token.Session, token.Projects = name, []string{"WORK"}
+		rig.broker.Says(name, token)
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		update issues set mode = 'a2', claimed_by = jsonb_build_object('kind','session','id',case when key = $1 then 'source' else 'other' end),
+		       claimed_at = now() where key in ($1,$2)
+	`, source, other); err != nil {
+		t.Fatal(err)
+	}
+	send := func(issue, actor, kind string, recordRevision int, action map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		body := workLedgerBody(revision)
+		body["expected_record_revision"] = recordRevision
+		action["kind"], action["action_id"] = kind, uuid.NewString()
+		body["actions"] = []any{action}
+		return rig.serve(caller.presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/work-record/decisions", actor, body))
+	}
+	plan := func(tasks ...map[string]any) map[string]any {
+		for _, task := range tasks {
+			if _, ok := task["needs"]; !ok {
+				task["needs"] = []any{}
+			}
+			task["steps"], task["pull_requests"] = []any{}, []any{}
+		}
+		return map[string]any{"source": "architect", "plan_revision": 1, "tasks": tasks, "roles": []any{}, "dispositions": []any{}}
+	}
+	requireWorkEngineStatus(t, send(source, "source", "plan_select", 0, plan(
+		map[string]any{"task_id": "original"}, map[string]any{"task_id": "unrelated"})), http.StatusOK)
+	qualified := func() map[string]any {
+		return map[string]any{"task_issue_key": source, "task_id": "original", "role": "implementer", "brief": "Run the original task",
+			"inputs": []any{}, "checkout": map[string]any{"repo": "example/project", "ref": "main"}}
+	}
+	requireWorkWriterRefused(t, send(other, "other", "session_request", 0, qualified()))
+	need := func() map[string]any {
+		return plan(map[string]any{"task_id": "dependent", "needs": []any{map[string]any{"issue_key": source, "task_id": "original"}}})
+	}
+	requireWorkEngineStatus(t, send(parent, "architect", "plan_select", 0, need()), http.StatusOK)
+	requireWorkEngineStatus(t, send(other, "other", "plan_select", 0, need()), http.StatusConflict)
+	refusedRewrite := send(source, "architect", "plan_select", 1, plan(map[string]any{"task_id": "not-the-original-plan"}))
+	requireWorkEngineStatus(t, refusedRewrite, http.StatusForbidden)
+	if _, err := rig.database.Pool.Exec(t.Context(), `update projects set gated_steps = array['spec'] where key = 'WORK'`); err != nil {
+		t.Fatal(err)
+	}
+	parentRead := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+parent, nil, "alice")
+	parentSpec := decodeBody[struct {
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}](t, parentRead).PrimaryArtifactID
+	reviewDocument(t, rig.handler, parentSpec, "alice", "approved", "")
+	requireWorkWriterRefused(t, send(parent, "architect", "session_request", 1, qualified()))
+	reviewDocument(t, rig.handler, original.PrimaryArtifactID, "alice", "approved", "")
+	started := send(parent, "architect", "session_request", 1, qualified())
+	requireWorkEngineStatus(t, started, http.StatusOK)
+	answer := decodeBody[engineevent.EngineHTTPAnswer](t, started)
+	var result engineevent.EngineRequestWorkDecisionResult
+	if err := json.Unmarshal(answer.Result, &result); err != nil || len(result.Actions) != 1 || result.Actions[0].RequestID == nil {
+		t.Fatalf("no qualified work request: %s", started.Body)
+	}
+	requestID, attempt := result.Actions[0].RequestID, uuid.NewString()
+	path := "/api/v2/issues/" + parent
+	rig.broker.Says("daemon", liveDaemonTokenOf(caller.jkt, "WORK"))
+	fact := engineevent.EngineSessionFactRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision,
+		RequestIDOfSession: requestID, SessionAttempt: attempt, SessionID: new("worker"), Role: "implementer", State: "running", Cause: "first_turn"}
+	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPost, path+"/session-facts", "daemon", fact)), http.StatusOK)
+	report := engineevent.EngineWorkReportRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision,
+		SessionRequestID: *requestID, SessionAttempt: &attempt, WorkRound: 1, Outcome: "pass",
+		Evidence: engineevent.EngineReportEvidence{PullRequests: []engineevent.EnginePullRequestHead{}}, Attests: []string{}, FailedTasks: []string{}}
+	if _, err := rig.database.Pool.Exec(t.Context(), `delete from work_task_claims where source_issue = $1 and task_id = 'original'`, source); err != nil {
+		t.Fatal(err)
+	}
+	requireWorkWriterRefused(t, rig.serve(caller.presenting(t, http.MethodPost, path+"/work-record/reports", "worker", report)))
+	if _, err := rig.database.Pool.Exec(t.Context(), `insert into work_task_claims (source_issue, task_id, claimant_issue) values ($1, 'original', $2)`, source, parent); err != nil {
+		t.Fatal(err)
+	}
+	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPost, path+"/work-record/reports", "worker", report)), http.StatusOK)
+	read := rig.serve(caller.presenting(t, http.MethodGet, "/api/v2/issues/"+source+"/work-record", "source", nil))
+	requireWorkEngineStatus(t, read, http.StatusOK)
+	record := decodeBody[engineevent.EngineWorkRecord](t, read)
+	if len(record.Reports) != 1 || record.Reports[0].TaskID != "original" || record.Reports[0].RequestID != *requestID ||
+		len(record.Tasks) != 2 || record.Tasks[1].TaskID != "unrelated" || record.Tasks[1].LastMovementAt != nil {
+		t.Fatalf("the original report or unrelated task changed: %s", read.Body)
+	}
+	claimant := rig.serve(caller.presenting(t, http.MethodGet, path+"/work-record", "architect", nil))
+	requireWorkEngineStatus(t, claimant, http.StatusOK)
+	claimed := decodeBody[engineevent.EngineWorkRecord](t, claimant)
+	if len(claimed.Tasks) != 1 || claimed.Tasks[0].TaskID != "dependent" || len(claimed.Reports) != 0 {
+		t.Fatalf("claimant copied original work into its own tasks: %s", claimant.Body)
+	}
+}
+
+func TestAWorkingIssueChangesManagersOnlyAfterItsHolderAcknowledges(t *testing.T) {
+	t.Parallel()
+	rig, caller, parent, revision := newWorkLedgerRig(t)
+	issue := createChildIssue(t, rig.handler, "WORK", parent, "Keep the original record").Key
+	target := createChildIssue(t, rig.handler, "WORK", parent, "Receiving team").Key
+	token := liveNamedToken(caller.jkt)
+	token.Session, token.Projects = "outgoing-owner", []string{"WORK"}
+	rig.broker.Says(token.Session, token)
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		update issues set mode = 'a2', status = 'in_progress', claimed_at = now(),
+		  claimed_by = jsonb_build_object('kind','session','id',case when key = $1 then 'outgoing-owner' else 'architect' end)
+		where key in ($1,$2)
+	`, issue, target); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v2/issues/" + issue
+	set := map[string]any{"request_id": uuid.NewString(), "run_epoch": 1, "mode_epoch": 1, "authority_epoch": 1,
+		"expected_revision": revision, "expected_record_revision": 0, "verification_version": 1, "delivers": "Original work",
+		"pull_requests": []any{map[string]any{"repo": "example/project", "number": 44, "task_id": "first", "carrier_issue": issue}}}
+	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPut, path+"/work-record/delivery-set", "outgoing-owner", set)), http.StatusOK)
+	move := func() *httptest.ResponseRecorder {
+		return rig.serve(caller.presenting(t, http.MethodPatch, path, "architect", map[string]any{"parent": target}))
+	}
+	requireWorkEngineStatus(t, move(), http.StatusForbidden)
+	decision := workLedgerBody(revision)
+	decision["expected_record_revision"] = 1
+	decision["actions"] = []any{map[string]any{"action_id": uuid.NewString(), "kind": "handover_acknowledge", "parent_issue": target}}
+	ack := rig.serve(caller.presenting(t, http.MethodPost, path+"/work-record/decisions", "outgoing-owner", decision))
+	requireWorkEngineStatus(t, ack, http.StatusOK)
+	requireWorkEngineStatus(t, move(), http.StatusOK)
+	read := func(actor string) *httptest.ResponseRecorder {
+		return rig.serve(caller.presenting(t, http.MethodGet, path+"/work-record", actor, nil))
+	}
+	requireWorkEngineStatus(t, read("outgoing-owner"), http.StatusForbidden)
+	updated := read("architect")
+	requireWorkEngineStatus(t, updated, http.StatusOK)
+	record := decodeBody[engineevent.EngineWorkRecord](t, updated)
+	var linked string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select parent_key from issues where key = $1`, issue).Scan(&linked); err != nil {
+		t.Fatal(err)
+	}
+	if linked != target || record.IssueKey != issue || record.DeliverySet == nil || len(record.DeliverySet.PullRequests) != 1 ||
+		record.DeliverySet.PullRequests[0].Number != 44 || record.DeliverySet.PullRequests[0].TaskID != "first" {
+		t.Fatalf("takeover changed work or lost its new parent: parent %s, work record %s", linked, updated.Body)
+	}
 }

@@ -36,6 +36,7 @@ func (s *server) postWorkDecision(w http.ResponseWriter, r *http.Request) {
 	s.commitEngineRequest(w, r, r.PathValue("key"), engineRequest{
 		ID: body.RequestID, Kind: "work_decision", RunEpoch: body.RunEpoch,
 		ModeEpoch: body.ModeEpoch, ExpectedRevision: body.ExpectedRevision, MayClose: slices.Contains(kinds, "close"),
+		LocksWorkTree: slices.Contains(kinds, "plan_select"),
 	}, func(_ context.Context, _ pgx.Tx, issue engineIssue, actor model.Actor) (string, error) {
 		if actor.Credential.Holds(model.ScopeLegionStatus) {
 			writer := issueWriter{actor: actor, credential: actor.Credential, callerProject: projectOfWorkActor(actor)}
@@ -148,7 +149,7 @@ func (s *server) applyWorkDecision(ctx context.Context, tx pgx.Tx, issue engineI
 			result.Actions = append(result.Actions, engineevent.EngineDecisionActionResult{ActionID: ids[j]})
 			continue
 		}
-		if kind != "task_terminal" {
+		if kind != "task_terminal" && kind != "handover_acknowledge" {
 			var action engineevent.EngineSessionRequestAction
 			if kind != "session_request" || json.Unmarshal(body.Actions[j], &action) != nil ||
 				(action.Role != "retro" && action.Role != "merger") {
@@ -184,14 +185,25 @@ func (s *server) applyWorkAction(ctx context.Context, tx pgx.Tx, issue engineIss
 		if err := json.Unmarshal(raw, &action); err != nil || action.TaskID == "" || action.Role == "" || action.Checkout.Repo == "" {
 			return result, "", errorf(apicode.StatusWriteInput, "session_request needs a task, role and checkout")
 		}
+		taskIssue, allowed, err := workRequestTaskIssue(ctx, tx, issue, action)
+		if err != nil {
+			return result, "", err
+		}
+		if !allowed {
+			return result, "writer_not_permitted", nil
+		}
 		requestID, handle := uuid.NewString(), "rh_"+uuid.NewString()
-		if err := moveWorkTask(ctx, tx, issue.Key, action.TaskID); err != nil {
+		canonical := issue.Key
+		if taskIssue != nil {
+			canonical = *taskIssue
+		}
+		if err := moveWorkTask(ctx, tx, canonical, action.TaskID); err != nil {
 			return result, "", err
 		}
 		if _, err := tx.Exec(ctx, `insert into work_session_requests
-			(request_id, issue_key, task_id, action_id, role, model, work_label, agent_key, run_epoch, mode_epoch, runtime_handle, brief, checkout, inputs)
-			values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, requestID, issue.Key, action.TaskID, id,
-			action.Role, action.Model, action.WorkLabel, action.AgentKey, issue.RunEpoch, issue.ModeEpoch, handle, action.Brief, action.Checkout, workList(action.Inputs)); err != nil {
+			(request_id, issue_key, task_id, action_id, role, model, work_label, agent_key, run_epoch, mode_epoch, runtime_handle, brief, checkout, inputs, task_issue_key)
+			values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`, requestID, issue.Key, action.TaskID, id,
+			action.Role, action.Model, action.WorkLabel, action.AgentKey, issue.RunEpoch, issue.ModeEpoch, handle, action.Brief, action.Checkout, workList(action.Inputs), taskIssue); err != nil {
 			return result, "", err
 		}
 		if _, err := tx.Exec(ctx, `update work_actions set request_id = $2 where action_id = $1`, id, requestID); err != nil {
@@ -206,6 +218,25 @@ func (s *server) applyWorkAction(ctx context.Context, tx pgx.Tx, issue engineIss
 			payload.AuthorityEpoch = *authorityEpoch
 		}
 		return result, "", s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventWorkSessionRequested, payload)
+	case "session_cancel":
+		var action engineevent.EngineSessionCancelAction
+		if err := json.Unmarshal(raw, &action); err != nil || !validWorkUUID(action.RequestID) {
+			return result, "", errorf(apicode.StatusWriteInput, "session_cancel needs a session request ID and a reason")
+		}
+		return result, "", s.cancelWorkSession(ctx, tx, issue, actor, decision, action)
+	case "plan_select":
+		var action engineevent.EnginePlanSelectAction
+		if err := json.Unmarshal(raw, &action); err != nil || issue.Mode != "a2" {
+			return result, "", errorf(apicode.StatusWriteInput, "invalid plan selection")
+		}
+		reason, err := selectA2WorkPlan(ctx, tx, issue, action)
+		return result, reason, err
+	case "handover_acknowledge":
+		var action engineevent.EngineHandoverAcknowledgeAction
+		if err := json.Unmarshal(raw, &action); err != nil || action.ParentIssue == "" || issue.Mode != "a2" {
+			return result, "", errorf(apicode.StatusWriteInput, "handover_acknowledge needs the receiving parent issue")
+		}
+		return result, "", acknowledgeWorkHandover(ctx, tx, issue, action.ParentIssue)
 	case "task_terminal":
 		var action engineevent.EngineTaskTerminalAction
 		if err := json.Unmarshal(raw, &action); err != nil || action.TaskID == "" || (action.Outcome != "done" && action.Outcome != "cancelled") {
