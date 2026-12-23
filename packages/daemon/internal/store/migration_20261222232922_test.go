@@ -22,10 +22,12 @@ import (
 // no claim named, a second claim of the role by its token, each on the issue's tree and its start
 // generation, so a claim that still names a tree its issue left (a child re-admitted as a root of
 // its own) is started in the issue's tree, as its tree architect. A cancelled release's resume of
-// its claim stays as a plain start, the one wake that claim is owed. So each stopped claim is
-// woken exactly once. The marks, rows and claims are seeded as the release before writes them:
-// the check first and the teardown last in its mark's rows, the committed one on its retry, the
-// claim tokens as claim.NewToken spells them.
+// its claim stays as a plain start, the one
+// wake that claim is owed. So each stopped claim is woken exactly once. A kept teardown loses the
+// scope and the confirmation of its check's read (readScope, readConfirmed), which the release
+// before writes and this release's strict decoding refuses. The marks, rows and claims are seeded
+// as the release before writes them: the check first and the teardown last in its mark's rows, the
+// committed one on its retry, the claim tokens as claim.NewToken spells them.
 func TestTheUpgradeFinishesACommittedIdleReleaseAndWakesEachClaimOfAnUncommittedOne(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -49,12 +51,12 @@ func TestTheUpgradeFinishesACommittedIdleReleaseAndWakesEachClaimOfAnUncommitted
 			-- names the tree it left.
 			('legion-legion-legion-5-architect', 'LEGION-5', 'LEGION-6', 'architect')) seed(token, issue, tree, role)`,
 		`insert into outbox (id, kind, issue, payload, attempts, next_at, last_error) values
-		(3, 'issue_release', 'LEGION-1', '{"tree":"LEGION-1","generation":1,"treeGeneration":1}', 1, now(), 'the runtime failed after it took the pod'),
+		(3, 'issue_release', 'LEGION-1', '{"tree":"LEGION-1","generation":1,"treeGeneration":1,"readScope":"allHeads","readConfirmed":true}', 1, now(), 'the runtime failed after it took the pod'),
 		(4, 'issue_bundle', 'LEGION-2', '{"tree":"LEGION-2","generation":2,"treeGeneration":2,"role":"implementer","allHeads":true}', 0, now(), ''),
 		(5, 'supervise', 'LEGION-2', '{"op":"release","tree":"LEGION-2","role":"tester","generation":2}', 0, now(), ''),
 		(6, 'supervise', 'LEGION-2', '{"op":"start","tree":"LEGION-2","role":"tester","generation":2,"phase":"implementing","task":"Continue."}', 0, now(), ''),
 		(7, 'issue_release', 'LEGION-2', '{"tree":"LEGION-2","generation":2,"treeGeneration":2}', 0, now(), ''),
-		(10, 'issue_release', 'LEGION-3', '{"tree":"LEGION-3","generation":1,"treeGeneration":1}', 1, now(), 'the clear of the mark failed'),
+		(10, 'issue_release', 'LEGION-3', '{"tree":"LEGION-3","generation":1,"treeGeneration":1,"readScope":"ordinary"}', 1, now(), 'the clear of the mark failed'),
 		(11, 'supervise', 'LEGION-4', '{"op":"start","tree":"LEGION-4","role":"implementer","generation":1,"task":"Continue.","releaseResume":true}', 0, now(), ''),
 		(12, 'issue_bundle', 'LEGION-5', '{"tree":"LEGION-5","generation":3,"treeGeneration":7,"role":"architect"}', 0, now(), ''),
 		(14, 'issue_release', 'LEGION-5', '{"tree":"LEGION-5","generation":3,"treeGeneration":7}', 0, now(), '')`,
@@ -99,6 +101,12 @@ func TestTheUpgradeFinishesACommittedIdleReleaseAndWakesEachClaimOfAnUncommitted
 		`{"op": "start", "role": "architect", "tree": "LEGION-5", "generation": 7}`,
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the upgrade the starts are %q, want %q: a bare start of each stopped claim in its issue's tree on its start generation, the start of another kind kept, and the cancelled release's resume without its mark", got, want)
+	}
+	if got, want := rowsAsText(t, st, `select payload::text from outbox where kind = 'issue_release' order by issue`), []string{
+		`{"tree": "LEGION-1", "generation": 1, "treeGeneration": 1}`,
+		`{"tree": "LEGION-3", "generation": 1, "treeGeneration": 1}`,
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("after the upgrade the kept teardowns are %q, want %q: each without the scope and the confirmation of its check's read", got, want)
 	}
 	decodeEveryOutboxRow(t, st)
 

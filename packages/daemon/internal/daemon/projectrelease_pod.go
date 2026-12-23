@@ -592,8 +592,9 @@ func (run *releaseRun) unreached(pod *releasePod) bool {
 // left standing: a launch's replacement as the round's own whose launch the runtime refused for
 // the mark once roundPodEndsAtLaunch had read it clear, or a round's call that failed otherwise,
 // one that ran out waiting for the pod's launch turn among them (replaceForRound), whose record no
-// sweep reads while the mark holds. Once the pod is gone, the next boot's sweep would read such an
-// act made (finishReplacements) and tell the issue's architect of a replacement that took nothing.
+// walk reads while the mark holds (walkPodUpdates). Once the pod is gone, the next boot's walk
+// would read such an act made (finishStanding) and tell the issue's architect of a replacement
+// that took nothing.
 //
 //   - An act not made, its target still in use, is forgotten (store.Store.ForgetPodReplacement),
 //     as the sweep forgets it, with one line naming the issue, the pod and the operation.

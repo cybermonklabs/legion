@@ -234,8 +234,9 @@ They include no asynchronous replacement time.
 ### Completed replacement operation
 
 `supervise: pod update replacement operation completed` records `issue`, `round`, `pod`, operation identity `operation`, `startedAt`, `completedAt`, numeric `seconds` and `outcome`.
-`outcome` is `completed`, `refused`, `error`, `kept` or `unrecorded`, and an `error` field carries the error where there is one.
+`outcome` is `completed`, `refused`, `released`, `error`, `kept` or `unrecorded`, and an `error` field carries the error where there is one.
 The outcome `error` covers a runtime call that failed and a store that refused to finish the replacement's record.
+`released` is a call that the project release's hold refused: the record is forgotten, nothing was replaced, and the round stays open.
 `kept` is a replacement whose read of the workspace kept the pod, and `unrecorded` one whose record the store refused; neither names an operation, so `operation` is empty.
 A record that another act's finish took is `completed`: the pod was replaced, and that finish ended the round as its act.
 Emit once per actual operation, including a deliberately held call that expires, and once per keep or refused record, separately from sweep timing.

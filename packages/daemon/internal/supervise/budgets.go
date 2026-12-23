@@ -652,7 +652,7 @@ func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (
 	}
 	if fresh && (!RunsNothingState(m.claim.State) || m.claim.Locator != nil) {
 		return "", &RefusedError{State: m.claim.State, Request: "retry in a new session",
-			Reason: "the claim runs a process now, so its session is not left behind before a retry"}
+			Reason: "the claim has a process now, so its session was kept; read the claim's state (`read_state`, or `legion claims list`), then send the retry again"}
 	}
 	changed := false
 	if len(m.claim.LaunchFailureTimes) > 0 {

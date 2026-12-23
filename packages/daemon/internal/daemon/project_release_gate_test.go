@@ -249,6 +249,38 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 		}
 	})
 
+	// The pod-update scheduler runs apart from the sweep: neither its ask-only pass
+	// (settlePodUpdateAsks) nor its walk asks a role of a round open over its pod while the release
+	// holds, since the release asks the pod's roles itself, under its own round. The first pass
+	// after the mark is clear asks it. Either pass without its read of the mark asks the
+	// implementer while the release holds.
+	t.Run("the pod-update scheduler", func(t *testing.T) {
+		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+		release := &projectRelease{}
+		rig.s.plan.release = release
+		rig.drifts(podUpdateDrift)
+		rig.tick()
+		rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+		if rows := rig.rows(record.OutboxKindUpdateAsk); len(rows) != 0 {
+			t.Fatalf("the walk that opened the round asked %d time(s), want none before a walk reads the round recorded", len(rows))
+		}
+
+		release.mark()
+		for range 2 {
+			rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
+			rig.tick()
+		}
+		if rows := rig.rows(record.OutboxKindUpdateAsk); len(rows) != 0 {
+			t.Fatalf("the scheduler enqueued %d ask(s) of the open round while the release holds, want none", len(rows))
+		}
+
+		release.unmark()
+		rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
+		if rows := rig.rows(record.OutboxKindUpdateAsk); len(rows) != 1 {
+			t.Fatalf("the ask-only pass after the mark cleared enqueued %d ask(s), want one", len(rows))
+		}
+	})
+
 	t.Run("the relaunch of the unfinished launches", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		ctx, cancel := context.WithCancel(context.Background())
@@ -536,6 +568,10 @@ func TestProjectReleaseHoldsADeliveryAndANoticeUntilTheNextBoot(t *testing.T) {
 			Tree: "LEGION-208", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}
 		putOutboxIssue(t, pool, records, root)
 		sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+		// The runtime provisions each claim's workspace in its own pod (InPod), as the Sandbox
+		// runtime a project release releases does: the start of a queued claim that kept its
+		// session then provisions nothing on the daemon's host (the outbox's provisionWorkspace).
+		rt.InPod = true
 		token := mustClaimToken(t, root.Key, claim.RoleTester)
 		machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: root.Key, Role: claim.RoleTester,
 			Generation: 1, State: supervise.StateQueued, Session: "ses_tester", SessionFile: "/sessions/tester.jsonl"}, "")

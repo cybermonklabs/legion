@@ -97,11 +97,17 @@ func newReleaseStoppedClaims(claims []supervise.Claim, stopSet map[claim.Token]b
 // or queued again by another end — leaves the set, so a later start of it is a start like any
 // other.
 //
+// A queued claim is coming up in one case alone: the boot released the launch the previous daemon
+// left unfinished, and its relaunch of that launch is still owed (relaunchOwed,
+// supervise.Machine.BootRelaunchOwed). Every other queued claim of the set has had its session
+// ended again since its start — a stop, a close, or the daemon's own end, each of which clears the
+// release's mark (supervise's ended) — and no start of the boot is coming for it.
+//
 // A claim whose process ended while it stood ready, before any reading of the set found that ready
 // past the bound, keeps its place, and a delivery for it waits for its next ready: neither the set
 // nor the claim's record says how long that ready stood. now is read only for a claim that stands
 // ready or idle.
-func (s *releaseStoppedClaims) comingBack(held supervise.ClaimView, now func() time.Time) (until time.Time, waits bool) {
+func (s *releaseStoppedClaims) comingBack(held supervise.ClaimView, relaunchOwed bool, now func() time.Time) (until time.Time, waits bool) {
 	if s == nil {
 		return time.Time{}, false
 	}
@@ -115,6 +121,10 @@ func (s *releaseStoppedClaims) comingBack(held supervise.ClaimView, now func() t
 		if until := held.LastReady.Add(config.ClaimFirstTurnBound + roleTakenMargin); now().Before(until) {
 			return until, true
 		}
+	case supervise.StateQueued:
+		if relaunchOwed {
+			return time.Time{}, true
+		}
 	default:
 		if supervise.StartedWithoutTurn(held.State) {
 			return time.Time{}, true
@@ -122,6 +132,18 @@ func (s *releaseStoppedClaims) comingBack(held supervise.ClaimView, now func() t
 	}
 	delete(s.tokens, held.Token)
 	return time.Time{}, false
+}
+
+// bootRelaunchOwed is whether held's claim is queued by the boot's release of the launch the
+// previous daemon left unfinished, with the boot's relaunch of it still owed
+// (supervise.Machine.BootRelaunchOwed): the one queued claim comingBack reads as coming up. A
+// claim in any other state, or one this daemon does not supervise, answers false.
+func (r *outbox) bootRelaunchOwed(held supervise.ClaimView) bool {
+	if held.State != supervise.StateQueued || r.supervisor == nil {
+		return false
+	}
+	machine, found := r.supervisor.supervisedMachine(held.Token)
+	return found && machine.BootRelaunchOwed()
 }
 
 // settled takes token's claim out of the set: its session holds its role, or the claim failed,
@@ -182,7 +204,7 @@ func (r *outbox) awaitsBootStart(ctx context.Context, held supervise.ClaimView, 
 //     ready or idle inside the first-turn bound, when the row runs again at the bound's end
 //     (wait.Until).
 func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) (until time.Time, waits bool, err error) {
-	if until, waits := r.releaseStopped.comingBack(held, r.now); waits {
+	if until, waits := r.releaseStopped.comingBack(held, r.bootRelaunchOwed(held), r.now); waits {
 		return until, true, nil
 	}
 	if !held.ProjectReleased() {

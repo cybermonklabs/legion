@@ -68,7 +68,7 @@ func callerName(by supervise.Asker) string {
 	case supervise.AskedByOperator:
 		return "the operator"
 	default:
-		return fmt.Sprintf("a caller asking as %q, which no door of the agent actions lets in", by)
+		return fmt.Sprintf("a caller of source %q, which no door of the agent actions lets in", by)
 	}
 }
 
@@ -163,8 +163,6 @@ func agentActionAnswer(c supervise.Claim, notRestarted string) AgentActionRespon
 // does: an older plugin's tool gives its agent the code and the reason of any 4xx as the result of
 // the call.
 func (s *server) removedSuspensionRoute(w http.ResponseWriter, r *http.Request) {
-	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed: no agent is suspended, resumed or "+
-		"made to forget its session on its own. To stop an issue's work, move the issue to backlog in Dispatch, and back to "+
-		"todo to start it again. To end one agent, stop it; to start an agent again, retry it, with a fresh session where "+
-		"it needs a new one.")
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED",
+		"This route is removed: stop an agent with stop, start it again in its session with retry, or start it in a new session with fresh_session.")
 }

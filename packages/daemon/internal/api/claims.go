@@ -608,7 +608,7 @@ func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token
 // 4xx as the result of the call.
 func (s *server) removedReleaseRecordsRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED",
-		"This route is removed: the daemon releases no issue pod that a claim holds, so it keeps no release records to read.")
+		"This route is removed: the daemon releases no issue pod that a claim holds, so it keeps no release records, and nothing replaces this read.")
 }
 
 // authenticated is the claim's machine, with the claim as it stood when secret was checked

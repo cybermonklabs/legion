@@ -420,6 +420,8 @@ var checkKinds = map[string]checkClass{
 	"write_suggestions.write_suggestions_outcome_check":                               onlySQL("the outcome sweeper's SQL derives and writes the outcomes, not a Go enum"),
 	"write_suggestions.write_suggestions_role_check":                                  onlySQL("the check admits related, decision and other_project; persistSuggestions writes related and other_project as literals. decision remains for rows from releases before 20261111212235_write_suggestions_other_project"),
 	"write_suggestions.write_suggestions_source_kind_check":                           onlySQL("persistSuggestions writes rows only for the issue and ask callers; no Go enum decides the stored kinds"),
+
+	"merge_window_file_bootstrap_budget.merge_window_file_bootstrap_budget_singleton_check": singleton,
 }
 
 var (

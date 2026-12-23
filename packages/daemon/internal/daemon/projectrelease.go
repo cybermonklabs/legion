@@ -161,13 +161,14 @@ func (s releasingStore) IssueClaims(ctx context.Context, project, issue string) 
 // included, before anything of the release acts (store.ProjectPausedError).
 //
 // The release does its acts in this order. It sets the daemon-wide mark, from when on the daemon
-// starts nothing of the project, waits for a pass of the supervision's sweep that read the
-// mark clear to end the acts the mark holds (projectRelease.awaitSweep), so that no pod update
-// round writes the record of a replacement after the settle below has read the records, and records
-// itself (Start). It lists every Sandbox of the project, a few times over some tens
-// of seconds while that list fails, and classifies each issue pod from its claims: read through its
-// launcher, when no role process runs
-// there; read through a role otherwise. Each pod is then taken on a goroutine of its own: a pod
+// starts nothing of the project, waits for a pass of the supervision's sweep that read the mark
+// clear to end the acts the mark holds (projectRelease.awaitSweep), and for a pass of the
+// pod-update scheduler that read it clear and each replacement or finish of standing records that
+// pass or an earlier one left running (podUpdates), so that no pod update round writes the record
+// of a replacement after the settle below has read the records, and records itself (Start). It
+// lists every Sandbox of the project, a few times over some tens of seconds while that list fails,
+// and classifies each issue pod from its claims: read through its launcher, when no role process
+// runs there; read through a role otherwise. Each pod is then taken on a goroutine of its own: a pod
 // read through a role has its workspace read through the shim of one running role other than the
 // reviewer, which an earlier own-clone deployment may have started in a private clone of the
 // issue that it still works in, or through no shim where only the reviewer runs, and each running role of a pod
@@ -206,6 +207,10 @@ type projectReleaser struct {
 	mark            *projectRelease
 	store           projectReleaseStore
 	machines        *supervisor
+	// podUpdates waits for the pod-update scheduler's pass in flight and each operation it left
+	// running, once the mark is set (supervision.awaitPodUpdates), nil on a releaser a test builds
+	// with no scheduler, which waits for none.
+	podUpdates func(ctx context.Context) error
 	// pods is the runtime's part a release needs, nil on a runtime that runs no pod (tmux),
 	// which refuses the release (api.ErrProjectReleaseRunsNoPod).
 	pods runtime.ProjectPods
@@ -247,6 +252,7 @@ type projectReleaser struct {
 func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *projectReleaser {
 	r := &projectReleaser{
 		ctx: s.supervisor.ctx, project: s.plan.project, dispatchProject: s.cfg.Project, mark: s.plan.release, store: releasingStore{st}, machines: s.supervisor,
+		podUpdates: s.awaitPodUpdates,
 		noWorkflow: w == nil,
 		// run fills the plan's enqueue beside repository before supervision opens, which the boot does
 		// before it serves.
@@ -382,16 +388,23 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 		return api.ProjectReleaseResponse{}, false, errors.New("the project release's mark is already held, with no release of this process recorded")
 	}
 	// A pass of the supervision's sweep that read the mark clear before it was set may still run
-	// the acts the mark holds, the pod update sweep among them, whose round could write the record
-	// of a replacement after the settle has read the records of its pod, and then end as a
-	// replacement made over the pod the release deleted. So the release waits here for that pass to
-	// end those acts, before it records, reads, asks or deletes anything; every pass after reads
-	// the mark set and skips them (projectRelease.sweep). A request that ends first ends the wait:
-	// nothing of the release ran, so the mark is cleared, as a record that fails clears it below,
-	// and the start answers that end. A dry run sets no mark and waits for no pass.
-	if err := r.mark.awaitSweep(ctx); err != nil {
+	// the acts the mark holds, and a pass of the pod-update scheduler that read it clear may still
+	// open a round or register a replacement or a finish of standing records, whose operation runs
+	// on a goroutine of its own and could write the record of a replacement after the settle has
+	// read the records of its pod, and then end the round as a replacement made over the pod the
+	// release deleted. So the release waits here for that sweep pass to end those acts, and for that
+	// scheduler pass and each operation registered by then to end (podUpdates), before it records,
+	// reads, asks or deletes anything; every pass after reads the mark set and skips them
+	// (projectRelease.sweep, walkPodUpdates). A request that ends first ends the wait: nothing of
+	// the release ran, so the mark is cleared, as a record that fails clears it below, and the start
+	// answers that end. A dry run sets no mark and waits for neither.
+	wait := r.mark.awaitSweep(ctx)
+	if wait == nil && r.podUpdates != nil {
+		wait = r.podUpdates(ctx)
+	}
+	if wait != nil {
 		r.mark.unmark()
-		return api.ProjectReleaseResponse{}, false, err
+		return api.ProjectReleaseResponse{}, false, wait
 	}
 	// The store runs the record's write again until one run commits or its context ends, and the
 	// request's context ends only when the command stops waiting, long after the bound. A run whose

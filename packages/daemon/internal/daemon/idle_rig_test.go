@@ -244,7 +244,10 @@ func newIdleWakeRig(t *testing.T, plans map[string]idleRigPlan, issues ...string
 	return newIdleWakeRigWith(t, idleRigOptions{}, plans, issues...)
 }
 
-// newIdleWakeRigWith is newIdleWakeRig with the parts options changes.
+// newIdleWakeRigWith is newIdleWakeRig with the parts options changes. Each issue's plan goes on
+// its role before the daemon's first boot, after options.BeforeBoot: a test whose plans need the
+// seeded rig, the issues' keys among them, writes them into plans there (the image drift proof's
+// workspaces), and a plan the map holds already goes on the seed as well.
 func newIdleWakeRigWith(t *testing.T, options idleRigOptions, plans map[string]idleRigPlan, issues ...string) *idleWakeRig {
 	t.Helper()
 	for name := range plans {
@@ -257,6 +260,19 @@ func newIdleWakeRigWith(t *testing.T, options idleRigOptions, plans map[string]i
 		seeds[i] = idleRigSeed{name: name, roles: []claim.Role{claim.RoleImplementer}}
 		if plan, ok := plans[name]; ok {
 			seeds[i].plan = &plan
+		}
+	}
+	before := options.BeforeBoot
+	options.BeforeBoot = func(r *idleWakeRig) {
+		if before != nil {
+			before(r)
+		}
+		for name, plan := range plans {
+			if !slices.Contains(issues, name) {
+				t.Fatalf("the rig seeded no issue called %s", name)
+			}
+			issue := r.issue(name)
+			r.agents.setPlan(issue.key, string(issue.role), plan)
 		}
 	}
 	rig := newIdleRigWith(t, options, seeds...)

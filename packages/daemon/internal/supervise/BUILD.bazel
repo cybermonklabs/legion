@@ -144,7 +144,6 @@ go_test(
         "owedwrite_test.go",
         "paneregistration_test.go",
         "pause_outside_test.go",
-        "pause_owed_stop_test.go",
         "pause_test.go",
         "phase_task_at_once_test.go",
         "plain_cause_test.go",

@@ -171,6 +171,12 @@ func TestTheBootStartsEachClaimTheProjectReleaseStoppedOnce(t *testing.T) {
 			t.Fatalf("the boot's start = %+v, want one with no task, no entry, phase %q, the ruleResume mark and no slot", start, wantPhase)
 		}
 	}
+	// resuming reads no slot mark. Main's resume by rule of a release-stopped owner waited for no
+	// slot; A starts that owner in the boot's third step (startQueuedOwners), whose start of a phase
+	// owner goes through StartOrOwe, which marks it as the phase's slot rule says
+	// (record.SlotRule.KeepsSlotAt), as every start of a phase worker is marked. The start of an
+	// issue that holds its slot, as an issue at work does, is not held back by that mark (record's
+	// outboxInOrder).
 	resuming := func(t *testing.T, start record.SuperviseRequest, issue record.Issue, entry int64) {
 		t.Helper()
 		if want := phaseResumeTask(t, pool, testEngine(config.DesignGateRootIssues, nil), issue.Key); start.Task != want || !start.ResumeTask ||
@@ -690,6 +696,7 @@ func TestTheBootStartsADeploymentRolesClaimTheProjectReleaseStopped(t *testing.T
 				t.Fatalf("the boot's start of the checker = %+v, want a start of its phase, step, marked ruleResume", start)
 			}
 			if tc.level {
+				// The slot mark is the phase's rule's (resuming in TestTheBootStartsEachClaimTheProjectReleaseStoppedOnce says why).
 				if resume := phaseResumeTask(t, pool, engine, key); start.Task != resume || !start.ResumeTask || start.Entry != seededEntry || !start.ResendEntry {
 					t.Fatalf("the boot's start of the checker level with its entry = %+v, want the phase's resume task %q, marked ResumeTask, and a level resume of entry %d",
 						start, resume, seededEntry)
@@ -794,6 +801,7 @@ func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks(t 
 		if len(starts) != 1 {
 			t.Fatalf("the boot left the tester step the starts %+v, want one resume start on the step it works", starts)
 		}
+		// The slot mark is the phase's rule's (resuming in TestTheBootStartsEachClaimTheProjectReleaseStoppedOnce says why).
 		if start := starts[0]; start.Claim != worker || start.Phase != phase.Testing || start.Entry != seededEntry || !start.ResendEntry || !start.RuleResume || !start.ResumeTask {
 			t.Fatalf("the boot's start = %+v, want claim %s in testing with resumeTask, ruleResume and a level resume of entry %d", start, worker, seededEntry)
 		}
@@ -843,6 +851,7 @@ func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks(t 
 		if len(ofWorker) != 1 {
 			t.Fatalf("the keyed agent %s has the tester starts %+v, want one: the start of the tester's own token does not cover it", worker, ofWorker)
 		}
+		// The slot mark is the phase's rule's (resuming in TestTheBootStartsEachClaimTheProjectReleaseStoppedOnce says why).
 		if start := ofWorker[0]; start.Phase != phase.Testing || start.Entry != seededEntry || !start.ResendEntry || !start.RuleResume || !start.ResumeTask {
 			t.Fatalf("the boot's start of %s = %+v, want one in testing with resumeTask, ruleResume and a level resume of entry %d", worker, start, seededEntry)
 		}

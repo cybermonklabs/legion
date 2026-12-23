@@ -32,10 +32,12 @@ func TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug(t *testing.T) {
 		// parked is whether the wake pacing holds the architect's launch, a start of the queued
 		// claim having launched it on the session it kept.
 		parked bool
+		// waited is the wait the row's error names, with %s for the architect's claim token: the
+		// notice's row waits for that claim's launch (deliverNotice).
 		waited string
 		level  string
 	}{
-		{"a launch the wake pacing parks", true, "a notice of LEGION-1 waits for its architect's launch, which the wake pacing holds until", "DEBUG"},
+		{"a launch the wake pacing parks", true, "waits for %s's launch, which the wake pacing holds until", "DEBUG"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -53,6 +55,7 @@ func TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug(t *testing.T) {
 				sup.deps.Clock, sup.deps.WakePace = clock, parkedFor(clock, time.Hour)
 			}
 			token := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)
+			waited := fmt.Sprintf(tc.waited, token)
 			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
 				Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1, State: supervise.StateQueued, Session: "ses-architect", SessionFile: t.TempDir() + "/session.jsonl"}, "")
 			if err != nil {
@@ -84,9 +87,9 @@ func TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug(t *testing.T) {
 			}
 			waits := linesOf(t, logs, "outbox row waits")
 			if len(waits) != 1 || waits[0]["level"] != tc.level || !strings.Contains(fmt.Sprint(waits[0]["error"]), errNoticeWaits.Error()) ||
-				!strings.Contains(fmt.Sprint(waits[0]["error"]), tc.waited) {
+				!strings.Contains(fmt.Sprint(waits[0]["error"]), waited) {
 				t.Fatalf("the notice logged %v at attempt %d, want one wait at %s, held for its architect and naming %q:\n%s",
-					waits, waitWarnAttempts, tc.level, tc.waited, logs.String())
+					waits, waitWarnAttempts, tc.level, waited, logs.String())
 			}
 			if attempts, _ := publisher.snapshot(); attempts != 0 {
 				t.Fatalf("the waiting notice published %d times, want none", attempts)

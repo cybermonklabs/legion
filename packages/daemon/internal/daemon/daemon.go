@@ -697,11 +697,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		o.bootSupervisor(s.supervisor)
 	}
 	// The Sandbox runtime's launches read the update round over a pod they would keep, record what
-	// a launch's own replacement of an issue pod is about to take, tell what it took, read whether
-	// a stop of a project's pause covers a pod they would end for a reason of their own, and record
-	// a keep of such a pod, through the supervision, which exists only now; the runtime was built
-	// inside openSupervision before it (launchRounds). No machine exists yet, so no launch has
-	// asked.
+	// a launch's own replacement of an issue pod is about to take, and tell what it took, through
+	// the supervision, which exists only now; the runtime was built inside openSupervision before
+	// it (launchRounds). No machine exists yet, so no launch has asked.
 	if plan.launchRounds != nil {
 		plan.launchRounds.bind(s.roundPodEndsAtLaunch, s.recordLaunchTakes, s.tellLaunchTook)
 	}

@@ -697,7 +697,12 @@ func heldProductionLookRechecks(t *testing.T, closedTree, clearDecline bool) {
 	}
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	if clearDecline {
+	// A pod that lacks the check's role holds the check only where nothing can replace it: the
+	// decline on record holds it against the release of a pod no claim holds, which would replace it
+	// otherwise (podStartWait.holdsCheck). The pod's launcher reads no workspace, so the decline is
+	// the no-reader one. It stands until it is cleared, or the pod is replaced, which ends the hold
+	// whatever the decline (checkHoldCleared reads the pod first).
+	if !closedTree {
 		decline, err := noReaderDecline(issue.Key, claim.RoleArchitect, store.PodReleaseUpdateRound, now.Add(-time.Hour),
 			noReaderRead(issue.Key, "old-pod"), store.DeclinedWork{})
 		if err != nil {

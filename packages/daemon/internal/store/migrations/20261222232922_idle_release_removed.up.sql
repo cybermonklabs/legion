@@ -34,9 +34,10 @@
 -- release, records it once and clears the mark, while every start of the issue waits for it
 -- (record's outboxInOrder); the claims it stopped come back in the pod that replaces it. A waiting
 -- workspace check loses its all-heads member, which this release neither makes nor decodes, and
--- runs as the ordinary read. A claim a project release stopped (`project_release`,
--- 20261221094715_project_release) keeps that source, which
--- 20261222232925_claim_suspension_removed records before it drops the column.
+-- runs as the ordinary read. A queued teardown loses the scope and the confirmation of the read
+-- its check made (readScope, readConfirmed), which this release neither writes nor decodes. A
+-- claim a project release stopped (`project_release`, 20261221094715_project_release) keeps that
+-- source, which 20261222232925_claim_suspension_removed records before it drops the column.
 --
 -- The release before reads and writes every table and column this drops, and the ways back of the
 -- migrations under this one read some of them (20261208231848_step_run_waits rewrites pod_resumes'
@@ -47,10 +48,10 @@
 -- pod_resumes_woken_claim among them (20261215160039_pod_resumes_woken_claim), and its pause
 -- key; pod_wake_backstops; pod_release_give_ups; project_pause_pod_holds; listener_reports), puts
 -- back the write fence's two triggers on each where the fence stands
--- (20261222035058_tree_fence: <table>_tree_fence and <table>_truncate_fence; listener_reports'
--- two only while 20261222045352, which drops them for the tree locks, is not recorded), adds the
--- dropped columns back with their defaults, and deletes this migration's version row, so a roll
--- forward runs this file again. pod_wake_marks stays gone: 20261105183200 dropped it, and nothing
+-- (20261222035058_tree_fence: <table>_tree_fence and <table>_truncate_fence), adds the dropped
+-- columns back with their defaults, and deletes this migration's version row, so a roll forward
+-- runs this file again. It puts back no readScope or readConfirmed: the release before reads both
+-- as optional. pod_wake_marks stays gone: 20261105183200 dropped it, and nothing
 -- since reads it. The rows this deleted, and the claims it moved to the daemon's suspension, do not
 -- come back: that release resumes a claim the daemon suspended by its own rule. The starts this
 -- queued, and the resumes it took the mark off, stay as plain starts, which that release runs. A
@@ -139,13 +140,10 @@
 --       execute format('create or replace trigger %I after insert or update or delete on %I for each row execute function legion_tree_fence(''issue'', ''issue'')',
 --         fenced || '_tree_fence', fenced);
 --     end loop;
---     -- The tree locks removed both of the listener's fences.
---     if not exists (select 1 from schema_version where version = 20261222045352) then
---       create or replace trigger listener_reports_tree_fence after insert or update or delete on listener_reports
---         for each row execute function legion_tree_fence('exclusive');
---       create or replace trigger listener_reports_truncate_fence before truncate on listener_reports
---         for each statement execute function legion_tree_fence();
---     end if;
+--     create or replace trigger listener_reports_tree_fence after insert or update or delete on listener_reports
+--       for each row execute function legion_tree_fence('exclusive');
+--     create or replace trigger listener_reports_truncate_fence before truncate on listener_reports
+--       for each statement execute function legion_tree_fence();
 --     foreach fenced in array array['pod_release_give_ups', 'pod_resumes', 'pod_wake_backstops', 'project_pause_pod_holds'] loop
 --       execute format('create or replace trigger %I before truncate on %I for each statement execute function legion_tree_fence()',
 --         fenced || '_truncate_fence', fenced);
@@ -184,6 +182,7 @@ alter table claims add constraint claims_suspended_by_check
 
 delete from outbox where kind = 'supervise' and payload->>'op' = 'release';
 update outbox set payload = payload - 'allHeads' where kind = 'issue_bundle' and (payload ? 'allHeads');
+update outbox set payload = payload - 'readScope' - 'readConfirmed' where kind = 'issue_release' and (payload ? 'readScope' or payload ? 'readConfirmed');
 delete from issue_releases m where m.kind <> 'unowned' and not m.committed
   and not exists (select 1 from pod_releases p where p.issue_release_id = m.id);
 

@@ -207,8 +207,13 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 	if status != http.StatusConflict || refused.Code != pause.CodeReleasing {
 		t.Errorf("a pause while release %d runs answered %d %+v, want 409 %s", running.ID, status, refused, pause.CodeReleasing)
 	}
+	// A pause ends a role's session and leaves its claim queued, the state the release leaves each
+	// role it stopped in too: a claim queued before the refused pause, as the release's stop of the
+	// clean pod's role leaves it, reads the same after it. So a role the pause stopped is one that
+	// was not queued before it and is after it; the count of pause stops below says no stop was
+	// written for any claim.
 	for token, state := range after {
-		if state == stoppedByAPause {
+		if state == stoppedByAPause && before[token] != stoppedByAPause {
 			t.Errorf("the claim %s is %s after the refused pause (it was %s), want no role stopped by a pause", token, state, before[token])
 		}
 	}

@@ -42,7 +42,7 @@ func TestAFreshAdmissionGivesItsArchitectItsStartTask(t *testing.T) {
 	if pending == nil || pending.Task == "" {
 		t.Fatalf("the architect's pending task after its admission's start = %#v, want the start carrying the root's first task", pending)
 	}
-	for _, want := range []string{mainPathRoot, workflow.ArchitectFreshTreeLabel, workflow.ArchitectPlanLabel} {
+	for _, want := range []string{mainPathRoot, workflow.ArchitectFreshTreeLabel, workflow.ArchitectDecompositionLabel} {
 		if !strings.Contains(pending.Task, want) {
 			t.Fatalf("the architect's start task = %q, want it naming %q: a fresh tree's architect is given the whole first act", pending.Task, want)
 		}

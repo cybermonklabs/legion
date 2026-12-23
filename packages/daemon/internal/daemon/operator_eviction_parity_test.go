@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -100,7 +101,7 @@ func runOperatorParity(t *testing.T, keep bool, tc operatorParityCase) operatorP
 	}
 	gateOnce.Do(func() { close(gate) })
 	if machine, ok := r.sup.Machine(token); ok {
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	}
 	return result
 }

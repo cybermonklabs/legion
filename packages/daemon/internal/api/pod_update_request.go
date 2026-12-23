@@ -83,6 +83,10 @@ const (
 	// PROJECT_PAUSED before it reaches the daemon, so this answers a pause that began after the
 	// route read the project as running (postRequestedPodUpdate).
 	PodUpdatePauseHeld
+	// PodUpdateReleased: the daemon's project release set its mark after the route read it clear
+	// (releaseRefused), and the daemon read it under the walk's turn before it opened anything.
+	// 409 PROJECT_RELEASED, the route's own refusal, with its sentence.
+	PodUpdateReleased
 )
 
 // PodUpdateRefused is the daemon's refusal of a request for a pod's update round
@@ -115,6 +119,8 @@ func podUpdateRefusal(refusal PodUpdateRefusal) (int, string) {
 		return http.StatusServiceUnavailable, "POD_UPDATE_BUSY"
 	case PodUpdatePauseHeld:
 		return http.StatusConflict, "POD_HELD_BY_PAUSE"
+	case PodUpdateReleased:
+		return http.StatusConflict, projectReleased
 	default:
 		return http.StatusInternalServerError, "POD_UPDATE_FAILED"
 	}

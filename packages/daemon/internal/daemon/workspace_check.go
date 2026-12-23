@@ -655,7 +655,7 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 		steps = []string{
 			"Ask no person whether the pod may go.",
 			fmt.Sprintf("Tell a role of %s in this pod, other than the reviewer, to push that work to legion/%s.", issue, issue),
-			"If no such role runs, ask the project's controller to resume one.",
+			"If no such role runs, ask the project's controller to start one with its fresh_session.",
 			"Ask it with the `legion` tool's `escalate`.",
 			fmt.Sprintf("Name issue %s and pod %s in the reason.", issue, pod),
 			"Ask a person only after a later read finds that work gone.",
@@ -664,7 +664,7 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 	case noReaderUnasked:
 		steps = []string{
 			"Ask no person whether the pod may go.",
-			fmt.Sprintf("If no role of %s other than the reviewer runs in this pod, ask the project's controller to resume one.", issue),
+			fmt.Sprintf("If no role of %s other than the reviewer runs in this pod, ask the project's controller to start one with its fresh_session.", issue),
 			"Ask it with the `legion` tool's `escalate`.",
 			fmt.Sprintf("Name issue %s and pod %s in the reason.", issue, pod),
 			"The shim of that role then reads the workspace.",
@@ -1034,7 +1034,7 @@ func keptMessage(issue, pod string, claims store.ClaimStates, work runtime.Works
 		"The launcher could not read the workspace",
 		"The daemon does not push this work and does not save it. The pod stays until a later read finds nothing that origin does not hold, the runtime makes another pod for the issue, or the issue closes, or its tree closes or lingers. "+
 			"The daemon reads the workspace again after a role of the issue starts or runs a turn.",
-		fmt.Sprintf("To keep the work, start a role of %s in this pod, for example with `legion claims deliver`, which starts a role whose session ended, or `legion claims retry` for a failed or stopped one, and push the work to legion/%s. "+
+		fmt.Sprintf("To keep the work, a role of %s must run in this pod and push the work to legion/%s. Ask the project's controller with the `legion` tool's `escalate` to start one in this pod. "+
 			"You are told this once for this pod.", issue, issue))
 }
 

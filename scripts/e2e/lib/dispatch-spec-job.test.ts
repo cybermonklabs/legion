@@ -46,7 +46,7 @@ const record = (file: string) =>
 const bunDouble = `#!${bash}
 ${record("bun.jsonl")}
 if [ "$(basename "$0") $*" = "bun --version" ]; then echo 1.4.4; fi
-if [ "$(basename "$0") $*" = "bun run build:web" ]; then mkdir -p web/dist && echo '<!doctype html>' > web/dist/index.html; fi
+if [ "$(basename "$0") $*" = "bun --bun run build:web" ]; then mkdir -p web/dist && echo '<!doctype html>' > web/dist/index.html; fi
 exit 0
 `;
 const gitDouble = `#!${bash}
@@ -309,7 +309,12 @@ host.test(
         cwd: `${S}/src/packages/dispatch`,
         webDist: null,
       },
-      { name: "bun", argv: ["run", "build:web"], cwd: `${S}/src/packages/dispatch`, webDist: null },
+      {
+        name: "bun",
+        argv: ["--bun", "run", "build:web"],
+        cwd: `${S}/src/packages/dispatch`,
+        webDist: null,
+      },
     ];
     const playwright = (project: string, extra: string[]) => [
       "playwright",
@@ -350,7 +355,7 @@ host.test(
         },
         {
           name: "bun",
-          argv: ["run", "build:web"],
+          argv: ["--bun", "run", "build:web"],
           cwd: `${job.physical}/client/packages/dispatch`,
           webDist: null,
         },

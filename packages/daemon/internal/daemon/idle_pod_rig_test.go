@@ -100,10 +100,20 @@ func (r *releaseRuntime) IssueSandbox(issue string) (string, bool) {
 	return r.sandboxName, true
 }
 
-func (r *releaseRuntime) SuspendIssue(ctx context.Context, _, _ string, authorize func(context.Context) (bool, error)) error {
+// SuspendIssue is the close's teardown (runtime.IssueSuspender). It takes no settle callback of its
+// own: the fake holds no replacement for the project release to settle.
+func (r *releaseRuntime) SuspendIssue(ctx context.Context, _, _ string, authorize func(context.Context) (bool, error),
+	_ ...func(context.Context, runtime.ActRead) error) error {
 	_, err := r.teardown(ctx, "SuspendIssue", authorize, nil)
 	return err
 }
+
+// The pass and the outbox reach the rig's teardowns through these interfaces alone, by a type
+// assertion that answers no teardown, not an error, for a runtime that does not implement them.
+var (
+	_ runtime.IssueSuspender = (*releaseRuntime)(nil)
+	_ runtime.IssueReleaser  = (*releaseRuntime)(nil)
+)
 
 func (r *releaseRuntime) ReleaseIssue(ctx context.Context, _, _ string, authorize func(context.Context) (bool, error),
 	writing func(context.Context) error) (bool, error) {

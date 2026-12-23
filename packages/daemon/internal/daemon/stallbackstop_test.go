@@ -1042,7 +1042,7 @@ func TestTheStallBackstopTellsTheOwnerOfAnEndThatFailedTheClaim(t *testing.T) {
 	for _, want := range []string{"still owed", "every try at the replacement was refused",
 		"the claim is failed and nothing is queued for it",
 		"what it waits on is a retry, a later start of its role (a child's next phase start starts that child's failed architect again), " +
-			"or a close that retires it (its tree's, or, for a claim of a child, that child's close as done)",
+			"or a close that makes it queued (its tree's close, or, for a claim of a child, that child's close as done)",
 		fmt.Sprintf("the %d launch failures the replacement charged are what it was charged", rig.sup.deps.Limits.LaunchFailures),
 		stallProcessStopped} {
 		if !strings.Contains(notices[0].Reason, want) {

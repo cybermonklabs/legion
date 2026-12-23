@@ -638,7 +638,7 @@ func (s *server) refuseFreshSessionRefusedAsWorking(w http.ResponseWriter, r *ht
 // leaves it queued, which a fresh session asked again starts. The sentence promises nothing of
 // what comes next (askAgainLater).
 func notStartedAgain(token claim.Token, state supervise.ClaimState, failure error) string {
-	return fmt.Sprintf("%s was stopped for a fresh session, and the start of it in a new session failed: %v. It is %s now; `read_state` (`legion claims list`) shows its state",
+	return fmt.Sprintf("%s was stopped for a fresh session, and the start of it in a new session was refused: %v. It is %s now; `read_state` (`legion claims list`) shows its state",
 		token, failure, state)
 }
 

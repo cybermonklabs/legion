@@ -144,6 +144,12 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 		if row.Name == "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD" && strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL")) != "" {
 			continue // clickHouseConfig already read the password beside a URL.
 		}
+		if row.Name == "DISPATCH_CLICKHOUSE_READ_USER" {
+			continue // clickHouseConfig reads the read user whatever else is set.
+		}
+		if row.Name == "DISPATCH_CLICKHOUSE_READ_PASSWORD" && clickHouseReadPasswordRead(env, &problems) {
+			continue // clickHouseConfig already read the read password beside a URL and a read user.
+		}
 		if _, set := env.lookup(row.fileVariable()); set {
 			if _, err := fileSetting(env, row.Name); err != nil {
 				problems.file(err)
@@ -191,6 +197,19 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 		collectNATSSettings(env, cfg, &problems)
 	}
 	return boot, cfg, problems.found
+}
+
+// clickHouseReadPasswordRead is whether clickHouseConfig read DISPATCH_CLICKHOUSE_READ_PASSWORD,
+// which it does beside a URL once it holds a read user: the file's text where
+// DISPATCH_CLICKHOUSE_READ_USER_FILE is set and was read without a problem, else the variable's.
+func clickHouseReadPasswordRead(env settingValues, problems *settingProblems) bool {
+	if strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL")) == "" {
+		return false
+	}
+	if strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_READ_USER_FILE")) != "" {
+		return !problems.has("DISPATCH_CLICKHOUSE_READ_USER_FILE")
+	}
+	return strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_READ_USER")) != ""
 }
 
 // collectEnvoyConfig reuses the same loader and overrides as boot, but suppresses its warnings

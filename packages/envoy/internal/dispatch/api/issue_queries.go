@@ -1735,7 +1735,7 @@ func issueSummariesRouted(issues []displaymodel.IssueSummary) bool {
 
 // writeIssueSummariesJSON encodes issues identically to WriteJSON(w, status, issues) without
 // reflect-based struct marshaling on each row, reusing entryJSON and appendJSONString from
-// legion_board_json.go so every string, timestamp, field order and omitempty matches
+// entry_json.go so every string, timestamp, field order and omitempty matches
 // encoding/json byte-for-byte.
 func writeIssueSummariesJSON(w http.ResponseWriter, status int, issues []displaymodel.IssueSummary) {
 	if issues == nil {

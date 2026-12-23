@@ -24,7 +24,7 @@ func TestAnEvictedMachineDecidesNothing(t *testing.T) {
 		h := overHarness(t)
 		h.must(RequestStop{Claim: testToken, By: AskedByOperator})
 		h.wantState(StateQueued)
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		quiescent := make(chan struct{}, 2)
 		h.m.OnQuiescent(func(*Machine) { quiescent <- struct{}{} })
 		entered, release := make(chan struct{}), make(chan struct{})
@@ -92,7 +92,7 @@ func TestAnEvictedMachineDecidesNothing(t *testing.T) {
 func TestOverEvictionRetriesAfterAReadReleasesTheLock(t *testing.T) {
 	h := overHarness(t)
 	h.must(RequestStop{Claim: testToken, By: AskedByOperator})
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	retry := make(chan struct{}, 1)
 	h.m.OnQuiescent(func(m *Machine) {
 		if m.Evict() {

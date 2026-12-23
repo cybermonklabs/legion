@@ -6522,6 +6522,9 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 	if r.tokens == nil {
 		return errors.New("supervise executor has no GitHub App token manager")
 	}
+	if r.acts == nil {
+		return errors.New("supervise executor has no workspace acts")
+	}
 	// The token is minted when the provision opens GitHub, under the repository's store lock
 	// (paneActs.Provision) and the context the act hands it, never here: a provision may wait on
 	// that lock behind its repository's whole queue, longer than a cached token has left to live.

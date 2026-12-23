@@ -53,6 +53,10 @@ const requestedPodUpdateReasons = "the project's controller asked for the replac
 //     is busy (api.PodUpdateBusy), with nothing opened, and nothing read where it is the
 //     request's first wait, and the answer names which of the two ended the wait and the bound,
 //     and asks the caller to wait one sweep interval before it asks again.
+//   - the project release's mark, read under the turn: refused (api.PodUpdateReleased), as the
+//     route refuses the request while the release holds (409 PROJECT_RELEASED). The route reads
+//     the mark first; this reading catches a release that set it while the request waited for the
+//     turn or for an operation's end.
 //   - no such claim: refused (api.PodUpdateNoClaim). An issue of another project is one, since
 //     this daemon runs no claim of it.
 //   - a round this daemon has ended whose end a claim of the issue has not taken yet
@@ -210,6 +214,13 @@ func (s *supervision) refuseBusyPodUpdate(ctx context.Context, issue string, bou
 // decideRequestedPodUpdate is postRequestedPodUpdate's decision on issue, made holding the walk's
 // turn: an answer of requestPodUpdate's list, or podOperationInFlight where the request waits.
 func (s *supervision) decideRequestedPodUpdate(ctx context.Context, issue string) (api.PodUpdateResponse, []claim.Token, error) {
+	// The route refuses the request while the project release holds the project, but the release
+	// can set its mark after that read: while this request waited for the turn, or for an
+	// operation's end. Read under the turn, the mark either refuses it here, or the release waits
+	// for this turn before it records anything (awaitPodUpdates).
+	if s.plan.release.held() {
+		return refusePodUpdate(api.PodUpdateReleased, "the pod update of %s refused: %s", issue, api.ProjectReleaseHeldSentence)
+	}
 	// The request's limit counts open rounds across the project, so it reads the project's live
 	// claims (store.LiveClaims): the walk's groups drop every claim that is over (podUpdateGroups).
 	claims, err := s.supervisor.LiveClaims(ctx)

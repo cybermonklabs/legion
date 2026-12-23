@@ -169,12 +169,12 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		bounds.idle = 0
 		rig.test.bounds = &bounds
 		// A statement the server finishes within the millisecond would pass the bound, so each
-		// snapshot waits behind a lock past it: the statement bound, at 1 ms, ends the wait
-		// before the lock bound's 200 ms could.
-		hold := &lockstep.Hold{Name: "issue_task_progress_rules in access exclusive mode"}
+		// snapshot, which reads the owed issues, waits behind a lock past it: the statement bound,
+		// at 1 ms, ends the wait before the lock bound's 200 ms could.
+		hold := &lockstep.Hold{Name: "task_progress_owed in access exclusive mode"}
 		lockstep.Begin(t, database, hold)
-		if _, err := hold.Tx.Exec(ctx, `lock table issue_task_progress_rules in access exclusive mode`); err != nil {
-			t.Fatalf("hold the stamps: %v", err)
+		if _, err := hold.Tx.Exec(ctx, `lock table task_progress_owed in access exclusive mode`); err != nil {
+			t.Fatalf("hold the owed issues: %v", err)
 		}
 		if !reconcilePass(t, rig.service) {
 			t.Fatal("the pass found no drift left, under a statement bound of 1 ms")

@@ -279,6 +279,7 @@ func unownedReleaseOwner(t *testing.T) *ownerRig {
 	rig.w.log = log
 	wakes := recordLaneWakes(rig.w, rig.issue.Key)
 	return &ownerRig{
+		db:    rig.pool,
 		fault: fault,
 		run: func(*testing.T) error {
 			before := count(logs, "unowned release: could not decide an issue's pod")

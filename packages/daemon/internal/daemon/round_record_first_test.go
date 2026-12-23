@@ -25,34 +25,46 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// holdRecordWrites has the store hold every write of a replacement's record (pod_replacements)
-// until the func it answers lets them go: a transaction of the test's own holds a lock on the table
-// that each such write waits for, while reads of the table go on. The transaction runs on a context
-// of its own, outside the rig's hold mark, as a second client of the database would. The test's
-// cleanup lets the writes go too, so a test that fails while they wait leaves no write held.
-func (r *podUpdateRig) holdRecordWrites() (letGo func()) {
+// recordLock is a lock that a transaction of the test's own holds on the records of replacements
+// (pod_replacements): its mode, and the statements it holds as pg_stat_activity shows them.
+type recordLock struct {
+	mode, statements, what string
+}
+
+var (
+	// recordWrites holds every write of a replacement's record, while reads of the table go on.
+	recordWrites = recordLock{mode: "share", statements: "%insert into pod_replacements%", what: "a write of the replacement's record"}
+	// recordReads holds every read of the records too. The walk reads them holding its turn
+	// (standingReplacements), so a walk held there is a walk in flight.
+	recordReads = recordLock{mode: "access exclusive", statements: "%from pod_replacements%", what: "a read of the replacements' records"}
+)
+
+// holdRecords has the store hold every statement lock holds until the func it answers lets them
+// go. The transaction runs on a context of its own, outside the rig's hold mark, as a second client
+// of the database would. The test's cleanup lets the statements go too, so a test that fails while
+// they wait leaves none held.
+func (r *podUpdateRig) holdRecords(lock recordLock) (letGo func()) {
 	r.t.Helper()
 	tx, err := r.pool.BeginTx(context.Background(), pgx.TxOptions{})
 	if err != nil {
-		r.t.Fatalf("begin the transaction that holds the record writes: %v", err)
+		r.t.Fatalf("begin the transaction that holds %s: %v", lock.what, err)
 	}
 	var once sync.Once
 	letGo = func() { once.Do(func() { _ = tx.Rollback(context.Background()) }) }
 	r.t.Cleanup(letGo)
-	if _, err := tx.Exec(context.Background(), `lock table pod_replacements in share mode`); err != nil {
+	if _, err := tx.Exec(context.Background(), `lock table pod_replacements in `+lock.mode+` mode`); err != nil {
 		r.t.Fatalf("lock the records of pod replacements: %v", err)
 	}
 	return letGo
 }
 
-// awaitRecordWriteHeld waits until a write of a replacement's record waits for the lock that
-// holdRecordWrites holds.
-func (r *podUpdateRig) awaitRecordWriteHeld() {
+// awaitRecordsHeld waits until a statement that lock holds waits for it (holdRecords).
+func (r *podUpdateRig) awaitRecordsHeld(lock recordLock) {
 	r.t.Helper()
-	testwait.Eventually(r.t, "a write of the replacement's record to wait for the lock", func() bool {
+	testwait.Eventually(r.t, lock.what+" to wait for the lock", func() bool {
 		var waiting int
 		err := r.pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
-			where datname = current_database() and `+lockwaittest.Waiting+` and query ilike '%insert into pod_replacements%'`).Scan(&waiting)
+			where datname = current_database() and `+lockwaittest.Waiting+` and query ilike $1`, lock.statements).Scan(&waiting)
 		return err == nil && waiting > 0
 	})
 }
@@ -77,7 +89,7 @@ func TestATurnThatStartsWhileTheRecordIsWrittenRefusesTheReplacement(t *testing.
 			rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundClean)
 			rig.answerRound(podUpdateDrift, claim.RoleImplementer, claim.RoleTester)
 
-			letGo := rig.holdRecordWrites()
+			letGo := rig.holdRecords(recordWrites)
 			// The sweep runs on a hold mark of its own, as the orphan sweep's goroutine does, so the
 			// connection its held write keeps is no connection of the test's own calls below.
 			sweepCtx := pg.Worker(context.Background(), pg.ClassSupervise)
@@ -93,7 +105,7 @@ func TestATurnThatStartsWhileTheRecordIsWrittenRefusesTheReplacement(t *testing.
 				}
 			}()
 			t.Cleanup(func() { letGo(); testwait.Receive(t, "the sweep to end", swept) })
-			rig.awaitRecordWriteHeld()
+			rig.awaitRecordsHeld(recordWrites)
 			if tc.turn {
 				rig.handle(claim.RoleImplementer, supervise.StreamTurnStart{Claim: rig.tokens[claim.RoleImplementer]})
 			}

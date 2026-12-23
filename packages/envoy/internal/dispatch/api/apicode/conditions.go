@@ -860,6 +860,11 @@ var (
 	// WorkflowChangesDayInvalid is GET /api/v2/workflow-changes's day that is missing or no UTC
 	// date, YYYY-MM-DD.
 	WorkflowChangesDayInvalid = Condition{"workflow changes day invalid"}
+	// ProjectTelemetryQueryInvalid is a project's telemetry read whose query names no window it
+	// reads: GET /api/v2/projects/{key}/delivery's from or to that is no RFC3339 time, a from not
+	// before its to, or a window wider than 84 days, and GET /api/v2/projects/{key}/pipeline's at
+	// that is no RFC3339 time.
+	ProjectTelemetryQueryInvalid = Condition{"project telemetry query invalid"}
 )
 
 // The conditions of what the caller's credential covers.

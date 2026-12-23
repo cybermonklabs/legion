@@ -234,18 +234,28 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 	keys := testnats.NewCalloutKeys(t)
 	static, staticSeed := publisher(t)
 	url := testnats.StartWithCallout(t, keys, static)
-	// ses_a's life starts here, not at the connect, and its user expires in whole seconds.
-	a := newSession(t, "ses_a", 2*time.Second)
+	a := newSession(t, "ses_a", 15*time.Minute)
 	renewed := *a
 	renewed.token = "renewed-access-token-of-ses_a"
-	renewed.answer.ExpiresAt = time.Now().Add(15 * time.Minute).Unix()
-	deps := Deps{Introspect: introspector(a, &renewed)}
+	read := introspector(a, &renewed)
+	// The callout reads the expiry on another goroutine. Publish it before dialing so
+	// the hub, callout, and publisher startup do not use up the short session life.
+	armed := make(chan struct{})
+	deps := Deps{Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
+		<-armed
+		return read(ctx, token)
+	}}
 	service := startService(t, url, keys, deps, Decide)
+	pub, err := testnats.ConnectSeed(t, url, staticSeed)
+	require.NoError(t, err)
+	defer pub.Close()
 
 	var current atomic.Value
 	current.Store(a.token)
 	option := sessionOption(a.key, func() string { return current.Load().(string) }, nil)
 	var disconnected, reconnected atomic.Int64
+	a.answer.ExpiresAt = time.Now().Add(2 * time.Second).Unix()
+	close(armed)
 	nc, err := nats.Connect(url, option, nats.IgnoreAuthErrorAbort(), nats.Timeout(10*time.Second), nats.MaxReconnects(-1),
 		nats.ReconnectWait(200*time.Millisecond),
 		nats.DisconnectErrHandler(func(*nats.Conn, error) { disconnected.Add(1) }),
@@ -255,9 +265,6 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 	own, err := nc.SubscribeSync(bus.DeliverSubject(a.id))
 	require.NoError(t, err)
 	require.NoError(t, nc.Flush())
-	pub, err := testnats.ConnectSeed(t, url, staticSeed)
-	require.NoError(t, err)
-	defer pub.Close()
 	receives := func(payload string) {
 		t.Helper()
 		// A round trip on nc first: after a reconnect nats.go has written the subscription again,

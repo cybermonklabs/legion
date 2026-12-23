@@ -1309,8 +1309,8 @@ export function createLegionTool(deps: {
         "read the claims back after the post: either round can still open, so read updateRound on the issue's claims " +
         "before you ask again. It refuses replace_pod while the project is paused (PROJECT_PAUSED, naming the pause that " +
         "stands), and where the project was paused after the daemon read it as running (POD_HELD_BY_PAUSE): no update " +
-        "round opens while the project is paused, so ask again after the resume. Where no reader can read the pod's " +
-        "workspace, you get a workspace-no-reader notice. Its own text gives your steps for that pod. " +
+        "round opens while the project is paused, so ask again after the resume. " +
+        "Where no reader can read the pod, you get a workspace-no-reader notice. Its own text gives your steps for that pod. " +
         "confirm_pod_release (issue, pod_uid, reason, confirmed_by, source) records a person's confirmation that the " +
         "workspace of the issue's exact pod may go. That confirmation lets the daemon delete a disk that no reader could read. " +
         "Run it only on a person's Done in Dispatch, on an ask that names that exact pod uid. " +
@@ -1326,7 +1326,7 @@ export function createLegionTool(deps: {
         "It refuses an issue of another project (ISSUE_OF_ANOTHER_PROJECT) and a key that is no issue key (INVALID_ISSUE). " +
         "It refuses a request while the runtime cannot say which pod the issue has now (POD_UNREAD). Ask again later. " +
         "The answer is the issue's records: each read that found no reader, with its notices, and each confirmation. " +
-        "The same request again, before a later start or turn of a role of the issue, answers the same record. " +
+        "The same request for the same pod and fence answers the original record if the refusal checks still pass. " +
         "A later start or turn of a role of the issue ends the confirmation. " +
         "After that, confirm again only on a person's Done that covers the work written since. " +
         "The operation stops no role and ends no turn. " +

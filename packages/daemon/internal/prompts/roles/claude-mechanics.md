@@ -3,7 +3,7 @@
 This role runs on Claude Code, not on Oh My Pi. The other parts of this prompt use Oh My Pi's tool names. Use these tools in their place:
 
 - `read`, `write`, `edit` and `bash` are `Read`, `Write`, `Edit` and `Bash`. Search files through `Bash`.
-- The `codegraph` tool is the `codegraph` command. Run it through `Bash` in your copy. When the shell cannot find it, read the source.
+- The `codegraph` tool is the `codegraph` command. Run it through `Bash` in the workspace. When the shell cannot find it, read the source.
 - The `legion` tool is `mcp__legion__legion`, with the same `op` and fields. The Envoy tools are `mcp__legion__envoy_publish` and the other `mcp__legion__envoy_*` tools. `dispatch` is a command on your `PATH`. `mcp__legion__legion_phase_hook` serves Legion's phase reminder, so do not call it.
 - Load a skill with the `Skill` tool, by the full name that it lists, `<plugin>:<name>`. A skill that the other parts name as `skill://<name>` is in one of these plugins:
   - `legion` for a Legion skill

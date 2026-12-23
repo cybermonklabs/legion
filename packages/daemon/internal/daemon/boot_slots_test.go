@@ -249,12 +249,44 @@ const blockerMergeReadsMigration = 20261222161319
 // withholds the fence withholds it too, and Store.Migrate applies it after the fence.
 const sharedReturnReportsFenceMigration = 20261222161205
 
+// idleReleaseRemovedMigration is 20261222232922_idle_release_removed, the first migration of the
+// claim words (INFRA-3570). It drops pod_release_give_ups, pod_resumes, pod_wake_backstops,
+// project_pause_pod_holds and listener_reports, tables treeFenceMigration names, so it cannot apply
+// before the fence, and every claim-words migration above it stands on it.
+const idleReleaseRemovedMigration = 20261222232922
+
+// withheldWithTheFence says whether a store that withholds treeFenceMigration withholds version
+// too: the fence itself; sharedReturnReportsFenceMigration and blockerMergeReadsMigration, whose
+// triggers call the fence's function; and idleReleaseRemovedMigration and every migration above
+// it, which drop tables the fence names. Store.Migrate then applies them all after what the store
+// withholds beside them, in version order, as the upgrade of a database main migrated does.
+func withheldWithTheFence(version int) bool {
+	return version == treeFenceMigration || version == sharedReturnReportsFenceMigration ||
+		version == blockerMergeReadsMigration || version >= idleReleaseRemovedMigration
+}
+
+// namesWithheldWithTheFence is the name of each embedded migration withheldWithTheFence holds back,
+// for a store the release before leaves that withholds the fence (storeBefore).
+func namesWithheldWithTheFence(t *testing.T) []string {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	var names []string
+	for _, migration := range all {
+		if withheldWithTheFence(migration.Version) {
+			names = append(names, migration.Name)
+		}
+	}
+	return names
+}
+
 // storeWithholding is a database of the test's own, named after database, carrying every embedded
-// migration but versions, and but treeFenceMigration, sharedReturnReportsFenceMigration and
-// blockerMergeReadsMigration where it withholds any, each applied as Store.Migrate applies it
-// (applyMigrationsByHand), so a later Store.Migrate, the test's own or a booting daemon's, applies
-// the versions it withholds. It answers the store, for the test's seeds and reads, and its URL, for
-// a daemon's configuration.
+// migration but versions, and but those withheldWithTheFence holds back where it withholds any,
+// each applied as Store.Migrate applies it (applyMigrationsByHand), so a later Store.Migrate, the
+// test's own or a booting daemon's, applies the versions it withholds. It answers the store, for
+// the test's seeds and reads, and its URL, for a daemon's configuration.
 func storeWithholding(t *testing.T, database string, versions ...int) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, database)
@@ -267,11 +299,9 @@ func storeWithholding(t *testing.T, database string, versions ...int) (*store.St
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	if len(versions) > 0 {
-		versions = append(slices.Clone(versions), treeFenceMigration, sharedReturnReportsFenceMigration, blockerMergeReadsMigration)
-	}
+	withholds := len(versions) > 0
 	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(migration migrations.Migration) bool {
-		return slices.Contains(versions, migration.Version)
+		return slices.Contains(versions, migration.Version) || (withholds && withheldWithTheFence(migration.Version))
 	}))
 	return st, dsn
 }

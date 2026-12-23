@@ -223,21 +223,18 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
         // The one thing on these pages that is not the same twice and cannot be waited for:
         // the moment the page answered. A `<time>` carries the relative labels of the Inbox
         // and the Agents page, and the page's own clock is pinned above so each reads the
-        // same; the Delivery and Pipeline pages write that moment as plain text instead
-        // ("Generated 11/8/2026, 2:27:03 AM · window 11/1/2026-11/8/2026",
-        // DeliveryPage.tsx and PipelinePage.tsx), and a measures card dates its claim the
-        // same way, in a 2-digit hour and minute whose width does not move.
+        // same; the Delivery page writes that moment as plain text instead
+        // ("Generated 11/8/2026, 2:27:03 AM · window 11/1/2026-11/8/2026", DeliveryPage.tsx).
         //
         // That stamp is masked by the `header` that HOLDS it rather than by its own box,
         // which is the one thing a reader of this list has to know. A mask paints the
         // element's own rectangle: the hour's digit count and the window's two dates move
         // with the run and with the day, so the rectangle's right edge moved with them -
-        // 112 pixels on `delivery` and 128 on `pipeline`, in each of two clean container
-        // runs of one unchanged tree (runs 42476315586 and 42476318547). The header is a
-        // full-width row, so its box holds still. The cost is on those two pages alone:
-        // their heading, and Delivery's window control, are inside that rectangle and in no
-        // baseline. Every other page's heading is compared as before. Neither phone page
-        // draws that stamp, so on those two rows the header mask matches nothing.
+        // 112 pixels on `delivery` in each of two clean container runs of one unchanged tree
+        // (runs 42476315586 and 42476318547). The header is a full-width row, so its box holds
+        // still. The cost is on that page alone: its heading and its window control are inside
+        // that rectangle and in no baseline. Every other page's heading is compared as before.
+        // No phone page draws that stamp, so on those rows the header mask matches nothing.
         //
         // The rail's Inbox entry is masked too. The mask covers the whole link and not only
         // the number's pill, for the reason the header above is: the pill's width can move

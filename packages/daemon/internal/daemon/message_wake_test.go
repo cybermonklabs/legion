@@ -85,14 +85,20 @@ func (r *priorityWakeRig) open() {
 }
 
 // seed records the next issue of the rig, a root of its own tree in implementing, and creates its
-// implementer's claim in state: suspended by its own exit for suspended, with no process for
-// queued and launching, and with a live one for every other. A wake's start finishes without
-// acting on a role the daemon suspended, so the exit is the suspension a wake brings back.
+// implementer's claim in state: with no process for queued and launching, and with a live one for
+// every other (seedRole).
 func (r *priorityWakeRig) seed(state supervise.ClaimState) supervise.Claim {
+	r.t.Helper()
+	return r.seedRole(state, claim.RoleImplementer)
+}
+
+// seedRole is seed of role's claim of the next issue: a queued claim keeps the session it ran in,
+// as the end of a session leaves it, and holds no process.
+func (r *priorityWakeRig) seedRole(state supervise.ClaimState, role claim.Role) supervise.Claim {
 	r.t.Helper()
 	r.issue++
 	issue := fmt.Sprintf("LEGION-%d", r.issue)
-	token := mustClaimToken(r.t, issue, claim.RoleImplementer)
+	token := mustClaimToken(r.t, issue, role)
 	putOutboxIssue(r.t, r.pool, r.records, record.Issue{Key: issue, Tree: issue, Project: "LEGION", Title: issue,
 		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Phase: phase.Implementing,
 		Generation: 1, Status: "in_progress", Rank: "U"})
@@ -100,11 +106,9 @@ func (r *priorityWakeRig) seed(state supervise.ClaimState) supervise.Claim {
 		r.t.Fatal(err)
 	}
 	c := liveClaim(r.issue, token, r.sup.deps.PluginContract)
-	c.Token, c.Project, c.Tree, c.Issue, c.Role = token, "legion", issue, issue, claim.RoleImplementer
+	c.Token, c.Project, c.Tree, c.Issue, c.Role = token, "legion", issue, issue, role
 	c.State, c.ServingGeneration = state, 1
-	if state == supervise.StateQueued {
-		c.Locator = nil
-	} else if state == supervise.StateQueued || state == supervise.StateLaunching {
+	if state == supervise.StateQueued || state == supervise.StateLaunching {
 		c.Locator = nil
 	}
 	if _, _, err := createPinnedForTest(r.t, r.sup, r.t.Context(), c, ""); err != nil {

@@ -40,10 +40,13 @@ bun_test(
         # Tests of shfmt fetch failure and daemon-go-job's NATS release fetch serve fixtures
         # from file:// URLs; they run the real fetch helper without reaching the network.
         "//.github/scripts:fetch_ci_tool",
+        "//.github/scripts:go_build_tags.py",
+        "//.github/scripts:go_name_lists.py",
         # daemon-go-job.test.ts reads the Postgres service's command, ci.yaml's service and
         # //bazel/postgres:server_pg_stat's arguments, and its fixture checkout copies the last.
         "//.github/scripts:postgres-service-settings.sh",
         "//:.github/workflows/ci.yaml",
+        "//bazel:bazel_patterns.py",
         "//bazel/postgres:all_files",
         "//docs/site:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",
@@ -307,7 +310,11 @@ exports_files(
 )
 
 exports_files(
-    ["daemon-go-job-run.sh"],
+    [
+        "daemon-go-job-envoy.py",
+        "daemon-go-job-run.sh",
+        "daemon-go-skip-report.jq",
+    ],
     visibility = ["//.github/scripts:__pkg__"],
 )
 

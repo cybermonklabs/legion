@@ -45,7 +45,7 @@ type previousRun struct {
 func putPreviousRun(t *testing.T, cfg config.Config, run previousRun) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}

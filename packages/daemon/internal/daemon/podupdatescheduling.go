@@ -230,6 +230,9 @@ func (s *supervision) runPodOperation(ctx context.Context, op podOperation, rewa
 	}
 }
 
+// settlePodUpdateAsks is the ask-only pass's work over claims: an ask of each live round-bearing
+// claim that is due one (askLivePodRound), holding the walk's turn. While the project release
+// holds the project it asks nothing, as the walk decides nothing (walkPodUpdates).
 func (s *supervision) settlePodUpdateAsks(ctx context.Context, claims []supervise.Claim) {
 	turn := s.podUpdateWalkTurn()
 	select {
@@ -238,6 +241,9 @@ func (s *supervision) settlePodUpdateAsks(ctx context.Context, claims []supervis
 	case turn <- struct{}{}:
 	}
 	defer func() { <-turn }()
+	if s.plan.release.held() {
+		return
+	}
 	issues, groups := s.supervisor.podUpdateGroups(claims)
 	for _, issue := range issues {
 		if ctx.Err() != nil {
@@ -333,6 +339,38 @@ func (s *supervision) podOperationEnd(issue string) (<-chan struct{}, bool) {
 	defer s.podUpdateActiveMu.Unlock()
 	end, active := s.podUpdateActive[issue]
 	return end, active
+}
+
+// awaitPodUpdates waits, for a project release that has set its mark (projectReleaser.Start), for
+// a pass of the scheduler that read the mark clear to end, and then for each operation registered
+// by then to end (podUpdateActive), or for ctx, the release's request, to end, and answers ctx's
+// error then. A pass reads the mark holding the walk's turn (walkPodUpdates, settlePodUpdateAsks),
+// and operations register only under that turn (beginPodOperations), so once this has taken the
+// turn every later pass reads the mark set and registers nothing, and the operations it reads
+// under the turn are every operation there will be. So no replacement record is written after
+// the release's settle has read the records of its pod, and no round ends as a replacement made
+// over a pod the release deleted. The turn also covers a controller's request that holds it, which
+// reads the mark there too (decideRequestedPodUpdate). It gives the turn back before it waits for
+// the operations, which take no turn.
+func (s *supervision) awaitPodUpdates(ctx context.Context) error {
+	turn := s.podUpdateWalkTurn()
+	select {
+	case turn <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	s.podUpdateActiveMu.Lock()
+	ends := slices.Collect(maps.Values(s.podUpdateActive))
+	s.podUpdateActiveMu.Unlock()
+	<-turn
+	for _, end := range ends {
+		select {
+		case <-end:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 // podOperationMarks answers, in one read, the issues with an operation in flight and the issues a

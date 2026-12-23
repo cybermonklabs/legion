@@ -584,7 +584,7 @@ func roundKeptMessage(issue, pod, reasons string, claims store.ClaimStates, work
 			"The project's controller can also ask for a round. "+
 			"Each round, the daemon's or the controller's, keeps the pod again while its read finds work that origin does not hold, or while the read fails. "+
 			"If a role of the issue starts or runs a turn, the daemon reads the workspace again before it releases a pod that no claim can use.",
-		fmt.Sprintf("To keep the work, have a role of %s push it to legion/%s. If no role of %s runs, start one in this pod, for example with `legion claims deliver`, which starts a role whose session ended, or `legion claims retry` for a failed or stopped one. "+
+		fmt.Sprintf("To keep the work, have a role of %s push it to legion/%s. If no role of %s runs in this pod, ask the project's controller with the `legion` tool's `escalate` to start one in this pod. "+
 			"You are told this once for this pod.", issue, issue, issue))
 }
 

@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // endedSession ends h's idle claim's session with the daemon's end (RequestEnd): the claim is
@@ -203,7 +204,7 @@ func TestARootsExitEndsItsSessionAndLeavesItQueued(t *testing.T) {
 		t.Fatalf("the root after its exit is %s with process %+v and session %q, want queued with its session kept",
 			got.State, got.Locator, got.Session)
 	}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	h.wantCalls("Stop", stops)
 	h.wantCalls("Release", releases+1)
 }

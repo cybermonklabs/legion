@@ -2324,7 +2324,10 @@ func assertTreeCloses(t *testing.T, pool *pgxpool.Pool, mark int64, closing []st
 			t.Fatalf("a tree_close row = %+v, want it to name the tree LEGION-208 and its linger at generation 1", request)
 		}
 	}
-	st, err := store.Open(t.Context(), pool.Config().ConnString())
+	// A test opens its store with testpg.OpenStore, as main's #9231 has every test store opened: a
+	// store.Open store's reservation fails with "tree lock: transaction has no held record with a
+	// project".
+	st, err := testpg.OpenStore(t.Context(), pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store over the test pool: %v", err)
 	}

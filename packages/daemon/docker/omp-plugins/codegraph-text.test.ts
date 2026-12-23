@@ -173,7 +173,8 @@ test("B — help documents all 14 actions without maintenance examples", async (
   for (const action of actions) {
     const rows = help.split("\n").filter((line) => line.startsWith(`| \`${action}\` |`));
     expect(rows, `help table rows for ${action}`).toHaveLength(1);
-    if (maintenance.includes(action)) includes(rows.join(""), "Legion only", `${action} help row`);
+    if (maintenance.includes(action))
+      includes(rows.join(""), "the launcher's warm-up only", `${action} help row`);
   }
 });
 

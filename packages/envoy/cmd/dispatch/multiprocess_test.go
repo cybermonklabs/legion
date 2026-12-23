@@ -5355,17 +5355,17 @@ const (
 	fleetBuildC2 = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
 )
 
-// fleetQuiet is how long a step that must announce nothing is watched: two passes of the
-// announcer (startup.Interval, five seconds) and a second more, so every live process has passed
-// at least once since the step and a pass that would announce has had its chance to.
-const fleetQuiet = 2*5*time.Second + time.Second
-
 // server.started goes out once each time every live process comes to serve one build, never per
 // process start: two processes stamped C1 put one envelope on the stream; B restarted on C1 puts
 // none; B replaced by a C2 binary while A still runs C1 is a roll halfway through and puts none;
 // A replaced by C2 completes it and puts one for C2. Each process's /healthz fleet_commit follows
-// the announcements, whichever build that process itself runs. Each announcement row the two
-// builds' own main wrote lists refs.TupleKinds, the relation kinds graph_edges' tuple arm renders.
+// the announcements, whichever build that process itself runs. Each announcement row stores the
+// tuple kinds and the event kinds and fields that the server passes to its announcer.
+//
+// Each process announces at the change of the registry's members that makes the fleet agree, and
+// each step is read after the pass it caused that would have announced: the new process's first
+// pass, after its registration, which sets its fleet_commit from null (waitForFleetCommit). The
+// announcements are then read once every one is published (requireFleetAnnounced).
 func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -5403,24 +5403,20 @@ func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 	}
 
 	a, b := start(c1), start(c1)
-	waitForAnnouncements(t, announced, fleetBuildC1)
 	waitForFleetCommit(t, fleetBuildC1, a, b)
+	requireFleetAnnounced(t, pair.database, announced, fleetBuildC1)
 
 	b = replace(b, "B", c1)
-	time.Sleep(fleetQuiet)
-	requireAnnouncements(t, announced(), fleetBuildC1)
+	waitForFleetCommit(t, fleetBuildC1, a, b)
+	requireFleetAnnounced(t, pair.database, announced, fleetBuildC1)
 
 	b = replace(b, "B", c2)
-	time.Sleep(fleetQuiet)
-	requireAnnouncements(t, announced(), fleetBuildC1)
 	waitForFleetCommit(t, fleetBuildC1, a, b)
+	requireFleetAnnounced(t, pair.database, announced, fleetBuildC1)
 
 	a = replace(a, "A", c2)
-	waitForAnnouncements(t, announced, fleetBuildC1, fleetBuildC2)
-	requireAnnouncedBuildLists(t, pair.database, fleetBuildC1, fleetBuildC2)
 	waitForFleetCommit(t, fleetBuildC2, a, b)
-	time.Sleep(fleetQuiet)
-	requireAnnouncements(t, announced(), fleetBuildC1, fleetBuildC2)
+	requireFleetAnnounced(t, pair.database, announced, fleetBuildC1, fleetBuildC2)
 }
 
 // requireAnnouncedBuildLists reads server_build_announcements in seq order and requires one row
@@ -5476,14 +5472,22 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 	}
 }
 
-// waitForAnnouncements waits up to thirty seconds for the stream to hold as many server.started
-// envelopes as commits names, then requires them to be those (requireAnnouncements).
-func waitForAnnouncements(t *testing.T, announced func() []contracts.Envelope, commits ...string) {
+// requireFleetAnnounced waits until server_build_announcements holds no unpublished row, then
+// requires its rows to be one per commit of commits, each with the build's lists
+// (requireAnnouncedBuildLists), and the stream to hold their envelopes and no other
+// (requireAnnouncements). A process's fleet_commit names an announcement once its insert has
+// committed, before the pass publishes it, so the stream is read once every row is published.
+func requireFleetAnnounced(t *testing.T, database *store.Store, announced func() []contracts.Envelope, commits ...string) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for len(announced()) < len(commits) && time.Now().Before(deadline) {
-		time.Sleep(200 * time.Millisecond)
-	}
+	testwait.Until(t, "every row of server_build_announcements to be published", func() (int, bool) {
+		var unpublished int
+		if err := database.Pool.QueryRow(context.Background(),
+			`select count(*) from server_build_announcements where published_at is null`).Scan(&unpublished); err != nil {
+			t.Fatalf("count the unpublished announcements: %v", err)
+		}
+		return unpublished, unpublished == 0
+	})
+	requireAnnouncedBuildLists(t, database, commits...)
 	requireAnnouncements(t, announced(), commits...)
 }
 
@@ -5506,13 +5510,13 @@ func requireAnnouncements(t *testing.T, got []contracts.Envelope, commits ...str
 	}
 }
 
-// waitForFleetCommit waits up to fleetQuiet for every one of processes to report want as its
-// /healthz fleet_commit: each refreshes it on its announcer's pass.
+// waitForFleetCommit waits for every one of processes to report want as its /healthz
+// fleet_commit. A process sets it at its announcer's first pass, after its registration, and again
+// at each pass a change of the registry's members or an announcement's insert wakes.
 func waitForFleetCommit(t *testing.T, want string, processes ...*dispatchProcess) {
 	t.Helper()
-	deadline := time.Now().Add(fleetQuiet)
 	for _, process := range processes {
-		for {
+		testwait.Until(t, fmt.Sprintf("%s to answer fleet_commit %s", process.url("/healthz"), want), func() (string, bool) {
 			response, err := http.Get(process.url("/healthz"))
 			if err != nil {
 				t.Fatalf("GET /healthz: %v", err)
@@ -5525,14 +5529,12 @@ func waitForFleetCommit(t *testing.T, want string, processes ...*dispatchProcess
 			if err != nil {
 				t.Fatalf("decode /healthz: %v", err)
 			}
-			if health.FleetCommit != nil && *health.FleetCommit == want {
-				break
+			fleet := "null"
+			if health.FleetCommit != nil {
+				fleet = *health.FleetCommit
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("/healthz fleet_commit = %v, want %s", health.FleetCommit, want)
-			}
-			time.Sleep(200 * time.Millisecond)
-		}
+			return fleet, fleet == want
+		})
 	}
 }
 

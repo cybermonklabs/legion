@@ -35,9 +35,17 @@ func (w *idleRigCheckWatch) ReleaseIssue(ctx context.Context, issue, tree string
 	return w.releaser.ReleaseIssue(ctx, issue, tree, authorize, writing)
 }
 
-func (w *idleRigCheckWatch) SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error)) error {
-	return w.suspender.SuspendIssue(ctx, issue, tree, authorize)
+func (w *idleRigCheckWatch) SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
+	settle ...func(context.Context, runtime.ActRead) error) error {
+	return w.suspender.SuspendIssue(ctx, issue, tree, authorize, settle...)
 }
+
+// The outbox reaches the watch's teardowns by a type assertion that answers no teardown, not an
+// error, for a runtime that does not implement them.
+var (
+	_ runtime.IssueSuspender = (*idleRigCheckWatch)(nil)
+	_ runtime.IssueReleaser  = (*idleRigCheckWatch)(nil)
+)
 
 func (w *idleRigCheckWatch) IssueSandbox(issue string) (string, bool) {
 	return w.pods.IssueSandbox(issue)

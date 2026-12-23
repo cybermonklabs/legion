@@ -32,13 +32,13 @@ func verifyingRoot() record.Issue {
 // production check. A next change of the issue (workflow.Engine.StartNextChange) can come before
 // that start runs: it raises the issue's generation and closes the check as not run. The outbox's
 // generation fence then ends the boot's start, and its look fence ends the look's start. Either
-// start still starts the claim, resumed by rule and with no task, where the boot would start it:
-// the issue is in the workflow and its tree runs (releaseStoppedInRun). The same start of a claim
-// the daemon suspended, and of a claim of a tree that does not run, finishes without acting, and
-// the claim stays as it was.
+// start still starts the claim, on the session it kept and with no task, where the boot would
+// start it: the issue is in the workflow and its tree runs (releaseStoppedInRun). The same start of
+// a claim whose session the daemon ended, and of a claim of a tree that does not run, finishes
+// without acting, and the claim stays as it was.
 //
-// The negative control is each fence finishing every start it ends: the claim stays suspended by
-// the project release, and every delivery for it waits for a start that never comes
+// The negative control is each fence finishing every start it ends: the claim stays queued with
+// the release's mark, and every delivery for it waits for a start that never comes
 // (bootStartComing).
 func TestAStartANextChangeEndsStillStartsTheClaimTheProjectReleaseStopped(t *testing.T) {
 	t.Parallel()

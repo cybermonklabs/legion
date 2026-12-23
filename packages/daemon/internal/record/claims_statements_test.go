@@ -133,8 +133,8 @@ var (
 	treeScan = func(rows int64) pgplan.Scan {
 		return pgplan.Scan{Index: "claims_tree", Key: []string{"tree"}, Rows: rows}
 	}
-	projectScan = func(rows int64) pgplan.Scan {
-		return pgplan.Scan{Index: "claims_project", Key: []string{"project"}, Rows: rows}
+	releaseStoppedScan = func(rows int64) pgplan.Scan {
+		return pgplan.Scan{Index: "claims_release_stopped", Key: []string{"project"}, Rows: rows}
 	}
 	architectScan = func(rows int64) pgplan.Scan {
 		return pgplan.Scan{Index: "claims_architect", Key: []string{"tree"}, Rows: rows}
@@ -390,7 +390,10 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 				_, err := s.HandedOffWithoutOpenOrMergedPullRequest(ctx, tx, "legion")
 				return err
 			}),
-		recordOne("internal/record Postgres.ProjectReleasedClaims 1", scansOf(projectScan(pgplan.FixtureLegion)), func(ctx context.Context, tx pgx.Tx) error {
+		// The boot's read of the claims the project release stopped takes over ones too, so it reads
+		// through claims_release_stopped, which holds the marked claims alone, and not by the project,
+		// whose claims of legion are most of the fixture. The fixture marks none, so it reads none.
+		recordOne("internal/record Postgres.ProjectReleasedClaims 1", scansOf(releaseStoppedScan(0)), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.ProjectReleasedClaims(ctx, tx, "legion")
 			return err
 		}),

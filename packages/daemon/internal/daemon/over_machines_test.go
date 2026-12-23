@@ -7,12 +7,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// openClaimsStore opens a claims store of the test's own over pool.
+// openClaimsStore opens a claims store of the test's own over pool, its pool naming the project
+// whose barrier its tree lifecycle takes (testpg.OpenStore), as the daemon's store does.
 func openClaimsStore(t *testing.T, pool *store.Pool) *store.Store {
 	t.Helper()
-	st, err := store.Open(context.Background(), pool.Config().ConnString())
+	st, err := testpg.OpenStore(context.Background(), pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}

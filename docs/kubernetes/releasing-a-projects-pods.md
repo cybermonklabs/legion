@@ -25,9 +25,10 @@ The release does five things, in this order:
 
 1. It sets a mark in the daemon's memory, and then records itself in the daemon's database.
    The mark comes first, before the record and before the release reads which claims it stops, and every role start reads the mark once more just before its role starts, so a start either sees the mark or is among the claims the release stops.
-   Once the mark is set, the release waits for an orphan sweep that began before the mark to end its orphan reconciliation, its stale-plugin refresh and its pod update rounds, before it records itself or reads, asks or deletes anything; every sweep after reads the mark and skips those three (`sweepOnce`, `packages/daemon/internal/daemon/daemon_reconciliation.go`).
+   Once the mark is set, the release waits for an orphan sweep that began before the mark to end its orphan reconciliation and its stale-plugin refresh, and every sweep after reads the mark and skips both (`sweepOnce`, `packages/daemon/internal/daemon/daemon_reconciliation.go`).
+   It also waits for a pass of the pod-update scheduler that began before the mark, and then for each replacement of an issue's pod and each finish of standing replacement records that pass or an earlier one started, before it records itself or reads, asks or deletes anything; every pass after reads the mark and opens, asks, finishes and replaces nothing (`awaitPodUpdates`, `packages/daemon/internal/daemon/podupdatescheduling.go`).
    So no pod update round writes the record of a replacement after the release has settled the records of the round's pod (step 4), and none ends as a replacement over a pod the release deleted, which would tell the issue's architect of a replacement that never took the pod.
-   A command stopped while the release waits for that sweep ends the wait: the daemon clears the mark again and records nothing, and every sweep after runs those three again.
+   A command stopped while the release waits ends the wait: the daemon clears the mark again and records nothing, and every sweep and scheduler pass after runs again.
 
    - A record that does not commit clears the mark again, and the command prints the daemon's refusal: so does one whose transaction finds that a pause committed after the first read of the pause, which the release answers `409 PROJECT_PAUSED` as above.
      The record's start is the moment of the write that commits, and the bound counts from that start.

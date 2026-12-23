@@ -548,6 +548,12 @@ func (r *outbox) architectComing(ctx context.Context, tree treeSnapshot, token c
 // it is coming. Nothing more is sent to such an architect, not even through the Envoy registration
 // its stopped session left behind: re-admission starts it with the tree's record rather than the
 // notices of its close.
+//
+// A claim the project release stopped (supervise.Claim.ProjectReleased) runs nothing too, but the
+// daemon's next boot may start it where its tree still runs it — the agent of an open retro after a
+// close, or a root architect that retro's finding wakes (workflow.OutOfWorkflowStartOf) — so it is
+// not stopped here: each caller asks bootStartComing of it, and reads it stopped only where no
+// such start is coming.
 func stoppedWithTree(lingers bool, held supervise.ClaimView) bool {
-	return lingers && (!holdsRole(held) || supervise.RunsNothingState(held.State))
+	return lingers && (!holdsRole(held) || supervise.RunsNothingState(held.State) && !held.ProjectReleased())
 }
