@@ -117,7 +117,7 @@ func TestAnEnsureOfAVersionOnlyAPendingPartitionCoversAttachesTheSameTableAgain(
 // so it holds no connection of its pool. Here a repeatable-read transaction older than any FINALIZE
 // stays open, eight stores at version 12 start on a pool of four connections, and a plain read on
 // that pool, once the stores have returned or hold every connection of it, answers at once. The
-// partition stays pending for the boot or the fill.
+// partition stays pending for envoy-dispatch migrate, a step-off boot or the fill.
 func TestAStoreAtAVersionOnlyAPendingPartitionCoversReturnsAtOnceHoldingNoConnection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

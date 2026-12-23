@@ -7,14 +7,15 @@ import "fmt"
 
 // ConnectionsPerProcess is the most connections one Dispatch server process opens to Postgres at
 // production's pool sizes, which every deployment runs: the shared pool's size, every purpose
-// pool's as the package that uses it declares it, the registry's own pool, the HNSW freeze's direct
-// connection and one connection per listener the process may hold at once. envoy-dispatch sums
+// pool's as the package that uses it declares it, the health probe's retirement allowance, the
+// registry's own pool, the HNSW freeze's direct connection and one connection per listener the
+// process may hold at once. envoy-dispatch sums
 // them where it declares its pools (cmd/dispatch's connectionsPerProcess), and this package may be
 // imported by no package of the server, so this is that sum written out:
 // TestDeclaredPurposePoolsSumToConnectionsPerProcess (cmd/dispatch) holds the two equal, so a pool
 // raised there fails until this is raised with it. A test process given a connection budget opens
 // at most that budget instead (store.NewBudget).
-const ConnectionsPerProcess = 129
+const ConnectionsPerProcess = 130
 
 // ConnectionsPerTestProcess is the most connections one Dispatch process a test starts opens at
 // production's pool sizes: ConnectionsPerProcess and the test hooks' listener
@@ -22,13 +23,13 @@ const ConnectionsPerProcess = 129
 // holds. For a process started without the hooks it is one more than it opens, an upper bound. It
 // is the smallest connection budget that keeps production's sizes (store.NewBudget). cmd/dispatch's
 // TestDeclaredPurposePoolsSumToConnectionsPerProcess holds it to the server's own count.
-const ConnectionsPerTestProcess = 130
+const ConnectionsPerTestProcess = 131
 
 // MinBudget is the fewest connections a test process can be given (DISPATCH_TEST_POOL_BUDGET):
 // every pool a budget scales at its floor (store.Purpose.MinSize), beside the connections no
 // budget scales, the test hooks' listener included. cmd/dispatch's minBudget computes it from the
 // pools' declarations, and TestDeclaredPurposePoolsSumToConnectionsPerProcess holds the two equal.
-const MinBudget = 23
+const MinBudget = 24
 
 // MaxProcessesAtOnce is the most Dispatch server processes one test binary runs at once against
 // one Postgres. The count is the binary's, not one test's: parallel root tests in the binary share
@@ -45,7 +46,7 @@ const MinBudget = 23
 // since FewestProcesses is this number.
 //
 // The server cost is connections: 8 x ConnectionsPerTestProcess + SuiteHeadroom + 3
-// reserved = 1063 at this writing (FullSizeServerConnections plus the reserve), below the ceiling
+// reserved = 1071 at this writing (FullSizeServerConnections plus the reserve), below the ceiling
 // of 1255 every CI Postgres service allows (.github/scripts/postgres-service-settings.sh).
 //
 // A test that comes to need more than MaxProcessesAtOnce is refused by name, and

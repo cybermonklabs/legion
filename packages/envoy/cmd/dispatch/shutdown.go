@@ -81,8 +81,8 @@ const documentShutdownReserve = 5 * time.Second
 // api.Register takes), which is cancelled before shutdown starts.
 const httpDrainBeforeDocuments = stopGrace - shutdownExitReserve - documentShutdownTimeout
 
-// silentProbes is how many health probes (store.HealthyOn on the health pool, each within
-// silenceBounds.probeTimeout: store.HealthProbeTimeout's two seconds, or a test process's shorter
+// silentProbes is how many health probes (healthProbe.SchemaVersionOn, each within
+// silenceBounds.probeTimeout: healthProbeTimeout's two seconds, or a test process's shorter
 // bound) in a row must fail, with no connection of the shared, document-rooms or room-appends pool
 // taken back meanwhile, before Dispatch counts the database as having stopped answering. A probe
 // that answers, or a connection taken back while it ran, starts the count again: a slow database
@@ -97,17 +97,18 @@ const drainPollInterval = 250 * time.Millisecond
 
 // silenceBounds time the health probes by which waitUntilIdle and closePool learn that the
 // database has stopped answering (silence): probeTimeout bounds each probe, pause is the wait
-// between two, and clock is what both run on, with the store's own bound on each probe beneath
-// them (store.HealthyOn arms it on the same clock). shutdownProbes builds it, every field
-// named, for every process: a deployment's is store.HealthProbeTimeout and drainPollInterval on
-// the wall clock, and a test process's (bootConfig.ShutdownProbe) a shorter probe and pause on the
-// wall clock, since a test whose database stops answering waits silentProbes probes out before the
-// process exits. A probeTimeout can only shorten a probe: HealthyOn derives the store's deadline
-// from the context it is handed, so a probe under a shorter context ends sooner, and none waits
-// past the store's own bound. Two tests set another clock, each handing production's probe and
-// pause on a clocktest.Fake and moving the fake through them: closePool's row hands them to
-// closePool (TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering), and the stop
-// with the database unanswering hands them to shutdown, on the fake its other waits run on
+// between two, and clock is what both run on, with the health probe's own bound on each probe
+// beneath them (healthProbe.SchemaVersionOn arms it on the same clock). shutdownProbes builds it,
+// every field named, for every process: a deployment's is healthProbeTimeout and
+// drainPollInterval on the wall clock, and a test process's (bootConfig.ShutdownProbe) a shorter
+// probe and pause on the wall clock, since a test whose database stops answering waits
+// silentProbes probes out before the process exits. A probeTimeout can only shorten a probe:
+// SchemaVersionOn derives the probe's deadline from the context it is handed, so a probe under a
+// shorter context ends sooner, and none waits past the probe's own bound. Two tests set another
+// clock, each handing production's probe and pause on a clocktest.Fake and moving the fake through
+// them: closePool's row hands them to closePool
+// (TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering), and the stop with the
+// database unanswering hands them to shutdown, on the fake its other waits run on
 // (TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget).
 type silenceBounds struct {
 	clock               clock.Clock
@@ -116,14 +117,14 @@ type silenceBounds struct {
 
 // shutdownProbes is the silenceBounds a process's shutdown probes with, from its
 // bootConfig.ShutdownProbe, on the wall clock. Zero, as every deployment leaves it, is
-// production's, named here: each probe within store.HealthProbeTimeout and drainPollInterval
+// production's, named here: each probe within healthProbeTimeout and drainPollInterval
 // between two. A test process's probe bounds each probe, and is never longer than
-// store.HealthProbeTimeout (resolveBootConfig refuses a longer one); the pause between two keeps
-// drainPollInterval's ratio to the store's two-second probe, an eighth, and is never longer than
-// drainPollInterval, so the setting can only shorten the wait.
+// healthProbeTimeout (resolveBootConfig refuses a longer one); the pause between two keeps
+// drainPollInterval's ratio to the health probe's two-second bound, an eighth, and is never longer
+// than drainPollInterval, so the setting can only shorten the wait.
 func shutdownProbes(probe time.Duration) silenceBounds {
 	if probe <= 0 {
-		return silenceBounds{clock: clock.Real(), probeTimeout: store.HealthProbeTimeout, pause: drainPollInterval}
+		return silenceBounds{clock: clock.Real(), probeTimeout: healthProbeTimeout, pause: drainPollInterval}
 	}
 	return silenceBounds{clock: clock.Real(), probeTimeout: probe, pause: min(probe/8, drainPollInterval)}
 }
@@ -139,7 +140,7 @@ type processPools struct {
 	features    []*store.PurposePool
 	githubLanes *ratelimit.GraphQLLanes
 	leases      *store.LeaseCallers
-	health      *store.PurposePool
+	health      *healthProbe
 }
 
 // use is the ConnectionUse of the shared pool and the document service's two room pools
@@ -159,22 +160,8 @@ func (p processPools) use() store.ConnectionUse {
 // included.
 var processStarted = time.Now()
 
-// serveUntilStopped serves on listener until ctx ends, then stops Dispatch (shutdown, with
-// httpDrain as its drain before the document service and probes timing the health probes that
-// learn whether the database has stopped answering), deregistering it once HTTP has drained. It
-// logs the address listener is bound to, whether main bound it or inherited it
-// (DISPATCH_LISTEN_FD), so the line names the port a kernel chose, and the milliseconds since the
-// process started (processStarted). Two things end
-// serving before the signal does, each logged at ERROR and returned once shutdown has run, so main
-// exits 1 and a supervisor never reads either as a clean stop: serving failed, or the registry
-// refused to count this process as live again beside a live process whose signing keys it does not
-// share (lost, processes.Registration.Lost). Either cancels ctx, so the stop is the one a signal
-// makes: the listener closes at once, the requests in flight are answered, the intakes stop, and
-// the registry's row is deleted. The exit deadline bounds agent-stream subscription joins and
-// queued-message publishes, and lets the lease pool stop waiting for leases held by cancelled
-// passes (store.LeaseCallers.ArmExit). It is returned to main to bound the CI verify watch's end.
-func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, listener net.Listener,
-	pools processPools, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds) (time.Time, error) {
+// startServing starts the process's one HTTP server. A serve failure cancels boot or serving.
+func startServing(cancel context.CancelFunc, server *http.Server, listener net.Listener) <-chan error {
 	serveErr := make(chan error, 1)
 	// Per-process worker.
 	go func() {
@@ -185,6 +172,17 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 			cancel()
 		}
 	}()
+	return serveErr
+}
+
+// serveUntilStopped waits for a signal, a serve failure or a registry refusal and drains HTTP
+// before deregistering, with probes timing the health probes that learn whether the database has
+// stopped answering. Both boot modes pass the error channel of the server they already started.
+// The exit deadline bounds agent-stream subscription joins and queued-message publishes, and lets
+// the lease pool stop waiting for leases held by cancelled passes (store.LeaseCallers.ArmExit). It
+// is returned to main to bound the CI verify watch's end.
+func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, serveErr <-chan error,
+	pools processPools, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds) (time.Time, error) {
 	var refused error
 	select {
 	case <-ctx.Done():
@@ -250,7 +248,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 // passes still in their callbacks, without releasing their advisory locks
 // (store.LeaseCallers.Close). A database that has stopped answering
 // (silentProbes health probes in a row, each bounded, paused between and timed by probes,
-// shutdownProbes': in a deployment store.HealthProbeTimeout and drainPollInterval on the wall
+// shutdownProbes': in a deployment healthProbeTimeout and drainPollInterval on the wall
 // clock) holds its connections forever, so Dispatch exits without them and the database rolls
 // back whatever they held open. Dispatch deregisters nothing then, since the delete would wait on
 // that database too, and its row's heartbeat stops with the process
@@ -393,14 +391,14 @@ type silence struct {
 // answering, logging that Dispatch exits without the connections still in use when it has. before
 // is the pools' ConnectionUse read before the wait this probe ends, so a connection taken back
 // during that wait or the probe starts the count again, as an answered probe does. The probe runs
-// within s.bounds.probeTimeout on s.bounds.clock, and store.HealthyOn arms the store's own bound on
-// that clock beneath it: on the wall clock at store.HealthProbeTimeout, a deployment's, the two
-// end together, and a test process's shorter bound ends the probe sooner. On a clocktest.Fake the
-// probe ends where the test moves the fake, and no bound on the wall clock runs beneath it.
+// within s.bounds.probeTimeout on s.bounds.clock, and healthProbe.SchemaVersionOn arms the probe's
+// own bound on that clock beneath it: on the wall clock at healthProbeTimeout, a deployment's, the
+// two end together, and a test process's shorter bound ends the probe sooner. On a clocktest.Fake
+// the probe ends where the test moves the fake, and no bound on the wall clock runs beneath it.
 func (s *silence) probe(pools processPools, before store.ConnectionUse) bool {
 	probing, cancel := s.bounds.clock.WithTimeout(context.Background(), s.bounds.probeTimeout)
 	defer cancel()
-	_, err := store.HealthyOn(probing, pools.health, s.bounds.clock)
+	_, err := pools.health.SchemaVersionOn(probing, s.bounds.clock)
 	after := pools.use()
 	if err == nil || after.Returned > before.Returned {
 		s.failed = 0

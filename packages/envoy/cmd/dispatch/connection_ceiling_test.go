@@ -277,8 +277,9 @@ func serverInt(t *testing.T, conn *pgx.Conn, name string) int {
 }
 
 // A serving process's connections are the Sizes the Purposes of the pools it opens declare, beside
-// the registry's pool, the HNSW freeze's connection and the connections the listener pool dials and
-// hands off (listenerConnections); the listener pool holds none of its own, so its Size is no term.
+// the health probe's retirement allowance (healthRetirementAllowance), the registry's pool, the HNSW
+// freeze's connection and the connections the listener pool dials and hands off
+// (listenerConnections); the listener pool holds none of its own, so its Size is no term.
 // This test sums the pools it lists from the declarations of the packages that use them and holds
 // that sum, and the server's own (connectionsPerProcess), to the counts testlimits states for the
 // test suites and envoy-infra, which no package of the server may import: the connections one
@@ -293,7 +294,7 @@ func TestDeclaredPurposePoolsSumToConnectionsPerProcess(t *testing.T) {
 	for _, pool := range budgetedPools {
 		counted[pool.Name]++
 	}
-	declared := processes.RegistryPoolSize + hnswfreeze.Connections + listenerConnections + int(healthPurpose.Size)
+	declared := processes.RegistryPoolSize + hnswfreeze.Connections + listenerConnections + int(healthPurpose.Size) + healthRetirementAllowance
 	for _, purpose := range []store.Purpose{
 		store.SharedPurpose, docs.RoomsPurpose, docs.RoomAppendsPurpose, docs.CompactionPurpose, leasePurpose,
 		outbox.PoolPurpose, texttreefill.PoolPurpose, events.HorizonPurpose,
@@ -305,7 +306,7 @@ func TestDeclaredPurposePoolsSumToConnectionsPerProcess(t *testing.T) {
 		declared += int(purpose.Size)
 	}
 	if declared != testlimits.ConnectionsPerProcess {
-		t.Errorf("the pools the server opens, as their users declare them, with the registry's, the HNSW freeze's and the listeners' connections, sum to %d, and testlimits.ConnectionsPerProcess states %d: raise the one with the other", declared, testlimits.ConnectionsPerProcess)
+		t.Errorf("the pools the server opens, as their users declare them, with the health retirement allowance and the registry's, the HNSW freeze's and the listeners' connections, sum to %d, and testlimits.ConnectionsPerProcess states %d: raise the one with the other", declared, testlimits.ConnectionsPerProcess)
 	}
 	if got := connectionsPerProcess(); got != testlimits.ConnectionsPerProcess {
 		t.Errorf("the server's pools and listeners sum to %d connections (connectionsPerProcess) and testlimits.ConnectionsPerProcess states %d", got, testlimits.ConnectionsPerProcess)
@@ -316,7 +317,7 @@ func TestDeclaredPurposePoolsSumToConnectionsPerProcess(t *testing.T) {
 	if got := minBudget(); got != testlimits.MinBudget {
 		t.Errorf("every budgeted pool at its floor beside the unbudgeted connections is %d (minBudget) and testlimits.MinBudget states %d", got, testlimits.MinBudget)
 	}
-	if connectionsPerProcess() != 129 {
-		t.Errorf("connectionsPerProcess() = %d, want 129: a change of the server's connection count is checked against the database's max_connections and the deployments' rolls (store.SharedPoolSize), then written here", connectionsPerProcess())
+	if connectionsPerProcess() != 130 {
+		t.Errorf("connectionsPerProcess() = %d, want 130: a change of the server's connection count is checked against the database's max_connections and the deployments' rolls (store.SharedPoolSize), then written here", connectionsPerProcess())
 	}
 }

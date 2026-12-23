@@ -224,26 +224,26 @@ func versionColumnType(t *testing.T, store *Store) string {
 // that statement's result type: an uncast read fails once on every such connection with "cached
 // plan must not change result type", which is a /healthz failure on every running process that a
 // deploy's first boot of this change widens under.
-func TestHealthyAnswersAcrossTheWideningOfTheVersionColumn(t *testing.T) {
+func TestTheHealthProbesReadAnswersAcrossTheWideningOfTheVersionColumn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	databaseFromBeforeTheWidening(t, store)
 	health := NewPurposePool(store.Pool, testHealthPurpose)
 	t.Cleanup(health.Close)
-	if got, err := Healthy(ctx, health); err != nil || got != int(oooVersion(t, oooNumbered)) {
-		t.Fatalf("Healthy before the widening = %d, %v; want %d", got, err, oooVersion(t, oooNumbered))
+	if got, err := readSchemaVersionOn(ctx, health); err != nil || got != int(oooVersion(t, oooNumbered)) {
+		t.Fatalf("SchemaVersion before the widening = %d, %v; want %d", got, err, oooVersion(t, oooNumbered))
 	}
 
 	if err := store.migrate(ctx, oooSet(oooNumbered, oooT1)); err != nil {
 		t.Fatalf("migrate a database whose version column is an integer: %v", err)
 	}
-	got, err := Healthy(ctx, health)
+	got, err := readSchemaVersionOn(ctx, health)
 	if err != nil {
-		t.Fatalf("Healthy after the widening: %v", err)
+		t.Fatalf("SchemaVersion after the widening: %v", err)
 	}
 	if want := int(oooVersion(t, oooT1)); got != want {
-		t.Errorf("Healthy after the widening = %d, want %d", got, want)
+		t.Errorf("SchemaVersion after the widening = %d, want %d", got, want)
 	}
 }
 

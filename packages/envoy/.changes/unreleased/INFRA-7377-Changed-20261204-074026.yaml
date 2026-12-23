@@ -12,16 +12,19 @@ body: |-
   followers, comments, messages, their delivery attempts and documents gain a typed history of
   their entity (`issues_history` and eleven more tables), which a trigger on the event log writes
   in each event's own transaction. A background fill, which the server starts at boot and waits
-  for none of, writes the rows of the events before the trigger, one range of event ids at a time
-  across the fleet, recorded in a progress row of its own (`issues_history_fill` and eleven
-  more). Until an entity's fill is done its reads at a past time keep the payload derivation they
-  read before; once it is, the process reads the history, so a read at a past time answers what
-  it answered before at every point of the fill. Each purpose pool (the document rooms', their
-  appends', the compaction's, the event horizon's, the events outbox's, the display tree fill's,
-  the two GitHub GraphQL lanes', the health probe's, the lease pool and the listener pool) is now
-  declared by the package that uses it, outside `store`, and closed by its owner; a server
-  process opens at most 129 connections to Postgres, summed in `cmd/dispatch`
-  (`connectionsPerProcess`), which a test holds equal to `testlimits.ConnectionsPerProcess`.
+  for none of, with `DISPATCH_MIGRATE_STEP` on as with it off, and which neither
+  `envoy-dispatch migrate` nor `/readyz` waits for, writes the rows of the events before the
+  trigger, one range of event ids at a time across the fleet, recorded in a progress row of its
+  own (`issues_history_fill` and eleven more). Until an entity's fill is done its reads at a past
+  time keep the payload derivation they read before; once it is, the process reads the history,
+  so a read at a past time answers what it answered before at every point of the fill. Each
+  purpose pool (the document rooms', their appends', the compaction's, the event horizon's, the
+  events outbox's, the display tree fill's, the two GitHub GraphQL lanes', the health probe's,
+  the lease pool and the listener pool) is now declared by the package that uses it, outside
+  `store`, and closed by its owner; the health probe's retirement of a failed connection moves
+  with its pool to `cmd/dispatch`. A server process opens at most 130 connections to Postgres,
+  summed in `cmd/dispatch` (`connectionsPerProcess`), which a test holds equal to
+  `testlimits.ConnectionsPerProcess`.
 time: 2026-12-04T07:40:26Z
 custom:
   Issue: INFRA-7377

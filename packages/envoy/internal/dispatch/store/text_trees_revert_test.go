@@ -189,7 +189,8 @@ func TestTheFirstLockOfARevertsForwardMigrationTakesEachTableItLocks(t *testing.
 // A revert's forward migration ran, and then a process of this build boots - a pod recreated during
 // the revert's roll, or a rollback of the revert. Its migrations run nothing, the three versions
 // being recorded, so text_trees stays the plain table the revert serves, and its boot's check
-// refuses that state, naming it and printing the command that lets a boot partition the table again.
+// refuses that state, naming it and printing the command after which this build's next migrations
+// partition the table again.
 // The revert build, booting again, still stores at a version no partition would cover.
 func TestABootOfThisBuildAfterARevertRefusesAndLeavesTheRevertServing(t *testing.T) {
 	t.Parallel()

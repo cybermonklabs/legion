@@ -285,7 +285,7 @@ func TestResolveBootConfigReadsTheDomainSignIn(t *testing.T) {
 func TestResolveBootConfigRefusesAPartialSignIn(t *testing.T) {
 	t.Parallel()
 	_, err := resolveBootConfig(envGetter(signInEnvironment(map[string]string{"DISPATCH_SIGNIN_GROUP": ""})))
-	if want := "Google sign-in needs DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET and one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN: DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET set, DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN missing"; err == nil || err.Error() != want {
+	if want := "the Google sign-in needs DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET and one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN: DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET set, DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN missing"; err == nil || err.Error() != want {
 		t.Fatalf("sign-in with neither a group nor a domain: err = %v, want %q", err, want)
 	}
 }
@@ -295,7 +295,7 @@ func TestResolveBootConfigRefusesAPartialSignIn(t *testing.T) {
 // malformed domain, a group under Google's issuer.
 func TestResolveBootConfigRefusesSignInSettingsItCannotUse(t *testing.T) {
 	t.Parallel()
-	const lead = "Google sign-in needs DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET and one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN: "
+	const lead = "the Google sign-in needs DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET and one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN: "
 	const both = "DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN are both set; set one: a Cognito pool's group, or a Google Workspace domain"
 	noSignIn := map[string]string{"DATABASE_URL": "postgres://dispatch", "DISPATCH_AGENT_TOKEN": "agent-token"}
 	issuerUserinfo := "madeUpIssuerUser0123:madeUpIssuerSecret0123" + "@"
@@ -401,13 +401,6 @@ func TestResolveBootConfigRefusesRemovedSettings(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("%s set: err = %v, want it to name %q", name, err, want)
 			}
-		}
-	}
-	// The status-scope switch is refused at either value it took, so neither on nor off boots.
-	for _, value := range []string{"on", "off"} {
-		_, err := resolveBootConfig(envGetter(signInEnvironment(map[string]string{"DISPATCH_LEGION_STATUS_SCOPE": value})))
-		if err == nil || !strings.Contains(err.Error(), "DISPATCH_LEGION_STATUS_SCOPE is no longer read and must be unset") {
-			t.Errorf("DISPATCH_LEGION_STATUS_SCOPE=%s: err = %v, want a refusal naming it as removed", value, err)
 		}
 	}
 }
@@ -668,8 +661,12 @@ func TestDispatchsURLRefusalsPrintNoCredential(t *testing.T) {
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 		"ENVOY_URL":                        "dispatch:" + secret + at + "envoy.invalid:9020",
 	}))
-	_, embedErr := resolveAzureEmbedder(envGetter(map[string]string{"DISPATCH_AZURE_EMBED_ENDPOINT": "embed:" + secret + at + "resource.openai.azure.com/models"}))
-	_, chatErr := resolveWritingSettings(envGetter(anthropicGroup(commandBarModel, map[string]string{commandBarModel + "ENDPOINT": "chat:" + secret + at + "chat.example/v1"})), false)
+	embedProblems := settingProblems{firstOnly: true}
+	collectAzureEmbedder(envGetter(map[string]string{"DISPATCH_AZURE_EMBED_ENDPOINT": "embed:" + secret + at + "resource.openai.azure.com/models"}), &embedProblems)
+	embedErr := embedProblems.first()
+	chatProblems := settingProblems{firstOnly: true}
+	resolveWritingSettings(envGetter(anthropicGroup(commandBarModel, map[string]string{commandBarModel + "ENDPOINT": "chat:" + secret + at + "chat.example/v1"})), false, &chatProblems)
+	chatErr := chatProblems.first()
 	for setting, err := range map[string]error{"ENVOY_URL=": envoyErr, "DISPATCH_AZURE_EMBED_ENDPOINT=": embedErr, commandBarModel + "ENDPOINT=": chatErr} {
 		if err == nil || !strings.Contains(err.Error(), setting) {
 			t.Errorf("the refusal = %v, want one naming %s", err, setting)
@@ -988,7 +985,7 @@ func TestResolveBootConfigRequiresBothOIDCVariables(t *testing.T) {
 
 func TestDispatchHandlerReportsDisabledNATS(t *testing.T) {
 	t.Parallel()
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), nil, nil, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 
@@ -1010,7 +1007,7 @@ func TestDispatchHandlerReportsDisabledNATS(t *testing.T) {
 func TestDispatchHandlerReportsDisconnectedNATS(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), healthPoolOf(t, database), clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: &bus.Client{}, presence: newStreamPresence(streamUnknown)}, nil, nil, "", nil, nil, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, healthProbeOf(t, database), nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: &bus.Client{}, presence: newStreamPresence(streamUnknown)}, nil, nil, "", nil, nil, issuers{}, nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 
@@ -1050,12 +1047,12 @@ func TestHealthzNamesAMissingStream(t *testing.T) {
 				client = &bus.Client{}
 			}
 			for _, db := range []struct {
-				health *store.PurposePool
+				health *healthProbe
 				status int
 				ok     string
-			}{{healthPoolOf(t, database), http.StatusOK, "true"}, {nil, http.StatusServiceUnavailable, "false"}} {
+			}{{healthProbeOf(t, database), http.StatusOK, "true"}, {nil, http.StatusServiceUnavailable, "false"}} {
 				response := httptest.NewRecorder()
-				handler := dispatchHandler(http.NewServeMux(), metrics.New(), db.health, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: row.presence}, nil, nil, "", nil, nil, issuers{}, nil)
+				handler := dispatchHandler(http.NewServeMux(), metrics.New(), nil, db.health, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: row.presence}, nil, nil, "", nil, nil, issuers{}, nil)
 				handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 				var body map[string]json.RawMessage
 				if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
@@ -1124,7 +1121,7 @@ func TestDispatchHandlerLivezAnswersWithoutDependencies(t *testing.T) {
 		t.Errorf("the router served %s %s", r.Method, r.URL.Path)
 	})
 	response := httptest.NewRecorder()
-	dispatchHandler(router, metrics.New(), nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/livez", nil))
+	dispatchHandler(router, metrics.New(), nil, nil, nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/livez", nil))
 	if response.Code != http.StatusNoContent {
 		t.Fatalf("GET /livez status = %d, want %d", response.Code, http.StatusNoContent)
 	}
@@ -1147,7 +1144,7 @@ func TestDispatchHandlerServesMetrics(t *testing.T) {
 	failures.Inc([2]string{"reason", "denied"})
 
 	response := httptest.NewRecorder()
-	dispatchHandler(router, registry, nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	dispatchHandler(router, registry, nil, nil, nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /metrics status = %d, want %d", response.Code, http.StatusOK)
 	}
@@ -1169,7 +1166,7 @@ func TestDispatchHandlerReportsTheFileStore(t *testing.T) {
 	probe := func(store files.Store) (int, map[string]any) {
 		t.Helper()
 		response := httptest.NewRecorder()
-		dispatchHandler(http.NewServeMux(), metrics.New(), healthPoolOf(t, database), clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, store, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		dispatchHandler(http.NewServeMux(), metrics.New(), database, healthProbeOf(t, database), nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, store, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		var health map[string]any
 		if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
 			t.Fatalf("decode health response: %v", err)
@@ -1200,7 +1197,7 @@ func TestDispatchHandlerReportsEachIssuersDiscovery(t *testing.T) {
 	probe := func(configured issuers) (int, map[string]any) {
 		t.Helper()
 		response := httptest.NewRecorder()
-		dispatchHandler(http.NewServeMux(), metrics.New(), healthPoolOf(t, database), clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, configured, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		dispatchHandler(http.NewServeMux(), metrics.New(), database, healthProbeOf(t, database), nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, configured, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		var health map[string]any
 		if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
 			t.Fatalf("decode health response: %v", err)
@@ -1240,7 +1237,7 @@ func TestHealthzReportsTheBuildCommitAndTheAppliedSchemaVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	const commit = "0123456789abcdef0123456789abcdef01234567"
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), healthPoolOf(t, database), clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, commit, nil, nil, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, healthProbeOf(t, database), nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, commit, nil, nil, issuers{}, nil)
 	probe := func() map[string]any {
 		t.Helper()
 		response := httptest.NewRecorder()
@@ -1279,7 +1276,7 @@ func TestHealthzReportsTheBuildCommitAndTheAppliedSchemaVersion(t *testing.T) {
 func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 	t.Parallel()
 	response := httptest.NewRecorder()
-	dispatchHandler(http.NewServeMux(), metrics.New(), nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	dispatchHandler(http.NewServeMux(), metrics.New(), nil, nil, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	var health map[string]any
 	if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
 		t.Fatalf("decode health response: %v", err)
@@ -1385,16 +1382,16 @@ type gitHubReadsHealth struct {
 	GitHub json.RawMessage `json:"github"`
 }
 
-// probeGitHubReads answers one /healthz from database's health pool (healthPoolOf) and reads,
+// probeGitHubReads answers one /healthz from database's health pool (healthProbeOf) and reads,
 // returning its status and body. A nil database is a process with none, and so no health pool.
 func probeGitHubReads(t *testing.T, database *store.Store, reads *gitHubReads) (int, gitHubReadsHealth) {
 	t.Helper()
-	var pool *store.PurposePool
+	var pool *healthProbe
 	if database != nil {
-		pool = healthPoolOf(t, database)
+		pool = healthProbeOf(t, database)
 	}
 	response := httptest.NewRecorder()
-	dispatchHandler(http.NewServeMux(), metrics.New(), pool, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, reads).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	dispatchHandler(http.NewServeMux(), metrics.New(), database, pool, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, reads).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	var health gitHubReadsHealth
 	if err := json.Unmarshal(response.Body.Bytes(), &health); err != nil {
 		t.Fatalf("decode health response %s: %v", response.Body.String(), err)
@@ -1476,7 +1473,7 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 		go func() { publisher.Run(ctx); close(done) }()
 		stop := func() { cancel(); <-done }
 		t.Cleanup(stop)
-		return &process{outbox: publisher, handler: dispatchHandler(http.NewServeMux(), metrics.New(), healthPoolOf(t, database), clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: newStreamPresence(streamUnknown)}, publisher, nil, "", nil, nil, issuers{}, nil), stop: stop}
+		return &process{outbox: publisher, handler: dispatchHandler(http.NewServeMux(), metrics.New(), database, healthProbeOf(t, database), nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: newStreamPresence(streamUnknown)}, publisher, nil, "", nil, nil, issuers{}, nil), stop: stop}
 	}
 	probe := func(p *process) bool {
 		t.Helper()
@@ -1529,18 +1526,18 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 func TestHealthzReportsThatWritesTakeIdempotencyKeys(t *testing.T) {
 	t.Parallel()
 	// A closed health pool is the probe of a process whose shutdown closed its pools.
-	closed := healthPoolOf(t, storetest.Open(t))
+	closed := healthProbeOf(t, storetest.Open(t))
 	closed.Close()
 	for name, probe := range map[string]struct {
-		health *store.PurposePool
+		health *healthProbe
 		status int
 	}{
-		"a database":        {healthPoolOf(t, storetest.Open(t)), http.StatusOK},
+		"a database":        {healthProbeOf(t, storetest.Open(t)), http.StatusOK},
 		"a closed database": {closed, http.StatusServiceUnavailable},
 		"no database":       {nil, http.StatusServiceUnavailable},
 	} {
 		response := httptest.NewRecorder()
-		dispatchHandler(http.NewServeMux(), metrics.New(), probe.health, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		dispatchHandler(http.NewServeMux(), metrics.New(), nil, probe.health, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		if response.Code != probe.status {
 			t.Errorf("healthz with %s: status %d, want %d", name, response.Code, probe.status)
 		}
@@ -1581,8 +1578,8 @@ func highestMigrationFile(t *testing.T) int {
 // is cancelled. The probe therefore takes its connection from a pool of its own, and the short
 // client timeout here is what tells a queued probe from an answered one. The shared pool here
 // holds four connections: the property holds at any size, and holding all of production's
-// sixty-four while the other packages' tests share the server would push a default Postgres
-// past its hundred.
+// shared pool (store's sharedPoolSize) while the other packages' tests share the server would
+// push a default Postgres past its hundred.
 func TestHealthzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1602,7 +1599,7 @@ func TestHealthzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 		defer connection.Release()
 	}
 
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), healthPoolOf(t, database), clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, healthProbeOf(t, database), nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
 	defer server.Close()
 	client := &http.Client{Timeout: 3 * time.Second}
 	started := time.Now()
@@ -1624,7 +1621,7 @@ func TestHealthzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 // packets dropped, nothing refused and nothing reset, which is what a security-group change, an
 // availability-zone partition, or an endpoint that accepts and then stalls looks like to the
 // client. A stopped container cannot produce it - its port refuses instantly - so the probe's
-// own wait only shows here. Without store.HealthProbeTimeout that wait is two minutes on a
+// own wait only shows here. Without healthProbeTimeout that wait is two minutes on a
 // cold dial, which pgxpool floors it at, and unbounded once the connection is up, because an
 // http.Server request context carries no deadline: either way the probe does not answer, and
 // three polls that never answer replace the task and cancel every in-flight request of every
@@ -1634,7 +1631,7 @@ func TestHealthzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 // The health pool opens on the first probe, so black-holing the link before that probe leaves
 // nothing to race: the connection this test hangs on is dialled after the outage begins. That
 // makes this the cold case; the warm one, which production actually runs, is the unbounded one,
-// and TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound measures it: a
+// and TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtItsOwnBound measures it: a
 // probe over a health connection already open, to a database that then stops answering.
 //
 //nolint:paralleltest // it holds a step to a wall-clock bound load could break (the client's 5 s timeout around a 2 s unanswered probe).
@@ -1657,9 +1654,9 @@ func TestHealthzAnswersWhilePostgresStopsAnswering(t *testing.T) {
 		database.Pool.Close()
 	})
 
-	// The zero clock.Deadline keeps the probe's bound at store.HealthProbeTimeout on the real clock,
+	// The zero clock.Deadline keeps the probe's bound at healthProbeTimeout on the real clock,
 	// as main arms it: that bound is what this row tests.
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), healthPoolOf(t, database), clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, healthProbeOf(t, database), nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
 	defer server.Close()
 	// The shared pool's own round trip is the control: the link works right up to the outage.
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
@@ -1722,9 +1719,9 @@ func TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering(t *testing.T) 
 		database.Pool.Close()
 	})
 	bucket := unansweringBucket{filestest.NewMemory()}
-	// The zero clock.Deadline keeps the probe's bound at store.HealthProbeTimeout on the real clock,
+	// The zero clock.Deadline keeps the probe's bound at healthProbeTimeout on the real clock,
 	// as main arms it: that bound is what this row tests.
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), healthPoolOf(t, database), clock.Deadline{}, natsHealth{}, nil, bucket, "", nil, nil, issuers{}, nil))
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, healthProbeOf(t, database), nil, clock.Deadline{}, natsHealth{}, nil, bucket, "", nil, nil, issuers{}, nil))
 	defer server.Close()
 
 	client := &http.Client{Timeout: 3 * time.Second}
@@ -1810,19 +1807,7 @@ const maxPostgresFirstMessage = 4 + 10_000
 // and pumps both ways.
 func slowPostgresConnection(client net.Conn, upstream string, dialDelay time.Duration, delayEveryDial bool, dials *slowPostgresDials) {
 	defer client.Close()
-	var length [4]byte
-	if _, err := io.ReadFull(client, length[:]); err != nil {
-		return
-	}
-	size := binary.BigEndian.Uint32(length[:])
-	if size < 8 || size > maxPostgresFirstMessage {
-		return
-	}
-	first := make([]byte, size)
-	copy(first, length[:])
-	if _, err := io.ReadFull(client, first[4:]); err != nil {
-		return
-	}
+	first := readPostgresFirstMessage(client)
 	switch action := slowPostgresFirstMessage(first); action {
 	case postgresForward, postgresDelay:
 		if delayEveryDial || action == postgresDelay {
@@ -1837,6 +1822,31 @@ func slowPostgresConnection(client net.Conn, upstream string, dialDelay time.Dur
 	default:
 		return
 	}
+	forwardPostgresStartup(client, upstream, first)
+}
+
+// readPostgresFirstMessage reads one complete startup packet, or returns nil for an invalid
+// length or a connection that ends before the packet is complete.
+func readPostgresFirstMessage(client net.Conn) []byte {
+	var length [4]byte
+	if _, err := io.ReadFull(client, length[:]); err != nil {
+		return nil
+	}
+	size := binary.BigEndian.Uint32(length[:])
+	if size < 8 || size > maxPostgresFirstMessage {
+		return nil
+	}
+	first := make([]byte, size)
+	copy(first, length[:])
+	if _, err := io.ReadFull(client, first[4:]); err != nil {
+		return nil
+	}
+	return first
+}
+
+// forwardPostgresStartup sends the startup packet already read from client, then pumps both
+// ways until a connection ends. Its caller closes client.
+func forwardPostgresStartup(client net.Conn, upstream string, first []byte) {
 	server, err := net.Dial("tcp", upstream)
 	if err != nil {
 		return
@@ -1894,9 +1904,7 @@ func slowPostgresFirstMessage(message []byte) postgresFirstAction {
 // socket, so the wait is not a connection the client sees refused; it is the answer taking its time.
 func proxyPostgresConnection(client net.Conn, upstream string, blackholed *atomic.Bool) {
 	defer client.Close()
-	for blackholed.Load() {
-		time.Sleep(20 * time.Millisecond)
-	}
+	holdWhileBlackholed(blackholed)
 	server, err := net.Dial("tcp", upstream)
 	if err != nil {
 		return
@@ -1906,6 +1914,14 @@ func proxyPostgresConnection(client net.Conn, upstream string, blackholed *atomi
 	go pumpUntilBlackholed(server, client, blackholed, done)
 	go pumpUntilBlackholed(client, server, blackholed, done)
 	<-done
+}
+
+// holdWhileBlackholed returns once the link is no longer black-holed: a dropped packet is held, not
+// refused, so the proxy waits rather than closing anything.
+func holdWhileBlackholed(blackholed *atomic.Bool) {
+	for blackholed.Load() {
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // pumpUntilBlackholed copies src to dst, freezing while the link is black-holed rather than
@@ -1923,6 +1939,8 @@ func pumpUntilBlackholed(dst, src net.Conn, blackholed *atomic.Bool, done chan<-
 		}
 		read, err := src.Read(buffer)
 		if read > 0 {
+			// The link may have been cut while Read was waiting for these bytes.
+			holdWhileBlackholed(blackholed)
 			if _, err := dst.Write(buffer[:read]); err != nil {
 				return
 			}
@@ -2914,7 +2932,7 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 		const commit = "restore0commit"
 		registration, err := processes.Register(t.Context(), database.Pool, processes.Instance{
 			Commit: commit, SigningKeys: []string{"keyword-versions-restore-test-key"},
-		})
+		}, nil)
 		if err != nil {
 			t.Fatalf("register a live server process of this build: %v", err)
 		}

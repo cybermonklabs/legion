@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -216,9 +215,11 @@ func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
 // statements, two more when the issue had documents, two more when it had open asks, and one per
 // artifact; it now takes two batches),
 // so under ~240 agent requests a minute the API held all sixteen and every other request waited
-// seconds for one. The shared pool keeps 56 of those 64 connections: the other 8 are the two
-// GitHub GraphQL lanes' pools, which package ratelimit declares (ratelimit.GraphQLLanePoolSize),
-// so the session that holds a GraphQL read's slot is a lane's, never one a request waits for.
+// seconds for one. The shared pool keeps 55 of those 64 connections: 8 are the two GitHub GraphQL
+// lanes' pools, which package ratelimit declares (ratelimit.GraphQLLanePoolSize), so the session
+// that holds a GraphQL read's slot is a lane's, never one a request waits for; and 1 is the health
+// probe's retirement allowance, which cmd/dispatch declares (healthRetirementAllowance), so a
+// process holds a retiring health backend beside its replacement without opening more in all.
 // The database bounds it from above. Dispatch's database is the gcp:Dispatch
 // component's Cloud SQL Postgres instance, whose default max_connections follows its tier's
 // memory (https://cloud.google.com/sql/docs/postgres/flags, max_connections), and every server
@@ -228,33 +229,7 @@ func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
 // slots, so raising a pool or the pod count is checked against it: read SHOW max_connections on
 // the instance before raising either. A new purpose pool, or a new permanent caller of the
 // listener pool (Hijack, Dedicated), goes into testlimits.ConnectionsPerProcess with it.
-const SharedPoolSize = 56
-
-// healthProbeTimeout bounds the health probe's own wait, dial and query together, and owns the
-// argument for why the probe is bounded at all. Every prober treats silence as a dead process:
-// the ALB fails a poll at five seconds and three consecutive failures replace the task,
-// cancelling every in-flight request of every other client, and the compose healthcheck and
-// the deploy script are tighter still at three (deploy/compose/dispatch.compose.yml,
-// deploy/scripts/autodeploy.sh). Two seconds fits inside the tightest of them, so a database
-// that has stopped answering comes back as a 503 they can read.
-//
-// Nothing else bounds it usefully. A cold dial is floored at two minutes, not unbounded -
-// pgxpool sets ConnectTimeout to two minutes whenever the config leaves it at zero, under
-// pgx's own "ensure that a connect won't hang forever", and pgconn applies that to the whole
-// connection process - but two minutes is forty times the tightest deadline above. Once the
-// connection is up nothing bounds the query at all, because an http.Server request context
-// carries no deadline, and warm is production's normal state: the probe runs every few seconds
-// and an idle connection lives for half an hour. A link that drops packets - a security-group
-// change, an availability-zone partition, an endpoint that accepts and then stalls - is the
-// unbounded case whenever the connection was already open.
-const healthProbeTimeout = 2 * time.Second
-
-// HealthProbeTimeout is healthProbeTimeout, for cmd/dispatch: its shutdown's health probes each
-// run within it (shutdownProbes), its boot refuses a test process's
-// DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT longer than it, and a row of its tests
-// (TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound) holds that it ends a
-// probe over an open connection, the warm case above.
-const HealthProbeTimeout = healthProbeTimeout
+const SharedPoolSize = 55
 
 // ErrPoolClosed is a connection asked for after the pool was released.
 var ErrPoolClosed = errors.New("connection pool is closed")
@@ -284,6 +259,12 @@ type Purpose struct {
 	// every statement of the pool to, such as texttreefill.StatementTimeout. None of them reaches
 	// the shared pool or another purpose pool.
 	Settings map[string]string
+	// NoAcquirePing turns off the ping pgxpool sends on a connection that sat idle before it hands
+	// it out (pgxpool.Config.ShouldPing), so a taken connection goes to its caller as it is. Its
+	// user sets it where a failed ping must not be the pool's to handle: pgxpool destroys a
+	// connection whose ping failed inside Acquire, where no caller can close its socket or retire
+	// it.
+	NoAcquirePing bool
 }
 
 // PurposePool is a purpose pool (Purpose) beside a shared pool, on its database: opened on demand,
@@ -343,6 +324,9 @@ func (p *PurposePool) Open() (*pgxpool.Pool, error) {
 		if p.spec.ApplicationName != "" {
 			config.ConnConfig.RuntimeParams["application_name"] = p.spec.ApplicationName
 		}
+	}
+	if p.spec.NoAcquirePing {
+		config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
 	}
 	opened, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
@@ -483,87 +467,14 @@ func NewBudget(budget, fixed int, pools ...Purpose) (Budget, error) {
 	return Budget{sizes: sizes}, nil
 }
 
-// Healthy reports the highest schema migration Postgres has applied, read within
-// healthProbeTimeout on a connection of health, a pool nothing else uses (cmd/dispatch's
-// healthPurpose); the read is the reachability probe too, so an error means the database did not
-// answer. /healthz makes this read through HealthyOnBy on clock.Real, under the end its handler is
-// given (the zero value, healthProbeTimeout, in a deployment), and it must never queue behind a
-// writer: proving the shared pool has a free connection is the wrong question, because during a
-// busy period it legitimately has none. Like every purpose pool its user does not wrap in a Pool,
-// the health pool is outside the nested-acquire guard, because a separate pool cannot close the
-// cycle the guard prevents.
-//
-// The version is read from schema_migrations on every call rather than remembered from this
-// process's own Migrate, so it reports what the database holds: a deploy check compares it with
-// the highest migration in the commit the image was built from.
-//
-// It answers for as long as health is open, so a caller that closes health after the shared pool
-// (cmd/dispatch's shutdown) can tell, while the shared pool's close waits for the connections
-// still in use, a database still finishing work from one that has stopped answering; once health
-// is closed it refuses (ErrPoolClosed).
-func Healthy(ctx context.Context, health *PurposePool) (int, error) {
-	return HealthyOn(ctx, health, clock.Real())
-}
-
-// HealthyOn is Healthy with healthProbeTimeout armed on c, for a caller whose own waits run on a
-// clock a test moves, such as a shutdown that counts failed probes toward its decision to exit
-// and whose test ends each probe by moving a clocktest.Fake to the bound. The bound is the read's,
-// armed on c alone with no wall-clock bound beneath it, so a read on a fake ends when the test
-// moves the fake there and never because the test was slow to: on a fake, the read's context
-// reports no deadline of its own (TestHealthyOnEndsItsProbeAtTheBoundArmedOnItsClock). It is not a
-// cold dial's: pgxpool's two-minute ConnectTimeout bounds a dial on the wall clock
-// (healthProbeTimeout). Healthy is HealthyOn on clock.Real, and a nil c is clock.Real.
-func HealthyOn(ctx context.Context, health *PurposePool, c clock.Clock) (int, error) {
-	return HealthyOnBy(ctx, health, c, clock.Deadline{})
-}
-
-// HealthyOnBy is HealthyOn with its bound the end a test gave it (d, a clock.Deadline) in
-// healthProbeTimeout's place, armed on c as d.WithTimeout arms it: the zero value keeps
-// healthProbeTimeout, a moment bounds the read there on c, and no end arms nothing, so only the
-// caller's context bounds the read. A deployment passes the zero value.
-func HealthyOnBy(ctx context.Context, health *PurposePool, c clock.Clock, d clock.Deadline) (int, error) {
-	if c == nil {
-		c = clock.Real()
-	}
-	pool, err := health.Open()
-	if err != nil {
-		return 0, err
-	}
-	// Derived from the caller's context, as ReadSchemaVersion's bound is.
-	ctx, cancel := d.WithTimeout(c, ctx, healthProbeTimeout)
-	defer cancel()
-	return readSchemaVersion(ctx, pool)
-}
-
-// ReadSchemaVersion is Healthy with a bound the caller names, for the one caller whose read is not
-// the serving process's: it reads the highest schema migration Postgres has applied, within
-// bound, on a connection of health, and an error means the database did not answer.
-// healthProbeTimeout is argued for a warm process - /healthz runs every few seconds on a
-// connection the health pool already holds open - and it must stay tight, because the probers that
-// read a slow answer as a dead process are tighter still. The boot's one probe
-// (cmd/dispatch/registry.go) is the opposite case: the health pool opens on its first read
-// (PurposePool.Open), so that read always pays a fresh dial, and two seconds bounds the query where
-// it has to bound the dial as well. A caller that is always cold names a bound that covers one.
-func ReadSchemaVersion(ctx context.Context, health *PurposePool, bound time.Duration) (int, error) {
-	pool, err := health.Open()
-	if err != nil {
-		return 0, err
-	}
-	// Derived from the caller's context, so a request the client already gave up on ends with
-	// it instead of holding the probe's one connection for the full bound.
-	ctx, cancel := context.WithTimeout(ctx, bound)
-	defer cancel()
-	return readSchemaVersion(ctx, pool)
-}
-
-// readSchemaVersion is the health probe's read on health, under the bound ctx carries: the highest
-// schema migration Postgres has applied.
-func readSchemaVersion(ctx context.Context, health *pgxpool.Pool) (int, error) {
+// SchemaVersion is the highest schema migration Postgres has applied, read on q: the read
+// cmd/dispatch's health probe makes on a connection of its own pool.
+func SchemaVersion(ctx context.Context, q Queryer) (int, error) {
 	// The cast holds the result at bigint whichever type the column has: a connection that
 	// prepared this read while schema_migrations.version was an integer would otherwise fail it
 	// once after a boot widens the column ("cached plan must not change result type").
 	var version int
-	if err := health.QueryRow(ctx, "select coalesce(max(version), 0)::bigint from schema_migrations").Scan(&version); err != nil {
+	if err := q.QueryRow(ctx, "select coalesce(max(version), 0)::bigint from schema_migrations").Scan(&version); err != nil {
 		return 0, err
 	}
 	return version, nil

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -34,36 +35,41 @@ type natsHealth struct {
 	presence *streamPresence
 }
 
-// dispatchHandler mounts the three probes the process serves - /healthz, /livez and /metrics -
-// above every dashboard and API route, so each is answered whatever the router is doing. Go's
-// ServeMux prefers the longer pattern, so "GET /healthz", "GET /livez" and "GET /metrics" win
-// over the router's "/", which is also what keeps a scrape of /metrics from falling through to
-// the SPA shell the router answers an unknown path with. /livez answers 204 and touches nothing:
-// it says only that the process answers, for a liveness or startup probe, which must not wait on
-// or fail with Postgres, NATS or the file store. /metrics is unauthenticated like the other two,
-// so whoever reaches Dispatch's HTTP port can read it, and registry serves it.
+// dispatchHandler mounts the four probes the process serves - /healthz, /readyz, /livez and
+// /metrics - above every dashboard and API route, so each is answered whatever the router is
+// doing. Go's ServeMux prefers the longer pattern, so each probe wins over the router's "/",
+// which also keeps a scrape of /metrics from falling through to the SPA shell the router answers
+// an unknown path with. /livez answers 204 and touches nothing: it says only that the process
+// answers, for a liveness or startup probe, which must not wait on or fail with Postgres, NATS or
+// the file store. /metrics is unauthenticated like the other probes, so whoever reaches Dispatch's
+// HTTP port can read it, and registry serves it.
 //
-// health is the health probe's pool /healthz reads through (healthPurpose); nil is a
-// process with no database, whose probe answers 503. d is the end of the /healthz database probe's
-// bound, armed on clock.Real (store.HealthyOnBy): main passes the zero value, which keeps
-// store.HealthProbeTimeout, and so do the tests of that bound; the other tests that probe a
-// database pass the test's give-up (clock.DeadlineAt(testwait.GiveUpAt(t))).
+// health is the health probe /healthz and /readyz read through (healthProbe); nil is a process
+// with no database, whose probes answer 503. d is the end of the /healthz database probe's bound,
+// armed on clock.Real (healthProbe.SchemaVersionOnBy): main passes the zero value, which keeps
+// healthProbeTimeout, and so do the tests of that bound; the other tests that probe a database
+// pass the test's give-up (clock.DeadlineAt(testwait.GiveUpAt(t))). database is the store /readyz
+// reads a step-off process's release prerequisites from (readyzHandler).
+//
+// release is a step-off process's readiness build, whose prerequisites /readyz reads until they are
+// all done (readyzHandler); nil where they passed before the process serves: a step-on process,
+// whose readiness gate read them, and the tests that serve no step-off boot.
 //
 // The handler it returns is the server's root handler, so refuseContentSniffing around it holds
 // every answer the process writes.
-func dispatchHandler(handler http.Handler, registry *metrics.Registry, health *store.PurposePool, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, health *healthProbe, release *readiness.Build, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) http.Handler {
 	mux := http.NewServeMux()
-	mountDispatchHandlers(mux, handler, registry, health, d, nats, publisher, fileStore, commit, announcer,
+	mountDispatchHandlers(mux, handler, registry, database, health, release, d, nats, publisher, fileStore, commit, announcer,
 		// kept for one release: decisions-step
 		decisions,
 		issuers, reads)
 	return refuseContentSniffing(routes.ServiceDescLink(mux))
 }
 
-func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metrics.Registry, health *store.PurposePool, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metrics.Registry, database *store.Store, health *healthProbe, release *readiness.Build, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) {
@@ -71,7 +77,8 @@ func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metr
 		// kept for one release: decisions-step
 		decisions,
 		issuers, reads))
-	livezPath.HandleFunc(mux, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	readyzPath.HandleFunc(mux, readyzHandler(database, health, release))
+	livezPath.HandleFunc(mux, livez)
 	metricsPath.Handle(mux, registry.Handler())
 	routerPath.Handle(mux, handler)
 }
@@ -210,12 +217,12 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 }
 
 // healthzHandler answers the readiness probe: 200 while this process can serve requests, which is
-// while Postgres answers on the health pool's own connection (health, store.HealthyOnBy), and 503
+// while Postgres answers on the health pool's own connection (health.SchemaVersionOnBy), and 503
 // while it does not; `ok` says the same. The store's block schema never decides it: a store a newer
 // build migrated is installed at this build's own version (pmdoc.Install), and the process keeps
 // serving, so a release that ships a type migration takes no process of the previous build out of
 // service. Nothing here waits on the shared pool, and each probe bounds its own wait
-// (store.HealthProbeTimeout, or the end d gives it, and files.HealthTimeout), which records why a
+// (healthProbeTimeout, or the end d gives it, and files.HealthTimeout), which records why a
 // probe that answers late is as bad as one that never answers. The database and file-store probes
 // run side by side: each takes up to two seconds, and one after the other they would take four,
 // past the three-second prober (the compose healthcheck and the deploy script). A probe that fails
@@ -293,7 +300,7 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 // has counted - the boot's pass counts nothing (docs.DecisionStep.Boot), and
 // DISPATCH_TEST_HOLD_DECISIONS_STEP holds the tick for as long as it is set - and it is read from
 // the step, so the probe adds no statement to the database. It never decides `ok`.
-func healthzHandler(health *store.PurposePool, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+func healthzHandler(health *healthProbe, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) http.HandlerFunc {
@@ -326,7 +333,7 @@ func healthzHandler(health *store.PurposePool, d clock.Deadline, nats natsHealth
 			// pool, a deadline on a stalled link, an authentication failure and a refused
 			// dial are four incidents with four next steps, and the body distinguishes
 			// none of them. One line per failed poll, for as long as the outage lasts.
-			version, err := store.HealthyOnBy(req.Context(), health, clock.Real(), d)
+			version, err := health.SchemaVersionOnBy(req.Context(), clock.Real(), d)
 			if err != nil {
 				slog.Warn("dispatch: health probe failed", "error", err)
 				databaseOK = false

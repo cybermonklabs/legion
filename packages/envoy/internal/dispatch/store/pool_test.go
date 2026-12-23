@@ -37,6 +37,16 @@ var (
 	testHorizonPurpose     = Purpose{Name: "event horizon", Size: 2, MinSize: 1}
 )
 
+// readSchemaVersionOn is the read cmd/dispatch's health probe makes (SchemaVersion), on a
+// connection of health.
+func readSchemaVersionOn(ctx context.Context, health *PurposePool) (int, error) {
+	pool, err := health.Open()
+	if err != nil {
+		return 0, err
+	}
+	return SchemaVersion(ctx, pool)
+}
+
 // The pool refuses a second connection to a caller that already holds one of its transactions:
 // that acquisition is what deadlocks the pool once every connection is held by a writer waiting
 // on a lock. A caller that needs a connection of its own opens it elsewhere - the document
@@ -76,7 +86,7 @@ func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 	// the cycle the guard prevents and must answer even for a caller holding a connection.
 	health := NewPurposePool(database.Pool, testHealthPurpose)
 	t.Cleanup(health.Close)
-	if _, err := Healthy(ctx, health); err != nil {
+	if _, err := readSchemaVersionOn(ctx, health); err != nil {
 		t.Fatalf("health probe inside a transaction: %v, want success", err)
 	}
 	if _, err := database.Pool.Acquire(ctx); !errors.Is(err, poolguard.ErrNestedAcquire) {
@@ -565,7 +575,7 @@ func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 		_, err := rooms.Open()
 		return err, errors.Is(err, ErrPoolClosed)
 	})
-	if _, err := Healthy(ctx, health); err != nil {
+	if _, err := readSchemaVersionOn(ctx, health); err != nil {
 		t.Fatalf("health probe while Close waits for a connection in use: %v, want an answer", err)
 	}
 	if use := ConnectionUseOf(database.Pool, rooms); use.InUse != 1 {
@@ -581,7 +591,7 @@ func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 	released = true
 	testwait.Receive(t, "Close to return once the connection in use came back", closed)
 	health.Close()
-	if _, err := Healthy(ctx, health); !errors.Is(err, ErrPoolClosed) {
+	if _, err := readSchemaVersionOn(ctx, health); !errors.Is(err, ErrPoolClosed) {
 		t.Fatalf("health probe after Close: %v, want ErrPoolClosed", err)
 	}
 }

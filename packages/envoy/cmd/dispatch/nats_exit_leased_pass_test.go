@@ -114,8 +114,8 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	signal()
 	go func() {
 		ids <- goroutinetest.ID()
-		pools := processPools{shared: database.Pool, documents: service, leases: leaseCallers, health: healthPoolOf(t, database)}
-		deadline, err := serveUntilStopped(ctx, signal, server, listener, pools,
+		pools := processPools{shared: database.Pool, documents: service, leases: leaseCallers, health: healthProbeOf(t, database)}
+		deadline, err := serveUntilStopped(ctx, signal, server, startServing(signal, server, listener), pools,
 			func(time.Time) {}, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
 		returned <- stopped{deadline, err, time.Now()}
 	}()

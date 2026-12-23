@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"os"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -45,7 +44,7 @@ func (startup *startupState) startOutbox() {
 		outboxPool, err := startup.outboxPurpose.Open()
 		if err != nil {
 			slog.Error("dispatch: open the events outbox's pool", "error", err)
-			os.Exit(1)
+			startup.exitBoot()
 		}
 		deps := startup.roleHolderDeps(&store.Store{Pool: store.NewPool(outboxPool, store.WithSameDecorators(database.Pool))})
 		deps.Publisher = natsClient
