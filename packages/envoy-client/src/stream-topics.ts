@@ -1,5 +1,6 @@
 import {
   AGENT_TOPIC_PREFIX,
+  DISPATCH_ENGINE_TOPIC_PREFIX,
   LEGION_NOTICE_TOPIC_PREFIX,
   legacyTwin,
   normalizeSubscriptionTopic,
@@ -171,6 +172,7 @@ export function reachesPrivateStreamSubject(
   topic: string,
   roles: readonly string[] = []
 ): boolean {
+  if (topic.startsWith(DISPATCH_ENGINE_TOPIC_PREFIX)) return true;
   if (!PRIVATE_STREAM_SUBJECTS.some((subject) => subjectsOverlap(topic, subject))) return false;
   const role = controllerNoticeRole(topic);
   if (role !== undefined) return !roles.includes(role);

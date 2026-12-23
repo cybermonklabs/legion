@@ -189,6 +189,7 @@ filegroup(
         "fixtures/approval-readers/v1-artifact-trees.json",
         "fixtures/approval-readers/v1-reviews-trees.json",
         "fixtures/approval-readers/write-answers.json",
+        "fixtures/engine-events/events.json",
         # The sign-ins' key label table the web app and the CLI share (signins.test.ts).
         "fixtures/short-thumbprint.json",
         # The stop control's stream fixture that web/src/features/agent-view/conversation.test.ts
@@ -887,7 +888,6 @@ filegroup(
     ),
     visibility = [
         "//packages/envoy/internal/dispatch/api:__pkg__",
-        "//packages/envoy/internal/dispatch/outbox:__pkg__",
     ],
 )
 

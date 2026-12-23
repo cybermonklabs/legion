@@ -592,6 +592,21 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		}
 	})
 
+	t.Run("an issue watch does not receive engine events", func(t *testing.T) {
+		rig := newScopeRig(t)
+		const session = "ses_scope_engine_watch"
+		client, _ := registerScopeSession(t, rig, session,
+			"notifications.dispatch.issue."+scopeProject+".>",
+			"notifications.dispatch.engine."+scopeProject+".>")
+		storeScopeEvent(t, rig, contracts.DispatchEngineProjectSubject(scopeProject, "rank.committed"), "")
+		storeScopeEvent(t, rig, contracts.DispatchEngineSubject(scopeProject, "PRIV-1", "issue.status_changed"), "")
+		issue := storeScopeEvent(t, rig, ownIssue, "")
+		frames := takeScopeFrames(t, client, 1, testwait.UntilGiveUp(t))
+		if frames[0].item.EventID != issue.EventID {
+			t.Fatalf("the socket first received %s, want the issue event %s", frames[0].item.Topic, issue.EventID)
+		}
+	})
+
 	t.Run("a role-marked send forwarded to it, of another project and of its own", func(t *testing.T) {
 		// A role-marked send (item.Role set) is a role's message forwarded to the claim's holder
 		// on the holder's own agent subject, which Dispatch's API sends and the kept lane and a

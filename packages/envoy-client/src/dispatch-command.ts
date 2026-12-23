@@ -245,6 +245,7 @@ const LOCAL_PICTURES_FIELD = "images";
 export const MULTI_WORD_COMMANDS: Readonly<Record<string, string>> = {
   dispatch_issue_blocker_add: "issue blocker add",
   dispatch_issue_blocker_remove: "issue blocker remove",
+  dispatch_engine_events: "engine events",
 };
 
 /** `dispatch_issue_update` → `issue-update`, `dispatch_issue_blocker_add` → `issue blocker add`. */

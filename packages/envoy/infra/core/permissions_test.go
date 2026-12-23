@@ -693,6 +693,7 @@ func TestDaemonPermissions(t *testing.T) {
 		Subscribe: core.Rules{Allow: []string{
 			"notifications.envoy.exceptions.notifications.role.>",
 			"_INBOX.>",
+			"notifications.dispatch.engine.>",
 		}},
 	}, core.DaemonPermissions())
 }

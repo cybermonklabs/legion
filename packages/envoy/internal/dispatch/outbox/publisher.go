@@ -1338,6 +1338,10 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 func selectEventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
+	if event.EngineIssueKey != nil {
+		d.add(item.item.Topic, "publish engine fact", item.item.Topic)
+		return d, nil
+	}
 	var err error
 	if event.Type == "comment.created" && payloadHasMentions(event.Payload) {
 		commentID := payloadString(event.Payload, "id")
@@ -1957,10 +1961,18 @@ func Envelope(event model.Event, slug string) (contracts.Envelope, []string, err
 // names its project, the project's form of the issue's subject too. A row without a stored
 // project still reaches its legacy issue topic.
 func ownerSubjects(event model.Event, item contracts.Envelope) []string {
+	subjects := []string{item.Topic}
 	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
-		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}
+		subjects = append(subjects, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type))
 	}
-	return []string{item.Topic}
+	if event.Engine != nil && event.EngineProject != "" {
+		if event.IssueKey == nil {
+			subjects = append(subjects, contracts.DispatchEngineProjectSubject(event.EngineProject, event.Type))
+		} else {
+			subjects = append(subjects, contracts.DispatchEngineSubject(event.EngineProject, *event.IssueKey, event.Type))
+		}
+	}
+	return subjects
 }
 
 // envelope builds the bus envelope of one event. Its payload is the event with one field the
@@ -1991,7 +2003,9 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 		return contracts.Envelope{}, fmt.Errorf("encode event: %w", err)
 	}
 	var topic string
-	if record != nil {
+	if event.EngineIssueKey != nil {
+		topic = contracts.DispatchEngineSubject(event.EngineProject, *event.EngineIssueKey, event.Type)
+	} else if record != nil {
 		if !slices.Contains(model.RecordEventTypes, event.Type) {
 			return contracts.Envelope{}, fmt.Errorf("a record row of type %s, which is no record type", event.Type)
 		}

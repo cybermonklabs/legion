@@ -225,6 +225,7 @@ import {
 } from "../src/legion-roles";
 import {
   agentSubject,
+  DISPATCH_ENGINE_TOPIC_PREFIX,
   DISPATCH_ISSUE_TOPIC_PREFIX,
   dispatchEngineProjectSubject,
   dispatchEngineSubject,
@@ -842,7 +843,7 @@ const DispatchItemBlocks = ${DISPATCH_ITEM_BLOCKS}
 // GET /api/v1/limits.
 const DispatchEventBodyMax = ${DISPATCH_EVENT_BODY_MAX}
 
-// DispatchEventTypes is every event type Dispatch writes to its log, sorted: the members of the
+// DispatchEventTypes lists the recognized event types, sorted: the members of the
 // DispatchEvent union. Generated from DISPATCH_EVENT_TYPES in packages/contracts, which the
 // TypeScript compiler holds to that union, so a Go reader that sorts every type, as the keyword
 // fill's inventory test (internal/dispatch/textversions) does, learns of a new type from it.
@@ -1420,6 +1421,8 @@ func LegacyDispatchIssueSubject(issueKey, typ string) string {
 func DispatchRecordSubject(project, issueKey, typ string) string {
 	return ${dispatchRecordSubjectText}
 }
+
+const DispatchEngineTopicPrefix = ${JSON.stringify(DISPATCH_ENGINE_TOPIC_PREFIX)}
 
 func DispatchEngineSubject(project, issueKey, typ string) string {
 	return ${dispatchEngineSubjectText}

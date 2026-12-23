@@ -869,6 +869,9 @@ func IsTaskSubagentAgentTopic(topic string) bool {
 // session that lost the role loses the lane at its next registration. A session id holding `*` or
 // `>` makes a wildcard of its "own" agent subject, which is no session's alone and counts too.
 func ReachesPrivateStreamSubject(sessionID, topic string, roles []string) bool {
+	if contracts.IsDispatchEngineTopic(topic) {
+		return true
+	}
 	if !OverlapsPrivateStreamSubject(topic) {
 		return false
 	}

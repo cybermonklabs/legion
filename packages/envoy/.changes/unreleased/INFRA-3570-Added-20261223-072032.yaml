@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch records each issue's mode and epochs. The project default applies to new issues only. Status, label, and parent facts sent to the engine do not consume an ordinary issue history sequence. Daemons use GET /api/v2/engine/events to fill gaps in the live feed, including during a rolling update with an older outbox.
+time: 2026-12-23T07:20:32Z
+custom:
+  Issue: INFRA-3570

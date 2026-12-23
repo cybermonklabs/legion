@@ -8,6 +8,13 @@
     "default_assignee": {
       "type": "string"
     },
+    "default_mode": {
+      "enum": [
+        "a1",
+        "a2"
+      ],
+      "type": "string"
+    },
     "default_repository": {
       "type": "string"
     },
@@ -42,7 +49,8 @@
     "open_asks",
     "gated_steps",
     "proven_sessions",
-    "created_at"
+    "created_at",
+    "default_mode"
   ],
   "type": "object"
 }

@@ -2799,6 +2799,15 @@ export class DispatchClient {
     return this.#json("DELETE", ["api", "v1", "projects", project, "proven-sessions"]);
   }
 
+  async updateProjectDefaultMode(project: string, mode: "a1" | "a2", provenSessions?: boolean) {
+    const answer = await this.sendRoute(
+      "PATCH",
+      `/api/v2/projects/${encodeURIComponent(project)}`,
+      JSON.stringify({ default_mode: mode, proven_sessions: provenSessions })
+    );
+    return WRITE_ROWS.updateProjectDefaultMode.parse("payload" in answer ? answer.payload : null);
+  }
+
   /** `GET /api/v1/projects/{key}/architecture-sources`: the project's architecture sources, one
    *  per repository, in the order the project added them; `[]` when it has none.
    *

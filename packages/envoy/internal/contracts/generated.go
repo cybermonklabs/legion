@@ -449,7 +449,7 @@ const DispatchItemBlocks = 32768
 // GET /api/v1/limits.
 const DispatchEventBodyMax = 32000
 
-// DispatchEventTypes is every event type Dispatch writes to its log, sorted: the members of the
+// DispatchEventTypes lists the recognized event types, sorted: the members of the
 // DispatchEvent union. Generated from DISPATCH_EVENT_TYPES in packages/contracts, which the
 // TypeScript compiler holds to that union, so a Go reader that sorts every type, as the keyword
 // fill's inventory test (internal/dispatch/textversions) does, learns of a new type from it.
@@ -491,21 +491,34 @@ var DispatchEventTypes = []string{
 	"comment.reopened",
 	"comment.resolved",
 	"decision.kept",
+	"defect.recorded",
+	"defect.withdrawn",
 	"deploy.recorded",
 	"deploy.written",
 	"document.retired",
+	"evidence.standing_changed",
 	"github_repository.invalidated",
 	"handoff.recorded",
+	"issue.approval_changed",
 	"issue.claimed",
+	"issue.close_basis",
 	"issue.closed",
 	"issue.created",
 	"issue.deployed",
+	"issue.eligibility_changed",
+	"issue.goal_closed",
+	"issue.goal_opened",
+	"issue.labels_changed",
+	"issue.mode_changed",
+	"issue.parent_changed",
 	"issue.pull_request_attribution_changed",
 	"issue.pull_request_closed",
 	"issue.released",
 	"issue.role_holders_changed",
+	"issue.status_changed",
 	"issue.updated",
 	"merge_bot.group_recorded",
+	"merge_queue.entry_changed",
 	"merge_window.stack_lending_changed",
 	"message.accepted",
 	"message.answered",
@@ -520,10 +533,16 @@ var DispatchEventTypes = []string{
 	"project.controller_changed",
 	"project.created",
 	"project.updated",
+	"pull_request.finalized",
+	"pull_request.independent_pass_changed",
+	"rank.committed",
 	"references.published",
+	"request.answered",
 	"result.recorded",
 	"result.retracted",
+	"review.ready_changed",
 	"role.undelivered",
+	"session.fact_recorded",
 	"settings.architecture_source.updated",
 	"settings.project_default_assignee.updated",
 	"settings.repo_project.updated",
@@ -538,6 +557,16 @@ var DispatchEventTypes = []string{
 	"user_agent_state.updated",
 	"user_state.updated",
 	"user_thread_state.updated",
+	"work.ci_failure",
+	"work.obligation_cancelled",
+	"work.obligation_decided",
+	"work.obligation_opened",
+	"work.plan_selected",
+	"work.report_recorded",
+	"work.round_outcome",
+	"work.session_cancelled",
+	"work.session_requested",
+	"work.task_terminal",
 }
 
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
@@ -1128,6 +1157,8 @@ func LegacyDispatchIssueSubject(issueKey, typ string) string {
 func DispatchRecordSubject(project, issueKey, typ string) string {
 	return "notifications.dispatch.record." + project + "." + issueKey + "." + typ
 }
+
+const DispatchEngineTopicPrefix = "notifications.dispatch.engine."
 
 func DispatchEngineSubject(project, issueKey, typ string) string {
 	return "notifications.dispatch.engine." + project + "." + issueKey + "." + typ

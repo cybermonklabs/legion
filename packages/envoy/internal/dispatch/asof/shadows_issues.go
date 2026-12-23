@@ -183,7 +183,10 @@ func issuesShadow(cut string) string {
 		s.payload->>'repo' as repo,
 		null::timestamptz as last_event_at,
 		null::bigint as last_event_at_seq,
-		(s.payload->>'due_date')::date as due_date
+		(s.payload->>'due_date')::date as due_date,
+		coalesce((s.payload->>'run_epoch')::bigint, 1) as run_epoch,
+		coalesce(s.payload->>'mode', 'a1') as mode,
+		coalesce((s.payload->>'mode_epoch')::bigint, 1) as mode_epoch
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s`
 }

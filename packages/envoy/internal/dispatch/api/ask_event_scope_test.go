@@ -616,8 +616,8 @@ var askScopeTable = map[string][5]askScopeCell{
 	},
 }
 
-// ruledAskTypes are the ask.* types of contracts.DispatchEventTypes, every event type Dispatch
-// writes, so a type added there is one this test demands a row of. They are the ask.* types of the
+// ruledAskTypes are the ask.* types of contracts.DispatchEventTypes, so a type added there is one
+// this test demands a row of. They are the ask.* types of the
 // two rule maps of textversions/rules.go (versionRules and unchangingTypes):
 // TestEveryEventTypeIsSortedForTheKeywordFill (internal/dispatch/textversions/inventory_test.go)
 // holds each type of the list to exactly one of the maps, and neither map to a type the list lacks.

@@ -923,6 +923,11 @@ type PullRequestFinalizedArchitect struct {
 	} `json:"payload"`
 }
 
+type DefectReporter struct {
+	Session  *SessionKey `json:"session"`
+	AgentKey *AgentKey   `json:"agent_key"`
+}
+
 type DefectRecordedEngine struct {
 	EventID     DispatchEventID `json:"event_id"`
 	EventSeq    int64           `json:"event_seq"`
@@ -949,13 +954,10 @@ type DefectRecordedArchitect struct {
 	ModeEpoch   int64           `json:"mode_epoch"`
 	CommittedAt string          `json:"committed_at"`
 	Payload     struct {
-		DefectID UUID       `json:"defect_id"`
-		TaskID   *TaskKey   `json:"task_id"`
-		CheckID  *RecordKey `json:"check_id"`
-		Reporter struct {
-			Session  *SessionKey `json:"session"`
-			AgentKey *AgentKey   `json:"agent_key"`
-		} `json:"reporter"`
+		DefectID     UUID            `json:"defect_id"`
+		TaskID       *TaskKey        `json:"task_id"`
+		CheckID      *RecordKey      `json:"check_id"`
+		Reporter     DefectReporter  `json:"reporter"`
 		Summary      string          `json:"summary"`
 		EvidenceLink string          `json:"evidence_link"`
 		State        string          `json:"state"`
@@ -989,17 +991,14 @@ type DefectWithdrawnArchitect struct {
 	ModeEpoch   int64           `json:"mode_epoch"`
 	CommittedAt string          `json:"committed_at"`
 	Payload     struct {
-		DefectID UUID       `json:"defect_id"`
-		TaskID   *TaskKey   `json:"task_id"`
-		CheckID  *RecordKey `json:"check_id"`
-		Reporter struct {
-			Session  *SessionKey `json:"session"`
-			AgentKey *AgentKey   `json:"agent_key"`
-		} `json:"reporter"`
-		Summary      string `json:"summary"`
-		EvidenceLink string `json:"evidence_link"`
-		State        string `json:"state"`
-		Reason       string `json:"reason"`
+		DefectID     UUID           `json:"defect_id"`
+		TaskID       *TaskKey       `json:"task_id"`
+		CheckID      *RecordKey     `json:"check_id"`
+		Reporter     DefectReporter `json:"reporter"`
+		Summary      string         `json:"summary"`
+		EvidenceLink string         `json:"evidence_link"`
+		State        string         `json:"state"`
+		Reason       string         `json:"reason"`
 	} `json:"payload"`
 }
 

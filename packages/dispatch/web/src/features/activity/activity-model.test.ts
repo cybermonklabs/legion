@@ -4,6 +4,8 @@ import {
   NO_LIVE_SESSION,
   type SettledDeliveryState,
 } from "@legion/contracts";
+import { isEventType } from "@legion/contracts/dispatch-api-constants";
+import engineFixtures from "../../../../../contracts/fixtures/engine-events/events.json";
 
 import type { DispatchEvent } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -453,19 +455,37 @@ test("a thread follower change says who followed or left the thread", () => {
   ]);
 });
 
-// The Activity tab reads the issue's events with no check of the type, so an event a later build
-// of Dispatch added reaches its list too. It reads as its type, as the server wrote it, and the
-// list holds its line beside every other.
-test("an event of a type this build does not know reads as its type", () => {
+test.each([
+  { type: "artifact.archived", registered: false, scenario: "a type from a later Dispatch build" },
+  { type: "work.report_recorded", registered: true, scenario: "a known architect event" },
+])("$scenario reads as its type without a custom description", ({ type, registered }) => {
+  expect(isEventType(type)).toBe(registered);
   const event = {
     ...projectEvent,
     issue_key: "CORE-1",
-    payload: { artifact: { id: "artifact-3", name: "Launch notes" } },
-    type: "artifact.archived",
+    payload:
+      type === "work.report_recorded"
+        ? engineFixtures["work.report_recorded.architect"][0].payload
+        : { artifact: { id: "artifact-3", name: "Launch notes" } },
+    type,
   } as unknown as DispatchEvent;
-  expect(activityDescription(event)).toEqual(["recorded event artifact.archived"]);
+  expect(activityDescription(event)).toEqual([`recorded event ${type}`]);
   const items = buildActivityItems({ events: [event], lastReadSeq: 1, today: "2026-10-25" });
   expect(items.flatMap((item) => (item.kind === "event" ? [item.description] : []))).toEqual([
-    ["recorded event artifact.archived"],
+    [`recorded event ${type}`],
   ]);
+});
+
+test("engine copies do not add rows to an issue's ordinary activity", () => {
+  const original = message(1, "2026-10-25T12:00:00Z");
+  const copies = ["issue.status_changed", "issue.labels_changed", "issue.parent_changed"] as const;
+  const events = [
+    original,
+    ...copies.map((type, index) => ({ ...original, id: index + 2, seq: index + 2, type })),
+  ] as DispatchEvent[];
+  const items = buildActivityItems({ events, lastReadSeq: 1, today: "2026-10-25" });
+  expect(items.flatMap((item) => (item.kind === "event" ? [item.event.type] : []))).toEqual([
+    "message.created",
+  ]);
+  expect(items.some((item) => item.kind === "unread-divider")).toBe(false);
 });
