@@ -1,6 +1,6 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -159,7 +159,7 @@
+@@ -219,7 +219,7 @@
    map_of "$base"
    diffof "$p1" "$c" > "$work/old.diff"
    diffof "$np" "$rb" > "$work/new.diff"

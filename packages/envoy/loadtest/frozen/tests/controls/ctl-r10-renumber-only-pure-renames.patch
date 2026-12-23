@@ -1,6 +1,6 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -78,7 +78,7 @@
+@@ -85,7 +85,7 @@
      : > "$f"
      for c in $(g rev-list --reverse --first-parent --no-merges "$base..$N"); do
        entries=$(g diff-tree -r -M --name-status --no-commit-id "$c^" "$c" | grep $'^R[0-9]*\t' || true)

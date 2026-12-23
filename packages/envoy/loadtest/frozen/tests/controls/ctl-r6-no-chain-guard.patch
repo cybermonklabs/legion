@@ -1,6 +1,6 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -49,7 +49,7 @@
+@@ -56,7 +56,7 @@
  here=$(cd "$(dirname "$0")" && pwd)
  repo=${REPO_GIT:-/legion/repos/github.com/cybermonklabs/legion/.git}
  g() { /usr/bin/git --git-dir="$repo" "$@"; }

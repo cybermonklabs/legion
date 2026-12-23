@@ -1,11 +1,11 @@
 --- a/resolve-build-list.py
 +++ b/resolve-build-list.py
-@@ -69,7 +69,7 @@
-         i += 1
+@@ -43,7 +43,7 @@
      if i == len(lines):
          refuse(f"line {start}: a conflict with no end marker")
--    if not stack or stack[-1] != "[":
-+    if False:
-         refuse(f"line {start}: the conflict is not inside a list")
-     if not balanced(ours) or not balanced(theirs):
-         refuse(f"line {start}: a side of the conflict opens or closes a bracket it does not close or open")
+     if not stack or stack[-1][0] != "[":
+-        refuse(f"line {start}: the conflict is not inside a list")
++        out.extend(ours + theirs); conflicts += 1; i += 1; continue
+     if stack[-1][1] is None:
+         refuse(f"line {start}: the conflict's list is inside an expression, not the value of a keyword")
+     if stack[-1][1] not in LISTS:

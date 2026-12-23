@@ -1,6 +1,6 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -323,7 +323,7 @@
+@@ -384,7 +384,7 @@
  cp "$cpage_ctl" "$stem.cpage-controls.txt"
  cp "$step1_ctl" "$stem.step1-controls.txt"
  cp "$clag_ctl" "$stem.clag-controls.txt"

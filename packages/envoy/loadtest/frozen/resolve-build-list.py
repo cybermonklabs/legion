@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """resolve-build-list.py < conflicted BUILD.bazel > resolved: a three-way merge's conflicts in a Bazel
-file resolved by keeping both sides' lines, the head's then the control's, where every conflict lies
-inside a list: the innermost bracket open where the conflict starts is a [, and each side's lines
-close every bracket they open. Exit 3, with the reason on stderr, for any other conflict, or a file
-with no conflict in it; nothing else in the file changes."""
+file resolved by keeping both sides' lines, the head's then the control's, where every conflict is
+one of whole, independent elements of a rule's srcs, deps, data or embed list: the innermost bracket
+open where the conflict starts is the [ that is the direct value of that keyword in a call, and each
+line of either side is one string literal with its comma. Exit 3, with the reason on stderr, for any
+other conflict (in args, or inside an expression), or a file with no conflict in it; nothing else in
+the file changes."""
 import sys
 
+from buildfile import element, scan
+
+LISTS = ("srcs", "deps", "data", "embed")
 text = sys.stdin.read()
 lines = text.splitlines(keepends=True)
 
@@ -13,38 +18,6 @@ lines = text.splitlines(keepends=True)
 def refuse(why):
     sys.stderr.write(why + "\n")
     sys.exit(3)
-
-
-def scan(line, stack):
-    """The brackets of one line of Starlark, outside strings and comments, pushed and popped."""
-    quote = None
-    i = 0
-    while i < len(line):
-        ch = line[i]
-        if quote:
-            if ch == "\\":
-                i += 1
-            elif line.startswith(quote, i):
-                i += len(quote) - 1
-                quote = None
-        elif ch == "#":
-            break
-        elif ch in "\"'":
-            quote = ch * 3 if line.startswith(ch * 3, i) else ch
-            i += len(quote) - 1
-        elif ch in "([{":
-            stack.append(ch)
-        elif ch in ")]}":
-            if not stack or "([{"[")]}".index(ch)] != stack[-1]:
-                return False
-            stack.pop()
-        i += 1
-    return True
-
-
-def balanced(side):
-    stack = []
-    return all(scan(line, stack) for line in side) and not stack
 
 
 out, stack, conflicts, i = [], [], 0, 0
@@ -69,10 +42,18 @@ while i < len(lines):
         i += 1
     if i == len(lines):
         refuse(f"line {start}: a conflict with no end marker")
-    if not stack or stack[-1] != "[":
+    if not stack or stack[-1][0] != "[":
         refuse(f"line {start}: the conflict is not inside a list")
-    if not balanced(ours) or not balanced(theirs):
-        refuse(f"line {start}: a side of the conflict opens or closes a bracket it does not close or open")
+    if stack[-1][1] is None:
+        refuse(f"line {start}: the conflict's list is inside an expression, not the value of a keyword")
+    if stack[-1][1] not in LISTS:
+        refuse(f"line {start}: the conflict is in {stack[-1][1]}, not in a srcs, deps, data or embed list")
+    if len(stack) < 2 or stack[-2][0] != "(" or stack[-2][1] is None:
+        refuse(f"line {start}: the {stack[-1][1]} list is no keyword of a call")
+    for side in (ours, theirs):
+        for line in side:
+            if not element(line):
+                refuse(f"line {start}: {line.strip()!r} is not one whole element of the list")
     out.extend(ours + theirs)
     conflicts += 1
     i += 1

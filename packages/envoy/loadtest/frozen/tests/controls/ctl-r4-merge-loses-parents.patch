@@ -1,9 +1,9 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -146,7 +146,7 @@
-   tree=$(head -1 <<< "$merged")
-   [ ! -s "$work/resolved-$c" ] || tree=$(GIT_INDEX_FILE=$work/index g write-tree)
-   others=()
+@@ -123,7 +123,7 @@
+ : > "$work/resolved-blocks"
+ commit_as() { # commit_as <series> <commit> <tree> <rebuilt parent>: prints the rebuilt commit; 1 after a STOP
+   local s=$1 c=$2 tree=$3 np=$4 o others=() msg an ae ad cn ce
 -  for o in $(g rev-list --parents -n 1 "$c" | cut -d' ' -f3-); do others+=(-p "$o"); done
 +  for o in $(g rev-list --parents -n 1 "$c" | cut -d' ' -f3-); do :; done
    msg=$(g log -1 --format=%B "$c" | g interpret-trailers --trailer "Rebuilt-From: $c")

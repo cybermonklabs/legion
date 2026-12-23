@@ -1,6 +1,6 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -121,7 +121,7 @@
+@@ -136,7 +136,7 @@
    if ! merged=$(g merge-tree --write-tree --name-only --no-messages --merge-base="$p1" "$np" "$c"); then
      tree=$(head -1 <<< "$merged")
      files=$(tail -n +2 <<< "$merged" | sort -u)

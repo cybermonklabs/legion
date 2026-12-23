@@ -1,6 +1,6 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -209,7 +209,7 @@
+@@ -270,7 +270,7 @@
  rebuild() { # rebuild <series> <tip>: sets rebuilt_tip, empty after a STOP
    local s=$1 tip c chain=() np
    rebuilt_tip=

@@ -15,10 +15,17 @@
 #                 head whose every entry is a rename), in order, written in the params as RENAME lines;
 #   context-only  the added and removed lines are byte for byte the original's, in the same files (by
 #                 the map) and order;
-#   resolved      the merge conflicted only inside lists of BUILD.bazel files: resolve-build-list.py
-#                 keeps both sides' lines there, every other file's change is the original's, and the
-#                 resolution's diff goes in the params as a RESOLVED block and in <stem>.notices.txt as
-#                 a NOTICE block for the architect, with no wait.
+#   resolved      the merge conflicted only on whole, independent elements of the srcs, deps, data or
+#                 embed lists of BUILD.bazel files (Envoy 4676c3e3; a conflict in args or inside an
+#                 expression stops): resolve-build-list.py keeps both sides' lines there, every other
+#                 file's change is the original's, and the resolution's diff goes in the params as a
+#                 RESOLVED block and in <stem>.notices.txt as a NOTICE block for the architect;
+#   skip-append   for a control that a SKIP-APPEND line of the params names (step 1's csame-4b, by the
+#                 same ruling), whose one change is a test name added to the end of the one
+#                 anchored(<list>) value after "-test.skip" in a go_test's args: the rebuilt commit
+#                 makes that change to the head's value instead of merging (skip-append.py), so the
+#                 list stays one value; a head without that one form stops. Its diff goes in the params
+#                 and the notices as for resolved.
 # Any other difference or conflict is a STOP. Each control must have an EXPECT line in the params (its
 # expected failure, which analyze/controls.sh holds its run to); one without is a STOP.
 #
@@ -114,8 +121,16 @@ declare -A new=() # commit -> its rebuilt commit
 records=()
 : > "$work/notices"
 : > "$work/resolved-blocks"
+commit_as() { # commit_as <series> <commit> <tree> <rebuilt parent>: prints the rebuilt commit; 1 after a STOP
+  local s=$1 c=$2 tree=$3 np=$4 o others=() msg an ae ad cn ce
+  for o in $(g rev-list --parents -n 1 "$c" | cut -d' ' -f3-); do others+=(-p "$o"); done
+  msg=$(g log -1 --format=%B "$c" | g interpret-trailers --trailer "Rebuilt-From: $c")
+  IFS=$'\t' read -r an ae ad cn ce < <(g log -1 --format='%an%x09%ae%x09%ad%x09%cn%x09%ce' --date=raw "$c")
+  GIT_AUTHOR_NAME=$an GIT_AUTHOR_EMAIL=$ae GIT_AUTHOR_DATE=$ad GIT_COMMITTER_NAME=$cn GIT_COMMITTER_EMAIL=$ce GIT_COMMITTER_DATE=$date_n \
+    g commit-tree "$tree" -p "$np" "${others[@]}" <<< "$msg" || { stop "$s: $c: git commit-tree failed"; return 1; }
+}
 make_commit() { # make_commit <series> <commit> <rebuilt parent> [resolve]: prints the rebuilt commit; 1 after a STOP
-  local s=$1 c=$2 np=$3 resolve=${4:-} p1 tree merged others msg path blob mode files
+  local s=$1 c=$2 np=$3 resolve=${4:-} p1 tree merged path blob mode files
   p1=$(g rev-parse "$c^1")
   : > "$work/resolved-$c"
   if ! merged=$(g merge-tree --write-tree --name-only --no-messages --merge-base="$p1" "$np" "$c"); then
@@ -130,8 +145,8 @@ make_commit() { # make_commit <series> <commit> <rebuilt parent> [resolve]: prin
         stop "$s: $c conflicts with $np in $(paste -sd' ' <<< "$files")"
         return 1 ;;
       esac
-      if ! g cat-file blob "$tree:$path" 2> /dev/null | python3 "$here/resolve-build-list.py" > "$work/resolved.blob" 2> "$work/resolve.err"; then
-        stop "$s: $c conflicts with $np in $path, not only inside a list ($(cat "$work/resolve.err"))"
+      if ! g cat-file blob "$tree:$path" 2> /dev/null | python3 -B "$here/resolve-build-list.py" > "$work/resolved.blob" 2> "$work/resolve.err"; then
+        stop "$s: $c conflicts with $np in $path, not only on whole elements of a srcs, deps, data or embed list ($(cat "$work/resolve.err"))"
         return 1
       fi
       blob=$(g hash-object -w "$work/resolved.blob")
@@ -145,15 +160,60 @@ make_commit() { # make_commit <series> <commit> <rebuilt parent> [resolve]: prin
   fi
   tree=$(head -1 <<< "$merged")
   [ ! -s "$work/resolved-$c" ] || tree=$(GIT_INDEX_FILE=$work/index g write-tree)
-  others=()
-  for o in $(g rev-list --parents -n 1 "$c" | cut -d' ' -f3-); do others+=(-p "$o"); done
-  msg=$(g log -1 --format=%B "$c" | g interpret-trailers --trailer "Rebuilt-From: $c")
-  IFS=$'\t' read -r an ae ad cn ce < <(g log -1 --format='%an%x09%ae%x09%ad%x09%cn%x09%ce' --date=raw "$c")
-  GIT_AUTHOR_NAME=$an GIT_AUTHOR_EMAIL=$ae GIT_AUTHOR_DATE=$ad GIT_COMMITTER_NAME=$cn GIT_COMMITTER_EMAIL=$ce GIT_COMMITTER_DATE=$date_n \
-    g commit-tree "$tree" -p "$np" "${others[@]}" <<< "$msg" || { stop "$s: $c: git commit-tree failed"; return 1; }
+  commit_as "$s" "$c" "$tree" "$np"
+}
+# skip_rule <series>: "<path>\t<test>" of the params' SKIP-APPEND line for the series, or nothing.
+skip_rule() { sed -n 's/^# SKIP-APPEND //p' "$in" | jq -r --arg s "$1" 'select(.control == $s) | [.path, .test] | @tsv'; }
+rebuild_skip() { # rebuild_skip <series> <commit> <rebuilt parent> <path> <test>: 1 after a STOP
+  local s=$1 c=$2 np=$3 path=$4 test=$5 p1 files tree blob mode rb
+  p1=$(g rev-parse "$c^1")
+  files=$(g diff --name-only "$p1" "$c" | paste -sd' ')
+  if [ "$files" != "$path" ]; then
+    stop "$s: $c changes [$files], not only $path, so the skip rule cannot rebuild it"
+    return 1
+  fi
+  if ! g cat-file blob "$p1:$path" | python3 -B "$here/skip-append.py" "$test" > "$work/skip.orig" 2> "$work/skip.err"; then
+    stop "$s: $c's parent $p1 has not the one skip form in $path ($(cat "$work/skip.err"))"
+    return 1
+  fi
+  if ! g cat-file blob "$c:$path" | cmp -s - "$work/skip.orig"; then
+    stop "$s: $c's change to $path is not $test added to the end of its parent's one -test.skip value"
+    return 1
+  fi
+  if ! g cat-file blob "$np:$path" 2> "$work/skip.err" | python3 -B "$here/skip-append.py" "$test" > "$work/skip.blob" 2>> "$work/skip.err"; then
+    stop "$s: $np's $path has not the one form \"-test.skip\", anchored(<list>) in a go_test's args ($(paste -sd' ' "$work/skip.err"))"
+    return 1
+  fi
+  blob=$(g hash-object -w "$work/skip.blob")
+  mode=$(g ls-tree "$np" -- "$path" | awk '{ print $1 }')
+  rm -f "$work/index"
+  GIT_INDEX_FILE=$work/index g read-tree "$np"
+  GIT_INDEX_FILE=$work/index g update-index --cacheinfo "$mode,$blob,$path"
+  tree=$(GIT_INDEX_FILE=$work/index g write-tree)
+  rb=$(commit_as "$s" "$c" "$tree" "$np") || { stops=$((stops + 1)); echo "$rb"; return 1; }
+  {
+    echo "NOTICE $s: $c rebuilt onto $np as $rb by the skip rule: $test added to the end of the list of"
+    echo "the one anchored value after \"-test.skip\" in $path's go_test args at the head; nothing else changed."
+    echo "--- the original change ($c against $p1)"
+    diffof "$p1" "$c" -- "$path"
+    echo "--- the rebuilt change ($rb against $np)"
+    diffof "$np" "$rb" -- "$path"
+    echo "END NOTICE"
+  } >> "$work/notices"
+  {
+    echo "# RESOLVED series=$s commit=$c rebuilt=$rb paths=[$path] rule=skip-append: the resolution's diff against the head"
+    diffof "$np" "$rb" -- "$path" | sed 's/^/#   /'
+  } >> "$work/resolved-blocks"
+  new[$c]=$rb
+  records+=("$s $c $p1 $rb $np match=skip-append patch_id=$(diffof "$p1" "$c" | pidof) rebuilt_patch_id=$(diffof "$np" "$rb" | pidof) resolved=[$path]")
 }
 rebuild_commit() { # rebuild_commit <series> <commit> <rebuilt parent> <series base>: 1 after a STOP
-  local s=$1 c=$2 np=$3 base=$4 p1 rb p_old p_new match resolved p q
+  local s=$1 c=$2 np=$3 base=$4 p1 rb p_old p_new match resolved p q rule
+  rule=$(skip_rule "$s")
+  if [ -n "$rule" ]; then
+    rebuild_skip "$s" "$c" "$np" "${rule%%$'\t'*}" "${rule#*$'\t'}"
+    return
+  fi
   p1=$(g rev-parse "$c^1")
   rb=$(make_commit "$s" "$c" "$np" resolve) || { stops=$((stops + 1)); echo "$rb"; return 1; }
   map_of "$base"
@@ -179,8 +239,9 @@ rebuild_commit() { # rebuild_commit <series> <commit> <rebuilt parent> <series b
     done < "$work/so.ids"
     match="match=resolved patch_id=${p_old:-none} rebuilt_patch_id=${p_new:-none} resolved=[$resolved]"
     {
-      echo "NOTICE $s: $c rebuilt onto $np as $rb. Its change and the head's conflicted only inside lists in [$resolved];"
-      echo "rebuild-on.sh kept both sides' lines (the head's, then the control's) and changed nothing else."
+      echo "NOTICE $s: $c rebuilt onto $np as $rb. Its change and the head's conflicted only on whole elements of"
+      echo "srcs, deps, data or embed lists in [$resolved]; rebuild-on.sh kept both sides' lines (the head's, then"
+      echo "the control's) and changed nothing else."
       for p in $(cat "$work/resolved-$c"); do
         echo "--- the original change to $p ($c against $p1, by the rename map)"
         mapped "$map" < "$work/old.diff" | awk -v p="$p" '/^diff --git / { on = ($3 == "a/" p) } on'
@@ -190,7 +251,7 @@ rebuild_commit() { # rebuild_commit <series> <commit> <rebuilt parent> <series b
       echo "END NOTICE"
     } >> "$work/notices"
     {
-      echo "# RESOLVED series=$s commit=$c rebuilt=$rb paths=[$resolved]: the resolution's diff against the head"
+      echo "# RESOLVED series=$s commit=$c rebuilt=$rb paths=[$resolved] rule=build-list: the resolution's diff against the head"
       for p in $(cat "$work/resolved-$c"); do diffof "$np" "$rb" -- "$p" | sed 's/^/#   /'; done
     } >> "$work/resolved-blocks"
   elif [ "$p_old" = "$p_new" ]; then

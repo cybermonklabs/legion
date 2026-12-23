@@ -1,0 +1,11 @@
+--- a/rebuild-on.sh
++++ b/rebuild-on.sh
+@@ -210,7 +210,7 @@
+ rebuild_commit() { # rebuild_commit <series> <commit> <rebuilt parent> <series base>: 1 after a STOP
+   local s=$1 c=$2 np=$3 base=$4 p1 rb p_old p_new match resolved p q rule
+   rule=$(skip_rule "$s")
+-  if [ -n "$rule" ]; then
++  if false; then
+     rebuild_skip "$s" "$c" "$np" "${rule%%$'\t'*}" "${rule#*$'\t'}"
+     return
+   fi

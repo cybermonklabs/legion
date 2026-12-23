@@ -1,6 +1,6 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -197,7 +197,7 @@
+@@ -258,7 +258,7 @@
      match="match=exact patch_id=${p_old:-none}"
    elif [ "$(pidof < "$work/old.mapped")" = "$p_new" ]; then
      match="match=renamed patch_id=${p_old:-none} rebuilt_patch_id=${p_new:-none}"

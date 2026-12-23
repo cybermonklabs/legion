@@ -20,9 +20,18 @@
 #   renumber     a head whose commit renames a migration a control changes: exit 0, match=renamed, the
 #                RENUMBER and RENAME lines in the params;
 #   rename       a head that renames a control's file outside a migrations/ directory: exit 3, a STOP;
-#   build-list   a head and a control that change one line of a BUILD.bazel list: exit 0, both lines
-#                kept, match=resolved, a RESOLVED block in the params and a NOTICE block in the notices;
+#   deps         a head and a control that each add a whole element at one place of a deps list: exit 0,
+#                both lines kept (the head's, then the control's), match=resolved, a RESOLVED block in
+#                the params and a NOTICE block in the notices;
+#   skip         a control that adds a test name to the end of the one anchored(...) skip value, named
+#                by a SKIP-APPEND line, onto a head whose value is d820deb3's form: exit 0, the head's
+#                value with the name added as one value, match=skip-append, RESOLVED and NOTICE blocks;
+#   args         the same kind of conflict in an args list: exit 3;
+#   glob         the same in a list that is glob's argument (inside an expression): exit 3;
+#   element      a deps conflict whose control line is an expression, not a whole element: exit 3;
 #   build-other  a head and a control that change one line of a BUILD.bazel outside any list: exit 3;
+#   skip-two     the skip control onto a head whose args hold two skip values: exit 3;
+#   skip-other   a SKIP-APPEND line whose test name is not the one the control adds: exit 3;
 #   conflict     a head that changes a control's line: exit 3, a STOP line naming the series and the
 #                file, nothing written;
 #   both         a head that changes two controls' lines: exit 3, a STOP line for each;
@@ -51,7 +60,12 @@ routes=packages/envoy/internal/dispatch/api/testdata/v1-same-routes.txt
 mkdir -p "$R/loadtest" "$R/$(dirname "$routes")" "$R/pkg" "$R/db/migrations"
 lines f > "$R/f.txt"; lines g > "$R/g.txt"; lines h > "$R/h.txt"; lines tool > "$R/loadtest/tool.txt"; lines route > "$R/$routes"
 lines mig > "$R/db/migrations/0001_a.sql"
-printf '%s\n' 'go_test(' '    name = "t",' '    args = [' '        "-test.skip",' '        anchored(A),' '    ],' ')' 'X = 1' > "$R/pkg/BUILD.bazel"
+printf '%s\n' 'go_test(' '    name = "t",' '    args = [' '        "-test.skip",' '        anchored(A),' '    ],' '    deps = [' \
+  '        ":a",' '        ":b",' '    ],' '    srcs = glob([' '        "a.go",' '    ]),' ')' 'X = 1' > "$R/pkg/BUILD.bazel"
+mkdir -p "$R/api"
+SKIPPED='anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS + APPEND_COST'
+printf '%s\n' 'go_test(' '    name = "api_test",' '    args = [' '        "-test.skip",' "        $SKIPPED)," '    ],  # keep' ')' > "$R/api/BUILD.bazel"
+NAME=TestTheLandingIssuePartsAnswerAsTheReadWithNoForm
 B0=$(commit base)
 g checkout -q -b side
 echo harness > "$R/harness.txt"
@@ -75,9 +89,17 @@ edit g.txt 3 "g line 3 CLAG CONTROL"; K1=$(commit "c-lag control k1")
 g checkout -q -b k2 "$O"
 edit g.txt 3 "g line 3 K2"; edit g.txt 12 "g line 12 K2"; K2=$(commit "control k2, two changes")
 g checkout -q -b kb1 "$O"
-edit pkg/BUILD.bazel 5 '        anchored(A + ["G"]),'; KB1=$(commit "control kb1, a skip in the list")
+edit pkg/BUILD.bazel 5 '        anchored(A),\n        "-test.count=1",'; KB1=$(commit "control kb1, a flag in args")
 g checkout -q -b kb2 "$O"
-edit pkg/BUILD.bazel 8 'X = 3'; KB2=$(commit "control kb2, outside the list")
+edit pkg/BUILD.bazel 15 'X = 3'; KB2=$(commit "control kb2, outside the lists")
+g checkout -q -b kd "$O"
+edit pkg/BUILD.bazel 9 '        ":b",\n        ":c",'; KD=$(commit "control kd, a dep")
+g checkout -q -b ke "$O"
+edit pkg/BUILD.bazel 9 '        ":b",\n        ":c" if X else ":d",'; KE=$(commit "control ke, an expression in deps")
+g checkout -q -b kg "$O"
+edit pkg/BUILD.bazel 12 '        "a.go",\n        "c.go",'; KG=$(commit "control kg, a source in glob")
+g checkout -q -b ks "$O"
+edit api/BUILD.bazel 5 "        $SKIPPED + [\"$NAME\"]),"; KS=$(commit "control ks, a test added to the skip")
 g checkout -q -b km "$O"
 edit db/migrations/0001_a.sql 10 "mig line 10 CONTROL"; KM=$(commit "control km, in a migration")
 g checkout -q -b measure "$O"
@@ -100,8 +122,12 @@ NINSIDE=$(head_on ninside "new head changing the harness file's context" loadtes
 NOUTSIDE=$(head_on noutside "new head changing a line beside the measure's own" h.txt 3 "h line 3 NEW HEAD")
 NROUTES=$(head_on nroutes "new head changing the route list" "$routes" 9 "route line 9 NEW HEAD")
 NSAME=$(head_on nsame "new head holding k2's first change, beside its second" g.txt 3 "g line 3 K2" g.txt 14 "g line 14 NEW HEAD")
-NBL=$(head_on nbl "new head changing the list's line" pkg/BUILD.bazel 5 '        anchored(A + B),')
-NBE=$(head_on nbe "new head changing the line outside the list" pkg/BUILD.bazel 8 'X = 2')
+NBL=$(head_on nbl "new head adding a flag to args" pkg/BUILD.bazel 5 '        anchored(A),\n        "-test.v",')
+NDEPS=$(head_on ndeps "new head adding a dep" pkg/BUILD.bazel 9 '        ":b",\n        ":h",')
+NGLOB=$(head_on nglob "new head adding a source" pkg/BUILD.bazel 12 '        "a.go",\n        "h.go",')
+NBE=$(head_on nbe "new head changing the line outside the lists" pkg/BUILD.bazel 15 'X = 2')
+NSKIP=$(head_on nskip "new head at d820deb3's skip form" api/BUILD.bazel 5 "        $SKIPPED + BOARD_TELEMETRY),")
+NSKIP2=$(head_on nskip2 "new head with two skip values" api/BUILD.bazel 5 "        $SKIPPED + BOARD_TELEMETRY),\n        anchored([\"TestOther\"]),")
 g checkout -q -b nrenum "$O"
 g mv db/migrations/0001_a.sql db/migrations/0002_a.sql; edit h.txt 20 "h line 20 renumbered"; RENUM=$(commit "renumber the migrations")
 edit db/migrations/0002_a.sql 2 "mig line 2 names 0002"; NRENUM=$(commit "the migration's header names its new number")
@@ -201,21 +227,40 @@ line=$(grep "^# REBUILT series=clag-km " "$T/renumber/out.conf" 2> /dev/null)
   grep -q "^# RENUMBER commit=$RENUM base=$O: renumber the migrations$" "$T/renumber/out.conf" &&
   grep -qx "# RENAME base=$O db/migrations/0001_a.sql -> db/migrations/0002_a.sql" "$T/renumber/out.conf" ||
   f "renumber: km's REBUILT line is $line; $(grep -E '^# (RENUMBER|RENAME) ' "$T/renumber/out.conf" 2> /dev/null | paste -sd'|'), want match=renamed by the renumber commit's map"
-printf 'kb1 %s\n' "$KB1" > "$T/clag-kb1.txt"
-params "$T/in-kb1.conf" "$T/cpage.txt" "$T/clag-kb1.txt"
-passed build-list "$NBL" "$T/in-kb1.conf"
-kb1=$(awk '$1 == "kb1" { print $2 }' "$T/build-list/out.clag-controls.txt" 2> /dev/null)
-[ "$(g show "$kb1:pkg/BUILD.bazel" 2> /dev/null | sed -n 5,6p)" = "$(printf '%s\n' '        anchored(A + B),' '        anchored(A + ["G"]),')" ] &&
-  [ "$(g diff --stat "$NBL" "$kb1" | tail -1)" = " 1 file changed, 1 insertion(+)" ] ||
-  f "build-list: the rebuilt kb1's BUILD.bazel lines 5-6 are $(g show "$kb1:pkg/BUILD.bazel" 2> /dev/null | sed -n 5,6p | paste -sd'|'), want the head's line then the control's"
-grep -q "^# REBUILT series=clag-kb1 commit=$KB1 .* match=resolved patch_id=[0-9a-f]* rebuilt_patch_id=[0-9a-f]* resolved=\[pkg/BUILD.bazel\]$" "$T/build-list/out.conf" &&
-  grep -q "^# RESOLVED series=clag-kb1 commit=$KB1 rebuilt=$kb1 paths=\[pkg/BUILD.bazel\]" "$T/build-list/out.conf" &&
-  grep -qF '#   +        anchored(A + ["G"]),' "$T/build-list/out.conf" &&
-  grep -q "^NOTICE clag-kb1: $KB1 rebuilt onto $NBL as $kb1\. " "$T/build-list/out.notices.txt" 2> /dev/null &&
-  grep -q "^NOTICE clag-kb1: " "$T/build-list.out" ||
-  f "build-list: no match=resolved REBUILT line, RESOLVED block or NOTICE block (in the notices file and the output) for kb1"
+printf 'kd %s\n' "$KD" > "$T/clag-kd.txt"
+params "$T/in-kd.conf" "$T/cpage.txt" "$T/clag-kd.txt"
+passed deps "$NDEPS" "$T/in-kd.conf"
+kd=$(awk '$1 == "kd" { print $2 }' "$T/deps/out.clag-controls.txt" 2> /dev/null)
+[ "$(g show "$kd:pkg/BUILD.bazel" 2> /dev/null | sed -n 9,11p)" = "$(printf '%s\n' '        ":b",' '        ":h",' '        ":c",')" ] &&
+  [ "$(g diff --stat "$NDEPS" "$kd" | tail -1)" = " 1 file changed, 1 insertion(+)" ] ||
+  f "deps: the rebuilt kd's BUILD.bazel lines 9-11 are $(g show "$kd:pkg/BUILD.bazel" 2> /dev/null | sed -n 9,11p | paste -sd'|'), want the head's element then the control's"
+grep -q "^# REBUILT series=clag-kd commit=$KD .* match=resolved patch_id=[0-9a-f]* rebuilt_patch_id=[0-9a-f]* resolved=\[pkg/BUILD.bazel\]$" "$T/deps/out.conf" &&
+  grep -q "^# RESOLVED series=clag-kd commit=$KD rebuilt=$kd paths=\[pkg/BUILD.bazel\] rule=build-list:" "$T/deps/out.conf" &&
+  grep -qF '#   +        ":c",' "$T/deps/out.conf" &&
+  grep -q "^NOTICE clag-kd: $KD rebuilt onto $NDEPS as $kd\. " "$T/deps/out.notices.txt" 2> /dev/null &&
+  grep -q "^NOTICE clag-kd: " "$T/deps.out" ||
+  f "deps: no match=resolved REBUILT line, RESOLVED block or NOTICE block (in the notices file and the output) for kd"
+skipparams() { # skipparams <file> <test>: params for the control ks with a SKIP-APPEND line naming <test>
+  printf 'ks %s\n' "$KS" > "$T/clag-ks.txt"
+  params "$1" "$T/cpage.txt" "$T/clag-ks.txt"
+  jq -nc --arg t "$2" '{control: "clag-ks", path: "api/BUILD.bazel", test: $t}' | sed 's/^/# SKIP-APPEND /' >> "$1"
+}
+skipparams "$T/in-ks.conf" "$NAME"
+passed skip "$NSKIP" "$T/in-ks.conf"
+ks=$(awk '$1 == "ks" { print $2 }' "$T/skip/out.clag-controls.txt" 2> /dev/null)
+want='        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS + APPEND_COST + BOARD_TELEMETRY + ["TestTheLandingIssuePartsAnswerAsTheReadWithNoForm"]),'
+[ "$(g show "$ks:api/BUILD.bazel" 2> /dev/null | sed -n 5,6p)" = "$(printf '%s\n' "$want" '    ],  # keep')" ] &&
+  [ "$(g diff --stat "$NSKIP" "$ks" | tail -1)" = " 1 file changed, 1 insertion(+), 1 deletion(-)" ] ||
+  f "skip: the rebuilt ks's api/BUILD.bazel lines 5-6 are $(g show "$ks:api/BUILD.bazel" 2> /dev/null | sed -n 5,6p | paste -sd'|'), want the head's value with $NAME added, as one value"
+grep -q "^# REBUILT series=clag-ks commit=$KS .* match=skip-append patch_id=[0-9a-f]* rebuilt_patch_id=[0-9a-f]* resolved=\[api/BUILD.bazel\]$" "$T/skip/out.conf" &&
+  grep -q "^# RESOLVED series=clag-ks commit=$KS rebuilt=$ks paths=\[api/BUILD.bazel\] rule=skip-append:" "$T/skip/out.conf" &&
+  grep -qxF "#   +$want" "$T/skip/out.conf" &&
+  grep -q "^NOTICE clag-ks: $KS rebuilt onto $NSKIP as $ks by the skip rule: " "$T/skip/out.notices.txt" 2> /dev/null &&
+  grep -q "^NOTICE clag-ks: " "$T/skip.out" ||
+  f "skip: no match=skip-append REBUILT line, RESOLVED block or NOTICE block (in the notices file and the output) for ks"
 
-# ---- conflict, added-line, rename, build-other, both, no-expect, outside, no-merge, child, far: exit 3, a STOP line, nothing written
+# ---- conflict, added-line, rename, args, glob, element, build-other, skip-two, skip-other, both, no-expect, outside,
+# no-merge, child, far: exit 3, a STOP line, nothing written
 stopped() { # stopped <case> <head> <in> <want STOP pattern>
   local out=$T/$1/out.conf rc
   mkdir -p "$T/$1"
@@ -230,9 +275,22 @@ printf 'k2 %s\n' "$K2" > "$T/clag-k2.txt"
 params "$T/in-k2.conf" "$T/cpage.txt" "$T/clag-k2.txt"
 stopped added-line "$NSAME" "$T/in-k2.conf" "clag-k2: $K2's patch-id [0-9a-f]+ is [0-9a-f]+ rebuilt onto $NSAME as [0-9a-f]+, and its added and removed lines differ from the original's by the rename map$"
 stopped rename "$NRENAME" "$T/in.conf" "step1-s1: $S1's patch-id [0-9a-f]+ is [0-9a-f]+ rebuilt onto $NRENAME as [0-9a-f]+, and its added and removed lines differ from the original's by the rename map$"
+printf 'kb1 %s\n' "$KB1" > "$T/clag-kb1.txt"
+params "$T/in-kb1.conf" "$T/cpage.txt" "$T/clag-kb1.txt"
+notlist="not only on whole elements of a srcs, deps, data or embed list"
+stopped args "$NBL" "$T/in-kb1.conf" "clag-kb1: $KB1 conflicts with $NBL in pkg/BUILD.bazel, $notlist \(line [0-9]+: the conflict is in args, not in a srcs, deps, data or embed list\)$"
+printf 'kg %s\n' "$KG" > "$T/clag-kg.txt"
+params "$T/in-kg.conf" "$T/cpage.txt" "$T/clag-kg.txt"
+stopped glob "$NGLOB" "$T/in-kg.conf" "clag-kg: $KG conflicts with $NGLOB in pkg/BUILD.bazel, $notlist \(line [0-9]+: the conflict's list is inside an expression, not the value of a keyword\)$"
+printf 'ke %s\n' "$KE" > "$T/clag-ke.txt"
+params "$T/in-ke.conf" "$T/cpage.txt" "$T/clag-ke.txt"
+stopped element "$NDEPS" "$T/in-ke.conf" "clag-ke: $KE conflicts with $NDEPS in pkg/BUILD.bazel, $notlist \(line [0-9]+: '\":c\" if X else \":d\",' is not one whole element of the list\)$"
 printf 'kb2 %s\n' "$KB2" > "$T/clag-kb2.txt"
 params "$T/in-kb2.conf" "$T/cpage.txt" "$T/clag-kb2.txt"
-stopped build-other "$NBE" "$T/in-kb2.conf" "clag-kb2: $KB2 conflicts with $NBE in pkg/BUILD.bazel, not only inside a list \(line 8: the conflict is not inside a list\)$"
+stopped build-other "$NBE" "$T/in-kb2.conf" "clag-kb2: $KB2 conflicts with $NBE in pkg/BUILD.bazel, $notlist \(line 15: the conflict is not inside a list\)$"
+stopped skip-two "$NSKIP2" "$T/in-ks.conf" "clag-ks: $NSKIP2's api/BUILD.bazel has not the one form .* in a go_test's args \(line 6: the args list holds more than \"-test.skip\" and its one anchored value\)$"
+skipparams "$T/in-ks-other.conf" TestOther
+stopped skip-other "$NSKIP" "$T/in-ks-other.conf" "clag-ks: $KS's change to api/BUILD.bazel is not TestOther added to the end of its parent's one -test.skip value$"
 stopped both "$NBOTH" "$T/in.conf" "step1-s1: $S1 conflicts with $NBOTH in f.txt"
 grep -q "^STOP clag-k1: $K1 conflicts with $NBOTH in g.txt" "$T/both.out" && grep -q '^rebuild-on.sh: 2 STOP lines; nothing written or pushed$' "$T/both.out" ||
   f "both: $(paste -sd'|' "$T/both.out"), want STOP lines for step1-s1 and clag-k1"
@@ -250,7 +308,7 @@ stopped far "$NCLEAN" "$T/in-far.conf" "clag-k1: more than 5 commits"
 [ "$(/usr/bin/git --git-dir="$T/origin.git" for-each-ref | wc -l)" = "$before" ] || f "a stopped run pushed"
 
 if [ "${#fails[@]}" = 0 ]; then
-  echo "PASS rebuild-test: clean (6 commits, one branch with the 5 tips pushed, same commits twice), inside, routes, context, renumber, build-list, conflict, added-line, rename, build-other, both, no-expect, outside, no-merge, child, far"
+  echo "PASS rebuild-test: clean (6 commits, one branch with the 5 tips pushed, same commits twice), inside, routes, context, renumber, deps, skip, conflict, added-line, rename, args, glob, element, build-other, skip-two, skip-other, both, no-expect, outside, no-merge, child, far"
   rm -rf "$T"
   exit 0
 fi

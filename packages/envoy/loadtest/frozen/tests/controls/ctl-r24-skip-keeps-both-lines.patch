@@ -1,0 +1,11 @@
+--- a/rebuild-on.sh
++++ b/rebuild-on.sh
+@@ -180,7 +180,7 @@
+     stop "$s: $c's change to $path is not $test added to the end of its parent's one -test.skip value"
+     return 1
+   fi
+-  if ! g cat-file blob "$np:$path" 2> "$work/skip.err" | python3 -B "$here/skip-append.py" "$test" > "$work/skip.blob" 2>> "$work/skip.err"; then
++  if ! { g cat-file blob "$np:$path" > "$work/u.h" && g cat-file blob "$p1:$path" > "$work/u.o" && g cat-file blob "$c:$path" > "$work/u.c" && /usr/bin/git merge-file -p --union "$work/u.h" "$work/u.o" "$work/u.c" > "$work/skip.blob"; } 2> "$work/skip.err"; then
+     stop "$s: $np's $path has not the one form \"-test.skip\", anchored(<list>) in a go_test's args ($(paste -sd' ' "$work/skip.err"))"
+     return 1
+   fi

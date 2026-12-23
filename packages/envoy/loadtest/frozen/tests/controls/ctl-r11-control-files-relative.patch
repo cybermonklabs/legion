@@ -1,6 +1,6 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -270,7 +270,7 @@
+@@ -331,7 +331,7 @@
  }
  tips=()
  routes=

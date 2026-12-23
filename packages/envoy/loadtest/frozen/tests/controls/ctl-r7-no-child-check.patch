@@ -1,6 +1,6 @@
 --- a/rebuild-on.sh
 +++ b/rebuild-on.sh
-@@ -279,7 +279,7 @@
+@@ -340,7 +340,7 @@
  : > "$clag_ctl"
  while read -r name c _; do
    [ -n "$name" ] || continue
