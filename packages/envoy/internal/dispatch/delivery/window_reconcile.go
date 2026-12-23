@@ -102,7 +102,8 @@ type WindowReconcile struct {
 	repos  []string
 	// every is the repositories whose window judges every open pull request that is not a draft
 	// (WithEveryPullRequest), each as repos names it.
-	every     []string
+	every []string
+	// readiness is the subset that also gets independent GitHub readiness observations.
 	readiness []string
 	logger    *slog.Logger
 	// attributor and broker write the head row of a pull request no event reached (headRow), and
@@ -126,7 +127,8 @@ type WindowReconcile struct {
 	// waiting is told each time Run's woken loop is about to wait (duty.WokenLoop.Waiting): the
 	// moment its one timer is armed for. Nil in production; a test reads through it where the
 	// loop's timer stands.
-	waiting          func(at time.Time, ok bool)
+	waiting func(at time.Time, ok bool)
+	// waitingReadiness is a test hook called when the targeted readiness reader goes idle.
 	waitingReadiness func()
 	// fileChoosing runs before a pass chooses the pull requests whose changed files it will read
 	// (readPassFiles). Nil in production; a test moves its clock there to exercise the choosing
@@ -253,11 +255,18 @@ type windowPassCost struct {
 	// so, for one WARN line of each pull request (WindowReconcile.logUnread).
 	unread map[PullRequestKey]map[string]string
 
-	queryShare                                                 time.Duration
-	readinessRules                                             map[windowReadinessRuleKey]windowReadinessRuleResult
-	readinessReviewFences                                      map[string]map[int]windowReadinessReviewFences
-	readinessSubjects, readinessCandidates, readinessRuleReads int
-	readinessRuleTime                                          time.Duration
+	// queryShare is this reader's GraphQL time allowance per minute, zero without pacing.
+	queryShare time.Duration
+	// readinessRules is the policy and effective rules read once per repository and target branch.
+	readinessRules map[windowReadinessRuleKey]windowReadinessRuleResult
+	// readinessReviewFences holds the review witnesses read once per repository.
+	readinessReviewFences map[string]map[int]windowReadinessReviewFences
+	// readinessSubjects and readinessCandidates count the open pull requests seen during a sweep
+	// and the subset chosen for full readiness reads.
+	readinessSubjects, readinessCandidates int
+	// readinessRuleReads and readinessRuleTime count and time the rules reads and verification.
+	readinessRuleReads int
+	readinessRuleTime  time.Duration
 }
 
 // leftUnread records that a read left facts of repo's pull request number unread, for cause; a
@@ -329,9 +338,9 @@ const (
 	windowLinkRetryAfter = time.Minute
 )
 
-// Run runs the reconcile until ctx ends, using one woken loop (duty.RunWoken). Repair passes and
-// refreshes share a lease connection and cannot run at the same time. No attempt starts sooner
-// than windowWakeGap after the last one began. The schedule and retries use the reconcile's clock.
+// Run runs the reconcile until ctx ends. The ordinary repair passes and refreshes share one
+// woken loop (duty.RunWoken) and one lease; attempts on that loop start at least windowWakeGap
+// apart. The schedule and retries use the reconcile's clock.
 //
 //   - A Repair at start and every WindowReconcileInterval after, under duty.Exclusive with that
 //     period, so one process serves each period: a repository's cold start where one is owed, and
@@ -358,7 +367,12 @@ const (
 //     until a repair pass reads it; another read waits for the next wake or pass.
 //   - A stale-mergeability batch that leaves more candidates brings the next attempt one gap
 //     later, even without a wake. A repair pass due sooner takes precedence.
-func (r *WindowReconcile) Run(ctx context.Context, leases, readinessLeases, sweepLeases duty.Leases, wake <-chan struct{}) {
+//   - With readiness enabled and the event feed wired, splitReadinessWake gives each wake to
+//     the ordinary loop and a separate bounded reader under repairLeases. It repairs observed
+//     subjects without waiting for the ordinary census and never advances the coverage clock.
+//   - With readiness enabled, runGitHubReadinessSweep uses sweepLeases on its own schedule.
+//     Only a complete sweep advances repository coverage.
+func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLeases duty.Leases, wake <-chan struct{}) {
 	if r == nil || len(r.repos) == 0 {
 		return
 	}
@@ -367,7 +381,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, readinessLeases, swee
 		ctx, cancel = context.WithCancel(ctx)
 		defer cancel()
 		if r.events != nil && wake != nil {
-			wake = r.splitReadinessWake(ctx, readinessLeases, wake)
+			wake = r.splitReadinessWake(ctx, repairLeases, wake)
 		}
 		go r.runGitHubReadinessSweep(ctx, sweepLeases, r.clock.Now().Add(windowReadinessSweepInterval))
 	}
@@ -1066,7 +1080,8 @@ type windowRulesRead struct {
 	checkApps           map[string][]int64
 	mergeQueue          bool
 	reviews             mergewindow.ReviewRules
-	byRuleset           map[int64][]githubapp.BranchRuleEvidence
+	// byRuleset retains each ruleset's exact contribution for policy-revision verification.
+	byRuleset map[int64][]githubapp.BranchRuleEvidence
 }
 
 // readRules reads the default branch's rules, at most windowRulePages pages, and answers the
@@ -1119,8 +1134,11 @@ func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch
 // writes is such a review (writePull), so it carries write access.
 const windowReviewArgs = `first:20,writersOnly:true`
 
+// windowReviewPageInfo is the pagination metadata both review selections need.
 const windowReviewPageInfo = `pageInfo{hasNextPage endCursor}`
 
+// windowReviewNodes is what every ordinary read asks of a pull request's latest opinionated
+// reviews: the review's ID, state, submission time, author login and reviewed commit.
 const windowReviewNodes = windowReviewPageInfo + ` nodes{databaseId state submittedAt author{login} commit{oid}}`
 
 // windowPullSelection is what the list and the direct read ask of each pull request where no
@@ -1292,31 +1310,29 @@ type windowStack struct {
 	BaseRef string `json:"baseRefName"`
 }
 
-// windowGitHubPull is one pull request as windowPullSelection reads it. StackUnread is set when
-// GitHub refused its stack fields (acceptWindowErrors), where a null stack means no stack, or
-// answered a stack without its number or trunk (readPull). ReviewsUnread is set when readPull did
-// not read its reviews to their end: Reviews then holds only the pages it read. Mergeable is
-// GitHub's MergeableState: CONFLICTING, MERGEABLE or
-// UNKNOWN, "" where the answer holds none. ReviewDecision is GitHub's review decision, nil where it
-// answered none. ApprovalCheck is its answer to
-// windowApprovalCheckSelection, nil where the read asked none or GitHub answered null, and
-// ApprovalCheckUnread is set when GitHub refused a part of it (acceptWindowErrors). Causes is, by
-// the name of each fact this read left unread (leave), the answer that left it so. Refused is
-// GitHub's answer where it refused another part of this pull request in the list
-// (acceptWindowErrors): the node is no read of it, and nothing else of it is read.
+// windowGitHubPull is one pull request as the ordinary and readiness selections read it.
+// StackUnread is set when GitHub refused the stack fields (acceptWindowErrors) or answered a
+// stack without its number or trunk (readPull); a null stack means no stack. ReviewsUnread is
+// set when a read could not finish the review list. Reviews then holds only the pages it read.
+// Mergeable is CONFLICTING, MERGEABLE, UNKNOWN, or "" if GitHub gave no answer. ReviewDecision
+// is nil if absent; an explicit JSON null is GitHub's NONE (windowReviewDecision).
+// ReadinessBase holds the current target branch commit, ReadinessHead the head check rollup,
+// and ReadinessMerge the test merge, its parents and its check rollup.
+// ApprovalCheck is nil when not asked or null; ApprovalCheckUnread means GitHub refused
+// part of it (acceptWindowErrors). Causes records why each unread fact was left unread.
+// Refused means the remaining fields did not answer the pull request and are not used.
 type windowGitHubPull struct {
-	verifiedReadinessReviews map[windowReadinessReviewProof]bool
-	Number                   int             `json:"number"`
-	State                    string          `json:"state"`
-	UpdatedAt                *time.Time      `json:"updatedAt"`
-	Head                     string          `json:"headRefOid"`
-	HeadRef                  string          `json:"headRefName"`
-	BaseRef                  string          `json:"baseRefName"`
-	Cross                    *bool           `json:"isCrossRepository"`
-	Draft                    bool            `json:"isDraft"`
-	Mergeable                string          `json:"mergeable"`
-	ReviewDecision           json.RawMessage `json:"reviewDecision"`
-	ReadinessBase            *struct {
+	Number         int             `json:"number"`
+	State          string          `json:"state"`
+	UpdatedAt      *time.Time      `json:"updatedAt"`
+	Head           string          `json:"headRefOid"`
+	HeadRef        string          `json:"headRefName"`
+	BaseRef        string          `json:"baseRefName"`
+	Cross          *bool           `json:"isCrossRepository"`
+	Draft          bool            `json:"isDraft"`
+	Mergeable      string          `json:"mergeable"`
+	ReviewDecision json.RawMessage `json:"reviewDecision"`
+	ReadinessBase  *struct {
 		Target windowReadinessOID `json:"target"`
 	} `json:"baseRef"`
 	ReadinessHead       json.RawMessage            `json:"readinessHead"`
@@ -1783,8 +1799,9 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 	return wrote, nil
 }
 
-// finishWindowReviews reads at most windowReviewPages pages in all. If it does not
-// reach the end, it leaves the reviews unread and records the cause on the pull request.
+// finishWindowReviews reads at most windowReviewPages pages in all. If head is set, every
+// continuation must answer at that head. On an incomplete read it sets ReviewsUnread and
+// records the cause on p; readiness callers use that flag rather than the returned error.
 func (r *WindowReconcile) finishWindowReviews(ctx context.Context, repo windowRepo, p *windowGitHubPull, head string, cost *windowPassCost) error {
 	var cursor *string
 	var failed error
@@ -2003,7 +2020,7 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 			checkConclusion, checkCompleted = &checkRun.Conclusion, &checkRun.CompletedAt
 		}
 	}
-	decision := windowReadinessReview(p.ReviewDecision)
+	decision := windowReviewDecision(p.ReviewDecision)
 	if decision == "" {
 		decision = "NONE"
 	}

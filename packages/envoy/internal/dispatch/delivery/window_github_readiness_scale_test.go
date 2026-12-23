@@ -18,6 +18,7 @@ import (
 // cancels its context when the fake reaches it. Neither phase uses a real network sleep.
 type censusPacingClock struct{ *clocktest.Fake }
 
+// Sleep advances the test clock by the requested pacing delay.
 func (c censusPacingClock) Sleep(ctx context.Context, d time.Duration) error {
 	if d > 0 {
 		c.Advance(d)
@@ -25,6 +26,8 @@ func (c censusPacingClock) Sleep(ctx context.Context, d time.Duration) error {
 	return ctx.Err()
 }
 
+// TestGitHubReadinessCensusesFitSeparateBudgets paces both censuses, confirms
+// all subjects are covered and checks which candidates require full rollups.
 func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 	t.Parallel()
 	const pulls, candidates = 1100, 578
@@ -196,6 +199,8 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 	}
 }
 
+// TestGitHubReadinessLeavesLegacyRepositoryQueriesUnchanged checks that only
+// the configured repository gets the independent observation.
 func TestGitHubReadinessLeavesLegacyRepositoryQueriesUnchanged(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -218,6 +223,8 @@ func TestGitHubReadinessLeavesLegacyRepositoryQueriesUnchanged(t *testing.T) {
 	}
 }
 
+// TestGitHubReadinessSweepScheduleKeepsOnlyCompleteCoverage advances the
+// schedule through incomplete, complete and then incomplete observations.
 func TestGitHubReadinessSweepScheduleKeepsOnlyCompleteCoverage(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

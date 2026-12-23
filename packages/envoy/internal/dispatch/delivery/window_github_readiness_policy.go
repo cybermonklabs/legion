@@ -17,13 +17,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
+// readinessPolicyLockKey serializes a repository's policy event and observation writes.
 const readinessPolicyLockKey = `hashtextextended('merge-window-readiness-policy:' || $1, 0)`
 
+// windowReadinessPolicy is a ruleset revision delivered by GitHub, possibly without its body.
 type windowReadinessPolicy struct {
 	Action string `json:"action"`
 	githubapp.BranchRulesetSnapshot
 }
 
+// recordReadinessPolicy records a ruleset's newest delivery under the repository's policy lock.
 func recordReadinessPolicy(ctx context.Context, tx pgx.Tx, source windowSource) error {
 	witness := source.readinessPolicy
 	if witness == nil {
@@ -46,6 +49,7 @@ func recordReadinessPolicy(ctx context.Context, tx pgx.Tx, source windowSource) 
 	return err
 }
 
+// readReadinessPolicies returns every policy witness and the latest database time among them.
 func (r *WindowReconcile) readReadinessPolicies(ctx context.Context, repo string) ([]windowReadinessPolicy, time.Time, error) {
 	rows, err := r.pool.Query(ctx, `select witness, recorded_at from merge_window_readiness_policy_fences where repo = $1`, repo)
 	if err != nil {
@@ -68,7 +72,7 @@ func (r *WindowReconcile) readReadinessPolicies(ctx context.Context, repo string
 	return policies, policyAt, rows.Err()
 }
 
-// A ruleset that explicitly stopped applying must disappear from the effective branch
+// matches requires an inactive or non-applying ruleset to be absent from the effective branch
 // rules. For an active ruleset, the exact contribution must match the witnessed revision.
 func (p windowReadinessPolicy) matches(branch string, effective []githubapp.BranchRuleEvidence) bool {
 	if p.ID <= 0 {
@@ -99,6 +103,8 @@ func (p windowReadinessPolicy) matches(branch string, effective []githubapp.Bran
 	return want != nil && got != nil && slices.Equal(want, got)
 }
 
+// matchesReadinessRefPatterns reports a conclusive match even if another pattern is unsupported;
+// without a match it reports whether every pattern could be read.
 func matchesReadinessRefPatterns(patterns []string, ref string) (matched, known bool) {
 	known = true
 	for _, pattern := range patterns {
@@ -111,6 +117,9 @@ func matchesReadinessRefPatterns(patterns []string, ref string) (matched, known 
 	return false, known
 }
 
+// matchesReadinessRefPattern applies the GitHub branch pattern to ref, which is on the default
+// branch. A whole **/ segment spans directories; an ordinary * cannot cross a slash.
+// known is false when this reader cannot interpret the pattern.
 func matchesReadinessRefPattern(pattern, ref string) (matched, known bool) {
 	switch pattern {
 	case "~ALL", "~DEFAULT_BRANCH":
@@ -156,6 +165,7 @@ func matchesReadinessRefPattern(pattern, ref string) (matched, known bool) {
 	}
 }
 
+// readinessRefSetsForPath translates GitHub's ! negation to Go's character-set syntax.
 func readinessRefSetsForPath(pattern string) (string, bool) {
 	var normalized strings.Builder
 	normalized.Grow(len(pattern))
@@ -198,6 +208,7 @@ func readinessRefSetsForPath(pattern string) (string, bool) {
 	}
 }
 
+// readinessRuleValues normalizes each rule for an order-independent comparison.
 func readinessRuleValues(rules []githubapp.BranchRuleEvidence) []string {
 	values := make([]string, 0, len(rules))
 	for _, rule := range rules {
@@ -222,6 +233,8 @@ func readinessRuleValues(rules []githubapp.BranchRuleEvidence) []string {
 	return values
 }
 
+// verifyReadinessPolicies checks which revisions the effective rules show. If a delivery omitted
+// its body, only a repository-visible snapshot at least as recent can stand in for it.
 func (r *WindowReconcile) verifyReadinessPolicies(ctx context.Context, repo windowRepo, rules windowRulesRead,
 	policies []windowReadinessPolicy) error {
 	for _, p := range policies {

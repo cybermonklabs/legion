@@ -534,11 +534,6 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check merge
 			return err
 		}
 	}
-	if p := source.p; p["kind"] == "pr" && (p["action"] == "labeled" || p["action"] == "unlabeled") {
-		if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, mergewindow.MergeWindowChannel, source.repo); err != nil {
-			return err
-		}
-	}
 	if err := oweWindowMergeable(ctx, tx, e); err != nil {
 		return err
 	}

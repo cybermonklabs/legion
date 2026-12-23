@@ -4,8 +4,7 @@ alter table pull_request_window_facts
     add column github_readiness_invalidated_at timestamptz;
 
 alter table merge_window_repositories
-    add column github_readiness_complete_at timestamptz,
-    add column github_readiness_queue jsonb;
+    add column github_readiness_complete_at timestamptz;
 
 create table merge_window_readiness_policy_fences (
     repo text not null,

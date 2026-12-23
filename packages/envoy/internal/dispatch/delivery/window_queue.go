@@ -27,7 +27,6 @@ type windowQueue struct {
 	nameWithOwner string
 	private       bool
 	started       time.Time
-	entries       []windowQueueEntry // complete queue association, when a coverage read asked for it
 }
 
 // windowQueueEntryUnnamed is the cause of the queue place a read leaves unread because GitHub
@@ -74,6 +73,14 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 	return r.readWindowQueue(ctx, repo, cost, true)
 }
 
+// readQueueForCoverage requires a complete read of the queue and its base but makes no
+// writes, including on failure. The ordinary reconcile owns queue state.
+func (r *WindowReconcile) readQueueForCoverage(ctx context.Context, repo windowRepo, cost *windowPassCost) (windowQueue, error) {
+	return r.readWindowQueue(ctx, repo, cost, false)
+}
+
+// readWindowQueue shares the queue traversal. In recording mode it also answers queued
+// moves and records the queue, or marks the old answers unread if the traversal failed.
 func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, cost *windowPassCost, record bool) (read windowQueue, err error) {
 	defer func() {
 		if err == nil || !record {
@@ -187,7 +194,9 @@ func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, 
 			} else if (entry.State != mergewindow.QueuedState && entry.State != "UNMERGEABLE") || item.Number == 0 {
 				everyHead = false
 			}
-			recorded = append(recorded, item)
+			if record {
+				recorded = append(recorded, item)
+			}
 		}
 		if !entries.PageInfo.HasNextPage {
 			break
@@ -200,7 +209,6 @@ func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, 
 		if !everyPull || !everyHead || read.branch == "" || read.base == "" {
 			return read, errors.New("the readiness sweep did not read the complete merge queue and its base")
 		}
-		read.entries = recorded
 		return read, nil
 	}
 	tx, err := r.pool.Begin(ctx)

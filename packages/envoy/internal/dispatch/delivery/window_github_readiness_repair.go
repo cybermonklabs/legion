@@ -14,22 +14,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
+// windowReadinessRepairLease is the targeted reader's lease, separate from both census leases.
 const windowReadinessRepairLease = "merge-window-github-readiness-repair"
 
-// A completed staging can be between merges. Only its open members at their tested heads
-// get repair precedence; unrelated pull requests keep their original event ordering.
+// windowReadinessLandingMembers is the set of tested heads in stagings still landing.
+// Only their open pull requests at those same heads get priority in repair.
 const windowReadinessLandingMembers = `select (member->>'number')::int as number, member->>'head' as head
 	from merge_bot_stagings st cross join lateral jsonb_array_elements(st.members) member
 	where st.repo = $1 and st.ended_at is null and st.verdict in ('passed', 'lands')`
 
+// windowReadinessRepair names a pull request due for repair and its repository's trunk.
 type windowReadinessRepair struct {
 	number  int
 	landing bool
 	trunk   string
 }
 
-// Split the wake, not the census. Both loops get a coalesced notification, and the bounded
-// event read does not need the census's lease, even while a census page is still on the wire.
+// splitReadinessWake gives the ordinary and targeted loops a coalesced copy of each wake.
+// The targeted loop does not need the census lease, even while a census page is on the wire.
 func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}) <-chan struct{} {
 	ordinary, readiness := make(chan struct{}, 1), make(chan struct{}, 1)
 	go func() {
@@ -133,5 +135,6 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 		}
 		more = more || len(due) > n
 	}
+	r.logUnread(&cost)
 	return more, errors.Join(errs...)
 }
