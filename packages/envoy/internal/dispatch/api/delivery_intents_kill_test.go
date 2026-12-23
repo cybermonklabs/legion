@@ -17,7 +17,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -142,7 +144,7 @@ func killBeforeDeliveryCommit(t *testing.T, encoded string) {
 	if err := json.Unmarshal([]byte(encoded), &marker); err != nil {
 		t.Fatalf("decode the copy's marker %s: %v", killBeforeDeliveryCommitEnv, err)
 	}
-	database, err := store.Open(context.Background(), marker.Database)
+	database, err := store.Open(context.Background(), marker.Database, asof.WithCutDecorator(storetest.DoneHistoryGate()))
 	if err != nil {
 		t.Fatalf("open the parent's database: %v", err)
 	}

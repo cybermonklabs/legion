@@ -1228,7 +1228,7 @@ func multipartRequest(t *testing.T, handler http.Handler, target string, fields 
 // duty_holds is left out: the outbox beside a test server that sets testServerOptions.relay, as
 // beside every deployment's API, renews its publisher hold there on a timer of its own while the
 // test runs (dispatch://INFRA-7343), and that renewal is no request's write. No route of this
-// server takes a duty hold - every lease is a background loop's (store.LeasePoolSize) - so the
+// server takes a duty hold - every lease is a background loop's (duty.LeasePoolSize) - so the
 // table carries nothing a request could have written.
 //
 // Every other table is hashed, and three of them by the columns a write states rather than every

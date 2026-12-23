@@ -64,17 +64,17 @@ var listenPurpose = store.Purpose{Name: "listener", Size: listenPoolSize}
 // nobody streams from and no Delivery page is open on holds at most three of the five: the outbox's
 // LISTEN, the shared listener hub's, and the sender's once it has sent; the count is what it may
 // hold at once. The outbox's LISTEN is its own rather than a registration on the hub: the LISTEN
-// starts and stops inside outbox.Outbox.Run, while the hub takes no registration once it runs. The test hooks' fan-out
-// holds a sixth (testHooksListenerConnections), which production never sets, so it is not counted
-// here. connectionsPerProcess counts these rather than listenPoolSize, since the pool holds none of
-// them.
+// starts and stops inside outbox.Outbox.Run, while the hub takes no registration once it runs. The
+// test hooks' fan-out holds a sixth (testHooksListenerConnections), which production never sets, so
+// it is not counted here. connectionsPerProcess counts these rather than listenPoolSize, since the
+// pool holds none of them.
 const listenerConnections = 5
 
 // testHooksListenerConnections is the listener connection a process holds beyond
-// listenerConnections under DISPATCH_TEST_HOOKS: the test hooks' fan-out (api/test_hooks_fanout.go).
-// No deployment sets the hooks, so listenerConnections leaves it out; a connection budget is only
-// ever a test process's, which runs with them, so a budget counts it (budgetFixed,
-// testlimits.ConnectionsPerTestProcess).
+// listenerConnections under DISPATCH_TEST_HOOKS: the test hooks' fan-out
+// (api/test_hooks_fanout.go). No deployment sets the hooks, so listenerConnections leaves it out; a
+// connection budget is only ever a test process's, which runs with them, so a budget counts it
+// (budgetFixed, testlimits.ConnectionsPerTestProcess).
 const testHooksListenerConnections = 1
 
 // healthPoolSize bounds the connections the health probe uses (healthPurpose). The probe answers
@@ -248,9 +248,10 @@ func (startup *startupState) openDatabase() {
 	// through, the lease pool (leasePurpose, over duty's name and sizes), which is handed out only as
 	// reservations (openLeasePool), and the two GitHub GraphQL lanes' (ratelimit.GraphQLLanes), which
 	// every GitHub client of the process takes its slots through. The document service opens its own
-	// three (docs.RoomsPurpose and the others), the events outbox's (outbox.PoolPurpose) is opened
-	// where the outbox is built, and the display tree fill's (texttreefill.PoolPurpose) inside its
-	// Run, which closes it. Shutdown closes the others (closePool): the health pool last, once the
+	// three (docs.RoomsPurpose and the others), the events outbox's (outbox.PoolPurpose) and the
+	// delivery relay's (outbox.RelayPurpose, which relayRoute serves) are opened where the outbox is
+	// built (openOutboxPools), and the display tree fill's (texttreefill.PoolPurpose) inside its Run,
+	// which closes it. Shutdown closes the others (closePool): the health pool last, once the
 	// shared pool has closed.
 	startup.budget = budget
 	startup.listen = store.NewPurposePool(database.Pool, listenPurpose)

@@ -82,8 +82,9 @@ func relayAPI(
 		t.Fatalf("write Dispatch's test account token: %v", err)
 	}
 	input := api.DepsInput{
-		Store: database, Identity: identity.HeaderIdentity{People: people},
-		AgentTokens: tokens, ServerURL: "https://dispatch.example", Docs: documents, Events: broker,
+		Store: database, Listen: storetest.ListenerPool(t, database.Pool),
+		Identity: identity.HeaderIdentity{People: people}, AgentTokens: tokens,
+		ServerURL: "https://dispatch.example", Docs: documents, Events: broker,
 		EnvoyURL: listener, EnvoyAccountTokenFile: tokenFile,
 	}
 	for _, option := range options {

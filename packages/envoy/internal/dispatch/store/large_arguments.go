@@ -72,9 +72,9 @@ const largeArgumentsKey = "dispatch.store.largeArguments"
 // Release destroys a closed connection (pgxpool/conn.go:32-38) rather than keep its arguments.
 //
 // Open installs it on the shared pool's configuration (withArgumentRelease). Every pool opened from
-// a copy of that configuration has it too: the purpose pools (PurposePool.Open) - the rooms,
-// room-appends, health, lease, outbox, compaction, display-tree-fill and event-horizon pools - and
-// the process registry's pool (processes.Register). The listener pool's connections are hijacked
+// a copy of that configuration has it too: every purpose pool (PurposePool.Open), the ones a serving
+// process opens listed in cmd/dispatch (budgetedPools) with its health pool beside them, and the
+// process registry's pool (processes.Register). The listener pool's connections are hijacked
 // and never released, so no overwrite runs on them. A test pool that storetest.Traced opens
 // replaces the tracer, so it has no overwrite.
 //
