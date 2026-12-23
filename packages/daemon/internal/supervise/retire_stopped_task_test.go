@@ -257,17 +257,12 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 	})
 }
 
-// waitingParentClaim is the queued claim of role on the issue the harness's claims are of.
 func waitingParentClaim(role claim.Role) Claim {
 	c := queuedClaim()
 	c.Token, c.Role = claim.Token("legion-legion-legion-209-"+string(role)), role
 	return c
 }
 
-// childrenWaitHarness is a harness over c whose machine reads the wait from waits and whether a
-// task's step stands from stands, both set before the machine is built, as the daemon sets them. A
-// paced harness puts its launches in the wake pacing (pacedDeps), where the relaunch a death raises
-// can wait.
 func childrenWaitHarness(t *testing.T, c Claim, waits, stands *atomic.Bool, paced bool) *harness {
 	t.Helper()
 	h := newBareHarness(t)
@@ -298,9 +293,8 @@ func childrenWaitHarness(t *testing.T, c Claim, waits, stands *atomic.Bool, pace
 func TestTheEndOfAProcessRetiresAClaimItsIssuesWaitStopped(t *testing.T) {
 	t.Parallel()
 	ends := []struct {
-		name  string
-		paced bool
-		// decided is what comes before the end the row judges, with the issue not yet waiting.
+		name    string
+		paced   bool
 		decided func(t *testing.T, h *harness)
 		end     func(h *harness)
 	}{
@@ -309,8 +303,6 @@ func TestTheEndOfAProcessRetiresAClaimItsIssuesWaitStopped(t *testing.T) {
 		{name: "a displacement", end: func(h *harness) { h.observeDisplaced(runtime.Gone) }},
 		{name: "the boot's replay of a death decided before the wait", paced: true,
 			decided: func(t *testing.T, h *harness) {
-				// Another claim's wake waits ahead, so the death's relaunch waits in the pacing and
-				// the restart loses it, leaving the death decided in the store for the replay.
 				queueAhead(h, 1)
 				h.observe(runtime.Gone)
 				h.wantWaitingWake(WakeLaunch)
@@ -348,15 +340,12 @@ func TestTheEndOfAProcessRetiresAClaimItsIssuesWaitStopped(t *testing.T) {
 	}
 	for _, end := range ends {
 		for _, tc := range []struct {
-			name    string
-			role    claim.Role
-			waiting bool
-			// working is a turn on a task when the end comes, whose work the issue no longer holds
-			// where left says so.
+			name          string
+			role          claim.Role
+			waiting       bool
 			working, left bool
-			// retired is the end retiring the claim; work is the phase the next start is of.
-			retired bool
-			work    phase.Phase
+			retired       bool
+			work          phase.Phase
 		}{
 			{name: "a waiting issue's architect", role: claim.RoleArchitect, waiting: true},
 			{name: "a waiting issue's implementer", role: claim.RoleImplementer, waiting: true, retired: true, work: phase.Implementing},
@@ -414,7 +403,6 @@ func TestTheEndOfAProcessRetiresAClaimItsIssuesWaitStopped(t *testing.T) {
 					t.Fatalf("the machine's waiting wake after the end is %+v, want none: nothing relaunches the retired claim", w)
 				}
 
-				// An operator's stop of the retired claim stamps the stop's mark and nothing else.
 				releases := len(h.calls("Release"))
 				h.must(RequestStop{Claim: h.token, By: SuspendedByOperator, Asked: true})
 				h.store.mu.Lock()
@@ -426,13 +414,10 @@ func TestTheEndOfAProcessRetiresAClaimItsIssuesWaitStopped(t *testing.T) {
 				}
 				h.wantStarts(h.token, starts)
 
-				// The next start of its role, at a step that stands, brings the claim back in its kept
-				// session.
 				waits.Store(false)
 				stands.Store(true)
 				h.must(RequestRetry{Claim: h.token, Start: StartWork{Phase: tc.work, Generation: 1}})
 				if end.paced && h.m.View().WakeWaiting != nil {
-					// The pacing can hold the start's launch behind the turn it gave the end.
 					h.advanceToTurn(h.m)
 				}
 				h.wantStarts(h.token, starts+1)
@@ -446,7 +431,6 @@ func TestTheEndOfAProcessRetiresAClaimItsIssuesWaitStopped(t *testing.T) {
 					t.Fatalf("the claim's Resume calls after the next start are %+v, want one resuming its kept session file %q", resumes, sessionFile)
 				}
 
-				// The claim left the wait's retirement, so a stop now is a stop.
 				h.must(RequestStop{Claim: h.token, By: SuspendedByOperator, Asked: true})
 				if stored := h.store.load(h.token); stored.State != StateRetired || stored.RetireNoStop {
 					t.Fatalf("the stored claim after the stop of its relaunch is %s with retireNoStop %v, want it retired and false: that stop is a stop",

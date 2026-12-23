@@ -466,10 +466,6 @@ func TestTheRetryOfAStoppedWorkerKeepsTheStartItWrote(t *testing.T) {
 	}
 }
 
-// writeWorkerClaim writes the claim token of role on key, in root's tree, at state through the
-// store's claim write, as a machine writes it (putWorkerClaim's columns). noStop marks a move into
-// retired as no stop (supervise.Claim.RetireNoStop), as the wait on the issue's open children
-// marks its retirement.
 func writeWorkerClaim(t *testing.T, st *store.Store, root, key string, token claim.Token, role claim.Role, state supervise.ClaimState, noStop bool) {
 	t.Helper()
 	project, err := claim.ProjectToken(testProject)
@@ -483,10 +479,6 @@ func writeWorkerClaim(t *testing.T, st *store.Store, root, key string, token cla
 	}
 }
 
-// seedReturningParent records the started parent spParent waiting on its children with its one
-// child closed, so the next pass takes it back (workflow.Engine.ReturnFromChildren), the cap's one
-// slot held by another issue so the return's start stays owed, and the parent's implementer live
-// and idle. It answers the implementer's token.
 func seedReturningParent(t *testing.T, pool *pgxpool.Pool) claim.Token {
 	t.Helper()
 	seedStarted(t, pool, spFiller, phase.Implementing, nil)

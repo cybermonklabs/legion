@@ -2131,11 +2131,6 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 	return &RefusedError{State: m.claim.State, Request: "stop", Err: rootStopRefusal(m.claim.State, closable)}
 }
 
-// stopRetired is a stop of a claim that is already retired, after the same checks a stop of a live
-// claim makes (askedBy, Claim.HeldAgainst). Nothing of the claim runs, so it releases and retires
-// nothing again. A retirement that was no stop (Claim.RetireNoStop) took no stop mark, so a start
-// the claim's issue owes from before this stop would still start it; the stop stamps that mark
-// (Store.StampStop), so the stop wins over such a start as a stop of a live claim does.
 func stopRetired(m *Machine, ctx context.Context, ev Event) error {
 	by := ev.(RequestStop).By
 	if err := askedBy(m, "stop", by); err != nil {

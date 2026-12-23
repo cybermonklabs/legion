@@ -234,8 +234,7 @@ type memStore struct {
 	holds      map[Hold]claim.Token
 	stopIn     string
 	stop       func()
-	// stamped is each claim a stop of a retired claim asked the store to mark (StampStop), in order.
-	stamped []claim.Token
+	stamped    []claim.Token
 }
 
 func (s *memStore) stopIfNamed(ctx context.Context, method string) error {

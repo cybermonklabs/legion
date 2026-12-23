@@ -197,10 +197,6 @@ func TestWaitsOnChildrenReadsTheIssuesWaitFromTheRecord(t *testing.T) {
 	})
 }
 
-// waitOnAnOpenChild records parent, which seedWorkflowTree recorded at the phase it stands in, as
-// waiting on its open children at awaiting_children, holding the start of that phase, with child
-// filed under it in Dispatch and open: the open child every admission pass reads
-// (record.LineFacts.StartedParentWaits), so no pass takes the parent back while it stays open.
 func waitOnAnOpenChild(t *testing.T, pool *store.Pool, parent record.Issue, child string) {
 	t.Helper()
 	records := record.NewStore()
@@ -282,8 +278,6 @@ func TestTheDaemonRetiresAWaitingParentsImplementerWhoseProcessEnds(t *testing.T
 				t.Fatalf("the store marks %s's retirement at write %d, want 0: the wait's retirement is no stop", implementer, mark)
 			}
 
-			// The child closes. The next tick's admission pass reads it closed in the mirror and
-			// ends the wait, and the start its return writes reaches the retired claim.
 			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 				return record.NewStore().PutDispatchIssue(ctx, tx, record.DispatchReading{Key: child, Project: cfg.Project, Seq: 2,
 					Status: record.Carry("done"), Parent: record.Carry(root), Blockers: record.Carry[[]string](nil)})
@@ -302,7 +296,6 @@ func TestTheDaemonRetiresAWaitingParentsImplementerWhoseProcessEnds(t *testing.T
 				t.Fatalf("%s stands at %s after its child closed, want %s: the return starts the phase the wait held", root, stands, phase.Implementing)
 			}
 
-			// The operator stops the relaunched implementer: that retirement is a stop, with a mark.
 			theOperatorStops(t, d, implementer)
 			if mark := retiredAtWriteMark(t, pool, implementer); mark == 0 {
 				t.Fatalf("the store marks %s's retirement by the operator's stop at write 0, want a mark: the claim left the wait's retirement, so the stop is a stop", implementer)
@@ -311,7 +304,6 @@ func TestTheDaemonRetiresAWaitingParentsImplementerWhoseProcessEnds(t *testing.T
 	}
 }
 
-// retiredAtWriteMark is the mark the store holds of token's retirement (claims.retired_at_write_mark).
 func retiredAtWriteMark(t *testing.T, pool *store.Pool, token claim.Token) int64 {
 	t.Helper()
 	var mark int64

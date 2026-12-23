@@ -393,11 +393,6 @@ func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role
 	return "", nil
 }
 
-// waitsOnChildren answers supervise's Deps.WaitsOnChildren from the issue record: c's issue waits
-// on its open children (record.Issue.WaitsOnChildren) and c works none of its running steps
-// (workflow.WorksItsRolesStep), which leave out the step the wait holds. A worker of any other
-// running step, held or not, is relaunched as before. An issue the daemon does not record waits on
-// nothing.
 func (w *workflowRuntime) waitsOnChildren(ctx context.Context, c supervise.Claim) (bool, error) {
 	waits := false
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

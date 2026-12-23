@@ -56,13 +56,10 @@ type wake struct {
 	pluginMark    *pluginIntent
 	pause         int64
 	deathRelaunch bool
-	// asked is whether an operator's request runs this launch now (runParkedLaunchNow,
-	// runDroppedLaunchForRetry), so no wait on the claim's open children retires the claim at it
-	// (runWake): the person asked for the claim to run. It is memory only, as the wake is.
-	asked bool
-	paid  bool
-	ran   bool
-	park  *podHold
+	asked         bool
+	paid          bool
+	ran           bool
+	park          *podHold
 }
 
 func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepace.Place, run, again func(context.Context) error) error {
@@ -249,10 +246,6 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 			}
 		}
 	}
-	// A launch over a process the claim records as ended ends at its turn as that end would end
-	// now, whichever end it was: a death, an end from outside the pod or a displacement, and the
-	// boot's replay of one (relaunchRecordedDeath). The claim's issue may have begun to wait on its
-	// open children while the launch waited. A launch an operator's request runs is left to it.
 	if !waiting.asked && !m.claim.ProcessEndedAt().IsZero() {
 		if retired, err := m.retireWhileChildrenWait(ctx); retired {
 			return err

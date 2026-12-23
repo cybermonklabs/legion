@@ -122,42 +122,39 @@ type overrides struct {
 }
 
 type plan struct {
-	identityAs           func(ctx context.Context, app appauth.AppRole, role claim.Role, repository ghrepo.Repository) (runtime.GitIdentity, error)
-	knownIdentity        func(app appauth.AppRole) (runtime.GitIdentity, bool)
-	repository           func(ctx context.Context, issue string) (ghrepo.Repository, string, error)
-	launchRepository     func(ctx context.Context, issue string) (launchRepository, error)
-	recordedRepository   func(ctx context.Context, issue string) (string, error)
-	ensureWorkspace      func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
-	prepareReview        func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
-	reviewHead           func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
-	reviewCommits        func(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (head, base string, err error)
-	firstMessageKeepEnds func(ctx context.Context, c supervise.Claim) (time.Time, error)
-	roleFile             func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
-	controllerRoleFile   func(ctx context.Context) (prompts.RepositoryRole, error)
-	repositoryRoles      func(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error)
-	controllerRepository func(ctx context.Context) (api.ControllerRepository, error)
-	controllerSkills     func() []api.RepositorySkillFile
-	owner                func(ctx context.Context, project string, c supervise.Claim) (claim.Token, error)
-	repositories         *repositories
-	installed            *appauth.Installed
-	left                 *appauth.LeftOut
-	stepStands           func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
-	recordStartFailure   func(context.Context, claim.Token, supervise.StartObligation, uint64, string) (bool, error)
-	waitHolds            func(context.Context, supervise.Claim, supervise.Delivery) (bool, error)
-	waitTaskCurrent      func(context.Context, supervise.Claim, string) (bool, error)
-	lookHolds            func(ctx context.Context, issue string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error)
-	retroWakeHolds       func(ctx context.Context, issue string) (bool, error)
-	retroAfterCloseHolds func(ctx context.Context, issue string, run supervise.RetroRun) (bool, error)
-	rootHears            func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
-	rootTask             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
-	designNews           func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
-	taskText             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
-	workingCopy          func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
-	treeClosable         func(ctx context.Context, c supervise.Claim) (bool, error)
-	phaseRole            func(ctx context.Context, issue string) (claim.Role, error)
-	// waitsOnChildren is the workflow's answer to whether a claim's issue waits on its open children
-	// with the claim working none of its running steps (supervise.Deps.WaitsOnChildren); nil
-	// without a workflow, where no issue waits.
+	identityAs              func(ctx context.Context, app appauth.AppRole, role claim.Role, repository ghrepo.Repository) (runtime.GitIdentity, error)
+	knownIdentity           func(app appauth.AppRole) (runtime.GitIdentity, bool)
+	repository              func(ctx context.Context, issue string) (ghrepo.Repository, string, error)
+	launchRepository        func(ctx context.Context, issue string) (launchRepository, error)
+	recordedRepository      func(ctx context.Context, issue string) (string, error)
+	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
+	prepareReview           func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
+	reviewHead              func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
+	reviewCommits           func(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (head, base string, err error)
+	firstMessageKeepEnds    func(ctx context.Context, c supervise.Claim) (time.Time, error)
+	roleFile                func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
+	controllerRoleFile      func(ctx context.Context) (prompts.RepositoryRole, error)
+	repositoryRoles         func(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error)
+	controllerRepository    func(ctx context.Context) (api.ControllerRepository, error)
+	controllerSkills        func() []api.RepositorySkillFile
+	owner                   func(ctx context.Context, project string, c supervise.Claim) (claim.Token, error)
+	repositories            *repositories
+	installed               *appauth.Installed
+	left                    *appauth.LeftOut
+	stepStands              func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
+	recordStartFailure      func(context.Context, claim.Token, supervise.StartObligation, uint64, string) (bool, error)
+	waitHolds               func(context.Context, supervise.Claim, supervise.Delivery) (bool, error)
+	waitTaskCurrent         func(context.Context, supervise.Claim, string) (bool, error)
+	lookHolds               func(ctx context.Context, issue string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error)
+	retroWakeHolds          func(ctx context.Context, issue string) (bool, error)
+	retroAfterCloseHolds    func(ctx context.Context, issue string, run supervise.RetroRun) (bool, error)
+	rootHears               func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
+	rootTask                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
+	designNews              func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
+	taskText                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
+	workingCopy             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
+	treeClosable            func(ctx context.Context, c supervise.Claim) (bool, error)
+	phaseRole               func(ctx context.Context, issue string) (claim.Role, error)
 	waitsOnChildren         func(ctx context.Context, c supervise.Claim) (bool, error)
 	cacheRepositories       func() []ghrepo.Repository
 	memoryGuardKills        *memoryGuardKills
