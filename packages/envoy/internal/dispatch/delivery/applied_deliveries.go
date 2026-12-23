@@ -13,16 +13,15 @@ import (
 
 // A GitHub delivery can reach the intake more than once: NATS hands an envelope back after a
 // handler error, and Dispatch's redelivery sweep asks GitHub to send the deliveries of the last
-// three days again. applied_deliveries records each effect a delivery applied, keyed by GitHub's
-// delivery id (the envelope's SourceEventID) and the effect's name, in the transaction of the
-// effect: a delivery seen again writes none of the effects it applied, and a failed apply records
-// nothing, so its redelivery applies it again. The reconcile's own writes carry no delivery and
-// are not keyed.
+// three days again. applied_deliveries keys each claim by GitHub's delivery ID (the envelope's
+// SourceEventID) and the effect's name. The claim commits with the effect's write, or, for
+// merge_window, with a successful park instead of the event's facts. A redelivery skips a claimed
+// effect and can retry one that has no claim. The reconcile's own writes carry no delivery ID.
 
 // The effects a delivery applies, each one write of its own: a pull request's head row with the
 // attribution event it appends, its delivery row, a run, its jobs, each issue.deployed a delivery
-// writes, the production deploys it records, and the authority a GitHub authority event ends
-// (applyGitHubAuthority).
+// writes, the production deploys it records, the authority a GitHub authority event ends
+// (applyGitHubAuthority), and the merge window's application or parking of the event.
 const (
 	effectPullRequestHead = "pull_request_head"
 	effectAttribution     = "attribution_event"
@@ -32,6 +31,7 @@ const (
 	effectDeployedEvent   = "deployed_event"
 	effectDeployRecorded  = "deploy_recorded"
 	effectGitHubAuthority = "github_authority"
+	effectMergeWindow     = "merge_window"
 )
 
 // AppliedDeliveriesKept is how long a delivery's effects stay recorded: more than twice the three
@@ -79,9 +79,8 @@ type dbWriter interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// claimEffect records in tx that the delivery ctx carries applied effect, and answers whether tx
-// is to write the effect: false where the delivery applied it before. A ctx with no delivery claims
-// nothing and answers true.
+// claimEffect claims effect in tx for the delivery ctx carries. It returns false if the claim
+// already exists. A ctx with no delivery claims nothing and returns true.
 func claimEffect(ctx context.Context, tx pgx.Tx, effect string) (bool, error) {
 	delivery := deliveryIDOf(ctx)
 	if delivery == "" {
@@ -95,9 +94,9 @@ func claimEffect(ctx context.Context, tx pgx.Tx, effect string) (bool, error) {
 	return tag.RowsAffected() == 1, nil
 }
 
-// effectClaimed reports whether the delivery ctx carries recorded effect before: false for a ctx
-// with no delivery. A claim commits with its effect's write (claimEffect), so true says the write
-// landed.
+// effectClaimed reports whether the delivery ctx carries already has a claim for effect. It is
+// false for a ctx with no delivery. The merge_window claim can come from a successful park, so
+// its presence does not prove the event's facts were written.
 func effectClaimed(ctx context.Context, q dbWriter, effect string) (bool, error) {
 	delivery := deliveryIDOf(ctx)
 	if delivery == "" {
@@ -111,12 +110,12 @@ func effectClaimed(ctx context.Context, q dbWriter, effect string) (bool, error)
 
 // appliedOnce runs write as effect of the delivery ctx carries, once: in one transaction with the
 // effect's claim, and not at all where the delivery applied the effect before. A ctx with no
-// delivery runs write on the pool.
-func appliedOnce(ctx context.Context, pool *store.Pool, effect string, write func(q dbWriter) error) error {
+// delivery runs write on db. When db is the event's transaction, Begin opens a savepoint.
+func appliedOnce(ctx context.Context, db windowDB, effect string, write func(q dbWriter) error) error {
 	if deliveryIDOf(ctx) == "" {
-		return write(pool)
+		return write(db)
 	}
-	tx, err := pool.Begin(ctx)
+	tx, err := db.Begin(ctx)
 	if err != nil {
 		return err
 	}

@@ -308,11 +308,10 @@ func TestMergeWindowEventsJournalTheOlderRunOfAPinnedApp(t *testing.T) {
 	}
 }
 
-// A journal write that fails changes neither of route's answers, as a failed window write does:
-// an approval whose payload names no review id is answered not handled with no error, and the
-// intake's log names the journal's failure once, at ERROR, with the review and the missing id. It
-// fails at the intake before the journal, which logs no such line.
-func TestMergeWindowEventsJournalFailureIsLoggedNotReturned(t *testing.T) {
+// An approval whose payload names no review id is malformed: the window parks it, as a gap of its
+// repository (TestAMalformedWindowEventIsParkedAsAGapOfItsRepository), and its journal holds no row
+// of it, since no row could name the review. route answers not handled with no error.
+func TestMergeWindowEventsJournalHoldsNoRowOfAMalformedEvent(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	logs := captureIntakeLogs(t)
@@ -322,12 +321,12 @@ func TestMergeWindowEventsJournalFailureIsLoggedNotReturned(t *testing.T) {
 	}
 	var logged []map[string]any
 	for _, record := range logs() {
-		if record["msg"] == "dispatch delivery: journal the merge window's GitHub events" {
+		if record["msg"] == "dispatch delivery: parked a merge window event; the repair pass reads what it names" {
 			logged = append(logged, record)
 		}
 	}
-	if len(logged) != 1 || logged[0]["level"] != "ERROR" || logged[0]["kind"] != "review" || !strings.Contains(fmt.Sprint(logged[0]["error"]), "review id") {
-		t.Fatalf("the intake logged %v of the journal's failed write, want one error naming the review and its missing review id", logged)
+	if len(logged) != 1 || logged[0]["level"] != "ERROR" || logged[0]["reason"] != windowRepairMalformed || !strings.Contains(fmt.Sprint(logged[0]["error"]), "review id") {
+		t.Fatalf("the intake logged %v of the malformed approval, want one park naming the missing review id", logged)
 	}
 	if got := journalRowsSince(t, ctx, pool, 0); got != "" {
 		t.Fatalf("the journal after an approval with no review id:\n%s\nwant no row", got)
