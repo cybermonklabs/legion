@@ -208,15 +208,25 @@ go_test(
         "routes-polls.txt",  # keep
         "routes-spec-loop-2026-11-03.txt",  # keep
         "//packages/envoy/cmd/listener",  # keep
+        "//packages/envoy/cmd/listener:listener_test_identity_armed",  # keep
     ],
     embed = [":loadtest_lib"],
     env = {
         "ENVOY_TEST_BINARIES": json.encode({
             "command": "envoy-listener",
-            "binaries": [{
-                "flags": [],
-                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
-            }],
+            "binaries": [
+                {
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+                },
+                {
+                    "flags": [
+                        "-ldflags",
+                        "-X main.identityGiveUpBuild=none",
+                    ],
+                    "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_identity_armed)",
+                },
+            ],
         }),
     },  # keep
     deps = [

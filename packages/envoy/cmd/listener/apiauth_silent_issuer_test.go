@@ -31,7 +31,7 @@ func TestAHalfClosedRequestGetsNoAnswerFromAnOldKeySet(t *testing.T) {
 	t.Parallel()
 	issuer := oidctest.New(t)
 	signing := issuer.PublishKey(t, "key-a")
-	keys, err := oidc.NewKeys(testwait.Context(t), issuer.URL())
+	keys, err := oidc.NewKeys(testwait.Context(t), issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatal(err)
 	}

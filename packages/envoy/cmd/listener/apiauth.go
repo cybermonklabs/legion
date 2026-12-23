@@ -255,14 +255,43 @@ var (
 	discoveryRetryFirstBuild   string
 )
 
+// identityGiveUpBuild is when a test build's identity checks and issuer reads give up, in
+// clock.ParseDeadline's form, which a test that reads its own issuer through the listener's binary
+// sets with -ldflags (-X main.identityGiveUpBuild=none), so that a slow local issuer is not answered
+// 503 at identityBudget, or cut off at an issuer read's own 10 s, as an issuer that is down would
+// be. It is empty in every other build, whose verifiers keep those bounds.
+var identityGiveUpBuild string
+
+// listenerIdentityWaitArm is the arm identityGiveUpBuild gives each wait on an issuer
+// (oidc.WithWaitArm), on the real clock, keeping an earlier end of the wait's own context; nil for
+// a build that left it empty. A value clock.ParseDeadline refuses stops the binary at package init.
+func listenerIdentityWaitArm(value string) oidc.WaitArm {
+	if value == "" {
+		return nil
+	}
+	giveUp, err := clock.ParseDeadline(value)
+	if err != nil {
+		panic("main.identityGiveUpBuild: " + err.Error())
+	}
+	return func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+		return giveUp.WithTimeout(clock.Real(), ctx, bound)
+	}
+}
+
 // listenerDiscoveryOptions is what every identity token verifier the listener builds takes
 // (oidc.NewLazyVerifier): the timings of a test build that set them, and oidc's own where a build
-// left either unset (a zero duration, which each option ignores). A build that set either to no
-// positive duration stops at package init.
-var listenerDiscoveryOptions = []oidc.LazyOption{
-	oidc.WithDiscoveryRetrySpacing(listenerBuildDuration("discoveryRetrySpacingBuild", discoveryRetrySpacingBuild, 0)),
-	oidc.WithDiscoveryRetryFirst(listenerBuildDuration("discoveryRetryFirstBuild", discoveryRetryFirstBuild, 0)),
-}
+// left either unset (a zero duration, which each option ignores), and the arm of a test build that
+// set identityGiveUpBuild. A build that set a timing to no positive duration stops at package init.
+var listenerDiscoveryOptions = func() []oidc.LazyOption {
+	options := []oidc.LazyOption{
+		oidc.WithDiscoveryRetrySpacing(listenerBuildDuration("discoveryRetrySpacingBuild", discoveryRetrySpacingBuild, 0)),
+		oidc.WithDiscoveryRetryFirst(listenerBuildDuration("discoveryRetryFirstBuild", discoveryRetryFirstBuild, 0)),
+	}
+	if arm := listenerIdentityWaitArm(identityGiveUpBuild); arm != nil {
+		options = append(options, oidc.WithWaitArm(arm))
+	}
+	return options
+}()
 
 // identityCheck arms identityBudget on clk as the check begins, waits until the budget ends at the
 // latest for verifier to have read its issuer's discovery document, reading it if no attempt is

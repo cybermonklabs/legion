@@ -31,6 +31,15 @@ func promptListenerBinary(t testing.TB) string {
 	return listenerTestBinary(t, "")
 }
 
+// armedListenerBinary builds the listener with promptListenerBuildFlags and identityGiveUpBuild=none,
+// for a test that needs its own issuer read through the binary's verifiers: a slow read then ends
+// where the test's own wait for its answer gives up, not at identityBudget. Only such a test takes
+// it, since an armed verifier answers no 503 at identityBudget.
+func armedListenerBinary(t testing.TB) string {
+	t.Helper()
+	return listenerTestBinary(t, " -X main.identityGiveUpBuild=none")
+}
+
 // silentCutListenerBinary builds the listener with promptListenerBuildFlags and
 // silentCutPingIntervalBuild=250ms. Tests must not decide their verdict by any of their values.
 func silentCutListenerBinary(t testing.TB) string {

@@ -264,13 +264,23 @@ go_tagged_test(
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",
         "//packages/envoy/cmd/listener",
+        "//packages/envoy/cmd/listener:listener_test_identity_armed",
     ],
     deadline = 60,
     env = {"ENVOY_TEST_BINARIES": json.encode({
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath //packages/envoy/cmd/listener)",
-        }],
+        "binaries": [
+            {
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+            },
+            {
+                "flags": [
+                    "-ldflags",
+                    "-X main.identityGiveUpBuild=none",
+                ],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_identity_armed)",
+            },
+        ],
         "command": "envoy-listener",
     })},
     tag = "natslive",

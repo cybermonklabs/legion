@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -44,6 +45,17 @@ var liveListenerClient = &http.Client{
 func buildLiveListener(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: filepath.Join("..", "..", "cmd", "listener")})
+}
+
+// buildArmedLiveListener's listener bounds no read of its issuer, so a slow read ends where the
+// test's request gives up (liveListenerAnswerAs), not at its 4 s identity budget.
+func buildArmedLiveListener(t *testing.T) string {
+	t.Helper()
+	return cmdtest.BuildCommand(t, cmdtest.Command{
+		Name:  "envoy-listener",
+		Dir:   filepath.Join("..", "..", "cmd", "listener"),
+		Flags: []string{"-ldflags", "-X main.identityGiveUpBuild=none"},
+	})
 }
 
 func liveListenerEnv(t *testing.T, port int, natsURL string, allowUnauthenticated bool) []string {
@@ -137,13 +149,13 @@ func liveListenerAnswer(t *testing.T, addr, path, host string) (int, string) {
 
 func liveListenerAnswerAs(t *testing.T, addr, path, host, token string) (int, string) {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodGet, "http://"+addr+path, nil)
+	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+addr+path, nil)
 	require.NoError(t, err)
 	req.Host = host
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := liveListenerClient.Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	defer func() {
 		if err := resp.Body.Close(); err != nil {
@@ -230,7 +242,7 @@ func TestClusteredNatsHubListenerServesItsPodEnvironment(t *testing.T) {
 
 func TestClusteredNatsHubListenerRefusesAnInClusterCallWithoutAToken(t *testing.T) {
 	t.Parallel()
-	binary := buildLiveListener(t)
+	binary := buildArmedLiveListener(t)
 	_, natsURL := testnats.Start(t)
 	bustest.ProvisionURL(t, natsURL, 1)
 	issuer := oidctest.New(t)

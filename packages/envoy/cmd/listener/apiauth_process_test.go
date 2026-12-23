@@ -51,7 +51,7 @@ func TestTheListenerBinaryHoldsProjectedTokensToItsListAndCountsThem(t *testing.
 	key := issuer.PublishKey(t, "listener-process-key")
 	listed := issuer.Mint(t, key, issuer.Claims(listenerListedSubject, listenerTestAudience))
 	unlisted := issuer.Mint(t, key, issuer.Claims(listenerUnlistedSubject, listenerTestAudience))
-	binary := cmdtest.Build(t, "envoy-listener")
+	binary := armedListenerBinary(t)
 	uri := testnats.URL(t)
 	pair := []string{"ENVOY_OIDC_ISSUER=" + issuer.URL(), "ENVOY_OIDC_AUDIENCE=" + listenerTestAudience}
 
@@ -77,7 +77,8 @@ func TestTheListenerBinaryHoldsProjectedTokensToItsListAndCountsThem(t *testing.
 			base := "http://127.0.0.1:" + strconv.Itoa(listener.port)
 			call := func(bearer string) int {
 				t.Helper()
-				request := mustRequest(t, http.MethodGet, base+"/v1/sessions")
+				// The armed listener bounds no identity read, so the call gives up where the test does.
+				request := mustRequest(t, http.MethodGet, base+"/v1/sessions").WithContext(testwait.Context(t))
 				request.Header.Set("Authorization", "Bearer "+bearer)
 				status, _ := do(t, request)
 				return status
