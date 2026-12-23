@@ -4,7 +4,7 @@ These are statement targets, not theorem, witness, or mutant results. [Requireme
 
 ## Premises
 
-The eight rows below count reusable premises, not local case facts. `CertifiedOriginal` requires both an observation for each causally valid input trace and the property for every such observation. The owner-specific output journal is separate from the matched external input script.
+The eight rows below count reusable premises, not local case facts. `CertifiedOriginal` quantifies over a causally valid composed run and applies a single `project` function. Neither the theorem nor a control takes an output journal or observer as input.
 
 | Premise | Used by | What it assumes, why a real run can meet it, and who supplies it |
 | --- | --- | --- |
@@ -30,7 +30,7 @@ Rejected premises:
 
 ## Inputs and receipts the pinned runner does not yet record
 
-`InputTrace` separates ordered external commands, eligible response arrivals, immutable limits and owner-emitted effects. Approving a train candidate is an actual Dispatch check transition for the issue, pull request and revision; the observation cannot approve anything on an empty fleet. The result boundary distinguishes recording from publishing and uses current, unretracted task evidence. The proof must supply coverage of emissions; field bindings do not establish that the pinned runner can produce them.
+`InputTrace` contains the external script, its arrival indices and immutable limits. `project` derives observations from that input and the runner's actual events and state changes. `NoticeAt` reads the exact parent-duty enqueue and its durable change; a daemon tick cannot produce a notice. `RouteNotice` checks recipient and custody, while `ParentTimerSafe` separately checks the clock and configured limit. A train approval requires an actual Dispatch check transition for that issue, pull request and revision. A protected or intermediate finalization record requires the corresponding delivery-row change; neither that change nor an opaque train outcome represents publication.
 
 | Observations | Owning record or event the proof must use |
 | --- | --- |
@@ -41,7 +41,7 @@ Rejected premises:
 | `awaitingChoice`, `choiceAction`, `workerActivity`, `stillWorking`, `keepRunning`, `retained`, `notice` | Current first-decision ticket and actual architect action; distinguish worker lifecycle inputs, heartbeat output, and the architect's durable retention decision for one nudge with a reason. The issue and recipient come from the delivered notice envelope. |
 | `admissionLimit`, `failureLimit`, `replaceLimit`, `stopLimit`, `stopFeedBound`, `stopFeedInput`, `workerLimit`, `workerBudget`, `workerSpent`, `workerExhausted` | Deployment configures the limits; Dispatch commits the stop; Envoy conveys a raw stop input to daemon intake within the feed allowance. The daemon records worker clock, usage and exhaustion. A fair but arbitrarily delayed handler is not a time bound. |
 | `trainApproved`, `trainOutcome`, `taskImplementer`, `taskPass` | Dispatch's engine-facing acceptance, an opaque protected landing, intermediate landing or rejection, and independent evidence for every implementation task at the exact pull request revision. There is no tested-candidate or Dispatch merge-authorization premise. |
-| `lostReply`, `replySilence`, `retrySent`, `senderReceipt`; `modeLedger`, `effectAt` | Work uses its native cursor; other request families expose sender receipt and retry-counter transitions by typed request identity. A matching receipt, with or without a retry, discharges transport silence or loss. Per-issue ledgers record the exact native effect, disposition and transferred duty; an external train landing creates no engine effect. |
+| `lostReply`, `replySilence`, `retrySent`, `senderReceipt`; `modeLedger`, `effectAt` | Work uses its cursor. Non-work Dispatch publication opens one wire copy; a separate arrival marks that copy receivable. Loss and receipt consume the copy, so republishing needs a fresh arrival. The receiver records the exact authority reply. Retry needs loss or silence and no receipt. The per-issue mode ledger is projected from native queue/commit edges and attached cutover events. |
 
 ## R9 witness targets
 
@@ -54,7 +54,7 @@ Rejected premises:
 
 ## R12 witness targets
 
-Every `r12_NN_…` proposition includes a universal original claim and a paired mutant. The arms share external commands, immutable limits and arrivals through the fault boundary. For temporal cases the remaining controllable arrivals also match, and a ready frame or sender reply matches when its cause exists in both runs. Rearm uses the same composed transition relation and boot history through the first wait, then permits only the selected enqueue to stutter. These are statements, not proof or mutation results.
+Every `r12_NN_…` proposition includes a universal original claim and two composed runs, each with its own projected records. The runs share the external commands, immutable limits and arrivals through the fault. When the cause exists in both runs, they match ready frames, sender answers, committed-stop feeds and exact duty/attempt intake. Rearm keeps the common boot and first wait, then permits only the selected enqueue to stutter. No proof or mutant run is claimed here.
 
 | README row | Property; extra premises | Each separate witness (suffix of `r12_NN_`) |
 | --- | --- | --- |
@@ -76,7 +76,7 @@ Every `r12_NN_…` proposition includes a universal original claim and a paired 
 | 16 Decision 2 | `admission`; no extra timing premise | `wrongWinner`: higher committed rank becomes eligible through protected delivery; `blockerOnlyChange`: verdict predates a blocker-only edit; `noReservation` and `uncommittedGrant`: distinct first-turn failures; `stopRace`: stale grant commits; `lostRelease`: the exact reservation remains held forever after Dispatch commits a stop while its grant is unanswered; `prematureSlotRelease`: an unanswered person wait loses its slot. Witness the two routes, ranked before unranked, direct-working at equal committed rank, and oldest-created unranked across routes. |
 | 17 Decision 3 | `singleOwnership`; none | `foreignMove`: same committed-rank counterexample as row 04; it is not independent evidence about report authorship or custody. |
 | 18 Decision 4 | `replay`; service | `earlyAnswer`: answer precedes declared wait registration and never reconciles; `stopResume`: reconnect publishes the old view after a stop/resume gap. |
-| 19 Decision 4a | `DurableLife`; service | `sourceObligation`: report and obligation must be atomic, so crash then replay tries the source transaction, not a legal half-commit; `obligationDecision`: crash before authored decision is durably committed; `decisionIntent`: crash with committed decision but no intent; `intentReceipt`: crash after intent and before receipt; `reportAfterArchitectEnd`: Dispatch records a valid worker report with no live architect and must open its obligation. |
+| 19 Decision 4a | `DurableLife`; service | `sourceObligation`: a report and its obligation are atomic; `obligationDecision`: reboot before the committed decision; `decisionIntent`: reboot after the decision but before its intent; `intentReceipt`: reboot after intent, then no permitted disposition of that exact action. A valid refusal that leaves the issue open is not a committed effect; `RefusedCloseKeepsEpoch` names the positive case. Worker failure records its own outcome and requires the next act. `reportAfterArchitectEnd` tests a valid worker report while no architect runs. |
 | 20 Decision 5 | `ParentRemedy`; service | `oneSlot` and `twoWakingParents`: capacity one; `productiveHolder`: capacity two, with the waiting parent and a different productive holder; `rearm`: a shared boot and same-child episode-0 `waitUntil`, then only the selected rearmed enqueue can stutter; `childAdmitted`, `childMoved`, `stopNotAtomic`: stale premise and atomic stop cases. |
 | 21 Decision 7 | `Deadlines`; service except immutable deadline | `silentArchitect`: no decision or replacement after nudge; `unrelatedActivity`: pushes a fixed deadline forward; `stillWorking`: output resets the clock; `keepRunning`: repeat retention or nudge for the same deadline; `spentWorkerBudget`: keep the exact worker running after it spends its own budget. A valid earlier retention discharges the silence check without closing the obligation. |
 | 22 Decision 8 | `WorkRecord`; none for commit-time violations | `doubleAction`: one action of a written decision takes effect twice; `lateUnapproved`: older report counted without an approval for that exact report. Positive: separately exercise explicitly approved late evidence. |
@@ -106,6 +106,6 @@ Every `r12_NN_…` proposition includes a universal original claim and a paired 
 
 ## Statement boundaries that still need evidence
 
-- Decision 1: non-work sender receipt and retry transitions are specified in the typed boundary ledger. The pinned `RuleRunner` still emits only the native work transport cursor; the grant, terminal and parent sender hooks must produce the new observations from actual receipt and resend effects.
-- §11: native dispositions and transfers have exact issue/queue identities and require the matching cancellation or obligation. The pinned runner still lacks independent native drains and explicit cancel effects.
-- §1.1, §1.3 and decision 4a: the journal constrains effect origin and identity but does not implement the producers. The pinned runner still lacks native labels for all work-duty reads, complete source/intent emissions and exact finalization publication. No proof or constructive observation coverage is claimed for those paths.
+- Decision 1: grant, terminal and parent publication, arrival, loss, silence, receive and retry have typed sender transitions in the composed contract. Production and the older native fleet still need to expose the corresponding effects. Work's native cursor has no pure-silence event.
+- Decisions 5 and 7: the parent enqueue must use the runner's clock and configured threshold, not the older constructor's free timer arguments. The older fleet still lacks reasoned-retention and worker-meter events.
+- §11, §1.1, §1.3 and decision 4a: the projection does not manufacture native drain transfers, applied cancellations, work-duty receipts, a worker failure's source sequence, other non-report source commits, rejected finalization records or exact finalization publication. Those operations need native evidence before proving or running the corresponding controls.

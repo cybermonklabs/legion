@@ -10,21 +10,103 @@ open TimedFleet
 abbrev Rules := RuleRunner.Rules
 abbrev Original : Rules := {}
 
+@[reducible] def timed (s : RuleRunner.State) := s.fleet
+@[reducible] def fleet (s : RuleRunner.State) := s.fleet.fleet
+@[reducible] def world (s : RuleRunner.State) := s.fleet.fleet.engine.world
+
+inductive RequestRef where
+  | work (id : Nat) | grant (id : Nat) | terminal (id : Nat) | parent (id : ParentDutyKey)
+  deriving DecidableEq
+
+inductive ReplyPayload where
+  | work (reply : WorkReply) | grant (reply : Admission.Reply) | terminal (reply : TerminalReply)
+  | parentCommitted (duty : ParentDuty) | parentRefused
+
+def DurableReply (s : RuleRunner.State) : RequestRef → Option ReplyPayload
+  | .work id => ((fleet s).workReplies id).map .work
+  | .grant id => ((fleet s).grantReplies id).map .grant
+  | .terminal id => ((fleet s).finalReplies id).map .terminal
+  | .parent id => match (fleet s).engine.owed id with
+    | some d => some (.parentCommitted d)
+    | none => ((fleet s).engine.refused id).map fun _ => .parentRefused
+
+def RequestRecorded (s : RuleRunner.State) : RequestRef → Prop
+  | .work id => (fleet s).workRequests id ≠ none
+  | .grant id => (fleet s).grants id ≠ none
+  | .terminal id => (fleet s).finalRequests id ≠ none
+  | .parent id => (fleet s).engine.pending id ≠ none
+
+def SenderOwner : RequestRef → Part
+  | .terminal _ => .agent
+  | _ => .daemon
+
+inductive SenderAction where
+  | offer (request : RequestRef)
+  | arrive (request : RequestRef)
+  | lose (request : RequestRef)
+  | silence (request : RequestRef)
+  | receive (request : RequestRef)
+  | retry (request : RequestRef)
+
+structure SenderState where
+  reply : Table RequestRef ReplyPayload := fun _ => none
+  offered : Table RequestRef Unit := fun _ => none
+  arrived : Table RequestRef Unit := fun _ => none
+  expired : Table RequestRef Unit := fun _ => none
+  retryCount : RequestRef → Nat := fun _ => 0
+
+/-- A non-work receipt is a state transition, not a label on a daemon tick.
+    The event has no answer field: the receiver records Dispatch's durable answer. -/
+inductive SenderStep (s : RuleRunner.State) : SenderState → Part → SenderAction → SenderState → Prop where
+  | offer (before : SenderState) (req : RequestRef)
+      (nonWork : ∀ id, req ≠ .work id) (recorded : RequestRecorded s req)
+      (durable : DurableReply s req ≠ none) (fresh : before.reply req = none)
+      (notOffered : before.offered req = none) :
+      SenderStep s before .dispatch (.offer req) { before with offered := put before.offered req (some ()) }
+  | arrive (before : SenderState) (req : RequestRef)
+      (nonWork : ∀ id, req ≠ .work id) (offered : before.offered req = some ())
+      (unseen : before.arrived req = none) (fresh : before.reply req = none) :
+      SenderStep s before (SenderOwner req) (.arrive req) { before with arrived := put before.arrived req (some ()) }
+  | lose (before : SenderState) (req : RequestRef)
+      (nonWork : ∀ id, req ≠ .work id) (recorded : RequestRecorded s req)
+      (offered : before.offered req = some ()) (fresh : before.reply req = none) :
+      SenderStep s before (SenderOwner req) (.lose req) { before with
+        offered := put before.offered req none, arrived := put before.arrived req none,
+        expired := put before.expired req (some ()) }
+  | silence (before : SenderState) (req : RequestRef)
+      (nonWork : ∀ id, req ≠ .work id) (recorded : RequestRecorded s req)
+      (quiet : before.offered req = none) (fresh : before.reply req = none) :
+      SenderStep s before (SenderOwner req) (.silence req) { before with expired := put before.expired req (some ()) }
+  | receive (before : SenderState) (req : RequestRef) (reply : ReplyPayload)
+      (nonWork : ∀ id, req ≠ .work id) (recorded : RequestRecorded s req)
+      (fromAuthority : DurableReply s req = some reply) (fresh : before.reply req = none)
+      (offered : before.offered req = some ()) (arrived : before.arrived req = some ()) :
+      SenderStep s before (SenderOwner req) (.receive req) { before with
+        reply := put before.reply req (some reply), offered := put before.offered req none,
+        arrived := put before.arrived req none, expired := put before.expired req none }
+  | retry (before : SenderState) (req : RequestRef)
+      (nonWork : ∀ id, req ≠ .work id) (recorded : RequestRecorded s req)
+      (fresh : before.reply req = none) (expired : before.expired req = some ()) :
+      SenderStep s before (SenderOwner req) (.retry req) { before with
+        expired := put before.expired req none,
+        retryCount := fun id => if id = req then before.retryCount id + 1 else before.retryCount id }
+
 /-- Run the same composed step before and after the selected fault. -/
 structure Runner (rules : Rules) where
   state : Nat → RuleRunner.State
   owner : Nat → Part
   event : Nat → RuleRunner.Event
+  sender : Nat → SenderState
+  senderEvent : Nat → Option SenderAction
   originalUntil : Nat := 0
-  valid : ∀ n, RuleRunner.Step (if n < originalUntil then Original else rules)
-    (state n) (owner n) (event n) (state (n + 1))
+  valid : ∀ n, match senderEvent n with
+    | none => RuleRunner.Step (if n < originalUntil then Original else rules)
+        (state n) (owner n) (event n) (state (n + 1)) ∧ sender (n + 1) = sender n
+    | some action => event n = .fleet (.base .clock) ∧ state (n + 1) = state n ∧
+        SenderStep (state n) (sender n) (owner n) action (sender (n + 1))
 
 def Runner.policy {rules : Rules} (r : Runner rules) (n : Nat) : Rules :=
   if n < r.originalUntil then Original else rules
-
-@[reducible] def timed (s : RuleRunner.State) := s.fleet
-@[reducible] def fleet (s : RuleRunner.State) := s.fleet.fleet
-@[reducible] def world (s : RuleRunner.State) := s.fleet.fleet.engine.world
 
 -- Mode, transport and replay may be attached at boot, but cannot seed work.
 def Boots {rules : Rules} (r : Runner rules) : Prop :=
@@ -33,7 +115,7 @@ def Boots {rules : Rules} (r : Runner rules) : Prop :=
     s.fleet = { fleet := { engine := { world := {}, capacity } }, startLimit, backoffCap }) ∧
   (∃ mode, s.mode = OpaqueModeDrain.initial mode) ∧
   (∀ c, s.gap = some c → c = (GapControls.initial s.fleet).cursor) ∧
-  (∀ c, s.request = some c → c = { id := c.id })
+  (∀ c, s.request = some c → c = { id := c.id }) ∧ r.sender 0 = {}
 
 -- Recognize both routings of a timed input; neither is a projected run.
 def timedEvent : RuleRunner.Event → Option TimedFleet.Event
@@ -61,11 +143,16 @@ def DispatchHandler : TimedFleet.Event → Prop
   | .base (.engine (.cancelParentChoice _)) | .base (.engine (.stopForChild _)) => True
   | _ => False
 
+def SenderService {rules : Rules} (r : Runner rules) (p : Part) (action : SenderAction) : Prop :=
+  ∀ n, (∀ k ≥ n, ∃ m ≥ k, ∃ next, SenderStep (r.state m) (r.sender m) p action next) →
+    ∃ m ≥ n, r.owner m = p ∧ r.senderEvent m = some action
+
 def DaemonService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ e, DaemonHandler e → Services r .daemon fun input => timedEvent input = some e) ∧
   (∀ key, Services r .daemon fun input => ∃ id, timedEvent input = some (.start key id)) ∧
   (∀ id, Services r .daemon (· = .gap (.endObsolete id))) ∧
-  (∀ id, Services r .daemon (· = .request (.retry id)))
+  (∀ id, Services r .daemon (· = .request (.retry id))) ∧
+  (∀ req, SenderService r (SenderOwner req) (.retry req))
 
 def DispatchService {rules : Rules} (r : Runner rules) : Prop :=
   ∀ e, DispatchHandler e → Services r .dispatch fun input => timedEvent input = some e
@@ -73,7 +160,9 @@ def DispatchService {rules : Rules} (r : Runner rules) : Prop :=
 def EnvoyService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ id, Services r .daemon (· = .request (.receive id))) ∧
   (∀ id, Services r .dispatch (· = .request (.publish id))) ∧
-  (Services r .daemon fun input => ∃ mark, input = .gap (.reconnect mark))
+  (Services r .daemon fun input => ∃ mark, input = .gap (.reconnect mark)) ∧
+  (∀ req, SenderService r .dispatch (.offer req) ∧
+    SenderService r (SenderOwner req) (.arrive req) ∧ SenderService r (SenderOwner req) (.receive req))
 
 def ClockRuns {rules : Rules} (r : Runner rules) : Prop :=
   ∀ n deadline, ∃ m ≥ n, deadline ≤ (timed (r.state m)).now
@@ -105,14 +194,6 @@ structure RetentionRecord where
   deadline : Nat
   reason : String
 
-inductive RequestRef where
-  | work (id : Nat) | grant (id : Nat) | terminal (id : Nat) | parent (id : ParentDutyKey)
-  deriving DecidableEq
-
-inductive ReplyPayload where
-  | work (reply : WorkReply) | grant (reply : Admission.Reply) | terminal (reply : TerminalReply)
-  | parentCommitted (duty : ParentDuty) | parentRefused
-
 structure IssueModeLedger where
   phase : OpaqueModeDrain.Phase
   epoch : Nat
@@ -136,6 +217,7 @@ structure Boundary where
   runtimeReady : Nat → SessionId → Prop
   deliveryReceipts : Nat → DutyId → SessionId → Prop
   sourceCommit : Nat → Option (SourceId × EscalationKey × Nat)
+  failureSequence : Nat → SessionId → Option Nat
   actionOf : IssueId → Nat → ActionId → Prop
   actionIntent : Nat → IssueId → ActionId → Prop
   actionReceipt : Nat → IssueId → ActionId → Prop
@@ -160,9 +242,9 @@ structure Boundary where
   personAnswer : Nat → Nat → Nat → Prop
   askEscalated : Nat → Nat → Prop
   awaitingChoice : Nat → EscalationKey → Prop
-  notice : Nat → IssueId → Part → Option IssueId → Prop
   trainApproved : Nat → IssueId → Nat → Nat → Prop
   deliveryRevision : Nat → IssueId → Nat → Option Nat
+  finalizedRecorded : Nat → IssueId → Nat → Nat → TrainResult → Prop
   finalizedPublished : Nat → IssueId → Nat → Nat → TrainResult → Prop
   implementationTask : IssueId → Nat → Nat → Nat → Prop
   taskImplementer : IssueId → Nat → Nat → Nat → Nat → Prop
@@ -487,6 +569,11 @@ def ParentProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
     ∃ m ≥ n, (∃ d, (fleet (r.state (m + 1))).engine.owed k = some d) ∨
       ¬ k.current (world (r.state m))
 
+def ParentTimerSafe {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
+  ∀ n k, Seen r n (.base (.engine (.enqueue k))) →
+    (fleet (r.state n)).engine.pending k = none → (fleet (r.state (n + 1))).engine.pending k ≠ none →
+    ParentDue (r.state n) b k
+
 def RetainedOn {rules : Rules} (r : Runner rules) (b : Boundary) (n id : Nat)
     (d : OwedRecord) (attempt : SessionId) : Prop :=
   ∃ record, b.retained n id = some record ∧ record.architect = attempt ∧
@@ -733,6 +820,41 @@ def ReportCurrent {rules : Rules} (r : Runner rules) : Prop :=
       (world (r.state n)).dispatch.issues a.key.issue = some x ∧
       a.key = x.key a.key.issue ∧ (world (r.state n)).reportMayCommit id a x
 
+inductive ActionDisposition where
+  | committed | refused | failed | cancelled | obsolete
+
+def ActionScope (s : RuleRunner.State) (issue : IssueId) (key : EscalationKey) : ActionId → Prop
+  | .worker req => key = ⟨issue, req.runEpoch⟩
+  | .terminal id => ∃ req, (fleet s).finalRequests id = some req ∧ req.key = key ∧ key.issue = issue
+  | .ask id => ∃ ask, (world s).agents.personAskIntents id = some ask ∧ ask.key = key ∧ key.issue = issue
+  | .cancel id => ∃ a, (world s).daemon.attempts id = some a ∧ a.key = key ∧ key.issue = issue
+
+def WorkerFailureAt {rules : Rules} (r : Runner rules) (b : Boundary) (origin n : Nat)
+    (issue : IssueId) (req : V3.RequestKey) (attempt : SessionId) : Prop :=
+  ∃ work ticket, (world (r.state origin)).dispatch.work issue req = some work ∧ work.worker = attempt ∧
+    (timed (r.state n)).starts attempt = some ticket ∧ ticket.key = ⟨issue, req.runEpoch⟩ ∧
+    ticket.role = .worker ∧ (timed (r.state n)).results attempt = none ∧
+    (world (r.state (n + 1))).daemon.attempts attempt = some ⟨ticket.key, .worker, .ended⟩ ∧
+    ((b.queueExpired n attempt ∧ (timed (r.state n)).sent attempt = none ∧ ticket.dueAt ≤ (timed (r.state n)).now) ∨
+     ((timed (r.state n)).sent attempt = some () ∧
+      ((Seen r n (.timeout attempt) ∧ (fleet (r.state (n + 1))).engine.failures attempt = some .firstTurnTimedOut) ∨
+       (Seen r n (.runtimeRefused attempt) ∧ (fleet (r.state (n + 1))).engine.failures attempt = some .runtimeRefused))))
+
+def DispositionAt {rules : Rules} (r : Runner rules) (b : Boundary) (origin n : Nat)
+    (issue : IssueId) (action : ActionId) : ActionDisposition → Prop
+  | .committed => b.actionReceipt n issue action
+  | .refused => ∃ id req, action = .terminal id ∧
+      (fleet (r.state origin)).finalRequests id = some req ∧ req.key.issue = issue ∧
+      (fleet (r.state n)).finalRequests id = some req ∧ (fleet (r.state n)).finalReplies id = none ∧
+      Seen r n (.base (.terminal (.answer id))) ∧ ¬ req.ready (world (r.state n)) ∧
+      (fleet (r.state (n + 1))).finalReplies id = some .refused ∧
+      ((timed (r.state (n + 1))).current req.key →
+        ∃ next, (timed (r.state (n + 1))).refusalDuties id = some next ∧ next.key = req.key)
+  | .failed => ∃ req attempt, action = .worker req ∧ WorkerFailureAt r b origin n issue req attempt
+  | .cancelled => ∃ req work, action = .worker req ∧
+      (world (r.state origin)).dispatch.work issue req = some work ∧ b.cancelledStart n work.worker
+  | .obsolete => ∃ key, ActionScope (r.state origin) issue key action ∧ IssueReplaced r n key
+
 def RecoveryRecords {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   SourceAtomic r b ∧ ReportAtomic r ∧
   (∀ n id key d, (world (r.state n)).dispatch.obligations id = some d → d.key = key →
@@ -746,9 +868,14 @@ def RecoveryRecords {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
     (world (r.state n)).dispatch.decided id ≠ none → b.actionOf i id action →
     (∃ m < n, b.actionIntent m i action) ∨ ∃ m ≥ n, b.actionIntent m i action ∨ IssueReplaced r m d.key) ∧
   (∀ n i action, b.actionIntent n i action →
-    ∃ m ≥ n, b.actionReceipt m i action ∨
-      (∃ d id, b.actionOf i id action ∧ (world (r.state n)).dispatch.obligations id = some d ∧
-        d.key.issue = i ∧ IssueReplaced r m d.key))
+    ∃ m ≥ n, ∃ disposition, DispositionAt r b (n + 1) m i action disposition) ∧
+  (∀ n i req m attempt, b.actionIntent n i (.worker req) → n ≤ m →
+    WorkerFailureAt r b (n + 1) m i req attempt →
+    let key : EscalationKey := ⟨i, req.runEpoch⟩
+    ∃ k ≥ m, IssueReplaced r k key ∨
+      ∃ seq id owed, b.failureSequence m attempt = some seq ∧
+        b.sourceCommit k = some (.session attempt seq, key, id) ∧
+        (world (r.state (k + 1))).dispatch.obligations id = some owed ∧ owed.key = key)
 
 def ParentCurrency {rules : Rules} (r : Runner rules) : Prop :=
   ∀ n key, let s := (fleet (r.state n)).engine; let t := (fleet (r.state (n + 1))).engine
@@ -801,10 +928,18 @@ def WorkerDeadline {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
 def OncePerAction {rules : Rules} (_r : Runner rules) (b : Boundary) : Prop :=
   ∀ n m i a, b.actionReceipt n i a → b.actionReceipt m i a → n = m
 
-def RouteNotice {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
-  ∀ n issue recipient target, b.notice n issue recipient target →
-    recipient = .agent ∧ (target = some issue ∨
-      (∃ k, k.child.issue = issue ∧ target = some k.parent.issue ∧ ParentDue (r.state n) b k))
+def NoticeAt {rules : Rules} (r : Runner rules) (n : Nat) (k : ParentDutyKey)
+    (recipient : Part) (target : Option IssueId) : Prop :=
+  Seen r n (.base (.engine (.enqueue k))) ∧
+    let before := (fleet (r.state n)).engine
+    let after := (fleet (r.state (n + 1))).engine
+    (recipient = .agent ∧ target = some k.parent.issue ∧ before.pending k = none ∧ after.pending k ≠ none) ∨
+    (recipient = .controller ∧ target = none ∧
+      after.world.daemon.exhausted = k.child :: before.world.daemon.exhausted)
+
+def RouteNotice {rules : Rules} (r : Runner rules) : Prop :=
+  ∀ n k recipient target, NoticeAt r n k recipient target →
+    recipient = .agent ∧ target = some k.parent.issue ∧ k.current (world (r.state n))
 
 -- Compare the full successors on the same runner, including gap, request and
 -- mode paths. An external Git observation can vary; Dispatch input cannot.
@@ -911,15 +1046,14 @@ def FinalizedDelivery {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :
     (world (r.state (n + 1))).dispatch.issues issue = some after →
     before.closeBasis.deliveryResults pr ≠ some .mergedIntoProtectedBase →
     after.closeBasis.deliveryResults pr = some .mergedIntoProtectedBase →
-    ∃ m ≤ n, ∃ rev key id, key.issue = issue ∧ b.deliveryRevision n issue pr = some rev ∧
-      b.sourceCommit m = some (.finalized pr rev .landedProtected, key, id) ∧
+    ∃ m ≤ n, ∃ rev, b.deliveryRevision n issue pr = some rev ∧
+      b.finalizedRecorded m issue pr rev .landedProtected ∧
       ∃ k ≤ m, b.trainOutcome k issue pr rev = some .landedProtected
 
 def OpaqueTrain {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   IndependentPass b ∧ FinalizedDelivery r b ∧
   (TrainAvailable b → ∀ n issue pr rev, b.trainApproved n issue pr rev →
-    ∃ m ≥ n, ∃ key id result, key.issue = issue ∧
-      b.sourceCommit m = some (.finalized pr rev result, key, id) ∧
+    ∃ m ≥ n, ∃ result, b.finalizedRecorded m issue pr rev result ∧
       (∃ k, n ≤ k ∧ k ≤ m ∧ b.trainOutcome k issue pr rev = some result) ∧
       ∃ published ≥ m, b.finalizedPublished published issue pr rev result)
 
@@ -962,34 +1096,10 @@ structure Limits where
   worker : IssueId → Nat
   workerBudget : IssueId → Nat
 
-/-- Producer-side labels, not inputs replayed identically into the mutant. -/
-inductive Emission where
-  | resend (request : RequestRef)
-  | receive (request : RequestRef) (reply : ReplyPayload)
-  | source (source : SourceId) (key : EscalationKey) (obligation : Nat)
-  | publishFinalized (issue : IssueId) (pr revision : Nat) (result : TrainResult)
-  | dutyRead (duty : DutyId) (attempt : SessionId)
-  | decisionAction (issue : IssueId) (obligation : Nat) (action : ActionId)
-  | actionIntent (issue : IssueId) (obligation : Nat) (action : ActionId)
-  | notice (issue : IssueId) (recipient : Part) (target : Option IssueId)
-  | escalate (ask : Nat)
-  | workerMeter (attempt : SessionId) (spent : Nat)
-  | workerExhausted (attempt : SessionId)
-  | drainDisposition (issue : IssueId) (kind : OpaqueModeDrain.Kind) (id : Nat)
-      (disposition : OpaqueModeDrain.Disposition)
-  | drainTransfer (issue : IssueId) (address : OpaqueModeDrain.Kind × Nat) (obligation : Nat)
-  | queueExpired (attempt : SessionId)
-  | cancelApplied (issue : IssueId) (attempt : SessionId)
-  | retain (obligation : Nat) (record : RetentionRecord)
-
 structure InputTrace where
   script : Nat → Option Input
   arrival : Nat → Option Nat
   limits : Limits
-  emitted : Nat → List Emission
-  senderReceipts : Nat → Table RequestRef ReplyPayload
-  senderRetries : Nat → RequestRef → Nat
-
 def InputTrace.at (input : InputTrace) (n : Nat) : Option Input :=
   (input.arrival n).bind input.script
 
@@ -1011,7 +1121,10 @@ def FitsInputs {rules : Rules} (r : Runner rules) (input : InputTrace) : Prop :=
   (∀ n e, Seen r n (.finishRelease e) → ∃ requested, input.at n = some (.releaseEnd requested) ∧ requested = e) ∧
   (∀ n id, r.event n = .request (.lose id) → input.at n = some (.wireLoss id)) ∧
   (∀ n, r.event n = .gap .disconnect → input.at n = some .disconnect) ∧
-  (∀ n e, r.owner n = .agent → timedEvent (r.event n) = some e → input.at n = some (.agent e)) ∧
+  (∀ n e, r.senderEvent n = none → r.owner n = .agent → timedEvent (r.event n) = some e → input.at n = some (.agent e)) ∧
+  (∀ n req, r.senderEvent n = some (.arrive req) → input.at n = some (.senderAccepted req)) ∧
+  (∀ n req, r.senderEvent n = some (.lose req) → input.at n = some (.replyLoss req)) ∧
+  (∀ n req, r.senderEvent n = some (.silence req) → input.at n = some (.silence req)) ∧
   (∀ n e, r.owner n = .controller → timedEvent (r.event n) = some e → input.at n = some (.controller e)) ∧
   (∀ n e, r.owner n = .dispatch → Seen r n e → DispatchCommand e → input.at n = some (.dispatch e)) ∧
   (∀ index command, input.script index = some command → ¬ ResponseInput command →
@@ -1019,31 +1132,25 @@ def FitsInputs {rules : Rules} (r : Runner rules) (input : InputTrace) : Prop :=
   (∀ n index, input.arrival n = some index → input.script index ≠ none) ∧
   (∀ n m i j, n < m → input.arrival n = some i → input.arrival m = some j → i < j)
 
-def DurableReply (s : RuleRunner.State) : RequestRef → Option ReplyPayload
-  | .work id => ((fleet s).workReplies id).map .work
-  | .grant id => ((fleet s).grantReplies id).map .grant
-  | .terminal id => ((fleet s).finalReplies id).map .terminal
-  | .parent id => match (fleet s).engine.owed id with
-    | some d => some (.parentCommitted d)
-    | none => ((fleet s).engine.refused id).map fun _ => .parentRefused
+def ActualSenderReceipt {rules : Rules} (r : Runner rules) (n : Nat) (req : RequestRef) : Option ReplyPayload :=
+  match req with
+  | .work id =>
+    match r.event n, (r.state (n + 1)).request with
+    | .request (.receive got), some c =>
+      if got = id ∧ c.id = id then c.receipt.map .work else none
+    | _, _ => none
+  | _ =>
+    match r.senderEvent n with
+    | some (.receive got) => if got = req then (r.sender (n + 1)).reply req else none
+    | _ => none
 
-def RequestRecorded (s : RuleRunner.State) : RequestRef → Prop
-  | .work id => (fleet s).workRequests id ≠ none
-  | .grant id => (fleet s).grants id ≠ none
-  | .terminal id => (fleet s).finalRequests id ≠ none
-  | .parent id => (fleet s).engine.pending id ≠ none
+private noncomputable def selectObserved {α : Type} (p : α → Prop) : Option α := by
+  classical
+  exact if h : ∃ a, p a then some (Classical.choose h) else none
 
-/-- The sender acknowledges the request identity at the intake boundary.
-    The immutable reply payload is read from the authority's actual record,
-    not from a second payload supplied by the witness. -/
-def ActualSenderReceipt {rules : Rules} (r : Runner rules) (input : InputTrace)
-    (n : Nat) (request : RequestRef) (reply : ReplyPayload) : Prop :=
-  match request with
-  | .work id => ∃ value c, reply = .work value ∧ r.event n = .request (.receive id) ∧
-      (r.state (n + 1)).request = some c ∧ c.id = id ∧ c.receipt = some value
-  | _ => Emission.receive request reply ∈ input.emitted n ∧
-      input.at n = some (.senderAccepted request) ∧ RequestRecorded (r.state n) request
-
+private def latest {α : Type} (atStep : Nat → Option α) : Nat → Option α
+  | 0 => none
+  | n + 1 => (atStep n).orElse fun _ => latest atStep n
 def IssueMode (x : Issue) : OpaqueModeDrain.Mode := if x.stepless then .a2 else .a1
 
 /-- A native queue row is observed from the author, not stamped from issue
@@ -1090,45 +1197,40 @@ def ModeCommitAt {rules : Rules} (r : Runner rules) (n : Nat) (issue : IssueId)
       ∀ k later, m < k → k < n → ModeQueueAt r k issue later →
         later.id ≠ effect.id ∨ later.kind ≠ effect.kind)
 
-def ObservedModeLedger {rules : Rules} (r : Runner rules) (input : InputTrace) (b : Boundary) : Prop :=
-  (∀ n issue,
-    let ledger := b.modeLedger n issue
-    let s := r.state n
-    (if s.modeIssue = some issue then
-      ledger.phase = s.mode.phase ∧ ledger.epoch = s.mode.epoch ∧
-      ledger.process = s.mode.process ∧ ledger.dispositions = s.mode.dispositions ∧ ledger.landed = s.mode.landed
-     else
-      (match (world s).dispatch.issues issue with
-        | none => ledger.phase = .active .a2 ∧ ledger.epoch = 0
-        | some x => ledger.phase = .active (IssueMode x) ∧ ledger.epoch = x.modeEpoch) ∧
-      ledger.process = .running ∧ (∀ id, ledger.dispositions id = none ∧ ledger.landed id = none)) ∧
-    (∀ kind id effect, ledger.effects (kind, id) = some effect ↔ effect.id = id ∧ effect.kind = kind ∧
-      ∃ m < n, ModeQueueAt r m issue effect ∧
-        ∀ k later, m < k → k < n → ModeQueueAt r k issue later → (later.kind, later.id) ≠ (kind, id)) ∧
-    (∀ kind id d, ledger.nativeDispositions (kind, id) = some d ↔
-      ∃ m < n, (Emission.drainDisposition issue kind id d ∈ input.emitted m ∨
-        ((r.state m).modeIssue = some issue ∧ r.event m = .mode (.dispose id d) ∧
-          ∃ effect, (r.state m).mode.effects id = some effect ∧ effect.kind = kind)) ∧
-      ∀ k, m < k → k < n → ∀ other, Emission.drainDisposition issue kind id other ∉ input.emitted k) ∧
-    (∀ kind id epoch, ledger.receipts (kind, id) = some epoch ↔
-      ∃ m < n, ∃ effect x, effect.id = id ∧ effect.kind = kind ∧ ModeCommitAt r m issue effect ∧
-        (world (r.state m)).dispatch.issues issue = some x ∧ x.modeEpoch = epoch ∧
-        (∀ k later, m < k → k < n → ModeCommitAt r k issue later → (later.kind, later.id) ≠ (kind, id)))) ∧
-  (∀ n issue effect, b.effectAt n issue effect ↔ ModeCommitAt r n issue effect)
+noncomputable def ProjectedModeLedger {rules : Rules} (r : Runner rules) (n : Nat) (issue : IssueId) : IssueModeLedger :=
+  let s := r.state n
+  let attached := s.modeIssue == some issue
+  let row := (world s).dispatch.issues issue
+  { phase := if attached then s.mode.phase else .active ((row.map IssueMode).getD .a2)
+    epoch := if attached then s.mode.epoch else (row.map Issue.modeEpoch).getD 0
+    process := if attached then s.mode.process else .running
+    dispositions := if attached then s.mode.dispositions else fun _ => none
+    landed := if attached then s.mode.landed else fun _ => none
+    effects := fun (kind, id) => latest (fun k =>
+      selectObserved fun effect => effect.id = id ∧ effect.kind = kind ∧ ModeQueueAt r k issue effect) n
+    nativeDispositions := fun (kind, id) => latest (fun k =>
+      match r.event k, (r.state k).mode.effects id with
+      | .mode (.dispose got d), some effect =>
+        if (r.state k).modeIssue = some issue ∧ got = id ∧ effect.kind = kind then some d else none
+      | _, _ => none) n
+    receipts := fun (kind, id) => latest (fun k =>
+      (selectObserved fun effect => effect.id = id ∧ effect.kind = kind ∧ ModeCommitAt r k issue effect).bind
+        fun _ => ((world (r.state k)).dispatch.issues issue).map Issue.modeEpoch) n }
 
 def ActualReport {rules : Rules} (r : Runner rules) (n id : Nat) (key : EscalationKey) (owed : Nat) : Prop :=
   ∃ a : AuthoredReport, (world (r.state n)).dispatch.recordedReports id = none ∧
     (world (r.state (n + 1))).dispatch.recordedReports id = some a ∧ a.key = key ∧ a.obligation = owed
 
-def ActualCommit {rules : Rules} (r : Runner rules) (input : InputTrace) (n : Nat) (issue : IssueId) : ActionId → Prop
+def ActualCommit {rules : Rules} (r : Runner rules) (n : Nat) (issue : IssueId) : ActionId → Prop
   | .worker req => ∃ work attempt, (world (r.state n)).dispatch.work issue req = some work ∧
       Seen r n (.connected work.worker) ∧ (world (r.state (n + 1))).daemon.attempts work.worker = some attempt ∧
       attempt.key = ⟨issue, req.runEpoch⟩ ∧ attempt.phase = .running
   | .terminal id => ∃ req, (fleet (r.state n)).finalRequests id = some req ∧ req.key.issue = issue ∧
-      (fleet (r.state n)).finalReplies id = none ∧ (fleet (r.state (n + 1))).finalReplies id = some .committed
+      Seen r n (.base (.terminal (.answer id))) ∧ (fleet (r.state n)).finalReplies id = none ∧
+      (fleet (r.state (n + 1))).finalReplies id = some .committed ∧ TerminalEffect req (world (r.state (n + 1)))
   | .ask id => ∃ ask, (world (r.state n)).dispatch.personAsks id = none ∧
       (world (r.state (n + 1))).dispatch.personAsks id = some ask ∧ ask.key.issue = issue
-  | .cancel id => Emission.cancelApplied issue id ∈ input.emitted n
+  | .cancel _ => False
 
 def BasisWritten {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey) : Prop :=
   r.owner n = .dispatch ∧ Seen r n (.base (.engine (.engine (.basisRecorded key.issue)))) ∧
@@ -1141,184 +1243,114 @@ def CommitTrainApproval {rules : Rules} (r : Runner rules) (input : InputTrace)
     (world (r.state (n + 1))).dispatch.issues issue = some after ∧ BasisWritten r n (before.key issue) ∧
     before.closeBasis.results ⟨check, rev⟩ ≠ some .holds ∧ after.closeBasis.results ⟨check, rev⟩ = some .holds
 
-def SenderOwner : RequestRef → Part
-  | .terminal _ => .agent
-  | _ => .daemon
-
-def SourceEdge {rules : Rules} (r : Runner rules) (input : InputTrace) (n : Nat)
-    (src : SourceId) (key : EscalationKey) (id : Nat) : Prop :=
-  match src with
-  | .report report => ActualReport r n report key id
-  | .answer ask => ∃ a, (world (r.state n)).dispatch.personAsks ask = some a ∧ a.key = key ∧
-      (world (r.state n)).dispatch.personAnswers ask = none ∧
-      (world (r.state (n + 1))).dispatch.personAnswers ask = some ()
-  | .check check => BasisWritten r n key ∧ ∃ before after,
-      (world (r.state n)).dispatch.issues key.issue = some before ∧
-      (world (r.state (n + 1))).dispatch.issues key.issue = some after ∧
-      before.closeBasis.results check ≠ after.closeBasis.results check
-  | .finalized pr rev result => BasisWritten r n key ∧ ∃ m ≤ n, input.at m = some (.trainResult key.issue pr rev result)
-  | .session attempt _ => r.owner n = .dispatch ∧ ∃ k < n, ∃ before after,
-      (world (r.state k)).daemon.attempts attempt = some before ∧
-      (world (r.state (k + 1))).daemon.attempts attempt = some after ∧ before.key = key ∧ after.key = key ∧
-      before.phase ≠ after.phase
-
-def ValidEmission {rules : Rules} (r : Runner rules) (input : InputTrace) (n : Nat) : Emission → Prop
-  | .resend req => r.owner n = SenderOwner req ∧ RequestRecorded (r.state n) req
-  | .receive req _ => r.owner n = SenderOwner req ∧ RequestRecorded (r.state n) req ∧
-      input.at n = some (.senderAccepted req)
-  | .source src key id => SourceEdge r input n src key id
-  | .publishFinalized issue pr rev result => r.owner n = .dispatch ∧
-      ∃ k ≤ n, ∃ key id, key.issue = issue ∧ Emission.source (.finalized pr rev result) key id ∈ input.emitted k
-  | .dutyRead duty id =>
-      (∃ k ≤ n, input.at k = some (.dutyTaken duty id)) ∧
-      ∃ a, (world (r.state (n + 1))).daemon.attempts id = some a ∧
-        ∃ k ≤ n, DutyOpen (r.state k) a.key duty
-  | .decisionAction issue id _ => ∃ d, (world (r.state n)).dispatch.obligations id = some d ∧
-      d.key.issue = issue ∧ (world (r.state n)).dispatch.decided id = none ∧
-      (world (r.state (n + 1))).dispatch.decided id ≠ none
-  | .actionIntent issue id action => (∃ k ≤ n, .decisionAction issue id action ∈ input.emitted k) ∧
-      match action with
-      | .worker req => (world (r.state (n + 1))).dispatch.work issue req ≠ none
-      | .terminal req => ∃ a, (fleet (r.state (n + 1))).finalRequests req = some a ∧ a.key.issue = issue
-      | .ask req => ∃ a, (world (r.state (n + 1))).agents.personAskIntents req = some a ∧ a.key.issue = issue
-      | .cancel attempt => input.at n = some (.cancel issue attempt)
-  | .notice issue _ _ => r.owner n = .daemon ∧ (world (r.state n)).dispatch.issues issue ≠ none
-  | .escalate ask => r.owner n = .daemon ∧ (world (r.state n)).dispatch.personAsks ask ≠ none
-  | .workerMeter id _ => r.owner n = .daemon ∧
-      ∃ a, (world (r.state n)).daemon.attempts id = some a ∧ a.role = .worker
-  | .workerExhausted id | .queueExpired id => r.owner n = .daemon ∧
-      ∃ a, (world (r.state n)).daemon.attempts id = some a ∧ a.phase ≠ .ended ∧
-        (world (r.state (n + 1))).daemon.attempts id = some { a with phase := .ended }
-  | .cancelApplied issue id => (∃ k ≤ n, input.at k = some (.cancel issue id)) ∧
-      ∃ a, (world (r.state n)).daemon.attempts id = some a ∧ a.key.issue = issue ∧ a.phase ≠ .ended ∧
-       (world (r.state (n + 1))).daemon.attempts id = some { a with phase := .ended }
-  | .retain id record => r.owner n = .agent ∧ input.at n = some (.retain id record) ∧
-      ∃ d, (world (r.state n)).dispatch.obligations id = some d ∧
-        (world (r.state n)).currentArchitect d.key record.architect
-  | .drainDisposition issue _ _ _ => r.owner n = .dispatch ∧ (world (r.state n)).dispatch.issues issue ≠ none
-  | .drainTransfer issue _ id => r.owner n = .dispatch ∧
-      (world (r.state n)).dispatch.obligations id = none ∧
-      ∃ d, (world (r.state (n + 1))).dispatch.obligations id = some d ∧ d.key.issue = issue
-
-def NonWork (req : RequestRef) : Prop := ∀ id, req ≠ .work id
-
-/-- Native work uses its existing cursor. The other senders expose a typed
-    receipt write and retry-counter transition at the same runner index. -/
-def SenderTransitions (input : InputTrace) : Prop :=
-  (∀ req, input.senderReceipts 0 req = none ∧ input.senderRetries 0 req = 0) ∧
-  (∀ n req, NonWork req →
-    ((∀ reply, input.senderReceipts n req = some reply → input.senderReceipts (n + 1) req = some reply) ∧
-     (∀ reply, (.receive req reply : Emission) ∈ input.emitted n ↔
-       input.senderReceipts n req = none ∧ input.senderReceipts (n + 1) req = some reply) ∧
-     ((.resend req : Emission) ∈ input.emitted n →
-       input.senderRetries (n + 1) req = input.senderRetries n req + 1) ∧
-     ((.resend req : Emission) ∉ input.emitted n →
-       input.senderRetries (n + 1) req = input.senderRetries n req)))
-
 def CausalInputs {rules : Rules} (r : Runner rules) (input : InputTrace) : Prop :=
   FitsInputs r input ∧
   (∀ n id, input.at n = some (.ready id) → ∃ m < n, ∃ key, StartSent r m id key) ∧
   (∀ n stop, input.at n = some (.stopFeed stop) → ∃ m < n, NewStop r m stop) ∧
   (∀ n req, input.at n = some (.senderAccepted req) → ∃ m ≤ n, DurableReply (r.state m) req ≠ none)
 
-def Fitted {rules : Rules} (r : Runner rules) (input : InputTrace) : Prop :=
-  CausalInputs r input ∧ SenderTransitions input ∧
-    ∀ n e, e ∈ input.emitted n → ValidEmission r input n e
+def ActionIntentAt {rules : Rules} (r : Runner rules) (n : Nat) (issue : IssueId) : ActionId → Prop
+  | .worker req => (world (r.state n)).dispatch.work issue req = none ∧
+      (world (r.state (n + 1))).dispatch.work issue req ≠ none
+  | .terminal id => (fleet (r.state n)).finalRequests id = none ∧
+      ∃ req, (fleet (r.state (n + 1))).finalRequests id = some req ∧ req.key.issue = issue
+  | .ask id => (world (r.state n)).agents.personAskIntents id = none ∧
+      ∃ ask, (world (r.state (n + 1))).agents.personAskIntents id = some ask ∧ ask.key.issue = issue
+  | .cancel _ => False
 
-def DeclaredBoundary {rules : Rules} (r : Runner rules) (input : InputTrace) (b : Boundary) : Prop :=
-  b.admissionLimit = input.limits.admission ∧ b.failureLimit = input.limits.failure ∧
-  b.replaceLimit = input.limits.replace ∧ b.stopLimit = input.limits.stop ∧
-  b.stopFeedBound = input.limits.stopFeed ∧ b.workerLimit = input.limits.worker ∧ b.workerBudget = input.limits.workerBudget ∧
-  (∀ i, (∀ n, (world (r.state n)).dispatch.issues i = none) → b.creationOrder i = 0) ∧
-  (∀ i n, (world (r.state n)).dispatch.issues i = none →
-    (world (r.state (n + 1))).dispatch.issues i ≠ none → b.creationOrder i = n) ∧
-  (∀ n issue pr rev, b.trainApproved n issue pr rev ↔ CommitTrainApproval r input n issue pr rev) ∧
-  (∀ n issue pr rev, b.deliveryRevision n issue pr = some rev ↔
-    ∃ m ≤ n, input.at m = some (.selectedDelivery issue pr rev) ∧
-      ∀ k, m < k → k ≤ n → ∀ v, input.at k ≠ some (.selectedDelivery issue pr v)) ∧
-  (∀ n i pr rev result, b.finalizedPublished n i pr rev result ↔ .publishFinalized i pr rev result ∈ input.emitted n) ∧
-  (∀ i id action, b.actionOf i id action ↔ ∃ m, .decisionAction i id action ∈ input.emitted m) ∧
-  (∀ n i action, b.actionIntent n i action ↔ ∃ id, .actionIntent i id action ∈ input.emitted n) ∧
-  (∀ n id a, b.deliveryReceipts n id a ↔ .dutyRead id a ∈ input.emitted n) ∧
-  (∀ n src key id, b.sourceCommit n = some (src, key, id) ↔ .source src key id ∈ input.emitted n) ∧
-  (∀ n i rec dest, b.notice n i rec dest ↔ .notice i rec dest ∈ input.emitted n) ∧
-  (∀ n ask, b.askEscalated n ask ↔ .escalate ask ∈ input.emitted n) ∧
-  (∀ n id record, b.retained n id = some record ↔ .retain id record ∈ input.emitted n) ∧
-  (∀ n id, b.stillWorking n id ↔ input.at n = some (.heartbeat id)) ∧
-  (∀ n id, b.keepRunning n id ↔ ∃ duty record, .retain duty record ∈ input.emitted n ∧ record.worker = id) ∧
-  (∀ n id, b.workerActivity n id ↔
-    (world (r.state n)).daemon.clocks id ≠ (world (r.state (n + 1))).daemon.clocks id) ∧
-  (∀ n id, b.workerExhausted n id ↔ .workerExhausted id ∈ input.emitted n) ∧
-  (∀ n id, b.queueExpired n id ↔ .queueExpired id ∈ input.emitted n) ∧
-  (∀ n id, b.cancelledStart n id ↔ ∃ i, .cancelApplied i id ∈ input.emitted n) ∧
-  (∀ n id spent, b.workerSpent n id = spent ↔
-    ((∀ k < n, ∀ v, .workerMeter id v ∉ input.emitted k) ∧ spent = 0) ∨
-    (∃ m < n, .workerMeter id spent ∈ input.emitted m ∧
-      ∀ k, m < k → k < n → ∀ v, .workerMeter id v ∉ input.emitted k)) ∧
-  (∀ n req, b.replySilence n req ↔ input.at n = some (.silence req)) ∧
-  (∀ n req, b.retrySent n req ↔
-    ((∃ id, req = .work id ∧ r.event n = .request (.retry id)) ∨ .resend req ∈ input.emitted n)) ∧
-  (∀ n key, b.choiceAction n key ↔
-    ∃ id decision, (world (r.state n)).agents.decisions id ≠ some decision ∧
-      (world (r.state (n + 1))).agents.decisions id = some decision ∧ decision.key = key) ∧
-  (∀ n issue addr id, b.drainTransfer n issue addr id ↔ .drainTransfer issue addr id ∈ input.emitted n) ∧
-  (∀ n key, b.awaitingChoice n key ↔ (∃ a, (world (r.state n)).currentArchitect key a) ∧
-    ∀ id decision, (world (r.state n)).agents.decisions id = some decision → decision.key ≠ key)
+def CancelledStartAt {rules : Rules} (r : Runner rules) (n : Nat) (id : SessionId) : Prop :=
+  r.event n = .mode (.dispose id .cancelled) ∧
+    ∃ issue effect ticket, (r.state n).modeIssue = some issue ∧
+      (r.state n).mode.effects id = some effect ∧ effect.kind = .start ∧
+      (timed (r.state n)).starts id = some ticket ∧ ticket.key.issue = issue ∧
+      (timed (r.state n)).pending id ticket ∧
+      (r.state (n + 1)).mode.dispositions id = some .cancelled ∧
+      (world (r.state (n + 1))).daemon.attempts id = some ⟨ticket.key, ticket.role, .ended⟩
 
-/-- The producer must derive both directions from this runner's input and
-    write boundaries. Neither the original theorem nor a mutant can choose
-    to hide a duplicate action or an atomic report failure in its observer. -/
-def Observed {rules : Rules} (r : Runner rules) (input : InputTrace) (b : Boundary) : Prop :=
-  DeclaredBoundary r input b ∧
-  (∀ n req, b.lostReply n req ↔
-    (input.at n = some (.replyLoss req) ∨ ∃ id, req = .work id ∧ input.at n = some (.wireLoss id))) ∧
-  (∀ n id, b.retrySent n (.work id) ↔ r.event n = .request (.retry id)) ∧
-  (∀ n req reply, b.senderReceipt n req = some reply ↔ ActualSenderReceipt r input n req reply) ∧
-  (∀ n id, b.runtimeReady n id ↔ input.at n = some (.ready id)) ∧
-  (∀ n ask person, b.personAnswer n ask person ↔ input.at n = some (.personAnswer ask person)) ∧
-  (∀ n receipt, b.stopFeedInput n receipt ↔ input.at n = some (.stopFeed receipt)) ∧
-  (∀ n issue rev holds,
-    b.blockers n issue = some (rev, holds) ↔
-      ∃ m ≤ n, ∃ source, input.at m = some (.eligibility issue rev holds source) ∧
-        ∀ k, m < k → k ≤ n → ∀ rev' holds' source', input.at k ≠ some (.eligibility issue rev' holds' source')) ∧
-  (∀ n issue source,
-    b.verdictSource n issue = some source ↔
-      ∃ m ≤ n, ∃ rev holds, input.at m = some (.eligibility issue rev holds source) ∧
-        ∀ k, m < k → k ≤ n → ∀ rev' holds' source', input.at k ≠ some (.eligibility issue rev' holds' source')) ∧
-  (∀ n issue pr rev result, b.trainOutcome n issue pr rev = some result ↔
-    input.at n = some (.trainResult issue pr rev result)) ∧
-  (∀ n issue pr rev task who, b.taskPass n issue pr rev task who ↔
-    ∃ m ≤ n, input.at m = some (.pass issue pr rev task who) ∧
-      ∀ k, m < k → k ≤ n → input.at k ≠ some (.retract issue pr rev task who)) ∧
-  (∀ issue pr rev task who, b.taskImplementer issue pr rev task who ↔
-    ∃ index, input.script index = some (.implementation issue pr rev task who)) ∧
-  (∀ issue pr rev task, b.implementationTask issue pr rev task ↔
-    ∃ who, b.taskImplementer issue pr rev task who) ∧
-  (∀ n id key owed, b.sourceCommit n = some (.report id, key, owed) ↔ ActualReport r n id key owed) ∧
-  (∀ n ask, (world (r.state n)).dispatch.personAnswers ask = none →
-    (world (r.state (n + 1))).dispatch.personAnswers ask = some () →
-    ∃ record id, (world (r.state n)).dispatch.personAsks ask = some record ∧
-      b.sourceCommit n = some (.answer ask, record.key, id) ∧ b.personAnswer n ask record.recipient) ∧
-  (∀ n ask key id, b.sourceCommit n = some (.answer ask, key, id) →
-    ∃ record, (world (r.state n)).dispatch.personAsks ask = some record ∧ record.key = key ∧
-      (world (r.state n)).dispatch.personAnswers ask = none ∧
-      (world (r.state (n + 1))).dispatch.personAnswers ask = some ()) ∧
-  (∀ n issue action, b.actionReceipt n issue action ↔ ActualCommit r input n issue action) ∧
-  ObservedModeLedger r input b ∧
-  (∀ n id ticket, StartWritten r n id ticket →
-    ∃ x, (world (r.state n)).dispatch.issues ticket.key.issue = some x ∧ b.attemptMode id = x.modeEpoch) ∧
-  (∀ n pr rev result key id, b.sourceCommit n = some (.finalized pr rev result, key, id) →
-    r.owner n = .dispatch ∧ Seen r n (.base (.engine (.engine (.basisRecorded key.issue)))) ∧
-    ∃ k ≤ n, input.at k = some (.trainResult key.issue pr rev result))
+/-- Every field is fixed by the inputs and the composed execution.
+    Absent native effects are not supplied by the theorem's caller. -/
+noncomputable def project {rules : Rules} (r : Runner rules) (input : InputTrace) : Boundary := by
+  classical
+  let eligibility := fun n issue => latest (fun m => match input.at m with
+    | some (.eligibility i rev holds src) => if i = issue then some ((rev, holds), src) else none
+    | _ => none) (n + 1)
+  let author := fun issue pr rev task who => ∃ n, input.at n = some (.implementation issue pr rev task who)
+  exact {
+    blockers := fun n i => (eligibility n i).map Prod.fst
+    verdictSource := fun n i => (eligibility n i).map Prod.snd
+    creationOrder := fun i => (selectObserved fun n => Seen r n (.base (.engine (.engine (.create i))))).getD 0
+    runtimeReady := fun n id => input.at n = some (.ready id)
+    deliveryReceipts := fun _ _ _ => False
+    sourceCommit := fun n => selectObserved fun (source, key, owed) =>
+      ∃ report, source = .report report ∧ ActualReport r n report key owed
+    failureSequence := fun _ _ => none
+    actionOf := fun i id act => ∃ n d, (world (r.state n)).agents.decisions id = some d ∧
+      d.key.issue = i ∧ act = .worker d.request
+    actionIntent := ActionIntentAt r
+    actionReceipt := ActualCommit r
+    queueExpired := fun _ _ => False
+    cancelledStart := CancelledStartAt r
+    attemptMode := fun id => (selectObserved fun epoch => ∃ n ticket x, StartWritten r n id ticket ∧
+      (world (r.state n)).dispatch.issues ticket.key.issue = some x ∧ x.modeEpoch = epoch).getD 0
+    admissionLimit := input.limits.admission
+    failureLimit := input.limits.failure
+    replaceLimit := input.limits.replace
+    stopLimit := input.limits.stop
+    stopFeedBound := input.limits.stopFeed
+    stopFeedInput := fun n s => input.at n = some (.stopFeed s)
+    workerLimit := input.limits.worker
+    workerActivity := fun n id => (world (r.state n)).daemon.clocks id ≠ (world (r.state (n + 1))).daemon.clocks id
+    keepRunning := fun _ _ => False
+    workerBudget := input.limits.workerBudget
+    workerSpent := fun _ _ => 0
+    workerExhausted := fun _ _ => False
+    retained := fun _ _ => none
+    choiceAction := fun n key => ∃ id decision, (world (r.state n)).agents.decisions id ≠ some decision ∧
+      (world (r.state (n + 1))).agents.decisions id = some decision ∧ decision.key = key
+    stillWorking := fun n id => input.at n = some (.heartbeat id)
+    personAnswer := fun n ask person => input.at n = some (.personAnswer ask person)
+    askEscalated := fun _ _ => False
+    awaitingChoice := fun n key => (∃ a, (world (r.state n)).currentArchitect key a) ∧
+      ∀ id decision, (world (r.state n)).agents.decisions id = some decision → decision.key ≠ key
+    trainApproved := CommitTrainApproval r input
+    deliveryRevision := fun n issue pr => latest (fun k => match input.at k with
+      | some (.selectedDelivery i p rev) => if i = issue ∧ p = pr then some rev else none
+      | _ => none) (n + 1)
+    finalizedRecorded := fun n issue pr rev result => ∃ before after,
+      (world (r.state n)).dispatch.issues issue = some before ∧
+      (world (r.state (n + 1))).dispatch.issues issue = some after ∧ BasisWritten r n (before.key issue) ∧
+      latest (fun k => match input.at k with
+        | some (.selectedDelivery i p v) => if i = issue ∧ p = pr then some v else none
+        | _ => none) (n + 1) = some rev ∧
+      before.closeBasis.deliveryResults pr ≠ after.closeBasis.deliveryResults pr ∧
+      match result with
+      | .landedProtected => after.closeBasis.deliveryResults pr = some .mergedIntoProtectedBase
+      | .landedOutsideProtected => after.closeBasis.deliveryResults pr = some .mergedOutsideProtectedBase
+      | .rejected => False
+    finalizedPublished := fun _ _ _ _ _ => False
+    implementationTask := fun i pr rev task => ∃ who, author i pr rev task who
+    taskImplementer := author
+    taskPass := fun n i pr rev task who => ∃ m ≤ n, input.at m = some (.pass i pr rev task who) ∧
+      ∀ k, m < k → k ≤ n → input.at k ≠ some (.retract i pr rev task who)
+    drainTransfer := fun _ _ _ _ => False
+    modeLedger := ProjectedModeLedger r
+    effectAt := ModeCommitAt r
+    trainOutcome := fun n issue pr rev => match input.at n with
+      | some (.trainResult i p v result) => if i = issue ∧ p = pr ∧ v = rev then some result else none
+      | _ => none
+    lostReply := fun n req => r.senderEvent n = some (.lose req) ∨
+      ∃ id, req = .work id ∧ r.event n = .request (.lose id)
+    retrySent := fun n req => (∃ id, req = .work id ∧ r.event n = .request (.retry id)) ∨
+      r.senderEvent n = some (.retry req)
+    replySilence := fun n req => r.senderEvent n = some (.silence req)
+    senderReceipt := ActualSenderReceipt r }
 
 def CertifiedOriginal (premise : Runner Original → Prop) (property : Scenario Original) : Prop :=
-  (∀ (r : Runner Original) input, Boots r → CausalInputs r input →
-    ∃ emitted senderReceipts senderRetries b, let observed := { input with emitted, senderReceipts, senderRetries }
-      Fitted r observed ∧ Observed r observed b) ∧
-  (∀ (r : Runner Original) input b, Boots r → Fitted r input → Observed r input b → premise r → property r b)
+  ∀ (r : Runner Original) input, Boots r → CausalInputs r input → premise r → property r (project r input)
+
 
 def R9A : Prop := CertifiedOriginal Temporal (fun r b => r9A r b ∧ ReleaseSafe r ∧ RecoveryRecords r b)
-def R9B : Prop := CertifiedOriginal Temporal r9B
+def R9B : Prop := CertifiedOriginal Temporal (fun r b => r9B r b ∧ ParentTimerSafe r b)
 def R9C : Prop := CertifiedOriginal (fun r => DispatchService r ∧ EnvoyService r) (fun r _ => r9C r)
 def R9Ownership : Prop := CertifiedOriginal (fun _ => True) (fun r _ => singleOwnership r)
 
@@ -1327,7 +1359,7 @@ def RootAlwaysFails (r : Runner Original) (b : Boundary) : Prop :=
     (∀ m ≥ n, (world (r.state m)).dispatch.parents key.issue = none ∧
       (fleet (r.state m)).admission.wanted key ∧
       (∀ id, (world (r.state m)).daemon.attempts id ≠ some ⟨key, .architect, .running⟩) ∧
-      (∀ p target, ¬ b.notice m key.issue p target)) ∧
+      (∀ duty p target, duty.child = key → ¬ NoticeAt r m duty p target)) ∧
     (∀ k ≥ n, ∃ m ≥ k, ∃ id ticket, ticket.key = key ∧ ticket.role = .architect ∧
       SubmittedStart r b m id ticket ∧ ∃ h > m, StartSent r h id key ∧
         ∃ l > h, ∃ cause, (fleet (r.state (l + 1))).engine.failures id = some cause ∧
@@ -1353,22 +1385,32 @@ def MatchedArrivals (i j : InputTrace) (n : Nat) (temporal : Bool) : Prop :=
   (temporal = true → ∀ m index entry, i.script index = some entry → ¬ ResponseInput entry →
     (i.arrival m = some index ↔ j.arrival m = some index))
 
+def DutyIntakeOffered {rules : Rules} (r : Runner rules) (n : Nat) (duty : DutyId) (attempt : SessionId) : Prop :=
+  ∃ key, (world (r.state n)).currentArchitect key attempt ∧ (timed (r.state n)).current key ∧
+    DutyOpen (r.state n) key duty
+
 def CausalArrivals {left right : Rules} (a : Runner left) (b : Runner right) (i j : InputTrace) : Prop :=
   (∀ n id, i.at n = some (.ready id) → (∃ m < n, ∃ key, StartSent b m id key) → j.at n = i.at n) ∧
   (∀ n id, j.at n = some (.ready id) → (∃ m < n, ∃ key, StartSent a m id key) → i.at n = j.at n) ∧
   (∀ n req, i.at n = some (.senderAccepted req) → (∃ m ≤ n, DurableReply (b.state m) req ≠ none) →
     j.at n = i.at n) ∧
   (∀ n req, j.at n = some (.senderAccepted req) → (∃ m ≤ n, DurableReply (a.state m) req ≠ none) →
-    i.at n = j.at n)
+    i.at n = j.at n) ∧
+  (∀ n stop, i.at n = some (.stopFeed stop) → (∃ m < n, NewStop b m stop) → j.at n = i.at n) ∧
+  (∀ n stop, j.at n = some (.stopFeed stop) → (∃ m < n, NewStop a m stop) → i.at n = j.at n) ∧
+  (∀ n duty id, i.at n = some (.dutyTaken duty id) → DutyIntakeOffered b n duty id → j.at n = i.at n) ∧
+  (∀ n duty id, j.at n = some (.dutyTaken duty id) → DutyIntakeOffered a n duty id → i.at n = j.at n)
 
 def ExactControl {Witness : Type} (mutant : Rules) (property : ∀ {rules}, Scenario rules) (temporal : Bool)
     (trigger goodOutcome badOutcome : ∀ {rules}, Runner rules → Boundary → Nat → Witness → Prop) : Prop :=
   SingleFault mutant ∧ CertifiedOriginal Temporal property ∧
-  ∃ (good : Runner Original) (bad : Runner mutant) (g b : Boundary) (i j : InputTrace) (n : Nat) (w : Witness),
-    Boots good ∧ Boots bad ∧ Fitted good i ∧ Fitted bad j ∧ Observed good i g ∧ Observed bad j b ∧
-    bad.originalUntil = 0 ∧ MatchedArrivals i j n temporal ∧ CausalArrivals good bad i j ∧ SameInputs g b ∧
-    (∀ m ≤ n, good.state m = bad.state m) ∧
-    (∀ m < n, good.owner m = bad.owner m ∧ good.event m = bad.event m) ∧
+  ∃ (good : Runner Original) (bad : Runner mutant) (i j : InputTrace) (n : Nat) (w : Witness),
+    let g := project good i
+    let b := project bad j
+    Boots good ∧ Boots bad ∧ CausalInputs good i ∧ CausalInputs bad j ∧
+    bad.originalUntil = 0 ∧ MatchedArrivals i j n temporal ∧ CausalArrivals good bad i j ∧
+    (∀ m ≤ n, good.state m = bad.state m ∧ good.sender m = bad.sender m) ∧
+    (∀ m < n, good.owner m = bad.owner m ∧ good.event m = bad.event m ∧ good.senderEvent m = bad.senderEvent m) ∧
     Temporal good ∧ Temporal bad ∧
     trigger good g n w ∧ trigger bad b n w ∧ goodOutcome good g n w ∧ badOutcome bad b n w ∧
     property good g ∧ ¬ property bad b
@@ -1475,10 +1517,10 @@ def r12_05_wrongRevision (mutant : Rules) : Prop := WrongTrainCredit mutant .lan
 def r12_05_lostFinalization (mutant : Rules) : Prop :=
   ExactControl mutant OpaqueTrain true
     (fun _ b n (w : TrainProbe) => TrainAvailable b ∧ b.trainApproved n w.issue w.request w.revision)
-    (fun _ b n w => ∃ m ≥ n, ∃ key id result, key.issue = w.issue ∧
-      b.sourceCommit m = some (.finalized w.request w.revision result, key, id))
-    (fun _ b n w => ∀ m ≥ n, ∀ (key : EscalationKey) id result, key.issue = w.issue →
-      b.sourceCommit m ≠ some (.finalized w.request w.revision result, key, id))
+    (fun _ b n w => ∃ m ≥ n, ∃ result, b.finalizedRecorded m w.issue w.request w.revision result ∧
+      ∃ k ≥ m, b.finalizedPublished k w.issue w.request w.revision result)
+    (fun _ b n w => ∀ m ≥ n, ∀ result, ¬ b.finalizedRecorded m w.issue w.request w.revision result ∨
+      ∀ k ≥ m, ¬ b.finalizedPublished k w.issue w.request w.revision result)
 
 def robustness {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   r9A r b ∧ r9B r b ∧ ReportCurrent r ∧ ReleaseSafe r ∧ ParentCurrency r
@@ -1863,19 +1905,31 @@ def r12_19_decisionIntent (mutant : Rules) : Prop :=
       ∀ m < n, ¬ b.actionIntent m w.2.1.key.issue w.2.2)
     (fun _ b n w => ∃ m ≥ n, b.actionIntent m w.2.1.key.issue w.2.2)
     (fun r b n w => ∀ m ≥ n, ¬ IssueReplaced r m w.2.1.key ∧ ¬ b.actionIntent m w.2.1.key.issue w.2.2)
+/-- Positive scenario: a final refusal completes the old intent, not the issue. -/
+def RefusedCloseKeepsEpoch (r : Runner Original) (input : InputTrace) (n : Nat)
+    (id : Nat) (key : EscalationKey) : Prop :=
+  ActionIntentAt r n key.issue (.terminal id) ∧
+    (∃ req, (fleet (r.state (n + 1))).finalRequests id = some req ∧ req.key = key ∧
+      match req with | .close .. => True | .stop .. => False) ∧
+    ∃ m > n, DispositionAt r (project r input) (n + 1) m key.issue (.terminal id) .refused ∧
+      (timed (r.state (m + 1))).current key ∧ ¬ ActualCommit r m key.issue (.terminal id)
+
 def r12_19_intentReceipt (mutant : Rules) : Prop :=
   ExactControl mutant DurableLife true
     (fun r b n (w : OwedRecord × Nat × ActionId) => AtReboot r n ∧
       (world (r.state n)).dispatch.obligations w.2.1 = some w.1 ∧
-      b.actionOf w.1.key.issue w.2.1 w.2.2 ∧ ∃ m < n,
-      b.actionIntent m w.1.key.issue w.2.2 ∧ ∀ h, m ≤ h → h < n → ¬ b.actionReceipt h w.1.key.issue w.2.2)
-    (fun _ b n w => ∃ m ≥ n, b.actionReceipt m w.1.key.issue w.2.2)
-    (fun r b n w => ∀ m ≥ n, ¬ IssueReplaced r m w.1.key ∧ ¬ b.actionReceipt m w.1.key.issue w.2.2)
+      ∃ m < n, ActionScope (r.state (m + 1)) w.1.key.issue w.1.key w.2.2 ∧
+      b.actionIntent m w.1.key.issue w.2.2 ∧
+      ∀ h, m ≤ h → h < n → ∀ outcome, ¬ DispositionAt r b (m + 1) h w.1.key.issue w.2.2 outcome)
+    (fun r b n w => ∃ m < n, b.actionIntent m w.1.key.issue w.2.2 ∧
+      ∃ h ≥ n, ∃ outcome, DispositionAt r b (m + 1) h w.1.key.issue w.2.2 outcome)
+    (fun r b n w => ∀ m < n, b.actionIntent m w.1.key.issue w.2.2 →
+      ∀ h ≥ n, ∀ outcome, ¬ DispositionAt r b (m + 1) h w.1.key.issue w.2.2 outcome)
 def r12_19_reportAfterArchitectEnd : Prop :=
   ReportObligationControl (fun r n w => ¬ LiveOrReplacing (world (r.state n)) w.report.key)
 
 def ParentRemedy {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
-  r9B r b ∧ ParentCurrency r ∧ ParentReconcile r b
+  r9B r b ∧ ParentCurrency r ∧ ParentReconcile r b ∧ ParentTimerSafe r b
 
 def AtCapacity {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat) (k : ParentDutyKey) : Prop :=
   (fleet (r.state n)).engine.capacity = 1 ∧ (fleet (r.state n)).occupied.length = 1 ∧
@@ -1916,16 +1970,21 @@ def r12_20_productiveHolder : Prop :=
 def r12_20_rearm : Prop :=
   CertifiedOriginal Temporal ParentRemedy ∧
   ∃ (good : Runner Original) (bad : Runner { parent := .dropsOverdueChildDuty })
-    (g b : Boundary) (i j : InputTrace) (n : Nat) (key : ParentDutyKey) (deadline : Nat),
-    Boots good ∧ Boots bad ∧ Temporal good ∧ Temporal bad ∧ Fitted good i ∧ Fitted bad j ∧
-    Observed good i g ∧ Observed bad j b ∧ MatchedArrivals i j n true ∧ CausalArrivals good bad i j ∧ SameInputs g b ∧
-    bad.originalUntil = n ∧ (∀ m ≤ n, good.state m = bad.state m) ∧
-    (∀ m < n, good.owner m = bad.owner m ∧ good.event m = bad.event m) ∧
+    (i j : InputTrace) (n : Nat) (key : ParentDutyKey) (deadline : Nat),
+    let g := project good i
+    let b := project bad j
+    Boots good ∧ Boots bad ∧ Temporal good ∧ Temporal bad ∧ CausalInputs good i ∧ CausalInputs bad j ∧
+    MatchedArrivals i j n true ∧ CausalArrivals good bad i j ∧
+    bad.originalUntil = n ∧ (∀ m ≤ n, good.state m = bad.state m ∧ good.sender m = bad.sender m) ∧
+    (∀ m < n, good.owner m = bad.owner m ∧ good.event m = bad.event m ∧ good.senderEvent m = bad.senderEvent m) ∧
     key.cause = .childOverdue ∧ key.episode = 1 ∧
     (fleet (good.state n)).engine.decisions { key with episode := 0 } = some (.waitUntil deadline) ∧
     deadline ≤ (timed (good.state n)).now ∧ ParentDue (good.state n) g key ∧ ParentDue (bad.state n) b key ∧
-    (∀ m ≥ n, RuleRunner.Step Original (bad.state m) (bad.owner m) (bad.event m) (bad.state (m + 1)) ∨
-      (bad.owner m = .daemon ∧ Seen bad m (.base (.engine (.enqueue key))) ∧ bad.state (m + 1) = bad.state m)) ∧
+    (∀ m ≥ n, (match bad.senderEvent m with
+       | none => RuleRunner.Step Original (bad.state m) (bad.owner m) (bad.event m) (bad.state (m + 1))
+       | some e => SenderStep (bad.state m) (bad.sender m) (bad.owner m) e (bad.sender (m + 1))) ∨
+      (bad.senderEvent m = none ∧ bad.owner m = .daemon ∧
+       Seen bad m (.base (.engine (.enqueue key))) ∧ bad.state (m + 1) = bad.state m)) ∧
     (∃ k ≥ n, (fleet (good.state k)).engine.owed key ≠ none) ∧
     (∀ k ≥ n, key.current (world (bad.state k)) ∧ (fleet (bad.state k)).engine.owed key = none) ∧
     ¬ ParentProgress bad b
@@ -2024,10 +2083,10 @@ def r12_22_doubleAction (mutant : Rules) : Prop :=
 def r12_22_lateUnapproved : Prop := LateReportControl WorkRecord
 
 def r12_23_controllerInstead : Prop :=
-  ExactControl { fleet := .sendsIssueNoticeToController } (fun r b => r9B r b ∧ RouteNotice r b) true
+  ExactControl { fleet := .sendsIssueNoticeToController } (fun r b => r9B r b ∧ RouteNotice r) true
     (fun r b n (k : ParentDutyKey) => ParentDue (r.state n) b k)
-    (fun _ b n k => ∃ m ≥ n, b.notice m k.child.issue .agent (some k.parent.issue))
-    (fun _ b n k => b.notice n k.child.issue .controller none)
+    (fun r _ n k => ∃ m ≥ n, NoticeAt r m k .agent (some k.parent.issue))
+    (fun r _ n k => NoticeAt r n k .controller none)
 
 def r12_24_readsGit : Prop :=
   ExactControl { readsGitBeforeSend := true } (fun r _ => NoGitRead r) false
