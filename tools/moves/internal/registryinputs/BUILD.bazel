@@ -26,9 +26,6 @@ go_binary(
     visibility = ["//tools/moves/registry:__pkg__"],
 )
 
-# The registry test's fold fixture reads its modules from this tree, made from the go.sum and
-# go.work.sum files the projector writes for that fixture, as @registry_inputs//:modules is made
-# from a run's.
 registry_modules(
     name = "fixture_modules",
     srcs = [
