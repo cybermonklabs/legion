@@ -25,8 +25,9 @@ theorem emptyDutyFence (fleet : TimedFleet.State) (issue epoch : Nat)
     funext addr
     obtain ⟨id, stamp, duty⟩ := addr
     simp [NativeDutyDrain.State.fence, candidates]
-  change ({ snapshots := _, readers := _ } : NativeDutyDrain.State) = {} at ⊢
-  rw [snapshots, readers]
+  exact (congrArg (fun rows => ({ snapshots := rows,
+    readers := (({} : NativeDutyDrain.State).fence fleet issue .a2 epoch).readers } : NativeDutyDrain.State))
+    snapshots).trans (congrArg (fun rows => ({ readers := rows } : NativeDutyDrain.State)) readers)
 
 /-- Both frozen and late typed sources must be absent to use this empty
 fixture. The ordinary typed coverage gate remains unchanged. -/
@@ -56,8 +57,10 @@ theorem emptyDutyConclusion (fleet : TimedFleet.State) (issue epoch installed : 
     funext addr
     obtain ⟨id, stamp, duty⟩ := addr
     simp [NativeDutyDrain.State.conclude, resolves]
-  change ({ dispositions := _, successors := _ } : NativeDutyDrain.State) = {}
-  rw [dispositions, successors]
+  exact (congrArg (fun rows => ({ dispositions := rows,
+    successors := (({} : NativeDutyDrain.State).conclude fleet issue .a2 epoch target installed).successors } :
+    NativeDutyDrain.State)) dispositions).trans
+    (congrArg (fun rows => ({ successors := rows } : NativeDutyDrain.State)) successors)
 
 #print axioms emptyDutyFence
 #print axioms emptyDutyCoverage

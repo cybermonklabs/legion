@@ -1,3 +1,4 @@
+import Engine.Proofs.R12b2.ClockPolicy
 import Engine.Proofs.R12b2.ModeControl
 import Engine.Proofs.R12b2.Violations
 import Engine.Proofs.R12b2.ModeDutyFrame
@@ -224,23 +225,29 @@ private theorem tailFrame (merge : OpaqueMerge.State) (n : Nat) :
   | zero => exact ⟨rfl, rfl, rfl, rfl⟩
   | succ n ih => exact ih
 
-private theorem tailTick (merge : OpaqueMerge.State) (n : Nat) :
-    RuleRunner.Step unchecked (tail merge n) .daemon (.fleet .tick) (tail merge (n + 1)) := by
-  let s := tail merge n
-  obtain ⟨configured, empty, gap, unattached⟩ := tailFrame merge n
-  have drain : unchecked.permitsDrainFleet s .tick { s.fleet with now := s.fleet.now + 1 } := by
+private theorem unattachedTick (rules : Rules) (s : RuleRunner.State)
+    (configured : s.native.limits = some {}) (empty : s.native.pendingInput = none)
+    (gap : s.gap = none) (unattached : s.modeIssue = none) :
+    RuleRunner.Step rules s .daemon (.fleet .tick) (nextTick s) := by
+  have drain : rules.permitsDrainFleet s .tick { s.fleet with now := s.fleet.now + 1 } := by
     unfold RuleRunner.Rules.permitsDrainFleet
     rw [configured]
     refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, _⟩ _ no; cases kind <;> cases no
     · rintro _ ⟨kind, _⟩ no; cases kind <;> cases no
-  have native : unchecked.permitsNativeFleet s .tick { s.fleet with now := s.fleet.now + 1 } := by
+  have native : rules.permitsNativeFleet s .tick { s.fleet with now := s.fleet.now + 1 } := by
     unfold RuleRunner.Rules.permitsNativeFleet
     rw [configured]
-    change unchecked.allowsNormal (tail merge n).native ∧ True
+    change rules.allowsNormal s.native ∧ True
     exact ⟨by unfold RuleRunner.Rules.allowsNormal; rw [empty]; trivial, trivial⟩
   exact .fleet s (.native (.tick _))
-    (by intro i h; rw [unattached] at h; cases h) gap trivial (Or.inl rfl) native drain
+    (by intro i h; rw [unattached] at h; cases h) gap trivial
+    (Or.inr (by cases rules.parent <;> trivial)) native drain
+
+private theorem tailTick (merge : OpaqueMerge.State) (n : Nat) :
+    RuleRunner.Step unchecked (tail merge n) .daemon (.fleet .tick) (tail merge (n + 1)) := by
+  obtain ⟨configured, empty, gap, unattached⟩ := tailFrame merge n
+  exact unattachedTick unchecked (tail merge n) configured empty gap unattached
 
 private def badState (merge : OpaqueMerge.State) : Nat → RuleRunner.State
   | 0 => RuleRunner.grantLaunchState merge 0
@@ -547,6 +554,12 @@ theorem nativeStaleBothArmsDispose (merge : OpaqueMerge.State) :
 
 #print axioms nativeStaleBothArmsDispose
 
+private def switched (s : RuleRunner.State) : RuleRunner.State :=
+  { s with
+    fleet := NativeDrain.reflect s.fleet 0 fencedRow .a1 1
+    native := { s.native with drain := s.native.drain.setControl 0 { phase := .active .a1, epoch := 1 } }
+    gap := s.gap.map fun cursor => { cursor with published := cursor.published + 1 } }
+
 private theorem finishNativeAfterDispositions (rules : Rules) {s : RuleRunner.State}
     (notAttached : s.modeIssue = none)
     (draining : (s.native.drain.ledger s.fleet 0).phase = .draining .a2 .a1)
@@ -554,20 +567,26 @@ private theorem finishNativeAfterDispositions (rules : Rules) {s : RuleRunner.St
     (epoch : (s.native.drain.ledger s.fleet 0).epoch = 1)
     (known : (world s).dispatch.issues 0 = some fencedRow)
     (typedEmpty : s.native.dutyDrain = {}) (noSource : ∀ duty, NativeDutyDrain.source s.fleet duty = none)
+    (noneHeld : ∀ id, ¬ NativeDrain.HeldPendingGrant s.fleet 0 id)
     (covered : s.native.drain.coveredAtSwitch s.fleet 0 1) :
-    ∃ t, RuleRunner.Step rules s .dispatch (.drain (.finishSwitch 0 1 .a1)) t ∧
-      (t.native.drain.ledger t.fleet 0).phase = .active .a1 := by
-  have legal : ∃ d f, NativeDrain.Step s.native.drain s.fleet .dispatch (.finishSwitch 0 1 .a1) d f :=
-    ⟨_, _, .finishSwitch _ _ 0 fencedRow .a2 .a1 1 known available draining epoch rfl covered⟩
-  obtain ⟨d, f, edge⟩ := legal
+    RuleRunner.Step rules s .dispatch (.drain (.finishSwitch 0 1 .a1)) (switched s) := by
+  have edge := NativeDrain.Step.finishSwitch s.native.drain s.fleet 0 fencedRow .a2 .a1 1
+    known available draining epoch rfl covered
+  rw [NativeDrain.State.handoverGrantsNoneHeld _ _ _ _ _ noneHeld] at edge
   have duties : rules.permitsNativeDutyDrain s 0 (.finishSwitch 0 1 .a1) := by
     unfold RuleRunner.Rules.permitsNativeDutyDrain RuleRunner.Rules.permitsDutyConclusion
     rw [draining, epoch, typedEmpty]
     exact Or.inr (Or.inr (emptyDutyCoverage s.fleet 0 0 noSource))
-  have step : RuleRunner.Step rules s .dispatch (.drain (.finishSwitch 0 1 .a1)) _ :=
-    .drain s rfl edge (fun i h => by rw [notAttached] at h; cases h) (Or.inr (Or.inr (by rw [notAttached]; intro h; cases h)))
-      (duties := duties)
-  exact ⟨_, step, edge.finishCovered.2.2.2.1⟩
+  have keepDuties : rules.afterNativeDutyDrain s 0 (switched s).fleet (.finishSwitch 0 1 .a1) =
+      s.native.dutyDrain := by
+    unfold RuleRunner.Rules.afterNativeDutyDrain RuleRunner.Rules.afterDutyDrain
+    rw [draining, epoch, typedEmpty]
+    split
+    · rfl
+    · exact emptyDutyConclusion _ _ _ _ _
+  have step := RuleRunner.Step.drain s rfl edge (fun i h => by rw [notAttached] at h; cases h)
+    (Or.inr (Or.inr (by rw [notAttached]; intro h; cases h))) duties
+  simpa only [keepDuties] using step
 
 private theorem noGrantLeftPending (fault : Bool) (merge : OpaqueMerge.State) :
     ∀ id, ¬ NativeDrain.HeldPendingGrant
@@ -621,18 +640,179 @@ private theorem allStaleDispositions (fault : Bool) (merge : OpaqueMerge.State) 
   · cases fault <;> exact ⟨.completed, rfl⟩
   · exact ⟨.cancelled, rfl⟩
 
+private theorem goodSwitch (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (afterGoodGrant merge) .dispatch (.drain (.finishSwitch 0 1 .a1))
+      (switched (afterGoodGrant merge)) :=
+  finishNativeAfterDispositions Original rfl rfl
+    (by decide : OpaqueModeDrain.Process.running ≠ .crashed) rfl rfl rfl
+    (by intro duty; cases duty <;> rfl) (noGrantLeftPending false merge) (allStaleDispositions false merge)
+
+private theorem badSwitch (merge : OpaqueMerge.State) :
+    RuleRunner.Step unchecked (afterBadGrant merge) .dispatch (.drain (.finishSwitch 0 1 .a1))
+      (switched (afterBadGrant merge)) :=
+  finishNativeAfterDispositions unchecked rfl rfl
+    (by decide : OpaqueModeDrain.Process.running ≠ .crashed) rfl rfl rfl
+    (by intro duty; cases duty <;> rfl) (noGrantLeftPending true merge) (allStaleDispositions true merge)
+
 theorem nativeStaleBothArmsFinish (merge : OpaqueMerge.State) :
     (∃ t, RuleRunner.Step Original (afterGoodGrant merge) .dispatch (.drain (.finishSwitch 0 1 .a1)) t ∧
       (t.native.drain.ledger t.fleet 0).phase = .active .a1) ∧
     (∃ t, RuleRunner.Step unchecked (afterBadGrant merge) .dispatch (.drain (.finishSwitch 0 1 .a1)) t ∧
-      (t.native.drain.ledger t.fleet 0).phase = .active .a1) := by
-  refine ⟨?_, ?_⟩
-  · exact finishNativeAfterDispositions Original rfl rfl
-      (by decide : OpaqueModeDrain.Process.running ≠ .crashed) rfl rfl rfl
-      (by intro duty; cases duty <;> rfl) (allStaleDispositions false merge)
-  · exact finishNativeAfterDispositions unchecked rfl rfl
-      (by decide : OpaqueModeDrain.Process.running ≠ .crashed) rfl rfl rfl
-      (by intro duty; cases duty <;> rfl) (allStaleDispositions true merge)
+      (t.native.drain.ledger t.fleet 0).phase = .active .a1) :=
+  ⟨⟨_, goodSwitch merge, rfl⟩, ⟨_, badSwitch merge, rfl⟩⟩
+
+private def sampleState (fault : Bool) (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 0 => RuleRunner.grantLaunchState merge 0
+  | 1 => RuleRunner.grantLaunchState merge 1
+  | 2 => RuleRunner.grantLaunchState merge 2
+  | 3 => RuleRunner.grantLaunchState merge 3
+  | 4 => RuleRunner.grantLaunchState merge 4
+  | 5 => before merge
+  | 6 => fenced merge
+  | 7 => if fault then applied merge else authorizedCancellation merge
+  | 8 => if fault then refusedStale merge else cancelledStart merge
+  | 9 => if fault then afterBadStart merge else afterGoodGrant merge
+  | 10 => if fault then afterBadExecution merge else switched (afterGoodGrant merge)
+  | 11 => if fault then afterBadGrant merge else nextTick (switched (afterGoodGrant merge))
+  | _ => if fault then switched (afterBadGrant merge) else nextTick (nextTick (switched (afterGoodGrant merge)))
+
+private def sampleEvent (fault : Bool) : Nat → RuleRunner.Event
+  | 0 => RuleRunner.grantLaunchEvent 0
+  | 1 => RuleRunner.grantLaunchEvent 1
+  | 2 => RuleRunner.grantLaunchEvent 2
+  | 3 => RuleRunner.grantLaunchEvent 3
+  | 4 => RuleRunner.grantLaunchEvent 4
+  | 5 => .drain (.fence 0 .a1)
+  | 6 => if fault then .fleet (.send 3) else .drain (.authorizeStartCancellation 0 3)
+  | 7 => if fault then .fleet (.runtimeRefused 3) else .drain (.cancelStart 0 3)
+  | 8 => .drain (.complete 0 (if fault then (.start, 3) else grantAddress))
+  | 9 => .drain (if fault then .cancel 0 (.executionGrant, 3) else .finishSwitch 0 1 .a1)
+  | 10 => if fault then .drain (.complete 0 grantAddress) else .fleet .tick
+  | 11 => if fault then .drain (.finishSwitch 0 1 .a1) else .fleet .tick
+  | _ => .fleet .tick
+
+private def sampleOwner (fault : Bool) : Nat → Part
+  | 0 | 1 | 3 | 5 | 8 | 9 => .dispatch
+  | 6 => if fault then .daemon else .dispatch
+  | 10 | 11 => if fault then .dispatch else .daemon
+  | _ => .daemon
+
+private theorem sampleEdges (merge : OpaqueMerge.State) (n : Nat) (within : n < 12) :
+    RuleRunner.Step Original (sampleState false merge n) (sampleOwner false n) (sampleEvent false n)
+      (sampleState false merge (n + 1)) ∧
+    RuleRunner.Step unchecked (sampleState true merge n) (sampleOwner true n) (sampleEvent true n)
+      (sampleState true merge (n + 1)) := by
+  obtain ⟨refuse, complete, cancel, finishBadGrant, finishGoodGrant⟩ := nativeStaleBothArmsDispose merge
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+  · exact ⟨RuleRunner.grantLaunchStep merge 0 (by decide), uncheckedLaunch merge 0 (by decide)⟩
+  · exact ⟨RuleRunner.grantLaunchStep merge 1 (by decide), uncheckedLaunch merge 1 (by decide)⟩
+  · exact ⟨RuleRunner.grantLaunchStep merge 2 (by decide), uncheckedLaunch merge 2 (by decide)⟩
+  · exact ⟨RuleRunner.grantLaunchStep merge 3 (by decide), uncheckedLaunch merge 3 (by decide)⟩
+  · exact ⟨RuleRunner.grantLaunchStep merge 4 (by decide), uncheckedLaunch merge 4 (by decide)⟩
+  · exact ⟨fence Original merge, fence unchecked merge⟩
+  · exact ⟨preSendAuthorizesCancellation merge, uncheckedSend merge⟩
+  · exact ⟨preSendCancels merge, refuse⟩
+  · exact ⟨finishGoodGrant, complete⟩
+  · exact ⟨goodSwitch merge, cancel⟩
+  · exact ⟨unattachedTick Original _ rfl rfl rfl rfl, finishBadGrant⟩
+  · exact ⟨unattachedTick Original _ rfl rfl rfl rfl, badSwitch merge⟩
+  · omega
+
+private def staleScript : InputTrace :=
+  FairContinuation.sampleScript badInputs.script (fun _ => true) {}
+
+private theorem staleScriptAt (n : Nat) : staleScript.at n = badInputs.at n := by
+  rcases n with _ | _ | n <;> rfl
+
+private theorem sampleCausal {rules : Rules} (r : Runner rules) (fault : Bool)
+    (events : ∀ n, r.event n = sampleEvent fault n)
+    (owners : ∀ n, r.owner n = sampleOwner fault n)
+    (senders : ∀ n, r.senderEvent n = none)
+    (configured : (r.state 0).native.limits = some {}) :
+    CausalInputs r staleScript := by
+  have nativeFit : NativeInputsFit r staleScript := by
+    constructor
+    · intro n entry found
+      rw [events] at found
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+        cases fault <;> cases found <;> rfl
+    · intro n entry typed found
+      rw [staleScriptAt] at found
+      rcases onlyInputs found with rfl | rfl
+      · cases typed
+      · rw [events]
+        rcases n with _ | _ | n <;> first | rfl | cases found
+  have noIngress (n : Nat) (e : RuleRunner.Ingress) : r.event n ≠ .ingress e := by
+    rw [events]
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+      cases fault <;> intro h <;> cases h
+  refine ⟨⟨nativeFit, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+    FairContinuation.sampleScriptDelivers (fun _ _ _ _ => rfl), FairContinuation.sampleScriptListed,
+    FairContinuation.sampleScriptOrdered, configured⟩, ?_, ?_, ?_⟩
+  · intro n id
+    constructor
+    · intro h
+      rw [staleScriptAt] at h
+      rcases onlyInputs h with h | h <;> cases h
+    · exact fun h => (noIngress n _ h).elim
+  · intro n stop
+    constructor
+    · intro h
+      rw [staleScriptAt] at h
+      rcases onlyInputs h with h | h <;> cases h
+    · exact fun h => (noIngress n _ h).elim
+  · intro n id h
+    unfold Seen at h
+    rw [events] at h
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases fault <;> cases h
+  · intro n id h
+    unfold Seen at h
+    rw [events] at h
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases fault <;> cases h
+  · intro n ep h
+    unfold Seen at h
+    rw [events] at h
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases fault <;> cases h
+  · intro n ep
+    constructor
+    · intro h
+      rw [staleScriptAt] at h
+      rcases onlyInputs h with h | h <;> cases h
+    · rw [events]
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+        cases fault <;> intro h <;> cases h
+  · intro n id h
+    rw [events] at h
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases fault <;> cases h
+  · intro n h
+    rw [events] at h
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases fault <;> cases h
+  · intro n e sender _ _
+    rw [senders] at sender
+    cases sender
+  · intro n req h
+    rw [senders] at h
+    cases h
+  · intro n id h
+    rw [senders] at h
+    cases h
+  · intro n id h
+    rw [senders] at h
+    cases h
+  · intro n e part _
+    rw [owners] at part
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases fault <;> cases part
+  · intro n e part seen command
+    unfold Seen at seen
+    rw [events] at seen
+    rw [owners] at part
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases fault <;>
+      try cases part <;> cases seen <;> first | rfl | cases command
+  · exact fun n id h => (noIngress n (.ready id) h).elim
+  · exact fun n stop h => (noIngress n (.stopFeed stop) h).elim
+  · intro n req h
+    rw [staleScriptAt] at h
+    rcases onlyInputs h with h | h <;> cases h
 
 #print axioms nativeStaleBothArmsFinish
 #print axioms bootedStaleStartGrantQueue

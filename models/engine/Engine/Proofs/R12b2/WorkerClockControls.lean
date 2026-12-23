@@ -29,7 +29,7 @@ private theorem clockStep (rules : Rules) {s : RuleRunner.State}
     rw [unattached] at atIssue
     cases atIssue
   exact .fleet _ (.native (.tick _)) (RuleRunner.State.keepsModeAtOfKeepsMode kept) gap trivial
-    (Or.inr (by simp [TimedFleet.ParentCapacityControls.removedRule])) timing drain
+    (Or.inr (by cases rules.parent <;> trivial)) timing drain
 
 private def dueSample (merge : OpaqueMerge.State) : RuleRunner.State := ticked (WorkerLaunch.runningState merge)
 
