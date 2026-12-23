@@ -586,13 +586,22 @@ export interface OpenHead {
   readonly announced: boolean;
 }
 
+/** The keys the fake GitHub counts a read of one open pull request of a linked repository under:
+ *  its head commit's pull requests (`commit`, `repo@head`), and the pull request and its commits
+ *  (`pull`, `repo#number`). */
+export interface LinkedHead {
+  readonly commit: string;
+  readonly pull: string;
+}
+
 /** One result the seed recorded, with what a healthy default read must say of it. */
 export interface RecordedResult extends PlannedResult {
   readonly id: string;
 }
 
 /** What the seed writes and every cell reads: the issues, the read-phase seed, the expectations
- *  of a whole read, and the keys each fault cell sets its fault on. */
+ *  of a whole read, the keys each fault cell sets its fault on, and the keys under which no read
+ *  may ask GitHub about a linked head. */
 export interface Manifest {
   readonly issue: string;
   readonly merged_only_issue: string;
@@ -628,6 +637,10 @@ export interface Manifest {
      *  passes at, which the cells of 9m and 9o read again: one a read that names no commit takes
      *  as unproven, or one whose time of merge it refreshes. */
     readonly merged_reread: number;
+    /** The six open pull requests of the two linked repositories. The issue's links make each one
+     *  its head whatever credit its row holds, so a read of the issue asks GitHub neither for the
+     *  pull requests of its head commit nor for the pull request or its commit list. */
+    readonly linked_heads: readonly LinkedHead[];
   };
   readonly cardinality: Cardinality;
   /** What the cold-read cells read of the main issue (docs/results-many-heads.md, "The cold-read
@@ -694,6 +707,12 @@ export function manifestOf(
       closed_history: pulls
         .filter((each) => each.state === "closed" && each.history.length > 0)
         .map((each) => `${own}@${each.history[0]}`),
+      linked_heads: open
+        .filter((each) => each.repo !== own)
+        .map((each) => ({
+          commit: `${each.repo}@${each.head}`,
+          pull: `${each.repo}#${each.number}`,
+        })),
       merged_only_revealing: `${own}@${pullOf(pulls, own, 2010).history[0]}`,
       merged_reread: pullOf(pulls, own, 1001).number,
       unannounced_commits: `${own}#404`,

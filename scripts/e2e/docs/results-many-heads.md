@@ -181,8 +181,8 @@ A timer fires on whole milliseconds, so a hold with a fraction of one waits up t
 The driver, `results-many-heads.ts`, seeds it once, on the baseline server, through Dispatch's routes and the normalized `pull_request` envelopes, as `verification-results.ts` seeds its cases; `results-many-heads-fixture.ts` is its one definition, and every name and commit in it is synthetic.
 The head migrates each copy forward as it boots, as a release that rolls over the baseline's database does.
 That migration takes trust from each open or merged row the baseline stored complete with a source a commit history can change, the six open pull requests of the two linked repositories among them: their branches, titles, bodies and commits name no issue, so the baseline stores each complete and credited to nobody.
-So the first read of the main issue that names no commit (every form but `--at`), in each head cell of cells 2 to 6 and 9 that starts from the baseline's or the prior build's seed but `c9m-repository-head`, finds each of those six heads incomplete at its result commit and reads that commit's pull requests through once, and that read's `<read>.github-requests.json` holds those six reads, which the baseline's does not; where a cell makes two reads at once (cell 6 and 9h's overlap cell), its one file holds both reads'.
-`c9m-repository-head`'s read reads none of the six through: a read through a commit first reads the repository the commit is taken to be of, and that cell's GitHub never answers a repository's read.
+The issue's links make each of those six its head whatever credit its row holds (`delivery.AttributedHead.Proven`), so a read of the issue reads the pull requests of none of their head commits through and reads none of the six pull requests or their commit lists again.
+The linked heads judge (`linkedHeadReadProblems` in `results-many-heads-answers.ts`) holds each read of the main issue that names no commit (every form but `--at`), the baseline's and the head's, in every cell but the negative controls, to a `<read>.github-requests.json` that holds no commit-pulls request of the head commit of any of the six and no request of any of the six pull requests or of its commit list, by the keys the manifest names for them (`targets.linked_heads`); where a cell makes two reads at once (cell 6 and 9h's overlap cell), its one file holds both reads' requests, and the judge holds that file to the same.
 
 - The issue's project resolves to `acme/many-heads-own`.
 
@@ -346,7 +346,7 @@ The driver's `cells` list is the order they run in.
 - 6, two default reads at once — the head with the delay, and the baseline with no delay
 
   both head reads exit 0 under 60 s, and each answer and each printed text equals the oracle's; any difference fails the cell.
-  The fake cannot tell which read made a request, so the cell records the fetches and the requests of the two reads together, the baseline's beside the head's, claims no count for either read alone, and gates nothing on them
+  The fake cannot tell which read made a request, so the cell records the fetches and the requests of the two reads together, the baseline's beside the head's, claims no count for either read alone, and gates on them only the linked heads judge, which holds the two reads' file to no request of a linked head (["The represented case"](#the-represented-case))
 
 - 7, credentials (`c7-base`, `c7-head`) — the person mints a personal token of scope `person`, a read-only one and one it revokes at once; then each class `credentialOf` (`packages/envoy/internal/dispatch/api/server.go`) resolves without a broker or an OIDC issuer reads the issue's results through the proxy, the read-only token's read first, with the rows of `pull_request_heads`, `branch_commits` and `events` counted on both sides of it
 
@@ -359,7 +359,7 @@ The driver's `cells` list is the order they run in.
 
 The once-per-key gate holds every head cell that runs one read at a time (cells 2 to 5 and 9): a key fetched twice in that read, a page past the route's bound, or a page past three attempts fails the cell.
 A route's bound is 100 pages of a head's check runs, 3 of a pull request's commits (the newest 250 GitHub lists), 10 of a commit's pull requests (30 a page), 40 of a history's compare (10,000 commits at the 250 page 1 holds) and 1 of every other route.
-Cell 6's GitHub counts are recorded and not gated.
+Cell 6's GitHub counts are recorded, and only the linked heads judge gates them.
 
 ## The history cells
 
