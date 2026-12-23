@@ -128,9 +128,10 @@ this one.
 
 ## Which model reads another's work
 
-The example runs the roles that write on Claude and the cross-check roles on GPT. `default`,
-`plan` and `deep` (the deep-worker agent) name `anthropic/claude-fable-5-1`; `review` and `oracle`
-name `openai/gpt-6.2-sol`. The agents that read a plan, a spec, a design or a change run on
+The example runs the roles that write on Claude and the cross-check roles on GPT. `default`
+names `anthropic/claude-opus-5-6`, and `plan` and `deep` (the deep-worker agent) name
+`anthropic/claude-fable-5-1`; `review` and `oracle` name `openai/gpt-6.2-sol`.
+The agents that read a plan, a spec, a design or a change run on
 those two: plan-reviewer, fresh-reader, goal-red-team and the thermonuclear reviewers on `@review`,
 and spec-reviewer and design-outsider on `@oracle`.
 So the work is read on another vendor's model than the one that wrote it.
