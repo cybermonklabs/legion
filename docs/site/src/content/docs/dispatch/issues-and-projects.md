@@ -8,6 +8,11 @@ sidebar:
 Work in Dispatch is a set of **issues**, grouped into **projects**. A project has a short key, such
 as `CORE`, and its issues are numbered under it: `CORE-1`, `CORE-2`.
 
+## Issues across projects
+
+Open **Issues** in the sidebar to see open issues from across your projects in board order.
+The table shows up to the first 100 open issues. Select an issue's key or title to open it.
+
 ## Projects
 
 The sidebar lists every project with its count of open asks. You create a project in

@@ -5,7 +5,7 @@ import { Link, useLocation } from "react-router-dom";
 import { api } from "../../api/client";
 import { prioritySummaryQuery, projectsQuery, userAgentStateQuery } from "../../api/queries";
 import type { AuthenticatedUser } from "../../api/types";
-import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
+import { AGENT_WORKSPACE_PATH, ISSUES_PATH } from "../../app-route-paths";
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { PinButton } from "../../components/PinButton";
 import {
@@ -357,6 +357,15 @@ export function Sidebar({
         </section>
         <section>
           <ul className="mt-1 space-y-0.5">
+            <RailRow
+              badge={undefined}
+              detail="Open issues across projects"
+              detailUnder
+              label="Issues"
+              onNavigate={onNavigate}
+              selected={location.pathname === ISSUES_PATH}
+              to={ISSUES_PATH}
+            />
             <RailRow
               badge={priorityFaults}
               detail="Priorities and the work under them"

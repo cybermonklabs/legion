@@ -364,6 +364,7 @@ test("T14: the entries whose first screen draws Markdown are exactly the eight t
 // Markdown, so the engine downloads beside the page's own chunk and before its reads (the stub row
 // of `e2e/shell-chunks.stub.e2e.ts` that orders the two); the shell's effect covers later moves.
 test("T15: routeAt answers the entry the router draws at a path, with its Markdown mark", () => {
+  expect(routeAt("/issues")).toMatchObject({ id: "issues", markdown: false });
   expect(routeAt("/issues/CORE-1/spec")).toMatchObject({ id: "issue", markdown: true });
   expect(routeAt(INBOX_PATH)?.markdown).toBe(true);
   expect(routeAt("/settings")).toMatchObject({ id: "settings", markdown: false });
