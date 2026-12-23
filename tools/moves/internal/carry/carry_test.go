@@ -187,7 +187,7 @@ func TestTransformedBaseCarryTwoMoveComposition(t *testing.T) {
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", h.base)
 	h.head = testrepo.Commit(t, dir, map[string]string{"one/f.txt": "l1\nl2 by the branch\nl3\n", "one/g.txt": "g\n"}, nil, "branch work")
 
-	loaded, err := manifest.Enumerate(ctx, r, h.base, h.upstream)
+	loaded, err := manifest.Enumerate(ctx, r, h.base, h.upstream, h.upstream)
 	if err != nil {
 		t.Fatal(err)
 	}

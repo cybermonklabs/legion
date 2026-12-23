@@ -140,7 +140,7 @@ func TestTransformedBaseCarryGoExtract(t *testing.T) {
 	if out, err := testrepo.Try(plain, "git", "merge", "--no-edit", "origin/main"); err == nil {
 		t.Fatalf("an ordinary git merge of the same commits merged clean, so this test shows nothing the carry adds:\n%s", out)
 	}
-	loaded, err := manifest.Enumerate(ctx, h.repo, h.base, h.upstream)
+	loaded, err := manifest.Enumerate(ctx, h.repo, h.base, h.upstream, h.upstream)
 	if err != nil {
 		t.Fatal(err)
 	}
