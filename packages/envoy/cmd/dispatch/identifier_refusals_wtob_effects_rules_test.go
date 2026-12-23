@@ -1798,28 +1798,60 @@ func wtobFxTestWB20(t *testing.T) {
 	}
 	wtobFxExpect(t, "own_process_changes/the stopped process's CI record watch release", true, wtobFxEffects(compareWToB, process(wtobFxCIWatchRelease), wtobWB20Answer))
 	wtobFxExpect(t, "own_process_changes/a second row", false, wtobFxEffects(compareWToB, process(wtobFxCIWatchRelease, "duty_holds dispatch-other: released by the stopped process"), wtobWB20Answer))
+	for _, change := range wtobFxCIIntakeChanges {
+		intake := process(wtobFxCIIntakeHold + change)
+		wtobFxExpect(t, "own_process_changes/the CI intake hold "+change, true, wtobFxEffects(compareWToB, intake, wtobWB20Answer))
+		wtobFxExpect(t, "own_process_changes/the CI intake hold "+change+" in B-to-H", false, wtobFxEffects(compareBToH, intake, wtobWB20Answer))
+		wtobFxExpect(t, "own_process_changes/the CI intake hold "+change+" with no rule", false, wtobFxEffects(compareWToB, intake))
+	}
+	wtobFxExpect(t, "own_process_changes/the CI intake hold beside the CI record watch release", true,
+		wtobFxEffects(compareWToB, process(wtobFxCIWatchRelease, wtobFxCIIntakeHold+"released by the stopped process"), wtobWB20Answer))
+	for name, tc := range map[string]struct {
+		c    identifierWToBCase
+		want string
+	}{
+		"a second row of the CI intake hold": {process(wtobFxCIIntakeHold+"released by the stopped process", wtobFxCIIntakeHold+"taken by the launched process"),
+			"process changes hold 2 rows of the CI intake's hold"},
+		"the CI intake hold left held": {process(wtobFxCIIntakeHold + "left held by the stopped process"), "is no release, take or takeover of the CI intake's hold"},
+		"the CI intake hold lapsed":    {process(wtobFxCIIntakeHold + "lapsed by the stopped process"), "is no release, take or takeover of the CI intake's hold"},
+		"the CI intake hold on W": {build(map[string][]r4TableRow{identifierProcessChangesTable: identifierProcessChangeRows([]string{wtobFxCIIntakeHold + "taken by the launched process"})},
+			map[string][]r4TableRow{identifierProcessChangesTable: identifierProcessChangeRows([]string{wtobFxCIIntakeHold + "taken by the launched process"})}, "r4/ci/watch", "window:restart"),
+			"a hold W has no code to take"},
+	} {
+		wtobV3ExpectNamed(t, "own_process_changes/"+name, tc.want, wtobFxEffects(compareWToB, tc.c, wtobWB20Answer))
+	}
 
 	head := func(rule int64, extra map[string]any) map[string]any {
 		out := map[string]any{"repo": "r", "number": wtobFxNum(1), "state": "closed", "attribution_rule": wtobFxNum(rule)}
 		maps.Copy(out, extra)
 		return out
 	}
-	added := map[string]any{"attribution_complete": true, "ci_gave_up_sha": nil, "ci_record_expires_at": nil, "closed_at": nil, "head_before_sha": nil, "opened_at": nil}
-	headsIn := func(answer string, bBeforeRule, bRule int64, bExtra map[string]any) identifierWToBCase {
+	added := map[string]any{"attribution_complete": true, "ci_gave_up_sha": nil, "ci_record_expires_at": nil, "closed_at": nil, "head_before_sha": nil, "opened_at": nil, "read_via": nil}
+	headsFrom := func(answer string, wRule int64, wExtra map[string]any, bBeforeRule, bRule int64, bExtra map[string]any) identifierWToBCase {
 		bAdded := maps.Clone(added)
 		maps.Copy(bAdded, bExtra)
-		return build(map[string][]r4TableRow{"pull_request_heads": {wtobFxRow("repo=r,number=1", "changed", head(12, nil), head(12, nil))}},
+		return build(map[string][]r4TableRow{"pull_request_heads": {wtobFxRow("repo=r,number=1", "changed", head(12, wExtra), head(wRule, wExtra))}},
 			map[string][]r4TableRow{"pull_request_heads": {wtobFxRow("repo=r,number=1", "changed", head(bBeforeRule, bAdded), head(bRule, bAdded))}},
 			"r4/listener-reason/windows", answer)
 	}
 	heads := func(bBeforeRule, bRule int64, bExtra map[string]any) identifierWToBCase {
-		return headsIn("window:prclose", bBeforeRule, bRule, bExtra)
+		return headsFrom("window:prclose", 12, nil, bBeforeRule, bRule, bExtra)
 	}
-	wtobFxExpect(t, "pull_request_heads/B's columns and rule in the prclose window", true, wtobFxEffects(compareWToB, heads(12, 14, nil), wtobWB20Answer))
-	wtobFxExpect(t, "pull_request_heads/the same rows in another window", false, wtobFxEffects(compareWToB, headsIn("window:resumed", 12, 14, nil), wtobWB20Answer))
-	wtobFxExpect(t, "pull_request_heads/attribution_rule 13", false, wtobFxEffects(compareWToB, heads(12, 13, nil), wtobWB20Answer))
-	wtobFxExpect(t, "pull_request_heads/a non-null new column", false, wtobFxEffects(compareWToB, heads(12, 14, map[string]any{"closed_at": wtobFxRWin.Start.Format(time.RFC3339Nano)}), wtobWB20Answer))
-	wtobFxExpect(t, "pull_request_heads/attribution_rule 14 in a before image: a gap", false, wtobFxEffects(compareWToB, heads(14, 14, nil), wtobWB20Answer))
+	wtobFxExpect(t, "pull_request_heads/B's columns and rule in the prclose window", true, wtobFxEffects(compareWToB, heads(12, 16, nil), wtobWB20Answer))
+	wtobFxExpect(t, "pull_request_heads/the same rows in B-to-H", false, wtobFxEffects(compareBToH, heads(12, 16, nil), wtobWB20Answer))
+	wtobFxExpect(t, "pull_request_heads/no rule", false, wtobFxEffects(compareWToB, heads(12, 16, nil)))
+	wtobFxExpect(t, "pull_request_heads/the same rows in another window", false, wtobFxEffects(compareWToB, headsFrom("window:resumed", 12, nil, 12, 16, nil), wtobWB20Answer))
+	wtobV3ExpectNamed(t, "pull_request_heads/attribution_rule 14 on B", "attribution_rule is W 12 / B 14, where the entry permits W 12 / B 16",
+		wtobFxEffects(compareWToB, heads(12, 14, nil), wtobWB20Answer))
+	wtobV3ExpectNamed(t, "pull_request_heads/attribution_rule 13 on B", "attribution_rule is W 12 / B 13", wtobFxEffects(compareWToB, heads(12, 13, nil), wtobWB20Answer))
+	wtobV3ExpectNamed(t, "pull_request_heads/attribution_rule 11 on W", "attribution_rule is W 11 / B 16",
+		wtobFxEffects(compareWToB, headsFrom("window:prclose", 11, nil, 12, 16, nil), wtobWB20Answer))
+	wtobFxExpect(t, "pull_request_heads/a non-null new column", false, wtobFxEffects(compareWToB, heads(12, 16, map[string]any{"closed_at": wtobFxRWin.Start.Format(time.RFC3339Nano)}), wtobWB20Answer))
+	wtobV3ExpectNamed(t, "pull_request_heads/a read_via naming a fork", "pull_request_heads.read_via is not absent on W and <nil> on B",
+		wtobFxEffects(compareWToB, heads(12, 16, map[string]any{"read_via": "fork/r"}), wtobWB20Answer))
+	wtobV3ExpectNamed(t, "pull_request_heads/read_via on W", "pull_request_heads.read_via is not absent on W",
+		wtobFxEffects(compareWToB, headsFrom("window:prclose", 12, map[string]any{"read_via": nil}, 12, 16, nil), wtobWB20Answer))
+	wtobFxExpect(t, "pull_request_heads/attribution_rule 16 in a before image: a gap", false, wtobFxEffects(compareWToB, heads(16, 16, nil), wtobWB20Answer))
 }
 
 func wtobFxTestWB21(t *testing.T) {

@@ -4456,14 +4456,25 @@ func wtobWB19Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 }
 
 // wtobFxPullRequestHeadAdded are the members B's pull_request_heads rows carry that W's lack, with
-// the one value each takes in the entry's window.
+// the one value each takes in the entry's window. read_via names the fork a parent's pull request
+// was read through, and is null on a row whose url names its own repository, as the case's seeds
+// are (store/migrations/20261222142000_pull_request_heads_read_via.up.sql, delivery/pull_request_heads.go:267
+// at 298a7f84).
 var wtobFxPullRequestHeadAdded = map[string]any{
-	"attribution_complete": true, "ci_gave_up_sha": nil, "ci_record_expires_at": nil, "closed_at": nil, "head_before_sha": nil, "opened_at": nil,
+	"attribution_complete": true, "ci_gave_up_sha": nil, "ci_record_expires_at": nil, "closed_at": nil, "head_before_sha": nil, "opened_at": nil, "read_via": nil,
 }
 
-// wtobFxPullRequestHead permits a pull_request_heads image's added members (D104 and D106 to D116)
-// and, in the after image alone, attribution_rule W 12 / B 14 (D105): list v2 marks a rule
-// difference in a before image as a gap.
+// wtobFxAttributionRuleW and wtobFxAttributionRuleB are the rules each build judges a pull request by
+// and stamps on a head it reads (AttributionRuleVersion, delivery/attribution.go:112 at W, :129 at
+// 298a7f84).
+const (
+	wtobFxAttributionRuleW = 12
+	wtobFxAttributionRuleB = 16
+)
+
+// wtobFxPullRequestHead permits a pull_request_heads image's added members (D104 and D106 to D116,
+// and read_via) and, in the after image alone, attribution_rule W 12 / B 16 (D105): list v2 marks a
+// rule difference in a before image as a gap.
 func wtobFxPullRequestHead(image string) func(left, right any) (any, any, bool, error) {
 	return func(left, right any) (any, any, bool, error) {
 		l, lok := left.(map[string]any)
@@ -4482,8 +4493,9 @@ func wtobFxPullRequestHead(image string) func(left, right any) (any, any, bool, 
 		if !jsonEqualExact(l["attribution_rule"], r["attribution_rule"]) {
 			wRule, _ := wtobFxInt(l["attribution_rule"])
 			bRule, _ := wtobFxInt(r["attribution_rule"])
-			if image != "after" || wRule != 12 || bRule != 14 {
-				return nil, nil, false, fmt.Errorf("pull_request_heads.%s.attribution_rule is not W 12 / B 14 in an after image", image)
+			if image != "after" || wRule != wtobFxAttributionRuleW || bRule != wtobFxAttributionRuleB {
+				return nil, nil, false, fmt.Errorf("pull_request_heads.%s.attribution_rule is W %v / B %v, where the entry permits W %d / B %d in an after image",
+					image, wtobFxShownJSON(l["attribution_rule"]), wtobFxShownJSON(r["attribution_rule"]), wtobFxAttributionRuleW, wtobFxAttributionRuleB)
 			}
 			o["attribution_rule"] = l["attribution_rule"]
 		}
@@ -4495,8 +4507,9 @@ func wtobFxPullRequestHead(image string) func(left, right any) (any, any, bool, 
 // B, on handoffs of every phase but test (D071): list v2 marks a test-phase handoff's serial as a
 // gap, though B ccd91893 stores none on a handoff of any phase (recordHandoff,
 // api/handoffs.go:164-194 at B). It takes out the harness's own process-change row of a stopped B
-// process releasing its CI record watch (delivery/ci_record_marks.go:36,345-353 at B), and permits
-// B's pull_request_heads columns in the prclose window of
+// process releasing its CI record watch (delivery/ci_record_marks.go:36,345-353 at B), and the one
+// row of the CI intake's hold a B 298a7f84 process stopped or launched in the window wrote
+// (wtobFxCIIntakeHoldRow), and permits B's pull_request_heads columns in the prclose window of
 // r4/listener-reason/recognized-prefixes-and-opaque, which compares its windows as the case
 // r4/listener-reason/windows.
 func wtobWB20Answer(c *identifierWToBCase, out *identifierWToBRules) error {
@@ -4533,6 +4546,9 @@ func wtobWB20Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 			out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-20", Source: "a stopped B process released its CI record watch", Side: 1, Table: identifierProcessChangesTable, Rows: []string{row.Key}})
 		}
 	}
+	if err := wtobFxCIIntakeHoldRow(w, b, out); err != nil {
+		return err
+	}
 	if c.CaseID == "r4/listener-reason/windows" && c.Answer == "window:prclose" {
 		for _, image := range []string{"after", "before"} {
 			held := func(d *identifierRequestEffectDelta) bool {
@@ -4543,6 +4559,45 @@ func wtobWB20Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 			}
 		}
 	}
+	return nil
+}
+
+// wtobFxCIIntakeHold begins the process-change row of the CI intake's hold, which every B 298a7f84
+// process with NATS takes before it binds its durable and deletes when it stops
+// (delivery/ci_event_intake.go:129-133,179-192, delivery/held_durable.go:58,63 at 298a7f84); W has
+// no CI intake. wtobFxCIIntakeChanges are what a window's stop or launch does to that row
+// (identifierProcessRowChange): a release, a first take, or a takeover.
+const wtobFxCIIntakeHold = "duty_holds delivery-intake-dispatch-ci: "
+
+var wtobFxCIIntakeChanges = []string{"released by the stopped process", "taken by the launched process", "taken over from the stopped process by the launched process"}
+
+// wtobFxCIIntakeHoldRow takes out of B's process changes the one row of the CI intake's hold, where
+// W's hold none: a second row, any other change of it, or one on W fails, named.
+func wtobFxCIIntakeHoldRow(w, b *identifierRequestEffectDelta, out *identifierWToBRules) error {
+	holds := func(d *identifierRequestEffectDelta) []r4TableRow {
+		var rows []r4TableRow
+		for _, row := range d.Tables[identifierProcessChangesTable] {
+			if strings.HasPrefix(row.Key, wtobFxCIIntakeHold) {
+				rows = append(rows, row)
+			}
+		}
+		return rows
+	}
+	if rows := holds(w); len(rows) > 0 {
+		return fmt.Errorf("W's process changes hold %q, a hold W has no code to take", rows[0].Key)
+	}
+	rows := holds(b)
+	switch {
+	case len(rows) == 0:
+		return nil
+	case len(rows) > 1:
+		return fmt.Errorf("B's process changes hold %d rows of the CI intake's hold, where a window's stop or launch writes one", len(rows))
+	case !slices.Contains(wtobFxCIIntakeChanges, strings.TrimPrefix(rows[0].Key, wtobFxCIIntakeHold)):
+		return fmt.Errorf("B's process change %q is no release, take or takeover of the CI intake's hold", rows[0].Key)
+	case !jsonEqualExact(rows[0].Columns, identifierProcessChangeRows([]string{rows[0].Key})[0].Columns):
+		return fmt.Errorf("B's process change row of the CI intake's hold is not the harness's own row of it")
+	}
+	out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-20", Source: "a stopped or launched B process's CI intake hold", Side: 1, Table: identifierProcessChangesTable, Rows: []string{rows[0].Key}})
 	return nil
 }
 

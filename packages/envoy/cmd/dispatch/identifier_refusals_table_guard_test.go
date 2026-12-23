@@ -1039,8 +1039,8 @@ func identifierProjectWindowPartition(before, after identifierEffectSnapshot) st
 // own judges in place of the fingerprint, by the key expression of their rows: the stack's own
 // renewals (identifierOwnRowTables, identifierOwnRowChanges), the persisted event horizon
 // (identifierEventHorizonViolations), the worker cursors (identifierCursorTables,
-// identifierCursorViolations) and what a request's own credential writes
-// (identifierOwnRequestTables, identifierOwnRequestRowChanges).
+// identifierCursorViolations), the CI intake's position (identifierCIPositionViolations) and what a
+// request's own credential writes (identifierOwnRequestTables, identifierOwnRequestRowChanges).
 var identifierJudgedTables = map[string]string{
 	"duty_holds":                "r.name",
 	"duty_passes":               "r.lease",
@@ -1048,6 +1048,7 @@ var identifierJudgedTables = map[string]string{
 	"event_horizon":             "r.id::text",
 	"search_text_versions_fill": "r.id::text",
 	"issue_facts_cursor":        "r.name",
+	"ci_event_positions":        "r.durable || ' ' || r.worker::text",
 	"dpop_proofs":               "r.jti || ' ' || r.htu",
 	"agent_tokens":              "r.id::text",
 	"agent_read_tokens":         "r.id::text",
@@ -1244,6 +1245,8 @@ func identifierJudgedViolations(table string, before, after identifierEffectSnap
 		return identifierOwnRowChanges(table, old.Rows, next.Rows, own, window), true
 	case table == "event_horizon":
 		return identifierEventHorizonViolations(old, next, window), true
+	case table == "ci_event_positions":
+		return identifierCIPositionViolations(old.Rows, next.Rows, window), true
 	case identifierCursorTables[table]:
 		horizonBefore, errBefore := identifierSnapshotImage(before, "event_horizon")
 		horizonAfter, errAfter := identifierSnapshotImage(after, "event_horizon")
@@ -1270,6 +1273,70 @@ func identifierJudgedViolations(table string, before, after identifierEffectSnap
 		span := identifierAwaitAccessSpan(read, owed, identifierAccessLineBound)
 		return identifierOwnRequestRowChanges(table, old.Rows, next.Rows, span, window, false), true
 	}
+}
+
+// identifierCIPositionDurable is the durable of the one ci_event_positions row a 298a7f84 or H
+// process's CI intake writes, at worker 0 (delivery/ci_event_intake_gaps.go:177-193 at 298a7f84).
+const identifierCIPositionDurable = "dispatch-ci"
+
+// identifierCIPositionViolations is the rule of ci_event_positions on one side, over its rows before
+// and after a window, keyed alike: only the CI intake's row (identifierCIPositionDurable, worker 0)
+// may change. With no CI message on the stream, the intake's watch after every fetch, about every
+// 5 s, finds the durable quiet and stores the NATS server's clock as behind_since, which moves that
+// column alone (delivery/ci_event_intake_gaps.go:126-127,183-193; ciFetchWait,
+// ci_event_intake_tuning.go:19 at 298a7f84): forward, past its value before, to a time no later
+// than the window's end. The row is inserted only at a database's first bind (:177-182), which
+// stamps last_commit_at with the insert's now(), so an insert passes only where no row stood and
+// last_commit_at falls in the window. Any other row, column, insert or delete fails, named.
+func identifierCIPositionViolations(before, after map[string]map[string]any, window identifierTimeWindow) []string {
+	at := func(v any) (time.Time, bool) {
+		parsed, err := time.Parse(time.RFC3339Nano, fmt.Sprint(v))
+		return parsed, v != nil && err == nil
+	}
+	var out []string
+	for _, key := range sortedMapKeys(before, after) {
+		old, had := before[key]
+		next, has := after[key]
+		if had && has && jsonEqualExact(old, next) {
+			continue
+		}
+		row := next
+		if !has {
+			row = old
+		}
+		if fmt.Sprint(row["durable"]) != identifierCIPositionDurable || fmt.Sprint(row["worker"]) != "0" {
+			out = append(out, fmt.Sprintf("ci_event_positions %s changed, which is no row of the CI intake's durable %s at worker 0", key, identifierCIPositionDurable))
+			continue
+		}
+		switch {
+		case !has:
+			out = append(out, fmt.Sprintf("ci_event_positions %s was deleted, which no statement of the CI intake does", key))
+		case !had:
+			if commit, ok := at(next["last_commit_at"]); !ok || commit.Before(window.Start.Truncate(time.Microsecond)) || commit.After(window.End) {
+				out = append(out, fmt.Sprintf("ci_event_positions %s was inserted with last_commit_at %v outside the window, where only a database's first bind inside it inserts the row", key, next["last_commit_at"]))
+			}
+		default:
+			for _, column := range sortedMapKeys(old, next) {
+				if column == "behind_since" || jsonEqualExact(old[column], next[column]) {
+					continue
+				}
+				remade := ""
+				if column == "consumer_created" || column == "stream_epoch" {
+					remade = ", a durable or stream made again"
+				}
+				out = append(out, fmt.Sprintf("ci_event_positions %s changed %s from %v to %v, where a quiet watch moves behind_since alone%s", key, column, old[column], next[column], remade))
+			}
+			if jsonEqualExact(old["behind_since"], next["behind_since"]) {
+				continue
+			}
+			moved, ok := at(next["behind_since"])
+			if was, held := at(old["behind_since"]); !ok || held && !moved.After(was) || moved.After(window.End) {
+				out = append(out, fmt.Sprintf("ci_event_positions %s moved behind_since from %v to %v, where a quiet watch moves it forward to a time no later than the window's end",
+					key, old["behind_since"], next["behind_since"]))
+			}
+		}
+	}
+	return out
 }
 
 // identifierPresentation is what one request presented to a Dispatch process: the claims of the
@@ -2296,9 +2363,10 @@ func identifierWindowImages(databaseURL string, snap identifierEffectSnapshot) (
 // (identifierOwnRowTables, identifierOwnRowChanges), with what each process the stack launched or
 // stopped inside the window (processes, the stack's launches named from their own logs,
 // identifierWindowProcesses) wrote at its start or shutdown, event_horizon
-// (identifierEventHorizonViolations) and the worker cursors (identifierCursorTables,
+// (identifierEventHorizonViolations), the worker cursors (identifierCursorTables,
 // identifierCursorViolations), whose images before the window (beforeImages,
-// identifierWindowImages) were read when the window opened. Each such table whose judgment passes
+// identifierWindowImages) were read when the window opened, and the CI intake's position
+// (identifierCIPositionViolations). Each such table whose judgment passes
 // leaves the window's delta (drop); one whose judgment fails stays in it, beside the case's
 // failure. Where the stack stopped or launched a process, changes is the set of what those
 // processes did (identifierProcessChanges), which the window's delta carries for the comparison
@@ -2354,6 +2422,7 @@ func identifierJudgeR4Window(databaseURL string, before, after identifierEffectS
 			judged(table, identifierCursorViolations(table, beforeImages[table], afterImages[table], beforeImages["event_horizon"], afterImages["event_horizon"], fillHolders, window))
 		}
 	}
+	judged("ci_event_positions", identifierCIPositionViolations(identifierSnapshotRowsOf(before, "ci_event_positions"), identifierSnapshotRowsOf(after, "ci_event_positions"), window))
 	for _, table := range slices.Sorted(maps.Keys(identifierOwnRequestTables)) {
 		beforeRows, afterRows := identifierSnapshotRowsOf(before, table), identifierSnapshotRowsOf(after, table)
 		owed := func(window []identifierPresentation) []string {
@@ -2701,10 +2770,14 @@ func identifierRegistrationAgeBucket(age time.Duration) string {
 // and each held durable's, delivery-intake-<durable> (delivery/held_durable.go intakeHoldName,
 // intakeHoldTTL), for the delivery intakes' two durables (consumernames/family.go) and the Legion
 // state intake's (bus/stream.go DispatchLegionStateDurable), have the same names and TTLs at the
-// three builds. B and H take one more, the CI record watch's, dispatch-ci-record-watch, which W
-// has no code for: at B ccd91893 and H, a process with NATS and no GitHub App key takes it
-// (delivery/intakes.go:176, startRecordWatchOnly :208-224) on intakeHoldTTL
-// (delivery/ci_record_marks.go:311-313).
+// three builds. B and H take two more, which W has no code for. The CI record watch's,
+// dispatch-ci-record-watch: at B and H, a process with NATS and no GitHub App key takes it
+// (delivery/intakes.go:176, startRecordWatchOnly :208-224 at ccd91893) on intakeHoldTTL
+// (delivery/ci_record_marks.go:311-313 at ccd91893). The CI intake's, delivery-intake-dispatch-ci:
+// at 298a7f84 and H, every process with NATS starts the CI intake (cmd/dispatch/startup_delivery.go:68,117-138
+// at 298a7f84), which takes it before it binds its durable (delivery/ci_event_intake.go:179-192)
+// on intakeHoldTTL (delivery/held_durable.go:58,63) and releases it when it stops
+// (ci_event_intake.go:129-133).
 var identifierOwnHolds = map[string]time.Duration{
 	"dispatch-outbox":                     6 * time.Second,
 	"search-text-versions-fill":           15 * time.Second,
@@ -2712,6 +2785,7 @@ var identifierOwnHolds = map[string]time.Duration{
 	"delivery-intake-delivery-jobs":       15 * time.Second,
 	"delivery-intake-legion-state-events": 15 * time.Second,
 	"dispatch-ci-record-watch":            15 * time.Second,
+	"delivery-intake-dispatch-ci":         15 * time.Second,
 }
 
 // identifierOwnTimers is each leased timer a Dispatch process of W, B and H records its passes of
@@ -2941,6 +3015,11 @@ func identifierStackProcessOf(output string) identifierStackProcess {
 		case "dispatch delivery: took the intake's hold", "dispatch delivery: took the CI record watch's hold":
 			process.Took[attrs["hold"]] = true
 			process.IntakeTakes[attrs["hold"]] = append(process.IntakeTakes[attrs["hold"]], at)
+		case "dispatch ci intake: took the hold":
+			// The CI intake logs its durable, not its hold (delivery/ci_event_intake.go:192 at 298a7f84).
+			hold := "delivery-intake-" + attrs["durable"]
+			process.Took[hold] = true
+			process.IntakeTakes[hold] = append(process.IntakeTakes[hold], at)
 		}
 	}
 	return process
@@ -4450,6 +4529,9 @@ func TestIdentifierOwnRowRuleRejectsOtherWrites(t *testing.T) {
 		{"own CI record watch hold renewed", "duty_holds", watch, renewedWatch, false},
 		{"another process's CI record watch hold renewed", "duty_holds", heldBy(watch, "holder-other"), heldBy(renewedWatch, "holder-other"), true},
 		{"a renewal of a hold no build takes", "duty_holds", renamed(watch, "made-up-hold"), renamed(renewedWatch, "made-up-hold"), true},
+		{"own CI intake hold renewed", "duty_holds", renamed(watch, "delivery-intake-dispatch-ci"), renamed(renewedWatch, "delivery-intake-dispatch-ci"), false},
+		{"another process's CI intake hold renewed", "duty_holds", heldBy(renamed(watch, "delivery-intake-dispatch-ci"), "holder-other"),
+			heldBy(renamed(renewedWatch, "delivery-intake-dispatch-ci"), "holder-other"), true},
 		{"own timer passed", "duty_passes", passes, renewedPasses, false},
 		{"own process beat", "server_processes", processes, beatProcesses, false},
 		{"a timer's first pass inserts its rows", "duty_passes", passes, firstPass, false},
@@ -5071,13 +5153,14 @@ func TestIdentifierFixtureRenewalPrecedesTheWindow(t *testing.T) {
 // people row passes, stays in the delta and is named among the side's refreshes, and a refresh of
 // another person's row fails, stays and is named in none; a token revoke beside the presented
 // token's owed use passes where the window's case compares agent_tokens and fails where it does
-// not, and agent_tokens never leaves the delta.
+// not, and agent_tokens never leaves the delta. The CI intake's quiet watch moving its position's
+// behind_since passes and leaves the delta; its position's consumer_created moving fails and stays.
 func TestIdentifierR4WindowJudgesEachSideAlone(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
 	at := func(d time.Duration) string { return start.Add(d).Format(time.RFC3339Nano) }
 	keys := map[string][]string{"duty_holds": {"name"}, "server_processes": {"instance"}, "events": {"id"}, "event_horizon": {"id"}, "dpop_proofs": {"jti", "htu"},
-		"people": {"email"}, "agent_tokens": {"id"}}
+		"people": {"email"}, "agent_tokens": {"id"}, "ci_event_positions": {"durable", "worker"}}
 	snapshot := func(taken time.Time, tables map[string][]map[string]any) identifierEffectSnapshot {
 		snap := identifierEffectSnapshot{Rows: map[string]identifierSnapshotTable{}, At: taken}
 		for table, rows := range tables {
@@ -5145,6 +5228,14 @@ func TestIdentifierR4WindowJudgesEachSideAlone(t *testing.T) {
 	}
 	presented := []identifierPresentation{{JTI: "jti-own", HTU: "https://dispatch.example/api/v1/issues", IAT: start.Unix()}}
 	ownProof := []map[string]any{{"jti": "jti-own", "htu": "https://dispatch.example/api/v1/issues", "expires_at": at(2 * time.Minute)}}
+	position := func(behind, consumer string) map[string]any {
+		return map[string]any{"durable": identifierCIPositionDurable, "worker": json.Number("0"), "behind_since": behind, "consumer_created": json.Number(consumer),
+			"stream_epoch": json.Number("7"), "last_commit_at": at(-time.Hour)}
+	}
+	positioned := func(rows map[string][]map[string]any, position map[string]any) map[string][]map[string]any {
+		rows["ci_event_positions"] = []map[string]any{position}
+		return rows
+	}
 	for _, c := range []struct {
 		name          string
 		before, after map[string][]map[string]any
@@ -5161,6 +5252,10 @@ func TestIdentifierR4WindowJudgesEachSideAlone(t *testing.T) {
 			true, []string{"duty_holds"}, []string{"event_horizon"}},
 		{"a proof of a jti never presented fails", tables("holder-own", at(time.Second), unmoved, nil), tables("holder-own", at(time.Second), unmoved, []map[string]any{{"jti": "jti-other", "htu": "https://dispatch.example/api/v1/issues", "expires_at": at(2 * time.Minute)}}),
 			true, []string{"duty_holds", "event_horizon"}, []string{"dpop_proofs"}},
+		{"a quiet watch of the CI intake passes and leaves the delta", positioned(tables("holder-own", at(time.Second), unmoved, nil), position(at(-5*time.Second), "1")),
+			positioned(tables("holder-own", at(time.Second), unmoved, nil), position(at(time.Second), "1")), false, []string{"ci_event_positions"}, nil},
+		{"a CI position whose consumer_created moved fails and stays", positioned(tables("holder-own", at(time.Second), unmoved, nil), position(at(-5*time.Second), "1")),
+			positioned(tables("holder-own", at(time.Second), unmoved, nil), position(at(time.Second), "2")), true, nil, []string{"ci_event_positions"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			check(t, c.before, c.after, presented, nil, "", c.fails, c.dropped, c.kept, nil)
@@ -5462,18 +5557,18 @@ func TestIdentifierCursorRuleHoldsEachSideToItsOwnLog(t *testing.T) {
 // each named from its own log (identifierStackProcessOf): the stopped process's registry row
 // deleted and its holds taken over by the launched one, the launched one's row inserted, the
 // fill cursor's holder moving from the one's fill holder to the other's, and the CI record watch's
-// hold first taken, or taken over, by the launched process that logged taking it pass. An
-// unregistered process's row, one registered before the window, a hold no launched process logged
-// taking, the CI record watch's among them, an intake hold a second stack process also logged
-// taking, an intake hold taken while a live registry row no stack process names stands, an intake
-// row left under the stopped process's holder, the fill hold or the fill cursor's holder moved to
-// any other holder, and a launched row stamped outside the window fail; and two sides whose sets
-// of changes differ, one leaving a hold held, compare unequal. Where the stack stopped its process
-// just before the window and launched one inside it, a cursor moving from the last-stopped
-// process's fill holder to the launched one's passes; an older process's holder, a holder no stack
-// process logged, the holder of a process live at the window's start that did not stop, the
-// last-stopped process's holder while another process was live at the start, and a before value
-// that differs from the last-stopped process's holder fail.
+// and the CI intake's holds first taken, or taken over, by the launched process that logged taking
+// them pass. An unregistered process's row, one registered before the window, a hold no launched
+// process logged taking, the CI record watch's and the CI intake's among them, an intake hold a
+// second stack process also logged taking, an intake hold taken while a live registry row no stack
+// process names stands, an intake row left under the stopped process's holder, the fill hold or the
+// fill cursor's holder moved to any other holder, and a launched row stamped outside the window
+// fail; and two sides whose sets of changes differ, one leaving a hold held, compare unequal. Where
+// the stack stopped its process just before the window and launched one inside it, a cursor moving
+// from the last-stopped process's fill holder to the launched one's passes; an older process's
+// holder, a holder no stack process logged, the holder of a process live at the window's start that
+// did not stop, the last-stopped process's holder while another process was live at the start, and
+// a before value that differs from the last-stopped process's holder fail.
 func TestIdentifierRestartWindowJudgesTheStacksOwnProcesses(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
@@ -5546,6 +5641,19 @@ func TestIdentifierRestartWindowJudgesTheStacksOwnProcesses(t *testing.T) {
 	watchTaken := func(after map[string]map[string]map[string]any) {
 		after["duty_holds"]["dispatch-ci-record-watch"] = watchRow("watch-new", 16*time.Second)
 	}
+	ciTake := func(d time.Duration) string {
+		return line(d, "dispatch ci intake: took the hold", "durable=dispatch-ci")
+	}
+	ciTaking := []identifierStackProcess{identifierStackProcessOf(stoppedLog + ciTake(-time.Hour)), identifierStackProcessOf(launchedLog + ciTake(time.Second)), processes[2]}
+	ciRow := func(holder string, expires time.Duration) map[string]any {
+		return map[string]any{"name": "delivery-intake-dispatch-ci", "holder": holder, "token": "", "expires_at": at(expires)}
+	}
+	ciHeldBefore := maps.Clone(before)
+	ciHeldBefore["duty_holds"] = maps.Clone(before["duty_holds"])
+	ciHeldBefore["duty_holds"]["delivery-intake-dispatch-ci"] = ciRow("ci-old", 10*time.Second)
+	ciTaken := func(after map[string]map[string]map[string]any) {
+		after["duty_holds"]["delivery-intake-dispatch-ci"] = ciRow("ci-new", 16*time.Second)
+	}
 	for _, c := range []struct {
 		name      string
 		before    map[string]map[string]map[string]any
@@ -5557,6 +5665,9 @@ func TestIdentifierRestartWindowJudgesTheStacksOwnProcesses(t *testing.T) {
 		{"the CI record watch's hold first taken by the launched process", nil, relaunched(watchTaken), watching, false},
 		{"the CI record watch's hold taken over from the stopped process", watchedBefore, relaunched(watchTaken), watching, false},
 		{"the CI record watch's hold taken by a process that logged no take of it", nil, relaunched(watchTaken), nil, true},
+		{"the CI intake's hold first taken by the launched process", nil, relaunched(ciTaken), ciTaking, false},
+		{"the CI intake's hold taken over from the stopped process", ciHeldBefore, relaunched(ciTaken), ciTaking, false},
+		{"the CI intake's hold taken by a process that logged no take of it", nil, relaunched(ciTaken), nil, true},
 		{"an unregistered process's row", nil, relaunched(func(after map[string]map[string]map[string]any) {
 			after["server_processes"]["inst-stranger"] = map[string]any{"instance": "inst-stranger", "started_at": at(time.Second), "heartbeat_at": at(time.Second)}
 		}), nil, true},
@@ -5761,5 +5872,65 @@ func TestIdentifierKeptCountRowsCompareByValue(t *testing.T) {
 	changedDelta[0].Columns["after"].(map[string]any)["deltas"] = []any{json.Number("2")}
 	if res := compare(both("storage-of-B", wtobFxLWin), changedDelta); res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "after.deltas") }) {
 		t.Errorf("a delta changed on H must fail at its deltas: %v", res.Differences)
+	}
+}
+
+// TestIdentifierCIPositionHoldsTheQuietWatch holds identifierCIPositionViolations to what a 298a7f84
+// or H process's CI intake writes with no CI message on the stream: its row's behind_since moving
+// forward inside the window, an unchanged row, and the row's insert at a first bind inside the
+// window pass. Each other write fails, named: another column, consumer_created or stream_epoch
+// moving, behind_since moving backwards or past the window, a second row, a row of another durable,
+// a delete, and an insert stamped before the window.
+func TestIdentifierCIPositionHoldsTheQuietWatch(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	window := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	at := func(d time.Duration) string { return start.Add(d).Format(time.RFC3339Nano) }
+	row := func(behind string, change func(map[string]any)) map[string]map[string]any {
+		r := map[string]any{"durable": identifierCIPositionDurable, "worker": json.Number("0"), "behind_since": behind, "consumer_created": json.Number("1766480000000000"),
+			"stream_epoch": json.Number("1766480000000001"), "fetched_seq": json.Number("0"), "last_applied_seq": json.Number("0"), "last_commit_at": at(-time.Hour)}
+		if change != nil {
+			change(r)
+		}
+		return map[string]map[string]any{identifierCIPositionDurable + " 0": r}
+	}
+	before := row(at(-5*time.Second), nil)
+	for _, c := range []struct {
+		name          string
+		before, after map[string]map[string]any
+		want          string
+	}{
+		{"a quiet watch", before, row(at(time.Second), nil), ""},
+		{"no watch in the window", before, before, ""},
+		{"the first bind's insert inside the window", nil, row(at(time.Second), func(r map[string]any) { r["last_commit_at"] = at(500 * time.Millisecond) }), ""},
+		{"another column", before, row(at(time.Second), func(r map[string]any) { r["fetched_seq"] = json.Number("3") }), "changed fetched_seq from 0 to 3"},
+		{"the durable made again", before, row(at(time.Second), func(r map[string]any) { r["consumer_created"] = json.Number("1766480009000000") }),
+			"changed consumer_created from 1766480000000000 to 1766480009000000, where a quiet watch moves behind_since alone, a durable or stream made again"},
+		{"the stream made again", before, row(at(time.Second), func(r map[string]any) { r["stream_epoch"] = json.Number("1766480009000001") }), "a durable or stream made again"},
+		{"behind_since backwards", before, row(at(-10*time.Second), nil), "moved behind_since from"},
+		{"behind_since past the window", before, row(at(3*time.Second), nil), "moved behind_since from"},
+		{"a second row", before, func() map[string]map[string]any {
+			rows := row(at(time.Second), nil)
+			second := maps.Clone(rows[identifierCIPositionDurable+" 0"])
+			second["worker"] = json.Number("1")
+			rows[identifierCIPositionDurable+" 1"] = second
+			return rows
+		}(), "is no row of the CI intake's durable dispatch-ci at worker 0"},
+		{"a row of another durable", nil, map[string]map[string]any{"other 0": {"durable": "other", "worker": json.Number("0")}}, "is no row of the CI intake's durable"},
+		{"a delete", before, nil, "was deleted, which no statement of the CI intake does"},
+		{"an insert stamped before the window", nil, row(at(time.Second), nil), "was inserted with last_commit_at"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := identifierCIPositionViolations(c.before, c.after, window)
+			if c.want == "" {
+				if len(got) != 0 {
+					t.Errorf("violations=%q, want none", got)
+				}
+				return
+			}
+			if !slices.ContainsFunc(got, func(v string) bool { return strings.Contains(v, c.want) }) {
+				t.Errorf("violations=%q, want one naming %q", got, c.want)
+			}
+		})
 	}
 }
