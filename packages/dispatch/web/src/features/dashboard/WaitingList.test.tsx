@@ -5,7 +5,8 @@ import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
-import type { IssueAskRow, IssueDetails } from "../../api/types";
+import { issueAskThreadsQuery } from "../../api/queries";
+import type { IssueAskRow, IssueAskThreadRow, IssueDetails } from "../../api/types";
 import { decision } from "../decision-card/decision-fixture";
 import { entryOf } from "../issue-page/decisions-filter/decisions-fixtures";
 import { FocusedNodeProvider, useFocusedNode } from "../issue-page/focused-node";
@@ -48,6 +49,31 @@ function FocusedProbe(): ReactNode {
  *  `useDashboardNames` keeps one while the reads it is made from answer the same. */
 const NAMES: DashboardNames = { excerptOf: () => "", published: NOTHING_PUBLISHED };
 
+function holdThreads(client: QueryClient, items: readonly WaitingItem[]): void {
+  const rows: IssueAskThreadRow[] = items.flatMap((item) =>
+    item.kind === "question" || item.kind === "approval"
+      ? [
+          {
+            ...item.ask,
+            mark: { id: item.id, kind: "ask", snoozed_until: null },
+            thread: {
+              answers: [],
+              claimant: null,
+              edits: [],
+              followers: [],
+              replies: [],
+              route: null,
+              route_holder: null,
+              route_status: null,
+              route_status_reason: null,
+            },
+          },
+        ]
+      : []
+  );
+  client.setQueryData(issueAskThreadsQuery(ISSUE.key).queryKey, rows);
+}
+
 /** `items` on `page`, as Dashboard draws them with `names`: five at first, and five more at each
  *  press of the list's control (`onMore`). */
 function PagedList({
@@ -77,8 +103,12 @@ function PagedList({
  *  control of the page and the control that opens Details (`DETAILS_ATTRIBUTE`). `redraw` draws
  *  the list again with other items, and with `names` where it is given, under the same
  *  providers. */
-function drawList(items: readonly WaitingItem[], page: DashboardPage) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function drawList(
+  items: readonly WaitingItem[],
+  page: DashboardPage,
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+) {
+  holdThreads(client, items);
   const list = (shown: readonly WaitingItem[], names: DashboardNames) => (
     <MemoryRouter>
       <AppProviders client={client}>
@@ -220,6 +250,56 @@ test("on today's page an ask item that takes the focus sets no focused node", ()
   }
 });
 
+test("a waiting ask draws its issue and priority in one card head on both pages", () => {
+  const ask = { ...(asksOpenBody[0] as unknown as IssueAskRow), issue_key: ISSUE.key };
+  const item: WaitingItem = { ask, at: ask.created_at, id: ask.id, kind: "question" };
+  for (const page of ["today", "new"] as const) {
+    const view = drawList([item], page);
+    try {
+      const row = screen.getByTestId(`dashboard-item-question-${ask.id}`);
+      const heads = row.querySelectorAll("[data-ask-card-head]");
+      expect(heads).toHaveLength(1);
+      expect(heads[0]?.textContent).toContain("ACME-1");
+      expect(heads[0]?.textContent).toContain("Dashboard on today's issue page");
+      expect(heads[0]?.querySelector("[data-ask-head-priority]")).not.toBeNull();
+      expect(row.querySelector("[data-ask-answer]")).not.toBeNull();
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+test("an approval on either Dashboard names its requested document and version in the card", () => {
+  const ask = asksOpenBody.find((row) => row.kind === "approval") as unknown as IssueAskRow;
+  if (ask.approval === undefined) throw new Error("the fixture has no approval request");
+  const artifact = ISSUE.artifacts?.find((document) => document.id === ask.approval?.artifact_id);
+  if (artifact === undefined) throw new Error("the fixture has no requested document");
+  const item: WaitingItem = {
+    ask,
+    at: ask.created_at,
+    documents: ask.approval.documents ?? [],
+    id: ask.id,
+    kind: "approval",
+  };
+  for (const page of ["today", "new"] as const) {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    client.setQueryData(["artifact", artifact.id], artifact);
+    const view = drawList([item], page, client);
+    try {
+      const row = screen.getByTestId(`dashboard-item-approval-${ask.id}`);
+      const state = row.querySelector("[data-approval-state]");
+      expect(state).not.toBeNull();
+      expect(state?.textContent).toContain("spec.md");
+      expect(state?.textContent).toContain("v2");
+    } finally {
+      view.unmount();
+      client.clear();
+    }
+  }
+});
+
 // Another session withdraws the question the reader is answering on today's Dashboard: its item
 // leaves the list, and its answer form with it. The form's nearest focusable ancestor is the
 // shell's main content (`<main tabIndex={-1}>`, as `app.tsx` draws it), which holds more than the
@@ -232,6 +312,7 @@ test("on today's page an ask withdrawn elsewhere while its answer box holds the 
   } satisfies IssueAskRow;
   const item: WaitingItem = { ask, at: ask.created_at, id: ask.id, kind: "question" };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  holdThreads(client, [item]);
   const page = (items: readonly WaitingItem[]) => (
     <MemoryRouter>
       <AppProviders client={client}>

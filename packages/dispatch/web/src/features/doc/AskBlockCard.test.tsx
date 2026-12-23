@@ -30,6 +30,7 @@ import type {
   CreateCommentInput,
   TextAsk,
 } from "../../api/types";
+import { issue, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReadTogether } from "../refs/reference-reads-together";
 import type { DocumentOwner } from "../refs/routes";
@@ -250,6 +251,24 @@ function renderCard({
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
+  queryClient.setQueryDefaults(["issue", issue.key], { staleTime: Number.POSITIVE_INFINITY });
+  queryClient.setQueryData(["issue", issue.key], {
+    ...issue,
+    priority: 1,
+    resolved_priority: 1,
+  });
+  if (owner !== undefined) {
+    queryClient.setQueryDefaults(["artifact-ref", `${owner.project}/${owner.slug}`], {
+      staleTime: Number.POSITIVE_INFINITY,
+    });
+    queryClient.setQueryData(["artifact-ref", `${owner.project}/${owner.slug}`], {
+      ...specArtifact,
+      issue_key: null,
+      primary: false,
+      project: owner.project,
+      slug: owner.slug,
+    });
+  }
   const user = userEvent.setup();
   const card = (
     <AskBlockCard
@@ -349,14 +368,17 @@ test.each([
     const card = renderCard({ ask: askedThreeMinutesAgo({ urgency }), node: askNode({ urgency }) });
     const writeText = spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
     try {
-      const pill = card.section.querySelector("[data-dispatch-ask-pill]");
-      expect(pill?.textContent).toBe(label);
-      expect(pill?.getAttribute("data-dispatch-ask-pill")).toBe(urgency);
+      const head = card.section.querySelector<HTMLElement>("[data-ask-card-head]");
+      if (head === null) throw new Error("the decision has no card head");
+      expect(card.section.querySelectorAll("[data-ask-card-head]")).toHaveLength(1);
+      expect(within(head).getByRole("link", { name: "CORE-1 Review the spec" })).toBeDefined();
+      expect(within(head).getByRole("button", { name: /Priority of CORE-1/ })).toBeDefined();
+      expect(head.querySelector("[data-ask-head-urgency]")).toHaveTextContent(label);
       expect(card.header.getByText("Decision")).toBeDefined();
       expect(card.section.querySelector("[data-dispatch-ask-asked]")).toBeNull();
       expect(card.section.querySelectorAll("[data-ask-byline]")).toHaveLength(1);
       const byline = card.section.querySelector<HTMLElement>(
-        "[data-ask-block-byline] [data-ask-byline]"
+        "[data-ask-block-byline] > [data-ask-byline]"
       );
       const question = card.section.querySelector("[data-proof-block-content]");
       if (byline === null || question === null) {
@@ -378,13 +400,14 @@ test.each([
       await waitFor(() =>
         expect(within(byline).getByText("3 minutes ago", { exact: false })).toBeDefined()
       );
-      // The editor's content is the question; the card does not repeat it.
+      expect(card.section.querySelectorAll("[data-proof-block-content]")).toHaveLength(1);
       expect(within(hosted).queryByText("Should we ship?")).not.toBeInTheDocument();
       expect(within(card.section).getAllByText("Should we ship?")).toHaveLength(1);
-      // The block header owns the only copy action for the ask's reference.
+      expect(card.section.querySelectorAll("[data-ask-more]")).toHaveLength(1);
       expect(card.section.querySelectorAll('[aria-label^="Copy reference"]')).toHaveLength(1);
+      await card.user.click(await card.header.findByRole("button", { name: /^More for / }));
       const reference = "dispatch://CORE-1/ask/ask-1";
-      const copy = card.header.getByRole("button", { name: `Copy reference ${reference}` });
+      const copy = card.header.getByRole("menuitem", { name: `Copy reference ${reference}` });
       await card.user.click(copy);
       await waitFor(() => expect(writeText.mock.calls).toEqual([[reference]]));
     } finally {
@@ -393,6 +416,66 @@ test.each([
     }
   }
 );
+
+test.each([false, true])(
+  "a block's More menu copies its reference and session handles (readOnly=%s)",
+  async (readOnly) => {
+    const sessionAsk: Ask = {
+      ...ask,
+      author: {
+        id: "session-123",
+        kind: "session",
+        origin: { session_title: "Release planner", tmux: "dev:4.7" },
+        owner: "sjawhar",
+      },
+    };
+    const card = renderCard({ ask: sessionAsk, node: askNode({}), readOnly });
+    const clipboard = navigator.clipboard;
+    const copied: string[] = [];
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (text: string) => void copied.push(text) },
+    });
+    try {
+      await card.user.click(await card.header.findByRole("button", { name: /^More for / }));
+      expect(card.section.querySelectorAll("[data-ask-more]")).toHaveLength(1);
+      expect(card.section.querySelectorAll("[data-copy-ref]")).toHaveLength(1);
+      expect(card.section.querySelector("[data-ask-copy]")?.getAttribute("data-ask-copy")).toBe(
+        "dispatch://CORE-1/ask/ask-1"
+      );
+      for (const [name, value] of [
+        ["Copy reference dispatch://CORE-1/ask/ask-1", "dispatch://CORE-1/ask/ask-1"],
+        ["Copy session ID session-123", "session-123"],
+        ["Copy session title Release planner", "Release planner"],
+        ["Copy tmux target dev:4.7", "dev:4.7"],
+      ] as const) {
+        await card.user.click(card.header.getByRole("menuitem", { name }));
+        await waitFor(() => expect(copied.at(-1)).toBe(value));
+      }
+    } finally {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: clipboard });
+      card.unmount();
+    }
+  }
+);
+
+test("a project document block names its document without inventing an issue or priority", () => {
+  const card = renderCard({
+    ask: { ...ask, issue_key: null },
+    node: askNode({}),
+    owner: { project: "CORE", slug: "spec" },
+  });
+  try {
+    const head = card.section.querySelector<HTMLElement>("[data-ask-card-head]");
+    expect(head).not.toBeNull();
+    expect(head).toHaveTextContent("CORE");
+    expect(head).toHaveTextContent("spec.md");
+    expect(head).toHaveTextContent("Project document");
+    expect(head?.querySelector("[data-ask-head-priority]")).toBeNull();
+  } finally {
+    card.unmount();
+  }
+});
 
 test.each([
   ["open", "open there"],
@@ -1000,7 +1083,8 @@ test("an answered decision hosts the shared record: who answered and when, the c
   try {
     expect(card.section.querySelector("form")).toBeNull();
     expect(card.section.querySelector("[data-dispatch-ask-answered]")).toBeNull();
-    const record = card.footer.getByTestId("ask-ask-1");
+    const record = card.section.querySelector<HTMLElement>("[data-ask-record]");
+    if (record === null) throw new Error("the answered block has no record");
     expect(record).toHaveTextContent("Answered by bob");
     expect(record.querySelector("time")?.dateTime).toBe(answeredAsk.answer?.at);
     expect(card.section.querySelectorAll("[data-ask-byline]")).toHaveLength(1);
@@ -1016,9 +1100,14 @@ test("an answered decision hosts the shared record: who answered and when, the c
       expect(within(record).getByText("Ship it after the fix lands.")).toBeDefined()
     );
     expect(await card.footer.findByText("Ship where?")).toBeDefined();
+    expect(card.section.querySelectorAll("[data-ask-card-head]")).toHaveLength(1);
+    expect(card.section.querySelector("[data-ask-block-byline] [data-ask-byline]")).not.toBeNull();
+    expect(card.header.getByText("Answered")).toBeDefined();
+    expect(card.section.querySelectorAll("[data-ask-more]")).toHaveLength(1);
+    await card.user.click(await card.header.findByRole("button", { name: /^More for / }));
     const askCopy = { name: "Copy reference dispatch://CORE-1/ask/ask-1" };
-    expect(card.header.getByRole("button", askCopy)).toBeInTheDocument();
-    expect(within(card.section).getAllByRole("button", askCopy)).toHaveLength(1);
+    expect(card.header.getByRole("menuitem", askCopy)).toBeInTheDocument();
+    expect(within(card.section).getAllByRole("menuitem", askCopy)).toHaveLength(1);
     expect(
       card.footer.getByRole("button", {
         name: "Copy reference dispatch://CORE-1/comment/comment-11",
@@ -1037,7 +1126,7 @@ test("a hosted block whose ask has no recorded author says when it was asked, wi
   try {
     expect(card.footer.getByRole("article", { name: "Urgency: High" })).toBeDefined();
     const asked = await card.header.findByText("asked");
-    const meta = asked.closest("[data-ask-byline]");
+    const meta = asked.closest("[data-ask-block-byline] > [data-ask-byline]");
     if (meta === null) throw new Error("the block is missing its byline");
     expect(meta.querySelector("[data-ask-asker-name]")).toBeNull();
     await waitFor(() => expect(meta).toHaveTextContent("3 minutes ago"));
@@ -1085,16 +1174,20 @@ test("a resolved decision hosts the shared resolution record, with Write a reply
   const card = renderCard({ ask: resolved, node: askNode({ state: "resolved" }) });
   try {
     expect(card.section.querySelector("form")).toBeNull();
-    const record = card.footer.getByTestId("ask-ask-1");
-    const stateLine = record.querySelector("[data-ask-record-row]");
-    expect(record.querySelector("[data-ask-state]")).toHaveAttribute("data-ask-state", "resolved");
+    expect(card.header.getByText("Resolved")).toBeDefined();
+    expect(
+      card.section.querySelector("[data-ask-card-head] [data-ask-state='resolved']")
+    ).not.toBeNull();
+    const stateLine = card.footer.getByTestId("ask-ask-1").querySelector("[data-ask-record-row]");
     expect(stateLine).toHaveTextContent("Resolved by");
     await waitFor(() => expect(stateLine).toHaveTextContent("No longer needed."));
     expect(card.section.querySelectorAll("[data-ask-record-row]")).toHaveLength(1);
     expect(card.section.querySelectorAll("[data-ask-byline]")).toHaveLength(1);
+    expect(card.section.querySelector("[data-ask-block-byline] [data-ask-byline]")).not.toBeNull();
     expect(within(card.section).getAllByText("Should we ship?")).toHaveLength(1);
+    await card.user.click(await card.header.findByRole("button", { name: /^More for / }));
     expect(
-      card.header.getByRole("button", { name: "Copy reference dispatch://CORE-1/ask/ask-1" })
+      card.header.getByRole("menuitem", { name: "Copy reference dispatch://CORE-1/ask/ask-1" })
     ).toBeInTheDocument();
     expect(card.section.querySelectorAll('[aria-label^="Copy reference"]')).toHaveLength(1);
     expect(card.footer.getByRole("button", { name: "Write a reply" })).toBeInTheDocument();
@@ -1219,13 +1312,18 @@ test("a closed issue's resolved block shows its withdrawn row's record and no co
   try {
     expect(card.section.querySelector("form")).toBeNull();
     expect(card.footer.queryByRole("radio")).not.toBeInTheDocument();
-    expect(card.footer.getByTestId("ask-resolution-badge").textContent).toBe("Withdrawn");
+    expect(card.header.getByText("Resolved")).toBeDefined();
     // The daemon is an `AgentName`, its whole id in a link inside the sentence.
     expect(card.section).toHaveTextContent("Withdrawn when legion-daemon:CORE closed the issue");
     expect(card.section.textContent).not.toContain("Withdrawn by the close");
-    // The record names who asked and how it ended, so the header does not repeat either.
-    expect(card.header.queryByText("Resolved")).not.toBeInTheDocument();
-    expect(card.section.querySelector("[data-dispatch-ask-asked]")).toBeNull();
+    const provenance = card.section.querySelectorAll("[data-dispatch-ask-asked]");
+    expect(provenance).toHaveLength(1);
+    const question = card.section.querySelector("[data-proof-block-content]");
+    if (question === null) throw new Error("the resolved decision lost its question");
+    expect(
+      provenance[0].compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(card.footer.queryByTestId("ask-resolution-badge")).not.toBeInTheDocument();
     expect(getAsk).not.toHaveBeenCalled();
   } finally {
     card.unmount();

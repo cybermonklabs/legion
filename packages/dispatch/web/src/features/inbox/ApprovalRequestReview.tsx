@@ -1,4 +1,10 @@
-import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
+import {
+  hashKey,
+  type QueryClient,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { type ReactNode, useRef, useState } from "react";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
@@ -6,14 +12,23 @@ import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
+import { usePageWords, useTooltips } from "../../components/tooltips";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { primaryButtonDisabled, successText, textMutedOnCanvas } from "../../theme/classes";
+import {
+  pageStateText,
+  primaryButtonDisabled,
+  successText,
+  textMutedOnCanvas,
+} from "../../theme/classes";
 import {
   dangerText,
+  pageMutedText,
+  pageQuietText,
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { ApprovalChip } from "../doc/ApprovalChip";
 import {
   approvalDocuments,
   approvalRefusalRead,
@@ -146,6 +161,110 @@ export function RequestAwaits({ documents }: { documents: readonly RequestDocume
       {only ? <span className="sr-only">{` ${APPROVAL_REQUEST_WORDS.awaits_you}`}</span> : null}
     </span>
   );
+}
+
+const APPROVAL_ON_PAGE = {
+  approved: pageStateText.passed,
+  name: pageMutedText,
+  quiet: pageQuietText,
+} as const;
+
+/** The request's own documents, with the lead document's approval chip and actions. */
+function ApprovalState({
+  artifact,
+  ask,
+  documents,
+}: {
+  artifact: Artifact | undefined;
+  ask: Pick<Ask, "state">;
+  documents: readonly RequestDocument[];
+}): ReactNode {
+  const tooltips = useTooltips();
+  const page = usePageWords();
+  const readWhole = documents.every(({ state }) => state === "approved" || state === "awaiting");
+  const waiting = documents.some(({ state }) => state === "awaiting");
+  const showChip = documents.length <= 1 || (readWhole && !waiting);
+  const showActions =
+    artifact?.approval?.state === "stale" || (ask.state === "open" && readWhole && !waiting);
+  const chipState = showChip ? artifact?.approval?.state : undefined;
+  const quiet = tooltips ? textMutedOnCanvas : APPROVAL_ON_PAGE.quiet;
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1" data-approval-state="">
+      <div className="contents" data-request-state="">
+        {artifact === undefined ? null : !showChip ? (
+          waiting ? (
+            <RequestAwaits documents={documents} />
+          ) : null
+        ) : (
+          <div className="contents" {...page?.authorText}>
+            <ApprovalChip
+              artifact={artifact}
+              showActions={showActions}
+              showScope={false}
+              variant="header"
+            />
+          </div>
+        )}
+      </div>
+      <ul
+        aria-label={APPROVAL_REQUEST_WORDS.documents}
+        className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
+        hidden={artifact === undefined}
+      >
+        {documents.map(({ document, state }) => {
+          const sameAsChip =
+            state === "approved"
+              ? chipState === "approved" || chipState === "stale"
+              : state === "awaiting" && chipState === "awaiting";
+          return (
+            <li data-request-document={document.artifact_id} key={document.artifact_id}>
+              <span
+                className={`font-medium ${tooltips ? textSecondaryOnCanvas : APPROVAL_ON_PAGE.name}`}
+                {...page?.authorText}
+              >
+                {document.name}
+              </span>{" "}
+              <span className={quiet} {...page?.authorText}>
+                v{document.version}
+              </span>
+              {state === "pending" || state === "failed" || sameAsChip ? null : (
+                <span
+                  className={
+                    state === "approved"
+                      ? tooltips
+                        ? successText
+                        : APPROVAL_ON_PAGE.approved
+                      : quiet
+                  }
+                  {...page?.pageChrome}
+                >
+                  {` · ${state === "approved" ? APPROVAL_REQUEST_WORDS.approved : APPROVAL_REQUEST_WORDS.awaiting}`}
+                </span>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+/** Reads the request's documents once under their shared artifact keys for a card host. */
+export function useApprovalCardState(ask: Pick<Ask, "approval" | "kind" | "state"> | undefined): {
+  approvalAwaits: boolean;
+  approvalState: ReactNode;
+} {
+  const approval = ask?.kind === "approval" ? ask.approval : undefined;
+  const id = approvalDocuments(approval)[0]?.artifact_id;
+  const artifact = useQuery({ ...artifactQueryOptions(id ?? ""), enabled: id !== undefined }).data;
+  const documents = useRequestDocuments(approval, artifact !== undefined);
+  return {
+    approvalAwaits: !requestDocumentsApproved(documents),
+    approvalState:
+      approval === undefined || ask === undefined ? undefined : (
+        <ApprovalState artifact={artifact} ask={ask} documents={documents} />
+      ),
+  };
 }
 
 /** The press of Approve: the request at the revision the column drew, the surface and document

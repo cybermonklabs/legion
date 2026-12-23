@@ -1,20 +1,33 @@
 /** @stack real Priority controls and card writes reach the server and are read back. */
 import {
   answerAsk,
+  createAsk,
   createComment,
   createIssue,
   getAsk,
   patchIssue,
   requestApproval,
+  snoozeAsk,
   withOpenedAsk,
 } from "./api";
-import { keptRewrite, rewriteRule, seedProject, seedSurface } from "./ask-card";
-import { checkLiveDecision } from "./ask-card-head-fixes-layout";
-import { HEAD_WIDTHS, openCardHead, STUB_HEAD_SURFACES } from "./ask-card-head-surfaces";
+import { keptRewrite, OPTIONS, rewriteRule, seedProject, seedSurface } from "./ask-card";
+import { cardHeadDetailLiveChecks } from "./ask-card-head-fixes-detail";
+import { cardHeadLayoutChecks, checkLiveDecision } from "./ask-card-head-fixes-layout";
+import {
+  auditCardHead,
+  DOCUMENT_HEAD_SURFACES,
+  expectHeadKind,
+  expectHeadOrder,
+  HEAD_WIDTHS,
+  openCardHead,
+  STUB_HEAD_SURFACES,
+  seedCardHeads,
+} from "./ask-card-head-surfaces";
 import { setModelRules } from "./fake-model-helpers";
 import { drawer } from "./inbox-drawer";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { expect, type Locator, type Page, test } from "./test";
+import { type ApiRequests, expectNothingLater, watchLoad } from "./traffic";
 
 const widths = [1440, 1024, 390] as const;
 const agent = {
@@ -28,6 +41,25 @@ test("row 13: the Inbox decision draws the byline above the live editor's questi
   page,
 }, info) => checkLiveDecision(page, info));
 
+const layout = cardHeadLayoutChecks();
+test.describe("card head layout in documents", () => {
+  // Control: move priority to the right end of the issue line.
+  test("row 3: priority and urgency stand side by side in the margin and ask block @phone", ({
+    page,
+  }, info) => layout.documentPriority(page, info));
+  // Control: repeat the kind in the byline.
+  test("row 13: the document margin and ask block draw their kind once @phone", ({ page }, info) =>
+    layout.documentKinds(page, info));
+});
+
+const detail = cardHeadDetailLiveChecks();
+test("c-fixes 21: Answer and Change answer in Decisions write to Dispatch @phone", async ({
+  page,
+}) => {
+  test.slow();
+  await detail.writeDecisionAnswers(page);
+});
+
 async function inboxCard(page: Page, id: string, rowId = id): Promise<Locator> {
   await page.goto("/?assignee=everyone");
   await expect(page.locator(`[data-inbox-row="${rowId}"]`)).toBeVisible();
@@ -36,6 +68,136 @@ async function inboxCard(page: Page, id: string, rowId = id): Promise<Locator> {
   await expect(card).toBeVisible();
   return card;
 }
+
+/** Count each ask read, including each member of a reference-read batch. */
+function askHostReads(traffic: ApiRequests, ids: ReadonlySet<string>, listPath: string) {
+  const individual: string[] = [];
+  const batched: string[] = [];
+  const lists: string[] = [];
+  for (const { method, path } of traffic.requests) {
+    if (method !== "GET") continue;
+    const { pathname, searchParams } = new URL(path, "http://ask-card.test");
+    const batch = pathname === "/api/v1/reference-reads";
+    for (const read of batch ? searchParams.getAll("read") : [pathname]) {
+      const id = /^\/api\/v1\/asks\/([^/?]+)(?:\?|$)/.exec(read)?.[1];
+      if (id !== undefined && ids.has(id)) (batch ? batched : individual).push(id);
+    }
+    if (pathname === listPath && searchParams.get("state") === "all") {
+      lists.push(searchParams.get("thread") ?? "bare");
+    }
+  }
+  return { batched, individual, lists };
+}
+
+for (const surface of [
+  { name: "isolated hosts", width: 1024 },
+  { name: "desktop composition", width: 1440 },
+] as const) {
+  // SLOW(>=2s): measure complete loads of both Dashboards and Decisions, plus the desktop control.
+  test(`issue ask cards use their list without reading each ask: ${surface.name}`, async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    await seedProject();
+    const seed = await seedSurface("reading pane", { title: "One list for issue ask cards" });
+    const another = await createAsk(
+      seed.issueKey,
+      { question: "Another question for this issue", options: [...OPTIONS] },
+      agent
+    );
+    const ids = new Set([seed.askId, another.id]);
+    const listPath = `/api/v1/issues/${seed.issueKey}/asks`;
+    const traffic = await watchLoad(page);
+    await page.setViewportSize({ width: surface.width, height: 900 });
+    const margin = page.getByTestId("margin-sheet");
+    // Activity has the same review margin but no ask cards of its own.
+    await page.goto(`/issues/${seed.issueKey}/activity`);
+    if (surface.width === 1024) {
+      const openMargin = margin.getByRole("button", { name: /^Open review panel/ });
+      await expectNothingLater(page, traffic, () => expect(openMargin).toBeVisible());
+      const closed = askHostReads(traffic, ids, listPath);
+      expect(closed.individual, "the closed review sheet sends no individual ask read").toEqual([]);
+      expect(closed.batched, "the closed review sheet sends no batched ask read").toEqual([]);
+      await openMargin.press("Enter");
+      await expect(margin).toHaveAttribute("data-expanded", "true");
+    }
+    await expectNothingLater(page, traffic, async () => {
+      for (const id of ids) {
+        const card = margin.locator(`[data-ask-card="${id}"]`);
+        await expect(card).toBeVisible();
+        await card.scrollIntoViewIfNeeded();
+      }
+    });
+    const control = askHostReads(traffic, ids, listPath);
+    expect(control.individual, "the companion margin batches its ask reads").toEqual([]);
+    expect([...control.batched].sort(), "the open margin must exercise both asks").toEqual(
+      [...ids].sort()
+    );
+    expect(control.lists).not.toContain("1");
+    const marginMembers = control.batched;
+
+    for (const route of ["dashboard", "dashboard?issue_page=new", "decisions?issue_page=new"]) {
+      const dashboard = route.startsWith("dashboard");
+      const composed = surface.width === 1440 && route === "dashboard";
+      traffic.reset();
+      await page.goto(`/issues/${seed.issueKey}/${route}`);
+      await expectNothingLater(page, traffic, async () => {
+        for (const id of ids) {
+          const host = dashboard
+            ? page.getByTestId(`dashboard-item-question-${id}`)
+            : page.locator(`[data-row-ask-card="${id}"]`);
+          const card = host.locator(`[data-ask-card="${id}"]`);
+          await expect(card, route).toBeVisible();
+          await card.scrollIntoViewIfNeeded();
+          await expect(card.getByRole("button", { name: /^Snooze / })).toBeEnabled();
+          if (composed) await expect(margin.locator(`[data-ask-card="${id}"]`)).toBeVisible();
+        }
+      });
+      const reads = askHostReads(traffic, ids, listPath);
+      expect(reads.individual, route).toEqual([]);
+      if (composed) {
+        // The Dashboard's aggregate may reach the shared thread cache before the margin asks.
+        // Permit fewer members than the control, but no extra member or duplicate for either ID.
+        expect(new Set(reads.batched).size, route).toBe(reads.batched.length);
+        expect(
+          reads.batched.filter((id) => !marginMembers.includes(id)),
+          route
+        ).toEqual([]);
+      } else {
+        expect(reads.batched, route).toEqual([]);
+      }
+      expect(
+        reads.lists.filter((shape) => shape === "1"),
+        route
+      ).toEqual(["1"]);
+      if (dashboard) expect(reads.lists, route).toContain("bare");
+    }
+  });
+}
+
+test("issue thread lists show the viewer's saved snooze", async ({ page }) => {
+  await seedProject();
+  const seed = await seedSurface("reading pane", { title: "A saved snooze on an issue thread" });
+  await snoozeAsk(seed.askId, "9999-12-31T00:00:00Z", { login: "alice" });
+  const individual: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (request.method() === "GET" && pathname === `/api/v1/asks/${seed.askId}`) {
+      individual.push(pathname);
+    }
+  });
+  for (const surface of ["conversation", "threads"] as const) {
+    const card = await openCardHead(
+      page,
+      { block: seed, margin: seed, question: seed },
+      surface,
+      1440
+    );
+    await expect(card.locator("[data-ask-snoozed]")).toHaveText("Snoozed until you clear it");
+    await expect(card.getByRole("button", { name: /^Un-snooze / })).toBeEnabled();
+    expect(individual, surface).toEqual([]);
+  }
+});
 
 async function position(part: Locator): Promise<number> {
   await expect(part).toBeVisible();
@@ -87,8 +249,15 @@ test("priority shows and is pressable on every card @phone", async ({ page }) =>
     await page.setViewportSize({ width, height: 900 });
     for (const item of [
       { id: question.askId, key: question.issueKey, kind: "question", where: "inbox" },
+      { id: decision.askId, key: decision.issueKey, kind: "decision", where: "block" },
       { id: decision.askId, key: decision.issueKey, kind: "decision", where: "inbox" },
       { id: approval.ask.id, key: approvalIssue.key, kind: "approval", where: "inbox" },
+      {
+        id: answered.askId,
+        key: answered.issueKey,
+        kind: "answered decision on a done P0 issue",
+        where: "thread",
+      },
       {
         id: answered.askId,
         key: answered.issueKey,
@@ -97,11 +266,22 @@ test("priority shows and is pressable on every card @phone", async ({ page }) =>
       },
       { id: thread.askId, key: thread.issueKey, kind: "reply thread", where: "reply" },
     ] as const) {
-      const frame = await inboxCard(
-        page,
-        item.id,
-        item.where === "reply" ? `reply:${item.id}` : item.id
-      );
+      let frame: Locator;
+      if (item.where === "inbox" || item.where === "reply") {
+        frame = await inboxCard(
+          page,
+          item.id,
+          item.where === "reply" ? `reply:${item.id}` : item.id
+        );
+      } else {
+        const path = item.where === "block" ? "spec" : `threads/${item.id}?issue_page=new`;
+        await page.goto(`/issues/${item.key}/${path}`);
+        frame = page.locator(`[data-ask-card="${item.id}"]`).filter({ visible: true }).first();
+        await expect(frame, `${item.kind} at ${width}: card`).toBeVisible();
+        if (item.where === "block") {
+          frame = page.locator('[data-proof-block-type="ask"]').filter({ has: frame }).first();
+        }
+      }
       const priority = frame.locator("[data-ask-head-priority] button").first();
       await expect(priority, `${item.kind} at ${width}: priority`).toBeVisible();
       await expect(priority, `${item.kind} at ${width}: priority is available`).not.toHaveAttribute(
@@ -122,7 +302,7 @@ test("priority shows and is pressable on every card @phone", async ({ page }) =>
 });
 
 // SLOW(>=2s): each case exercises a failed and a successful rewrite and a refused answer.
-for (const surface of STUB_HEAD_SURFACES) {
+for (const surface of [...STUB_HEAD_SURFACES, ...DOCUMENT_HEAD_SURFACES]) {
   for (const width of HEAD_WIDTHS) {
     test(`card states keep the question and first control in place on ${surface} at ${width} @phone`, async ({
       page,
@@ -220,3 +400,28 @@ for (const surface of STUB_HEAD_SURFACES) {
     });
   }
 }
+
+// SLOW(>=2s): the editor's live socket is needed by the two document hosts.
+test("document card heads keep their order and kind at each width @phone", async ({ page }) => {
+  test.setTimeout(300_000);
+  const scene = await seedCardHeads();
+  for (const width of HEAD_WIDTHS) {
+    for (const surface of DOCUMENT_HEAD_SURFACES) {
+      const frame = await openCardHead(page, scene, surface, width);
+      await expectHeadOrder(frame, scene, surface, width);
+      await expectHeadKind(frame, surface, width);
+    }
+  }
+});
+
+// SLOW(>=2s): the editor's live socket is needed by the two document hosts.
+test("document card heads pass the design audits @phone", async ({ page }) => {
+  test.setTimeout(300_000);
+  const scene = await seedCardHeads();
+  for (const width of HEAD_WIDTHS) {
+    for (const surface of DOCUMENT_HEAD_SURFACES) {
+      const frame = await openCardHead(page, scene, surface, width);
+      await auditCardHead(page, frame, surface, width);
+    }
+  }
+});
