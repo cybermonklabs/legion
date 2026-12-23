@@ -24,6 +24,7 @@ bun_script_test(
     name = "typecheck",
     size = "small",
     data = [
+        "src/deadline.test.ts",
         ":srcs",
         "//packages/test-fixtures/sleep-rule:check-package.ts",
         "//packages/test-fixtures/sleep-rule:check-policy.ts",

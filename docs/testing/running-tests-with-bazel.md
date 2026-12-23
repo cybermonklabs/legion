@@ -148,13 +148,14 @@ A `testwait` wait in that work (`InMain`, and the connects `storetest` bounds by
 
 ## What a Bun test's waits end by under Bazel
 
-`bazel/bun/runner.sh` exports `LEGION_BUN_BUDGET_END_MS`, the end of the test's budget in epoch milliseconds: the end of the test's Bazel timeout less a margin of 5 s, or an earlier end already set (`deadline.sh`'s `LEGION_DEADLINE_END`, or an outer runner's).
-An earlier end that is not whole digits fails the test with exit 2 and a line that names the variable and its value: only this repository's scripts write either.
+`bazel/bun/runner.sh` exports `LEGION_BUN_BUDGET_END_MS`, the end of the test's budget in epoch milliseconds: the end of the test's Bazel timeout less a margin of 5 s, or `deadline.sh`'s `LEGION_DEADLINE_END` where that is earlier.
+A `TEST_TIMEOUT` or `LEGION_DEADLINE_END` that is not whole digits fails the test with exit 2 and a line that names the variable and its value: only Bazel and `deadline.sh` write them.
 The end of the timeout is `LEGION_TEST_END`, epoch seconds that `bazel/sh/test-path.sh` (`.bazelrc`'s `--run_under`, the first process of every test) exports where no value is set yet: its start plus Bazel's own `TEST_TIMEOUT`, which rules_itest's svcinit later lowers for a service test by the seconds its servers took to start.
 Where that value is empty or not whole seconds, the runner counts `TEST_TIMEOUT` from its own start, before its copy, its install and `$BUN_RUNNER_BEFORE`.
 It exports the end once, so `bun test`, a script's `bun test` and each `--parallel` worker read one moment.
 Each wait of `@legion/test-fixtures/wait`, and `turnsUntil`, ends at the earlier of that end and its row's guard less the guard's margin, and its failure names which of the two it was ([A Bun test waits for its fact, and its command sets its one guard](a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard.md)).
 Bazel's TERM at `TEST_TIMEOUT` ends a run as a `TIMEOUT` that names no wait, and a small target has 60 s under CI's `--test_timeout=60,300,900,4200`, much less than a guard of several minutes.
+The removal of a temporary directory (`@legion/test-fixtures/temporary-directories`), which runs in a hook of no limit, is killed at that end too, and its hook fails naming the directories.
 A wait that does not go through `@legion/test-fixtures/deadline` (an `await` of its own, a timer) reads none of it.
 
 ## Tests that start containers

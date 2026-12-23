@@ -2,7 +2,7 @@
 
 - Under real timers, wait for a fact through `@legion/test-fixtures/wait` (`until`, `settled`), and give the wait no duration.
   Each wait ends at its row's deadline: the newest mark of the row-deadline preload plus the command's `--timeout`, less a margin, so that the wait's own failure prints before Bun's timeout ends the row (`packages/test-fixtures/src/wait.ts`).
-  Under Bazel a wait ends instead at the end of the test's budget where that comes first: `bazel/bun/runner.sh` exports it once as `LEGION_BUN_BUDGET_END_MS`, the end of the test's Bazel timeout less a margin, so that the wait's own failure and Bun's report come before Bazel's TERM, after which the run is a `TIMEOUT` that names no wait, and the failure says which of the two ends it was ([What a Bun test's waits end by under Bazel](running-tests-with-bazel.md#what-a-bun-tests-waits-end-by-under-bazel)).
+  Under Bazel a wait ends at the end of the test's Bazel budget instead where that comes first, and its failure says which end it was ([What a Bun test's waits end by under Bazel](running-tests-with-bazel.md#what-a-bun-tests-waits-end-by-under-bazel)).
   A probe that throws ends the wait at once, so a probe that reads a report which makes its fact impossible throws.
   `until` and `settled` refuse to start under `jest.useFakeTimers()`, because those timers hold `performance.now()` and every timer still until the test advances them (`packages/test-fixtures/src/wait.ts`).
   In a Dispatch `web/src` test, a Testing Library `waitFor` or `findBy*` query that sets no `timeout` of its own is this path too, because `packages/dispatch/web/src/__tests__/setup.ts` takes its budget from `timeLeft()`; a Testing Library wait under fake timers is not.

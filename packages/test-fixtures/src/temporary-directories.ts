@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { budgetBound } from "./deadline";
 import { onHookClock, spawnWithinAsync } from "./row-clock";
 
 /** What {@link temporaryDirectories} takes. */
@@ -45,8 +46,9 @@ export type TemporaryDirectoryMaker = (suffix?: string) => string;
  * (`remove-trees.ts`) through spawnWithinAsync, on a clock of its own at the limit the running
  * file states (`onHookClock` of `row-clock.ts`): a removal that ends passes however slow the disk,
  * and one that never ends is killed within the file's limit and fails its hook naming the
- * directories it was removing. A file that states no limit gives the removal no clock: in CI a
- * removal there that never ends is stopped by the job's own timeout, and its folder is not named.
+ * directories it was removing. Under Bazel it is also killed at the end of the test's budget
+ * (`./deadline`'s budgetBound), so a file that states no limit still fails naming its folder
+ * before Bazel's TERM; outside Bazel such a file gives the removal no bound at all.
  * The hook awaits the process, so a removal waiting on a loaded disk holds the hook alone, never
  * the process's event loop.
  *
@@ -193,18 +195,20 @@ function nameTemplate(prefix: string, suffix: string | undefined): string {
 /**
  * Removes every directory of `directories` in a process of its own (`remove-trees.ts`, which
  * removes them newest first, attempts each one even when another refuses, and reports the
- * refusals together), on the hook's own clock (NO_HOOK_LIMIT says why). Its working directory is
- * this package's, whatever the caller's is: bun reads a `bunfig.toml` from the directory it
- * starts in, and a test's own could preload something into the removal.
+ * refusals together), on the hook's own clock (NO_HOOK_LIMIT says why), and under Bazel within the
+ * test's budget. Its working directory is this package's, whatever the caller's is: bun reads a
+ * `bunfig.toml` from the directory it starts in, and a test's own could preload something into the
+ * removal.
  */
 async function removeEvery(directories: readonly string[]): Promise<void> {
   if (directories.length === 0) return;
+  const bound = budgetBound();
+  const part = `the removal of ${directories.join(", ")}`;
   const removal = await onHookClock(() =>
     spawnWithinAsync(
-      {
-        part: `the removal of ${directories.join(", ")}`,
-        boundMs: Number.POSITIVE_INFINITY,
-      },
+      bound === undefined
+        ? { part, boundMs: Number.POSITIVE_INFINITY }
+        : { part: `${part}, ${bound.source},`, boundMs: bound.leftMs },
       [process.execPath, REMOVAL_SCRIPT, ...directories],
       { cwd: import.meta.dir }
     )

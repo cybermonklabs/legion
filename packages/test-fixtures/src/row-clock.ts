@@ -5,7 +5,7 @@ import { useRowGuard } from "./deadline";
 /**
  * One thing a row or a hook waits for: what it is, and the bound it must end within, in
  * milliseconds. A part with no bound of its own takes `Number.POSITIVE_INFINITY`: then only the
- * clock it runs on stops it (temporary-directories.ts's removal is one).
+ * clock it runs on stops it (temporary-directories.ts's removal outside Bazel is one).
  */
 export interface Wait {
   readonly part: string;

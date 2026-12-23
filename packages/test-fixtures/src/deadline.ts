@@ -136,13 +136,10 @@ export function useRowGuard(ms: number): void {
     throw new Error(`useRowGuard needs whole milliseconds above zero, not ${JSON.stringify(ms)}`);
   }
   rowGuardMs = ms;
-  // Re-arm the mark's alarm (the fake-clock path of `realTimeDeadline`) at the new guard; the
-  // real-time `deadlineFor` reads the row guard live at each wait.
-  if (newestMark !== undefined) {
-    if (markAlarm !== undefined) Atomics.notify(markAlarm.cell, 0);
-    const { at } = deadlineFor(newestMark, "the row-deadline preload");
-    markAlarm = Number.isFinite(at) ? alarmAfter(at - performance.now()) : undefined;
-  }
+  // deadlineFor reads the row guard live at each wait; the fake-clock path reads the mark's alarm.
+  // Set under the fake clock, this alarm counts from the fake clock's reading, which is why
+  // realTimeDeadline also races the budget's alarm, which was armed in real time.
+  if (newestMark !== undefined) armGuardAlarm(performance.now());
 }
 
 /**
@@ -213,63 +210,77 @@ function alarmAfter(ms: number): Alarm {
   return alarm;
 }
 
+/** The guard's end of the newest mark, in real time: the fake-clock path's alarm for the guard. */
 let markAlarm: Alarm | undefined;
+
+/** `raw`, the value of `name`, as an epoch-milliseconds moment; anything but whole digits throws. */
+function epochMs(name: string, raw: string): Date {
+  const moment = new Date(Number(raw));
+  if (!/^[0-9]+$/.test(raw) || Number.isNaN(moment.getTime())) {
+    throw new Error(`${name} is ${JSON.stringify(raw)}, not epoch milliseconds`);
+  }
+  return moment;
+}
 
 /** The Bazel test run's budget, as this process read it from `BUDGET_VARIABLE`. */
 interface Budget {
-  /** The variable's value: a read of another value (a test's) arms an alarm of its own. */
-  readonly raw: string;
   /** The end on `performance.now()`'s clock. */
   readonly at: number;
   readonly source: string;
   readonly alarm: Alarm;
 }
 
-let budget: Budget | undefined;
-
 /**
- * The Bazel test run's budget, or undefined where `BUDGET_VARIABLE` is unset (outside Bazel). Its
- * alarm is armed when a value is first read, which for the runner's value is this module's load:
- * no row holds the fake clock yet, which would hold `performance.now()` too.
+ * The Bazel test run's budget, or undefined where `BUDGET_VARIABLE` is unset (outside Bazel). It
+ * is read once, at this module's load, so its alarm is armed in real time: no row holds the fake
+ * clock yet, which would hold `performance.now()` too.
  */
-function bazelBudget(): Budget | undefined {
+const budget: Budget | undefined = (() => {
   const raw = process.env[BUDGET_VARIABLE];
   if (raw === undefined || raw === "") return undefined;
-  if (budget?.raw === raw) return budget;
-  const end = new Date(Number(raw));
-  if (!/^[0-9]+$/.test(raw) || Number.isNaN(end.getTime())) {
-    throw new Error(`${BUDGET_VARIABLE} is ${JSON.stringify(raw)}, not epoch milliseconds`);
-  }
+  const end = epochMs(BUDGET_VARIABLE, raw);
   const at = end.getTime() - performance.timeOrigin;
-  budget = {
-    raw,
+  return {
     at,
     source:
       `at the end of the Bazel test's budget, ${end.toISOString()} ` +
       `(${BUDGET_VARIABLE}, which bazel/bun/runner.sh exports)`,
     alarm: alarmAfter(at - performance.now()),
   };
-  return budget;
-}
+})();
 
-bazelBudget();
+/**
+ * The bound of a wait of this package's that no row's guard holds (`./temporary-directories`'
+ * removal, which runs in hooks of no limit): the milliseconds left before the end of the Bazel
+ * test's budget, and its words; undefined outside Bazel, where nothing bounds such a wait.
+ */
+export function budgetBound(): { readonly leftMs: number; readonly source: string } | undefined {
+  if (budget === undefined) return undefined;
+  return { leftMs: Math.floor(budget.at - performance.now()), source: budget.source };
+}
 
 export function markRow(): void {
   rowGuardMs = undefined;
   newestMark = performance.now();
+  armGuardAlarm(newestMark);
+}
+
+/** Arms the mark's alarm at the row's guard's end, `now` being the clock's reading at the call. */
+function armGuardAlarm(now: number): void {
+  runner ??= runnerFrom(ownCommandLine(), declaredGuardMs);
   if (markAlarm !== undefined) Atomics.notify(markAlarm.cell, 0);
-  const { at } = deadlineFor(newestMark, "the row-deadline preload");
-  markAlarm = Number.isFinite(at) ? alarmAfter(at - newestMark) : undefined;
+  const { at } = guardDeadline(newestMark ?? now, runner.guardMs);
+  markAlarm = Number.isFinite(at) ? alarmAfter(at - now) : undefined;
 }
 
 /**
  * The row's deadline as a wait under Bun's fake clock reads it (`./fake-clock`'s `turnsUntil`):
  * whether it has passed in real time, a promise that resolves when it does, and the words a
- * failure says that with. It is the newest mark's deadline, which the mark armed in real time when
- * it was taken, before the row's fake clock stood still. With no mark the guard counts from the
- * call, and the Bazel budget's own alarm, armed in real time at this module's load, ends the wait
- * if it passes first; the words name the alarm that passed first. Under `bun test --timeout 0`
- * outside Bazel it never passes. Outside `bun test` no fake clock runs, so it throws.
+ * failure says that with. It races two real-time alarms: the guard's, which the newest mark armed
+ * when it was taken, before the row's fake clock stood still, or with no mark one armed at the
+ * call; and the Bazel budget's, armed at this module's load. The words name the alarm that passed
+ * first. Under `bun test --timeout 0` outside Bazel it never passes. Outside `bun test` no fake
+ * clock runs, so it throws.
  */
 export function realTimeDeadline(caller: string): {
   readonly passed: () => boolean;
@@ -280,36 +291,32 @@ export function realTimeDeadline(caller: string): {
   if (!runner.inBunTest) {
     throw new Error(`${caller} waits on Bun's fake clock, which only \`bun test\` runs`);
   }
-  const never = new Promise<void>(() => undefined);
-  if (newestMark !== undefined) {
-    const { at, source } = deadlineFor(newestMark, caller);
-    if (!Number.isFinite(at)) return { passed: () => false, reached: never, source };
-    const alarm = markAlarm;
-    return { passed: () => alarm?.passed === true, reached: alarm?.reached ?? never, source };
+  const guarded = guardDeadline(newestMark ?? 0, runner.guardMs);
+  const guardAlarm =
+    newestMark !== undefined
+      ? markAlarm
+      : Number.isFinite(guarded.at)
+        ? alarmAfter(guarded.at)
+        : undefined;
+  const ends: { readonly alarm: Alarm; readonly source: string }[] = [];
+  if (guardAlarm !== undefined) ends.push({ alarm: guardAlarm, source: guarded.source });
+  if (budget !== undefined) {
+    ends.push({ alarm: budget.alarm, source: budgetDeadline(budget, guarded, 0).source });
   }
-  const guarded = guardDeadline(0, runner.guardMs);
-  const guardAlarm = Number.isFinite(guarded.at) ? alarmAfter(guarded.at) : undefined;
-  const bound = bazelBudget();
-  if (bound === undefined) {
-    return {
-      passed: () => guardAlarm?.passed === true,
-      reached: guardAlarm?.reached ?? never,
-      source: guarded.source,
-    };
-  }
-  const budgetSource = budgetDeadline(bound, guarded, 0).source;
   let first: string | undefined;
-  void bound.alarm.reached.then(() => {
-    first ??= budgetSource;
-  });
-  void guardAlarm?.reached.then(() => {
-    first ??= guarded.source;
-  });
+  for (const end of ends) {
+    void end.alarm.reached.then(() => {
+      first ??= end.source;
+    });
+  }
   return {
-    passed: () => bound.alarm.passed || guardAlarm?.passed === true,
-    reached: Promise.race([bound.alarm.reached, guardAlarm?.reached ?? never]),
+    passed: () => ends.some((end) => end.alarm.passed),
+    reached:
+      ends.length === 0
+        ? new Promise<void>(() => undefined)
+        : Promise.race(ends.map((end) => end.alarm.reached)),
     get source() {
-      return first ?? (bound.alarm.passed ? budgetSource : guarded.source);
+      return first ?? ends.find((end) => end.alarm.passed)?.source ?? guarded.source;
     },
   };
 }
@@ -372,9 +379,8 @@ export function deadlineFor(start: number, caller: string): Deadline {
   runner ??= runnerFrom(ownCommandLine(), declaredGuardMs);
   if (runner.inBunTest) {
     const guarded = guardDeadline(start, runner.guardMs);
-    const bound = bazelBudget();
-    if (bound === undefined || bound.at >= guarded.at) return guarded;
-    return budgetDeadline(bound, guarded, start);
+    if (budget === undefined || budget.at >= guarded.at) return guarded;
+    return budgetDeadline(budget, guarded, start);
   }
   const proof = process.env["LEGION_PROOF_DEADLINE_MS"];
   if (proof === undefined || proof === "") {
@@ -384,10 +390,7 @@ export function deadlineFor(start: number, caller: string): Deadline {
         "drivers) is not set"
     );
   }
-  const deadline = new Date(Number(proof));
-  if (Number.isNaN(deadline.getTime())) {
-    throw new Error(`LEGION_PROOF_DEADLINE_MS is ${JSON.stringify(proof)}, not epoch milliseconds`);
-  }
+  const deadline = epochMs("LEGION_PROOF_DEADLINE_MS", proof);
   const at = deadline.getTime() - performance.timeOrigin;
   return {
     at,

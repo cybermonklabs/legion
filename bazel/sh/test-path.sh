@@ -4,9 +4,11 @@ set -euo pipefail
 # The end of the test's Bazel timeout, which bazel/bun/runner.sh ends its budget by: this is the
 # first process of every test, where TEST_TIMEOUT is still Bazel's own, before rules_itest's svcinit
 # lowers it by the time a service test's servers took to start. Whole seconds, as macOS's date has
-# no %N; a value already set, even empty, is kept, so the first process into the environment sets it.
+# no %N, from bash 5's EPOCHSECONDS or else the date of the system's own PATH (`command -p`), since
+# the caller's PATH, which may hold mise shims, is filtered only below; a value already set, even
+# empty, is kept, so the first process into the environment sets it.
 if [ -z "${LEGION_TEST_END+set}" ] && [[ ${TEST_TIMEOUT:-} =~ ^[0-9]+$ ]]; then
-  LEGION_TEST_END=$(($(date +%s) + 10#$TEST_TIMEOUT))
+  LEGION_TEST_END=$((${EPOCHSECONDS:-$(command -p date +%s)} + 10#$TEST_TIMEOUT))
   export LEGION_TEST_END
 fi
 

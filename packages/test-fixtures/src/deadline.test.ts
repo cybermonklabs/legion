@@ -1,117 +1,154 @@
-import { expect, jest, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { deadlineFor, realTimeDeadline, useRowGuard } from "./deadline";
-import { turnsUntil } from "./fake-clock";
 import { temporaryDirectories } from "./temporary-directories";
+import { settled } from "./wait";
+
+// Each row runs a `bun test` of its own over test files it writes, with LEGION_BUN_BUDGET_END_MS
+// set as the row needs: ./deadline reads the budget once, when it loads. Each file writes what it
+// read to `<name>.json` beside itself.
 
 const BUDGET = "LEGION_BUN_BUDGET_END_MS";
-const DEADLINE = join(import.meta.dir, "deadline.ts");
+const NAMED_BUDGET = `(${BUDGET}, which bazel/bun/runner.sh exports)`;
+const DEADLINE = JSON.stringify(join(import.meta.dir, "deadline.ts"));
+const WAIT = JSON.stringify(join(import.meta.dir, "wait.ts"));
+const TEMPORARY = JSON.stringify(join(import.meta.dir, "temporary-directories.ts"));
+const PRELOAD = ["--preload", join(import.meta.dir, "row-deadline.ts")];
 
 const makeDirectory = temporaryDirectories("test-fixtures-deadline");
 
-/** Runs body with BUDGET at end (unset for undefined), and puts back the value the run had. */
-async function withBudget<T>(end: number | undefined, body: () => T | Promise<T>): Promise<T> {
-  const runs = process.env[BUDGET];
-  if (end === undefined) delete process.env[BUDGET];
-  else process.env[BUDGET] = String(end);
-  try {
-    return await body();
-  } finally {
-    if (runs === undefined) delete process.env[BUDGET];
-    else process.env[BUDGET] = runs;
-  }
+interface ChildRun {
+  readonly exitCode: number | null;
+  readonly output: string;
+  readonly read: (name: string) => Record<string, unknown>;
 }
 
 /**
- * Runs `bun test <args> <files>` over the given test files, each written to a fresh directory
- * with its body, with BUDGET at end; each file writes `<name>.json` beside itself, which this
- * answers by name.
+ * `bun test <args> <files>` over the given test files, written to a fresh directory, in this
+ * process's environment with `env` laid over it (undefined unsets a variable).
  */
-function childRun(
+async function childRun(
   files: Readonly<Record<string, string>>,
   args: readonly string[],
-  end: number
-): Record<string, Record<string, unknown>> {
+  env: Readonly<Record<string, string | undefined>>
+): Promise<ChildRun> {
   const directory = makeDirectory();
   const paths = Object.entries(files).map(([name, body]) => {
     const path = join(directory, `${name}.test.ts`);
     writeFileSync(path, body);
     return path;
   });
-  const run = Bun.spawnSync([process.execPath, "test", ...args, ...paths], {
+  const environment: Record<string, string | undefined> = { ...process.env, TMPDIR: directory };
+  for (const [name, value] of Object.entries(env)) {
+    if (value === undefined) delete environment[name];
+    else environment[name] = value;
+  }
+  const child = Bun.spawn([process.execPath, "test", ...args, ...paths], {
     cwd: directory,
-    env: { ...process.env, [BUDGET]: String(end) },
+    env: environment,
     stdout: "pipe",
     stderr: "pipe",
   });
-  const output = `${run.stdout.toString()}${run.stderr.toString()}`;
-  expect({ exitCode: run.exitCode, output }).toMatchObject({ exitCode: 0 });
-  return Object.fromEntries(
-    Object.keys(files).map((name) => [
-      name,
-      JSON.parse(readFileSync(join(directory, `${name}.json`), "utf8")) as Record<string, unknown>,
-    ])
-  );
+  try {
+    const [exitCode, stdout, stderr] = await settled(
+      "the child bun test",
+      Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ])
+    );
+    return {
+      exitCode,
+      output: `${stdout}${stderr}`,
+      read: (name) =>
+        JSON.parse(readFileSync(join(directory, `${name}.json`), "utf8")) as Record<
+          string,
+          unknown
+        >,
+    };
+  } finally {
+    child.kill("SIGKILL");
+  }
 }
+
+/** A child test file whose one row writes the deadline a wait starting now would end by. */
+const READS_DEADLINE = `import { test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { deadlineFor } from ${DEADLINE};
+test("the deadline a wait ends by", () => {
+  const deadline = deadlineFor(performance.now(), "a wait");
+  writeFileSync(
+    import.meta.path.replace(/\\.test\\.ts$/, ".json"),
+    JSON.stringify({ end: deadline.at + performance.timeOrigin, left: deadline.left, source: deadline.source })
+  );
+});
+`;
 
 test("a wait ends at the end of Bazel's budget when that comes before its row's guard", async () => {
   const end = Date.now() + 20_000;
-  await withBudget(end, () => {
-    useRowGuard(100_000);
-    const start = performance.now();
-    const deadline = deadlineFor(start, "a wait");
-    expect(deadline.at).toBe(end - performance.timeOrigin);
-    expect(deadline.left).toBe(deadline.at - start);
-    expect(deadline.source).toBe(
-      `at the end of the Bazel test's budget, ${new Date(end).toISOString()} ` +
-        `(${BUDGET}, which bazel/bun/runner.sh exports), ` +
-        "before the row's guard of 100000 ms (useRowGuard) less its margin of 5000 ms"
-    );
+  const run = await childRun({ wait: READS_DEADLINE }, [...PRELOAD, "--timeout", "100000"], {
+    [BUDGET]: String(end),
   });
+  expect(run).toMatchObject({ exitCode: 0 });
+  const read = run.read("wait");
+  expect(Math.abs(Number(read["end"]) - end)).toBeLessThan(1);
+  expect(read["source"]).toStartWith("at the end of the Bazel test's budget");
+  expect(read["source"]).toContain(NAMED_BUDGET);
 });
 
 test("a wait ends by its row's guard when that comes before the end of Bazel's budget", async () => {
-  await withBudget(Date.now() + 100_000, () => {
-    useRowGuard(20_000);
-    const deadline = deadlineFor(performance.now(), "a wait");
-    expect(deadline.source).toStartWith("1000 ms before the row's guard of 20000 ms (useRowGuard)");
-    expect(deadline.left).toBeLessThanOrEqual(19_000);
+  const run = await childRun({ wait: READS_DEADLINE }, [...PRELOAD, "--timeout", "20000"], {
+    [BUDGET]: String(Date.now() + 100_000),
   });
+  expect(run).toMatchObject({ exitCode: 0 });
+  expect(run.read("wait")["source"]).toStartWith("1000 ms before the row's guard of 20000 ms");
 });
 
 test("with no end of Bazel's budget set, a wait's deadline is its row's guard's alone", async () => {
-  await withBudget(undefined, () => {
-    useRowGuard(3_600_000);
-    const deadline = deadlineFor(performance.now(), "a wait");
-    expect(deadline.source).toStartWith(
-      "180000 ms before the row's guard of 3600000 ms (useRowGuard)"
-    );
-    expect(deadline.left).toBeGreaterThan(3_000_000);
+  const run = await childRun({ wait: READS_DEADLINE }, [...PRELOAD, "--timeout", "3600000"], {
+    [BUDGET]: undefined,
   });
+  expect(run).toMatchObject({ exitCode: 0 });
+  const read = run.read("wait");
+  expect(read["source"]).toStartWith("180000 ms before the row's guard of 3600000 ms");
+  expect(Number(read["left"])).toBeGreaterThan(3_000_000);
 });
 
-test("on the fake clock, the row's real-time deadline passes at the end of Bazel's budget", async () => {
-  await withBudget(Date.now() + 200, async () => {
-    // The guard ends a second after the row's mark, well after the budget's 200 ms.
-    useRowGuard(2_000);
-    jest.useFakeTimers();
-    try {
-      const deadline = realTimeDeadline("a wait on the fake clock");
-      await turnsUntil("the row's real-time deadline to pass", () => deadline.passed());
-      expect(deadline.source).toContain(`(${BUDGET}, which bazel/bun/runner.sh exports)`);
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-});
-
-test("with no mark, the real-time deadline names the one of Bazel's budget and the guard that passed first", () => {
-  // No preload, so no mark: the guard counts from the call, and the budget's alarm is the one this
-  // module armed at its load.
+test("a guard set on the fake clock does not move the row's real-time deadline past Bazel's budget", async () => {
+  // The fake clock reads from 0, so a guard set on it counts from 0 rather than from the four
+  // seconds this process has run; the budget's alarm, armed in real time, still ends the wait.
   const body = `import { jest, test } from "bun:test";
 import { writeFileSync } from "node:fs";
-import { realTimeDeadline } from ${JSON.stringify(DEADLINE)};
+import { realTimeDeadline, useRowGuard } from ${DEADLINE};
+import { until } from ${WAIT};
+test("the real-time deadline", async () => {
+  await until("four seconds of this process's clock", () => performance.now() > 4_000);
+  jest.useFakeTimers();
+  useRowGuard(100_000);
+  const deadline = realTimeDeadline("a wait on the fake clock");
+  await deadline.reached;
+  jest.useRealTimers();
+  writeFileSync(
+    import.meta.path.replace(/\\.test\\.ts$/, ".json"),
+    JSON.stringify({ late: Date.now() - Number(process.env.${BUDGET}), source: deadline.source })
+  );
+}, 600_000);
+`;
+  const run = await childRun({ wait: body }, [...PRELOAD, "--timeout", "600000"], {
+    [BUDGET]: String(Date.now() + 4_600),
+  });
+  expect(run).toMatchObject({ exitCode: 0 });
+  const read = run.read("wait");
+  expect(Number(read["late"])).toBeLessThan(1_000);
+  expect(read["source"]).toContain(NAMED_BUDGET);
+});
+
+test("with no mark, the real-time deadline names the one of Bazel's budget and the guard that passed first", async () => {
+  // No preload, so no mark: the guard counts from the call.
+  const body = `import { jest, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { realTimeDeadline } from ${DEADLINE};
 test("the real-time deadline", async () => {
   jest.useFakeTimers();
   const deadline = realTimeDeadline("a wait on the fake clock");
@@ -120,21 +157,23 @@ test("the real-time deadline", async () => {
   writeFileSync(import.meta.path.replace(/\\.test\\.ts$/, ".json"), JSON.stringify({ source: deadline.source }));
 });
 `;
-  const budgetFirst = childRun({ wait: body }, ["--timeout", "3000"], Date.now() + 300);
-  expect(budgetFirst["wait"]?.["source"]).toContain(
-    `(${BUDGET}, which bazel/bun/runner.sh exports)`
-  );
-  const guardFirst = childRun({ wait: body }, ["--timeout", "1500"], Date.now() + 60_000);
-  expect(guardFirst["wait"]?.["source"]).toStartWith(
-    "1000 ms before the row's guard of 1500 ms (bun test --timeout)"
+  const budgetFirst = await childRun({ wait: body }, ["--timeout", "3000"], {
+    [BUDGET]: String(Date.now() + 300),
+  });
+  expect(budgetFirst.read("wait")["source"]).toContain(NAMED_BUDGET);
+  const guardFirst = await childRun({ wait: body }, ["--timeout", "1500"], {
+    [BUDGET]: String(Date.now() + 60_000),
+  });
+  expect(guardFirst.read("wait")["source"]).toStartWith(
+    "1000 ms before the row's guard of 1500 ms"
   );
 });
 
-test("each worker of bun test --parallel ends its waits at the one end it inherited", () => {
+test("each worker of bun test --parallel ends its waits at the one end it inherited", async () => {
   const end = Date.now() + 120_000;
   const body = `import { test } from "bun:test";
 import { writeFileSync } from "node:fs";
-import { deadlineFor, isParallelWorker } from ${JSON.stringify(DEADLINE)};
+import { deadlineFor, isParallelWorker } from ${DEADLINE};
 test("the end this worker reads", () => {
   const deadline = deadlineFor(performance.now(), "a worker's wait");
   writeFileSync(
@@ -143,10 +182,45 @@ test("the end this worker reads", () => {
   );
 });
 `;
-  const read = childRun({ a: body, b: body }, ["--parallel=2", "--timeout", "600000"], end);
+  const run = await childRun({ a: body, b: body }, ["--parallel=2", "--timeout", "600000"], {
+    [BUDGET]: String(end),
+  });
+  expect(run).toMatchObject({ exitCode: 0 });
   for (const name of ["a", "b"]) {
-    expect(read[name]?.["worker"]).toBe(true);
-    expect(Math.abs(Number(read[name]?.["end"]) - end)).toBeLessThan(1);
-    expect(read[name]?.["source"]).toContain(`(${BUDGET}, which bazel/bun/runner.sh exports)`);
+    const read = run.read(name);
+    expect(read["worker"]).toBe(true);
+    expect(Math.abs(Number(read["end"]) - end)).toBeLessThan(1);
+    expect(read["source"]).toContain(NAMED_BUDGET);
   }
+});
+
+test("a temporary directory's removal that does not end fails its hook, named, at the end of Bazel's budget", async () => {
+  // The removal runs `process.execPath`, which the row points at a stand-in that runs the real
+  // bun under a preload that holds. BUN_OPTIONS cannot carry that preload: a Bun.spawn with no env
+  // passes the environment its process started with, and in the child's starting environment
+  // `bun --preload <file> test` reads `test` as a script to run.
+  const directory = makeDirectory();
+  const hold = join(directory, "hold.ts");
+  writeFileSync(hold, "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000);\n");
+  const standin = join(directory, "held-bun");
+  writeFileSync(
+    standin,
+    `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} --preload ${JSON.stringify(hold)} "$@"\n`,
+    { mode: 0o755 }
+  );
+  const body = `import { test } from "bun:test";
+import { temporaryDirectories } from ${TEMPORARY};
+const make = temporaryDirectories("held-removal");
+test("a row whose directory's removal is held", () => {
+  make();
+  process.execPath = ${JSON.stringify(standin)};
+});
+`;
+  const run = await childRun({ held: body }, ["--timeout", "600000"], {
+    [BUDGET]: String(Date.now() + 3_000),
+  });
+  expect(run.exitCode).not.toBe(0);
+  expect(run.output).toContain("the removal of ");
+  expect(run.output).toContain(NAMED_BUDGET);
+  expect(run.output).toContain("did not end within its bound");
 });

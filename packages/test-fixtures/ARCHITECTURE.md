@@ -20,6 +20,8 @@ Its `package.json`'s `exports` lists the modules a test of another package may i
 
 - A test waits for a fact through the shared wait, or the fake-clock wait on Bun's fake clock, and gives it no duration.
   Each wait ends at its row's deadline, which the command's one guard and the row-deadline preload set, so the wait's own failure, naming what it waited for, prints before Bun's timeout ends the row.
+  Under Bazel a second end crosses in from `bazel/bun/runner.sh`, `LEGION_BUN_BUDGET_END_MS`: the end of the test's Bazel budget, which a wait ends at where it comes first, so its failure prints before Bazel's TERM.
+  The removal of a temporary directory, which runs in a hook no guard holds, ends at that budget's end too.
 
 - A test that writes to PostgreSQL makes a database of its own, never using the one the environment names: that is the server's shared database, which other test binaries, files and pod roles write too.
 
@@ -34,7 +36,7 @@ Its `package.json`'s `exports` lists the modules a test of another package may i
 ## Build and deploy
 
 It is not built or released; other packages' test commands load it from the workspace.
-`bun run typecheck` checks this package. Tests that use its fixtures run in their own packages.
+`bun run typecheck` checks this package, and `bun_test_deadline` runs its tests of the deadline; tests that use its fixtures run in their own packages.
 Packages that have TypeScript tests run the sleep rule as `sleep_rule`. The `//packages/test-fixtures/sleep-rule:policy` target checks that the allowlist does not grow.
 
 ## Where to start
