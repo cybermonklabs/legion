@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// accessTestServices are the three services the access-word tests register, matching Legion's
-// deployment roles.
 var accessTestServices = []string{"legion-daemon", "legion-worker", "agent-session"}
 
 // aliceApp is a dotted github-app secret github.alice owned by alice@example.com, with
