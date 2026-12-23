@@ -10,8 +10,9 @@ body: |-
   and a reap leave a delete marker whose `Envoy-Holder-Epoch` header keeps the deleted claim's
   epoch, a grant waits until its clock passes the epoch of the record it replaces, and
   `envoy-listener raise-holder-epochs` raises each standing claim after a restore of the role bucket
-  (it prints `raised <n>; left <m> that a write changed first; left <k> unreadable; failed <f>` and
-  exits 1 unless the last three are 0). `GET /v1/roles/<role>` reads the claim from the role bucket
+  (it prints `raised <n>; left <m> that a write changed first; left <k> unreadable; failed <f>`,
+  names each raise that failed with its error on standard error, and exits 1 unless the last three
+  are 0). `GET /v1/roles/<role>` reads the claim from the role bucket
   stream's leader and names `holder_epoch` on its 200 and on its lapsed-holder 404; `POST
   /v1/roles/set` and `POST /v1/roles/set-if-holder` name it on their 200 and on each 409 that names
   the holder, `holder_condition_failed` included; `POST

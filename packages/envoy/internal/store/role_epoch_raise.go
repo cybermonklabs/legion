@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -17,7 +18,7 @@ import (
 // (WithRequestWait).
 func OpenRoleClaims(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registry, error) {
 	opts := newOpenOpts(options)
-	js, err := conn.JetStream(nats.MaxWait(opts.requestWait))
+	js, err := bus.JetStreamOn(conn, nats.MaxWait(opts.requestWait))
 	if err != nil {
 		return nil, err
 	}
@@ -29,12 +30,16 @@ func OpenRoleClaims(ctx context.Context, conn *nats.Conn, options ...OpenOption)
 }
 
 // HolderEpochRaise counts the outcomes of one RaiseHolderEpochs pass over the
-// standing claims of the role bucket.
+// standing claims of the role bucket. Failures joins (errors.Join) the error of
+// each raise counted in Failed, each naming its role, so it is non-nil exactly
+// when Failed > 0; it is an error rather than a slice so that HolderEpochRaise
+// stays comparable.
 type HolderEpochRaise struct {
 	Raised     int
 	Changed    int
 	Unreadable int
 	Failed     int
+	Failures   error
 }
 
 // RaiseHolderEpochs gives each standing claim listed by roleClaimsUntil a raise
@@ -44,14 +49,22 @@ type HolderEpochRaise struct {
 // not know is written back (encodeRoleClaim). A write
 // refused because the claim changed first counts Changed; a record
 // DecodeRoleClaim refuses is left untouched and counts Unreadable; a raise
-// whose clock wait outlasts ctx or a write that fails otherwise counts Failed.
+// whose clock wait outlasts ctx or a write that fails otherwise counts Failed,
+// and its error goes into Failures.
 // Safe to run more than once.
 func (r *Registry) RaiseHolderEpochs(ctx context.Context) (HolderEpochRaise, error) {
 	claims, err := r.roleClaimsUntil(ctx)
 	if err != nil {
 		return HolderEpochRaise{}, err
 	}
-	var result HolderEpochRaise
+	var (
+		result   HolderEpochRaise
+		failures []error
+	)
+	fail := func(role string, err error) {
+		result.Failed++
+		failures = append(failures, fmt.Errorf("raise role %s's holder epoch: %w", role, err))
+	}
 	for _, scanned := range claims {
 		if scanned.Err != nil {
 			result.Unreadable++
@@ -60,14 +73,14 @@ func (r *Registry) RaiseHolderEpochs(ctx context.Context) (HolderEpochRaise, err
 		claim := scanned.Claim
 		newEpoch, _, err := r.raiseHolderEpoch(ctx, claim.epochFloor())
 		if err != nil {
-			result.Failed++
+			fail(scanned.Role, err)
 			continue
 		}
 		raised := claim
 		applyRaisedEpoch(&raised, newEpoch)
 		data, err := encodeRoleClaim(raised)
 		if err != nil {
-			result.Failed++
+			fail(scanned.Role, err)
 			continue
 		}
 		viewEpoch := r.roleViewEpoch()
@@ -77,15 +90,16 @@ func (r *Registry) RaiseHolderEpochs(ctx context.Context) (HolderEpochRaise, err
 		})
 		switch {
 		case !answered:
-			result.Failed++
+			fail(scanned.Role, err)
 		case err == nil:
 			r.setOwnRoleHolder(scanned.Role, raised.HolderSessionID, revision, viewEpoch)
 			result.Raised++
 		case bus.IsCASConflict(err), errors.Is(err, nats.ErrKeyNotFound):
 			result.Changed++
 		default:
-			result.Failed++
+			fail(scanned.Role, err)
 		}
 	}
+	result.Failures = errors.Join(failures...)
 	return result, nil
 }

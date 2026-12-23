@@ -1,7 +1,8 @@
 // The raise operation: `envoy-listener raise-holder-epochs`
 // gives each standing claim of the role bucket a raise in one conditional write, as the rehearsed
 // restore runs it before a listener serves the restored store, prints one line of what it raised
-// and what it left, and exits 0 only when it left nothing.
+// and what it left, names each raise that failed on standard error, and exits 0 only when it left
+// nothing.
 
 package main
 
@@ -11,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os/exec"
 	"reflect"
 	"strings"
@@ -31,8 +31,16 @@ import (
 // raiseWaitReads is how many readings of its clock the registry makes, once a raise has started,
 // before a row ends the raise's context: a raise waiting on a claim ahead of the clock reads the
 // clock again at least every 10 ms, and a raise of a claim behind the clock reads it once or
-// twice, so at this count the raise is waiting on the claim ahead.
+// twice, so at this count the raise is waiting on the first claim ahead.
 const raiseWaitReads = 50
+
+// errResultLineRefused is the error refusingWriter answers each write with.
+var errResultLineRefused = errors.New("standard output refuses every write")
+
+// refusingWriter is a standard output that refuses every write.
+type refusingWriter struct{}
+
+func (refusingWriter) Write([]byte) (int, error) { return 0, errResultLineRefused }
 
 // raiseLine is the one line the raise operation prints.
 func raiseLine(raised, changed, unreadable, failed int) string {
@@ -87,6 +95,15 @@ func requireRaiseAnswer(t *testing.T, out *bytes.Buffer, code int, want string, 
 	}
 }
 
+// requireNothingOnStderr fails the row unless the in-process raise wrote nothing to standard
+// error.
+func requireNothingOnStderr(t *testing.T, stderr *bytes.Buffer) {
+	t.Helper()
+	if stderr.Len() != 0 {
+		t.Fatalf("the raise wrote %q to standard error, want nothing", stderr.String())
+	}
+}
+
 // The raise operation. The command runs through the real built binary, against the test's
 // NATS with the settings the listener reads for it (NATS_URLS, ENVOY_MACHINE_ID), and raises
 // every standing claim; the rows of what it leaves run its body in process (raiseHolderEpochs)
@@ -100,13 +117,13 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 		registry := openEpochListenerStore(t, setupPublishTestClient(t))
 		before := grantRaiseRoles(t, registry, "raise-every-a", "raise-every-b", "raise-every-c")
 
-		stdout, _, exit := runRaiseCommand(t, cmdtest.Build(t, "envoy-listener"), []string{
+		stdout, stderr, exit := runRaiseCommand(t, cmdtest.Build(t, "envoy-listener"), []string{
 			"NATS_URLS=" + url,
 			"ENVOY_MACHINE_ID=raise-holder-epochs",
 		})
 
-		if want := raiseLine(len(before), 0, 0, 0) + "\n"; stdout != want || exit != 0 {
-			t.Fatalf("the raise printed %q and exited %d, want the one line %q and 0", stdout, exit, want)
+		if want := raiseLine(len(before), 0, 0, 0) + "\n"; stdout != want || stderr != "" || exit != 0 {
+			t.Fatalf("the raise printed %q, wrote %q to standard error and exited %d, want the one line %q, nothing on standard error and 0", stdout, stderr, exit, want)
 		}
 		requireRaised(t, registry, before)
 	})
@@ -145,11 +162,12 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 			renewal.Store(revision)
 		}
 		setRegistryRoleKV(t, registry, racing)
-		var out bytes.Buffer
+		var out, errOut bytes.Buffer
 
-		code := raiseHolderEpochs(testwait.Context(t), registry, &out, io.Discard)
+		code := raiseHolderEpochs(testwait.Context(t), registry, &out, &errOut)
 
 		requireRaiseAnswer(t, &out, code, raiseLine(1, 1, 0, 0), 1)
+		requireNothingOnStderr(t, &errOut)
 		if racing.updates != 2 {
 			t.Fatalf("the raise made %d conditional updates, want one for each claim: a claim a write changed first is left, not written again", racing.updates)
 		}
@@ -178,11 +196,12 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 		if err != nil {
 			t.Fatalf("store the unreadable record under %s: %v", unreadable, err)
 		}
-		var out bytes.Buffer
+		var out, errOut bytes.Buffer
 
-		code := raiseHolderEpochs(testwait.Context(t), registry, &out, io.Discard)
+		code := raiseHolderEpochs(testwait.Context(t), registry, &out, &errOut)
 
 		requireRaiseAnswer(t, &out, code, raiseLine(2, 0, 1, 0), 1)
+		requireNothingOnStderr(t, &errOut)
 		entry, err := roles.Get(unreadable)
 		if err != nil || entry.Revision() != stored || !bytes.Equal(entry.Value(), record) {
 			t.Fatalf("after the raise %s holds %v (%v), want the unreadable record %s left at revision %d", unreadable, entry, err, record, stored)
@@ -192,11 +211,12 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 
 	t.Run("a raise that cannot wait: counted as failed, exit 1", func(t *testing.T) {
 		t.Parallel()
-		const ahead = "raise-wait-z"
+		const aheadFirst, aheadSecond = "raise-wait-y", "raise-wait-z"
 		client := setupPublishTestClient(t)
 		// The raising registry's epoch clock stands a second behind the moment it is moved to, so the
-		// claims it grants are behind that moment and raised at once; a claim another listener
-		// granted an hour ahead of it is the one the raise waits on. Its readings are counted
+		// claims it grants are behind that moment and raised at once; the two claims another listener
+		// granted an hour ahead of it come after them in role order. The raise waits on the first of
+		// those until its context ends, and the second then fails at once. Its readings are counted
 		// once the raise starts, and the raise's context ends at raiseWaitReads of them.
 		held := &listenerClock{now: time.Now().Add(-time.Second)}
 		var armed atomic.Bool
@@ -211,9 +231,11 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 		before := grantRaiseRoles(t, registry, "raise-wait-a", "raise-wait-b")
 		held.Advance(time.Second)
 		other := openEpochListenerStore(t, client, store.WithEpochClock(func() time.Time { return held.Now().Add(time.Hour) }))
-		standing := mustGrantEpochRole(t, other, "ses_raise_wait_ahead", holdingProcess, ahead)
-		if standing.HolderEpoch() <= uint64(held.Now().UnixMicro()) {
-			t.Fatalf("UNKNOWN: the claim of %s carries epoch %d, not one ahead of the raising registry's clock, so the row tests nothing", ahead, standing.HolderEpoch())
+		standing := grantRaiseRoles(t, other, aheadFirst, aheadSecond)
+		for role, claim := range standing {
+			if claim.HolderEpoch() <= uint64(held.Now().UnixMicro()) {
+				t.Fatalf("UNKNOWN: the claim of %s carries epoch %d, not one ahead of the raising registry's clock, so the row tests nothing", role, claim.HolderEpoch())
+			}
 		}
 		ctx, cancel := context.WithCancel(testwait.Context(t))
 		defer cancel()
@@ -224,18 +246,42 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 			case <-ctx.Done():
 			}
 		}()
-		var out bytes.Buffer
+		var out, errOut bytes.Buffer
 		armed.Store(true)
 
-		code := raiseHolderEpochs(ctx, registry, &out, io.Discard)
+		code := raiseHolderEpochs(ctx, registry, &out, &errOut)
 
 		armed.Store(false)
 		if reads.Load() < raiseWaitReads {
-			t.Fatalf("the raise read its registry's clock %d times, want at least %d: it never waited on %s's claim ahead of the clock", reads.Load(), raiseWaitReads, ahead)
+			t.Fatalf("the raise read its registry's clock %d times, want at least %d: it never waited on %s's claim ahead of the clock", reads.Load(), raiseWaitReads, aheadFirst)
 		}
-		requireRaiseAnswer(t, &out, code, raiseLine(2, 0, 0, 1), 1)
-		if after := epochLeaderClaim(t, registry, ahead); !reflect.DeepEqual(after, standing) {
-			t.Fatalf("after the raise the leader holds %+v for %s, want the claim ahead of the clock %+v left as it was", after, ahead, standing)
+		requireRaiseAnswer(t, &out, code, raiseLine(2, 0, 0, 2), 1)
+		const prefix = "envoy-listener " + raiseHolderEpochsCommand + ": "
+		if !strings.HasPrefix(errOut.String(), prefix) {
+			t.Fatalf("the raise wrote %q to standard error, want its failures after %q", errOut.String(), prefix)
+		}
+		for role, claim := range standing {
+			failure := fmt.Sprintf("raise role %s's holder epoch: %v", role, context.Canceled)
+			if n := strings.Count(errOut.String(), failure); n != 1 {
+				t.Fatalf("the raise wrote %q to standard error, naming %q %d times, want once", errOut.String(), failure, n)
+			}
+			if after := epochLeaderClaim(t, registry, role); !reflect.DeepEqual(after, claim) {
+				t.Fatalf("after the raise the leader holds %+v for %s, want the claim ahead of the clock %+v left as it was", after, role, claim)
+			}
+		}
+		requireRaised(t, registry, before)
+	})
+
+	t.Run("a result line it cannot write: exit 1", func(t *testing.T) {
+		t.Parallel()
+		registry := openEpochListenerStore(t, setupPublishTestClient(t))
+		before := grantRaiseRoles(t, registry, "raise-unwritten-a")
+		var errOut bytes.Buffer
+
+		code := raiseHolderEpochs(testwait.Context(t), registry, refusingWriter{}, &errOut)
+
+		if code != 1 || !strings.Contains(errOut.String(), errResultLineRefused.Error()) {
+			t.Fatalf("the raise whose result line was refused answered %d and wrote %q to standard error, want 1 and the refusal %q", code, errOut.String(), errResultLineRefused)
 		}
 		requireRaised(t, registry, before)
 	})
@@ -247,18 +293,9 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 		stdout, stderr, exit := runRaiseCommand(t, cmdtest.Build(t, "envoy-listener"), []string{}, "--help")
 
 		// The flag package prints a flag set's usage to the set's output before Parse answers
-		// flag.ErrHelp, so a command that also prints its help itself writes a usage twice: on
-		// standard error, or on standard output as a second copy of the help's first line or as
-		// the flag package's own usage line beside the help's.
-		first, _, _ := strings.Cut(stdout, "\n")
-		usages := 0
-		for line := range strings.Lines(stdout) {
-			if strings.HasPrefix(strings.ToLower(line), "usage") {
-				usages++
-			}
-		}
-		if exit != 0 || stderr != "" || first == "" || strings.Count(stdout, first) != 1 || usages != 1 {
-			t.Fatalf("raise-holder-epochs --help exited %d and wrote %q to standard output and %q to standard error, want 0, one usage on standard output and nothing on standard error", exit, stdout, stderr)
+		// flag.ErrHelp, so a command that also prints its help itself writes a usage twice.
+		if exit != 0 || stderr != "" || stdout != raiseHolderEpochsHelp {
+			t.Fatalf("raise-holder-epochs --help exited %d and wrote %q to standard output and %q to standard error, want 0, the help %q on standard output and nothing on standard error", exit, stdout, stderr, raiseHolderEpochsHelp)
 		}
 	})
 }

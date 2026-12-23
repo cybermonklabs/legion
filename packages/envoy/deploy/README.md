@@ -657,8 +657,9 @@ edge). It opens `envoy_roles` alone and creates no bucket or stream:
 envoy-listener raise-holder-epochs
 ```
 
-It prints one line, `raised <n>; left <m> that a write changed first; left <k> unreadable; failed
-<f>`, and exits 0 only when `m`, `k` and `f` are 0. Run it while no listener serves the bucket, as
+It prints one line on standard output, `raised <n>; left <m> that a write changed first; left <k>
+unreadable; failed <f>`, names each raise that failed with its error on standard error, and exits 0
+only when `m`, `k` and `f` are 0. Run it while no listener serves the bucket, as
 a restore of the role bucket runs it, after the restore and before any listener starts on the
 restored store. A second run raises every claim again, which is safe.
 
