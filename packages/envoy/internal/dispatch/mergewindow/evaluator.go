@@ -49,10 +49,12 @@ const (
 	// reserve nothing.
 	PostsPerMinute = 60
 	PostsPerHour   = 480
-	// A patch of the numbers of a wait for the queue cap reserves an attempt only while the
-	// installation's attempts of the last minute and of the last hour are fewer than these, half of
-	// each bound: such patches never spend the other half, which creates and every other patch keep
-	// whatever the backlog of waits.
+	// The half bounds: a write change.halfBound names, an ordinary patch (one that keeps a run's
+	// conclusion and changes only its title or summary) or a named check's new run, each outside a
+	// live merge group, reserves an attempt only while the installation's attempts of the last
+	// minute and of the last hour are fewer than these, half of each bound. Such writes never spend
+	// the other half, which creates, conclusion updates, queue stays' patches and merge groups'
+	// writes keep, whatever the backlog of patches.
 	CapWaitPostsPerMinute = PostsPerMinute / 2
 	CapWaitPostsPerHour   = PostsPerHour / 2
 	// postSendBy bounds each post's request from its reservation (merge_window_post_attempts'
@@ -170,6 +172,9 @@ type Evaluator struct {
 	// lendingTold is each repository whose stack lending this process has appended an event of
 	// since it started, so its first completed pass appends the lending whether or not it changed.
 	lendingTold map[string]bool
+	// halfPending is when a pass of this process first planned each ordinary patch not yet
+	// posted, by check, repository and head (agePatches).
+	halfPending map[string]time.Time
 	// ownEvents is the broker of Events' nil.
 	ownEvents *events.Broker
 }
@@ -1034,7 +1039,10 @@ type change struct {
 	group   bool
 	// stay is whether c is the summary patch of a head with a queue stay (planPosts), which keeps
 	// the run GitHub's queue admitted and so reserves within the whole bound, as a create does.
-	stay     bool
+	stay bool
+	// aged is whether c is an ordinary patch that has waited staleHalfPatch or longer since a pass
+	// first planned it (agePatches), so it reserves on the whole bound (boundTier).
+	aged     bool
 	revision int64
 	current  func(context.Context, store.Queryer) (bool, error)
 
@@ -1045,6 +1053,98 @@ type change struct {
 
 	// queuePosition is a group create's sort key, its groupPosition, set by installationOrder.
 	queuePosition int
+}
+
+// halfBound is whether c reserves within the half bounds, CapWaitPostsPerMinute and
+// CapWaitPostsPerHour, rather than the whole: an ordinary patch, one that keeps a run's conclusion
+// and changes only its title or summary, and a named check's new run (named), each outside a
+// live merge group. A create, a conclusion update, a queue stay's patch and every write of a merge
+// group keep the whole bound. The writes of a pass go in the order that puts every write of the
+// whole bound before every write of the half (patch, the publisher), so a refused half-bound
+// write, which ends the repository's posting, stops no write the whole bound admits (boundTier).
+func (c change) halfBound(named bool) bool {
+	if c.group || c.verdict.mergeGroup() {
+		return false
+	}
+	return (!c.create && !c.update && !c.stay) || (named && c.create)
+}
+
+// staleHalfPatch is how long an ordinary patch waits on the half bounds before it reserves on the
+// whole (agePatches). A backlog that keeps the half full could otherwise hold a run's title stale
+// for as long as it lasts, and the merger reads the merge-window check's title to say why a head
+// waits (packages/daemon/internal/prompts/roles/merger.md).
+const staleHalfPatch = time.Hour
+
+// boundTier is the order of c's write among the writes of its pass, and the bound it reserves
+// within: 0 for a write of the whole bound (halfBound false); 1 for an ordinary patch that has
+// waited staleHalfPatch (aged), which reserves on the whole bound too, after every write of tier
+// 0; 2 for a write of the half bound, last, since its refusal ends the repository's posting.
+func (c change) boundTier(named bool) int {
+	switch {
+	case !c.halfBound(named):
+		return 0
+	case c.aged:
+		return 1
+	}
+	return 2
+}
+
+// agePatches marks each ordinary patch of p that has waited staleHalfPatch or longer since a pass
+// first planned it (change.aged), and forgets the ordinary patches of p's check and repository
+// that p no longer plans. The first times live in this process (halfPending), so a restart starts
+// them again, and post forgets a patch once it reserves its write.
+func (e *Evaluator) agePatches(p *publication) {
+	now := e.clock().Now()
+	prefix := halfPendingPrefix(p)
+	planned := map[string]bool{}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.halfPending == nil {
+		e.halfPending = map[string]time.Time{}
+	}
+	for i, c := range p.patches {
+		if !c.halfBound(p.journal.named()) {
+			continue
+		}
+		key := prefix + c.verdict.Head
+		planned[key] = true
+		first, ok := e.halfPending[key]
+		if !ok {
+			first = now
+			e.halfPending[key] = now
+		}
+		p.patches[i].aged = now.Sub(first) >= staleHalfPatch
+	}
+	for key := range e.halfPending {
+		if strings.HasPrefix(key, prefix) && !planned[key] {
+			delete(e.halfPending, key)
+		}
+	}
+}
+
+// halfPendingPrefix is the prefix of p's check and repository in halfPending's keys, each of which
+// ends with a head.
+func halfPendingPrefix(p *publication) string {
+	return p.journal.checkName + "\x00" + p.repo + "\x00"
+}
+
+// agingAt is the sooner of due and the moment the oldest ordinary patch p plans on the half bound
+// will have waited staleHalfPatch, when a pass reserves it on the whole bound (agePatches), so a
+// refusal on the half bound never sets the repository's next pass after that moment.
+func (e *Evaluator) agingAt(p *publication, due time.Time) time.Time {
+	prefix := halfPendingPrefix(p)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, c := range p.patches {
+		first, ok := e.halfPending[prefix+c.verdict.Head]
+		if !ok || c.aged {
+			continue
+		}
+		if at := first.Add(staleHalfPatch); due.IsZero() || at.Before(due) {
+			due = at
+		}
+	}
+	return due
 }
 
 // mergeGroup is whether v is a merge group's commit rather than pull requests' head.
@@ -1342,15 +1442,19 @@ func (e *Evaluator) publish(pubs []*publication) {
 	}
 }
 
-// patch posts every publication's patches, after every repository's creates: a patch of a hold or
-// of a pass first, failures first, then the patches of a wait's numbers, the head whose run was
-// posted longest ago first across the repositories, so no repository's backlog keeps another's
-// numbers from refreshing. Each reserves an attempt only within half of each bound
-// (CapWaitPostsPerMinute, CapWaitPostsPerHour), so they never take the other half, which creates
+// patch posts every publication's patches, after every repository's creates, in the order of
+// their boundTier: the patches the whole bound admits, a queue stay's and a merge group's, first;
+// then the ordinary patches that have waited staleHalfPatch (agePatches), on the whole bound too;
+// then the other ordinary patches, on the half. Within each, a patch of a hold or of a pass,
+// failures first, then the patches of a wait's numbers, the head whose run was posted longest ago
+// first across the repositories, so no repository's backlog keeps another's numbers from
+// refreshing. An ordinary patch reserves an attempt only within half of each bound
+// (CapWaitPostsPerMinute, CapWaitPostsPerHour), so it never takes the other half, which creates
 // in every window repository keep; a patch the share refuses waits, as any refused post does, for
-// the time the share frees an attempt. A repository's posting ends at its first refusal; the
-// others go on, since another installation's bounds may still have room. Before a repository's
-// first patch its check token is read again (renew), since every later repository was judged since.
+// the time the share frees an attempt, an hour at most (staleHalfPatch). A repository's posting
+// ends at its first refusal, after its whole-bound patches; the others go on, since another
+// installation's bounds may still have room. Before a repository's first patch its check token is
+// read again (renew), since every later repository was judged since.
 func (e *Evaluator) patch(publications []*publication) {
 	type pending struct {
 		p *publication
@@ -1358,11 +1462,15 @@ func (e *Evaluator) patch(publications []*publication) {
 	}
 	var all []pending
 	for _, p := range publications {
+		e.agePatches(p)
 		for _, c := range p.patches {
 			all = append(all, pending{p, c})
 		}
 	}
 	slices.SortStableFunc(all, func(a, b pending) int {
+		if tier := cmp.Compare(a.c.boundTier(a.p.journal.named()), b.c.boundTier(b.p.journal.named())); tier != 0 {
+			return tier
+		}
 		if a.c.capWait != b.c.capWait {
 			return falseFirst(a.c.capWait, b.c.capWait)
 		}
@@ -1417,14 +1525,14 @@ func (e *Evaluator) renew(p *publication) {
 }
 
 // post makes at most one write of c for repository p: a create, a conclusion update or an output
-// patch. It reserves within PostsPerMinute and PostsPerHour for a create, a conclusion update and
-// a queue stay's patch (change.stay), and within CapWaitPostsPerMinute and CapWaitPostsPerHour for
-// every other patch, one that keeps a run's conclusion and changes only its title or summary, and
-// for each new run of a named check outside a live merge group. So ordinary patches never take
-// more than half of either bound, and the creates keep the other half: on 2026-12-23, from
-// 03:08:47Z to 04:08:47Z, title and summary patches and creates of theorem-labs/agent-infra spent
-// all 480 writes of the hour, and a corrected success waited 16 minutes for one (INFRA-7964). A
-// refused or failed reservation, a
+// patch. It reserves within CapWaitPostsPerMinute and CapWaitPostsPerHour, half of each bound,
+// where change.halfBound says so: an ordinary patch, one that keeps a run's conclusion and changes
+// only its title or summary, and a named check's new run, each outside a live merge group; and
+// within PostsPerMinute and PostsPerHour for a create, a conclusion update, a queue stay's patch
+// and every write of a merge group. So ordinary patches never take more than half of either bound,
+// and the creates keep the other half: on 2026-12-23, from 03:08:47Z to 04:08:47Z, title and
+// summary patches and creates of theorem-labs/agent-infra spent all 480 writes of the hour, and a
+// corrected success waited 16 minutes for one (INFRA-7964). A refused or failed reservation, a
 // failed journal of the intent, GitHub's rate limit, a token GitHub no longer takes, and, before a
 // named success is sent, a failed check of its decision or a failed restore of its journal end p's
 // posting (stop); a named success that is no longer current is skipped (superseded); any other
@@ -1442,7 +1550,7 @@ func (e *Evaluator) post(p *publication, c change) {
 		log = log.With("queue_position", p.groupPosition(c.verdict.Head))
 	}
 	perMinute, perHour := PostsPerMinute, PostsPerHour
-	if (!c.create && !c.update && !c.stay) || (j.named() && c.create && !group) {
+	if c.boundTier(j.named()) == 2 {
 		perMinute, perHour = CapWaitPostsPerMinute, CapWaitPostsPerHour
 	}
 	reservedAt := e.clock().Now()
@@ -1453,12 +1561,20 @@ func (e *Evaluator) post(p *publication, c change) {
 		return
 	}
 	if reservation == 0 {
+		if c.boundTier(j.named()) == 2 {
+			due = e.agingAt(p, due)
+		}
 		log.Info(j.logPrefix+" check-write budget refused", "retry_at", due)
 		p.cost.deferred += p.left
 		p.stop(due)
 		return
 	}
 	p.left--
+	if !c.create {
+		e.mu.Lock()
+		delete(e.halfPending, halfPendingPrefix(p)+c.verdict.Head)
+		e.mu.Unlock()
+	}
 	// Hold from before the send in case the pass ends before it receives an answer. A lost
 	// answer moves the hold to createLands after the answer. Window failures need no hold:
 	// the window writes a new run even if the previous one can still land. A named check

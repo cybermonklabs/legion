@@ -1,6 +1,7 @@
 package mergewindow
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -222,7 +223,13 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 		}
 		return falseFirst(a.verdict.Conclusion != "success", b.verdict.Conclusion != "success")
 	})
-	slices.SortStableFunc(pass.patches, failureFirst)
+	// A conclusion update and a live group's patch keep the whole bound, and so does an
+	// output-only patch that has waited an hour (change.boundTier), so they go before the other
+	// output-only patches, whose refusal at the half bound ends the pass.
+	e.agePatches(pass)
+	slices.SortStableFunc(pass.patches, func(a, b change) int {
+		return cmp.Or(cmp.Compare(a.boundTier(true), b.boundTier(true)), failureFirst(a, b))
+	})
 	pass.left = len(pass.patches) + len(pass.creates)
 	firstOrdinary := slices.IndexFunc(pass.creates, func(c change) bool { return !c.group })
 	if firstOrdinary < 0 {
