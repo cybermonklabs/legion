@@ -215,6 +215,8 @@ export const ATTEMPT_EVENTS = {
     "The process dies and a new process restores the same directory before the bound of any Send the dead one handed over has passed.",
   clock:
     "The host's clock moves past the bound of every Send handed over so far: each wait for a Send's bound ends.",
+  "write-unanswered":
+    "The host's write of the plain Send it was handed ends with no answer: the connection to the bridge ends before the bridge answers the line, or the mod's answer to the prompt is late and never comes; the host may still hold the Send.",
 } as const;
 
 export type AttemptState = keyof typeof ATTEMPT_STATES;
@@ -1689,6 +1691,7 @@ export const ORDER_EVENTS = [
   "agent-reply",
   "restart-within-bound",
   "clock",
+  "write-unanswered",
 ] as const satisfies readonly AttemptEvent[];
 export type OrderEvent = (typeof ORDER_EVENTS)[number];
 /**
@@ -1743,7 +1746,7 @@ export const ORDER_DRIVERS = {
       "retry",
       "agent-reply",
     ],
-    namedEvents: ["restart-within-bound", "clock"],
+    namedEvents: ["restart-within-bound", "clock", "write-unanswered"],
     stops: 1,
     redeliveriesPerGeneration: [1, 1],
     recoveryPassesPerGeneration: [1, 2],
@@ -1921,23 +1924,28 @@ export interface AttemptModel {
    *  nothing over, and a pass confirms nothing. */
   cannotTell: boolean;
   /**
-   * Claude Code: a restart found the Send handed over to its host with no answer to its write, so
-   * the host may still hold it, and the plugin reads that write back as unknown. Before the Send's
-   * bound (`OrderModelState.boundPassed`) a frame may hand it over again: beside the bridge, which
-   * keeps the line under the attempt's own id, any frame (`restored`); beside the mod, which writes
-   * an Envoy event once (`writeOnce`), only one under the event id of the frame that handed it
-   * over, the broker's redelivery of that frame (`covered`). The first frame's answer decides it,
-   * and `none` follows. Past the bound no frame hands it over again (`pastBoundAfterUnseenWrite`):
-   * a frame of it asks nothing, beside the mod a frame under that event id first sets the wait for
-   * a row of the Send's words, and a pass posts its cannot-tell reply (`untold`); beside the mod a
-   * new delivery of the attempt (`redeliver`), under an id of its own, posts that reply at its
-   * recovery's answer (`new-delivery`). A Stop before a frame decides it withdraws nothing: it
-   * leaves the Send unknown, and from then on a frame of it asks nothing and hands nothing over
-   * (`marked`). The mark's reply waits for the Send's bound, and beside the mod also for the end of
-   * the wait for a row of the Send's words, which a pass ends as it starts, so beside the mod no
-   * action begun before that pass posts it; once it may post (`due`), a pass posts it.
+   * Claude Code: the Send was handed over to its host with no answer to its write, so the host may
+   * still hold it, and the plugin reads that write as unknown: a restart cut the write short, or
+   * the write ended unanswered (`write-unanswered`). Before the Send's bound
+   * (`OrderModelState.boundPassed`) a frame may hand it over again: beside the bridge, which keeps
+   * the line under the attempt's own id, any frame (`restored`); beside the mod, which writes an
+   * Envoy event once (`writeOnce`), only one under the event id of the frame that handed it over,
+   * the broker's redelivery of that frame (`covered`), while a new delivery of the attempt
+   * (`redeliver`), under an id of its own, asks nothing until the bound (`waitingDeliveries`). The
+   * first frame's answer decides it, and `none` follows. Past the bound no frame hands it over
+   * again (`pastBoundAfterUnseenWrite`): a frame of it asks nothing, beside the mod a frame under
+   * that event id first sets the wait for a row of the Send's words, and a pass posts its
+   * cannot-tell reply (`untold`); beside the mod a new delivery posts that reply at its recovery's
+   * answer (`new-delivery`). A Stop before a frame decides it withdraws nothing: it leaves the Send
+   * unknown, and from then on a frame of it asks nothing and hands nothing over (`marked`). The
+   * mark's reply waits for the Send's bound, and beside the mod also for the end of the wait for a
+   * row of the Send's words, which a pass ends as it starts, so beside the mod no action begun
+   * before that pass posts it; once it may post (`due`), a pass posts it.
    */
   restoredHanding: "none" | "covered" | "restored" | "untold" | "new-delivery" | "marked" | "due";
+  /** Beside the mod, the frames of new deliveries queued while the Send is `covered`, each of which
+   *  asks nothing at its turn. */
+  waitingDeliveries: number;
 }
 /** The person's one retry: attempt 2 of the message, an Aside to the same session. */
 export interface RetryModel extends AttemptModel {
@@ -1987,6 +1995,8 @@ export interface OrderModelState extends AttemptModel {
   /** The bound of each Send handed over before now has passed: a restart moves the host's clock
    *  past it unless it comes within it, and so does the clock step. */
   boundPassed: boolean;
+  /** The writes of attempt 1 that ended unanswered (`write-unanswered`). */
+  unansweredWrites: number;
   commandRuns: 0 | 1;
   replyPosts: number;
   requests: ModelRequest[];
@@ -2023,6 +2033,7 @@ function initialAttempt(): AttemptModel {
     rowHeld: false,
     cannotTell: false,
     restoredHanding: "none",
+    waitingDeliveries: 0,
   };
 }
 export function initialOrderState(): OrderModelState {
@@ -2038,6 +2049,7 @@ export function initialOrderState(): OrderModelState {
     stopGeneration: -1,
     stopAnswerPending: false,
     boundPassed: false,
+    unansweredWrites: 0,
     commandRuns: 0,
     replyPosts: 0,
     requests: [],
@@ -2262,6 +2274,12 @@ function act(
       addRequest(state, attempt, "accept", entry, "none", true);
       return true;
     }
+    return false;
+  }
+  // A new delivery of a Send the mod may write under the event id that handed it over asks nothing
+  // until the bound, since the mod would write it as an event it never saw.
+  if (entry === "frame" && attempt.restoredHanding === "covered" && attempt.waitingDeliveries > 0) {
+    attempt.waitingDeliveries--;
     return false;
   }
   if (
@@ -2763,7 +2781,25 @@ export function nextOrderSteps(
     candidates.push({ event: "restart", generation, occurrence: 1 });
     candidates.push({ event: "restart-within-bound", generation, occurrence: 1 });
   }
-  if (!state.boundPassed) candidates.push({ event: "clock", generation, occurrence: 1 });
+  // Only a Send handed over has a bound to pass.
+  if (!state.boundPassed && (state.ready || state.restoredHanding !== "none"))
+    candidates.push({ event: "clock", generation, occurrence: 1 });
+  if (
+    variant.host === "claude" &&
+    variant.kind === "plain" &&
+    heldAttempt(state) === state &&
+    state.ready &&
+    state.frameHolds &&
+    !state.written &&
+    !state.withdrawn &&
+    !state.hostHandoffComplete &&
+    !state.stops.includes(generation)
+  )
+    candidates.push({
+      event: "write-unanswered",
+      generation,
+      occurrence: state.unansweredWrites + 1,
+    });
   if (
     state.redeliveries[generation] < driver.redeliveriesPerGeneration[generation] &&
     !state.relayAckCommitted
@@ -2868,6 +2904,7 @@ function restartAttempt(attempt: AttemptModel, variant: OrderVariant, withinBoun
         : "restored";
   if (attempt.restoredHanding === "untold") attempt.cannotTell = true;
   attempt.queue = [];
+  attempt.waitingDeliveries = 0;
   attempt.owner = false;
   attempt.passHolds = false;
   attempt.ready = false;
@@ -2897,14 +2934,17 @@ function restartAttempt(attempt: AttemptModel, variant: OrderVariant, withinBoun
     attempt.command = "unknown";
   attempt.restoredCommand = attempt.command !== "none" && !attempt.commandAnswered;
 }
-/** The host's clock passes the bound of every Send handed over so far: a Send restored within its
- *  bound that no frame has decided gets the cannot-tell (`untold`), and beside the bridge a Stop's
- *  mark of one may post its reply at once (`due`). */
+/** The host's clock passes the bound of every Send handed over so far: a Send handed over with its
+ *  write unknown that no frame has decided gets the cannot-tell (`untold`, or `new-delivery` where
+ *  a new delivery's frame waits queued), and beside the bridge a Stop's mark of one may post its
+ *  reply at once (`due`). */
 function passBound(state: OrderModelState, variant: OrderVariant): void {
   state.boundPassed = true;
   for (const attempt of attemptsOf(state)) {
     if (attempt.restoredHanding === "covered" || attempt.restoredHanding === "restored") {
-      attempt.restoredHanding = "untold";
+      // A new delivery's frame still queued asks Dispatch, and posts the reply at its answer.
+      attempt.restoredHanding = attempt.waitingDeliveries > 0 ? "new-delivery" : "untold";
+      attempt.waitingDeliveries = 0;
       attempt.cannotTell = true;
     } else if (attempt.restoredHanding === "marked" && variant.mode !== "mod-prompt")
       attempt.restoredHanding = "due";
@@ -3053,10 +3093,7 @@ export function advanceOrderState(
     case "redeliver":
       state.redeliveries[state.generation]++;
       state.queue.push("frame");
-      if (state.restoredHanding === "covered")
-        throw new Error(
-          "The reference holds no rule for a new delivery of a mod Send within its bound"
-        );
+      if (state.restoredHanding === "covered") state.waitingDeliveries++;
       if (state.restoredHanding === "untold" && variant.mode === "mod-prompt")
         state.restoredHanding = "new-delivery";
       break;
@@ -3072,6 +3109,19 @@ export function advanceOrderState(
       break;
     case "clock":
       passBound(state, variant);
+      break;
+    case "write-unanswered":
+      // The plugin saves the record handed with its write unknown, and the frame that handed it
+      // over fails, so no ACK of it reaches the broker.
+      state.unansweredWrites++;
+      state.ready = false;
+      state.frameHolds = false;
+      state.restoredHanding = state.boundPassed
+        ? "untold"
+        : variant.mode === "mod-prompt"
+          ? "covered"
+          : "restored";
+      if (state.restoredHanding === "untold") state.cannotTell = true;
       break;
     case "stop":
       stopSession(state, variant);
@@ -3679,6 +3729,8 @@ const effects: Record<OrderEvent, string> = {
     "Start a new process from saved state before the bound of any Send the dead one handed over has passed: a Send its host holds with no answer to its write is handed over again by a frame, beside the mod only by one under the event id of the frame that handed it over, and a Stop before a frame decides it leaves it unknown.",
   clock:
     "Pass the bound of every Send handed over: no frame hands a Send whose write may have run unseen over again, and it gets the cannot-tell reply.",
+  "write-unanswered":
+    "Save the record handed with its write unknown, and fail the frame that handed it over; hand the Send over again only within its bound, beside the mod only under the event id that handed it over, and past the bound post the cannot-tell reply.",
 };
 /** An `/order` cell's state and event, `state/event`, as `modelStateEvents` pairs them. */
 type OrderCellKey = {

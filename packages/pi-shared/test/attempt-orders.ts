@@ -1324,6 +1324,8 @@ export interface HostDriver {
   restartWithinBound?(): Promise<void>;
   /** Move the host's clock past the bound of every Send handed over so far. A named event. */
   passBound?(): Promise<void>;
+  /** End the host's write of the plain Send it was handed with no answer. A named event. */
+  writeUnanswered?(): Promise<void>;
   /**
    * Call the host's public recovery entry (its heartbeat pass) once, even while another pass
    * runs: the host's own guard decides whether this pass coalesces into the earlier one.
@@ -1472,6 +1474,11 @@ export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise
         case "clock":
           if (driver.passBound === undefined) throw new Error("The host has no clock step");
           await driver.passBound();
+          break;
+        case "write-unanswered":
+          if (driver.writeUnanswered === undefined)
+            throw new Error("The host has no write that ends unanswered");
+          await driver.writeUnanswered();
           break;
         case "stop":
           dispatch.pressStop();
