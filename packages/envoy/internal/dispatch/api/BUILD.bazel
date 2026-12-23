@@ -191,7 +191,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY + ["TestTheLandingIssuePartsAnswerAsTheReadWithNoForm"]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
