@@ -1443,6 +1443,290 @@ theorem configuredUndrainedStopSettlement (merge : OpaqueMerge.State) (bad : Boo
     cleanup.1) cleanup.2, rfl, ?_, rfl⟩
   cases bad <;> rfl
 
+private def finitePaused (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  if bad then repaused merge else drainedPause merge
+private def finiteSent (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  if bad then sendTicket (completeSecond (finitePaused merge bad)) else completeSecond (finitePaused merge bad)
+
+private noncomputable def finiteReleaseState (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) : RuleRunner.State :=
+  if n ≤ 12 then releasePrefixState merge n else
+  match n with
+  | 13 => if bad then repaused merge else sent merge
+  | 14 => finitePaused merge bad
+  | 15 => recordSecondEnd (finitePaused merge bad)
+  | 16 => completeSecond (finitePaused merge bad)
+  | 17 => finiteSent merge bad
+  | 18 => bufferReady (finiteSent merge bad)
+  | 19 => secondLive merge bad
+  | 20 => secondStopRequest merge bad
+  | 21 => secondStopped merge bad
+  | 22 => secondRetired merge bad
+  | _ => secondClean merge bad
+
+private def finiteReleaseSender (n : Nat) : SenderState :=
+  if n ≤ 23 then releasePrefixSender n else
+  match n with
+  | 24 => stopOffered
+  | 25 => stopArrived
+  | _ => secondMail
+
+private def finiteReleaseSenderEvent (n : Nat) : Option SenderAction :=
+  match n with
+  | 23 => some (.offer (.terminal 8))
+  | 24 => some (.arrive (.terminal 8))
+  | 25 => some (.receive (.terminal 8))
+  | _ => releasePrefixSenderEvent n
+
+private def finiteReleaseEvent (bad : Bool) (n : Nat) : RuleRunner.Event :=
+  if n < 12 then releasePrefixEvent n else
+  match n with
+  | 12 => if bad then .fleet (.beginRelease 2) else .fleet (.send 3)
+  | 13 => if bad then .fleet releaseSample else .fleet (.beginRelease 2)
+  | 14 => .releaseEndInput 2
+  | 15 => .fleet (.finishRelease 2)
+  | 16 => if bad then .fleet (.send 3) else .fleet releaseSample
+  | 17 => .ingress (.ready 3)
+  | 18 => .acceptReady 3
+  | 19 => .fleet StopCleanup.submit
+  | 20 => .fleet StopCleanup.answer
+  | 21 => .retireOlder 3
+  | 22 => .fleet CloseCleanup.releaseEvent
+  | 23 => .sender (.offer (.terminal 8))
+  | 24 => .sender (.arrive (.terminal 8))
+  | _ => .sender (.receive (.terminal 8))
+
+private def finiteReleaseOwner (n : Nat) : Part :=
+  if n < 12 then releasePrefixOwner n else
+  match n with
+  | 19 | 24 | 25 => .agent
+  | 20 | 23 => .dispatch
+  | _ => .daemon
+
+private theorem finiteReleaseStep (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (before : n < 26) :
+    ComposedStep (undrainedPolicy bad) (finiteReleaseState merge bad n) (finiteReleaseSender n) (finiteReleaseOwner n)
+      (finiteReleaseEvent bad n) (finiteReleaseSenderEvent n) (finiteReleaseState merge bad (n + 1))
+      (finiteReleaseSender (n + 1)) := by
+  by_cases shared : n < 12
+  · have here : n ≤ 12 := by omega
+    have after : n + 1 ≤ 12 := by omega
+    have mail : n ≤ 23 := by omega
+    have nextMail : n + 1 ≤ 23 := by omega
+    have sender : finiteReleaseSenderEvent n = releasePrefixSenderEvent n := by
+      unfold finiteReleaseSenderEvent
+      split <;> first | rfl | omega
+    have rule : undrainedPolicy bad = Original ∨ undrainedPolicy bad = skipsDrain := by
+      cases bad
+      · exact .inl rfl
+      · exact .inr rfl
+    simpa only [finiteReleaseState, finiteReleaseSender, finiteReleaseOwner, finiteReleaseEvent,
+      here, after, mail, nextMail, sender, shared, ite_true] using
+      sharedReleasePrefix merge n shared (undrainedPolicy bad) rule
+  have phases : n = 12 ∨ n = 13 ∨ n = 14 ∨ n = 15 ∨ n = 16 ∨ n = 17 ∨ n = 18 ∨
+      n = 19 ∨ n = 20 ∨ n = 21 ∨ n = 22 ∨ n = 23 ∨ n = 24 ∨ n = 25 := by omega
+  rcases phases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · cases bad
+    · exact localEdge (sendOriginal merge) rfl
+    · exact localEdge (beginSecond merge) rfl
+  · cases bad
+    · exact localEdge (queuedPauseAfterSend merge) rfl
+    · exact localEdge (releaseSampleStep rfl rfl rfl rfl) rfl
+  · cases bad
+    · exact localEdge (configuredSecondEndIsShared merge).1.1 rfl
+    · exact localEdge (configuredSecondEndIsShared merge).2.1.1 rfl
+  · cases bad
+    · exact localEdge (configuredSecondEndIsShared merge).1.2 rfl
+    · exact localEdge (configuredSecondEndIsShared merge).2.1.2 rfl
+  · cases bad
+    · exact localEdge (releaseSampleStep rfl rfl rfl rfl) rfl
+    · exact localEdge (sendAfterSecond merge) rfl
+  · exact localEdge (acceptReadyAfterSecond merge bad).1 (by cases bad <;> rfl)
+  · exact ⟨(acceptReadyAfterSecond merge bad).2, rfl, .inr (.inr ⟨_, by cases bad <;> rfl, .inl rfl⟩)⟩
+  · exact localEdge (secondStopSubmit merge bad) (by cases bad <;> rfl)
+  · exact localEdge (secondStopAnswer merge bad) (by cases bad <;> rfl)
+  · exact localEdge (secondRetireRelease merge bad).1 (by cases bad <;> rfl)
+  · exact localEdge (secondRetireRelease merge bad).2 (by cases bad <;> rfl)
+  · exact (secondStopExchange merge bad).1
+  · exact (secondStopExchange merge bad).2.1
+  · exact (secondStopExchange merge bad).2.2
+
+/-- The same operator and runtime commands are taken at the same samples.
+The padding steps are legal zero-time fleet observations, not synthetic edges. -/
+noncomputable def undrainedPrefix (merge : OpaqueMerge.State) (bad : Bool) :
+    FairContinuation.Prefix (undrainedPolicy bad) 26 where
+  state := finiteReleaseState merge bad
+  sender := finiteReleaseSender
+  owner := finiteReleaseOwner
+  event := finiteReleaseEvent bad
+  senderEvent := finiteReleaseSenderEvent
+  valid := finiteReleaseStep merge bad
+
+private theorem secondOnlyIssue (merge : OpaqueMerge.State) (bad : Bool) (i : IssueId) :
+    (world (secondClean merge bad)).dispatch.issues i =
+      if i = 0 then some (issue.withStop key (.person 0)) else none := by
+  by_cases root : i = 0
+  · subst i
+    cases bad <;> rfl
+  · rw [ite_eq_right root]
+    have absent : (world (secondStopRequest merge bad)).dispatch.issues i = none := by
+      cases bad <;>
+        change put (put (fun _ : IssueId => none) 0 (some _)) 0 (some issue) i = none <;>
+        simp only [put, ite_eq_right root]
+    have frame : (world (secondClean merge bad)).dispatch.issues =
+        ((world (secondStopRequest merge bad)).stopFamily key issue (.person 0)).dispatch.issues := by
+      cases bad <;> rfl
+    rw [frame]
+    simp [World.stopFamily, key, put, root, absent]
+
+private theorem secondNoCandidate (merge : OpaqueMerge.State) (bad : Bool) (i : IssueId)
+    (x : Issue) (route : Admission.Route) :
+    ¬ (fleet (secondClean merge bad)).admission.candidate i x route := by
+  rintro ⟨⟨found, _, _⟩, launch, _⟩
+  change (world (secondClean merge bad)).dispatch.issues i = some x at found
+  rw [secondOnlyIssue] at found
+  by_cases root : i = 0
+  · subst i
+    have fixed : issue.withStop key (.person 0) = x := Option.some.inj found
+    subst x
+    cases route with
+    | needsGrant => cases launch
+    | alreadyWorking => rcases launch with h | h | h | h <;> cases h
+  · rw [ite_eq_right root] at found
+    cases found
+
+private theorem secondReplies (merge : OpaqueMerge.State) (bad : Bool) (id : Nat) :
+    (fleet (secondClean merge bad)).grants id = put (fun _ : Nat => none) 3 (some CloseCleanup.reservation) id ∧
+    (fleet (secondClean merge bad)).grantReplies id = put (fun _ : Nat => none) 3 (some (.committed ⟨0, 2⟩)) id ∧
+    (fleet (secondClean merge bad)).finalRequests id = put (fun _ : Nat => none) 8 (some StopCleanup.request) id ∧
+    (fleet (secondClean merge bad)).finalReplies id = put (fun _ : Nat => none) 8 (some .committed) id := by
+  cases bad <;> exact ⟨rfl, rfl, rfl, rfl⟩
+
+private theorem secondMailSettled (merge : OpaqueMerge.State) (bad : Bool) (req : RequestRef)
+    (durable : DurableReply (secondClean merge bad) req ≠ none) : secondMail.reply req ≠ none := by
+  cases req with
+  | work id => cases bad <;> exact (durable rfl).elim
+  | parent k => cases bad <;> exact (durable rfl).elim
+  | grant id =>
+    by_cases same : id = 3
+    · subst id; intro impossible; cases impossible
+    · change ((fleet (secondClean merge bad)).grantReplies id).map ReplyPayload.grant ≠ none at durable
+      rw [(secondReplies merge bad id).2.1] at durable
+      exact (durable (by simp [put, same])).elim
+  | terminal id =>
+    by_cases same : id = 8
+    · subst id; intro impossible; cases impossible
+    · change ((fleet (secondClean merge bad)).finalReplies id).map ReplyPayload.terminal ≠ none at durable
+      rw [(secondReplies merge bad id).2.2.2] at durable
+      exact (durable (by simp [put, same])).elim
+
+private theorem secondSettled (merge : OpaqueMerge.State) (bad : Bool) :
+    SettledTail.Settled (secondClean merge bad) secondMail := by
+  refine {
+    unattached := ?_, ungapped := ?_, untracked := ?_, unbuffered := ?_, unqueued := ?_
+    noReleaseActor := ?_, ready := ⟨2, ?_⟩, attemptsEnded := ?_
+    noCandidates := secondNoCandidate merge bad
+    noSlots := ?_, noEligibleAge := ?_, noRetry := ?_, noPersonWait := ?_
+    noAskIntent := ?_, noReport := ?_, noWorkChoice := ?_, noWorkRequests := ?_
+    noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_
+    noWorkerFailure := ?_, noWorkerDue := ?_, finalizationRecorded := ?_, finalizationPublished := ?_
+    drainUp := ?_, grantAnswered := ?_, terminalAnswered := ?_
+    mailReceived := secondMailSettled merge bad, mailNotOffered := ?_, mailNotExpired := ?_ }
+  all_goals try (cases bad <;> rfl)
+  all_goals try (intro k; cases bad <;> rfl)
+  all_goals try (intro k since; cases bad <;> rfl)
+  · intro id a known
+    by_cases same : id = 3
+    · subst id
+      cases bad <;>
+        have eq : some { CloseCleanup.architect with phase := .ended } = some a := known <;>
+        exact congrArg Attempt.phase (Option.some.inj eq).symm
+    · cases bad <;>
+        change put (put (put (fun _ : SessionId => none) 3 (some pending)) 3 (some CloseCleanup.architect))
+          3 (some { CloseCleanup.architect with phase := .ended }) id = some a at known <;>
+        simp [put, same] at known
+  · intro _ _ h; cases bad <;> cases h
+  · intro _ _ h; cases bad <;> cases h
+  · intro i
+    have missing : (secondClean merge bad).native.drain.control i = none := by cases bad <;> rfl
+    unfold NativeDrain.State.ledger
+    rw [missing]
+    cases frame : (NativeDrain.world (secondClean merge bad).fleet).dispatch.issues i <;>
+      first | (intro impossible; cases impossible) | (rw [frame]; intro impossible; cases impossible)
+  · intro id _ held missing
+    rw [(secondReplies merge bad id).1] at held
+    rw [(secondReplies merge bad id).2.1] at missing
+    by_cases same : id = 3
+    · subst id; cases missing
+    · simp [put, same] at held
+  · intro id _ held missing
+    rw [(secondReplies merge bad id).2.2.1] at held
+    rw [(secondReplies merge bad id).2.2.2] at missing
+    by_cases same : id = 8
+    · subst id; cases missing
+    · simp [put, same] at held
+  · apply CloseMail.receivedClearsOffers
+    intro req
+    change put (put (fun _ : RequestRef => none) (.grant 3) (some ())) (.grant 3) none req = none
+    by_cases same : req = .grant 3 <;> simp [put, same]
+  · apply CloseMail.receivedClearsExpirations
+    intro req
+    change put (fun _ : RequestRef => none) (.grant 3) none req = none
+    by_cases same : req = .grant 3 <;> simp [put, same]
+
+private noncomputable def finiteTail (merge : OpaqueMerge.State) (bad : Bool) : Runner (undrainedPolicy bad) := by
+  cases bad
+  · exact SettledTail.quietRun (secondSettled merge false) .original
+  · exact SettledTail.quietRun (secondSettled merge true) .undrainedRelease
+
+private theorem finiteTailInitial (merge : OpaqueMerge.State) (bad : Bool) :
+    (finiteTail merge bad).originalUntil = 0 ∧ (finiteTail merge bad).state 0 = (undrainedPrefix merge bad).state 26 ∧
+      (finiteTail merge bad).sender 0 = (undrainedPrefix merge bad).sender 26 := by
+  cases bad <;> exact ⟨rfl, rfl, rfl⟩
+
+noncomputable def undrainedRun (merge : OpaqueMerge.State) (bad : Bool) : Runner (undrainedPolicy bad) :=
+  let init := finiteTailInitial merge bad
+  (undrainedPrefix merge bad).join (finiteTail merge bad) init.1 init.2.1 init.2.2
+
+private theorem finiteReleaseCarry (merge : OpaqueMerge.State) (bad : Bool) :
+    (undrainedPrefix merge bad).ReleaseCarry := by
+  intro n before ep active unended
+  have finite : n = 9 ∨ n = 10 ∨ n = 11 ∨ n = 13 ∨ n = 14 ∨ n = 15 := by
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+      _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+    all_goals first | omega | (cases bad <;> cases active)
+  rcases finite with rfl | rfl | rfl | rfl | rfl | rfl
+  · have fixed : ep = 1 := (Fleet.Release.active.inj active).symm
+    subst ep; exact .inl ⟨10, by decide, by decide, rfl, rfl⟩
+  · have fixed : ep = 1 := (Fleet.Release.active.inj active).symm
+    subst ep; exact .inl ⟨10, by decide, by decide, rfl, rfl⟩
+  · have done : ((undrainedPrefix merge bad).state 11).native.releaseEnds ep = some () := by
+      have fixed : ep = 1 := (Fleet.Release.active.inj active).symm
+      subst ep; rfl
+    rw [done] at unended
+    cases unended
+  · cases bad
+    · cases active
+    · have fixed : ep = 2 := (Fleet.Release.active.inj active).symm
+      subst ep; exact .inl ⟨14, by decide, by decide, rfl, rfl⟩
+  · have fixed : ep = 2 := by cases bad <;> exact (Fleet.Release.active.inj active).symm
+    subst ep; cases bad <;> exact .inl ⟨14, by decide, by decide, rfl, rfl⟩
+  · have fixed : ep = 2 := by cases bad <;> exact (Fleet.Release.active.inj active).symm
+    subst ep
+    cases bad <;> cases unended
+
+theorem undrainedRunFair (merge : OpaqueMerge.State) (bad : Bool) : Temporal (undrainedRun merge bad) := by
+  let init := finiteTailInitial merge bad
+  have fair : Temporal (finiteTail merge bad) := by
+    cases bad
+    · exact SettledTail.quietRunTemporal (secondSettled merge false) .original
+    · exact SettledTail.quietRunTemporal (secondSettled merge true) .undrainedRelease
+  exact (undrainedPrefix merge bad).temporalJoin (finiteTail merge bad) init.1 init.2.1 init.2.2
+    (finiteReleaseCarry merge bad) fair
+
+#print axioms undrainedRun
+#print axioms undrainedRunFair
+
+#print axioms undrainedPrefix
+
 #print axioms configuredUndrainedStopSettlement
 
 #print axioms repeatedReleaseFromBootRefutesProgress
