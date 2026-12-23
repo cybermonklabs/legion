@@ -432,6 +432,15 @@ does an issue the record does not hold in the workflow (`done`, `backlog`, `iceb
 the rest of the line's own members; from an older daemon, or an older pod, read the list that
 follows.
 
+If `why` names a blocker, check its status in Dispatch.
+By default the issue waits for the blocker to reach `done`.
+If `blocker_merge_ends_wait` is on, check the pull requests against the [merge conditions](/legion/legion/concepts/#admission-and-the-legion-label).
+For a planned task, check the pull request on its merge step, not another pull request from the same branch.
+If GitHub shows the merge but the merge run is still open, that merge cannot end the wait.
+Dispatch receives the pull request when the run ends.
+A merge from before a reopen does not end the wait for an issue that has not started.
+The issue can start after a controller read confirms the merge conditions, if no other hold remains.
+
 Check, in order:
 
 1. **The label.** The issue must carry the Dispatch label `legion`. A root without it is never
@@ -979,10 +988,25 @@ deployment's instructions say. An `eval` cell of the controller that answered
 `Kernel died during execution; completion is uncertain` at that moment is that kill.
 
 When an agent's budget runs out (launches that failed, deaths with work outstanding, prompts it
-never took a turn on) the daemon stops relaunching it and holds the issue. The daemon logs JSON
-lines, and the one to look for is the error whose `msg` is `supervise: claim failed`, whose `why`
-says which budget ran out (`launch failures ran out`, `deaths with work outstanding ran out`,
-`prompt retirements ran out`):
+never took a turn on, a provider error that cannot clear) the supervisor stops relaunching it on its
+own and fails its claim. A phase worker's failed claim holds nothing: the workflow owes the step's
+entry again, so the claim is started again with that entry, and its architect is told one
+`worker-died` for each attempt that failed. The workflow counts those failures itself, for each run
+of a step, with no time window: once `launch_failure_limit` of them have fallen at that run,
+however far apart, whatever ended them and whether or not the agent reached ready in between, it
+starts that worker no more and tells the architect once, with a `worker-restarts-stopped` notice. So
+a worker that never reaches ready, whose failures the hold below spaces about an hour apart, is
+stopped as surely as one that fails every minute. A new run of the step counts from none. That
+notice names the claim and the run, and the way on: the architect finds what ends the sessions,
+then escalates (the legion tool's `escalate`) so the controller retries the claim (`legion claims
+retry`). A retry starts the worker once more, but the failures already counted still count.
+Separately, a claim whose launches failed
+`launch_failure_limit` times within the hour is not launched again until the oldest of those
+failures is an hour old (the line `supervise: this claim's launches failed launch_failure_limit
+times within the hour`), and that hold tells no one more. The daemon logs JSON lines, and the one
+to look for is the error whose `msg` is `supervise: claim failed`, whose `why` says which budget ran
+out (`launch failures ran out`, `deaths with work outstanding ran out`, `prompt retirements ran
+out`):
 
 ```text
 {"level":"ERROR","msg":"supervise: claim failed","why":"launch failures ran out","launchFailures":3,"deaths":0,…}
@@ -1089,8 +1113,10 @@ state shows it too:
 legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {phase, holdReason, heldFrom, architect, workers}'
 ```
 
-`phase` is `held`, `heldFrom` names the phase the hold took the issue out of, and the failed
-claim's `state` is `failed` with its `failure` beside it. A phase worker held for its failure is
+A failed phase worker's issue stays in its phase, and the failed claim's `state` is `failed` with
+its `failure` beside it until the workflow starts it again; a run whose restarts stopped is told
+to its architect (`worker-restarts-stopped`, above). `phase` is `held` only for a hold an earlier
+release made of a failure: `heldFrom` names the phase the hold took the issue out of, that hold is
 its architect's to retry or escalate, and `holdReason: "escalated"` means it went to the
 controller. A hold whose `holdReason` is `task-stopped` (its owner stopped its task, or a step
 failed with no earlier step of the type implementation to take its work back, which stops the
@@ -1623,7 +1649,7 @@ The project's controller reads the same issue in the `silent` list of its period
 The rule is this: the claim's process is up and between turns, it holds no task, and its agent's last recorded step is older than `worker_silence_minutes`.
 That bound is 30 minutes by default, and the configuration refuses a value under 6 minutes when it loads.
 
-An issue the daemon records as waiting on another issue — one that gave its admission slot back for a Dispatch blocker that is not `done`, or for an open child its first phase waits for — is judged against `WaitSilenceBound`, 24 hours, in place of `worker_silence_minutes`.
+An issue the daemon records as waiting on another issue — one that gave its admission slot back for an unfinished Dispatch blocker or an open child its first phase waits for — is judged against `WaitSilenceBound`, 24 hours, in place of `worker_silence_minutes`.
 While that record stands, the daemon writes no start row for its worker, since the start would wait for the slot and hold the pod meanwhile.
 Past the 24 hours it writes one `worker-silent` notice that names that bound and says it sent nothing, and the controller's tick names the worker silent from then on.
 At the first pass after the issue takes a slot again the normal bound applies, so a worker quiet past `worker_silence_minutes` then gets its task at once.
