@@ -172,31 +172,42 @@ test("in an Inbox scope, an inline picture marks its words pending while its sum
   }
 });
 
-test("in an Inbox scope, an inline picture whose load fails draws its words in a text box tagged as its image was", async () => {
-  const view = renderWithQueries(
-    <InboxOpenPaintScope threadId="thread-1">
-      <DispatchPicture caption="shot.png" inInboxScope route={LATEST} variant="inline" />
-    </InboxOpenPaintScope>
-  );
-  try {
-    const image = await waitFor(() => {
-      const found = view.container.querySelector("img");
-      if (found === null) throw new Error("no picture is drawn");
-      return found;
-    });
-    const identifier = image.getAttribute("elementtiming");
-    expect(identifier).toStartWith(IDENTIFIER);
-    // A load that fails is the browser's own event, which no reader action stands for.
-    act(() => {
-      image.dispatchEvent(new Event("error"));
-    });
-    const box = view.container.querySelector("[data-inbox-open-text]");
-    expect(box?.getAttribute("elementtiming")).toBe(identifier as string);
-    expect(box?.textContent).toContain("shot.png");
-  } finally {
-    view.unmount();
-  }
-});
+for (const [article, variant] of [
+  ["an", "inline"],
+  ["a", "block"],
+] as const) {
+  test(`in an Inbox scope, ${article} ${variant} picture whose load fails draws its words in a text box tagged as its image was, in the task of its error`, async () => {
+    const view = renderWithQueries(
+      <InboxOpenPaintScope threadId="thread-1">
+        <DispatchPicture caption="shot.png" inInboxScope route={LATEST} variant={variant} />
+      </InboxOpenPaintScope>
+    );
+    try {
+      const image = await waitFor(() => {
+        const found = view.container.querySelector("img");
+        if (found === null) throw new Error("no picture is drawn");
+        return found;
+      });
+      const identifier = image.getAttribute("elementtiming");
+      expect(identifier).toStartWith(IDENTIFIER);
+      // A load that fails is the browser's own event, which no reader action stands for. The
+      // page is read inside `act`, in the error's own task, where no later frame has run yet.
+      let drawn: { box: Element | null; image: Element | null } = { box: null, image };
+      act(() => {
+        image.dispatchEvent(new Event("error"));
+        drawn = {
+          box: view.container.querySelector("[data-inbox-open-text]"),
+          image: view.container.querySelector("img[elementtiming]"),
+        };
+      });
+      expect(drawn.image).toBeNull();
+      expect(drawn.box?.getAttribute("elementtiming")).toBe(identifier as string);
+      expect(drawn.box?.textContent).toContain("shot.png");
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 /** What `main` draws for an inline body that is one picture of CORE-1's `shot.png` at its latest
  *  version, outside the Inbox, while its summary is read and once it is. */

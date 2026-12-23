@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { artifactVersionPath } from "../../api/client";
 import { InboxOpenTextBox } from "../../components/InboxOpenTextBox";
@@ -125,6 +126,9 @@ export function DispatchPicture({
     );
   }
   const key = tag === undefined ? undefined : `${tag}\0${src}`;
+  // The Inbox open's watch takes a broken picture as no longer loading and demands no entry of
+  // it, so a frame between the error and its fallback would end the open without the fallback.
+  const failed = () => flushSync(() => setFailedSrc(src));
   return variant === "inline" ? (
     <>
       <img
@@ -132,19 +136,13 @@ export function DispatchPicture({
         className={pictureThumbnailClassName}
         key={key}
         loading="lazy"
-        onError={() => setFailedSrc(src)}
+        onError={failed}
         src={src}
         {...{ elementtiming: tag }}
       />{" "}
       {caption}
     </>
   ) : (
-    <BlockPicture
-      caption={caption}
-      key={key}
-      onError={() => setFailedSrc(src)}
-      src={src}
-      tag={tag}
-    />
+    <BlockPicture caption={caption} key={key} onError={failed} src={src} tag={tag} />
   );
 }
