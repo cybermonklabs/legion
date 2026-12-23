@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/senderbudget"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsurl"
 )
 
@@ -25,6 +24,11 @@ import (
 const (
 	// NATSURLsSetting is the store account's NATS servers, which both connections dial.
 	NATSURLsSetting = "ENVOY_CATCHUP_NATS_URLS"
+	// IdentitySetting is the catch-up identity the deployed grant of catchup-answer names: the
+	// answering connection takes every answer to its own requests under that identity's reply
+	// prefix, _INBOX_envoy.catchup.<identity>, the one inbox family that grant lets it subscribe.
+	// The deployment that first runs catch-up sets it to the identity that grant names.
+	IdentitySetting = "ENVOY_CATCHUP_IDENTITY"
 	// NATSTokenFileSetting names the file holding the projected ServiceAccount token every
 	// connection presents, read afresh at each CONNECT: as natscred.CatchupStoreUser for the
 	// storage and pinned connections, and as natscred.CatchupAnswerUser for the answering one.
@@ -52,6 +56,7 @@ const (
 	// DispatchHealthURLSetting is the /healthz address of the stack's Dispatch, whose report of the
 	// native removal step the start check reads (dispatchHealthStep).
 	DispatchHealthURLSetting = "ENVOY_CATCHUP_DISPATCH_HEALTH_URL"
+	FollowsRateSetting       = "ENVOY_CATCHUP_FOLLOWS_RATE"
 )
 
 // The defaults and bounds of the table's rows. Settings writes each row's default and rule from
@@ -77,6 +82,7 @@ const (
 	answerMinute       = time.Minute
 	defaultLandingWait = 10 * time.Second
 	minLandingWait     = time.Millisecond
+	defaultFollowsRate = 40
 )
 
 // Settings is envoy-catchup's settings table: every setting the program reads, each with its type,
@@ -88,9 +94,10 @@ func Settings() []serviceboot.Setting {
 	}
 	return []serviceboot.Setting{
 		{Name: NATSURLsSetting, Type: "URL list", Default: "none", RuleText: "nonempty comma-separated NATS server URLs", Required: "always", Description: "the NATS servers of the store account, which both connections dial"},
+		{Name: IdentitySetting, Type: "string", Default: "none", RuleText: "one NATS subject token: no dot, wildcard or white space", Required: "always", Description: "the catch-up identity the deployed grant of catchup-answer names, whose reply prefix _INBOX_envoy.catchup.<identity> the answering connection takes its answers under; the deployment that first runs catch-up gives it"},
 		{Name: NATSTokenFileSetting, Type: "file", Default: "none", RuleText: "readable file holding the projected ServiceAccount token", Required: "always", Description: "the token every connection presents, as the storage or the answering identity's CONNECT user"},
 		{Name: HealthPortSetting, Type: "port", Default: strconv.Itoa(defaultHealthPort), RuleText: "decimal port 1 to 65535", Description: "the port of /healthz, /readyz and /metrics"},
-		{Name: ContextCapSetting, Type: "integer", Default: "none", RuleText: fmt.Sprintf("whole number from %d to %d", minContextCap, native.SessionContextsMaxIDs), Required: "always", Description: "the most contexts one session holds at once"},
+		{Name: ContextCapSetting, Type: "integer", Default: "none", RuleText: fmt.Sprintf("whole number from %d to %d", minContextCap, listenerwire.CatchupSlotsMax), Required: "always", Description: "the most contexts one session holds at once"},
 		{Name: ReadBoundSetting, Type: "duration", Default: defaultReadBound.String(), RuleText: duration(minReadBound), Description: "D, the longest the reads of one request run before it answers and the library asks again"},
 		{Name: MaxQueueAgeSetting, Type: "duration", Default: defaultMaxQueueAge.String(), RuleText: duration(minMaxQueueAge), Description: "Q, the oldest a queued request may be when a replica takes it and still runs it"},
 		{Name: ResponseThresholdSetting, Type: "duration", Default: defaultResponseThreshold.String(), RuleText: fmt.Sprintf("%s, and above %s + 2 × %s + %s + %s", duration(minResponseThreshold), MaxQueueAgeSetting, contracts.ClockSkewBound, ReadBoundSetting, answerMinute), Description: "R, the response threshold of the session export the store account renders"},
@@ -100,6 +107,7 @@ func Settings() []serviceboot.Setting {
 		{Name: bus.SenderMessageBurstEnvVar, Type: "integer", Default: "the rate", RuleText: fmt.Sprintf("whole number from 1 to %d, and only beside a rate above 0; unset, the rate must be at most %d", senderbudget.MaxBurst, senderbudget.MaxBurst), Description: "the messages each sending session sends at once"},
 		{Name: LandingWaitSetting, Type: "duration", Default: defaultLandingWait.String(), RuleText: duration(minLandingWait), Description: "landing_wait, the longest a write waits for a head value's record to land in ENVOY_NOTIFICATIONS before it answers unavailable"},
 		{Name: DispatchHealthURLSetting, Type: "URL", Default: "unset, which the start check reads as the step off", RuleText: "http or https URL with a host and no user", Description: "the /healthz of the stack's Dispatch, whose native_removal.step the start check reads before the replica serves"},
+		{Name: FollowsRateSetting, Type: "integer", Default: strconv.Itoa(defaultFollowsRate), RuleText: "whole number of at least 1", Description: "followers page requests per second per replica, and the largest burst"},
 	}
 }
 
@@ -108,11 +116,14 @@ func Settings() []serviceboot.Setting {
 type Values struct {
 	// NATSURLs are the store account's servers, each as nats.go dials it.
 	NATSURLs []string
+	// Identity is the catch-up identity the deployed grant of catchup-answer names.
+	Identity string
 	// NATSTokenFile names the file holding the projected token every connection presents.
 	NATSTokenFile string
 	// HealthPort is the port of /healthz, /readyz and /metrics.
 	HealthPort uint16
-	// ContextCap must fit the native mailbox's shared context-header bound.
+	// ContextCap is at most listenerwire.CatchupSlotsMax, the cap at which the slot record's largest
+	// legal case is asserted.
 	ContextCap int
 	// ReadBound is D, MaxQueueAge Q and ResponseThreshold R, with Q + 2S + D + 1 minute below R,
 	// where S is contracts.ClockSkewBound.
@@ -134,6 +145,7 @@ type Values struct {
 	// DispatchHealthURL is the /healthz address of the stack's Dispatch, "" where the setting is
 	// unset, which the start check reads as the step off.
 	DispatchHealthURL string
+	FollowsRate       int
 }
 
 // ReadSettings takes the program's settings from environ, the process environment as os.Environ
@@ -160,9 +172,13 @@ func ReadSettings(environ []string) (Values, error) {
 		ResponseThreshold: defaultResponseThreshold,
 		DrainLimit:        defaultDrainLimit,
 		LandingWait:       defaultLandingWait,
+		FollowsRate:       defaultFollowsRate,
 	}
 	var err error
 	if v.NATSURLs, err = readNATSURLs(set); err != nil {
+		return Values{}, err
+	}
+	if v.Identity, err = readIdentity(set); err != nil {
 		return Values{}, err
 	}
 	path, ok := set[NATSTokenFileSetting]
@@ -180,10 +196,15 @@ func ReadSettings(environ []string) (Values, error) {
 	}
 	raw, ok := set[ContextCapSetting]
 	if !ok {
-		return Values{}, fmt.Errorf("%s is required: the most contexts one session holds at once, from %d to %d", ContextCapSetting, minContextCap, native.SessionContextsMaxIDs)
+		return Values{}, fmt.Errorf("%s is required: the most contexts one session holds at once, from %d to %d", ContextCapSetting, minContextCap, listenerwire.CatchupSlotsMax)
 	}
-	if v.ContextCap, err = readWhole(raw); err != nil || v.ContextCap < minContextCap || v.ContextCap > native.SessionContextsMaxIDs {
-		return Values{}, fmt.Errorf("invalid %s %q: want a whole number from %d to %d", ContextCapSetting, raw, minContextCap, native.SessionContextsMaxIDs)
+	if v.ContextCap, err = readWhole(raw); err != nil || v.ContextCap < minContextCap || v.ContextCap > listenerwire.CatchupSlotsMax {
+		return Values{}, fmt.Errorf("invalid %s %q: want a whole number from %d to %d", ContextCapSetting, raw, minContextCap, listenerwire.CatchupSlotsMax)
+	}
+	if raw, ok := set[FollowsRateSetting]; ok {
+		if v.FollowsRate, err = readWhole(raw); err != nil || v.FollowsRate < 1 {
+			return Values{}, fmt.Errorf("invalid %s %q: want a whole number of at least 1", FollowsRateSetting, raw)
+		}
 	}
 	for _, d := range []struct {
 		name    string
@@ -231,14 +252,18 @@ func (v Values) check() error {
 	switch {
 	case len(v.NATSURLs) == 0:
 		return fmt.Errorf("%s names no server", NATSURLsSetting)
+	case !identityToken(v.Identity):
+		return fmt.Errorf("invalid %s %q: want one NATS subject token, with no dot, wildcard or white space", IdentitySetting, v.Identity)
 	case v.NATSTokenFile == "":
 		return fmt.Errorf("%s is required", NATSTokenFileSetting)
 	case v.HealthPort == 0:
 		return fmt.Errorf("invalid %s 0: want a port from 1 to 65535", HealthPortSetting)
 	case v.ContextCap < minContextCap:
 		return fmt.Errorf("invalid %s %d: want at least %d", ContextCapSetting, v.ContextCap, minContextCap)
-	case v.ContextCap > native.SessionContextsMaxIDs:
-		return fmt.Errorf("invalid %s %d: want at most %d", ContextCapSetting, v.ContextCap, native.SessionContextsMaxIDs)
+	case v.ContextCap > listenerwire.CatchupSlotsMax:
+		return fmt.Errorf("invalid %s %d: want at most %d", ContextCapSetting, v.ContextCap, listenerwire.CatchupSlotsMax)
+	case v.FollowsRate < 1:
+		return fmt.Errorf("invalid %s %d: want at least 1", FollowsRateSetting, v.FollowsRate)
 	case v.PageBytes < 0:
 		return fmt.Errorf("invalid %s %d: want a positive whole number of bytes", PageBytesSetting, v.PageBytes)
 	case v.SenderMessagesPerMinute < 0 || v.SenderMessagesPerMinute > bus.MaxSenderMessagesPerMinute:
@@ -309,6 +334,27 @@ func sumDurations(terms ...time.Duration) (time.Duration, bool) {
 	}
 	return sum, true
 }
+
+// readIdentity reads IdentitySetting from set: required, and one NATS subject token.
+func readIdentity(set map[string]string) (string, error) {
+	identity, ok := set[IdentitySetting]
+	if !ok {
+		return "", fmt.Errorf("%s is required: the catch-up identity the deployed grant of catchup-answer names", IdentitySetting)
+	}
+	if !identityToken(identity) {
+		return "", fmt.Errorf("invalid %s %q: want one NATS subject token, with no dot, wildcard or white space", IdentitySetting, identity)
+	}
+	return identity, nil
+}
+
+// identityToken reports whether identity is one nonempty NATS subject token.
+func identityToken(identity string) bool {
+	return identity != "" && !strings.ContainsAny(identity, ".*> \t\r\n")
+}
+
+// catchupReplyPrefix is the reply prefix of the catch-up identity identity, under which the
+// answering connection takes every answer to its own requests.
+func catchupReplyPrefix(identity string) string { return "_INBOX_envoy.catchup." + identity }
 
 // readNATSURLs reads NATSURLsSetting from set: required, and each server URL one nats.go reads as
 // written (natsurl.Check) with a NATS scheme, a host and, where it names one, a port from 1 to

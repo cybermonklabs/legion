@@ -49,7 +49,7 @@ function plain(value: object): Record<string, unknown> {
 test("the shared role vectors hold their rows", () => {
   expect(requests.length).toBeGreaterThanOrEqual(67);
   expect(readRequests.length).toBeGreaterThanOrEqual(26);
-  expect(reads.length).toBeGreaterThanOrEqual(64);
+  expect(reads.length).toBeGreaterThanOrEqual(66);
 });
 
 describe("decodeRoleReceiptRequest", () => {

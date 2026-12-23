@@ -21,7 +21,7 @@ import {
  * not UTF-8 is refused, as Go refuses it. It reads the fields, writes them again and takes the text
  * only when it is what it wrote, so white space, another field order, a field twice, an unknown
  * field, a field of another lease result and an escape the writer does not write are each refused,
- * and one value has one text. A number is a whole number from 0 to JSON_SEQUENCE_MAX, read as
+ * and one value has one text. A number is a whole number up to JSON_SEQUENCE_MAX, read as
  * `readNativeJson` reads one.
  *
  * A role receipt request is the body a role holder sends on

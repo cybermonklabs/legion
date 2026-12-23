@@ -31,10 +31,6 @@ import {
   sessionContextsHeaderValue,
 } from "./envoy-native-frames";
 
-// fixtures/envoy-native/digest.json, which the Go twin runs too
-// (packages/envoy/listenerwire/native/digest_vectors_test.go and budgets_vectors_test.go), so the
-// two implementations of each digest, of the copy header and of Envoy-Session-Contexts cannot
-// drift apart.
 type PublicationIdVector = {
   readonly kind: PublicationIdKind;
   readonly text: string;
@@ -99,8 +95,6 @@ const fixture = JSON.parse(
   }[];
 };
 
-// Each section held at least this many rows when this was written: a read that finds a handful,
-// or none, passes while covering nothing.
 const least = {
   publication_digests: 14,
   equal_concatenations: 2,
@@ -118,7 +112,6 @@ for (const [section, count] of Object.entries(least)) {
   });
 }
 
-/** A vector's publication id, the position form built from its stream identity and sequence. */
 function publicationIdOf(vector: PublicationIdVector): PublicationId {
   if (vector.kind === "msg_id") return msgIdPublicationId(vector.text);
   const id = positionPublicationId(vector.source_stream_id ?? "", BigInt(vector.source_seq ?? ""));
@@ -170,7 +163,6 @@ function buildCopyHeader(vector: (typeof fixture.copy_headers)[number]): NativeH
   });
 }
 
-/** Whether `read` refuses: it throws, or answers undefined. */
 function refuses(read: () => unknown): boolean {
   try {
     return read() === undefined;
@@ -186,15 +178,12 @@ describe("publicationDigest", () => {
     });
   }
 
-  // Each group's tuples concatenate to one string; the length prefixes keep their digests apart.
   for (const group of fixture.equal_concatenations) {
     test(`tuples whose concatenations are equal get different digests: ${group.join(", ")}`, () => {
       expect(new Set(group.map(digestOf)).size).toBe(group.length);
     });
   }
 
-  // Each pair is one sender, one subject and one publication id text under the two kinds; the
-  // kind byte keeps their digests apart.
   for (const pair of fixture.kind_pairs) {
     test(`a message id and a position of one text get different digests: ${pair.join(", ")}`, () => {
       const vectors = pair.map((name) =>
@@ -216,7 +205,6 @@ describe("publicationDigest", () => {
     ).toThrow(TypeError);
   });
 
-  // Each is a property every object inherits, so a lookup that is not of an own property finds it.
   for (const kind of ["__proto__", "constructor", "toString"]) {
     test(`a publication id of the kind ${kind} is refused`, () => {
       expect(() =>
@@ -267,7 +255,6 @@ describe("Envoy-Session-Contexts", () => {
         return;
       }
       expect(read()).toEqual(vector.contexts as string[]);
-      // What is read is what the builder writes back.
       expect(sessionContextsHeaderValue(vector.contexts as string[], vector.context_cap)).toBe(
         vector.value
       );
@@ -282,17 +269,12 @@ describe("the copy header", () => {
       expect(headers).toEqual(vector.headers);
       expect(headerBlockBytes(headers)).toBe(vector.bytes);
       expect(copyHeaderFits(vector.bytes, vector.input.context_cap ?? 1)).toBe(true);
-      // No header of the source's own block reaches the copy, whatever it held.
       for (const header of vector.input.source_headers ?? []) {
         expect(headers).not.toContainEqual(header);
       }
     });
   }
 
-  // The largest copy header at each context cap is exactly its bound: every line but
-  // Envoy-Session-Contexts at its longest, and that line's name, `: `, 64 hex characters for each
-  // id with a comma between two, and `\r\n`, with the Envoy-Mailbox-Predecessor line at its longest
-  // that fan-out writes beside the builder's lines. One byte over fails.
   for (const vector of fixture.copy_headers.filter((candidate) => candidate.at_bound)) {
     test(`${vector.name} is exactly its writer's stated bound`, () => {
       const headers = buildCopyHeader(vector);

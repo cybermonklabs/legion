@@ -156,11 +156,13 @@ func (s *Service) classifyHead(ctx context.Context, conn *bus.Client, h head, at
 	if read.stale {
 		return classification{}, true, nil
 	}
-	return classification{
+	c := classification{
 		head: h, generation: read.ev.Generation, history: read.history, landed: read.landed, seen: read.seen, at: at,
 		class:   Classify(ClassInput{Failed: read.failure != nil, Creation: h.creation, Evidence: read.ev, Records: read.records}),
 		failure: read.failure, epoch: read.epoch,
-	}, false, nil
+	}
+	s.hooks.classifiedAs(ctx, c)
+	return c, false, nil
 }
 
 // binding is what c's challenge binds: the request subject's ckey, the bucket's generation, the
@@ -333,7 +335,7 @@ func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h he
 			return failed(err)
 		}
 	}
-	records := &headRecords{s: s, ctx: ctx, conn: conn, subject: subject, epoch: epoch, epochErr: epochErr, last: read.landed.last, anchor: read.landed.anchor, bounded: h.revision != 0 && !h.marker, read: map[uint64]recordRead{}}
+	records := &headRecords{s: s, ctx: ctx, conn: conn, subject: subject, epoch: epoch, epochErr: epochErr, last: read.landed.last, anchor: read.landed.anchor, bounded: h.revision != 0 && !h.marker, read: map[uint64]recordRead{}, found: map[uint64]headRecord{}}
 	read.records, read.prefix = records, epoch.apiPrefix
 	unchanged := read.ev
 	unchanged.Clock = s.now()
@@ -441,7 +443,8 @@ func (r sourceRecords) Next(from uint64) (contextstate.Record, bool, error) {
 // read. The caller's decision runs twice, once to read the records and once after the reads again,
 // so each read is kept; once the reads have ended, a record the first run did not read fails, since
 // reading it then would follow the consistency check. The landing's last record bounds misses
-// without forcing the resolver to scan beyond its own decision point.
+// without forcing the resolver to scan beyond its own decision point. found keeps each record a read
+// answered or passed over, by its sequence, for the back-pointer of the record after it.
 type headRecords struct {
 	s        *Service
 	ctx      context.Context
@@ -453,6 +456,7 @@ type headRecords struct {
 	anchor   landingAnchor
 	bounded  bool
 	read     map[uint64]recordRead
+	found    map[uint64]headRecord
 	ended    bool
 	failure  error
 }
@@ -482,7 +486,10 @@ func (r *headRecords) Next(from uint64) (contextstate.Record, bool, error) {
 
 // next is the first record at or after from that a source of the bucket stored, current when an
 // epoch the landing counts stored it. A delete or purge marker is passed over: it holds no
-// registration, and the evidence holds none.
+// registration, and the evidence holds none. A record read after the one the scan read last, or a
+// marker after it, is checked against it (checkBackPointer), and where its back-pointer names
+// another revision the subject is read again (readPassedOver) and the first record that read
+// passed over is the answer.
 func (r *headRecords) next(from uint64) recordRead {
 	if r.epochErr != nil {
 		return recordRead{err: r.epochErr}
@@ -494,6 +501,7 @@ func (r *headRecords) next(from uint64) recordRead {
 		}
 		r.last, r.bounded = last.Sequence, true
 	}
+	prev, known := r.found[from-1]
 	for {
 		if counted := r.s.hooks.evidenceRecordReads; counted != nil {
 			counted(r.ctx, r.subject, from)
@@ -517,9 +525,25 @@ func (r *headRecords) next(from uint64) recordRead {
 		if err != nil {
 			return recordRead{err: err}
 		}
-		if sourced && !h.marker {
-			record := listenerwire.CatchupResolutionRecord{Seq: h.seq, Revision: h.revision, Head: h.value}
-			return recordRead{record: contextstate.Record{CatchupResolutionRecord: record, Current: r.epoch.current(h)}, found: true}
+		if !sourced {
+			from = msg.Sequence + 1
+			continue
+		}
+		read := []headRecord{h}
+		if known && !checkBackPointer(prev, h) {
+			passed, err := r.s.readPassedOver(r.ctx, r.conn, r.subject, r.epoch.apiPrefix, prev, h)
+			if err != nil {
+				return recordRead{err: err}
+			}
+			read = append(passed, h)
+		}
+		for _, record := range read {
+			r.found[record.seq] = record
+			if !record.marker {
+				resolution := listenerwire.CatchupResolutionRecord{Seq: record.seq, Revision: record.revision, Head: record.value}
+				return recordRead{record: contextstate.Record{CatchupResolutionRecord: resolution, Current: r.epoch.current(record)}, found: true}
+			}
+			prev, known = record, true
 		}
 		from = msg.Sequence + 1
 	}

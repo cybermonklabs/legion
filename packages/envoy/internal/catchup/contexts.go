@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"time"
 
@@ -29,8 +28,9 @@ const (
 	// contextOperationWait bounds one context operation beside its landing waits, its reads, writes
 	// and retries included: an operation not done by then is answered unavailable.
 	contextOperationWait = 10 * time.Second
-	// textRestoreAge is the age past which a change stores again each text or part it needs before
-	// it commits, so a collector that judged the key unneeded from its age finds it young again.
+	// textRestoreAge is the age past which step 2 of a change stores again each text, index key or
+	// part it relies on before it commits, so a collector that judged the key unneeded from its age
+	// finds it young again.
 	textRestoreAge = 24 * time.Hour
 	// recordAttemptWait is how long one write of envoy_context_records, of a predecessor's progress
 	// or of a dead-letter record waits for the stream's acknowledgement; a write not acknowledged by
@@ -76,7 +76,8 @@ func (s *Service) operationWait() time.Duration {
 // retry. A pair the resolver gave from its third or fourth row is written first on conn (settle),
 // and the read acts on the class it wrote; a write that another came before reads the head again.
 // A context with no registration in force is refused as its class says: retired naming the
-// retirement record's sequence, or unknown.
+// retirement record's sequence, or unknown once the read fence over the head it classified is
+// acknowledged; a fence a newer head refused classifies again.
 func (s *Service) inForce(ctx context.Context, conn *bus.Client, sid, cid string) (classification, error) {
 	for {
 		c, err := s.classify(ctx, conn, sid, cid, "")
@@ -89,6 +90,11 @@ func (s *Service) inForce(ctx context.Context, conn *bus.Client, sid, cid string
 				"session", sid, "context", cid, "cause", c.class.Resolution.Cause, "error", c.failure)
 			return classification{}, refusedWith(listenerwire.CatchupRefusalUnavailable)
 		case ClassUnknown:
+			if err := s.readFence(ctx, conn, c.head, readFenceUnknown); errors.Is(err, errHeadMoved) {
+				continue
+			} else if err != nil {
+				return classification{}, err
+			}
 			return classification{}, refusedWith(listenerwire.CatchupRefusalUnknown)
 		case ClassRetired:
 			return classification{}, retired(c.class.Pair.Seq)
@@ -172,8 +178,9 @@ func birthPair(change string, reg listenerwire.CatchupHeadRegistration) (native.
 
 // foundPair is the pair the resolver gives reg against the evidence of h's context (resolve, with
 // no landing wait and no sync), for a found change whose own record repeats reg, never reg's birth
-// pair. A registration the resolver gives unknown is refused unknown, naming no position; one it
-// gives unavailable answers unavailable with its retry.
+// pair. A registration the resolver gives unknown is refused unknown, naming no position, which a
+// reader answers only after its read fence (fencedUnknown); one it gives unavailable answers
+// unavailable with its retry.
 func (s *Service) foundPair(ctx context.Context, conn *bus.Client, h head, reg listenerwire.CatchupHeadRegistration) (native.ContextRetirementPair, error) {
 	resolution, err := s.resolve(ctx, conn, h, reg, reg.Identity)
 	if err != nil {
@@ -211,12 +218,19 @@ func (e *challengedError) Error() string {
 }
 
 // withheld is the answer of change, a registration that commits nothing under c's class: its
-// challenge for an unknown or retired class, unavailable with its retry otherwise.
-func (s *Service) withheld(c classification, change string) error {
+// challenge for an unknown or retired class, the unknown one after the read fence over c's head,
+// whose refusal (errHeadMoved) sends the reader to classify again, and unavailable with its retry
+// otherwise.
+func (s *Service) withheld(ctx context.Context, conn *bus.Client, c classification, change string) error {
 	if c.class.Kind == ClassUnavailable {
 		s.logger.Warn("catch-up answers a context change unavailable: it could not classify the context",
 			"session", c.head.sid, "context", c.head.cid, "change", change, "cause", c.class.Resolution.Cause, "error", c.failure)
 		return refusedWith(listenerwire.CatchupRefusalUnavailable)
+	}
+	if c.class.Kind == ClassUnknown {
+		if err := s.readFence(ctx, conn, c.head, unknownCause(ctx)); err != nil {
+			return err
+		}
 	}
 	challenge, err := c.challenge(change)
 	if err != nil {
@@ -242,51 +256,49 @@ func (s *Service) settle(ctx context.Context, conn *bus.Client, c classification
 	return err
 }
 
-// ensureKey stores value under key, a topic text, authority part or staged part of context cid of
-// session sid, under the head at headRevision, the revision the caller's step read (0 for one that
-// read none), while the key holds no value, and stores a value older than textRestoreAge again with
-// its own bytes, each by the fenced store (storeFenced). A key that holds a value is not written
-// over with another: a text proves itself by its key's digest, and an authority part was stored only
-// with bytes that hash to the context.
+// ensureKey is step 1's store of value under key, a topic text, authority part or staged part of
+// context cid of session sid, under the head at headRevision, the revision the caller's step read
+// (0 for one that read none), while the key holds no value (storeFenced). A key that holds a value
+// is not written over with another: a text proves itself by its key's digest, and an authority part
+// was stored only with bytes that hash to the context.
 func (s *Service) ensureKey(ctx context.Context, conn *bus.Client, sid, cid, key string, value []byte, headRevision uint64) error {
-	return s.storeFenced(ctx, conn, sid, cid, key, value, textRestoreAge, headRevision)
+	return s.storeFenced(ctx, conn, sid, cid, key, value, headRevision)
 }
 
-// storeTexts stores the text of each of topics of context cid of session sid under the head at
-// headRevision (ensureKey).
-func (s *Service) storeTexts(ctx context.Context, conn *bus.Client, sid, cid string, topics []string, headRevision uint64) error {
+// storeTexts stores the text of each of topics of context cid of session sid with its index keys,
+// one batch for each topic, under the head at headRevision (storeTopic): step 1's store of each key
+// that holds no value, or step 2's store again (again).
+func (s *Service) storeTexts(ctx context.Context, conn *bus.Client, sid, cid string, topics []string, headRevision uint64, again bool) error {
 	for _, topic := range topics {
-		text, err := listenerwire.EncodeCatchupTopicText(topic)
-		if err != nil {
-			return err
-		}
-		digest, err := native.TopicDigest(topic)
-		if err != nil {
-			return err
-		}
-		key, err := native.ContextTopicKey(sid, cid, digest)
-		if err != nil {
-			return err
-		}
-		if err := s.ensureKey(ctx, conn, sid, cid, key, text, headRevision); err != nil {
+		if err := s.storeTopic(ctx, conn, sid, cid, topic, headRevision, again); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// refreshTexts stores again, with its own bytes, the text of each topic of digests that context cid
-// of session sid holds older than textRestoreAge, under the head at headRevision, and stores no text
-// it does not hold (storeFenced). A change refreshes each text it touches before it commits, a topic
-// it stops following included: the collector keeps a text a commit of the last 72 hours touched, and
-// judges it by its age.
+// refreshTexts is step 2's store again of the text of each topic of digests that context cid of
+// session sid holds older than textRestoreAge, read at the leader, under the head at headRevision
+// (storeAgain); a text it does not hold is left, and one whose bytes are not its topic's is
+// text_missing. A change stores again each text it touches before it commits, a topic it stops
+// following included: the collector keeps a text a commit of the last 72 hours touched, and judges
+// it by its age.
 func (s *Service) refreshTexts(ctx context.Context, conn *bus.Client, sid, cid string, digests []string, headRevision uint64) error {
 	for _, digest := range digests {
 		key, err := native.ContextTopicKey(sid, cid, digest)
 		if err != nil {
 			return err
 		}
-		if err := s.storeFenced(ctx, conn, sid, cid, key, nil, textRestoreAge, headRevision); err != nil {
+		msg, held, err := s.keyValue(ctx, conn, contextRecordsStream, keyPrefix()+key)
+		switch {
+		case err != nil:
+			return fmt.Errorf("read the key %s: %w", key, err)
+		case !held || s.now().Sub(msg.Time) <= textRestoreAge:
+			continue
+		case !textHolds(msg.Data, digest):
+			return contextRule(native.ContextRefusalTextMissing)
+		}
+		if err := s.storeAgain(ctx, conn, sid, cid, key, msg.Data, headRevision); err != nil {
 			return err
 		}
 	}
@@ -313,6 +325,49 @@ func (s *Service) storeAuthority(ctx context.Context, conn *bus.Client, sid, cid
 	return uint64(len(parts)), nil
 }
 
+// restoreAuthority is step 2 over the authority parts of scope, readOnly and projects of context cid
+// of session sid: it reads each at the leader, answers authority_missing where one holds no value
+// and authority_mismatch where they do not, in order, hash to cid, and stores again each one older
+// than textRestoreAge, from the bytes it read, under the head at headRevision (storeAgain).
+func (s *Service) restoreAuthority(ctx context.Context, conn *bus.Client, sid, cid, scope string, readOnly bool, projects []string, headRevision uint64) error {
+	encoded, err := listenerwire.EncodeCatchupAuthorityParts(sid, scope, readOnly, projects)
+	if err != nil {
+		return err
+	}
+	read := make([]bus.SubjectMessage, len(encoded))
+	parts := make([][]byte, len(encoded))
+	for n := range encoded {
+		key, err := native.ContextAuthorityKeySubject(sid, cid, uint64(n))
+		if err != nil {
+			return err
+		}
+		msg, held, err := s.keyValue(ctx, conn, contextRecordsStream, key)
+		if err != nil {
+			return fmt.Errorf("read the key %s: %w", key, err)
+		}
+		if !held {
+			return contextRule(native.ContextRefusalAuthorityMissing)
+		}
+		read[n], parts[n] = msg, msg.Data
+	}
+	if _, _, _, err := listenerwire.DecodeCatchupAuthorityParts(sid, cid, parts); err != nil {
+		return contextRule(native.ContextRefusalAuthorityMismatch)
+	}
+	for n, msg := range read {
+		if s.now().Sub(msg.Time) <= textRestoreAge {
+			continue
+		}
+		key, err := native.ContextAuthorityKey(sid, cid, uint64(n))
+		if err != nil {
+			return err
+		}
+		if err := s.storeAgain(ctx, conn, sid, cid, key, msg.Data, headRevision); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // register admits context cid of session sid. It reads the session's verified transition history
 // (readProfile) and captures the pair the registration keeps, the mailbox stream's identity and
 // tail and the service's time read just before them (captureTail), before its commit. A manifest,
@@ -333,27 +388,33 @@ func (s *Service) storeAuthority(ctx context.Context, conn *bus.Client, sid, cid
 // unless acknowledges binds the state that challenge binds (classification.accepts); an
 // unavailable one answers unavailable.
 //
-// A registration that may commit runs step 1, its topic texts, the texts of the topics it stops
-// following stored again where they are old (refreshTexts) and its authority parts, and the next
-// attempt classifies again on the read its commit is conditional on, so no class read before step 1
-// decides a commit. An acknowledged registration over a key that holds no value stores nothing in
-// step 1: in one attempt, with no second classification, it writes the creation record conditional
-// on the binding's revision, then those stores under it, then the commit conditional on that
-// record's revision. A key store that finds no head ends the attempt. The session's other
-// registered contexts are counted up to the bucket stream's last sequence G, read after every
-// confirmation and collection the count needs, and a new slot at Settings.ContextCap is refused
-// too_many_contexts. The commit is one append conditional on G and on the head's revision, so a
-// write of any head of the session after the count refuses it, and a refused conditional write
-// ends the attempt: two registrations racing for the last slot, on one replica or two, cannot both
-// take it. An activation looks again, once it has read G, for an activation of its transfer in the
-// session's heads (activationRecorded), and one it finds ends the attempt, so two contexts cannot
-// both activate one transfer: the next attempt's gate finds the activation and the registration is
-// ordinary. Step 1 runs again when the topics it stores differ from those it stored, as an
-// ordinary registration's after an activation's. The next attempt classifies again, so an
-// acknowledged registration whose creation record stands when its commit is refused answers that
-// record's challenge. It answers once its record has landed and its confirmation names that
-// position; a commit whose connection has ended answers unavailable, and one whose answer was lost
-// is read back by the next attempt.
+// A registration that may commit runs step 1, its topic texts with their index keys and its
+// authority parts, each stored only where its key holds no value, and the next attempt classifies
+// again on the read its commit is conditional on, so no class read before step 1 decides a commit;
+// that attempt's step 2 then stores again each text, index key and authority part it relies on, the
+// texts of the topics it stops following among them, that is older than textRestoreAge
+// (restoreRegistration). An acknowledged registration over a key that holds no value stores nothing
+// in step 1: in one attempt, with no second classification, it writes the creation record
+// conditional on the binding's revision, then those stores and stores again under it, then the
+// commit conditional on that record's revision. A key store that finds no head ends the attempt.
+// The count rests on the session's slot record (readSlots): a context it does not list takes a new
+// slot, refused too_many_contexts where the record's other entries reach Settings.ContextCap once
+// those of retired contexts are taken out (slotsAtCap), and the count confirms nothing and collects
+// nothing. The commit writes the slot record with the context's entry and the head in one atomic
+// batch, each conditional on its own revision (commitWithSlot), so two registrations racing for the
+// last slot, on one replica or two, cannot both take it, another session's writes refuse neither,
+// and a refused batch ends the attempt. A moved session's attempt passes the transfer gate on the
+// slot record it reads first (admitTransfer), and an activation's batch writes the session's
+// activation latch in the slot record. The slot record the batch is conditional on is read again
+// just before it, and a latch there that holds the activation's place back ends the attempt; an
+// activation committed after that read moved the slot record and refuses the batch, so two contexts
+// cannot both activate one transfer: the next attempt's gate finds the latch and the registration is
+// ordinary. Step 1 runs again when the topics it stores differ from those it stored, as an ordinary
+// registration's after an activation's. The next attempt classifies again, so an acknowledged
+// registration whose creation record stands when its commit is refused answers that record's
+// challenge. It answers once its record has landed and its confirmation names that position; a
+// commit whose connection has ended answers unavailable, and one whose answer was lost is read back
+// by the next attempt.
 func (s *Service) register(ctx context.Context, sid, cid string, request listenerwire.CatchupRegisterRequest, manifest *native.ContextManifest) (listenerwire.CatchupRegisterResult, error) {
 	gate, err := s.readProfile(ctx, sid)
 	if err != nil {
@@ -386,7 +447,11 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 		}
 		var activated *activation
 		if gate.moved {
-			if activated, err = s.admitTransfer(ctx, conn, sid, gate.transferID); err != nil {
+			slots, _, err := s.readSlots(ctx, conn, sid)
+			if err != nil {
+				return listenerwire.CatchupRegisterResult{}, err
+			}
+			if activated, err = s.admitTransfer(ctx, conn, sid, gate, slots); err != nil {
 				return listenerwire.CatchupRegisterResult{}, err
 			}
 		}
@@ -413,22 +478,31 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 		case found && c.class.Kind == ClassRegistered:
 			resolved := c.class.Pair
 			if reg.ID != h.value.Registration.ID {
-				if resolved, err = s.foundPair(ctx, conn, h, reg); err != nil {
+				resolved, err = s.foundPair(ctx, conn, h, reg)
+				if err = s.fencedUnknown(ctx, conn, h, err); errors.Is(err, errHeadMoved) {
+					continue
+				} else if err != nil {
 					return listenerwire.CatchupRegisterResult{}, err
 				}
 			}
-			return s.registrationResult(ctx, conn, sid, cid, request.Change, resolved, reg)
+			return s.registrationResult(ctx, conn, sid, cid, request.Change, h.revision, resolved, reg)
 		case found:
-			return listenerwire.CatchupRegisterResult{}, s.withheld(c, request.Change)
+			if err := s.withheld(ctx, conn, c, request.Change); !errors.Is(err, errHeadMoved) {
+				return listenerwire.CatchupRegisterResult{}, err
+			}
+			continue
 		case c.class.Kind == ClassUnknown || c.class.Kind == ClassRetired:
 			if replacing, err = c.accepts(request.Acknowledges); err != nil {
 				return listenerwire.CatchupRegisterResult{}, err
 			}
 			if !replacing {
-				return listenerwire.CatchupRegisterResult{}, s.withheld(c, request.Change)
+				if err := s.withheld(ctx, conn, c, request.Change); !errors.Is(err, errHeadMoved) {
+					return listenerwire.CatchupRegisterResult{}, err
+				}
+				continue
 			}
 		case c.class.Kind != ClassRegistered:
-			return listenerwire.CatchupRegisterResult{}, s.withheld(c, request.Change)
+			return listenerwire.CatchupRegisterResult{}, s.withheld(ctx, conn, c, request.Change)
 		}
 		if replacing {
 			if err := s.registrationEvidenceUnchanged(ctx, conn, c); err != nil {
@@ -442,7 +516,7 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 			}
 		}
 		if !replacing && activated == nil && slices.Equal(h.value.Registration.Accepted, accepted) {
-			return s.registrationResult(ctx, conn, sid, cid, h.value.Registration.ID, c.class.Pair, h.value.Registration)
+			return s.registrationResult(ctx, conn, sid, cid, h.value.Registration.ID, h.revision, c.class.Pair, h.value.Registration)
 		}
 		if !read {
 			if request, err = s.manifestRequest(ctx, conn, sid, cid, request, *manifest); err != nil {
@@ -459,7 +533,7 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 			stored = false
 		}
 		if !stored && !(replacing && empty) {
-			parts, err = s.storeRegistration(ctx, conn, h, request, topics, accepted)
+			parts, err = s.storeRegistration(ctx, conn, h, request, topics)
 			if errors.Is(err, errNoLiveHead) || errors.Is(err, errHeadMoved) {
 				continue
 			}
@@ -476,7 +550,7 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 			if err != nil {
 				return listenerwire.CatchupRegisterResult{}, err
 			}
-			parts, err = s.storeRegistration(ctx, conn, h, request, topics, accepted)
+			parts, err = s.storeRegistration(ctx, conn, h, request, topics)
 			if errors.Is(err, errNoLiveHead) || errors.Is(err, errHeadMoved) {
 				continue
 			}
@@ -485,43 +559,40 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 			}
 			stored, storedTopics = true, topics
 		}
-		proof, err := s.prepareAcceptedHeads(ctx, conn, sid, cid)
-		if err != nil {
-			if errors.Is(err, errHeadMoved) {
-				continue
-			}
+		if err := s.restoreRegistration(ctx, conn, h, request, topics, accepted); errors.Is(err, errNoLiveHead) || errors.Is(err, errHeadMoved) {
+			continue
+		} else if err != nil {
 			return listenerwire.CatchupRegisterResult{}, err
 		}
-		g, origin, err := s.bucketGeneration(ctx, conn)
+		_, origin, err := s.bucketGeneration(ctx, conn)
 		if err != nil {
 			return listenerwire.CatchupRegisterResult{}, err
 		}
-		if activated != nil {
-			// An activation another context committed after this attempt's gate read the heads
-			// is at or below G, so the commit, conditional on G, would not refuse it.
-			recorded, err := s.activationRecorded(ctx, conn, sid, activated.transfer.ID)
-			if err != nil {
-				return listenerwire.CatchupRegisterResult{}, err
-			}
-			if recorded {
-				continue
-			}
+		slots, slotRevision, err := s.readSlots(ctx, conn, sid)
+		if err != nil {
+			return listenerwire.CatchupRegisterResult{}, err
 		}
-		if !h.registered() {
-			others, err := s.countPreparedHeads(ctx, conn, sid, cid, g, proof)
-			if errors.Is(err, errHeadMoved) {
-				continue
-			}
-			if err != nil {
-				return listenerwire.CatchupRegisterResult{}, err
-			}
-			if others >= s.settings.ContextCap {
-				return listenerwire.CatchupRegisterResult{}, contextRule(native.ContextRefusalTooManyContexts)
-			}
+		if activated != nil && latchHolds(slots.Latch, activated.latch.Place) {
+			continue
+		}
+		slots, full, err := s.slotsAtCap(ctx, conn, sid, cid, slots, slotRevision)
+		if errors.Is(err, errHeadMoved) {
+			continue
+		}
+		if err != nil {
+			return listenerwire.CatchupRegisterResult{}, err
+		}
+		if full {
+			return listenerwire.CatchupRegisterResult{}, s.tooManyContexts()
 		}
 		value := registrationHead(h, request.Change, origin, accepted, parts, pair, activated)
+		next := withSlot(slots, cid, request.Change)
+		if activated != nil {
+			latch := activated.latch
+			next.Latch = &latch
+		}
 		s.hooks.recordWrites(ctx, subject)
-		revision, err := s.appendRegistration(ctx, conn, h, value, g)
+		revision, err := s.commitWithSlot(ctx, conn, h, value, next, slotRevision)
 		if errors.Is(err, errHeadMoved) {
 			continue
 		}
@@ -553,7 +624,7 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 		if err != nil {
 			return listenerwire.CatchupRegisterResult{}, err
 		}
-		return s.registrationResult(ctx, conn, sid, cid, request.Change, resolved, confirmed.value.Registration)
+		return s.registrationResult(ctx, conn, sid, cid, request.Change, confirmed.revision, resolved, confirmed.value.Registration)
 	}
 }
 
@@ -573,38 +644,51 @@ func requestedDigests(request listenerwire.CatchupRegisterRequest, manifest *nat
 	return slices.Compact(digests), nil
 }
 
-// storeRegistration is a registration's step 1 under h: the text of each of topics, the text of
-// each topic h follows that accepted leaves out stored again where it is old (refreshTexts), and
-// each authority part of request's scope (storeAuthority), whose number it answers, each fenced on
-// h's revision.
-func (s *Service) storeRegistration(ctx context.Context, conn *bus.Client, h head, request listenerwire.CatchupRegisterRequest, topics, accepted []string) (uint64, error) {
-	if err := s.storeTexts(ctx, conn, h.sid, h.cid, topics, h.revision); err != nil {
+// storeRegistration is a registration's step 1 under h: the text of each of topics with its index
+// keys (storeTexts) and each authority part of request's scope (storeAuthority), whose number it
+// answers, each stored only where its key holds no value and fenced on h's revision.
+func (s *Service) storeRegistration(ctx context.Context, conn *bus.Client, h head, request listenerwire.CatchupRegisterRequest, topics []string) (uint64, error) {
+	if err := s.storeTexts(ctx, conn, h.sid, h.cid, topics, h.revision, false); err != nil {
 		return 0, err
+	}
+	return s.storeAuthority(ctx, conn, h.sid, h.cid, request.Scope, request.ReadOnly, request.Projects, h.revision)
+}
+
+// restoreRegistration is a registration's step 2 under h, the head its commit is conditional on,
+// before that commit: it stores again, where older than textRestoreAge, the text and index keys of
+// each of topics (storeTexts), the text of each topic h follows that accepted leaves out
+// (refreshTexts) and the authority parts of request's scope (restoreAuthority), each fenced on h's
+// revision.
+func (s *Service) restoreRegistration(ctx context.Context, conn *bus.Client, h head, request listenerwire.CatchupRegisterRequest, topics, accepted []string) error {
+	if err := s.storeTexts(ctx, conn, h.sid, h.cid, topics, h.revision, true); err != nil {
+		return err
 	}
 	if h.value != nil {
 		dropped := slices.DeleteFunc(slices.Clone(h.value.Follows), func(digest string) bool { return slices.Contains(accepted, digest) })
 		if err := s.refreshTexts(ctx, conn, h.sid, h.cid, dropped, h.revision); err != nil {
-			return 0, err
+			return err
 		}
 	}
-	return s.storeAuthority(ctx, conn, h.sid, h.cid, request.Scope, request.ReadOnly, request.Projects, h.revision)
+	return s.restoreAuthority(ctx, conn, h.sid, h.cid, request.Scope, request.ReadOnly, request.Projects, h.revision)
 }
 
 // createHead stores the creation record in h's key, which holds no value, through the guard
 // (createIfAbsent): at 0 or at the delete marker's revision the leader reads, and answers the head
 // it then holds. It is an ordinary write, which the full bucket's refusal answers unavailable
-// (fullBucket). A count of the session's registered contexts at the cap first refuses the
-// registration, so a registration that cannot take a slot writes nothing. A value the guard finds,
-// a write refused or one whose acknowledgement does not come within recordAttemptWait is
+// (fullBucket). The session's slot record at the cap (slotsAtCap) first refuses the registration
+// too_many_contexts, so a registration that cannot take a slot writes nothing. A value the guard
+// finds, a write refused or one whose acknowledgement does not come within recordAttemptWait is
 // errHeadMoved: the caller reads the key again. A key whose record the leader cannot read is
 // bus.ErrUnreadableSubject, and stores nothing.
 func (s *Service) createHead(ctx context.Context, conn *bus.Client, h head) (head, error) {
-	others, err := s.registeredElsewhere(ctx, conn, h.sid, h.cid, math.MaxUint64)
+	slots, slotRevision, err := s.readSlots(ctx, conn, h.sid)
 	if err != nil {
 		return head{}, err
 	}
-	if others >= s.settings.ContextCap {
-		return head{}, contextRule(native.ContextRefusalTooManyContexts)
+	if _, full, err := s.slotsAtCap(ctx, conn, h.sid, h.cid, slots, slotRevision); err != nil {
+		return head{}, err
+	} else if full {
+		return head{}, s.tooManyContexts()
 	}
 	creation := listenerwire.CatchupContextCreation{Create: true}
 	body, err := listenerwire.EncodeCatchup(creation)
@@ -630,92 +714,123 @@ func (s *Service) createHead(ctx context.Context, conn *bus.Client, h head) (hea
 	return h, nil
 }
 
-// registeredElsewhere counts the registered contexts of session sid other than cid whose head keys
-// are stored at or below last: admission's count, read from each head key's value.
-func (s *Service) registeredElsewhere(ctx context.Context, conn *bus.Client, sid, cid string, _ uint64) (int, error) {
-	for {
-		heads, err := s.prepareAcceptedHeads(ctx, conn, sid, cid)
-		if errors.Is(err, errHeadMoved) {
-			continue
-		}
-		return len(heads), err
-	}
+// ContextCapRefusalsSeries counts the registrations refused too_many_contexts, one for each refusal.
+const ContextCapRefusalsSeries = "envoy_catchup_context_cap_refusals_total"
+
+// batchBusyWait is how long a registration waits, after the stream refused its batch while another
+// write of its subjects was in flight or at its limit of open batches, before it sends it again.
+const batchBusyWait = 250 * time.Millisecond
+
+// tooManyContexts is the refusal of a registration that finds no slot, counted in
+// ContextCapRefusalsSeries.
+func (s *Service) tooManyContexts() error {
+	s.contextCapRefusals.Inc()
+	return contextRule(native.ContextRefusalTooManyContexts)
 }
 
-// prepareAcceptedHeads is the registered heads of session sid's contexts other than cid, each landed
-// and confirmed, the proof admission's count is checked against after G. It makes every write the
-// count needs first: a confirmation, and the collection of a retired context whose retirement's
-// record the stream no longer holds (collectContext), as R2 has admission's count run it; a write
-// that changed a head is errHeadMoved, and the caller reads the heads again.
-func (s *Service) prepareAcceptedHeads(ctx context.Context, conn *bus.Client, sid, cid string) ([]head, error) {
-	heads, err := s.sessionHeads(ctx, conn, sid, math.MaxUint64)
+// readSlots reads session sid's slot record, its key s.<sid> (native.ContextSlotKey), at the
+// leader on conn, and answers it with its revision. A key that answers no message or holds a delete
+// marker answers an empty record at revision 0: the session's next slot record is its first, which
+// commitWithSlot writes through the guard.
+func (s *Service) readSlots(ctx context.Context, conn *bus.Client, sid string) (listenerwire.CatchupSlotRecord, uint64, error) {
+	key, err := native.ContextSlotKey(sid)
 	if err != nil {
-		return nil, err
+		return listenerwire.CatchupSlotRecord{}, 0, err
 	}
-	proof := heads[:0]
-	for _, h := range heads {
-		if h.cid == cid || h.value == nil || h.value.Lost != "" {
+	msg, read, err := s.readKey(ctx, conn, contextRecordsStream, keyPrefix()+key, ReadMissKey)
+	if err != nil {
+		return listenerwire.CatchupSlotRecord{}, 0, fmt.Errorf("read the slot record %s: %w", key, err)
+	}
+	if read != keyFound {
+		return listenerwire.CatchupSlotRecord{}, 0, nil
+	}
+	slots, err := listenerwire.DecodeCatchup[listenerwire.CatchupSlotRecord](msg.Data)
+	if err != nil {
+		return listenerwire.CatchupSlotRecord{}, 0, fmt.Errorf("the slot record %s at %d: %w", key, msg.Sequence, err)
+	}
+	return slots, msg.Sequence, nil
+}
+
+// validateSlot stores session sid's slot record again, unchanged, body as read at revision,
+// conditional on that revision, on conn (bus.Client.UpdateKeyAck): a reader that rests a decision on
+// the record it read proves it current with this write, since a deposed leader can answer the read.
+// A refusal, which a change of the record or another write of it in flight makes, is errHeadMoved,
+// and so is an acknowledgement flagged duplicate, which proves no store of this write: the caller
+// reads again and decides again.
+func (s *Service) validateSlot(ctx context.Context, conn *bus.Client, sid string, revision uint64, body []byte) error {
+	key, err := native.ContextSlotKey(sid)
+	if err != nil {
+		return err
+	}
+	attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+	defer cancel()
+	ack, err := conn.UpdateKeyAck(attempt, native.ContextRecordsBucket, key, body, revision)
+	switch {
+	case errors.Is(err, bus.ErrWrongLastSequence):
+		return errHeadMoved
+	case err != nil:
+		return fmt.Errorf("store the slot record %s again at %d: %w", key, revision, err)
+	case ack.Duplicate:
+		return errHeadMoved
+	}
+	return nil
+}
+
+// slotsAtCap is slots, session sid's slot record as read at revision, as a registration of context
+// cid commits it, and whether it leaves cid no slot. A context the record lists keeps its slot. For
+// any other the count is the entries: only where they reach Settings.ContextCap does it read each
+// entry's head at the leader, and it takes out each entry whose head key's value, once it has
+// landed, is a retirement of the entry's own registration or of a later one. A registration commits
+// its entry in the same batch as its head, so one later than the entry this copy lists committed
+// after revision, and a registration's identity names its commit's revision; a head that names
+// another registration committed at or below revision is older than the entry, read from a deposed
+// leader, and keeps it, as does a head read that answers no message or a delete marker. A retirement
+// writes no slot record, so its entry leaves here, at the session's next registration that reaches
+// the cap. A retirement that moved while its landing was awaited is errHeadMoved, and the caller
+// decides again.
+func (s *Service) slotsAtCap(ctx context.Context, conn *bus.Client, sid, cid string, slots listenerwire.CatchupSlotRecord, revision uint64) (listenerwire.CatchupSlotRecord, bool, error) {
+	listed := slices.ContainsFunc(slots.Slots, func(slot listenerwire.CatchupSlot) bool { return slot.Context == cid })
+	if listed || len(slots.Slots) < s.settings.ContextCap {
+		return slots, false, nil
+	}
+	held := make([]listenerwire.CatchupSlot, 0, len(slots.Slots))
+	for _, slot := range slots.Slots {
+		h, err := s.readHead(ctx, conn, sid, slot.Context)
+		if err != nil {
+			return listenerwire.CatchupSlotRecord{}, false, err
+		}
+		if h.value == nil || h.value.Status != listenerwire.CatchupStatusRetired ||
+			h.value.Registration.ID != slot.Change && registrationRevision(h) <= revision {
+			held = append(held, slot)
 			continue
 		}
 		landed, err := s.awaitLanding(ctx, conn, h, landingStep2)
 		if err != nil {
-			return nil, err
+			return listenerwire.CatchupSlotRecord{}, false, err
 		}
 		if landed.stale {
-			return nil, errHeadMoved
-		}
-		if h.registered() && !h.confirmed() {
-			if _, err := s.confirm(ctx, conn, h, landed); err != nil && !errors.Is(err, errHeadMoved) {
-				return nil, err
-			}
-			return nil, errHeadMoved
-		}
-		if h.retiredHead() {
-			seq, err := s.changePosition(ctx, conn, h)
-			if err != nil {
-				return nil, err
-			}
-			if seq != 0 {
-				continue
-			}
-			if err := s.collectContext(ctx, conn, h); err != nil {
-				return nil, err
-			}
-			after, err := s.readHead(ctx, conn, sid, h.cid)
-			if err != nil {
-				return nil, err
-			}
-			if after.revision != h.revision {
-				return nil, errHeadMoved
-			}
-			continue
-		}
-		if h.registered() {
-			proof = append(proof, h)
+			return listenerwire.CatchupSlotRecord{}, false, errHeadMoved
 		}
 	}
-	return proof, nil
+	slots.Slots = held
+	return slots, len(held) >= s.settings.ContextCap, nil
 }
 
-// A helper write invalidates G. Preparation must finish before it is read.
-func (s *Service) countPreparedHeads(ctx context.Context, conn *bus.Client, sid, cid string, g uint64, proof []head) (int, error) {
-	heads, err := s.sessionHeads(ctx, conn, sid, g)
-	if err != nil {
-		return 0, err
+// registrationRevision is the revision of the commit of the registration h holds: its identity's,
+// or h's own where the identity is still null, in the commit itself.
+func registrationRevision(h head) uint64 {
+	if named := h.value.Registration.Identity.Revision; named != nil {
+		return *named
 	}
-	n := 0
-	for _, h := range heads {
-		if h.cid == cid || !h.registered() {
-			continue
-		}
-		if !slices.ContainsFunc(proof, func(proved head) bool {
-			return proved.cid == h.cid && proved.revision == h.revision
-		}) {
-			return 0, errHeadMoved
-		}
-		n++
-	}
-	return n, nil
+	return h.revision
+}
+
+// withSlot is slots with context cid's entry naming change, the registration that commits it: the
+// context's own entry written again, or a new one.
+func withSlot(slots listenerwire.CatchupSlotRecord, cid, change string) listenerwire.CatchupSlotRecord {
+	entries := slices.DeleteFunc(slices.Clone(slots.Slots), func(slot listenerwire.CatchupSlot) bool { return slot.Context == cid })
+	slots.Slots = append(entries, listenerwire.CatchupSlot{Context: cid, Change: change})
+	return slots
 }
 
 // registrationHead is the commit of the registration change of h's context accepting the topics
@@ -757,10 +872,80 @@ func registrationHead(h head, change, origin string, accepted []string, parts ui
 	return value
 }
 
-// appendRegistration appends value, a registration's commit, to h's key, conditional on h's
-// revision and on G, the bucket stream's last sequence read before the count, as an ordinary write.
-func (s *Service) appendRegistration(ctx context.Context, conn *bus.Client, h head, value listenerwire.CatchupContextHead, g uint64) (uint64, error) {
-	return s.writeHead(ctx, conn, h, value, writeOrdinary, &g)
+// commitWithSlot commits value, a registration's commit on h, with slots, the session's slot record
+// holding that registration's entry, in one atomic batch on conn (bus.PublishBatch), as an ordinary
+// write: the slot record conditional on slotRevision, its own revision, and then the head
+// conditional on h's revision, each on its own subject, the head naming that revision as its
+// expected_revision. The batch commits whole or not at all, so no entry exists whose head did not
+// land. Where the session holds no slot record (slotRevision 0) it goes through the guard
+// (createIfAbsent), its slot record expecting 0 or the delete marker's revision that the guard reads.
+// A batch the stream refused while another write of its subjects was in flight or at its limit of
+// open batches is sent again after batchBusyWait, until ctx ends. It answers the head's revision,
+// or errHeadMoved where the batch must be decided again from fresh reads: an expectation it carried
+// was refused or the guard found a value. The full bucket's refusal is answered unavailable
+// (fullBucket), and a batch whose answer was lost is bus.ErrUnacknowledged, which the caller
+// resolves by reading the head again.
+func (s *Service) commitWithSlot(ctx context.Context, conn *bus.Client, h head, value listenerwire.CatchupContextHead, slots listenerwire.CatchupSlotRecord, slotRevision uint64) (uint64, error) {
+	value.ExpectedRevision = h.revision
+	body, err := listenerwire.EncodeCatchup(value)
+	if err != nil {
+		return 0, fmt.Errorf("encode the head of %s.%s: %w", h.sid, h.cid, err)
+	}
+	record, err := listenerwire.EncodeCatchup(slots)
+	if err != nil {
+		return 0, fmt.Errorf("encode the slot record of %s: %w", h.sid, err)
+	}
+	headKey, err := native.ContextHeadKey(h.sid, h.cid)
+	if err != nil {
+		return 0, err
+	}
+	slotKey, err := native.ContextSlotKey(h.sid)
+	if err != nil {
+		return 0, err
+	}
+	headSubject, slotSubject := keyPrefix()+headKey, keyPrefix()+slotKey
+	s.hooks.bucketWrites(ctx, slotSubject)
+	s.hooks.bucketWrites(ctx, headSubject)
+	var headRevision uint64
+	send := func(ctx context.Context, expected uint64) (uint64, error) {
+		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+		defer cancel()
+		seqs, err := conn.PublishBatch(attempt, contextRecordsStream, []bus.BatchMessage{
+			{Subject: slotSubject, Data: record, ExpectedSubjectSeq: expected},
+			{Subject: headSubject, Data: body, ExpectedSubjectSeq: h.revision},
+		})
+		if err != nil {
+			return 0, err
+		}
+		headRevision = seqs[1]
+		return seqs[0], nil
+	}
+	for {
+		if slotRevision == 0 {
+			_, err = s.createIfAbsent(ctx, conn, contextRecordsStream, slotSubject, kindSlotFirst, send)
+		} else {
+			_, err = send(ctx, slotRevision)
+		}
+		if !errors.Is(err, bus.ErrBatchBusy) {
+			break
+		}
+		s.logger.Info("catch-up sends a context's batch again: the stream refused it while another write of its subjects was in flight or at its limit of open batches",
+			"session", h.sid, "context", h.cid, "error", err)
+		wait := time.NewTimer(batchBusyWait)
+		select {
+		case <-wait.C:
+		case <-ctx.Done():
+			wait.Stop()
+			return 0, fmt.Errorf("commit the head of %s.%s at %d with its slot record: %w", h.sid, h.cid, h.revision, err)
+		}
+	}
+	switch {
+	case err == nil:
+		return headRevision, nil
+	case errors.Is(err, bus.ErrBatchConflict), errors.Is(err, bus.ErrSubjectExists):
+		return 0, errHeadMoved
+	}
+	return 0, s.fullBucket(fmt.Errorf("commit the head of %s.%s at %d with its slot record: %w", h.sid, h.cid, h.revision, err))
 }
 
 // registrationLookupEvidence obtains source progress only when an acknowledgement can authorize
@@ -860,10 +1045,10 @@ func (s *Service) registrationOfChange(ctx context.Context, conn *bus.Client, h 
 // registrationResult is the answer of change, a registration of context cid of session sid, under
 // reg, whose resolved pair is resolved: its commit answer, whose seq and registration_seq are both
 // that pair's sequence, the triple reg captured, its mailbox_stream_id included, never a capture of
-// today, the transfer reg activated, and the first watermark (firstWatermark). A retry of a
-// registration so returns the triple its descriptor holds.
-func (s *Service) registrationResult(ctx context.Context, conn *bus.Client, sid, cid, change string, resolved native.ContextRetirementPair, reg listenerwire.CatchupHeadRegistration) (listenerwire.CatchupRegisterResult, error) {
-	accountedSeq, accountedAt, err := s.firstWatermark(ctx, conn, sid, cid, resolved.Seq, reg)
+// today, the transfer reg activated, and the first watermark (firstWatermark) anchored at anchor. A
+// retry of a registration so returns the triple its descriptor holds.
+func (s *Service) registrationResult(ctx context.Context, conn *bus.Client, sid, cid, change string, anchor uint64, resolved native.ContextRetirementPair, reg listenerwire.CatchupHeadRegistration) (listenerwire.CatchupRegisterResult, error) {
+	accountedSeq, accountedAt, err := s.firstWatermark(ctx, conn, sid, cid, anchor, resolved.Seq, reg)
 	if err != nil {
 		return listenerwire.CatchupRegisterResult{}, err
 	}
@@ -879,20 +1064,23 @@ func (s *Service) registrationResult(ctx context.Context, conn *bus.Client, sid,
 // firstWatermark is the first watermark of reg, a registration of context cid of session sid whose
 // resolved pair's sequence is seq: the lowest accounted_seq and the oldest accounted_at over reg's
 // captured triple and the watermark of each earlier context of the session, read from each one's
-// position key, each under the mailbox identity reg's triple was captured under. A context is
-// earlier when its head key holds a registration identity before reg's, a lower revision under
-// reg's origin or any revision under another origin, which only lowers the first watermark, so a
-// context whose records expired still counts; or when its head subject holds a head record stored
-// before seq, the context's own earlier registration included. When one of them has none under that
-// identity, whose numeric tails are not comparable with reg's, the first watermark is accounted_seq
-// 0 with no accounted_at, which the first read takes as expired. So is an activation's under
-// floor_unknown, whose start is a retained start that mail before it may have expired from, so its
-// first read reports one retention gap before its first copy.
-func (s *Service) firstWatermark(ctx context.Context, conn *bus.Client, sid, cid string, seq uint64, reg listenerwire.CatchupHeadRegistration) (uint64, time.Time, error) {
+// position key, each under the mailbox identity reg's triple was captured under. The session's
+// contexts are enumerated (sessionContexts) at anchor, the revision at which the caller read or
+// wrote a head that holds reg, so at or above reg's acknowledged commit wherever that commit is of
+// the bucket's stream as it stands. A context is earlier when its head key holds a registration
+// identity before reg's, a lower revision under reg's origin or any revision under another origin,
+// which only lowers the first watermark, so a context whose records expired still counts; or when
+// its head subject holds a head record stored before seq, the context's own earlier registration
+// included. When one of them has none under that identity, whose numeric tails are not comparable
+// with reg's, the first watermark is accounted_seq 0 with no accounted_at, which the first read takes
+// as expired. So is an activation's under floor_unknown, whose start is a retained start that mail
+// before it may have expired from, so its first read reports one retention gap before its first
+// copy.
+func (s *Service) firstWatermark(ctx context.Context, conn *bus.Client, sid, cid string, anchor, seq uint64, reg listenerwire.CatchupHeadRegistration) (uint64, time.Time, error) {
 	if reg.Transfer != nil && reg.Transfer.FloorUnknown {
 		return 0, time.Time{}, nil
 	}
-	heads, err := s.sessionHeads(ctx, conn, sid, math.MaxUint64)
+	heads, err := s.sessionContexts(ctx, conn, sid, anchor)
 	if err != nil {
 		return 0, time.Time{}, err
 	}
@@ -996,12 +1184,13 @@ type step2 struct {
 // changeStep2 decides step 2 of change, a follow, an unfollow or a session's own retirement
 // (retirement) of context cid of session sid, on conn, from one read of the head key. A session's
 // own retirement over a registered head that carries lost commits on that head
-// (retirementOverLost). Any other head that holds no registration decides as unregistered does,
-// with no write and no sync. Otherwise the registration in force resolves first, classified from
-// that read (classifyHead): a change found committed answers from that change (committedChange); a
-// registered class writes the confirmation or witness record it asks before the change writes, and
-// commits on the head it classified; unknown is refused unknown with no position and writes nothing
-// but the landing wait's sync; unavailable answers unavailable with its retry.
+// (retirementOverLost). Any other head that holds no registration decides as unregistered does.
+// Otherwise the registration in force resolves first, classified from that read (classifyHead): a
+// change found committed answers from that change (committedChange); a registered class writes the
+// confirmation or witness record it asks before the change writes, and commits on the head it
+// classified; unknown is refused unknown with no position and writes nothing but the landing
+// wait's sync and the read fence over the head it classified; unavailable answers unavailable with
+// its retry. A read fence that a newer head refused decides again (again).
 func (s *Service) changeStep2(ctx context.Context, conn *bus.Client, sid, cid, change string, retirement bool) (step2, error) {
 	at := s.now()
 	h, err := s.readHead(ctx, conn, sid, cid)
@@ -1013,6 +1202,9 @@ func (s *Service) changeStep2(ctx context.Context, conn *bus.Client, sid, cid, c
 	}
 	if !h.registered() {
 		commit, err := s.unregistered(ctx, conn, h, change, retirement)
+		if errors.Is(err, errHeadMoved) {
+			return step2{again: true}, nil
+		}
 		return step2{commit: commit, answered: true}, err
 	}
 	c, stale, err := s.classifyHead(ctx, conn, h, at, landingStep2)
@@ -1023,13 +1215,21 @@ func (s *Service) changeStep2(ctx context.Context, conn *bus.Client, sid, cid, c
 	if c.class.Kind == ClassRegistered {
 		resolved = &c.class.Pair
 	}
-	if commit, found, err := s.committedChange(ctx, conn, c.head, change, resolved); err != nil || found {
+	commit, found, err := s.committedChange(ctx, conn, c.head, change, resolved)
+	if err = s.fencedUnknown(ctx, conn, c.head, err); errors.Is(err, errHeadMoved) {
+		return step2{again: true}, nil
+	} else if err != nil || found {
 		return step2{commit: commit, answered: true}, err
 	}
-	if retirement && c.class.Kind == ClassUnknown {
+	if c.class.Kind == ClassUnknown {
 		// A retirement answers retired only over a registration resolved to a pair by the
 		// resolver's first four rows, so a session's own retirement over one that resolves unknown
 		// is refused unknown and confirms nothing.
+		if err := s.readFence(ctx, conn, c.head, unknownCause(ctx)); errors.Is(err, errHeadMoved) {
+			return step2{again: true}, nil
+		} else if err != nil {
+			return step2{}, err
+		}
 		return step2{answered: true}, refusedWith(listenerwire.CatchupRefusalUnknown)
 	}
 	switch c.class.Kind {
@@ -1041,10 +1241,8 @@ func (s *Service) changeStep2(ctx context.Context, conn *bus.Client, sid, cid, c
 			return step2{}, err
 		}
 		return step2{again: true}, nil
-	case ClassUnknown:
-		return step2{answered: true}, refusedWith(listenerwire.CatchupRefusalUnknown)
 	}
-	return step2{answered: true}, s.withheld(c, change)
+	return step2{answered: true}, s.withheld(ctx, conn, c, change)
 }
 
 // retirementOverLost is step 2 of change, a session's own retirement of h's context, whose head
@@ -1057,7 +1255,10 @@ func (s *Service) retirementOverLost(ctx context.Context, conn *bus.Client, h he
 	if err != nil || landed.stale {
 		return step2{again: landed.stale}, err
 	}
-	if commit, found, err := s.committedChange(ctx, conn, h, change, nil); err != nil || found {
+	commit, found, err := s.committedChange(ctx, conn, h, change, nil)
+	if err = s.fencedUnknown(ctx, conn, h, err); errors.Is(err, errHeadMoved) {
+		return step2{again: true}, nil
+	} else if err != nil || found {
 		return step2{commit: commit, answered: true}, err
 	}
 	return step2{c: classification{head: h, landed: landed, class: Class{Kind: ClassUnknown, Row: 2}}}, nil
@@ -1066,13 +1267,16 @@ func (s *Service) retirementOverLost(ctx context.Context, conn *bus.Client, h he
 // changeTopics commits change, a follow or an unfollow of topics by context cid of session sid,
 // and answers its commit answer. The first read of the head comes before step 1, so a change of a
 // context with no registration stores nothing (unregistered). A follow then stores each topic's
-// text (step 1) under that read's head unless the follows after it on that read pass
-// listenerwire.CatchupTopicsMax, so a follow past the limit stores no text; a head moved since that
-// read leaves the texts to step 2. Step 2 (changeStep2) resolves the registration in force and
+// text with its index keys, each only where its key holds no value (step 1), under that read's head
+// unless the follows after it on that read pass listenerwire.CatchupTopicsMax, so a follow past the
+// limit stores no text; a head moved since that read is read again, and step 1 runs again under it
+// while it holds a registration. Step 2 (changeStep2) resolves the registration in force and
 // decides on the revision it classified: a change whose follows after it pass
 // listenerwire.CatchupTopicsMax is refused too_many_topics before it stores anything; any other
-// stores again each text the change touches whose key is older than textRestoreAge, under that
-// revision (storeTexts, refreshTexts), and writes the commit: the head in force with the follows
+// stores again, under that revision and from what it read there, each text the change touches whose
+// key is older than textRestoreAge, and a follow each index key of a topic it follows that is
+// missing, names another context or is older than that, refusing a follow text_missing for a text it
+// does not find (storeTexts, refreshTexts), and writes the commit: the head in force with the follows
 // after the change, each touched topic with whether the context follows it after and followed it
 // just before. A store refused because the head moved, or a commit another write came before,
 // decides again. The first read and step 1 are one attempt, and each turn of step 2 another, each
@@ -1091,11 +1295,26 @@ func (s *Service) changeTopics(ctx context.Context, sid, cid string, kind listen
 		return native.ContextCommitAnswer{}, err
 	}
 	if !h.registered() {
-		return s.unregistered(ctx, conn, h, change, false)
-	}
-	if kind == listenerwire.CatchupChangeFollow && len(followsAfter(kind, h.value.Follows, digests)) <= listenerwire.CatchupTopicsMax {
-		if err := s.storeTexts(ctx, conn, sid, cid, topics, h.revision); err != nil && !errors.Is(err, errHeadMoved) {
+		commit, err := s.unregistered(ctx, conn, h, change, false)
+		if !errors.Is(err, errHeadMoved) {
+			return commit, err
+		}
+		if h, err = s.readHead(ctx, conn, sid, cid); err != nil {
 			return native.ContextCommitAnswer{}, err
+		}
+	}
+	if kind == listenerwire.CatchupChangeFollow {
+		for h.registered() && len(followsAfter(kind, h.value.Follows, digests)) <= listenerwire.CatchupTopicsMax {
+			err := s.answerNoLiveHead(ctx, conn, s.storeTexts(ctx, conn, sid, cid, topics, h.revision, false))
+			if err == nil {
+				break
+			}
+			if !errors.Is(err, errHeadMoved) {
+				return native.ContextCommitAnswer{}, err
+			}
+			if h, err = s.readHead(ctx, conn, sid, cid); err != nil {
+				return native.ContextCommitAnswer{}, err
+			}
 		}
 	}
 	for {
@@ -1117,11 +1336,11 @@ func (s *Service) changeTopics(ctx context.Context, sid, cid string, kind listen
 			return native.ContextCommitAnswer{}, contextRule(native.ContextRefusalTooManyTopics)
 		}
 		if kind == listenerwire.CatchupChangeFollow {
-			err = s.storeTexts(ctx, conn, sid, cid, topics, h.revision)
+			err = s.storeTexts(ctx, conn, sid, cid, topics, h.revision, true)
 		} else {
 			err = s.refreshTexts(ctx, conn, sid, cid, digests, h.revision)
 		}
-		if errors.Is(err, errHeadMoved) {
+		if err = s.answerNoLiveHead(ctx, conn, err); errors.Is(err, errHeadMoved) {
 			continue
 		}
 		if err != nil {
@@ -1149,18 +1368,19 @@ func followsAfter(kind listenerwire.CatchupContextChangeKind, before, digests []
 // commitChange writes value, the commit of a change on h, as class, on conn, the attempt's pinned
 // connection, and answers its commit answer once its record has landed: under resolved, the
 // registration's resolved pair, or, where step 2 resolved none, under the pair the resolver gives the
-// registration the commit repeats (foundAnswer), whose unknown or unavailable is the answer. done is
-// false when the caller decides again: another write came first, the write's answer was lost, or a
-// later value landed over it, in each of which the next step 2 finds the change where it committed.
-// A write whose connection has ended sent nothing, and ends the attempt with its error, as does an
-// ordinary write the full bucket refused (fullBucket).
+// registration the commit repeats (foundAnswer), whose unknown, once its read fence over the commit
+// is acknowledged (fencedUnknown), or unavailable is the answer. done is false when the caller
+// decides again: another write came first, the write's answer was lost, a later value landed over
+// it, or a newer head refused that fence, in each of which the next step 2 finds the change where it
+// committed. A write whose connection has ended sent nothing, and ends the attempt with its error,
+// as does an ordinary write the full bucket refused (fullBucket).
 func (s *Service) commitChange(ctx context.Context, conn *bus.Client, h head, value listenerwire.CatchupContextHead, class writeClass, resolved *native.ContextRetirementPair) (native.ContextCommitAnswer, bool, error) {
 	_, subject, err := headSubjects(h.sid, h.cid)
 	if err != nil {
 		return native.ContextCommitAnswer{}, false, err
 	}
 	s.hooks.recordWrites(ctx, subject)
-	revision, err := s.writeHead(ctx, conn, h, value, class, nil)
+	revision, err := s.writeHead(ctx, conn, h, value, class)
 	if errors.Is(err, errHeadMoved) {
 		return native.ContextCommitAnswer{}, false, nil
 	}
@@ -1180,6 +1400,9 @@ func (s *Service) commitChange(ctx context.Context, conn *bus.Client, h head, va
 	}
 	if resolved == nil {
 		commit, err := s.foundAnswer(ctx, conn, committed, value.Change.ID, landed.seq, value.Registration)
+		if err = s.fencedUnknown(ctx, conn, committed, err); errors.Is(err, errHeadMoved) {
+			return native.ContextCommitAnswer{}, false, nil
+		}
 		return commit, true, err
 	}
 	return commitAnswer(value.Change.ID, landed.seq, *resolved, value.Registration.Watermark), true, nil
@@ -1209,12 +1432,14 @@ func (s *Service) committedChange(ctx context.Context, conn *bus.Client, h head,
 }
 
 // unregistered decides a change of h's context, whose head holds no registration in force, with no
-// write and no sync: a change whose own record the head subject holds (ownRecordOf) has landed and
-// is answered at once; one found only in h's newest change has committed and is answered once h
-// has landed. A session's own retirement (retirement) that meets a retirement with no lost member
-// is answered that retirement's commit answer once it has landed. Each answer names the pair the
-// resolver gives the registration the change repeats (foundAnswer), or its unknown or unavailable.
-// Every other change is refused, unknown or retired (head.unregisteredRefusal), naming no position.
+// write and no sync but the read fence an unknown answer needs: a change whose own record the head
+// subject holds (ownRecordOf) has landed and is answered at once; one found only in h's newest
+// change has committed and is answered once h has landed. A session's own retirement (retirement)
+// that meets a retirement with no lost member is answered that retirement's commit answer once it
+// has landed. Each answer names the pair the resolver gives the registration the change repeats
+// (foundAnswer), or its unknown or unavailable. Every other change is refused, unknown or retired
+// (unregisteredAnswer), naming no position. A read fence that a newer head refused is errHeadMoved,
+// and the caller reads the head again.
 // The lookup takes the head subject as its leader holds it: every change before h landed before h
 // was written, so a subject that holds no message holds none of them, and needs no sync to prove
 // it where no source progress is known to check that end against (errNoProgressAnchor), as once
@@ -1232,11 +1457,12 @@ func (s *Service) unregistered(ctx context.Context, conn *bus.Client, h head, ch
 		return native.ContextCommitAnswer{}, err
 	}
 	if found {
-		return s.foundAnswer(ctx, conn, h, change, record.seq, record.value.Registration)
+		commit, err := s.foundAnswer(ctx, conn, h, change, record.seq, record.value.Registration)
+		return commit, s.fencedUnknown(ctx, conn, h, err)
 	}
 	inForce := retirement && h.retiredHead()
 	if h.change() != change && !inForce {
-		return native.ContextCommitAnswer{}, h.unregisteredRefusal()
+		return native.ContextCommitAnswer{}, s.unregisteredAnswer(ctx, conn, h)
 	}
 	landed, err := s.awaitLanding(ctx, conn, h, landingStep2)
 	if err != nil {
@@ -1250,9 +1476,35 @@ func (s *Service) unregistered(ctx context.Context, conn *bus.Client, h head, ch
 		return native.ContextCommitAnswer{}, err
 	}
 	if position == 0 {
-		return native.ContextCommitAnswer{}, h.unregisteredRefusal()
+		return native.ContextCommitAnswer{}, s.unregisteredAnswer(ctx, conn, h)
 	}
-	return s.foundAnswer(ctx, conn, h, change, position, h.value.Registration)
+	commit, err := s.foundAnswer(ctx, conn, h, change, position, h.value.Registration)
+	return commit, s.fencedUnknown(ctx, conn, h, err)
+}
+
+// unregisteredAnswer is h.unregisteredRefusal for a reader that answers it: an unknown refusal
+// only after the read fence over h, whose refusal is errHeadMoved.
+func (s *Service) unregisteredAnswer(ctx context.Context, conn *bus.Client, h head) error {
+	if !h.retiredHead() {
+		if err := s.readFence(ctx, conn, h, unknownCause(ctx)); err != nil {
+			return err
+		}
+	}
+	return h.unregisteredRefusal()
+}
+
+// fencedUnknown is err once the read fence over h is acknowledged where err is the unknown refusal
+// that the resolver gave a found change's registration (foundPair), which a reader answers from h;
+// the fence's own error where it is not, errHeadMoved for a newer head; and err as it is otherwise.
+func (s *Service) fencedUnknown(ctx context.Context, conn *bus.Client, h head, err error) error {
+	var refused *refusedError
+	if !errors.As(err, &refused) || refused.refusal.Code != listenerwire.CatchupRefusalUnknown {
+		return err
+	}
+	if fenced := s.readFence(ctx, conn, h, unknownCause(ctx)); fenced != nil {
+		return fenced
+	}
+	return err
 }
 
 // retire commits change, the session's own retirement of context cid of session sid, and answers

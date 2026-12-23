@@ -18,10 +18,12 @@ func RefusalOf(err error) (*listenerwire.CatchupRefusal, bool) {
 	return refused.refusal, true
 }
 
-// CollectionAgesForTest are the ages a test collector judges keys by, each zero for R7's.
+// CollectionAgesForTest are the ages a test collector judges keys by, each zero for R7's: SkipWindow
+// takes the place of the fallback sync's skip window of an hour, to which S is added, and PassHour of
+// the hour a pass runs within.
 type CollectionAgesForTest struct {
-	Refresh, Delete, Every time.Duration
-	MarkerTTL              string
+	Refresh, Delete, Every, SkipWindow, PassHour time.Duration
+	MarkerTTL                                    string
 }
 
 // CollectorForTest is a replica's collection at a test's ages.
@@ -46,6 +48,12 @@ func NewCollectorForTest(s *Service, ages CollectionAgesForTest) *CollectorForTe
 	}
 	if ages.MarkerTTL != "" {
 		c.markerTTL = ages.MarkerTTL
+	}
+	if ages.SkipWindow > 0 {
+		c.skipWindow = ages.SkipWindow
+	}
+	if ages.PassHour > 0 {
+		c.passHour = ages.PassHour
 	}
 	return &CollectorForTest{collector: c}
 }

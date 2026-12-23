@@ -231,12 +231,17 @@ func (s *Service) heldSubject(ctx context.Context, subject string) heldOutcome {
 // started again, is deleted once they end, before the answer, since a delete is no read. The request
 // is acknowledged once its answer is published or given up (bus.Done), and handed back to the
 // durable at once when a stop ends the run before its answer is published (handBack), so another
-// replica runs it. A delivery that holds no queued request is dropped for good (bus.Poison).
+// replica runs it. A delivery that holds no queued request is dropped for good (bus.Poison). A
+// replica that serves nothing, or whose hub check refuses (mayWork), runs nothing and hands the
+// delivery back at once, so a serving replica runs it.
 func (s *Service) run(ctx context.Context, delivery bus.Delivery) bus.Outcome {
 	// The run ends as Stop begins, as every request's context does, not only at the stop of the
 	// consumption, which Stop makes once its endpoints are stopped.
 	ctx, cancel := serviceboot.FromStop(ctx, s.stop)
 	defer cancel()
+	if !s.mayWork(ctx) {
+		return bus.Retry(0)
+	}
 	s.activeReaders.Add(1)
 	defer s.activeReaders.Add(-1)
 	started := time.Now()

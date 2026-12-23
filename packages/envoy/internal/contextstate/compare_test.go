@@ -27,9 +27,13 @@ func TestHeadUnchangedComparesARestoredHeadWithItsNewestRecord(t *testing.T) {
 		sync bool
 		want bool
 	}{
+		// The first physical record, restored at 12, names the creation record's revision 11 as
+		// the one its write expected; its collection record names 12.
 		{"(24i) null first record and normalized collection", func(a, b *listenerwire.CatchupContextHead) {
 			a.Registration.Identity.Revision, a.Change.Identity.Revision = nil, nil
+			a.ExpectedRevision = 11
 			b.Collect = &listenerwire.CatchupHeadCollect{Keys: 2}
+			b.ExpectedRevision = 12
 		}, true, true},
 		{"sync not completed", func(_, _ *listenerwire.CatchupContextHead) {}, false, false},
 		{"(24e3) earlier snapshot", func(_, b *listenerwire.CatchupContextHead) {

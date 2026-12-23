@@ -26,6 +26,7 @@ import {
   CATCHUP_RESOLUTION_OUTCOMES,
   CATCHUP_RETRY_REFUSALS,
   CATCHUP_SETTLE_OUTCOMES,
+  CATCHUP_SLOT_RECORD_VERSION,
   CATCHUP_STORED_READ_KINDS,
   CATCHUP_TOPIC_REFUSALS,
   CATCHUP_VERBS,
@@ -471,6 +472,27 @@ export interface CatchupBudgetRecord {
   readonly e: readonly CatchupBudgetEntry[];
 }
 
+/** One entry of a session's slot record: a context that may hold a slot, and the change id of the
+ *  registration whose commit wrote the entry. */
+export interface CatchupSlot {
+  readonly ctx: string;
+  readonly change: string;
+}
+
+/** A session's activation latch: the transfer id and the transition place of the newest transfer
+ *  the session activated. */
+export interface CatchupSlotLatch {
+  readonly transfer: string;
+  readonly place: number;
+}
+
+/** A session's slot record, the value of its slot key `s.<sid>`: its entries and, once the session
+ *  has activated a transfer, its latch. */
+export interface CatchupSlotRecord {
+  readonly slots: readonly CatchupSlot[];
+  readonly latch?: CatchupSlotLatch;
+}
+
 /** A registration's captured triple: native's watermark, held flat beside the identity of the
  *  mailbox stream it was captured under. */
 export interface CatchupHeadWatermark extends EnvoyContextWatermark {
@@ -700,6 +722,7 @@ export interface CatchupWireTypes {
   CatchupDispatchFollowsAnswer: CatchupDispatchFollowsAnswer;
   CatchupVisibilityConfirmation: CatchupVisibilityConfirmation;
   CatchupWitness: CatchupWitness;
+  CatchupSlotRecord: CatchupSlotRecord;
 }
 
 /** The words of each closed list a field names. */
@@ -907,8 +930,8 @@ function decodeNativeField(
 }
 
 /** The version field a stored value of `shape` carries first, with the one value a decoder takes:
- *  a record's protocol (its own, else CATCHUP_RECORD_PROTOCOL), a context value's or a budget
- *  record's v, and a confirmation record's form. */
+ *  a record's protocol (its own, else CATCHUP_RECORD_PROTOCOL), a context value's, a budget
+ *  record's or a slot record's v, and a confirmation record's form. */
 function versionOf(shape: CatchupShape): readonly [string, number] | undefined {
   switch (shape.kind) {
     case "record":
@@ -917,6 +940,8 @@ function versionOf(shape: CatchupShape): readonly [string, number] | undefined {
       return ["v", CATCHUP_CONTEXT_VALUE_VERSION];
     case "budget_record":
       return ["v", CATCHUP_BUDGET_RECORD_VERSION];
+    case "slot_record":
+      return ["v", CATCHUP_SLOT_RECORD_VERSION];
     case "confirmation_record":
       return ["form", CATCHUP_CONFIRMATION_RECORD_FORM];
   }

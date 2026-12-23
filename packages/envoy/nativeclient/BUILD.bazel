@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags natslive,natslive_stamped
 
@@ -50,6 +50,7 @@ go_library(
 
 go_test(
     name = "nativeclient_test",
+    size = "small",
     srcs = [
         "export_test.go",
         "library_codecs_live_test.go",
@@ -166,20 +167,147 @@ go_test(
     ],
 )
 
-# The tests of nativeclient_test's //go:build natslive files, in its build with that tag. Each
-# starts an in-process catch-up cluster, whose stores are under /dev/shm (StartCatchupCluster), and
-# dials it.
+# The natslive tests that run in a part of their own, so that no part needs more than half of its
+# 60 s deadline. nativeclient_natslive_test skips each of them, so every natslive test runs in
+# exactly one target, and one added later runs there.
+_NATSLIVE_MERGED_VIEW = [
+    "TestLibsVFrameIdentityCase1ALiveFrameReachesTheHostOnlyAfterTheTailAnswer",
+    "TestLibsVFrameIdentityCase2AReconnectSubscribesAgainAndReadsTheTailAgain",
+    "TestLibsVFrameIdentityCase3ANewIdentityTakesTheStreamReplacedPathAndKeepsStoredOrder",
+    "TestLibsVFrameIdentityCase4ACatchupFrameMissingARequiredHeaderIsDroppedAndCounted",
+    "TestLibsVFrameIdentityCase4AChainWithAMissingMiddleFrameReadsAgainFromTheDurableCursor",
+    "TestLibsVFrameIdentityCase4AMissingLastFrameReadsAgainFromTheDurableCursor",
+    "TestLibsVFrameIdentityCase4ARoleFrameMissingARequiredHeaderIsDroppedAndCounted",
+    "TestLibsVFrameIdentityCase5AFrameOfAnotherIdentityStartsOneTailRead",
+    "TestLibsVFrameIdentityCase6RoleFramesReachTheHostInStoredOrder",
+    "TestLibsVMarkerlessRestoreAnUnavailableTailWaitsForTheRecordedBoundary",
+    "TestLibsVMarkerlessRestoreRestartsTheViewBeforeCopiesAndKeepsTheHostsDigestRecord",
+    "TestLibsVMergedViewALaggingDirectGetIsActedOnOnlyOnceTheLeaderConfirmsIt",
+    "TestLibsVMergedViewALostPositionAcknowledgementIsReadAndWrittenAgainOnItsFirstRevision",
+    "TestLibsVMergedViewAReadWhosePageEndsOnItsByteBudgetLeavesTheWatermarkBelowTheWithheldCopy",
+    "TestLibsVMergedViewARegistrationAgainKeepsMailboxSeqAndTheSourcePair",
+    "TestLibsVMergedViewARegistrationAnswerWithNoWatermarkMakesTheFirstReadReportARetentionGap",
+    "TestLibsVMergedViewARegistrationIsWrittenBeforeTheFirstCopy",
+    "TestLibsVMergedViewARegistrationPairSurvivesRecordExpiryAndNotificationsRestore",
+    "TestLibsVMergedViewARegistrationUnderAnotherStreamTakesNoWatermarkOfThePosition",
+    "TestLibsVMergedViewARetriedRegistrationKeepsReadSeq",
+    "TestLibsVMergedViewARetriedRegistrationOfThePairInForceKeepsReadSeq",
+    "TestLibsVMergedViewAScopeChangeTakesTheWatermarkItsRetriedRegistrationAnswerReturns",
+    "TestLibsVMergedViewAWriteThatHandlesNothingIsAccountedAndKeepsTheSourcePair",
+    "TestLibsVMergedViewBMailStoredWhileTheOldContextHoldsItsLastCopyReachesTheHostOnceInOrder",
+    "TestLibsVMergedViewChangesALargeRegistrationRecoversOnTheRealService",
+    "TestLibsVMergedViewChangesBareAnswersAndServiceErrorsOnNATS",
+    "TestLibsVMergedViewMailOneContextLeftUnreadReachesTheHostAfterTwoMoves",
+    "TestLibsVMergedViewRegistrationMarkerIdentityInBothOrders",
+    "TestLibsVMergedViewRestoreActivationCase1OHandlesNoLiveCopyBeforeTheRebuildCompleteAboveRestoredThrough",
+    "TestLibsVMergedViewRestoreActivationCase2NActivatesAtItsMarkerStoredAboveRestoredThrough",
+    "TestLibsVMergedViewRestoreActivationCase3NReadsTheSiblingCopiesThenActivatesAtItsMarkerTheRebuildStoresAgain",
+    "TestLibsVMergedViewTheMoveToTheLegacyPathHandsTheHostNoNativeSourcePosition",
+    "TestLibsVMergedViewTheNewContextHandsNoLiveCopyBeforeItsMarkerAndReadsNoOtherMailboxAfter",
+    "TestLibsVMergedViewTheNextReadAfterALostFrameReportsTheRetentionGapAgain",
+    "TestLibsVMergedViewTheOldContextsBacklogReachesTheHostWhileItsFailedRetirementIsRetried",
+    "TestLibsVMergedViewTheRegistrationAnswerOwnsThePairOnAStandInCatchup",
+    "TestLibsVMergedViewTheWatermarkTakesTheServicesTimeAndMovesAtMostOnceAnHour",
+    "TestLibsVMergedViewTwoFullyAccountedCatchupReadsWithinAnHourWriteTheWatermarkOnce",
+    "TestLibsVRestoreBoundaryAbsentAndZeroActivateAtTheirOwnMarkers",
+    "TestLibsVRestoreMoveACrashAtAnyStepOfHandlingLosesNoMessage",
+    "TestLibsVRestoreMoveALostInitializedRecordHoldsHandlingUntilItIsBack",
+    "TestLibsVRestoreMoveANewContextsCopyOfAHandledPublicationIsARepeat",
+    "TestLibsVRestoreMoveARestoredMailboxRetriesHandledCopiesAsRepeatsAndHandsOnTheRest",
+    "TestLibsVRestoreMoveARetiredOrUnknownReturnRegistersWithTheFollowsAndShowsOneGap",
+    "TestLibsVRestoreMoveARolledBackOrLostPositionPassesHandledCopiesAsRepeats",
+    "TestLibsVRestoreMoveAnOperatorReplayReachesTheHostAsAReplayAndMovesNoPosition",
+    "TestLibsVRestoreMoveAnUnavailableAuthorityHoldsHandlingAndThePosition",
+    "TestLibsVRestoreMoveDistinctPublicationsOfOneEventAreEachShownOnce",
+    "TestLibsVRestoreMoveGapReloadStateUsesOnlyAppliedIssueFollows",
+    "TestLibsVRestoreMoveNoEmptyBodyIsSentOrShownToTheHost",
+    "TestLibsVRestoreMoveTheAdmissionProfileIsDecodedAndExposedAsDataAlone",
+    "TestLibsVRestoreMoveTheRecordHoldsSeventyTwoHoursAfterHandlingPlusTheClockMargin",
+]
+
+_NATSLIVE_GO_V = [
+    "TestGoVConnectionBuildAnUnstampedBinaryNamesEachConnectionByTheHostAlone",
+    "TestGoVControlUnfollowRefusalCase3ALiveRefusalMarkerIsRefusedAndDropped",
+    "TestGoVForgedSourceCase1ADispatchSourceOnAnAgentSubjectIsDeadLettered",
+    "TestGoVForgedSourceCase2AGitHubSourceOnARoleSubjectIsDeadLettered",
+    "TestGoVForgedSourceCase3CopiesOnTheirLanesReachTheHost",
+    "TestGoVForgedSourceCase4TheCICopyFollowsTheTableInForce",
+    "TestGoVForgedSourceCase5ARoleCopyOffItsLaneGoesAsARefusalReceipt",
+    "TestGoVForgedSourceCase6EachVectorsVerdictIsTheLibrarys",
+    "TestGoVGapMarkersCase1EveryCopyOfOneLossGivesTheHostOneRecord",
+    "TestGoVGapMarkersCase2AMarkerOfAnotherPairIsCheckedBeforeItIsHandled",
+    "TestGoVGapMarkersCase3AStreamReplacedMarkerAfterTheFirstRegistrationIsReported",
+    "TestGoVMissingHeadAnotherRunsCreationRecordAsksAndReports",
+    "TestGoVMissingHeadCase1ANewContextRegistersWithNoGap",
+    "TestGoVMissingHeadCase2KnownReportsAndAnErrorIsAskedAgain",
+    "TestGoVMissingHeadCase3EveryOtherStateIsReportedWithoutAQuestion",
+    "TestGoVMissingHeadTheOwnCreationRecordIsAcknowledgedWithoutAnotherHostCall",
+    "TestGoVPairChangeCase1ANewPairIsTakenFromCatchupAndTheViewIsReadAgain",
+    "TestGoVPairChangeCase2AnEarlierRegistrationsMarkerChangesNoPosition",
+    "TestGoVPairChangeCase3APairThatComesBackActivatesAtItsNewMarker",
+    "TestGoVPairChangeCase4AMarkerOverAnUnknownRegistrationReportsFirst",
+    "TestGoVPairChangeCase5ARetryUnderAChangedPairStartsReadSeqAtZero",
+    "TestGoVReportAReturnToASelfRetiredContextGetsItsChallengeAndOneReport",
+    "TestGoVReportBeforeReplacementCase10AnUnavailableRegistrationIsAskedAgainUnderItsChange",
+    "TestGoVReportBeforeReplacementCase1ATailChallengeIsReportedBeforeTheAcknowledgedRegistration",
+    "TestGoVReportBeforeReplacementCase2AStepTwoChallengeIsReportedBeforeTheRegistrationAgain",
+    "TestGoVReportBeforeReplacementCase3NoRegistrationBeforeAppliedAndTheRetryKeepsItsChange",
+    "TestGoVReportBeforeReplacementCase4ARestartReportsAgainAndReplacesOnce",
+    "TestGoVReportBeforeReplacementCase5AnotherInstanceOrAnotherBinding",
+    "TestGoVReportBeforeReplacementCase6TheRecordKeyIsTheCanonicalBindings",
+    "TestGoVReportBeforeReplacementCase7ARefusedChangeOrRetirementRecovers",
+    "TestGoVReportBeforeReplacementCase8AnEqualRegistrationIsSuccessAndWritesNothing",
+    "TestGoVReportBeforeReplacementCase9AReturnAfterRetirementReportsEachContextFirst",
+    "TestGoVRolePagesCase1ABacklogOfThreePagesIsReadPageByPagePastEveryDiscardedLiveFrame",
+    "TestGoVRolePagesCase1AReadALiveFrameStartsEndsOncePastEveryDiscardedLiveFrame",
+    "TestGoVRolePagesCase2EachPageKeepsToTheByteBoundAndHoldsTheLargestFrameWhole",
+    "TestGoVRolePagesCase3TheRequestAfterAGapOnlyPageNamesItsLastSeq",
+    "TestGoVRolePagesCase4AStartRefusesABufferThatCannotHoldAPageBesideItsReserve",
+    "TestGoVRolePagesCase5ACopyWhoseGapEvidenceTheAnswerLeftOutIsAskedForAgain",
+    "TestGoVRolePagesCase5ARepeatedStartWaitsItsRetryPeriodUntilTheEvidenceComes",
+    "TestGoVRoleRetentionEachHoldReadsItsMailboxFromTheHandledPosition",
+    "TestGoVTermMarkersCase1ACopyWhosePredecessorDoesNotParseIsDropped",
+    "TestGoVTermMarkersCase2ATermMarkerIsCheckedLikeACopy",
+    "TestGoVWithheldCase1WithheldItemsAreReceiptedAsGapsAndCountedOnce",
+    "TestGoVWithheldCase2ALastWithheldItemLeavesNothingToRead",
+    "TestGoVWithheldCase3AWithheldItemOnALiveFrameOrWithABodyIsDropped",
+]
+
+# The tests of nativeclient_test's //go:build natslive files that no part below runs, in its build
+# with that tag. Each starts an in-process catch-up cluster, whose stores are under /dev/shm
+# (StartCatchupCluster), and dials it.
 # keep
 go_tagged_test(
     name = "nativeclient_natslive_test",
     of = "nativeclient_test",
-    deadline = 600,
+    args = [
+        "-test.skip",
+        anchored(_NATSLIVE_MERGED_VIEW + _NATSLIVE_GO_V),
+    ],
+    deadline = 60,
     tag = "natslive",
     tags = [
         "no-sandbox",
         "requires-network",
     ],
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "nativeclient_natslive_test",
+        args = [
+            "-test.run",
+            anchored(cases),
+        ],
+        deadline = 60,
+    )
+    for name, cases in [
+        ("nativeclient_natslive_merged_view_test", _NATSLIVE_MERGED_VIEW),
+        ("nativeclient_natslive_go_v_test", _NATSLIVE_GO_V),
+    ]
+]
 
 # The tests of nativeclient_test's //go:build natslive_stamped files, in its build with that tag,
 # linked with _STAMPED_COMMIT stamped into buildversion's commit as an image build stamps one, which
@@ -189,7 +317,7 @@ go_tagged_test(
 go_tagged_test(
     name = "nativeclient_stamped_natslive_test",
     of = "nativeclient_test",
-    deadline = 300,
+    deadline = 60,
     env = {"NATIVECLIENT_TEST_STAMPED_COMMIT": _STAMPED_COMMIT},
     tag = "natslive_stamped",
     tags = [

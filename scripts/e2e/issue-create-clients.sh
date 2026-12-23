@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Real-process/browser c-issue-create-clients and eight independent source controls.
-# Build runner only: LEGION_TEST_PG_DSN=... TMPDIR=<private scratch> bash scripts/e2e/issue-create-clients.sh
-# Needs Go, Bun, Git, tar, patch, curl, openssl, Python 3, libpq, Chromium's OS libraries,
-# and loopback PostgreSQL with pgvector, with a login that creates and drops databases.
-# The previous packaged CLI is pinned and integrity-checked, not rebuilt from checkout sources.
-# Each real-process case keeps the receiver proof's 12m bound. The 45m outer limit allows
-# twice one complete off-pod run's 1350s (1323s in timed stages), not a hosted-runner percentile.
-# BASE_BIN, DISPATCH_BIN, BROKER_BIN, WEB_DIST, CHROMIUM and RELEASED_CLI_TGZ may supply inputs.
-# --baseline-only is a measurement aid, never the complete approved check.
 set -eu
 umask 077
 root=$(cd "$(dirname "$0")/../.." && pwd -P) || exit 1
@@ -54,7 +45,6 @@ done
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 host=''
 require_loopback_env host LEGION_TEST_PG_DSN 'the proof creates and drops databases there' || fail "$host"
-# Chromium's singleton socket needs a short path, outside the nested driver scratch.
 browser_tmp=$(mktemp -d "$TMPDIR/b.XXXXXXXX") || fail 'create private browser scratch'
 chmod 700 "$browser_tmp" || fail 'protect private browser scratch'
 work=$(mktemp -d "$TMPDIR/issue-create-clients-private.XXXXXXXX") || fail 'create private scratch'
@@ -65,7 +55,6 @@ mkdir -p "$evidence" "$work/bin" "$work/tmp" "$work/release" || fail 'create pro
 evidence=$(cd "$evidence" && pwd -P) || fail 'open evidence directory'
 case "$evidence/" in "$work/"* | "$browser_tmp/"*) fail 'evidence must stay outside private scratch' ;; esac
 case "$browser_tmp/" in "$evidence/"*) fail 'browser scratch must stay outside evidence' ;; esac
-# Inputs are paths or public source identities. No credential is put in argv or a public file.
 dispatch_bin=${DISPATCH_BIN:-}
 base_bin=${BASE_BIN:-}
 broker_bin=${BROKER_BIN:-}
@@ -124,8 +113,6 @@ fi
 chromium=$(absolute_binary "$chromium") || fail 'resolve Chromium executable'
 stage=build
 if [ -z "$base_bin" ]; then
-  # A fetch with a depth only into a shallow checkout (lib/merge-base.sh): one into a developer's
-  # whole clone would make it, and every worktree that shares it, shallow.
   fetch_base_commit "$root" "$base_commit" || fail 'fetch compatible pre-migration producer'
   mkdir "$work/base" || fail 'create producer tree'
   (set -o pipefail; git -C "$root" archive "$base_commit" | tar -x -C "$work/base") || fail 'archive producer'
@@ -148,7 +135,6 @@ fi
 web_dist=$(cd "$web_dist" && pwd -P) || fail 'resolve actual dashboard directory'
 [ -f "$web_dist/index.html" ] || fail 'dashboard has no index.html'
 timed build-driver go -C "$root/packages/envoy" test -c -tags e2e,testhooks -o "$work/bin/clients.test" ./cmd/dispatch || fail 'compile real-process driver'
-# Public provenance contains only versions, source/binary hashes and tool versions.
 {
   printf 'candidate_checkout_commit=%s\nproducer_requested_commit=%s\n' "$head_commit" "$base_commit"
   printf 'candidate_and_broker_release=unreleased-source-builds\n'
@@ -196,7 +182,6 @@ if [ "$baseline_only" = true ]; then
 fi
 stage=control-sources
 mkdir "$work/source" || fail 'create private control source tree'
-# Same private-copy convention as issue-create-receiver.sh. No mutation edits the checkout.
 (set -o pipefail; tar -C "$root" --exclude=.git --exclude=.jj --exclude=node_modules --exclude=.codegraph --exclude=e2e-evidence --exclude=dist -cf - . | tar -x -C "$work/source") || fail 'copy control build inputs'
 (cd "$work/source" && timed control-dependencies bun install --frozen-lockfile --ignore-scripts) || fail 'install private control dependencies'
 (cd "$work/source" && timed control-gen-api bun packages/contracts/scripts/gen-api.ts) || fail 'generate private control API types'
@@ -220,7 +205,6 @@ for control in signin-scopes old-constraint edit-drops read-beside p0 mint-autho
   esac
   case "$control" in
     signin-scopes | settings-drops)
-      # A type failure is setup failure, never a behavioral control result.
       (cd "$work/source/packages/dispatch" && timed "$control-types" bunx tsc -b web/tsconfig.app.json --force) || fail 'mutant dashboard did not typecheck'
       (cd "$work/source/packages/dispatch" && DISPATCH_BUILD="$head_commit-$control" timed "$control-dashboard" bun run build:web) || fail 'mutant dashboard did not build'
       web=$work/source/packages/dispatch/web/dist

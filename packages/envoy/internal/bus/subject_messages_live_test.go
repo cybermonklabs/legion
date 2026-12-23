@@ -712,7 +712,7 @@ func TestAConditionalWritePastTheServersMaxPayloadIsTooLarge(t *testing.T) {
 	const subject = "catchup.context.ses_a.ctx_1"
 	client, _ := subjectStream(t, stream, "catchup.>")
 	ctx := testwait.Context(t)
-	limit := client.MaxPayload()
+	limit := client.ObservedMaxPayload()
 	if limit <= 0 {
 		t.Fatalf("control: the client reads the server's max payload as %d, want a limit", limit)
 	}
@@ -723,9 +723,6 @@ func TestAConditionalWritePastTheServersMaxPayloadIsTooLarge(t *testing.T) {
 	}{
 		{"PublishIfLastSubjectSequence", func() (uint64, error) {
 			return client.PublishIfLastSubjectSequence(ctx, stream, msg, "", 0)
-		}},
-		{"PublishIfLastSubjectAndStreamSequence", func() (uint64, error) {
-			return client.PublishIfLastSubjectAndStreamSequence(ctx, stream, msg, 0, 0)
 		}},
 	}
 	for _, write := range writes {

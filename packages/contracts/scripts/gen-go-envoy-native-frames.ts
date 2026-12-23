@@ -46,6 +46,7 @@ import {
 } from "../src/envoy-native-digest";
 import {
   CATCHUP_GAP_KINDS,
+  ENVOY_CONTROL_STREAM,
   ENVOY_MAILBOXES_STREAM,
   FANOUT_COPY_HEADER_BASE_BYTES,
   FANOUT_COPY_TTL,
@@ -123,12 +124,6 @@ import {
 } from "../src/subject";
 import { goRegexp, goWord } from "./gen-go-words";
 
-// gen-go's output for the native delivery's digests, copy and frame headers, budgets, receipt
-// answers, context records and catch-up forms: packages/envoy/listenerwire/native/frames_generated.go,
-// every word and number the Go twins of src/envoy-native-digest.ts, src/envoy-native-frames.ts,
-// src/envoy-native-receipts.ts, src/envoy-native-context-records.ts and src/envoy-native-catchup.ts
-// read, so the hand-written Go never writes one of them again.
-
 function constBlock(comment: string, entries: readonly (readonly [string, string | number])[]) {
   const lines = entries.map(
     ([name, value]) => `\t${name} = ${typeof value === "string" ? JSON.stringify(value) : value}`
@@ -202,6 +197,10 @@ ${constBlock(
 // MailboxStream is the stream that holds every native mailbox copy and republishes the session
 // mailboxes.
 const MailboxStream = ${JSON.stringify(ENVOY_MAILBOXES_STREAM)}
+
+// ControlStream is the control stream: the leading copies of fan-out's pass records, and
+// catch-up's witnesses and confirmation records beside them.
+const ControlStream = ${JSON.stringify(ENVOY_CONTROL_STREAM)}
 
 ${constBlock(
   "// The headers of native mailbox copies and of the frames a client takes them in (header.go,\n// frame.go).",

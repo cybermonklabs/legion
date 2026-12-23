@@ -96,7 +96,7 @@ func TestRoleLeaseReadVectors(t *testing.T) {
 		} `json:"reads"`
 	}
 	readVectors(t, "role-lease-read", &vectors)
-	atLeast(t, "lease reads", len(vectors.Reads), 64)
+	atLeast(t, "lease reads", len(vectors.Reads), 66)
 	for _, vector := range vectors.Reads {
 		t.Run(vector.Name, func(t *testing.T) {
 			read, err := native.DecodeRoleLeaseRead(spliced(vector.Read, vector.Splice))

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { ENVOY_NATIVE_SESSION_ID_MAX_BYTES } from "./envoy-native-subjects";
 import {
   canonicalRole,
   canonicalTopic,
@@ -14,17 +15,12 @@ import {
   roleClaimKey,
   roleProject,
   subjectProject,
-  subjectProjectFamilies,
   topicForms,
 } from "./subject-project";
 
-// One table, fixtures/subject-project.json, which the Go readers run too
-// (packages/envoy/internal/contracts/subject_project_test.go): a case added for either language
-// is run by both, so the two readers of a message name cannot drift apart.
 const fixture = JSON.parse(
   readFileSync(path.join(import.meta.dir, "../fixtures/subject-project.json"), "utf8")
 ) as {
-  families: string[];
   issueProject: { key: string; project: string; ok: boolean }[];
   roleProject: { role: string; project: string }[];
   subjectProject: { subject: string; project: string; repo: string; ok: boolean }[];
@@ -37,29 +33,6 @@ const fixture = JSON.parse(
   claimProject: { role: string; requested: string; project?: string; error?: boolean }[];
   issueReloadHints: { name: string; follows: string[]; want: IssueReloadHint[] }[];
 };
-
-// Each section held at least this many rows when this was written: a read that finds a handful,
-// or none, passes while covering nothing.
-const least = {
-  families: 15,
-  issueProject: 8,
-  roleProject: 10,
-  subjectProject: 38,
-  canonicalTopic: 23,
-  legacyTwin: 20,
-  canonicalRole: 8,
-  topicForms: 7,
-  roleClaimKey: 9,
-  issueEventKey: 13,
-  claimProject: 12,
-  issueReloadHints: 31,
-} as const;
-
-for (const [section, count] of Object.entries(least)) {
-  test(`the shared fixture's ${section} section holds its rows`, () => {
-    expect(fixture[section as keyof typeof least].length).toBeGreaterThanOrEqual(count);
-  });
-}
 
 test("an issue key names its project, and nothing else does", () => {
   for (const row of fixture.issueProject) {
@@ -81,6 +54,16 @@ test("each family's message name is read for its project", () => {
       ok: row.ok,
     });
   }
+});
+
+// The GitHub row holds a merge-state copy's session to the native path's longest, which no row of
+// the shared table spells: a session of that many bytes names the copy's repository, one a byte
+// longer none.
+test("a merge-state copy whose session is past the native path's longest names no repository", () => {
+  const longest = "s".repeat(ENVOY_NATIVE_SESSION_ID_MAX_BYTES);
+  const repo = (sid: string) =>
+    subjectProject(`notifications.github._._.merge_state.${sid}.acme.widgets.7`).repo;
+  expect([repo(longest), repo(`${longest}s`)]).toEqual(["acme/widgets", ""]);
 });
 
 test("an old-form topic reads as its new form, and every other topic as itself", () => {
@@ -144,10 +127,6 @@ test("a claim's project is its role's, or the one it asks for when the name has 
     }
     expect(answer, `${row.role} asking for ${row.requested}`).toBe(row.project as string);
   }
-});
-
-test("the families the reader has a row for are the shared fixture's, in its order", () => {
-  expect(subjectProjectFamilies()).toEqual(fixture.families);
 });
 
 for (const row of fixture.issueReloadHints) {

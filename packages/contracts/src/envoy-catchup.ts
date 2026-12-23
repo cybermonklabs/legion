@@ -267,7 +267,8 @@ export const CATCHUP_SERVED_MARKER_MAX_BYTES =
  * its follower index key, `f.<topic>.<ckey>` (`catchupFollowerIndexKey`), and, for a topic that
  * holds a `*`, its pattern index key, `w.<ckey>.<topic>` (`catchupPatternIndexKey`), `<topic>` the
  * topic's digest (`envoyTopicDigest`) and `<ckey>` its context's (`envoyContextCkey`). These are
- * their first tokens; every other key of the bucket starts with `h`, `g` or a ckey of 64 characters.
+ * their first tokens; every other key of the bucket's first token is `h`, `g`, `s`, `r`, `served` or
+ * a ckey of 64 characters.
  */
 export const CATCHUP_FOLLOWER_INDEX_KEY_TOKEN = "f" as const;
 export const CATCHUP_PATTERN_INDEX_KEY_TOKEN = "w" as const;
@@ -289,6 +290,35 @@ export const CATCHUP_PATTERN_INDEX_MAX_BYTES = 6003;
  *  (CatchupWitness) each encode in, past which each decoder refuses: ENVOY_NOTIFICATIONS' bytes
  *  are stated for each at this size, and the longest legal value of each is shorter. */
 export const CATCHUP_CLOSING_RECORD_MAX_BYTES = 512;
+
+/** The version `v` a session's slot record (CatchupSlotRecord) carries first; a decoder refuses any
+ *  other. */
+export const CATCHUP_SLOT_RECORD_VERSION = 1;
+
+/**
+ * The bounds of a session's slot record, the value of its slot key `s.<sid>`
+ * (`envoyContextSlotKey`). It holds at most CATCHUP_SLOTS_MAX entries, the largest context cap
+ * catch-up takes, since its largest legal case is asserted at that cap. Each entry, a context id and
+ * a change id, encodes in at most CATCHUP_SLOT_ENTRY_MAX_BYTES, and the latch, a transfer id and a
+ * transition place, in at most CATCHUP_SLOT_LATCH_MAX_BYTES. So the largest record is
+ * CATCHUP_SLOT_RECORD_MAX_BYTES, past which a decoder refuses: the opening `{"v":1,"slots":[`, the
+ * entries with the commas between them, the closing `]`, `,"latch":`, the latch and the closing
+ * `}`, 10,426 bytes. The encodings these codecs write are shorter: an entry of a 64-character
+ * context id and a 32-character change id is 118 bytes, and a latch of a 32-character transfer id
+ * and a place of 16 digits 72. `TestTheSlotRecordsLargestCaseIsAtMost10426Bytes` in
+ * packages/envoy/listenerwire/catchup_live_test.go builds the largest record.
+ */
+export const CATCHUP_SLOTS_MAX = 64;
+export const CATCHUP_SLOT_ENTRY_MAX_BYTES = 160;
+export const CATCHUP_SLOT_LATCH_MAX_BYTES = 96;
+export const CATCHUP_SLOT_RECORD_MAX_BYTES =
+  `{"v":${CATCHUP_SLOT_RECORD_VERSION},"slots":[`.length +
+  CATCHUP_SLOTS_MAX * CATCHUP_SLOT_ENTRY_MAX_BYTES +
+  (CATCHUP_SLOTS_MAX - 1) +
+  "]".length +
+  ',"latch":'.length +
+  CATCHUP_SLOT_LATCH_MAX_BYTES +
+  "}".length;
 
 /** The stream metadata key of one restore: this prefix and the new stream identity.
  * A snapshot keeps earlier keys, so the restored stream holds its chain beside its current id. */
@@ -325,7 +355,7 @@ export const CATCHUP_CONTEXT_VALUE_VERSION = 2;
 
 /** The form catch-up's confirmation record carries first. A decoder reads it before any other
  *  check and refuses any other as an unknown form (`CatchupUnknownFormError`). */
-export const CATCHUP_CONFIRMATION_RECORD_FORM = 2;
+export const CATCHUP_CONFIRMATION_RECORD_FORM = 3;
 
 /** The largest predecessor progress, the value of `p.<pred>`: its protocol, a native stream
  *  identity and two sequences at the native JSON integer maximum. */

@@ -20,11 +20,12 @@ go_library(
 
 go_test(
     name = "natsdial_test",
+    size = "small",
     srcs = [
         "curable_test.go",
         "natsdial_test.go",
     ],
-    deadline = 600,  # keep
+    deadline = 60,  # keep
     embed = [":natsdial"],
     # Every test file of the package is //go:build natslive, so the target is the natslive build of
     # them (go_test's tagged): without the tag it holds no test.

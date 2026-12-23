@@ -96,12 +96,12 @@ func TestEveryCatchupEndpointIsListedInSRVInfo(t *testing.T) {
 	}
 }
 
-// Each endpoint refuses a body that is not its own request type, a JetStream acknowledgement body
-// that a session aims at an endpoint's subject among them: it answers the bad_request refusal and
-// stores nothing, writes no record and publishes no frame. A body that names no request id is
-// refused with NATS Services' error answer, code 400 and description bad_request; one that names a
-// request id the endpoint's answer can carry, and is still not of the endpoint's type, is refused
-// with that answer naming the request id.
+// Each endpoint, and each stored-read subscription of a replica that covers its rate slots, refuses
+// a body that is not its own request type, a JetStream acknowledgement body that a session aims at
+// its subject among them: it answers the bad_request refusal and stores nothing, writes no record
+// and publishes no frame. A body that names no request id is refused with NATS Services' error
+// answer, code 400 and description bad_request; one that names a request id the answer can carry,
+// and is still not of the subject's type, is refused with that answer naming the request id.
 func TestEveryCatchupEndpointRefusesABodyOfAnotherType(t *testing.T) {
 	const sid = "ses_catchup_bodies"
 	const token = "infra"
@@ -117,7 +117,9 @@ func TestEveryCatchupEndpointRefusesABodyOfAnotherType(t *testing.T) {
 		DispatchIdentities: []string{dispatchIdentity},
 	})
 	catchuptest.CreateStores(t, cluster)
-	catchuptest.Start(t, cluster)
+	run := catchuptest.NewRunClock()
+	service := catchuptest.StartWith(t, cluster, func(c *catchup.Config) { catchup.SetSlotHooks(c, catchup.SlotHooks{Clock: run.Clock(1)}) })
+	catchuptest.Cover(t, cluster, service, run)
 
 	// A JetStream acknowledgement body, as the store account's stream answers a stored publish.
 	writer := cluster.Connect(t, 0, cluster.Writer)
@@ -133,6 +135,18 @@ func TestEveryCatchupEndpointRefusesABodyOfAnotherType(t *testing.T) {
 		t.Fatalf("the writer's publish was answered %q (%v), want a JetStream acknowledgement of %s", ack.Data, err, bus.Stream)
 	}
 	ackBody := ack.Data
+	js, err := jetstream.New(cluster.Connect(t, 0, cluster.Operator), testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatalf("open the operator's JetStream: %v", err)
+	}
+	stored := map[string]jetstream.StreamState{}
+	for _, store := range catchuptest.Stores() {
+		stream, err := js.Stream(testnats.Context(t), store.Name())
+		if err != nil {
+			t.Fatalf("read %s: %v", store.Name(), err)
+		}
+		stored[store.Name()] = stream.CachedInfo().State
+	}
 	requestID := hex.EncodeToString([]byte("catch-up request"))
 	var named map[string]any
 	if err := json.Unmarshal(ackBody, &named); err != nil {
@@ -244,23 +258,16 @@ func TestEveryCatchupEndpointRefusesABodyOfAnotherType(t *testing.T) {
 	if frame, err := frames.NextMsg(0); err == nil {
 		t.Errorf("a refused body published a frame on %s: %q", live, frame.Data)
 	}
-	js, err := jetstream.New(cluster.Connect(t, 0, cluster.Operator), testnats.RequestTimeout(t))
-	if err != nil {
-		t.Fatalf("open the operator's JetStream: %v", err)
-	}
 	for _, store := range catchuptest.Stores() {
-		want := uint64(0)
-		if store.Name() == bus.Stream {
-			want = 1
-		}
 		stream, err := js.Stream(testnats.Context(t), store.Name())
 		if err != nil {
 			t.Fatalf("read %s: %v", store.Name(), err)
 		}
 		// A body the queue stored and the replica then pulled and dropped leaves no message there,
 		// only the sequence it was stored at.
-		if state := stream.CachedInfo().State; state.Msgs != want || state.LastSeq != want {
-			t.Errorf("%s holds %d messages up to sequence %d after the refused bodies, want %d up to %d", store.Name(), state.Msgs, state.LastSeq, want, want)
+		before := stored[store.Name()]
+		if state := stream.CachedInfo().State; state.Msgs != before.Msgs || state.LastSeq != before.LastSeq {
+			t.Errorf("%s holds %d messages up to sequence %d after the refused bodies, want the %d up to %d it held before them", store.Name(), state.Msgs, state.LastSeq, before.Msgs, before.LastSeq)
 		}
 	}
 }

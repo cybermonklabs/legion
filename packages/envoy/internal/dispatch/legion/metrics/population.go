@@ -39,8 +39,8 @@ import (
 
 // askTurnEventTypes are the ask events a person's turn starts and ends with: the two that hand an
 // ask to a person and the two that take it back (api/events.go names the same family). Migration
-// 20261204124953's partial index events_issue_ask_turns names the same list in its predicate, held
-// equal by TestTheAskTurnIndexNamesTheTypesTheReadReads.
+// 20261204124953's partial index events_issue_ask_turns names the same list in its predicate, and
+// the read keeps to that index (TestEachFactsReadReadsItsTablesThroughAnIndex).
 var askTurnEventTypes = []string{"ask.opened", "ask.handed_back", "ask.answered", "ask.resolved"}
 
 // askTurnsStatement is readAskTurns' statement, with askTurnEventTypes written as SQL literals
@@ -79,7 +79,7 @@ type Handoff struct {
 	At      time.Time
 }
 
-// StepRun is one run of a step of a role the deployment defines, as Dispatch holds it
+// StepRun is one run of a step of a role the issue's plan defines, as Dispatch holds it
 // (workflowstore's step node): its role, its start and its end, nil while it runs, and whether it
 // failed and returned its task to an earlier step. The fallback timeline reads it as that role's
 // time at `step` (fallbackMarks), since the event log holds no handoff of such a role and the
@@ -129,7 +129,7 @@ type Issue struct {
 	// StatusMarks is every status the issue's own events snapshotted, oldest first.
 	StatusMarks []Mark
 
-	// Runs are the runs of the steps of roles the deployment defines, oldest first (readRuns).
+	// Runs are the runs of the steps of roles the issues' plans define, oldest first (readRuns).
 	Runs []StepRun
 
 	// RunTuples is how many tuples the issue's runs hold, every value tuple and relation of each
@@ -1163,7 +1163,7 @@ func (p *Population) readHandoffs(ctx context.Context, pool *store.Pool, keys []
 }
 
 // readRuns reads the runs of the steps of the issues (workflowstore.IssuesSteps), keeping the
-// runs of a step of a role the deployment defines that started: a role that is not one of
+// runs of a step of a role the issue's plan defines that started: a role that is not one of
 // Legion's own (ownRole), whose time the fallback timeline reads from its runs. A run of Legion's
 // own roles is left out: their phases come from their own events, handoffs and statuses. The count
 // of the tuples of each issue's runs, which the same statement read, is of every run it read

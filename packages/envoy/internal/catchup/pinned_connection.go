@@ -114,8 +114,9 @@ func (s *Service) pinnedEnd(token string) (time.Time, error) {
 }
 
 // keepPinned replaces client, the pinned client, with a client of its own dial each time it ends:
-// when its connection drops, and at its end (pinnedEnd). It returns once ctx ends, leaving the
-// client to Stop.
+// when its connection drops, and at its end (pinnedEnd). The hub check runs once the ended client
+// leaves it and once the new dial stands, so the new connection is checked whatever server it
+// reaches (checkHub). It returns once ctx ends, leaving the client to Stop.
 func (s *Service) keepPinned(ctx context.Context, client *bus.Client, presented func() string) {
 	for {
 		if !s.pinnedStands(ctx, client, presented()) {
@@ -127,10 +128,12 @@ func (s *Service) keepPinned(ctx context.Context, client *bus.Client, presented 
 		}
 		s.mu.Unlock()
 		client.Close()
+		s.checkHub(ctx)
 		replacement, replacementPresented, err := s.dialPinned(ctx)
 		if err != nil {
 			return
 		}
+		s.checkHub(ctx)
 		client, presented = replacement, replacementPresented
 	}
 }

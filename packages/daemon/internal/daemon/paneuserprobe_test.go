@@ -29,12 +29,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// probeSwitch is a paneuser.Switch that answers what a row planted: who the helper turned out to
-// be, which of the paths it is asked about that user reads, and why it could not read the rest
-// ("permission denied" where the row planted none). It runs nothing, so a row says what a sudo
-// rule, a kernel and a set of modes would have said without any of the three.
 type probeSwitch struct {
 	self     paneuser.SelfTestAnswer
 	selfErr  error
@@ -77,13 +74,6 @@ func (s probeSwitch) Host(_ context.Context, op string, request any, answer func
 	return fmt.Errorf("the probe sent the op %q", op)
 }
 
-// probedHelper is the pane user's helper as the rows of a probe a pane ends stand it in: each
-// self-test goes to the switch the row points it at (answerWith) — a stand-in helper this process
-// runs, which a pane kills or stops or sudo refuses (paneusertest.StandIn), or one that answers
-// (probeSwitch) — each can-read goes to canRead where set (answerCanReadWith), else to
-// probeSwitch{}, which answers that the pane user reads none of the files it is asked about, and
-// the gate op, which each launch runs once the probe has passed, passes. Capability reads go to
-// run where set, which executes the request as the helper does (theHelpersWork).
 type probedHelper struct {
 	mu        sync.Mutex
 	selfTest  paneuser.Switch
@@ -124,33 +114,24 @@ func (h *probedHelper) Host(ctx context.Context, op string, request any, answer 
 	return fmt.Errorf("the probe's stand-in helper was sent the op %q", op)
 }
 
-// answerWith sends each self-test from now on to selfTest.
 func (h *probedHelper) answerWith(selfTest paneuser.Switch) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.selfTest = selfTest
 }
 
-// answerCanReadWith sends each can-read from now on to canRead.
 func (h *probedHelper) answerCanReadWith(canRead paneuser.Switch) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.canRead = canRead
 }
 
-// sent is how many self-tests the daemon has sent.
 func (h *probedHelper) sent() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.selfTests
 }
 
-// probedStandInPaneUser is standInPaneUser whose pane user is read as readPaneUser reads it: the
-// boot's probe runs through host over the environment that user's helpers run under
-// (paneUserHelperEnvironment, `runtime.tmux.pane_env` included) and probedPaneUser reads it, so a
-// row reads what the boot and `legion config check` make of the probe's answer or of its end.
-// Each of adjust that is not nil changes the probe before it runs, as a row that stands in for
-// this host's /proc does.
 func probedStandInPaneUser(cfg config.Config, account paneuser.Account, host paneuser.Switch, adjust ...func(*paneUserProbe)) (config.Config, *paneUserHost) {
 	cfg, panes := standInPaneUser(cfg, account, host)
 	panes.deployment = func(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo string) (paneUserRead, error) {
@@ -173,10 +154,6 @@ func probedStandInPaneUser(cfg config.Config, account paneuser.Account, host pan
 	return cfg, panes
 }
 
-// probedLaunchGate is the gate each launch of a boot under a pane user runs, as prepare builds it
-// for cfg, over helper, which the boot's probe runs through first (probedStandInPaneUser); and the
-// self-test answer of a helper that is that pane user, with every name of the pane environment
-// the boot read arriving.
 func probedLaunchGate(t *testing.T, cfg config.Config, account paneuser.Account, helper paneuser.Switch) (func(context.Context) error, paneuser.SelfTestAnswer) {
 	t.Helper()
 	f := newFakeOmp(t, "yes")
@@ -204,55 +181,12 @@ func probedLaunchGate(t *testing.T, cfg config.Config, account paneuser.Account,
 	return p.launchGate, paneuser.SelfTestAnswer{UID: account.UID, GID: account.GID, PID: os.Getpid(), Names: names}
 }
 
-// probeWarning is what the boot's one line of a probe that ended before it answered or finished,
-// or that could not read its self-test helper's /proc entry, begins with.
 const probeWarning = "legion daemon: the boot probe of the pane user ended before it answered or finished"
 
-// A boot under `runtime.tmux.pane_user` asks that user, through the switch, who it is and which
-// of the daemon's own files it reads, and refuses the deployment on every answer that would give
-// a pane more than it may have. `legion config check` makes the same reads, so an operator meets
-// each of these before a daemon is started.
-//
-// The rows are the whole of what the probe refuses: a sudo rule that does not work or that names
-// the wrong user, an answer that is no answer (no line, two lines, a can-read line that does not
-// decode, and fewer can-read lines than files asked about), a /proc mounted with a `hidepid` that
-// hides the pane user's processes from the daemon, a pane environment sudo dropped a name from,
-// each key of the daemon's own that the pane user can read, and an overlay a pane names and that
-// user cannot. The rows that pass are deployments too: one overlay several roles name, which is
-// asked about once; the pane seed, which is every pane's by design; a host where none of the keys
-// is readable, which is what the operator is asked for; and a /proc mounted with `hidepid` whose
-// `gid=` is a group of the daemon's, which is the other remedy the refusal of a hiding /proc
-// names.
-//
-// The self-test's helper holds after its answer until the daemon replies, and the daemon reads
-// that helper's own /proc/<pid>/stat while it does, as supervision reads every pane's. A read
-// that fails is one a pane can cause by ending its helper, and a host whose /proc/self/mountinfo
-// shows no hidepid option and that hides one user's processes from another all the same (a Linux
-// security module) causes too: the rows whose read the kernel refuses, or answers no such process
-// or no such file, are a probe with no answer, which warns. Each refusal the mount makes holds
-// whatever that read would answer and whatever the helper does, since run judges the daemon's
-// own mount, which no pane can change, before any helper runs.
-//
-// A pane runs as the pane user, so it can end or stop the probe's helper before it answers. The
-// rows after the table read the probe's own helper through a stand-in this process runs: sudo
-// refusing the rule, which exits 1 with sudo's words before any process of the pane user's runs,
-// refuses the boot and the check, naming the rule; a helper a pane killed, and one it stopped,
-// which the probe's bound ends, are one warning at the boot and in the check, and the boot goes
-// on, but on a /proc mounted to hide the pane user's processes a helper a pane killed before it
-// answered refuses the boot and the check all the same, naming the mount; a helper that answers
-// its own pid and waits for the reply proves the probe, and one a pane kills between its answer
-// and the reply warns. Each launch then runs the probe again before its pane starts, and is
-// refused with the probe's reason — its end, a read that failed, or the fault it answers — until
-// a run answers with no fault, finishes and reads its helper's /proc entry, after which no launch
-// runs it again.
 func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	// The account stands for the operator's pane user: not root, not this process's own.
 	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
-	// The daemon's own environment, as boot read it. LEDGER_ENDPOINT and PYTHONPATH are the
-	// operator's own variables, which every pane carries and sudo must not drop; sudo's built-in
-	// env_delete list holds PYTHONPATH.
 	environ := []string{"PATH=/usr/bin:/bin", "LEDGER_ENDPOINT=https://ledger.example", "PYTHONPATH=/opt/ledger/python"}
 	paneEnv := tmux.PaneUserEnvironment(environ, account)
 
@@ -277,7 +211,6 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	}
 	overlay, paneSeed := write("overlay.json"), write("pane.nk")
 	ownEnviron := fmt.Sprintf("/proc/%d/environ", os.Getpid())
-	// A PostgreSQL service file whose service legion names a password file of its own.
 	servicePass, serviceFile := write("service-pgpass"), filepath.Join(dir, "pg_service.conf")
 	if err := os.WriteFile(serviceFile, []byte("[legion]\nhost=db.internal.example\npassfile="+servicePass+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -309,8 +242,6 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	awsADC := adc("aws.json", strings.Replace(external, `"credential_source":{`, `"credential_source":{"environment_id":"aws1",`, 1))
 	dsn := func(query string) string { return "postgres://legion@db.internal.example:5432/legion?" + query }
 
-	// The three configuration files of the rows that read one: the database URL in the file, an
-	// App's key in the file, and neither, which makes the file no key of the daemon's at all.
 	const appsWithKeys = "github_apps:\n  implement:\n    app_id: \"1\"\n    private_key: implement-app-key\n  review:\n    app_id: \"2\"\n    private_key: review-app-key\n"
 	const appsWithCommands = "github_apps:\n  implement:\n    app_id: \"1\"\n    private_key_command: /opt/legion/implement-key\n  review:\n    app_id: \"2\"\n    private_key_command: /opt/legion/review-key\n"
 	yaml := func(body string, environ map[string]string) (config.Config, string) {
@@ -345,15 +276,8 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 `, implementAppToken, reviewAppToken)
 	withAppOperations, _ := yaml(appOperations, fromTheEnvironment)
 
-	// The helper the rows start from: the pane user, this process's pid, which the daemon reads
-	// /proc/<pid>/stat of while the helper holds after its answer, and every name of the pane
-	// environment with one of sudo's own beside them.
 	arrived := append(slices.Sorted(maps.Keys(paneEnv)), "SUDO_USER")
 	good := paneuser.SelfTestAnswer{UID: account.UID, GID: account.GID, PID: os.Getpid(), Names: arrived}
-	// plantedProc is a /proc whose mount options are options, as /proc/self/mountinfo shows them,
-	// and whose every other file stat reads: where stat is nil, the helper's own /proc/<pid>/stat,
-	// which the daemon reads while the helper still holds after its answer, is the line of a
-	// process that runs.
 	plantedProc := func(options string, stat func(string) ([]byte, error)) func(string) ([]byte, error) {
 		return func(path string) ([]byte, error) {
 			switch {
@@ -365,23 +289,16 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 			return fmt.Appendf(nil, "%d (legion) S 1 %d %d 0 -1\n", good.PID, good.PID, good.PID), nil
 		}
 	}
-	// statFails is a read of the helper's own /proc/<pid>/stat that fails with err.
 	statFails := func(err error) func(string) ([]byte, error) {
 		return func(string) ([]byte, error) { return nil, err }
 	}
-	// The daemon's own groups as the rows' kernel counts them: its gid, 1000, and one
-	// supplementary group.
 	theDaemonsGroups := []int{1000, 1007}
-	// readFailed is what a probe whose read of the helper's own stat failed says: the read and its
-	// pid, that a pane can cause it, the host with no hidepid that causes it too, and what
-	// supervision would make of each pane on such a host.
 	readFailed := []string{
 		fmt.Sprintf("could not read /proc/%d/stat, the entry of that helper's own pid, while the helper ran", good.PID),
 		"A pane can make that read fail by ending the helper", "with no `hidepid` option, such as a Linux security module",
 		"Supervision reads /proc/<pid>/stat of every pane it watches: on such a host it would read a pane whose entry the daemon cannot see as gone",
 		"would fail every check of a pane whose read is refused",
 	}
-	// The refusals the mount makes, whatever the read of the helper's stat would answer.
 	hidesOutright := []string{"/proc is mounted hidepid=2 and no gid=", "hidepid=0", "a `gid=` naming a group the daemon's own user is in",
 		"would read a pane whose entry the daemon cannot see as gone", "would fail every check of a pane whose read is refused"}
 	outsideItsGroup := []string{"/proc is mounted hidepid=invisible,gid=1001, a group this daemon is not a member of",
@@ -399,17 +316,11 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		groups   []int
 		says     []string
 		absent   []string
-		// warns is what a probe with no answer names, which refuses no boot: the boot warns
-		// and each launch runs the probe again (unansweredProbe).
-		warns []string
-		// host is the helper of a row whose lines no probeSwitch writes, in place of one.
-		host paneuser.Switch
+		warns    []string
+		host     paneuser.Switch
 	}{
 		{name: "the sudo rule does not work", selfErr: errors.New("exit status 1: sudo: a password is required"),
 			says: []string{"could not run `legion worker-shim host` as that user", "sudo: a password is required", "docs/deployment.md"}},
-		// What a helper that ran and exited 0 wrote is its answer, which no pane writes but one
-		// that may trace it: no line, two lines, a can-read line that does not decode, or fewer
-		// can-read lines than files asked about.
 		{name: "the self-test answered no line", host: sayingSwitch{},
 			says: []string{"the self-test of `legion worker-shim host` answered no line, want one", paneUserSudoRule}},
 		{name: "the self-test answered two lines", host: sayingSwitch{lines: []string{mustJSON(t, good), mustJSON(t, good)}},
@@ -426,8 +337,6 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 			says: []string{"ran as this daemon's own user"}},
 		{name: "the helper ran as a third user", self: func(a *paneuser.SelfTestAnswer) { a.UID = account.UID + 7 },
 			says: []string{fmt.Sprintf("ran as uid %d", account.UID+7)}},
-		// The name is the operator's own and no env_delete of the operator's names it, as with a
-		// name sudo's built-in list drops: the refusal names the two remedies that let it through.
 		{name: "sudo dropped a name of the pane environment",
 			self: func(a *paneuser.SelfTestAnswer) {
 				a.Names = slices.DeleteFunc(slices.Clone(arrived), func(name string) bool { return name == "LEDGER_ENDPOINT" })
@@ -442,27 +351,14 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 			says: []string{"sudo dropped LEDGER_ENDPOINT, PYTHONPATH", "`Defaults:<daemon user> env_delete -= \"LEDGER_ENDPOINT PYTHONPATH\"`",
 				"take them out of the daemon's own environment"},
 			absent: []string{"https://ledger.example", "/opt/ledger/python"}},
-		// A /proc whose mountinfo shows no hidepid option and whose read of the helper's own entry
-		// the kernel refuses: the host a Linux security module hides one user's processes on. A
-		// pane can make the same read fail by ending its helper, so the probe warns rather than
-		// refuse the boot.
 		{name: "the kernel refuses the daemon the helper's own /proc entry, on a /proc with no hidepid",
 			readProc: plantedProc("rw,relatime", statFails(fs.ErrPermission)), warns: append([]string{"permission denied"}, readFailed...)},
-		// The read of a helper a pane ended just before it, which the kernel answers as no such
-		// process while that process exits, and as no such file once it has gone.
 		{name: "the helper's own /proc entry answers no such process",
 			readProc: plantedProc("rw,relatime", statFails(syscall.ESRCH)), warns: append([]string{"no such process"}, readFailed...)},
 		{name: "the helper's own /proc entry is not there, on a /proc with no hidepid",
 			readProc: plantedProc("rw,relatime", statFails(fs.ErrNotExist)), warns: append([]string{"file does not exist"}, readFailed...)},
-		// Each refusal the mount makes is the daemon's own mount, which no pane changes and which
-		// run judges before any helper runs. Each row's read of the helper's own entry fails too,
-		// which alone would warn, so a probe that read it before the mount would warn here rather
-		// than refuse.
 		{name: "the /proc mount hides it outright",
 			readProc: plantedProc("rw,hidepid=2", statFails(syscall.ESRCH)), says: hidesOutright},
-		// What the refusal tells the operator to do passes: the mount's `gid=` names the daemon's
-		// own gid, or one of its supplementary groups, and the kernel shows that group every
-		// process, the helper's among them.
 		{name: "the /proc mount shows every process to the daemon's own group",
 			readProc: plantedProc("rw,gid=1000,hidepid=invisible", nil)},
 		{name: "the /proc mount shows every process to a supplementary group of the daemon's",
@@ -551,9 +447,6 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		{name: "an overlay a pane names and the pane user cannot read",
 			cfg:  config.Config{RoleConfigFiles: map[claim.Role][]string{claim.RoleTester: {overlay}}},
 			says: []string{"role_config_files.tester names " + overlay, "permission denied"}},
-		// The deployment docs/kubernetes/operator-configuration.md and the running-legion guide write, where three roles
-		// name one overlay: the probe asks about that file once, so the answers it reads are as
-		// many as the paths it asked about, and the boot passes.
 		{name: "one overlay three roles name, which the pane user reads",
 			cfg: config.Config{RoleConfigFiles: map[claim.Role][]string{
 				claim.RoleImplementer: {overlay}, claim.RoleTester: {overlay}, claim.RoleMerger: {overlay}}},
@@ -631,10 +524,6 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		})
 	}
 
-	// heldProbe is the probe over a stand-in self-test helper whose script is script and whose
-	// can-read answers that the pane user reads none of the files it is asked about (probedHelper),
-	// on this host's own /proc, which the daemon reads that helper's /proc/<pid>/stat from, and a
-	// mount with no hidepid.
 	heldProbe := func(t *testing.T, script string) paneUserProbe {
 		t.Helper()
 		helper := &probedHelper{}
@@ -646,13 +535,6 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		}
 	}
 
-	// The daemon reads the helper's /proc/<pid>/stat while that helper holds after its answer, so a
-	// stand-in that answers its own pid and exits only once the daemon's reply comes proves the
-	// probe. Its output stays open until then, so a daemon that sent no reply would wait for the
-	// probe's bound, and one that read the stat only once the op had returned, when the switch has
-	// reaped the helper, would read a pid that is gone, which warns. A read after the helper exited
-	// and before the op returned would not: with no sudo the helper is the switch's own child,
-	// which /proc shows until the switch reaps it.
 	t.Run("a helper that answers its own pid and waits for the reply proves the probe", func(t *testing.T) {
 		t.Parallel()
 		if err := heldProbe(t, paneusertest.AnswersItsOwnPID(good, "read -r _ || exit 3\n")).run(context.Background()); err != nil {
@@ -660,8 +542,6 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		}
 	})
 
-	// A pane can kill the helper after its answer with no fault and before the daemon's reply: a
-	// run that did not finish, which proves nothing and warns.
 	t.Run("a helper that answers with no fault and is killed before the reply warns", func(t *testing.T) {
 		t.Parallel()
 		err := heldProbe(t, paneusertest.AnswersItsOwnPID(good, "kill -KILL $$\n")).run(context.Background())
@@ -671,7 +551,6 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		}
 	})
 
-	// mounted stands in for this host's /proc, mounted with options, and for the daemon's groups.
 	mounted := func(options string) func(*paneUserProbe) {
 		return func(p *paneUserProbe) {
 			p.readProc = plantedProc(options, nil)
@@ -679,10 +558,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name string
-		// helper is the stand-in helper's script for the self-test, bound the probe's own bound
-		// (slow_command_timeout_seconds) where the row needs a short one, and proc stands in for
-		// this host's /proc where the row names one (mounted).
+		name    string
 		helper  string
 		bound   time.Duration
 		proc    func(*paneUserProbe)
@@ -693,9 +569,6 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 			refuses: []string{"could not run `legion worker-shim host` as that user", "exit status 1: sudo: a password is required", paneUserSudoRule}},
 		{name: "a pane killed the helper before it answered", helper: "kill -KILL $$\n",
 			warns: []string{"the self-test of `legion worker-shim host` as that user ended before it answered", "signal: killed", "each launch under that user runs the probe again"}},
-		// The mount is the daemon's own, which run judges before any helper runs: each of the
-		// three that hide the pane user's processes refuses the boot and the check, naming it,
-		// though a pane kills the helper before it answers.
 		{name: "a pane killed the helper before it answered, on a /proc mounted hidepid=2 and no gid=", helper: "kill -KILL $$\n",
 			proc: mounted("rw,hidepid=2"), refuses: hidesOutright},
 		{name: "a pane killed the helper before it answered, on a /proc mounted hidepid outside the daemon's gid= group", helper: "kill -KILL $$\n",
@@ -707,10 +580,6 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			// The boot and `legion config check` each run the probe through the row's helper, over a
-			// state directory of their own, and neither reads what the other does, so they run at
-			// once: a row whose helper a pane stopped waits out the probe's bound once rather than
-			// twice.
 			cfg := testConfig(t)
 			if tc.bound != 0 {
 				cfg.SlowCommandTimeout = tc.bound
@@ -735,7 +604,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 				_, warnings, checked = checkStartWith(checkCfg, checkEnviron, getenv, *checkPanes)
 			}()
 			_, booted := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o)
-			<-checking
+			testwait.Receive(t, "legion config check to answer", checking)
 
 			if len(tc.refuses) > 0 {
 				for what, err := range map[string]error{"the boot": booted, "legion config check": checked} {
@@ -784,11 +653,6 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		})
 	}
 
-	// launchAfterAKill is the gate each launch runs of a boot under a pane user with cfg
-	// (probedLaunchGate), where a pane killed the probe's self-test helper before it answered, so
-	// that each launch runs the probe again: the gate, the helper each run of the probe goes to,
-	// which a row points at the answer it reads next, the pane user, and the self-test answer with
-	// no fault of that user's helper.
 	launchAfterAKill := func(t *testing.T, cfg config.Config) (func(context.Context) error, *probedHelper, paneuser.Account, paneuser.SelfTestAnswer) {
 		t.Helper()
 		account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
@@ -834,10 +698,6 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		}
 	})
 
-	// A launch's run of the probe whose read of the helper's /proc entry fails is refused, naming
-	// that read, as each launch is until a run reads it: a pane can make the read fail, and so can
-	// a host that hides that user's processes with no hidepid option, on which no pane should
-	// start. The pid the helper answers here is one no process has (pid_max is at most 2^22).
 	t.Run("a launch is refused while the read of its probe's helper fails, and starts once a read succeeds", func(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
@@ -859,7 +719,6 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		}
 	})
 
-	// cleanFor is the self-test answer with no fault of account's helper under cfg.
 	cleanFor := func(t *testing.T, cfg config.Config, account paneuser.Account) paneuser.SelfTestAnswer {
 		t.Helper()
 		paneEnv, err := paneUserHelperEnvironment(cfg, tmuxBootEnviron(cfg.StateDir), account)
@@ -870,8 +729,6 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		return paneuser.SelfTestAnswer{UID: account.UID, GID: account.GID, PID: os.Getpid(), Names: names}
 	}
 
-	// selfTestStops is a self-test helper that answers the clean answer with fault made in it,
-	// and then stops.
 	selfTestStops := func(fault func(*paneuser.SelfTestAnswer)) func(t *testing.T, account paneuser.Account, clean paneuser.SelfTestAnswer) *probedHelper {
 		return func(t *testing.T, account paneuser.Account, clean paneuser.SelfTestAnswer) *probedHelper {
 			fault(&clean)
@@ -880,8 +737,6 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 			return h
 		}
 	}
-	// canReadStops is a can-read helper that answers fault alone and then stops, beside a
-	// self-test that answers clean.
 	canReadStops := func(fault paneuser.CanReadAnswer) func(t *testing.T, account paneuser.Account, clean paneuser.SelfTestAnswer) *probedHelper {
 		return func(t *testing.T, account paneuser.Account, clean paneuser.SelfTestAnswer) *probedHelper {
 			h := &probedHelper{}
@@ -890,15 +745,9 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 			return h
 		}
 	}
-	// A fault the helper answered refuses the boot, `legion config check` and each launch even
-	// when a pane stops the helper after it wrote its line: how the helper ended then reads as
-	// unanswered, which takes back nothing the helper already answered. The rows are every fault
-	// either op answers: each wrong uid and a dropped name, of the self-test, and a readable key and
-	// an unreadable overlay, of the can-read.
 	for _, tc := range []struct {
-		name  string
-		setup func(t *testing.T, account paneuser.Account, clean paneuser.SelfTestAnswer) *probedHelper
-		// overlay is whether the row's deployment names the overlay can-read answers of.
+		name    string
+		setup   func(t *testing.T, account paneuser.Account, clean paneuser.SelfTestAnswer) *probedHelper
 		overlay bool
 		says    []string
 	}{
@@ -940,8 +789,6 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 					t.Errorf("%s = %q, want the answered fault and not an unanswered probe", what, err)
 				}
 			}
-			// deployment is a configuration of the row's own, with the probe's bound short and
-			// the row's overlay named, and its pane user.
 			deployment := func(t *testing.T) (config.Config, paneuser.Account) {
 				cfg := testConfig(t)
 				cfg.SlowCommandTimeout = paneusertest.RowBound
@@ -1017,8 +864,6 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	})
 }
 
-// canReadAnswering is a paneuser.Switch whose can-read answers the lines answers makes of the
-// paths it was asked about, in order: a helper of the pane user's, whose lines are its own.
 type canReadAnswering func(asked []string) []paneuser.CanReadAnswer
 
 func (a canReadAnswering) Host(_ context.Context, op string, request any, answer func(line []byte) error) error {
@@ -1038,13 +883,6 @@ func (a canReadAnswering) Host(_ context.Context, op string, request any, answer
 	return nil
 }
 
-// The can-read op answers one line for each path the probe asked about, and the probe reads
-// nothing else: a line for a path it did not ask about, or a second line for one it did, is
-// refused as a line that does not decode is, naming the path, and the boot with it. Each row's
-// lines would pass the probe without that refusal: a line of another path in place of the
-// daemon's key leaves as many answers as paths asked, and the key read as one the pane user cannot
-// read; and a second line for the key that says it cannot be read hides the first, which says it
-// can.
 func TestTheProbeRefusesACanReadLineOfAPathItDidNotAskAboutOrOfOneTwice(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -1099,17 +937,10 @@ func TestTheProbeRefusesACanReadLineOfAPathItDidNotAskAboutOrOfOneTwice(t *testi
 	}
 }
 
-// A boot says, once, what the agents it launches hold of the daemon's own credentials: with no
-// pane user every pane is the daemon's own Unix user and reads every key it reads, and where the
-// daemon's own NATS credential is the pane seed, every agent holds that identity whether or not
-// the panes have a user of their own. `legion config check` logs neither: both are facts about a
-// boot rather than refusals of a configuration.
 func TestABootWithNoPaneUserLogsThatPanesShareTheDaemonsKeys(t *testing.T) {
 	t.Parallel()
 	const panesAreTheDaemon = "every pane runs as this daemon's own Unix user"
 	const natsIsThePaneSeed = "connects to NATS with the pane seed"
-	// The account stands for the operator's pane user; its group is this process's own, since a
-	// process may give a file away only to a group it is itself in.
 	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
 
 	for _, tc := range []struct {
@@ -1155,23 +986,6 @@ func TestABootWithNoPaneUserLogsThatPanesShareTheDaemonsKeys(t *testing.T) {
 	}
 }
 
-// The boot probe through a real sudo rule and a real second Unix user: the daemon runs `legion
-// worker-shim host` as that user, reads who it turned out to be, and asks it which of the
-// daemon's own files it can read. It skips where the Job's three variables are not set — in CI
-// and in the development pod, which has no sudo and no second account — and once any of them is
-// set it never skips again: a switch that does not work is what this row is for.
-//
-// A name the operator's `runtime.tmux.pane_env` gives that the dynamic linker drops from the
-// environment of every set-user-ID program, sudo's own, never reaches the helper, whatever the
-// rule says: the probe over the environment readPaneUser builds the switch over
-// (paneUserHelperEnvironment) refuses the boot, naming TMPDIR and not its value.
-//
-// The legion it runs through sudo is LEGION_TEST_LEGION, the one binary the operator's rule
-// admits (docs/deployment.md). A legion of this row's own, under its own temporary directory,
-// is refused by that rule before the helper starts: sudo exits 1 with its own words before any
-// process of the pane user's runs (sudo(8), "EXIT VALUE"), which the probe reads as sudo's
-// refusal of the rule and never as a helper a pane ended (paneuser.Unanswered), so the boot is
-// refused, naming the rule.
 func TestRealBootProbeThroughTheSudoRule(t *testing.T) {
 	t.Parallel()
 	name, sudo, legion := os.Getenv("LEGION_TEST_PANE_USER"), os.Getenv("LEGION_TEST_SUDO"), os.Getenv("LEGION_TEST_LEGION")
@@ -1193,9 +1007,6 @@ func TestRealBootProbeThroughTheSudoRule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LEGION_TEST_PANE_USER names %s: %v", name, err)
 	}
-	// The way down to the files the rows below name: testtmp.Dir makes the directory the test
-	// user's alone, and the pane user is another user. Nothing under it is a socket, so it asks
-	// for no room.
 	dir := testtmp.Dir(t, "")
 	if err := os.Chmod(dir, 0o711); err != nil {
 		t.Fatalf("open %s to the pane user: %v", dir, err)
@@ -1206,8 +1017,6 @@ func TestRealBootProbeThroughTheSudoRule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the switch of the pane user %s: %v", account.Name, err)
 	}
-	// One key of the daemon's own, owner-only as it must be, and one overlay a pane names, which
-	// that user must read.
 	key, overlay := filepath.Join(dir, "operator-token"), filepath.Join(dir, "overlay.json")
 	if err := os.WriteFile(key, []byte("an operator bearer\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -1240,7 +1049,6 @@ func TestRealBootProbeThroughTheSudoRule(t *testing.T) {
 		t.Fatalf("the probe through the sudo rule with a pane_env TMPDIR = %v, want a refusal naming TMPDIR and not its value", err)
 	}
 
-	// And the same probe over a key that user can read refuses the boot, naming it.
 	if err := os.Chmod(key, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -1264,21 +1072,6 @@ func TestRealBootProbeThroughTheSudoRule(t *testing.T) {
 	}
 }
 
-// The helpers the daemon runs as the pane user, and the boot's probe of them, read the environment
-// a pane of that user gets, the operator's `runtime.tmux.pane_env` included: a pane gets pane_env
-// on tmux's command line before its own `sudo -E`, so a helper told the daemon's own PATH would
-// find another tool than a pane finds, and a probe that held sudo to the inherited names alone
-// would pass a pane_env name that sudo or the dynamic linker drops. The row's pane_env overrides
-// one of the daemon's own variables, adds one that sudo's built-in env_delete list drops
-// (PYTHONPATH) and one the dynamic linker drops (TMPDIR), and gives a PATH of its own, which leads
-// with the launcher directory as boot holds it to.
-//
-// The helper is a script this process runs through a switch with no sudo, built over the
-// environment readPaneUser builds the switch over (paneUserHelperEnvironment): it records the
-// request the daemon wrote and two values it was handed, so the row reads the PATH a request tells
-// the helper and what the helper received. The probe then refuses each self-test answer that lacks
-// a pane_env name, naming the name and none of the values, and passes the answer that carries
-// every name. The control reads the inherited environment alone, which holds neither of the two.
 func TestThePaneUserProbeChecksPaneEnvVariablesSudoDrops(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -1341,8 +1134,6 @@ func TestThePaneUserProbeChecksPaneEnvVariablesSudoDrops(t *testing.T) {
 	probeOf := func(names []string) paneUserProbe {
 		self := paneuser.SelfTestAnswer{UID: account.UID, GID: account.GID, PID: os.Getpid(), Names: names}
 		probe := newPaneUserProbe(probeSwitch{self: self}, account, cfg, paneEnv, lookup(nil))
-		// A /proc with no hidepid, whatever this host mounts, and this process's own stat, which
-		// the self-test's answer names.
 		probe.readProc = func(path string) ([]byte, error) {
 			if path == "/proc/self/mountinfo" {
 				return []byte("23 28 0:21 / /proc rw,relatime shared:12 - proc proc rw,relatime\n"), nil

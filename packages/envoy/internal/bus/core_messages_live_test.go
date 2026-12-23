@@ -24,8 +24,8 @@ import (
 
 // Send hands each message, with its headers, to the connection, and Flush confirms them: a
 // subscriber receives every one in the order sent, whole. A subject NATS does not accept, and a
-// message past the server's max payload, which MaxPayload answers, are refused before anything is
-// sent, and the messages sent after them still arrive.
+// message past the server's max payload, which ObservedMaxPayload answers, are refused before
+// anything is sent, and the messages sent after them still arrive.
 func TestSendHandsMessagesToTheConnectionAndFlushConfirmsThem(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -41,8 +41,8 @@ func TestSendHandsMessagesToTheConnectionAndFlushConfirmsThem(t *testing.T) {
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
-	if limit := client.MaxPayload(); limit != conn.MaxPayload() || limit <= 0 {
-		t.Fatalf("MaxPayload = %d, want the server's limit %d", limit, conn.MaxPayload())
+	if limit := client.ObservedMaxPayload(); limit != conn.MaxPayload() || limit <= 0 {
+		t.Fatalf("ObservedMaxPayload = %d, want the server's limit %d", limit, conn.MaxPayload())
 	}
 
 	header := map[string][]string{"Envoy-Frame": {"copy"}}
@@ -54,7 +54,7 @@ func TestSendHandsMessagesToTheConnectionAndFlushConfirmsThem(t *testing.T) {
 	if err := client.Send(SubjectWrite{Subject: "frames..bad", Data: []byte("bad")}); !errors.Is(err, ErrInvalidSubject) {
 		t.Errorf("Send on an empty token = %v, want ErrInvalidSubject", err)
 	}
-	tooLarge := bytes.Repeat([]byte("x"), int(client.MaxPayload())+1)
+	tooLarge := bytes.Repeat([]byte("x"), int(client.ObservedMaxPayload())+1)
 	if err := client.Send(SubjectWrite{Subject: "frames.ses_a", Data: tooLarge}); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("Send past the server's max payload = %v, want ErrTooLarge", err)
 	}

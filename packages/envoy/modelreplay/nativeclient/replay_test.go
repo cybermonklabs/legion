@@ -12,7 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sync"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/modelreplay"
@@ -30,42 +30,69 @@ const (
 // profile and stops at its outcome.
 var traceModule = regexp.MustCompile(`(?m)^module (\w+Trace) \{`)
 
-func TestTheClientMachineFollowsTheDeliveryPromiseModel(t *testing.T) {
+// replayedModules are the trace modules the tests below replay, one top-level test each, so that a
+// Bazel part can run each module's single-threaded Quint run on its own.
+var replayedModules = []string{"deliveredTrace", "retentionTrace", "storeLossTrace", "contextRetiredTrace", "repositoryWithheldTrace", "restartTrace", "forcedRestartTrace"}
+
+func TestEachTraceModuleOfTheModelHasAReplayTest(t *testing.T) {
 	t.Parallel()
-	modules := traceModules(t)
-	quint := modelreplay.Quint(t)
-	var mu sync.Mutex
-	totalTraces, totalSteps, totalActions := 0, 0, 0
-	// The modules run in parallel, so the totals are whole only once each module's subtest ends.
-	t.Cleanup(func() {
-		t.Logf("model %s seed %s: %d trace modules, %d traces, %d steps, %d of them actions before the closing stutters",
-			model, seed, len(modules), totalTraces, totalSteps, totalActions)
-	})
-	for _, module := range modules {
-		t.Run(module, func(t *testing.T) {
-			// Nearly all of a module's time is its single-threaded Quint run, which writes its traces
-			// to a directory of its own and shares no state with another module's.
-			t.Parallel()
-			opts := modelreplay.RunOptions{Main: model, Module: module, Seed: seed, Traces: traces, Samples: samples, Steps: steps}
-			read := quint.Run(t, opts)
-			if len(read) != traces {
-				t.Fatalf("quint run %s --main=%s read %d traces, want %d", model, module, len(read), traces)
-			}
-			n, actions := 0, 0
-			for _, trace := range read {
-				t.Run(trace.Name, func(t *testing.T) { replayTrace(t, trace) })
-				n += len(trace.States) - 1
-				actions += actionSteps(trace)
-			}
-			mu.Lock()
-			totalTraces += len(read)
-			totalSteps += n
-			totalActions += actions
-			mu.Unlock()
-			t.Logf("model %s module %s seed %s: %d traces, %d steps, %d of them actions before the trace's closing stutters",
-				model, module, seed, len(read), n, actions)
-		})
+	declared := traceModules(t)
+	if !slices.Equal(slices.Sorted(slices.Values(declared)), slices.Sorted(slices.Values(replayedModules))) {
+		t.Fatalf("%s declares trace modules %v, and the replay tests replay %v", model, declared, replayedModules)
 	}
+}
+
+func TestTheClientMachineFollowsTheDeliveryPromiseModelDeliveredTrace(t *testing.T) {
+	t.Parallel()
+	followModule(t, "deliveredTrace")
+}
+
+func TestTheClientMachineFollowsTheDeliveryPromiseModelRetentionTrace(t *testing.T) {
+	t.Parallel()
+	followModule(t, "retentionTrace")
+}
+
+func TestTheClientMachineFollowsTheDeliveryPromiseModelStoreLossTrace(t *testing.T) {
+	t.Parallel()
+	followModule(t, "storeLossTrace")
+}
+
+func TestTheClientMachineFollowsTheDeliveryPromiseModelContextRetiredTrace(t *testing.T) {
+	t.Parallel()
+	followModule(t, "contextRetiredTrace")
+}
+
+func TestTheClientMachineFollowsTheDeliveryPromiseModelRepositoryWithheldTrace(t *testing.T) {
+	t.Parallel()
+	followModule(t, "repositoryWithheldTrace")
+}
+
+func TestTheClientMachineFollowsTheDeliveryPromiseModelRestartTrace(t *testing.T) {
+	t.Parallel()
+	followModule(t, "restartTrace")
+}
+
+func TestTheClientMachineFollowsTheDeliveryPromiseModelForcedRestartTrace(t *testing.T) {
+	t.Parallel()
+	followModule(t, "forcedRestartTrace")
+}
+
+// followModule replays each trace of one Quint run of module, which writes its traces to a
+// directory of its own and shares no state with another module's run.
+func followModule(t *testing.T, module string) {
+	opts := modelreplay.RunOptions{Main: model, Module: module, Seed: seed, Traces: traces, Samples: samples, Steps: steps}
+	read := modelreplay.Quint(t).Run(t, opts)
+	if len(read) != traces {
+		t.Fatalf("quint run %s --main=%s read %d traces, want %d", model, module, len(read), traces)
+	}
+	n, actions := 0, 0
+	for _, trace := range read {
+		t.Run(trace.Name, func(t *testing.T) { replayTrace(t, trace) })
+		n += len(trace.States) - 1
+		actions += actionSteps(trace)
+	}
+	t.Logf("model %s module %s seed %s: %d traces, %d steps, %d of them actions before the trace's closing stutters",
+		model, module, seed, len(read), n, actions)
 }
 
 // actionSteps counts the steps of trace that take an action of the system, not the stutter that

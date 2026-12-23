@@ -61,9 +61,9 @@ func TestCatchupNeitherWritesNorNamesTheRoleLeasesBucket(t *testing.T) {
 		t.Fatalf("the replica's connections sent no write of the head key %s, so its subjects show no confirmation", headKey)
 	}
 	names := map[string][]string{
-		"the subjects the replica sent":               sent,
-		"the endpoints the replica's discovery lists": listedEndpoints(t, r),
-		"the endpoints' declared subjects":            catchuptest.EndpointSubjects(),
+		"the subjects the replica sent":                          sent,
+		"the endpoints the replica's discovery lists":            listedEndpoints(t, r),
+		"the endpoints' and the stored reads' declared subjects": slices.Concat(catchuptest.EndpointSubjects(), catchuptest.StoredReadSubjects()),
 	}
 	for _, export := range listenerwire.CatchupSessionExports {
 		names["the session account's exports"] = append(names["the session account's exports"], export.Subject)

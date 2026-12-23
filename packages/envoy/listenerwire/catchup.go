@@ -26,10 +26,10 @@ import (
 // the vectors under testdata/catchup/. A decoder reads JSON as native's decoders do (UTF-8, no
 // escaped lone surrogate, digits alone for a number, each name matched exactly), refuses a missing
 // or malformed field and a value past its bound, and keeps its shape's compatibility rule: a body
-// ignores a field it does not know, a record refuses one and any other protocol, a context value
-// and a budget record one and any other v, and a confirmation record one and any other form, which
-// it reads before any other check. The encoder writes each field in table order as ECMAScript's
-// JSON.stringify writes it, and refuses what the decoder refuses. Where a field is one
+// ignores a field it does not know, a record refuses one and any other protocol, a context value,
+// a budget record and a slot record one and any other v, and a confirmation record one and any other
+// form, which it reads before any other check. The encoder writes each field in table order as
+// ECMAScript's JSON.stringify writes it, and refuses what the decoder refuses. Where a field is one
 // of native's shapes (the catch-up gap, the stored-read page, the context commit answer, the
 // binding, the challenge answer and the retirement pair), native's type and codec read and write
 // it, from the field's own raw text, and a native shape (catchupNative) is a piece of native's
@@ -76,10 +76,10 @@ const (
 )
 
 // catchupShapeKind is a shape's compatibility rule: a body ignores a field it does not know; a
-// record carries protocol and refuses an unknown field; a context value and a budget record carry
-// v and refuse one; a confirmation record carries form, read before any other check, and refuses
-// one; a record part refuses one, as the value that holds it; a native shape keeps its native
-// piece's own.
+// record carries protocol and refuses an unknown field; a context value, a budget record and a slot
+// record carry v and refuse one; a confirmation record carries form, read before any other check,
+// and refuses one; a record part refuses one, as the value that holds it; a native shape keeps its
+// native piece's own.
 type catchupShapeKind int
 
 const (
@@ -87,6 +87,7 @@ const (
 	catchupRecord
 	catchupContextValue
 	catchupBudgetRecord
+	catchupSlotRecord
 	catchupConfirmationRecord
 	catchupRecordPart
 	catchupRecoveryRecord
@@ -442,9 +443,11 @@ func EncodeCatchupServedMarker(marker CatchupServedMarker) ([]byte, error) {
 }
 
 // DecodeCatchupConfirmation is the confirmation record that raw, a message of
-// native.CatchupVisibilitySubject, holds. It reads the form before any other check, its byte bound
-// included, and answers an error wrapping ErrCatchupUnknownForm for any form other than
-// CatchupConfirmationRecordForm, and one that does not wrap it for every other refusal.
+// native.CatchupVisibilitySubject in ENVOY_CONTROL, holds: a record naming ENVOY_CONTROL's identity
+// and a copy on its pass subject, native.ControlPassSubject. It reads the form before any other
+// check, its byte bound included, and answers an error wrapping ErrCatchupUnknownForm for any form
+// other than CatchupConfirmationRecordForm, form 2 among them, and one that does not wrap it for
+// every other refusal.
 func DecodeCatchupConfirmation(raw []byte) (CatchupVisibilityConfirmation, error) {
 	return DecodeCatchup[CatchupVisibilityConfirmation](raw)
 }
@@ -578,8 +581,8 @@ func readCatchupObject(what string, raw json.RawMessage) (map[string]json.RawMes
 
 // catchupVersion is the field a stored value of shape carries first and the one value a decoder
 // takes of it, and false for a shape that carries none: a record's protocol, its own where its
-// table names one and else CatchupRecordProtocol, a context value's or a budget record's v, and a
-// confirmation record's form.
+// table names one and else CatchupRecordProtocol, a context value's, a budget record's or a slot
+// record's v, and a confirmation record's form.
 func catchupVersion(shape catchupShape) (string, uint64, bool) {
 	switch shape.kind {
 	case catchupRecord:
@@ -588,6 +591,8 @@ func catchupVersion(shape catchupShape) (string, uint64, bool) {
 		return "v", CatchupContextValueVersion, true
 	case catchupBudgetRecord:
 		return "v", CatchupBudgetRecordVersion, true
+	case catchupSlotRecord:
+		return "v", CatchupSlotRecordVersion, true
 	case catchupConfirmationRecord:
 		return "form", CatchupConfirmationRecordForm, true
 	}
@@ -1279,7 +1284,8 @@ func CatchupPatternIndexKey(ckey, topicDigest string) (string, error) {
 
 // ParseCatchupIndexKey is the ckey and the topic digest an index key of a topic text names, with
 // pattern true for a pattern index key, and false ok for every other key of the bucket, whose first
-// token is h, g or a ckey of 64 characters: the twin of parseCatchupIndexKey in src/envoy-catchup.ts.
+// token is h, g, s, r, served or a ckey of 64 characters: the twin of parseCatchupIndexKey in
+// src/envoy-catchup.ts.
 func ParseCatchupIndexKey(key string) (ckey, topicDigest string, pattern, ok bool) {
 	token, rest, _ := strings.Cut(key, ".")
 	first, second, cut := strings.Cut(rest, ".")

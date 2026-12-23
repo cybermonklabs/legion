@@ -3,7 +3,6 @@ package catchup
 import (
 	"context"
 	"errors"
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -31,18 +30,18 @@ type dispatchContext struct {
 // reply family of that identity, and whose body the codec has already decoded whole: a sid within
 // listenerwire.ValidCatchupDispatchSessionID's bounds, one to 16 topics, a session asker that is the
 // sid. A sid that fails the native session-id rule is refused not_native before any read: a '*' or
-// '>' in it would widen the read of its heads to other sessions' heads. It reads every head key of
-// the session at the bucket's stream leader (sessionHeads) and, for each context, the change id
-// derived from Dispatch's change and the context (listenerwire.CatchupDispatchUnfollowChangeID), in
-// the head's newest change and among the head subject's records, before any commit: a found change
-// that is not an unfollow of named forms only, each left unfollowed, refuses the request
-// bad_request. Each context that holds its derived change counts once that change has landed; each
-// other context whose head follows a form of a named topic (contracts.TopicForms) commits the
-// unfollow of the forms it follows under its derived id through the session's own unfollow
-// (changeTopics), whose retired and unknown mean the context has no follow in force. The answer
-// counts the contexts that hold their derived change, with the highest sequence of their records
-// the stream still holds; a read that fails, and any context that answers unavailable, answers
-// unavailable with its retry.
+// '>' in it would widen the read of its heads to other sessions' heads. It enumerates the session's
+// contexts at the bucket's stream leader (sessionContexts, at anchor 0) and, for each context, looks
+// for the change id derived from Dispatch's change and the context
+// (listenerwire.CatchupDispatchUnfollowChangeID) in the head's newest change and among the head
+// subject's records, before any commit: a found change that is not an unfollow of named forms only,
+// each left unfollowed, refuses the request bad_request. Each context that holds its derived change
+// counts once that change has landed; each other context whose head follows a form of a named topic
+// (contracts.TopicForms) commits the unfollow of the forms it follows under its derived id through
+// the session's own unfollow (changeTopics), whose retired and unknown mean the context has no
+// follow in force. The answer counts the contexts that hold their derived change, with the highest
+// sequence of their records the stream still holds; a read that fails, and any context that answers
+// unavailable, answers unavailable with its retry.
 func (s *Service) serveDispatchUnfollow(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupDispatchUnfollowRequest) (listenerwire.CatchupDispatchUnfollowAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupDispatchUnfollowAnswer, bool) {
 		return listenerwire.CatchupDispatchUnfollowAnswer{RequestID: request.RequestID, Refusal: refusal}, true
@@ -134,7 +133,7 @@ func (s *Service) dispatchContexts(ctx context.Context, request listenerwire.Cat
 	if err != nil {
 		return nil, err
 	}
-	heads, err := s.sessionHeads(ctx, conn, request.SessionID, math.MaxUint64)
+	heads, err := s.sessionContexts(ctx, conn, request.SessionID, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -267,9 +266,10 @@ func (s *Service) foundUnfollow(ctx context.Context, c dispatchContext) (uint64,
 
 // dispatchCommit commits the unfollow of each named form that c's head follows under c's derived
 // change id, through the session's own unfollow (changeTopics), and answers its record's sequence.
-// A context that answers retired or unknown has no follow in force and does not count.
+// A context that answers retired or unknown has no follow in force and does not count; each read
+// fence an unknown answer of that unfollow waits for counts under readFenceDispatchRemoval.
 func (s *Service) dispatchCommit(ctx context.Context, c dispatchContext, named map[string]string) (uint64, bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, s.operationWait())
+	ctx, cancel := context.WithTimeout(withUnknownCause(ctx, readFenceDispatchRemoval), s.operationWait())
 	defer cancel()
 	var texts []string
 	for _, digest := range followedForms(c.h, named) {

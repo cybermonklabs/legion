@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -210,6 +211,7 @@ var catchupCodecs = map[string]func() catchupCodec{
 	"CatchupDispatchFollowsAnswer":     codecOf[listenerwire.CatchupDispatchFollowsAnswer],
 	"CatchupVisibilityConfirmation":    codecOf[listenerwire.CatchupVisibilityConfirmation],
 	"CatchupWitness":                   codecOf[listenerwire.CatchupWitness],
+	"CatchupSlotRecord":                codecOf[listenerwire.CatchupSlotRecord],
 }
 
 // Catch-up's marker on the key served is the one field served_at: with nine fraction digits it
@@ -233,8 +235,8 @@ func TestTheLongestServedMarkerEncodesInItsStatedBytes(t *testing.T) {
 // closingRow is a row of a closing record's committed vectors, whose Case names its part in
 // TestTheClosingRecordsEncodeWithinTheirStatedBytes: the longest legal value, that value written
 // with white space to one byte past CatchupClosingRecordMaxBytes, and a confirmation record of a
-// form other than 2 alone (unknown_form) or beside a field of the wrong type
-// (unknown_form_wrong_type), or of form 2 beside one (wrong_type).
+// form other than 3, form 2 and form 4 among them, alone (unknown_form) or beside a field of the
+// wrong type (unknown_form_wrong_type), or of form 3 beside one (wrong_type).
 type closingRow struct {
 	catchupVectorRow
 	Case string `json:"case"`
@@ -260,8 +262,8 @@ func readClosingVectors(t *testing.T, name string) (valid, refused []closingRow)
 // longest legal confirmation record and witness, each field at its longest, are the files' longest
 // rows and encode at 322 and 183 bytes, within CatchupClosingRecordMaxBytes, 512; that longest
 // written with white space to one byte past the bound is refused; and DecodeCatchupConfirmation
-// reads the form first, so a form other than 2 is ErrCatchupUnknownForm whatever else the record
-// breaks, and every other refusal, a form-2 record with a field of the wrong type among them, is
+// reads the form first, so a form other than 3 is ErrCatchupUnknownForm whatever else the record
+// breaks, and every other refusal, a form-3 record with a field of the wrong type among them, is
 // not. L, contracts.CatchupSendingLife, is ten minutes.
 func TestTheClosingRecordsEncodeWithinTheirStatedBytes(t *testing.T) {
 	t.Parallel()
@@ -1605,6 +1607,68 @@ func TestTheLargestBudgetRecordEncodesWithinItsStatedBytes(t *testing.T) {
 	}
 }
 
+// R2 states the slot record's largest legal case at a context cap of 64: 64 entries of at most 160
+// bytes each with the 63 commas between them and a latch of at most 96 bytes, 16 + 64 × 160 + 63 +
+// 1 + 9 + 96 + 1 = 10,426 bytes. With the real encoder the longest entry and the longest latch stay
+// within their bounds, 64 longest entries with the longest latch encode in at most 10,426 bytes,
+// and a record of 65 entries is refused by the encoder and, written out, by the decoder.
+func TestTheSlotRecordsLargestCaseIsAtMost10426Bytes(t *testing.T) {
+	t.Parallel()
+	const slots, stated = 64, 10426
+	if listenerwire.CatchupSlotsMax != slots || listenerwire.CatchupSlotRecordMaxBytes != stated {
+		t.Errorf("CatchupSlotsMax, CatchupSlotRecordMaxBytes = %d, %d; want R2's %d, %d", listenerwire.CatchupSlotsMax, listenerwire.CatchupSlotRecordMaxBytes, slots, stated)
+	}
+	if sum := len(`{"v":1,"slots":[`) + slots*listenerwire.CatchupSlotEntryMaxBytes + slots - 1 + len(`]`) + len(`,"latch":`) + listenerwire.CatchupSlotLatchMaxBytes + len(`}`); sum != stated {
+		t.Errorf("%d entries of %d bytes and a latch of %d sum to %d bytes, want %d", slots, listenerwire.CatchupSlotEntryMaxBytes, listenerwire.CatchupSlotLatchMaxBytes, sum, stated)
+	}
+	entry := func(i int) listenerwire.CatchupSlot {
+		return listenerwire.CatchupSlot{Context: fmt.Sprintf("%064x", i), Change: strings.Repeat("f", 32)}
+	}
+	latch := &listenerwire.CatchupSlotLatch{Transfer: strings.Repeat("f", 32), Place: maximalSeq}
+	empty := encodedSize(t, listenerwire.CatchupSlotRecord{Slots: []listenerwire.CatchupSlot{}})
+	if size := encodedSize(t, listenerwire.CatchupSlotRecord{Slots: []listenerwire.CatchupSlot{entry(0)}}) - empty; size > listenerwire.CatchupSlotEntryMaxBytes {
+		t.Errorf("the longest entry encodes to %d bytes, past CatchupSlotEntryMaxBytes = %d", size, listenerwire.CatchupSlotEntryMaxBytes)
+	}
+	if size := encodedSize(t, listenerwire.CatchupSlotRecord{Slots: []listenerwire.CatchupSlot{}, Latch: latch}) - empty - len(`,"latch":`); size > listenerwire.CatchupSlotLatchMaxBytes {
+		t.Errorf("the longest latch encodes to %d bytes, past CatchupSlotLatchMaxBytes = %d", size, listenerwire.CatchupSlotLatchMaxBytes)
+	}
+	record := listenerwire.CatchupSlotRecord{Slots: make([]listenerwire.CatchupSlot, slots), Latch: latch}
+	for i := range record.Slots {
+		record.Slots[i] = entry(i)
+	}
+	raw, err := listenerwire.EncodeCatchup(record)
+	if err != nil {
+		t.Fatalf("EncodeCatchup(the largest slot record): %v", err)
+	}
+	t.Logf("the largest slot record holds %d entries and encodes to %d bytes", len(record.Slots), len(raw))
+	if len(raw) > stated {
+		t.Errorf("the largest slot record encodes to %d bytes, past %d", len(raw), stated)
+	}
+	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupSlotRecord](raw); err != nil {
+		t.Errorf("DecodeCatchup(the largest slot record): %v", err)
+	}
+	padded := func(spaces int) []byte {
+		return []byte(strings.Replace(string(raw), `,"slots"`, ","+strings.Repeat(" ", spaces)+`"slots"`, 1))
+	}
+	room := stated - len(raw)
+	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupSlotRecord](padded(room)); err != nil {
+		t.Errorf("the largest slot record padded to %d bytes is refused: %v", stated, err)
+	}
+	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupSlotRecord](padded(room + 1)); err == nil {
+		t.Errorf("a slot record one byte past %d decodes", stated)
+	}
+	over := record
+	over.Slots = append(slices.Clone(record.Slots), entry(slots))
+	if raw, err := listenerwire.EncodeCatchup(over); err == nil {
+		t.Errorf("a slot record of %d entries encodes to %d bytes, want a refusal", len(over.Slots), len(raw))
+	}
+	extra := fmt.Sprintf(`,{"ctx":%q,"change":%q}`, entry(slots).Context, entry(slots).Change)
+	written := strings.Replace(string(raw), `],"latch"`, extra+`],"latch"`, 1)
+	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupSlotRecord]([]byte(written)); !errors.Is(err, listenerwire.ErrCatchupListPastBound) {
+		t.Errorf("a slot record of %d entries in %d bytes decodes with %v, want a refusal of its list past its bound", slots+1, len(written), err)
+	}
+}
+
 // longestProjects is n project keys of catchupProjectKeyPattern's longest form, ten characters, in
 // ascending order.
 func longestProjects(n int) []string {
@@ -1930,6 +1994,69 @@ func TestEveryCatchupAuthorityChainVectorNamesItsRowsSequence(t *testing.T) {
 	}
 	if file.Type != "CatchupAuthorityChain" || valid == 0 || refused == 0 {
 		t.Errorf("testdata/catchup/CatchupAuthorityChain.json names type %q with %d valid and %d refused rows; want CatchupAuthorityChain with at least one of each", file.Type, valid, refused)
+	}
+}
+
+// Fan-out stores each pass first as its leading copy on ENVOY_CONTROL's pass subject, then as the
+// pass record in ENVOY_NOTIFICATIONS, and the two carry the same decided fields byte for byte and
+// differ only in predecessor_seq, each naming the message before it on its own stream's pass
+// subject. Each committed pair's two bodies hold the same fields with the same bytes but
+// predecessor_seq, which differs, and DecodeCatchupChained reads each at its own sequence as a
+// record equal to the other's but for PredecessorSeq. src/envoy-catchup.test.ts runs the same pairs.
+func TestALeadingCopyAndItsPassRecordDecodeToTheSameDecidedFields(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("testdata", "catchup", "CatchupAuthorityChain.json"))
+	if err != nil {
+		t.Fatalf("CatchupAuthorityChain has no committed vector: %v", err)
+	}
+	type message struct {
+		Seq  uint64 `json:"seq"`
+		Body string `json:"body"`
+	}
+	var file struct {
+		Pairs []struct {
+			Name string  `json:"name"`
+			Copy message `json:"copy"`
+			Pass message `json:"pass"`
+		} `json:"pairs"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatalf("decode testdata/catchup/CatchupAuthorityChain.json: %v", err)
+	}
+	if len(file.Pairs) == 0 {
+		t.Fatal("testdata/catchup/CatchupAuthorityChain.json holds no pair of a leading copy and its pass record")
+	}
+	for _, pair := range file.Pairs {
+		var fields [2]map[string]json.RawMessage
+		var records [2]listenerwire.CatchupPassRecord
+		for i, m := range []message{pair.Copy, pair.Pass} {
+			if err := json.Unmarshal([]byte(m.Body), &fields[i]); err != nil {
+				t.Fatalf("%q: the body at %d is no JSON object: %v", pair.Name, m.Seq, err)
+			}
+			link, err := listenerwire.DecodeCatchupChained[listenerwire.CatchupPassRecord](m.Seq, nil, []byte(m.Body))
+			if err != nil || link.Validation {
+				t.Fatalf("%q: the message at %d reads as a validation record %t (%v), want a record", pair.Name, m.Seq, link.Validation, err)
+			}
+			records[i] = link.Record
+		}
+		names := slices.Sorted(maps.Keys(fields[0]))
+		if passNames := slices.Sorted(maps.Keys(fields[1])); !slices.Equal(names, passNames) {
+			t.Errorf("%q: the copy holds the fields %q and its pass %q, want the same fields", pair.Name, names, passNames)
+		}
+		for _, name := range names {
+			copyValue, passValue := fields[0][name], fields[1][name]
+			if same := bytes.Equal(copyValue, passValue); same == (name == "predecessor_seq") {
+				t.Errorf("%q: the copy's %s is %s and its pass's %s; want them to differ in predecessor_seq alone", pair.Name, name, copyValue, passValue)
+			}
+		}
+		copyRecord, passRecord := records[0], records[1]
+		if copyRecord.PredecessorSeq == passRecord.PredecessorSeq {
+			t.Errorf("%q: the copy and its pass both name predecessor_seq %d, want each its own stream's", pair.Name, copyRecord.PredecessorSeq)
+		}
+		copyRecord.PredecessorSeq, passRecord.PredecessorSeq = 0, 0
+		if !reflect.DeepEqual(copyRecord, passRecord) {
+			t.Errorf("%q: the copy decodes to the decided fields %+v and its pass to %+v, want the same", pair.Name, copyRecord, passRecord)
+		}
 	}
 }
 

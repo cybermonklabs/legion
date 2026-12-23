@@ -57,15 +57,20 @@ func storageCall(subject string) bool {
 // its reconnecting connections: a registration, a follow in parts, an
 // unfollow and a retirement; then, in a moved session at its context cap, a registration that
 // passes the transfer gate of an open transfer and activates it, captures the mailbox tail, and
-// has admission's count collect a retired context whose retirement's record the stream no longer
-// holds; and a follow of that context. Each window closes once the replica runs no handler and
-// both its proxies have passed every publish of its three connections.
+// takes the slot of a retired context, whose head it reads; and a follow of that context. Each
+// window closes once the replica runs no handler and both its proxies have passed every publish of
+// its three connections.
 func TestAChangeReadsAndWritesTheBucketOnlyOnThePinnedConnection(t *testing.T) {
 	const movedSession = "ses_catchup_moved"
 	r := newRig(t, rigConfig{sessions: []string{movedSession}})
 	clock := &collectionClock{}
 	histories := catchuptest.NewHistories()
-	a := r.start("a", 0, replicaConfig{now: clock.now, histories: histories, env: []string{catchup.ContextCapSetting + "=2"}})
+	// The follower of the pass records reads ENVOY_NOTIFICATIONS on the reconnecting connection, and
+	// those reads are no change's.
+	hooks := catchup.Hooks{}
+	parked := parkFollower(t, &hooks)
+	a := r.start("a", 0, replicaConfig{now: clock.now, histories: histories, env: []string{catchup.ContextCapSetting + "=2"}, hooks: hooks})
+	parked()
 	c := r.contextOf(1, rigSession, 0)
 	text, err := listenerwire.EncodeCatchupTopicText(betaTopic)
 	if err != nil {
@@ -76,7 +81,7 @@ func TestAChangeReadsAndWritesTheBucketOnlyOnThePinnedConnection(t *testing.T) {
 	transferID := id.New()
 	// prepareMoved makes the moved session's state while it is still a session created native: a
 	// registered context, and a retired one whose head subject's records are deleted; then its
-	// move, an open transfer, and keys old enough for the collection to take the retired context's.
+	// move, an open transfer, and a clock past every key's age.
 	prepareMoved := func() {
 		other.registered(alphaTopic)
 		retired.registered(alphaTopic)
@@ -109,16 +114,12 @@ func TestAChangeReadsAndWritesTheBucketOnlyOnThePinnedConnection(t *testing.T) {
 		}},
 		{name: "an unfollow", c: c, run: func() { c.unfollowed(alphaTopic) }},
 		{name: "a retirement", c: c, run: func() { c.retired() }},
-		{name: "a registration at the cap that activates a transfer and collects a retired context", c: activating, prepare: prepareMoved, run: func() {
+		{name: "a registration at the cap that activates a transfer and takes a retired context's slot", c: activating, prepare: prepareMoved, run: func() {
 			result := activating.registered()
 			if result.Transfer == nil || result.Transfer.ID != transferID {
 				t.Errorf("the moved session's registration answered the transfer %+v, want the activation of %s", result.Transfer, transferID)
 			}
-			head, err := native.ContextHeadKey(movedSession, retired.ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			collectionDeleted(t, r, head, "72h")
+			listsExactly(t, r, "the registration at the cap", movedSession, other, activating)
 		}},
 		{name: "a follow in the moved session", c: activating, run: func() { activating.followed(betaTopic) }},
 	} {

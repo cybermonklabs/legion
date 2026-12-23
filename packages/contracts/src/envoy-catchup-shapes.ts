@@ -23,6 +23,8 @@ import {
   CATCHUP_RECOVERY_ID_MAX_BYTES,
   CATCHUP_SENDER_BURST_MAX,
   CATCHUP_SERVED_MARKER_MAX_BYTES,
+  CATCHUP_SLOT_RECORD_MAX_BYTES,
+  CATCHUP_SLOTS_MAX,
   type CatchupVerb,
 } from "./envoy-catchup";
 import { PREDECESSOR_MAIL_FIELD, PROGRESS_REPORT_FIELD } from "./envoy-native-catchup";
@@ -40,7 +42,7 @@ import {
  * `packages/envoy/listenerwire/catchup_generated.go`, which `listenerwire/catchup.go` decodes and
  * encodes by. A body or record is one JSON object whose fields are written in table order.
  *
- * Eight kinds of shape keep the compatibility rules of the native decoders and recovery reader:
+ * Nine kinds of shape keep the compatibility rules of the native decoders and recovery reader:
  * - `body`, a request, an answer and the objects in them: a decoder ignores a field it does not
  *   know, as `decodeRoleReceiptAnswer` and `decodeCatchupGap` do, so a field a later service adds
  *   is optional and a client already deployed still reads the answer;
@@ -57,14 +59,16 @@ import {
  * - `budget_record`, a sender's budget record, whose own fields are bounded at
  *   CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES, which leaves no room for `protocol`: the record rule,
  *   with the version `v` (CATCHUP_BUDGET_RECORD_VERSION) first in place of `protocol`;
+ * - `slot_record`, a session's slot record, the value of its slot key `s.<sid>`: the record rule,
+ *   with the version `v` (CATCHUP_SLOT_RECORD_VERSION) first in place of `protocol`;
  * - `confirmation_record`, catch-up's confirmation record: the record rule, with its form
  *   (CATCHUP_CONFIRMATION_RECORD_FORM) first in place of `protocol`. A decoder reads the form
  *   before any other check, its byte bound included, and refuses any other form as an unknown form
  *   (`CatchupUnknownFormError`) apart from every other refusal, so that a replica tells a record of
  *   a later form, which may be longer, from one of its own form that does not decode;
- * - `record_part`, an object inside a record, a context value or a budget record: no protocol of
- *   its own, and the refusal of a field it does not know, which it keeps where a body carries it
- *   too (a head's activation member, CatchupHeadTransfer, in a registration's answer).
+ * - `record_part`, an object inside a record, a context value, a budget record or a slot record: no
+ *   protocol of its own, and the refusal of a field it does not know, which it keeps where a body
+ *   carries it too (a head's activation member, CatchupHeadTransfer, in a registration's answer).
  * - `recovery_record`, the existing unversioned stream-metadata record: a decoder ignores unknown
  *   fields, except that epoch and sync_completed belong only to the context bucket's shape.
  * - `native`, a piece of the session protocol that the native contracts declare
@@ -182,6 +186,7 @@ export interface CatchupShape {
     | "record"
     | "context_value"
     | "budget_record"
+    | "slot_record"
     | "confirmation_record"
     | "record_part"
     | "recovery_record"
@@ -484,14 +489,14 @@ export const CATCHUP_SHAPES = {
   },
   CatchupTailResult: {
     kind: "body",
-    doc: "What a tail check answers for a registered context: the identity, tail and time captured together, whether a predecessor holds a copy that can reach the context, the restored_through of the restore that made the identity, and the registration it answers for.",
+    doc: "What a tail check answers for a registered context: the identity, tail and time captured together, whether a predecessor holds a copy that can reach the context or a retention gap item the context is owed, the restored_through of the restore that made the identity, and the registration it answers for.",
     fields: [
       ...tailFields,
       {
         name: PREDECESSOR_MAIL_FIELD,
         go: "PredecessorMail",
         type: { of: "object", shape: "CatchupPredecessorMail" },
-        doc: "Whether a predecessor in the session's chain holds a copy that can reach the context, after which the library sends an inherited read.",
+        doc: "Whether a predecessor in the session's chain holds a copy that can reach the context, or, above the context's progress through it, a copy not for the context before which a retention gap was told, whose gap item the inherited read sends; after either the library sends an inherited read.",
       },
       {
         name: RESTORED_THROUGH_FIELD,
@@ -558,7 +563,7 @@ export const CATCHUP_SHAPES = {
   CatchupPredecessorMail: {
     kind: "native",
     native: "predecessor_mail",
-    doc: "The tail check's predecessor answer (PredecessorMail of the native catch-up codec): true where a predecessor holds a copy that can reach the context.",
+    doc: "The tail check's predecessor answer (PredecessorMail of the native catch-up codec): true where a predecessor holds a copy that can reach the context, or a copy not for the context, above its progress, before which a retention gap was told, whose gap item the inherited read sends.",
     fields: [],
   },
   CatchupInheritedRequest: {
@@ -1591,25 +1596,25 @@ export const CATCHUP_SHAPES = {
   CatchupVisibilityConfirmation: {
     kind: "confirmation_record",
     maxBytes: CATCHUP_CLOSING_RECORD_MAX_BYTES,
-    doc: "Catch-up's confirmation record, on notifications.envoy.catchup.visibility of ENVOY_NOTIFICATIONS (CatchupVisibilitySubject), which a replica stores on its pinned connection only after it read the pass record it confirms under the identity it names and then waited the L and the margin M it names on its own monotonic clock: no frame or stored-read answer that catch-up decided under an older pass record of that identity is handed to NATS after the record exists. Dispatch's switch reads only confirmed. Its encoding is at most CatchupClosingRecordMaxBytes.",
+    doc: "Catch-up's confirmation record, on notifications.envoy.control.catchup.visibility of ENVOY_CONTROL (CatchupVisibilitySubject), which a replica stores on its pinned connection only after it read the copy of the pass record it confirms, on ENVOY_CONTROL's pass subject (ControlPassSubject), under the identity of ENVOY_CONTROL it names, and then waited the L and the margin M it names on its own monotonic clock: no frame or stored-read answer that catch-up decided under an older copy of that identity is handed to NATS after the record exists. Dispatch's switch reads only confirmed. Form 3 keeps form 2's fields, and form 2 named a pass record of ENVOY_NOTIFICATIONS, so a reader of either form cannot take one for the other. Its encoding is at most CatchupClosingRecordMaxBytes.",
     fields: [
       {
         name: "stream_id",
         go: "StreamID",
         type: { of: "stream_id" },
-        doc: "The identity of ENVOY_NOTIFICATIONS under which the writer read the pass record it confirms.",
+        doc: "The identity of ENVOY_CONTROL under which the writer read the copy it confirms.",
       },
       {
         name: "confirmed",
         go: "Confirmed",
         type: seq(1),
-        doc: "The sequence of the pass record it confirms.",
+        doc: "The sequence in ENVOY_CONTROL of the copy of the pass record it confirms.",
       },
       {
         name: "confirmed_at",
         go: "ConfirmedAt",
         type: { of: "time" },
-        doc: "That pass record's stored time, by the stream leader's clock, for people to read: nothing decides on it.",
+        doc: "That copy's stored time, by ENVOY_CONTROL's leader's clock, for people to read: nothing decides on it.",
       },
       {
         name: "sending_life_ms",
@@ -1640,19 +1645,19 @@ export const CATCHUP_SHAPES = {
   CatchupWitness: {
     kind: "record_part",
     maxBytes: CATCHUP_CLOSING_RECORD_MAX_BYTES,
-    doc: "Catch-up's witness of a new sending connection, on notifications.envoy.catchup.witness of ENVOY_NOTIFICATIONS (CatchupWitnessSubject), which a replica stores on its pinned connection, expecting the pass subject's last sequence it read, before that connection sends. It is a JSON object of its fields, with no protocol, and a decoder refuses any other field. Its encoding is at most CatchupClosingRecordMaxBytes.",
+    doc: "Catch-up's witness of a new sending connection, on notifications.envoy.control.catchup.witness of ENVOY_CONTROL (CatchupWitnessSubject), which a replica stores on its pinned connection, expecting the last sequence of ENVOY_CONTROL's pass subject (ControlPassSubject) it read, before that connection sends. It is a JSON object of its fields, with no protocol, and a decoder refuses any other field. Its encoding is at most CatchupClosingRecordMaxBytes.",
     fields: [
       {
         name: "stream_id",
         go: "StreamID",
         type: { of: "stream_id" },
-        doc: "The identity of ENVOY_NOTIFICATIONS the replica read before the witness.",
+        doc: "The identity of ENVOY_CONTROL the replica read before the witness.",
       },
       {
         name: "pass_seq",
         go: "PassSeq",
         type: seq(),
-        doc: "The pass subject's last sequence the witness expects, 0 where that subject holds no record.",
+        doc: "The last sequence of ENVOY_CONTROL's pass subject the witness expects, 0 where that subject holds no record.",
       },
       {
         name: "connection",
@@ -1936,21 +1941,21 @@ export const CATCHUP_SHAPES = {
         go: "NoticeSubject",
         type: { of: "subject" },
         optional: true,
-        doc: "The sender's direct subject the notice goes to; with notice_nonce, absent for a copy that names no sender.",
+        doc: "The sender's notice lane the notice goes to, notifications.envoy.notice.<project>.<sid>; with notice_nonce, absent for a copy that names no sender.",
       },
       {
         name: "notice_nonce",
         go: "NoticeNonce",
         type: { of: "random_id" },
         optional: true,
-        doc: "The notice's Nats-Msg-Id, stored before its first publish and read from here for every later one; with notice_subject.",
+        doc: "The nonce of the notice's Nats-Msg-Id, notice.catchup.<nonce>, and its event_id, stored before its first publish and read from here for every later one; with notice_subject.",
       },
     ],
   },
   CatchupDeadLetterNotice: {
     kind: "record",
     maxBytes: CATCHUP_DEAD_LETTER_NOTICE_MAX_BYTES,
-    doc: "The payload of a dead letter's notice to its sender: an envelope from source CatchupDeadLetterNoticeSource on the sender's direct subject, under CatchupDeadLetterDedupeKey, naming the refused message, its recipient and why, with no copy of its payload. Its encoding is at most CatchupDeadLetterNoticeMaxBytes.",
+    doc: "The payload of a dead letter's notice to its sender: an envelope from source CatchupDeadLetterNoticeSource on the sender's notice lane, under CatchupDeadLetterDedupeKey, naming the refused message, its recipient and why, with no copy of its payload. Its encoding is at most CatchupDeadLetterNoticeMaxBytes.",
     fields: [
       {
         name: "recipient_session_id",
@@ -2059,6 +2064,59 @@ export const CATCHUP_SHAPES = {
           by: "k",
         },
         doc: "The entries, each reservation key once, at most CatchupBudgetEntriesMax.",
+      },
+    ],
+  },
+  CatchupSlot: {
+    kind: "record_part",
+    doc: "One context of the session that may hold a slot, with the change id of the registration whose commit wrote this entry: one that took the slot and one that replaced the registration of a context already listed alike.",
+    fields: [
+      { name: "ctx", go: "Context", type: { of: "context" }, doc: "The context." },
+      {
+        name: "change",
+        go: "Change",
+        type: { of: "random_id" },
+        doc: "The change id of the registration whose commit wrote this entry.",
+      },
+    ],
+  },
+  CatchupSlotLatch: {
+    kind: "record_part",
+    doc: "The session's activation latch: the newest transfer the session activated, by its transfer id and the Cipher transition's place (TransitionIdentity.Place). Only a later activation replaces it.",
+    fields: [
+      { name: "transfer", go: "Transfer", type: { of: "random_id" }, doc: "The transfer id." },
+      {
+        name: "place",
+        go: "Place",
+        type: seq(),
+        doc: "The transfer's transition place: a transfer at or below it is ordinary for the session's registrations, and one above it a later move.",
+      },
+    ],
+  },
+  CatchupSlotRecord: {
+    kind: "slot_record",
+    maxBytes: CATCHUP_SLOT_RECORD_MAX_BYTES,
+    doc: "A session's slot record, the value of its slot key s.<sid> of envoy_context_records, which admission's count of the session's contexts rests on: each context of the session that may hold a slot, and, apart from those entries, the session's activation latch. Every registration's commit and every activation writes it in one atomic batch with the head. Its encoding is at most CatchupSlotRecordMaxBytes.",
+    fields: [
+      {
+        name: "slots",
+        go: "Slots",
+        type: {
+          of: "list",
+          item: { of: "object", shape: "CatchupSlot" },
+          minItems: 0,
+          maxItems: CATCHUP_SLOTS_MAX,
+          unique: true,
+          by: "ctx",
+        },
+        doc: "The entries, each context once, at most CatchupSlotsMax.",
+      },
+      {
+        name: "latch",
+        go: "Latch",
+        type: { of: "object", shape: "CatchupSlotLatch" },
+        optional: true,
+        doc: "The session's activation latch, absent until the session first activates a transfer.",
       },
     ],
   },
@@ -2373,5 +2431,6 @@ export const CATCHUP_WIRE_TYPES = [
   "CatchupDispatchFollowsAnswer",
   "CatchupVisibilityConfirmation",
   "CatchupWitness",
+  "CatchupSlotRecord",
 ] as const satisfies readonly CatchupShapeName[];
 export type CatchupWireTypeName = (typeof CATCHUP_WIRE_TYPES)[number];

@@ -5,6 +5,8 @@ package testnats
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -31,29 +33,34 @@ const catchupTestThreshold = 47 * time.Second
 // request's own subject with a reply subject nats-server mapped under _R_., and the answer comes
 // back to the session. A daemon's trusted read reaches the same responder directly, and the
 // answer comes back on the daemon's own reply prefix. Every member holds each session export with
-// the response threshold the cluster was given, and keeps its store on a memory filesystem under
-// /dev/shm.
+// the response threshold the cluster was given, and a member in this process keeps its store on a
+// memory filesystem under /dev/shm. It runs on both of the cluster's sources
+// (catchupClusterSources).
 func TestACatchupClusterCarriesASessionsRequestThroughItsImportToTheAnsweringUser(t *testing.T) {
+	catchupClusterSources(t, carriesASessionsRequestThroughItsImport)
+}
+
+func carriesASessionsRequestThroughItsImport(t *testing.T, image string) {
 	sid, ctx := catchupSession(t, "ses_catchup_request")
 	const token = "infra"
 	cluster := StartCatchupCluster(t, CatchupClusterConfig{
 		ResponseThreshold: catchupTestThreshold,
 		DaemonTokens:      []string{token},
 		SessionIDs:        []string{sid},
+		Image:             image,
 	})
-	for i, server := range cluster.Servers {
-		if rel, err := filepath.Rel(memoryRoot, server.StoreDir()); err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
-			t.Fatalf("member %s keeps its store at %s, outside %s (%v)", cluster.Name(i), server.StoreDir(), memoryRoot, err)
-		}
-		if err := memoryFilesystem(server.StoreDir()); err != nil {
-			t.Fatalf("member %s keeps its store at %s, which %v", cluster.Name(i), server.StoreDir(), err)
-		}
-		store, err := server.natsServer().LookupAccount(CatchupStoreAccount)
-		if err != nil {
-			t.Fatalf("member %s has no store account: %v", cluster.Name(i), err)
+	for i := range cluster.URLs() {
+		if cluster.images == nil {
+			server := cluster.Servers[i]
+			if rel, err := filepath.Rel(memoryRoot, server.StoreDir()); err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+				t.Fatalf("member %s keeps its store at %s, outside %s (%v)", cluster.Name(i), server.StoreDir(), memoryRoot, err)
+			}
+			if err := memoryFilesystem(server.StoreDir()); err != nil {
+				t.Fatalf("member %s keeps its store at %s, which %v", cluster.Name(i), server.StoreDir(), err)
+			}
 		}
 		for _, export := range listenerwire.CatchupSessionExports {
-			if threshold, err := store.ServiceExportResponseThreshold(export.Subject); err != nil || threshold != catchupTestThreshold {
+			if threshold, err := exportThreshold(t, cluster, i, export.Subject); err != nil || threshold != catchupTestThreshold {
 				t.Fatalf("member %s holds the export %s with response threshold %v (%v), want the cluster's %v", cluster.Name(i), export.Subject, threshold, err, catchupTestThreshold)
 			}
 		}
@@ -124,10 +131,15 @@ func TestACatchupClusterCarriesASessionsRequestThroughItsImportToTheAnsweringUse
 // of its publishes on another session's request subject, on JetStream's API and on another subject
 // of each stream ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES, ENVOY_CATCHUP_REQUESTS and ENVOY_CI_REVISIONS
 // stores, its own context's among them, and its subscription to another session's live subject.
+// It runs on both of the cluster's sources (catchupClusterSources).
 func TestACatchupClusterHoldsEachSessionToItsOwnSubjects(t *testing.T) {
+	catchupClusterSources(t, holdsEachSessionToItsOwnSubjects)
+}
+
+func holdsEachSessionToItsOwnSubjects(t *testing.T, image string) {
 	sid, ctx := catchupSession(t, "ses_catchup_own")
 	other, otherCtx := catchupSession(t, "ses_catchup_other")
-	cluster := StartCatchupCluster(t, CatchupClusterConfig{ResponseThreshold: catchupTestThreshold, SessionIDs: []string{sid, other}})
+	cluster := StartCatchupCluster(t, CatchupClusterConfig{ResponseThreshold: catchupTestThreshold, SessionIDs: []string{sid, other}, Image: image})
 	session := cluster.Connect(t, 1, cluster.Session(t, sid, ctx))
 
 	own, err := native.SessionServiceSubject(string(listenerwire.CatchupVerbCatchup), sid, ctx)
@@ -244,8 +256,13 @@ func TestACatchupClusterHoldsEachSessionToItsOwnSubjects(t *testing.T) {
 // The storage user's grant holds the queue's path: with ENVOY_CATCHUP_REQUESTS and its durable
 // made from their declaration, it stores a request on its context's queue subject, reads it there
 // by last-by-subject at the stream's leader (STREAM.MSG.GET), pulls it through the durable and
-// acknowledges it, with no refusal.
+// acknowledges it, with no refusal. It runs on both of the cluster's sources
+// (catchupClusterSources).
 func TestACatchupClusterHoldsEachStoreUserToItsGrant(t *testing.T) {
+	catchupClusterSources(t, holdsEachStoreUserToItsGrant)
+}
+
+func holdsEachStoreUserToItsGrant(t *testing.T, image string) {
 	sid, ctx := catchupSession(t, "ses_catchup_store")
 	const token, identity = "infra", "dispatch%2Eexample%2Einternal"
 	cluster := StartCatchupCluster(t, CatchupClusterConfig{
@@ -253,6 +270,7 @@ func TestACatchupClusterHoldsEachStoreUserToItsGrant(t *testing.T) {
 		DaemonTokens:       []string{token},
 		SessionIDs:         []string{sid},
 		DispatchIdentities: []string{identity},
+		Image:              image,
 	})
 	static := func(user CatchupUser) func(*testing.T) *natsgo.Conn {
 		return func(t *testing.T) *natsgo.Conn { return cluster.Connect(t, 0, user) }
@@ -366,8 +384,13 @@ func TestACatchupClusterHoldsEachStoreUserToItsGrant(t *testing.T) {
 // endpoints and its subscription to another identity's reply prefix and to every direct caller's
 // (_INBOX_envoy.>). The operator keeps its publish on every subject but a session's requests: the
 // server takes its publish on Dispatch's endpoint, the replay, a daemon's read, JetStream's API and
-// a direct subject, and refuses each of its publishes under the session export.
+// a direct subject, and refuses each of its publishes under the session export. It runs on both of
+// the cluster's sources (catchupClusterSources).
 func TestACatchupClusterHoldsTheDispatchUserAndTheOperatorToTheirGrants(t *testing.T) {
+	catchupClusterSources(t, holdsTheDispatchUserAndTheOperatorToTheirGrants)
+}
+
+func holdsTheDispatchUserAndTheOperatorToTheirGrants(t *testing.T, image string) {
 	// Two dotted machine ids as bus.ListenerSpelling spells them, which testnats cannot import.
 	const own, other = "dispatch%2Eexample%2Einternal", "dispatch-b%2Eexample%2Einternal"
 	sid, ctx := catchupSession(t, "ses_catchup_dispatch")
@@ -377,6 +400,7 @@ func TestACatchupClusterHoldsTheDispatchUserAndTheOperatorToTheirGrants(t *testi
 		DaemonTokens:       []string{token},
 		SessionIDs:         []string{sid},
 		DispatchIdentities: []string{own, other},
+		Image:              image,
 	})
 	prefix, err := listenerwire.CatchupDispatchReplyPrefix(own)
 	if err != nil {
@@ -475,6 +499,49 @@ func TestACatchupClusterHoldsTheDispatchUserAndTheOperatorToTheirGrants(t *testi
 		}
 		requireCatchupPublishRefused(t, operator, subject)
 	}
+}
+
+// catchupClusterSources runs body as two subtests: "process" on a cluster in this process, which
+// links the module's nats-server and its replace, and "image" on one of HubImage's containers,
+// which needs Docker.
+func catchupClusterSources(t *testing.T, body func(t *testing.T, image string)) {
+	for _, source := range []struct{ name, image string }{{"process", ""}, {"image", HubImage}} {
+		t.Run(source.name, func(t *testing.T) { body(t, source.image) })
+	}
+}
+
+// exportThreshold is the response threshold with which member i of cluster holds the store
+// account's service export of subject: as the server in this process holds it, or as an image
+// member's monitoring endpoint lists it (accountz).
+func exportThreshold(t *testing.T, cluster *CatchupCluster, i int, subject string) (time.Duration, error) {
+	t.Helper()
+	if cluster.images == nil {
+		store, err := cluster.Servers[i].natsServer().LookupAccount(CatchupStoreAccount)
+		if err != nil {
+			return 0, err
+		}
+		return store.ServiceExportResponseThreshold(subject)
+	}
+	var accountz struct {
+		Account *struct {
+			Exports []struct {
+				Subject   string        `json:"subject"`
+				Threshold time.Duration `json:"response_threshold"`
+			} `json:"exports"`
+		} `json:"account_detail"`
+	}
+	if err := monitorRead(t, cluster.images[i].monitor, "/accountz", url.Values{"acc": {CatchupStoreAccount}}, &accountz); err != nil {
+		return 0, err
+	}
+	if accountz.Account == nil {
+		return 0, fmt.Errorf("the member lists no account %s", CatchupStoreAccount)
+	}
+	for _, export := range accountz.Account.Exports {
+		if export.Subject == subject {
+			return export.Threshold, nil
+		}
+	}
+	return 0, fmt.Errorf("the account %s lists no export %s", CatchupStoreAccount, subject)
 }
 
 // A catch-up cluster fails its test, at the test's end and before its members stop, for a running
@@ -732,12 +799,6 @@ func TestTheCatchupCalloutCapsTheAnswerUserAtItsIat(t *testing.T) {
 	}
 }
 
-// The storage identity reads fan-out's readiness entry by the stream message get of envoy_fanout's
-// stream, which its leader answers with the entry, and the server refuses every other way into the
-// bucket: a direct get of the readiness key or of another key, in either form, the stream's info, a
-// consumer of it, and a publish on either key. A stream message get names its key in its body,
-// which a grant does not read, so no grant tells the leader read of the readiness key from that of
-// another key.
 func TestTheCatchupStorageGrantReadsOnlyTheReadinessKeyOfEnvoyFanout(t *testing.T) {
 	cluster := StartCatchupCluster(t, CatchupClusterConfig{ResponseThreshold: catchupTestThreshold})
 	store := CatchupFanoutStore()
@@ -752,44 +813,38 @@ func TestTheCatchupStorageGrantReadsOnlyTheReadinessKeyOfEnvoyFanout(t *testing.
 	cluster.AwaitStreamApplied(t, CatchupStoreAccount, config.Name)
 	readiness := "$KV." + fanoutBucket + ".readiness"
 	other := "$KV." + fanoutBucket + ".owner.0"
-	for _, subject := range []string{readiness, other} {
+	wakeKey := "$KV." + fanoutBucket + ".wake-key"
+	for _, subject := range []string{readiness, other, wakeKey} {
 		if _, err := admin.Publish(subject, []byte(`{"google":null,"oidc":null,"service":"envoy-fanout","status":"healthy"}`), natsgo.Context(Context(t))); err != nil {
 			t.Fatalf("store %s: %v", subject, err)
 		}
 	}
 
+	AwaitSettledStream(t, admin, config.Name)
 	storage := cluster.ConnectCatchup(t, 1, natscred.CatchupStoreUser)
-	requireCatchupPublishTaken(t, storage, "$JS.API.STREAM.MSG.GET."+config.Name)
-	answer, err := storage.RequestWithContext(Context(t), "$JS.API.STREAM.MSG.GET."+config.Name, []byte(`{"last_by_subj":"`+readiness+`"}`))
+	direct := "$JS.API.DIRECT.GET." + config.Name + "." + readiness
+	requireCatchupPublishTaken(t, storage, direct)
+	answer, err := storage.RequestWithContext(Context(t), direct, nil)
 	if err != nil {
-		t.Fatalf("the storage identity's stream message get of %s: %v", readiness, err)
+		t.Fatalf("the storage identity's direct get of %s: %v", readiness, err)
 	}
-	var got struct {
-		Message *struct {
-			Subject string `json:"subject"`
-		} `json:"message"`
-		Error *struct {
-			Description string `json:"description"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(answer.Data, &got); err != nil {
-		t.Fatalf("decode the stream's answer %s: %v", answer.Data, err)
-	}
-	if got.Error != nil || got.Message == nil || got.Message.Subject != readiness {
-		t.Fatalf("the stream answered the storage identity's read of %s with %s, want the entry", readiness, answer.Data)
+	if answer.Header.Get(natsgo.JSSubject) != readiness || string(answer.Data) != `{"google":null,"oidc":null,"service":"envoy-fanout","status":"healthy"}` {
+		t.Fatalf("the direct get answered headers %v and body %s, want the readiness entry", answer.Header, answer.Data)
 	}
 	if err := storage.LastError(); err != nil {
 		t.Fatalf("the server refused the storage identity's read of %s: %v", readiness, err)
 	}
 	for _, subject := range []string{
 		"$JS.API.DIRECT.GET." + config.Name,
-		"$JS.API.DIRECT.GET." + config.Name + "." + readiness,
 		"$JS.API.DIRECT.GET." + config.Name + "." + other,
+		"$JS.API.DIRECT.GET." + config.Name + "." + wakeKey,
+		"$JS.API.STREAM.MSG.GET." + config.Name,
 		"$JS.API.STREAM.INFO." + config.Name,
 		"$JS.API.CONSUMER.CREATE." + config.Name + ".reader",
 		"$JS.API.CONSUMER.CREATE." + config.Name + ".reader." + readiness,
 		readiness,
 		other,
+		wakeKey,
 	} {
 		requireCatchupPublishRefused(t, storage, subject)
 	}
