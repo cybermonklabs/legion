@@ -243,10 +243,9 @@ func TestAnIssueLeftUnreadIsAdmittedWhenAnotherIssuesPreparationGetsGitHubsAnswe
 // A recovery GitHub fails again for a repository no record names tells no architect that GitHub
 // answered for it, and keeps the children a release left to it: the failure of its own
 // re-preparation is swallowed, so its listing succeeds while GitHub answered nothing. The
-// architect is told once, of the child still unrecorded, by the recovery GitHub does answer.
-// Every pass counted the repository as recovered before, so the first one told the architect
-// that GitHub had answered for it again and dropped the wait, and the recovery that followed
-// GitHub's answer told nothing.
+// architect is told once, of the child still unrecorded, by the recovery GitHub does answer, and
+// nothing after it: the refresher then arms no wait on its clock, so no pass of its own comes
+// after it.
 func TestARecoveryGitHubFailsAgainTellsNoArchitectAndKeepsItsReleaseWaits(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
@@ -296,14 +295,17 @@ func TestARecoveryGitHubFailsAgainTellsNoArchitectAndKeepsItsReleaseWaits(t *tes
 	if got := treeNotices(t, w, tree)[before:]; len(got) != 1 {
 		t.Fatalf("notices after the recovery = %d, want the one only", len(got))
 	}
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed the waits %v once recovered, want none: nothing is left to recover", armed)
+	}
 }
 
 // A repository no record names that GitHub did not answer for is let go once no todo issue is
 // left on it: the only issue whose preparation reads GitHub for it left todo before a read
 // answered, so no preparation will ever drop its marker, and the refresher stops listing the
-// project for it. The issue coming back to todo is prepared afresh and admitted on what GitHub
-// says then. The marker stood for ever before, and the refresher listed the whole project on its
-// backoff for as long as the daemon ran.
+// project for it: it then arms no wait on its clock, so it lists and reads nothing of its own
+// after the repository is let go. The issue coming back to todo is prepared afresh and admitted on
+// what GitHub says then.
 func TestARepositoryLeftUnreadIsLetGoOnceNoTodoIssueIsLeftOnIt(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
@@ -334,6 +336,9 @@ func TestARepositoryLeftUnreadIsLetGoOnceNoTodoIssueIsLeftOnIt(t *testing.T) {
 	if got := installs.reads("implement " + strangerRepo); got != reads {
 		t.Fatalf("%s read %d times more once it was let go, want none", strangerRepo, got-reads)
 	}
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed the waits %v once %s was let go, want none: nothing is left unread", armed, strangerRepo)
+	}
 	if got := recordedIssue(t, w, key); got != nil {
 		t.Fatalf("%s recorded as %+v, want it left in backlog", key, got)
 	}
@@ -350,10 +355,9 @@ func TestARepositoryLeftUnreadIsLetGoOnceNoTodoIssueIsLeftOnIt(t *testing.T) {
 // for the repository, so no recovery will ever take these children, and the notice says that,
 // names the status Dispatch gives each child now and what to release: here the child's parent
 // first, since the daemon records neither and a child only under a recorded parent. The waits
-// leave with the repository's marker, so nothing is told twice. A child recorded since is named
-// in no notice. Before, the waits stayed in the daemon's memory for the whole of its life and the
-// architect, whose release_children had answered that the child was released, heard nothing at
-// all.
+// leave with the repository's marker, so nothing is told twice: the refresher then arms no wait
+// on its clock, so no pass of its own tells anything after it. A child recorded since is named in
+// no notice.
 func TestLettingARepositoryGoTellsTheArchitectOfTheChildrenNothingWillRecord(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
@@ -407,6 +411,9 @@ func TestLettingARepositoryGoTellsTheArchitectOfTheChildrenNothingWillRecord(t *
 	refresher.run(t, 10*w.reads().retry.Max)
 	if got := treeNotices(t, w, tree)[before:]; len(got) != 1 {
 		t.Fatalf("notices after %s was let go = %d, want the one only", strangerRepo, len(got))
+	}
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed the waits %v once %s was let go, want none: nothing is left unread", armed, strangerRepo)
 	}
 }
 
