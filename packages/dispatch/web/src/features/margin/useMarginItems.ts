@@ -604,6 +604,7 @@ export function useMarginItems(
     actionFailure,
     answeredAsksPending: answeredAsks.pending,
     commentsError: comments.isError,
+    commentsFetching: comments.isFetching,
     commentsPending: comments.isPending,
     commentRecords: comments.data ?? [],
     decisions,

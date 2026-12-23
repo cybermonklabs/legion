@@ -199,10 +199,6 @@ func reviewerStarts(t *testing.T, j firstJoin) []string {
 	return texts
 }
 
-// TestTheRejoinBeforeAFirstJoinKeepsTheFirstStart: X's reviewer never ran, so the rejoin joins again with
-// the whole start X's first join kept, as the engine does where an input's return overtakes a join
-// (taskJoined, requeueJoin): its reason, its first-start mark, not moved back. The control shows the
-// instrument reads that reason in a start's text.
 func TestTheRejoinBeforeAFirstJoinKeepsTheFirstStart(t *testing.T) {
 	t.Parallel()
 	t.Run("control: the first join's end tells the kept reason", func(t *testing.T) {

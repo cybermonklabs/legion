@@ -8,12 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// D11 says close-wait.md carries a version at each change of what the close waits for. The row
-// that writes it renders the record when it runs, so one waiting row stands for every change
-// before it runs — but only where that row is due. A row waiting on a backoff is due later, and a
-// change that commits under it reached Dispatch only when that backoff came up: a reader saw a
-// wait the record no longer held, for as long as the backoff lasted. So every change of the wait
-// makes the row that writes it due at once (publishWait, record.Store.ExpediteOutbox).
 func TestEachChangeOfTheWaitIsDueAtOnce(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -41,11 +35,6 @@ func TestEachChangeOfTheWaitIsDueAtOnce(t *testing.T) {
 	}
 }
 
-// The same rule where the change is a withdrawal, whose version close-wait.md must show before
-// the withdrawal is taken out of the stored wait (ClearWaitShown). The close still waits for
-// a check with no result, so the withdrawal writes a new wait that holds it as withdrawn, and the
-// row on its backoff is made due: the withdrawal's version reaches Dispatch at once, not when the
-// backoff runs out.
 func TestAWithdrawalsVersionIsDueAtOnce(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -76,12 +65,6 @@ func TestAWithdrawalsVersionIsDueAtOnce(t *testing.T) {
 	}
 }
 
-// A close on the checks writes its version through the row that waits too. The status write of
-// done waits behind every older publish row of its issue (record's outboxInOrder), so a second row
-// queued beside one on its backoff let the closed version out at once while the older row's
-// backoff held the done write: Dispatch showed the issue open after its close until the backoff
-// ran out. So the close makes the waiting row due and queues no second (publishWait), and that
-// row stays older than the done write, so the closed version is written while the issue is open.
 func TestACloseMakesTheWaitingRowDueAndQueuesNoSecond(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")

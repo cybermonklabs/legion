@@ -245,9 +245,6 @@ func countCommentRows(t *testing.T, handler http.Handler, issueKey string) int {
 	return len(comments)
 }
 
-// A reopen clears a thread's resolution and projects its mark open again, and its comment.reopened
-// event records the writer: the session the shared token names, or the person of a browser. The
-// shared token naming no writer is refused, and a reply is not reopened on its own.
 func TestReopenCommentClearsResolutionAndReprojects(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -333,8 +330,6 @@ func TestReplyToResolvedRootReopensIt(t *testing.T) {
 	}
 }
 
-// Accepting or rejecting a suggestion takes its mark out of the document. A reply still joins
-// that thread, and it leaves the decision as it was: who decided it and when, with no reopen.
 func TestReplyToADecidedSuggestionLandsAndKeepsTheDecision(t *testing.T) {
 	t.Parallel()
 	for _, action := range []string{"accept", "reject"} {
@@ -448,12 +443,6 @@ func resolveAskAs(kind string) func(t *testing.T, handler http.Handler, issueKey
 	}
 }
 
-// The conversation under a question goes on however the question closed: answered, resolved,
-// retracted, declined by a person, or withdrawn by its issue's close. A reply naming the ask joins
-// its thread, a person's and an agent's alike, and records no turn even when the request asks for
-// one, since only an open ask has a turn to hand over (commentThreadTarget.replyTurn): the reply
-// carries none, its comment.created names the ask's state and no ask_waiting_on, and the ask's
-// WaitingOn stays empty. The ask stays closed as it was.
 func TestAReplyUnderAClosedAskJoinsItsThreadAndRecordsNoTurn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -708,9 +697,6 @@ func requireNotAuthor(t *testing.T, what string, response *httptest.ResponseReco
 	}
 }
 
-// A comment is edited by its author alone: another person, a session that names itself, and a
-// second session of the one shared credential are each refused 403 NOT_AUTHOR naming the author
-// and themselves.
 func TestEditCommentIsAuthorOnly(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -768,11 +754,6 @@ func TestEditCommentIsAuthorOnly(t *testing.T) {
 	}
 }
 
-// A comment an earlier build stored keeps its author's login in the case that build wrote it, and
-// no backfill rewrites it. The edit compares the stored author with the caller through
-// model.Actor.SameAs, which reads a person's id in its canonical form on both sides, so alice
-// edits the comment stored under "Alice" as her own. The comment is written by the route and its
-// author then restated under "Alice", in case only, as such a build stored it.
 func TestACommentStoredUnderAnotherCaseIsEditableByItsAuthor(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -838,11 +819,6 @@ func TestResolveRecordsWhoAndWhen(t *testing.T) {
 	assertResolution("reject", decodeBody[model.Comment](t, rejected), model.Actor{Kind: "user", ID: "bob", Proven: true})
 }
 
-// What the API writes for a stored instant is the same text whatever zone the host runs in. The
-// dashboard and the browser tests compare these as strings - two replies written in one second
-// are ordered by their text, and opening an agent row marks read through a reply's own
-// created_at - so a host in another zone answering "2026-10-01T17:00:01.12-07:00" where this one
-// answers "2026-10-02T00:00:01.12Z" is a different server to every one of those readers.
 func TestAPIWritesStoredTimestampsInUTC(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

@@ -61,20 +61,6 @@ func unnamedLines(t *testing.T, logged *testlog.Buffer) []map[string]any {
 	return lines
 }
 
-// A CI settlement of a pull request the issue links, which no task holds, while two tasks of one
-// role each run their implementer's step on a claim of its own, is recorded and told to the
-// architect and to each task's implementer by name; the implementation agent it names no task for
-// is left out with one line that says why, and the fact commits, so its consumer acknowledges it.
-// Tasks a and b each implement, on implementer-2 and implementer-3, and c, the task that merges,
-// waits for both: the implementer works open runs on two claims, and the link reads on c's scope,
-// so the settlement's implementation agent is the implementer of no task the record can name. The
-// settlement of a's own pull request after it is told to a's implementer alone.
-//
-// The fault it catches is a settlement whose whole transaction fails on a recipient it cannot name
-// (tellChecks's addressRoles with no unnamable policy): RoleWorker refuses the role whose open runs
-// name two claims, the fact rolls back, and its consumer delivers it again at each nak delay until
-// it gives it up an hour later, the settlement never recorded (its control: addressRoles with a
-// nil policy in tellChecks, under which ApplyFact fails naming both claims).
 func TestASettlementOfALinkWhileTwoTasksImplementIsRecordedAndToldToEachTasksImplementer(t *testing.T) {
 	t.Parallel()
 	engine, root, pool := aheadOfB(t)
@@ -116,14 +102,6 @@ func TestASettlementOfALinkWhileTwoTasksImplementIsRecordedAndToldToEachTasksImp
 	}
 }
 
-// A CI settlement of a pull request the issue links, while one task implements and the task that
-// merges waits, is told to the architect and to that task's implementer, as before: the role works
-// open runs on one claim, so the implementation agent the settlement names no task for is that
-// claim (RoleWorker), already told, and no line names a recipient left out. Task a implements on
-// implementer-2, and c, which needs a, waits on impl-c.
-//
-// It is the control of the case above: a recipient the daemon names is told as before, and the
-// line is written only for one it cannot name.
 func TestASettlementOfALinkWhileOneTaskImplementsIsToldAsBefore(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

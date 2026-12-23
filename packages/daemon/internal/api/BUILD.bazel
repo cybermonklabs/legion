@@ -69,14 +69,11 @@ go_test(
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/contracts:files_testdata_entry_fixture_examples_any",  # keep
         "//packages/contracts:src/legion-api.ts",  # keep
-        "//packages/daemon:tree",  # keep
         "//packages/daemon/cmd/legion:main.go",  # keep
         "//packages/daemon/cmd/legion:main_test.go",  # keep
-        "//packages/daemon/internal/intake:all_files",  # keep
         "//packages/daemon/internal/projection:project.go",  # keep
         "//packages/daemon/internal/projection:project_test.go",  # keep
         "//packages/daemon/internal/supervise:files_any_go_but_all_any_test_go",  # keep
-        "//packages/daemon/internal/workflow:all_files",  # keep
     ],
     deadline = 300,  # keep
     embed = [":api"],
@@ -85,6 +82,8 @@ go_test(
     tags = [
         "x86_64",
     ],  # keep
+    # TestMain's fixtures run jj (fixtureenv): the declared tool, first on PATH.
+    tools = ["jj"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/apifixture",
@@ -178,6 +177,8 @@ go_test_part(
     deadline = 60,
     services = [],
     tags = ["x86_64"],
+    # The package's fixtures run jj (fixturegit): the declared tool, first on PATH.
+    tools = ["jj"],
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )
 

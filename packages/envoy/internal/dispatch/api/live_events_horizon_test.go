@@ -186,12 +186,6 @@ func expectEventsInOrder(t *testing.T, client *socketClient, sub string, want ..
 	}
 }
 
-// TestAColdSubscriptionIsSentAnIdStillOpenWhenItSubscribed: a cold subscription asks for no
-// backlog, but it is owed every event that commits after it began, and a lower id still open when
-// it subscribed is one of them. tx A appends on issue X (id a) and stays open, tx B appends on
-// issue Y (id b > a) and commits, and the subscription starts. Started at the log's newest id (b),
-// the live loop drops a when A commits, for good, since a is at or below that start. Started at the
-// relay's published cursor, which never passes an id still open, it is sent a and then b.
 func TestAColdSubscriptionIsSentAnIdStillOpenWhenItSubscribed(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
@@ -213,15 +207,6 @@ func TestAColdSubscriptionIsSentAnIdStillOpenWhenItSubscribed(t *testing.T) {
 	expectEventsInOrder(t, client, "cold", low, high)
 }
 
-// TestAnEventsSubscriptionStaysAliveWhileTheHorizonIsHeld: the first subscription on a fresh
-// process starts the relay, whose first cursor waits for a horizon proven after the call, and so
-// for every event write of Dispatch's database open when it reads: another process's, or a
-// migration's. A subscription's events_start waits with it -- it names the point the relay hands
-// over at -- but the page's socket is its own: it stays open and heartbeats while that wait lasts,
-// and its read loop keeps reading (each socket's marker is refused at once, below), so no page is
-// dropped for a write it has nothing to do with. Once the write ends, each is sent its
-// events_start, whose replay is complete for a since of the log as it stands, and the event
-// committed during the hold.
 func TestAnEventsSubscriptionStaysAliveWhileTheHorizonIsHeld(t *testing.T) {
 	t.Parallel()
 	pings := clocktest.New(time.Now())
@@ -255,14 +240,6 @@ func TestAnEventsSubscriptionStaysAliveWhileTheHorizonIsHeld(t *testing.T) {
 	}
 }
 
-// TestALiveSubscriptionIsSentAnEventWhileTransactionsThatWriteNoEventAreOpen: only a transaction of
-// Dispatch's own database that writes its event log can hold an event id, so a transaction open in
-// another database on the Postgres instance (another service's job, an operator's psql session, a
-// test database's drop) and one of Dispatch's own database that writes no event hold no live reader
-// back. An event committed while both stay open reaches a subscription: the wait for it is the
-// horizon's (eventFeedFrame), which a holder of another database or one that writes no event cannot
-// end, so where they held the horizon it would fail at the drain before the run's deadline, naming
-// the newest holder it read.
 func TestALiveSubscriptionIsSentAnEventWhileTransactionsThatWriteNoEventAreOpen(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
@@ -276,23 +253,6 @@ func TestALiveSubscriptionIsSentAnEventWhileTransactionsThatWriteNoEventAreOpen(
 	expectEventsInOrder(t, client, "events", eventHead(t, rig.database))
 }
 
-// TestAnEventsSubscriptionOnARelayStillOnAReplacedLogWaitsForItsReset: after the log is reset
-// (e2e/reset.ts deletes its rows and restarts its ids between browser scenarios) the relay keeps the
-// old log's cursor until its reset check has run, on the next read a notification or a subscriber
-// wakes, so a
-// subscription can take its relay subscription in between, on a published cursor above the new
-// log's newest id. Served from there it would drop the new log's events up to that id, and then the
-// relay's reset would end it, sending the page through a resubscribe and the whole refresh a gap
-// owes. So it waits for that reset and subscribes again, with its socket open and heartbeating
-// meanwhile, while the next generation's first cursor waits for a horizon proven after the reset: a
-// cold subscription starts then, and one resuming from an id of the new log is replayed every event
-// after it. Either way the new log's events reach the page on the subscription it already has.
-//
-// The new log can also have climbed past the old cursor by then, as the browser suite's next
-// scenario does while it seeds: the cursor then stands at or below the new log's newest id, on an
-// id whose row carries another created_at than the relay read. Started there, the subscription
-// would be sent its events_start and then be ended by the relay's reset, which the page answers by
-// subscribing again on the same socket. It waits for that reset too.
 func TestAnEventsSubscriptionOnARelayStillOnAReplacedLogWaitsForItsReset(t *testing.T) {
 	t.Parallel()
 	for _, subscription := range []struct {
@@ -358,13 +318,6 @@ func replacedLogConnection(t *testing.T, since *int64, climbPast bool) {
 	expectEventsInOrder(t, second, "events", eventHead(t, rig.database))
 }
 
-// TestAColdSubscriptionThatStartsTheRelayIsSentAnEventCommittedWhileItStarts: the first
-// subscription of a process starts the relay, whose first cursor is that subscription's start
-// point. Here a horizon is already proven (by a since read of the references graph), so the start
-// reads the log's gaps only above it, and an event write open since before the subscribe makes the
-// start wait for it. The first cursor is the log's newest id as the start read it, so an event
-// that commits during that wait stands above it and reaches the subscription; a cursor taken
-// under the horizon proven after the wait would cover it instead.
 func TestAColdSubscriptionThatStartsTheRelayIsSentAnEventCommittedWhileItStarts(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held(), clock: clocktest.Held()}, nil)
@@ -395,13 +348,6 @@ func TestAColdSubscriptionThatStartsTheRelayIsSentAnEventCommittedWhileItStarts(
 	expectEventsInOrder(t, client, "events", committed)
 }
 
-// TestTheFirstColdSubscriptionOfAFreshProcessIsSentAnEventCommittedWhileTheRelayStarts: the same
-// start as the test above, on a process where no reader has proven a horizon yet, which is every
-// process at boot. The delivery hub proves none at boot: it runs nothing until its first subscriber
-// (newDeliveryHub). A page's first subscription carries no since and runs no refresh of its own, so
-// an event that commits after the page's own reads and while the relay's first start waits on an
-// event write of this database open since before it must still reach it, or the page never shows
-// it.
 func TestTheFirstColdSubscriptionOfAFreshProcessIsSentAnEventCommittedWhileTheRelayStarts(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
@@ -419,12 +365,6 @@ func TestTheFirstColdSubscriptionOfAFreshProcessIsSentAnEventCommittedWhileTheRe
 	expectEventsInOrder(t, client, "events", committed)
 }
 
-// TestTheFirstColdSubscriptionIsSentAnEventCommittedWhileAWriteFromBeforeBootHoldsTheStart: the
-// same start, held this time by an event write of Dispatch's own database that took its
-// transaction id before the boot mark (a restart under load). No mark counts while it is open, so
-// the start reads the log's gaps above the horizon proven or persisted, and waits for that write:
-// an event that committed after the subscription began and before the write ended stands above
-// the newest id the start read, and must still reach the subscription.
 func TestTheFirstColdSubscriptionIsSentAnEventCommittedWhileAWriteFromBeforeBootHoldsTheStart(t *testing.T) {
 	t.Parallel()
 	var release func()
@@ -554,15 +494,6 @@ func unspared(holders, spared map[string]bool) []string {
 	return others
 }
 
-// TestTheRelaysFirstStartDoesNotReadTheWholeEventLog: the relay's first start runs on every process
-// at boot (nothing proves a horizon before the first subscription) and holds that subscription's
-// events_start, and every live event, until it ends. Its cost must not grow with the log: on
-// production's millions of events a read of every id from 0 keeps the first subscription and every
-// resuming one's events waiting for seconds after each restart (5,000,000 ids: 3.8 s on a 2-vCPU
-// pod, against 0.015 s before this change). The start may read the newest events and the ones still
-// open, not the log's whole history: here it may read at most a tenth of a log of 200,000
-// committed, published events, measured by the rows of events Postgres counts as read, by a
-// sequential scan or through the primary key, while the first cold subscription starts.
 func TestTheRelaysFirstStartDoesNotReadTheWholeEventLog(t *testing.T) {
 	t.Parallel()
 	const logSize = 200_000
@@ -591,15 +522,6 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLog(t *testing.T) {
 	}
 }
 
-// TestTheRelaysFirstStartDoesNotReadTheWholeEventLogWhileAWriterFromBeforeBootIsOpen: the same
-// bound when a write transaction in Dispatch's database took its transaction id before the
-// server's boot mark, has inserted no event yet, and is still open when the first subscription
-// starts. That is a restart under load: write transactions hold their ids for seconds, and pages
-// resubscribe within a second of the new process coming up. Such a write holds no event id, so
-// the boot mark counts beside it (Horizon.WriterFloor) and no horizon waits for it: the start
-// neither reads every id from 0 nor waits for the write to end. On 5,000,000 ids with writers
-// holding their ids for 3 s, a read from 0 made the first subscription wait 6.0 s after a
-// restart, against 3.1 s when the boot mark held.
 func TestTheRelaysFirstStartDoesNotReadTheWholeEventLogWhileAWriterFromBeforeBootIsOpen(t *testing.T) {
 	t.Parallel()
 	const logSize = 200_000
@@ -631,10 +553,6 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLogWhileAWriterFromBeforeBoo
 	}
 }
 
-// TestTheFirstColdSubscriptionIsSentAnEventThatDrewItsIdBeforeIt: an event can draw its id before
-// the first subscription and commit after it, below an id that had already committed. The relay's
-// first start must not start above it: it reads the log's gaps when it starts, and once every id is
-// final starts below the lowest one that has filled, so that event reaches the subscription, first.
 func TestTheFirstColdSubscriptionIsSentAnEventThatDrewItsIdBeforeIt(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
@@ -653,18 +571,6 @@ func TestTheFirstColdSubscriptionIsSentAnEventThatDrewItsIdBeforeIt(t *testing.T
 	}
 }
 
-// TestTheFirstColdSubscriptionSkipsAnIdThatRolledBack: the relay's first start reads the gaps among
-// the log's ids, since an event that commits after the first subscription can stand in one, and
-// starts below the lowest gap that has filled once every id is final. An id whose transaction
-// rolled back leaves a gap that never fills, and must move the cursor nowhere: taken for a late
-// event, it would send the subscription every event above it, the backlog a cold subscription asked
-// not to get.
-//
-// The gap must be one the start reads, so an event write of this database is open from before the
-// start's own mark, which is what has the start read every id above the boot mark's floor rather
-// than only above the log's newest id (firstRelayFloor). With no event write open, no event id can
-// still be open, the floor stands at the newest id and the start reads no gap at all. The open
-// write's own id stands above the log's newest id, and it rolls back.
 func TestTheFirstColdSubscriptionSkipsAnIdThatRolledBack(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
@@ -694,10 +600,6 @@ func TestTheFirstColdSubscriptionSkipsAnIdThatRolledBack(t *testing.T) {
 	}
 }
 
-// TestShutdownEndsAnEventsSubscriptionWaitingOnTheHorizon: a live socket ends when the server's
-// lifetime does (1012, as a restart does), and the shutdown waits for the hub and the relay. A
-// socket whose events subscription is still waiting for the first horizon, held back by an event
-// write of this database, ends then too, instead of holding the shutdown until that write ends.
 func TestShutdownEndsAnEventsSubscriptionWaitingOnTheHorizon(t *testing.T) {
 	t.Parallel()
 	pings := clocktest.New(time.Now())
@@ -747,13 +649,6 @@ func holdEventInsert(t *testing.T, database *store.Store) (id int64, release fun
 	return id, release
 }
 
-// TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromBeforeBootIsOpen: a
-// deploy under load restarts the process while an event insert is open, so no mark the new process
-// takes counts until that insert ends, and the first start cannot bound its read of the log by
-// one. Every event at or below the horizon the process before it proved is final, whichever process
-// proved it, so the start reads only above the horizon that process persisted (event_horizon),
-// not the whole log, and is still sent the open event and what committed while it waited, in id
-// order. Here the log holds 200,000 events and the start may read at most a tenth of them.
 func TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromBeforeBootIsOpen(t *testing.T) {
 	t.Parallel()
 	const logSize = 200_000

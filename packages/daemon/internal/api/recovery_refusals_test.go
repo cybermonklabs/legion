@@ -123,11 +123,6 @@ func pacedUntilParked(h *harness) (park func()) {
 	}
 }
 
-// A claim whose relaunch waits its paced turn is a claim between states with a launch in
-// flight, and the compaction says so after each of the three verdicts that leave it there: the
-// refusal names that launch rather than a turn, and says nothing of what the launch's turn
-// brings. Answered "in a turn", a controller would ask again after a turn nothing will end, in
-// the one window the compaction exists to recover from.
 func TestACompactionRefusedWhileTheRelaunchWaitsItsTurnSaysTheClaimIsUnsettled(t *testing.T) {
 	t.Parallel()
 	for _, cause := range parkedRelaunchCauses() {
@@ -146,10 +141,6 @@ func TestACompactionRefusedWhileTheRelaunchWaitsItsTurnSaysTheClaimIsUnsettled(t
 	}
 }
 
-// The other door answers the same window in the same code and names itself: a fresh session of
-// such a claim is refused here too, so a caller sent to the other recovery would be sent in a
-// circle. What it names is the launch in flight, as the compaction's refusal does.
-// The claim is left exactly as the park left it, its session included.
 func TestAFreshSessionRefusedWhileTheRelaunchWaitsItsTurnSaysTheClaimIsUnsettled(t *testing.T) {
 	t.Parallel()
 	for _, cause := range parkedRelaunchCauses() {
@@ -204,11 +195,6 @@ func workingUnderAParkedRefresh(t *testing.T, h *harness) claim.Token {
 	return token
 }
 
-// Both recoveries answer that window exactly as they answer a parked launch: a relaunch is in
-// flight, which is what the refresh's relaunch is. The kind tells a reader of the state body
-// which lane holds the pacing and nothing else, so a door that read it as anything but a launch
-// would answer "in a turn" and send a controller back to wait out a turn the launch is about to
-// cut (api's relaunchWaits, supervise.StartsProcess).
 func TestARecoveryRefusedWhileTheStalePluginRefreshWaitsItsTurnNamesTheLaunchInFlight(t *testing.T) {
 	t.Parallel()
 	for _, door := range compactDoors() {
@@ -458,16 +444,6 @@ func recoveryDoors() []recoveryDoor {
 	return doors
 }
 
-// A claim stored working that no process stands behind is the one window the fresh session
-// exists for, and it starts the claim again: the process the claim records is read at the
-// request and found gone, so there is no turn to cut off and no agent to stop, and the
-// suspension this route runs as the operator lands where the request arrives. The claim then
-// leaves its session behind and is started again, which is the 200 a project controller has
-// for a dead architect — the one recovery it holds for a role nothing else will bring back.
-//
-// Both windows answer the same because the read is of the process rather than of the daemon's
-// memory: the claim a restart rebuilt holds no report at all, and at e9e7ae6f that is what
-// made it unreachable, since the record alone reads the same as a claim in a turn.
 func TestAFreshSessionReachesAClaimOverADeadProcess(t *testing.T) {
 	t.Parallel()
 	for _, window := range deadProcessWindows() {
@@ -503,29 +479,6 @@ func TestAFreshSessionReachesAClaimOverADeadProcess(t *testing.T) {
 	}
 }
 
-// A claim whose process the read finds running, and which that read leaves working, is a claim
-// in a turn to every door, and both recoveries go on refusing it in today's words: the record
-// says working, the process is there, and what either operation would do to a turn of it is the
-// fact the sentence gives as the condition it is. The two dead-process windows are asked here
-// with the runtime answering that the process runs, which is the whole of what separates these
-// rows from the 200 above: a door that answered from the daemon's own report would refuse the
-// claim its read found alive, or stop it, and both answers are read here from the request alone.
-//
-// The rows of the relaunch the store refused under a verdict of alive are the exception. That
-// window keeps the end of the compaction its false death dropped (deadProcessWindow.keptEnd), and
-// the read is the running verdict that gives the claim back with that end (supervise's
-// ReadProcess, returnDroppedCompaction): the claim is idle, as the compaction found it, on the
-// session it had, with the task it owes sent, so no door may say it is stored working: each says
-// that it no longer is, and that the claim is idle now, naming no cause (refuseNoLongerWorking,
-// noLongerWorkingRefusal), while the rows hold what the read did
-// (wantGivenBack). The same window read at a stale address is a process repoint relaunches,
-// whose relaunch the end waits for, and the window a restart rebuilt has forgotten the end: both
-// stay claims in a turn.
-//
-// The third window is the claim no read has to correct: the refused relaunch left a live
-// process under it and that process took a turn of its own, so the turn the sentence names is
-// running (aRepointOverALiveProcess). It is the row both doors answered this way before any of
-// them read a process, and the fix leaves it where it stands.
 func TestARecoveryRefusedOverALiveProcessNamesTheTurn(t *testing.T) {
 	t.Parallel()
 	windows := append(deadProcessWindows(), deadProcessWindow{
@@ -575,13 +528,6 @@ func TestARecoveryRefusedOverALiveProcessNamesTheTurn(t *testing.T) {
 	}
 }
 
-// A runtime that could not say whether the process is running leaves every door where it was:
-// an unread process is not a dead one, and a fresh session that took it for one would cut off
-// the turn of an agent that is working. Nor is it a running one, so neither door says a turn
-// is: both recoveries give the code of a claim with no state the daemon can act on, with the
-// read that did not happen named in it, and neither suspends, forgets nor starts anything —
-// the stored claim is exactly what the request found, for the caller to ask again when the
-// runtime answers (dispatch://INFRA-3161 R2, R3).
 func TestARecoveryRefusedWhenTheRuntimeCouldNotReadTheProcess(t *testing.T) {
 	t.Parallel()
 	for _, window := range deadProcessWindows() {
@@ -611,13 +557,6 @@ func TestARecoveryRefusedWhenTheRuntimeCouldNotReadTheProcess(t *testing.T) {
 	}
 }
 
-// The compaction reads the same process and still refuses: it has no agent to ask, since
-// nothing runs the session it would compact, and compacting is all it does. What it can do is
-// name the door that acts — the fresh session, which starts such a claim again — so the
-// caller is sent to the recovery that works rather than back to a wait that never ends. The
-// code is the one every claim with no session to compact takes (api's claimNotRunning), and the
-// claim is left stored working on the session it recorded, because the compaction changed
-// nothing about it.
 func TestACompactionOverADeadProcessNamesTheFreshSession(t *testing.T) {
 	t.Parallel()
 	for _, window := range deadProcessWindows() {
@@ -676,19 +615,6 @@ func deadControllerRefusal(token claim.Token) string {
 		"`legion claims suspend --claim " + string(token) + "`, then `legion claims resume --claim " + string(token) + "`"
 }
 
-// The project's own controller stored working over a dead process is refused the compaction
-// as every claim in that window is, with the code of a claim that runs no session to compact
-// (api's claimNotRunning) — and named what starts it, which is neither the door a workflow role
-// is named nor the keeper a stopped controller is: the keeper ends a controller stored working
-// only past its turn bound, and the fresh session refuses the controller outright. So the
-// sentence names the
-// operator's suspend and resume, and the row then runs those two commands as the sentence names
-// them and finds the controller suspended by the first and launching after the second, which is
-// what makes the sentence true rather than merely spelled. Only the operator's door asks: the
-// controller's own compact may not name the role `controller` (api's claimCompact).
-//
-// Both windows are asked, as every dead-process row is: the controller in its turn, and the
-// same claim after a daemon restart, which holds no report of anything (deadProcessWindow).
 func TestACompactionOfTheControllerOverADeadProcessNamesTheOperatorsSuspendAndResume(t *testing.T) {
 	t.Parallel()
 	windows := []deadProcessWindow{
@@ -763,37 +689,6 @@ func failingClaimWrites(h *harness) *failingClaimWriteStore {
 
 const wantSuspendedClaimStarts = "It is suspended, and nothing starts a suspended claim by itself, so a fresh session asked again is what starts it"
 
-// The fresh session over a dead process stops the claim, forgets the session it recorded and
-// then starts it, and either of the last two can be refused on its own. The claim is stopped by
-// then, so a refusal would be false — the request did happen, and what did not is a step after
-// the stop. The answer says so in the member that carries what the claim's own state does not
-// record (api.FreshSessionResponse.PhaseNotRestarted, freshSessionNote, notStartedAgain): it
-// names the claim, gives the store's own words for the refusal, and says what state that left
-// the claim in, read from the machine rather than assumed, since the steps leave different ones.
-//
-//   - The start the store would not answer the lifecycle recheck of, which starts nothing and
-//     writes nothing (refusingCheckLaunchStore, supervise's relaunchRefused): the claim reads
-//     suspended with no session, and the answer says a fresh session asked again starts it.
-//   - The forget the store would not write (supervise's forgetSession): the machine has
-//     forgotten the session and owes the write, the stored claim is suspended still recording
-//     it, and the answer says the same of the suspended claim.
-//   - The start whose launch the store would not write (supervise's launchNow, relaunchLater):
-//     the claim is launching, with that launch tried again at the probe interval, which starts
-//     it by itself — and a fresh session asked of it then is refused as a claim between states.
-//     The answer names the state it stands in and does not send the caller to ask again.
-//
-// The store's refusal is not spelled here, as it is the store's own wording; the sentence about
-// the state is the route's own, and is spelled.
-//
-// The last row is the negative control, and is the same request over a process the read finds
-// alive: it is refused, and the request stops, forgets and starts nothing. That read is the
-// running verdict that gives the claim back with the end of the compaction its false death
-// dropped, which this window keeps (supervise's returnDroppedCompaction), so the claim is idle on
-// the session it had with the task it owes sent (wantGivenBack), and the refusal says the claim
-// is no longer stored working (refuseNoLongerWorking,
-// noLongerWorkingRefusal). So the arms are told apart from the answer alone — a 200 that says a
-// step after the stop did not run, and a 409 that says the request stopped nothing and the claim
-// is no longer working.
 func TestAFreshSessionThatStoppedTheClaimAndCouldNotStartItSaysNotRestartedInItsAnswer(t *testing.T) {
 	t.Parallel()
 	for _, door := range freshSessionDoors() {
@@ -925,16 +820,6 @@ func TestAFreshSessionThatStoppedTheClaimAndCouldNotStartItSaysNotRestartedInIts
 	}
 }
 
-// The controller's door writes one Info line for a fresh session that answered 200, and the
-// line says what the request did: the claim started again in a new session, or stopped by this
-// request and not started, which is the 200 a refused start answers with (api's
-// notStartedAgain). A line that said "started" for the second would tell a reader of the log
-// that a worker is running when the request left it suspended. Both lines name the claim, the
-// issue and role the controller named it by, and the sentence the answer carries.
-//
-// The two rows are the same request over the same dead process and differ in the start alone:
-// the lifecycle recheck answering, and the recheck the store would not answer
-// (refusingCheckLaunchStore). Each finds its own line and not the other's.
 func TestTheControllersFreshSessionLogsWhetherItStartedTheClaimAgain(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1005,22 +890,6 @@ func routeServer(h *harness) *server {
 	}
 }
 
-// A launch the wake pacing parks can be raised between the route's view of the claim and the
-// machine's lock, and both steps that meet such a claim there answer it as the parked relaunch
-// it is (api's refuseParkedRelaunch, claimUnsettled), never as a claim in a turn.
-//
-//   - The read (refuseWorkingClaim): the view was taken of a claim in a turn, and the sweep's
-//     death of its process parked the relaunch before the read; the machine asks nothing of a
-//     process a parked launch replaces and says so under its lock
-//     (supervise.ProcessReplacedByLaunch), which the step answers as the park, with no second
-//     view of the machine. Both doors make this read, so both are asked.
-//   - The suspension (suspendForFreshSession): the read found the process gone, and the same
-//     death parked the relaunch before the suspension arrived; the machine leaves that claim to
-//     the launch and refuses the suspension, which may not be held, and the read the step makes
-//     again after that refusal meets the park first (refuseWorkingClaim).
-//
-// Neither changes the claim: it stays working under the launch the pacing holds. The negative
-// control is the step's own default put back, which answers both CLAIM_IN_A_TURN.
 func TestARecoveryStepThatMeetsAParkRaisedAfterItsViewNamesTheLaunchInFlight(t *testing.T) {
 	t.Parallel()
 	for _, door := range []struct {
@@ -1091,21 +960,6 @@ func TestARecoveryStepThatMeetsAParkRaisedAfterItsViewNamesTheLaunchInFlight(t *
 	})
 }
 
-// A fresh session whose suspension the machine refuses because it found the claim working — a
-// turn started, or the claim otherwise moved, between the route's view and the machine's lock
-// — is not answered from that refusal, which says the state and nothing of the process. The
-// step reads the claim's process again and answers what that second read finds (api's
-// suspendForFreshSession, refuseWorkingClaim): the turn's refusal for a process running, the
-// refusal of an unanswered read for a runtime that would not say, and, for a process found
-// gone once more, the refusal of a claim that moved under the request, since the machine
-// lands the suspension of a claim over a dead process and so was not looking at one. None of
-// them changes the stored claim, and each makes exactly the one read its answer turns on.
-//
-// The view the route read is of a ready claim and the turn starts before the step, which is the
-// order the gap gives (TestAFreshSessionRefusedForATurnThatStartedUnderItHoldsNoSuspension
-// drives the same gap through the doors, where it reads only the running process). The
-// negative control is the refusal answered from the machine's refusal alone, which made no read
-// and answered CLAIM_IN_A_TURN in every row.
 func TestAFreshSessionsSuspensionRefusedAsWorkingIsAnsweredByASecondRead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1164,18 +1018,6 @@ func TestAFreshSessionsSuspensionRefusedAsWorkingIsAnsweredByASecondRead(t *test
 	}
 }
 
-// A claim the machine refused as working whose view, read after that refusal, no longer shows it
-// working — its turn ended, or another request suspended it — moved under the request, and each
-// door says so with nothing of the claim changed and no process read (refuseMovedClaim): the
-// fresh session after its suspension was refused (refuseSuspensionRefusedAsWorking), and the
-// compaction after the compaction was refused (refuseState). Every answer of the shared read says
-// the claim "is stored working", which such a claim no longer is. Nothing runs between the
-// machine's refusal and that view in a test, so each step is called directly with the refused
-// state and the view of a claim that is not working, as the claim that records no process is
-// above.
-//
-// The negative control is each arm replaced with refuseInATurn, which answers CLAIM_IN_A_TURN
-// for a claim with no turn.
 func TestARecoveryRefusedAsWorkingWhoseLaterViewIsNotWorkingAnswersThatTheClaimMoved(t *testing.T) {
 	t.Parallel()
 	for _, door := range []struct {
@@ -1358,20 +1200,6 @@ func heldSuspensionRefusal(token claim.Token, startsAgain, operation, liveStates
 		" reaches those that are " + liveStates + ". " + wantAskAgainLater
 }
 
-// A suspension held over the claim is read ahead of every other window the claim can be in,
-// because what such a claim waits for is the hold's end rather than a turn's, a compaction's
-// or a launch's: neither "ask again once it is running" nor "ask again after the turn ends"
-// names a wait that comes for it. The refusal names no end of the hold either, since the end
-// itself differs: an operator's hold lands as a suspension, and a start the daemon runs
-// against the claim drops the daemon's own and leaves it running. It names the states each
-// operation reaches instead, of the claims nothing is held over, and both recoveries say so
-// of every row (api's refuseHeldSuspension). The code each row takes is the claim's own, so
-// the answer a state was refused with before either door read the hold is the answer it is
-// refused with now. The one exception is the hold's own: the controller's fresh session of an
-// agent the operator's suspension is held over is refused that hold first, while the
-// controller's compaction is let past it (compactOp.controllerPassesHold) and named the
-// operator's resume as what starts the agent rather than the fresh session the door refuses it
-// (wantHeldRefusal).
 func TestARecoveryRefusedUnderAHeldSuspensionSaysTheClaimStopsWorking(t *testing.T) {
 	t.Parallel()
 	for _, held := range heldSuspensionCases() {
@@ -1408,15 +1236,6 @@ func TestARecoveryRefusedUnderAHeldSuspensionSaysTheClaimStopsWorking(t *testing
 	}
 }
 
-// The project's own controller is the one claim of these that no fresh session reaches. The
-// compaction reaches the controller in every state, since it stops nothing (api's compact),
-// and the fresh session refuses it in every state, since starting the controller's process
-// again is the daemon's controller keeper's alone (api's freshSession).
-// So this refusal names that keeper as what reaches the controller while it is suspended,
-// failed or retired: fresh_session would send the operator to a door that answers
-// NOT_THE_CONTROLLER, which is the circle the rows above exist to keep a caller out of. Only
-// the operator's door asks it, since `controller` is no role the controller's own compact may
-// name (api's claimCompact).
 func TestACompactionRefusedUnderAHeldSuspensionOverTheControllerNamesItsKeeper(t *testing.T) {
 	t.Parallel()
 	h := compactHarness(t, nil)

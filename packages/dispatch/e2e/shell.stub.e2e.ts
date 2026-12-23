@@ -33,17 +33,10 @@ import { expectNothingLater, watchLoad } from "./traffic";
 
 declare global {
   interface Window {
-    /** Whether this document began a navigation of its own; unset where the browser has no
-     *  Navigation API to say so. */
     __dispatchNavigationBegun?: boolean;
   }
 }
 
-/** Core's two issues, one whose code never downloads and one with a margin; a third whose spec
- *  opens with a heading and holds an ask, which puts it in the Inbox; one architecture component
- *  of Core's, whose body the Architecture view draws as Markdown; and enough projects that the
- *  navigation is taller than any viewport under test. The architecture sync is the seeding's own
- *  check that the component reached the project, and runs in record mode alone. */
 const test = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   const unreachable = await createIssue({ project: "CORE", title: "Unreachable page" });
@@ -81,13 +74,6 @@ const test = stubbed(async () => {
   };
 });
 
-// whoami answers 503 EVENT_HEAD_READ_FAILED when it cannot read the event log's head at all: the
-// database or its pool does not answer. Unlike EVENT_HEAD_UNAVAILABLE that need not end on its own,
-// so the page asks again only as any read does, and then shows that it could not reach Dispatch,
-// with Retry, rather than loading for ever.
-//
-// It takes no `scene`: every `whoami` is this row's own refusal, the app never opens, and so no
-// read of it reaches the API. There is nothing for a recording to answer.
 test("a page stops on Couldn't reach Dispatch. while whoami answers EVENT_HEAD_READ_FAILED", async ({
   page,
 }) => {
@@ -106,8 +92,6 @@ test("a page stops on Couldn't reach Dispatch. while whoami answers EVENT_HEAD_R
 
   await page.clock.install();
   await page.goto("/");
-  // The two retries this code gets (`queryRetry`, `web/src/api/query-client.ts`) wait
-  // `QUERY_RETRY_DELAY_MS` each: page timers, fired here rather than waited out.
   for (let ask = 1; ask <= 3; ask += 1) {
     await expect.poll(() => refused).toBeGreaterThanOrEqual(ask);
     await page.clock.fastForward(QUERY_RETRY_DELAY_MS);
@@ -116,8 +100,6 @@ test("a page stops on Couldn't reach Dispatch. while whoami answers EVENT_HEAD_R
   await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
   const shown = refused;
   expect(shown).toBeLessThanOrEqual(3);
-  // A minute of the page's own time, in which a retry tier the policy does not have would fire;
-  // the margin is for such a request reaching the route above.
   await page.clock.fastForward(60_000);
   // The margin that paragraph names: a fourth ask would leave the page inside the jump above,
   // and this window in Node is for it to reach the route that counts it; an ask the policy never
@@ -130,8 +112,6 @@ test("a page chunk that fails on every load reloads three times and then shows t
   page,
   scene,
 }) => {
-  // Every download of the issue page's code fails, the way a request does when the network
-  // changes under it (a VPN reconnect, a Wi-Fi switch).
   await page.route(/\/assets\/IssuePage-[^/]+\.js$/u, (route) => route.abort());
   let loads = 0;
   page.on("load", () => {
@@ -139,8 +119,6 @@ test("a page chunk that fails on every load reloads three times and then shows t
   });
 
   await page.goto(`/issues/${scene.unreachable}`);
-  // Each of the first three failures reloads the page; the fourth, with the tab's three reloads
-  // of the last five minutes spent, stays.
   await expect.poll(() => loads).toBe(4);
   const box = page.getByTestId("error-boundary");
   await expect(box).toContainText("Failed to fetch dynamically imported module");
@@ -148,9 +126,6 @@ test("a page chunk that fails on every load reloads three times and then shows t
   await expect(box.getByRole("button", { name: "Reload Dispatch" })).toBeVisible();
 });
 
-// During a rolling deploy the load balancer can send a page's HTML to one server and its entry
-// chunk to another that never built it. Nothing of the app has run, so only the page itself can
-// recover: it reloads, and the next load asks for both again.
 test("a page whose entry chunk is missing once reloads and renders the app", async ({
   baseURL,
   page,
@@ -163,10 +138,6 @@ test("a page whose entry chunk is missing once reloads and renders the app", asy
   expect(counts).toEqual({ documents: 2, entryRequests: 2 });
 });
 
-// The entry's reloads come from the tab's budget, so a page whose entry chunk never loads reloads
-// three times and then stays blank rather than reloading for ever.
-//
-// It takes no `scene`: nothing of the app ever runs, so no read of it reaches the API.
 test("a page whose entry chunk is missing on every load reloads three times and stops", async ({
   baseURL,
   page,
@@ -183,8 +154,6 @@ test("a page whose entry chunk is missing on every load reloads three times and 
   await expect(page.locator("#root")).toBeEmpty();
 });
 
-// One budget for the whole tab: a page chunk's failures that already reloaded the page three times
-// leave none for the entry chunk, so the two recoveries cannot hand the page back and forth.
 test("a missing entry chunk after a page chunk spent the tab's reloads stays", async ({
   baseURL,
   page,
@@ -193,9 +162,6 @@ test("a missing entry chunk after a page chunk spent the tab's reloads stays", a
   await page.route(/\/assets\/IssuePage-[^/]+\.js$/u, (route) => route.abort());
   let entryMissing = false;
   const counts = await missEntryChunk(page, () => entryMissing, baseURL ?? "");
-  // Each document notes, from before its own scripts run, whether it began a navigation of its
-  // own: the Navigation API's `navigate` event fires in the task that begins one, the recovery's
-  // `location.reload()` included (`web/index.html`).
   await page.addInitScript(() => {
     if (!("navigation" in window) || !(window.navigation instanceof EventTarget)) return;
     window.__dispatchNavigationBegun = false;
@@ -205,17 +171,12 @@ test("a missing entry chunk after a page chunk spent the tab's reloads stays", a
   });
 
   await page.goto(`/issues/${scene.unreachable}`, { waitUntil: "commit" });
-  // The issue page's code failed, reloaded the page three times, and failed again.
   await expect.poll(() => ({ ...counts })).toEqual({ documents: 4, entryRequests: 4 });
   await expect(page.getByTestId("error-boundary")).toBeVisible();
 
   entryMissing = true;
   await page.reload({ waitUntil: "commit" });
   await expect.poll(() => counts.entryRequests).toBe(5);
-  // The recovery's reload would start from the entry chunk's failed-asset handler, and the
-  // document's `load` comes after that error event, so by then a reload is begun or never will
-  // be: begun and not yet committed, this document noted it; committed, its document request
-  // was counted on the way.
   await page.waitForLoadState("load");
   expect(
     await page.evaluate(() => window.__dispatchNavigationBegun),
@@ -225,13 +186,6 @@ test("a missing entry chunk after a page chunk spent the tab's reloads stays", a
   await expect(page.locator("#root")).toBeEmpty();
 });
 
-// The inline script and the bundle's own handler spend one budget between them: a page whose entry
-// chunk is missing twice reloads twice, and its route's chunk failing after that reloads it once
-// more and then stays. The broadcasts page's chunk imports nothing the entry does not already, so
-// Vite inserts no preload link for it and only the bundle's handler sees it fail.
-//
-// The recording is what answers the reads of the load that does open; the row names nothing of
-// the seeding, so it binds the fixture under a name that says why it is here.
 test("an entry chunk's reloads and a page chunk's share the tab's three", async ({
   baseURL,
   page,
@@ -251,9 +205,6 @@ test("an entry chunk's reloads and a page chunk's share the tab's three", async 
   expect(counts).toEqual({ documents: 4, entryRequests: 4 });
 });
 
-// The main stylesheet is linked after the inline recovery script, so one a server that never built
-// it fails to serve reloads the page as a missing entry chunk does, rather than leaving the app
-// running unstyled.
 test("a page whose main stylesheet fails once reloads and renders styled", async ({
   baseURL,
   page,
@@ -280,7 +231,6 @@ test("a page whose main stylesheet fails once reloads and renders styled", async
 
   await page.goto("/", { waitUntil: "commit" });
   await expect(page.getByText(`Signed in as ${scene.person}`)).toBeVisible();
-  // The stylesheet's preflight takes away the browser's own 8px margin around the body.
   await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).margin)).toBe("0px");
   expect({ ...counts, stylesheetRequests }).toEqual({
     documents: 2,
@@ -289,10 +239,6 @@ test("a page whose main stylesheet fails once reloads and renders styled", async
   });
 });
 
-// A failed download while the browser is offline is an outage, not a replaced deployment, and a
-// reload would swap the blank page for the browser's offline page.
-//
-// It takes no `scene`: nothing of the app ever runs, so no read of it reaches the API.
 test("a page whose entry chunk fails while the browser is offline does not reload", async ({
   baseURL,
   page,
@@ -310,9 +256,6 @@ test("a page whose entry chunk fails while the browser is offline does not reloa
   expect(counts).toEqual({ documents: 1, entryRequests: 1 });
 });
 
-// The recovery is for this build's own assets. A script another origin serves (a browser
-// extension's, or a third party's) is not this build's, whatever its path, so its failure to load
-// neither reloads a page the reader is using nor spends the tab's budget.
 test("a script from another origin that fails under an /assets/ path leaves the page alone", async ({
   baseURL,
   page,
@@ -341,10 +284,6 @@ test("a script from another origin that fails under an /assets/ path leaves the 
   expect(await tabReloads(page)).toBeNull();
 });
 
-// The sidebar's footer holds Sign out, and the navigation above it grows with the project list.
-// A column that is only as tall as the viewport at its minimum pushes the footer and the lower
-// links off the bottom of the screen, where a reader reaches them only by scrolling to the end
-// of the page.
 test("the sidebar scrolls, so Sign out is reachable with a navigation taller than the viewport", async ({
   page,
   scene,
@@ -354,43 +293,30 @@ test("the sidebar scrolls, so Sign out is reachable with a navigation taller tha
 
   const signOut = page.getByRole("button", { name: "Sign out" });
   await expect(signOut).toBeAttached();
-  // The rail is its own scroll container: the footer comes into view by scrolling the rail,
-  // and the page itself never moves, so the footer is never left past the end of a long
-  // issue, reachable only by scrolling the document to its end.
   await signOut.scrollIntoViewIfNeeded();
   await expect(signOut).toBeInViewport();
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
   await signOut.focus();
   await expect(signOut).toBeInViewport();
   await expect(signOut).toBeFocused();
-  // Every project link is reachable by scrolling that container, still not the page.
   const lastProject = page.getByRole("link", { name: new RegExp(scene.lastProject) });
   await lastProject.scrollIntoViewIfNeeded();
   await expect(lastProject).toBeInViewport();
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
 });
 
-/** The chunks of the margin's code and of the Markdown engine, by the name each file starts
- *  with. */
 const MARGIN_OR_ENGINE =
   /\/assets\/(Margin|ThreadCard|lib-headless|block-ids|markdown-serializer|proof-schema)-/;
-/** The Markdown engine's largest file, 272,469 of its 397,000 bytes at `main` `e3ffe20c`: a page
- *  that fetched it has fetched the engine, not only the small module that imports it. */
 const ENGINE = /\/assets\/block-ids-/;
-/** Every file of the engine that `markdown-engine.ts`'s two imports load. */
 const ENGINE_FILES =
   /\/assets\/(lib-headless|block-ids|empty-list-paragraph|syntax|hard-break-before-html|task-check-outside-item|proof-schema|markdown-serializer)-/;
 
-/** Each request the page sends from now on, in the order the browser sends them. */
 function requestsOf(page: Page): Request[] {
   const sent: Request[] = [];
   page.on("request", (request) => sent.push(request));
   return sent;
 }
 
-/** Waits for the page's first request for the engine and its first `GET` of `readPath` once
- *  `open` runs, then checks that the engine's request started first. The stub answers each read
- *  at once from its recording, so the order checked is of the requests' starts. */
 async function expectEngineBefore(
   page: Page,
   readPath: string,
@@ -412,12 +338,6 @@ async function expectEngineBefore(
   return sent;
 }
 
-// One row of five steps, each opening its page with a new load: the gutter a route with no margin
-// reserves, and the four checks of which lazy chunks a first load fetches, which share its 1440 px
-// signed-in page and its seed. The page's routes (the recording's) keep the browser's cache off,
-// so no step reads a file an earlier one fetched. Each check is soft, so a build that breaks one
-// still runs and reports the others. The gutter's step runs last, because it hides the margin
-// and the sidebar, which the page keeps as preferences.
 test("a route with no margin reserves no gutter for a margin rail, and fetches neither the margin's chunks nor the Markdown engine's; on a Markdown route the engine's chunk is requested before the issue read; on the Architecture view of a component the engine is requested before the architecture read; the margin draws on an issue opened after the Inbox", async ({
   page,
   scene,
@@ -428,8 +348,6 @@ test("a route with no margin reserves no gutter for a margin rail, and fetches n
     const sent = requestsOf(page);
     const traffic = await watchLoad(page);
     await page.goto("/settings");
-    // The page and the shell around it drew, so the margin had its chance to mount: an absence
-    // read off a page that never drew would pass for any build.
     await expectNothingLater(page, traffic, () =>
       expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible()
     );
@@ -442,12 +360,6 @@ test("a route with no margin reserves no gutter for a margin rail, and fetches n
       .toEqual([]);
   });
 
-  // The engine is fetched before the app's first render on a page that draws Markdown
-  // (`main.tsx`), not when the first body draws: a page that waited for its body would fetch it
-  // only after its own read had answered. The step then waits for the page to settle, since the
-  // spec's body comes through the document room, which the stub does not replay. Each file of the
-  // engine is fetched once and answers 200: a second import under another URL would fetch it
-  // again.
   await test.step("on a Markdown route the engine's chunk is requested before the issue read", async () => {
     const traffic = await watchLoad(page);
     const issueRead = `/api/v1/issues/${scene.markdown}`;
@@ -473,10 +385,6 @@ test("a route with no margin reserves no gutter for a margin rail, and fetches n
     }
   });
 
-  // The Architecture view of a component draws the component's body as Markdown on its first
-  // screen, so the project's own chunk starts the engine's load with the page's first reads
-  // (`ProjectPage.tsx`), before the architecture read starts, rather than once the body mounts
-  // after that read answers.
   await test.step("on the Architecture view of a component the engine is requested before the architecture read", async () => {
     await expectEngineBefore(page, `/api/v1/projects/${scene.project}/architecture`, () =>
       page.goto(`/projects/${scene.project}/architecture?component=platform`)
@@ -490,9 +398,6 @@ test("a route with no margin reserves no gutter for a margin rail, and fetches n
     await expect.soft(page.getByTestId("desktop-margin-shell")).toBeVisible();
   });
 
-  // The right gutter is reserved for the collapsed-margin rail, and that rail only exists where
-  // the route has a margin. Reading the raw preference instead left 80px of padding on the right
-  // of the Inbox, beside nothing.
   await test.step("a route with no margin reserves no gutter for a margin rail", async () => {
     await page.goto(`/issues/${scene.withMargin}`);
     await page.getByRole("button", { name: "Hide margin" }).click();

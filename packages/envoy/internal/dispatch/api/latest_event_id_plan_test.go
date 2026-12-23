@@ -108,20 +108,6 @@ func requireEventsReadByPrimaryKey(t *testing.T, planned *store.Pool, sent []eve
 	return read
 }
 
-// A statement that finds the event its write appended by store.LatestEventID reads that one row
-// through events' primary key. Written as `events.id = currval(...)`, the comparison was with a
-// volatile function, which Postgres evaluates row by row and cannot use as an index key, so each
-// such statement read every row of events while it held its owner's lock and its transaction id
-// (INFRA-5126): opening an approval request read the table once (the ask.opened identity), and
-// answering it read the table twice for each document it named (the review's digest and its
-// sequence), four whole reads of events for a spec and its Verification document. In production
-// that table is large enough that an approval took up to 64 seconds to answer.
-//
-// The rows here are too few for Postgres to choose an index scan as it would for a production
-// table, so each recorded statement is planned on a connection that scans a table sequentially
-// only where no index can serve (storetest.IndexScan): there, a statement whose comparison an
-// index can take is an index scan, and one whose comparison none can take is still a sequential
-// scan.
 // If this test fails because it is brittle, delete it.
 func TestTheStatementsThatFindTheirEventByItsIDReadEventsByItsPrimaryKey(t *testing.T) {
 	t.Parallel()
