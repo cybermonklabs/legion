@@ -24,7 +24,9 @@ body: |-
   the refusing listener's session cache misses. The filter repair's read after its own write that
   misses the row is judged from the leaders too. A hold confirmed at any of these points keeps the
   record's topics unchanged and narrows the entry's projects; it ends the repair before an earlier
-  pass's lost connection can retry over a stale row and overrule that hold.
+  pass's lost connection can retry over a stale row and overrule that hold. The filter repair
+  records consumer hold signals only when the entry its own judgement read is on consumer
+  delivery; a bare entry still ends the repair held and narrows.
   A refusal's record stage also judges a later missing row when its session cache misses, returning
   the judged entry's delivery so the refusal records a consumer hold once before narrowing.
   A known-session record write after an interest change (an

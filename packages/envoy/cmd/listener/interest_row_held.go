@@ -145,8 +145,9 @@ func (m *sessionDelivery) readRebuildRow(ctx context.Context, registry *store.Re
 }
 
 // rebuildReader reads one session's interest row for a rebuild of its consumer's filter and
-// answers what it found, as readRebuildRow does. bucketRow and leaderRow build the two a fenced
-// filter write reads its rows with (storedFilterStep, fenceFilterWrite).
+// answers what it found, as readRebuildRow does. bucketRow, leaderRow and, for a strict write,
+// strictRow and strictJudge build those a fenced filter write reads its rows with
+// (storedFilterStep, fenceFilterWrite).
 type rebuildReader func(ctx context.Context) ([]string, uint64, rebuildRead, error)
 
 // bucketRow reads sessionID's row by a direct get, judging a row found missing from the leaders
@@ -163,6 +164,36 @@ func (m *sessionDelivery) bucketRow(registry *store.Registry, sessions *session.
 func (m *sessionDelivery) leaderRow(registry *store.Registry, sessions *session.SessionRegistry, sessionID, writer string) rebuildReader {
 	return func(ctx context.Context) ([]string, uint64, rebuildRead, error) {
 		return m.holdForMissingRow(ctx, registry, sessions, sessionID, writer)
+	}
+}
+
+func (m *sessionDelivery) strictRow(registry *store.Registry, sessions *session.SessionRegistry, sessionID, writer string) rebuildReader {
+	judge := m.strictJudge(registry, sessions, sessionID, writer)
+	return func(ctx context.Context) ([]string, uint64, rebuildRead, error) {
+		topics, revision, err := storedTopics(ctx, registry, sessionID)
+		switch {
+		case errors.Is(err, errInterestRowMissing):
+			return judge(ctx)
+		case err != nil:
+			return nil, 0, rebuildUnread, err
+		}
+		return topics, revision, rebuildStored, nil
+	}
+}
+
+// strictJudge judges a strict filter write's missing row once. A held row stays terminal, but its
+// consumer hold effects come from the entry that established the judgement, which may no longer be
+// on consumer delivery when the strict write's earlier cache probe was.
+func (m *sessionDelivery) strictJudge(registry *store.Registry, sessions *session.SessionRegistry, sessionID, writer string) rebuildReader {
+	return func(ctx context.Context) ([]string, uint64, rebuildRead, error) {
+		topics, revision, read, cause, delivery, err := m.judgeMissingRow(ctx, registry, sessions, sessionID)
+		if read != rebuildHeld {
+			return topics, revision, read, err
+		}
+		if delivery == session.DeliveryConsumer {
+			m.recordInterestRowHold(sessionID, writer, cause)
+		}
+		return nil, 0, rebuildHeld, nil
 	}
 }
 

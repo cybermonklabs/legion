@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -631,6 +632,143 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 		}
 		if step != "" && !strings.Contains(logs.String(), `"step":"`+step+`"`) {
 			t.Errorf("the listener's log %q names no failure at step %q; the 503 is not that step's", logs.String(), step)
+		}
+	}
+	for _, stage := range []string{"first_pass", "corrective_pass", "postwrite"} {
+		for _, consumer := range []bool{false, true} {
+			delivery := "bare"
+			if consumer {
+				delivery = "consumer"
+			}
+			t.Run("strict_judgement_"+stage+"_"+delivery, func(t *testing.T) {
+				t.Parallel()
+				rig, token, _ := registeredUnder(t, true, []string{"INFRA", "PRIV"}, stored, public)
+				counted, held := heldMetrics(t, rig.sessionConsumerRig)
+				beforeFilter, beforeTopics := filters(t, rig), recorded(t, rig)
+				known, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				beforeRecord, err := known.Get(sessionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				kv, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				stale, err := kv.Get(sessionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var transitioned atomic.Bool
+				transition := func() {
+					if !transitioned.CompareAndSwap(false, true) {
+						t.Fatal("the delivery transition ran more than once")
+					}
+					if !consumer {
+						if err := rig.harness.client.JS().PurgeStream("KV_"+bus.SessionBucket, &natsgo.StreamPurgeRequest{Subject: testnats.KVSubject(bus.SessionBucket, sessionID)}); err != nil {
+							t.Fatal(err)
+						}
+						_, _, registration, err := rig.deps.sessions.PutClearingGap(testwait.Context(t), sessionID, "test-machine", true)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if err := rig.deps.sessions.ClaimCredentialWithin(testwait.Context(t), sessionID, registration, []string{"INFRA", "PRIV"}, true); err != nil {
+							t.Fatal(err)
+						}
+					}
+					entry := leaderEntry(t, rig, sessionID)
+					if !notGone(rig.deps.sessions.EntryState(entry)) || (entry.Delivery == session.DeliveryConsumer) != consumer {
+						t.Fatalf("the judgement's entry is %+v, want not gone and consumer delivery %t", entry, consumer)
+					}
+					deleteRow(t, rig)
+					generation := rig.deps.consumers.registrations.begin(sessionID)
+					rig.deps.consumers.registrations.finish(sessionID, generation, &keptRegistration{})
+				}
+				gets := holdInterestCopyBy(t, rig.harness.registry, sessionID, func(n int32) (natsgo.KeyValueEntry, error) {
+					switch stage {
+					case "first_pass":
+						if n == 1 {
+							transition()
+							return nil, natsgo.ErrKeyNotFound
+						}
+					case "corrective_pass":
+						switch n {
+						case 1:
+							return stale, nil
+						case 2:
+							cleaned, err := kv.Get(sessionID)
+							if err != nil {
+								t.Fatal(err)
+							}
+							if cleaned.Revision() <= stale.Revision() {
+								t.Fatal("the fence read no newer row to require a corrective pass")
+							}
+							transition()
+							return cleaned, nil
+						case 3:
+							return nil, natsgo.ErrKeyNotFound
+						}
+					case "postwrite":
+						if n == 1 {
+							return nil, nil
+						}
+						if n == 2 {
+							return nil, natsgo.ErrKeyNotFound
+						}
+					}
+					return stale, nil
+				})
+				if stage == "postwrite" {
+					rig.deps.consumers.afterFilterUpdate = transition
+					defer func() { rig.deps.consumers.afterFilterUpdate = nil }()
+				}
+				requireStatus(t, refuse(t, rig, token), http.StatusForbidden, "the refusal whose strict judgement sees "+delivery+" delivery")
+				if !transitioned.Load() {
+					t.Fatal("the strict judgement never reached the delivery transition")
+				}
+				wantGets := map[string]int32{"first_pass": 1, "corrective_pass": 3, "postwrite": 2}[stage]
+				if got := gets.Load(); got != wantGets {
+					t.Errorf("the refusal read the row %d times, want %d with no reads after its terminal judgement", got, wantGets)
+				}
+				afterRecord, err := known.Get(sessionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if afterRecord.Revision() != beforeRecord.Revision() || !slices.Equal(recorded(t, rig), beforeTopics) {
+					t.Errorf("the terminal judgement changed record revision %d to %d, want topics %v unchanged", beforeRecord.Revision(), afterRecord.Revision(), beforeTopics)
+				}
+				if stage != "postwrite" {
+					if got := filters(t, rig); !slices.Equal(got, beforeFilter) {
+						t.Errorf("the terminal judgement changed the filter to %v, want %v", got, beforeFilter)
+					}
+				}
+				if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA"}) {
+					t.Errorf("the terminal judgement left projects %v, want [INFRA]", got)
+				}
+				wantEffects := int64(0)
+				if consumer {
+					wantEffects = 1
+				}
+				if got := counted(filterAfterUnsubscribe, rowAbsent); got != wantEffects {
+					t.Errorf("the %s judgement counted %d consumer holds, want %d", delivery, got, wantEffects)
+				}
+				if got := held(); got != wantEffects {
+					t.Errorf("the %s judgement serves %d held sessions, want %d", delivery, got, wantEffects)
+				}
+				if _, found := rig.deps.consumers.rowsHeld.held(sessionID); found != consumer {
+					t.Errorf("the %s judgement added held state %t, want %t", delivery, found, consumer)
+				}
+				if consumer {
+					requireHeldLine(t, rig.sessionConsumerRig, sessionID, filterAfterUnsubscribe, rowAbsent)
+				} else if lines := heldLines(t, rig.sessionConsumerRig, sessionID); len(lines) != 0 {
+					t.Errorf("the bare judgement logged consumer hold errors: %v", lines)
+				}
+				if kept, _ := rig.deps.consumers.registrations.get(sessionID); (kept == nil) != consumer {
+					t.Errorf("the %s judgement requested the full registration path %t, want %t", delivery, kept == nil, consumer)
+				}
+			})
 		}
 	}
 	t.Run("held", func(t *testing.T) {

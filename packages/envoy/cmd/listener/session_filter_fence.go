@@ -194,17 +194,17 @@ const filterFenceAttempts = 5
 // judge, set by the relay restart's settle and by a strict write (strictFilterWrite), judges a read
 // after a write that answers a row missing - none at all, one this build cannot decode, or a value
 // its direct get refused whose read again from the leader did not answer
-// (store.ErrInterestRefusedUnread) - as a rebuild judges one (leaderRow). The restart is the one
-// writer a pull follows, and a delete or purge is answered at revision 0, as a row never stored is
-// (store.Registry.RefreshAt), so a newer row the bucket took under the restart's write and then
-// lost leaves no higher revision behind, though it may have named a topic the restart's filter does
-// not, whose messages the pull would move the consumer past. A strict write's caller answers its
-// client by whether the filter stands on the newest row, and a missed read that answered nil there
-// would let a copy behind the leader write the row the leader lost. A row the judgement finds goes
-// on to the move below at its revision; a hold ends the loop on errFilterHeld, a gone session ends
-// it settled, and a judgement that did not answer ends it on errFilterMissingUnjudged. Every other
-// writer passes no judge: a missing answer is a revision like any other to it, and one of 0 ends
-// its loop (rowMovedUnder).
+// (store.ErrInterestRefusedUnread) - as a rebuild judges one (leaderRow, strictJudge). The restart
+// is the one writer a pull follows, and a delete or purge is answered at revision 0, as a row
+// never stored is (store.Registry.RefreshAt), so a newer row the bucket took under the restart's
+// write and then lost leaves no higher revision behind, though it may have named a topic the
+// restart's filter does not, whose messages the pull would move the consumer past. A strict
+// write's caller answers its client by whether the filter stands on the newest row, and a missed
+// read that answered nil there would let a copy behind the leader write the row the leader lost.
+// A row the judgement finds goes on to the move below at its revision; a hold ends the loop on
+// errFilterHeld, a gone session ends it settled, and a judgement that did not answer ends it on
+// errFilterMissingUnjudged. Every other writer passes no judge: a missing answer is a revision
+// like any other to it, and one of 0 ends its loop (rowMovedUnder).
 func fenceFilterWrite(ctx context.Context, logger *logging.Logger, registry *store.Registry, sessionID, after string, judge rebuildReader, write func() (uint64, filterWriteOutcome)) error {
 	// stands is the revision of the row whose filter is on the consumer, and landed says a pass
 	// put one there, which stands alone cannot: a write built for a session the bucket holds no
@@ -432,9 +432,9 @@ func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store
 // write met, not only an unanswered call - a lock that was not free, a row it could not read or
 // judge, and an update the server refused among them - so the caller can answer a retry rather than
 // an answer that holds only if the filter changed. A consumer the stream does not hold is no
-// failure: no consumer holds an older filter. A pass held over a missing row (holdForMissingRow),
-// and a read after a landed pass that misses the row and is then held by the leaders' judgement
-// (leaderRow), are answered with errFilterHeld, a first pass's hold included, so the caller can
+// failure: no consumer holds an older filter. A pass held over a missing row (strictRow), and a
+// read after a landed pass that misses the row and is then held by the leaders' judgement
+// (strictJudge), are answered with errFilterHeld, a first pass's hold included, so the caller can
 // tell the hold from a write that failed. A confirmed hold ends this write even if an earlier pass
 // lost its connection: a retry could read the stale row the leader lost and overrule the hold.
 func (m *sessionDelivery) strictFilterWrite(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sessionID, after string) error {
@@ -476,7 +476,8 @@ func (m *sessionDelivery) storedFilterWriteMode(ctx context.Context, registry *s
 	row := m.bucketRow(registry, sessions, sessionID, after)
 	var judge rebuildReader
 	if strict {
-		judge = m.leaderRow(registry, sessions, sessionID, after)
+		row = m.strictRow(registry, sessions, sessionID, after)
+		judge = m.strictJudge(registry, sessions, sessionID, after)
 	}
 	for {
 		var last, lost error
