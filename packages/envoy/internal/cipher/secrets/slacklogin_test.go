@@ -689,16 +689,7 @@ func startSlackMint(t *testing.T, minter *SlackLogin, req MintRequest) <-chan sl
 		value, err := minter.Mint(t.Context(), req)
 		result <- slackMintResult{value, err}
 	}()
-	t.Cleanup(func() {
-		if !t.Failed() {
-			testwait.Receive(t, "the fixture mint to stop", done)
-			return
-		}
-		// A failed test's waits may have given up already, so its mint gets a share of the margin.
-		if _, stopped := testwait.Within(done, testwait.CleanupShare); !stopped {
-			t.Errorf("the fixture mint had not stopped %s into its failed test's cleanup", testwait.CleanupShare)
-		}
-	})
+	t.Cleanup(func() { testwait.InCleanup(t, "the fixture mint to stop", done) })
 	return result
 }
 

@@ -31,7 +31,7 @@ import (
 // growthScale squared, 256. A large input outgrows the caches its small one fits in, so the rows'
 // reads grew past growthScale: 7.4 to 59.3 times on a native build runner and 14 to 33 times in a
 // gVisor pod. Each named revert, and a read of $q for each search, grew 137.2 to 281.4 times on
-// the runner and 144 to 271 times in the pod. growthBound is about 1.6 times the reads' highest and
+// the runner and 144 to 287 times in the pod. growthBound is about 1.6 times the reads' highest and
 // 1.4 times below the reverts' lowest. growthRounds is the most rounds a step measures.
 const (
 	growthScale  = 16
