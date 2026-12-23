@@ -104,8 +104,9 @@ var gitWaitDelay = 10 * time.Second
 // minutes of Dispatch's pass, so the pass answered none of its 15,794 questions. A fetch that
 // fails so frees its landing's or merge's flight (memoCache.get), keeps no result, and the next
 // question asks again. The origin's sideband keepalive, a few bytes every five seconds while it
-// still builds the pack, keeps a slow fetch alive. The worker's own fetches and pushes (fetchMissing,
-// stage) take no bound: a whole clone's fetch can wait longer than this on the origin's count.
+// still builds the pack, keeps a slow fetch alive. The bound covers every git that reaches the
+// origin but the worker's own fetch (fetchMissing) and push (stage), staging's ls-remote included:
+// a whole clone's fetch can wait longer than this on the origin's count.
 const defaultStall = 30 * time.Second
 
 // fetchedRefs holds a ref for each commit the clone fetched, refs/fetched/<stamp>/<sha>, where
@@ -876,18 +877,19 @@ func (r *repository) landOne(ctx context.Context, token string, key landingKey) 
 
 // judgeBatch answers a sub-batch of questions using a pooled comparison repository, kept landings
 // per (base, below, head), exact disjoint-path short-circuiting, batched full Step-1 and Step-3
-// merge-tree --stdin calls, and kept step-2 base merges per (parent, protected).
-func (r *repository) judgeBatch(ctx context.Context, token, base string, questions []Question) []judgeResult {
-	results := make([]judgeResult, len(questions))
+// merge-tree --stdin calls, and kept step-2 base merges per (parent, protected). It hands finish
+// each question's index in questions and result once, the moment that result is final, so a
+// request answered by its deadline keeps each answer of a sub-batch the deadline cut short.
+func (r *repository) judgeBatch(ctx context.Context, token, base string, questions []Question, finish func(i int, res judgeResult)) {
 	defer r.workedN(ctx, int64(len(questions)))
 	r.objects.RLock()
 	defer r.objects.RUnlock()
 	dir, err := r.borrowComparison(ctx)
 	if err != nil {
-		for i := range results {
-			results[i].err = err
+		for i := range questions {
+			finish(i, judgeResult{err: err})
 		}
-		return results
+		return
 	}
 	defer r.returnComparison(dir)
 	g := &gitRunner{repo: r, dir: dir, via: remote{token: token}, shared: true}
@@ -895,26 +897,26 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 	toCheck := make([]pendingStep, 0, len(questions))
 	for i, q := range questions {
 		if err := ctx.Err(); err != nil {
-			results[i].err = err
+			finish(i, judgeResult{err: err})
 			continue
 		}
 		l, err := r.land(ctx, g, base, q.Below, q.Head)
 		if err != nil {
-			results[i].err = err
+			finish(i, judgeResult{err: err})
 			continue
 		}
 		if l.stale {
-			results[i].err = errStackNotUpToDate
+			finish(i, judgeResult{err: errStackNotUpToDate})
 			continue
 		}
 		if l.conflicted {
-			results[i] = judgeResult{verdict: VerdictChangeConflictsBase, files: l.conflicts}
+			finish(i, judgeResult{verdict: VerdictChangeConflictsBase, files: l.conflicts})
 			continue
 		}
 		toCheck = append(toCheck, pendingStep{index: i, parent: l.parent, change: l.change})
 	}
 	if len(toCheck) == 0 {
-		return results
+		return
 	}
 
 	// Step A: Disjoint-path short-circuit (canShortCircuitClean). It skips the change's own Step-1
@@ -923,30 +925,30 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 	needMerge := make([]pendingStep, 0, len(toCheck))
 	for _, item := range toCheck {
 		if err := ctx.Err(); err != nil {
-			results[item.index].err = err
+			finish(item.index, judgeResult{err: err})
 			continue
 		}
 		if cd, err := r.changeDiff(ctx, g, item.parent, item.change); err == nil && cd.eligible {
 			if ps, err := r.protSummary(ctx, g, item.parent, questions[item.index].Protected); err == nil && canShortCircuitClean(cd, ps) {
 				r.shortCircuits.Add(1)
-				results[item.index] = judgeResult{verdict: VerdictClean, files: []string{}}
+				finish(item.index, judgeResult{verdict: VerdictClean, files: []string{}})
 				continue
 			}
 		}
 		if err := ctx.Err(); err != nil {
-			results[item.index].err = err
+			finish(item.index, judgeResult{err: err})
 			continue
 		}
 		needMerge = append(needMerge, item)
 	}
 	if len(needMerge) == 0 {
-		return results
+		return
 	}
 	if err := ctx.Err(); err != nil {
 		for _, item := range needMerge {
-			results[item.index].err = err
+			finish(item.index, judgeResult{err: err})
 		}
-		return results
+		return
 	}
 
 	// Step B: Full Step-1 batch via merge-tree --write-tree -z --stdin. A failed batch sends every
@@ -975,7 +977,7 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 		item := needMerge[i]
 		prot := questions[item.index].Protected
 		if !ours.conflicted {
-			results[item.index] = judgeResult{verdict: VerdictClean, files: []string{}}
+			finish(item.index, judgeResult{verdict: VerdictClean, files: []string{}})
 			continue
 		}
 		if hasMovedAsideSuffix(ours, item.change, prot) {
@@ -983,16 +985,16 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			results[item.index].err = err
+			finish(item.index, judgeResult{err: err})
 			continue
 		}
 		b, err := r.beforeStep(ctx, g, item.parent, prot)
 		if err != nil {
-			results[item.index] = judgeResult{err: err}
+			finish(item.index, judgeResult{err: err})
 			continue
 		}
 		if !b.before.conflicted {
-			results[item.index] = judgeResult{verdict: VerdictConflict, files: normalNames(ours.paths)}
+			finish(item.index, judgeResult{verdict: VerdictConflict, files: normalNames(ours.paths)})
 			continue
 		}
 		step3Items = append(step3Items, pendingStep3{item: item, ours: ours, before: b})
@@ -1020,7 +1022,7 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 			}
 			caused, err := (&comparison{g: g}).compare(ctx, s.item.parent, s.item.change, s.ours, s.before.before, appliedList[i])
 			if err == nil && len(caused) == 0 {
-				results[s.item.index] = judgeResult{verdict: VerdictClean, files: []string{}}
+				finish(s.item.index, judgeResult{verdict: VerdictClean, files: []string{}})
 				continue
 			}
 			// Any non-empty caused set (or compare error) falls back to exact named-ref g.steps()
@@ -1032,13 +1034,12 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 	// Step D: Exact named-ref fallback for any remaining items.
 	for _, item := range fallbacks {
 		if err := ctx.Err(); err != nil {
-			results[item.index].err = err
+			finish(item.index, judgeResult{err: err})
 			continue
 		}
 		v, files, err := g.steps(ctx, item.parent, item.change, questions[item.index].Protected)
-		results[item.index] = judgeResult{verdict: v, files: files, err: err}
+		finish(item.index, judgeResult{verdict: v, files: files, err: err})
 	}
-	return results
 }
 
 // judgeUnchanged answers q in a fresh comparison repository of its own using the original

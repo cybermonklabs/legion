@@ -171,14 +171,17 @@ Each unfinished question gets an `error` answer naming the deadline, which the w
 The worker cancels the remaining work, which stops at its next cancellation point; a stopped landing, merge or re-merge keeps no result.
 A request with no deadline, or one already past, waits for every question or pair as before.
 A worker built before `deadline` was added ignores it.
-The Go client sends a conflicts request's `deadline` as its caller sets it; the merge window sets its pass's own, five minutes after the pass starts on the evaluator's clock, and asks each pass's questions subject by subject, in the order it may admit them: members of a group in flight, then ready pull requests by delivery rank, then the rest.
-So a pass the worker cannot finish keeps every answer it got, and has every answer of the subjects the merge bot would take first.
+The Go client sends a conflicts request's `deadline` as its caller sets it; the merge window sets its pass's own, five minutes after the pass starts on the evaluator's clock.
+A pass sends its questions 64 to a request, four requests at once, taking each request's questions in turn from two orders of its subjects: the order in which it may admit them (members of a group in flight, then ready pull requests by delivery rank, then the rest), and the same order started at the subject the last pass left first without every answer.
+It keeps every answer the worker gives by the deadline, so the subjects whose questions it sent first are the likeliest to be judged, and a subject the admission order reaches last is still asked within a bounded number of passes while the base moves; which answers arrive by the deadline is the worker's, so no subject is promised a verdict.
+Where the repository has a queue cap, a subject with a question unanswered at this base keeps the place it may take: a subject below it that every answer would leave waiting for the cap is not judged, rather than freed.
 For forward merges the client sends its context's deadline and retains completed requests' answers.
 Each pair in a failed, malformed-length or unsent request gets an error answer, and the client returns the combined error beside the answers.
 The worker kills a git command when its context ends.
 After cancellation or the command's own exit, it waits at most `gitWaitDelay` for output pipes held by a descendant, such as a lazy blob fetch.
 If those pipes remain open, it closes them and treats even a successful exit as a failure because the output may be incomplete.
-A lazy blob fetch that moves less than a byte a second for 30 seconds gives up (git's `http.lowSpeedLimit` and `http.lowSpeedTime`), so a fetch the origin never answers fails its question within that bound, and the next question that needs the same landing or merge asks again; the worker's own fetches and pushes take no such bound.
+A lazy blob fetch that moves less than a byte a second for 30 seconds gives up (git's `http.lowSpeedLimit` and `http.lowSpeedTime`), so a fetch the origin never answers fails its question within that bound, and the next question that needs the same landing or merge computes it again.
+The bound covers every git the worker runs against the origin but its own `fetch` and `push`: the lazy fetches of comparisons, staging builds and forward-merge re-merges, and staging's `ls-remote`.
 
 An answer is `clean`, `conflict`, `change_conflicts_base` or `error`.
 `files` holds the first `maxAnswerFiles` of the files git names, sorted, up to `maxAnswerFileBytes` of names, and `file_count` counts them all, so a response stays within the size the client reads.

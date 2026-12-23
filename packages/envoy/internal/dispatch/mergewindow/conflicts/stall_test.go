@@ -165,3 +165,115 @@ func TestAComparisonRequestAnswersByItsDeadline(t *testing.T) {
 		t.Fatalf("the held question once the origin serves the blob: %+v, want clean: the worker kept the deadline's error", a)
 	}
 }
+
+// TestADeadlineKeepsEachAnswerItsSubBatchFinished: with one comparison slot, a request's two
+// questions are one sub-batch. The first needs no file contents and is answered at once; the second's
+// step-2 merge starts a lazy fetch the origin holds. Once the first answer has counted, the test
+// moves the worker's clock, a clocktest.Fake, to the request's deadline less the margin: the
+// response has the first question's clean answer, finished before the deadline though its
+// sub-batch was not, and an error that names the deadline for the second.
+func TestADeadlineKeepsEachAnswerItsSubBatchFinished(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	work := o.Clone(t)
+	main := o.SHA("main")
+	base := o.Commit(t, work, main, "edit s9", map[string]string{"s.txt": bodyLines("s", map[int]string{9: "s9 base"})})
+	apart := o.Commit(t, work, main, "add p", map[string]string{"p.txt": "p\n"})
+	edits := o.Commit(t, work, main, "edit s5", map[string]string{"s.txt": bodyLines("s", map[int]string{5: "s5 protected"})})
+	questions := []conflicts.Question{
+		{Head: o.Commit(t, work, main, "add x0", map[string]string{"x0.txt": "x0\n"}), Protected: apart},
+		{Head: o.Commit(t, work, main, "add x1", map[string]string{"x1.txt": "x1\n"}), Protected: edits},
+	}
+	origin := o.ServeStalling(t)
+	origin.Stall(o.Git(t, work, "rev-parse", edits+":s.txt"))
+	fake := clocktest.New(workerArrival)
+	puts := make(chan pairPut, len(questions))
+	h := conflicts.NewHandlerOn(t.TempDir(), origin.URL, 1, fake, observePuts(puts))
+	if err := conflicts.SetStallBound(h, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(h)
+	t.Cleanup(func() {
+		origin.Release()
+		server.Close()
+		conflicts.WaitDeadlineWork(h)
+	})
+	client := conflicts.NewClient(server.URL, server.Client())
+
+	deadline := workerArrival.Add(deadlineAhead)
+	type called struct {
+		res conflicts.Response
+		err error
+	}
+	answered := make(chan called, 1)
+	go func() {
+		res, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: base, Questions: questions, Deadline: deadline})
+		answered <- called{res, err}
+	}()
+	testwait.Until(t, "the origin to hold the second question's fetch", func() (string, bool) {
+		return "no held fetch", origin.Held() > 0
+	})
+	select {
+	case put := <-puts:
+		if put.k != 0 || !put.kept {
+			t.Fatalf("the answer put while the second question's fetch is held: question %d, counted %t; want the first's, counted", put.k, put.kept)
+		}
+	case <-time.After(10 * time.Second):
+		t.Log("the first question's answer had not counted 10 s after the origin held the second's fetch")
+	}
+	respondBy := deadline.Add(-conflicts.DeadlineMargin)
+	fake.AwaitArmedAt(t, "the work's deadline, the request's less the margin", respondBy)
+	fake.Set(respondBy)
+	got := testwait.Receive(t, "the response, once the worker's clock reached the moment to answer by", answered)
+	if got.err != nil {
+		t.Fatalf("the request with a deadline: %v", got.err)
+	}
+	if a := got.res.Answers[0]; a.Verdict != conflicts.VerdictClean {
+		t.Fatalf("the first question, answered before the deadline in a sub-batch the deadline cut: %+v, want clean", a)
+	}
+	if a := got.res.Answers[1]; a.Verdict != conflicts.VerdictError || !strings.Contains(a.Error, deadline.Format(time.RFC3339Nano)) {
+		t.Fatalf("the second question, whose fetch the origin held past the deadline: %+v, want an error naming the deadline", a)
+	}
+}
+
+// TestAMergeThatStalledOnceIsMergedAgain is the incident's shape at one worker: three subjects ask
+// about one protected head, as every subject asks about a member of a group in flight, so their
+// questions share one step-2 merge of the base with that head, whose lazy fetch of the head's s.txt
+// the origin holds the first time and serves after. With a one-second stall bound the held fetch
+// gives up, and the merge's flight runs once more, for the question that ran it and for each that
+// waited on it, inside the request's deadline: every question is answered clean.
+func TestAMergeThatStalledOnceIsMergedAgain(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	work := o.Clone(t)
+	main := o.SHA("main")
+	base := o.Commit(t, work, main, "edit s9", map[string]string{"s.txt": bodyLines("s", map[int]string{9: "s9 base"})})
+	flying := o.Commit(t, work, main, "edit s5", map[string]string{"s.txt": bodyLines("s", map[int]string{5: "s5 in flight"})})
+	var questions []conflicts.Question
+	for _, name := range []string{"x0", "x1", "x2"} {
+		questions = append(questions, conflicts.Question{Head: o.Commit(t, work, main, "add "+name, map[string]string{name + ".txt": name + "\n"}), Protected: flying})
+	}
+	origin := o.ServeStalling(t)
+	origin.StallOnce(o.Git(t, work, "rev-parse", flying+":s.txt"))
+	h := conflicts.NewHandler(t.TempDir(), origin.URL, len(questions))
+	if err := conflicts.SetStallBound(h, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(h)
+	t.Cleanup(server.Close)
+	client := conflicts.NewClient(server.URL, server.Client())
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	res, err := client.Conflicts(ctx, conflicts.Request{Repo: "o/r", Base: base, Questions: questions})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if origin.Held() != 1 {
+		t.Fatalf("the origin held %d fetches, want the one of the shared merge", origin.Held())
+	}
+	for k, a := range res.Answers {
+		if a.Verdict != conflicts.VerdictClean {
+			t.Fatalf("answer %d, of a question that shares the merge whose fetch stalled once: %+v, want clean", k, a)
+		}
+	}
+}

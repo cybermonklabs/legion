@@ -219,6 +219,9 @@ func headKind(h headJudgement) VerdictKind {
 func (w *window) admit(heads []headJudgement) []Admission {
 	var admissions []Admission
 	var candidates []capCandidate
+	// pendings is each head that may take a place once its unanswered questions are answered
+	// (pending): a cut pass keeps those places, so it frees no head a whole pass would not.
+	var pendings []capCandidate
 	// freed is the places settled for the layers above them: each pull request the cap frees, each
 	// kept as recorded, each charged a place at a head kept as published or at the head of one
 	// queued or on its way in, and each on its way in whose own verdict is Free. One on its way in
@@ -264,6 +267,8 @@ func (w *window) admit(heads []headJudgement) []Admission {
 		default:
 			if c, ok := w.candidate(k, h); ok {
 				candidates = append(candidates, c)
+			} else if p, ok := w.pending(k, h); ok {
+				pendings = append(pendings, p)
 			}
 			continue
 		}
@@ -293,6 +298,9 @@ func (w *window) admit(heads []headJudgement) []Admission {
 			needed += len(c.subjects)
 		}
 	}
+	for _, p := range pendings {
+		needed += len(p.subjects)
+	}
 	if needed <= free {
 		reason := fmt.Sprintf("the queue holds %s and its cap is %d: a place is free for each pull request every other rule frees", entriesText(length), limit)
 		var waiting []Admission
@@ -319,6 +327,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	counted := map[int]bool{}
 	for _, c := range w.capOrder(known) {
 		lower := slices.IndexFunc(c.below, func(x int) bool { return !freed[x] })
+		before := w.pendingBefore(pendings, c)
 		switch {
 		case lower >= 0:
 			waiting = w.waitForLayer(waiting, heads[c.head], c, w.prs[c.below[lower]].Number)
@@ -327,6 +336,17 @@ func (w *window) admit(heads []headJudgement) []Admission {
 			if slices.ContainsFunc(c.below, func(x int) bool { return !freed[x] && !counted[x] }) {
 				continue
 			}
+		case before >= 0:
+			p := pendings[before]
+			var f facts
+			for _, j := range heads[p.head].judged {
+				if j.kind == NotJudged && j.unanswered {
+					f.merge(j.unread)
+				}
+			}
+			w.judgeFree(heads[c.head], judgement{kind: NotJudged, unread: f})
+			waiting = w.admitted(waiting, heads[c.head], c, NotJudged, fmt.Sprintf("not judged: #%d may take the queue cap's place first, and %s not answered", p.number, strings.Join(f.names, "; ")))
+			continue
 		case !stopped && (len(c.subjects) <= free || free == limit):
 			free -= len(c.subjects)
 			for _, i := range c.subjects {
@@ -355,6 +375,43 @@ func (w *window) admit(heads []headJudgement) []Admission {
 		admissions = w.admitted(admissions, heads[c.head], c, NotJudged, "not ranked: "+strings.Join(f.names, "; ")+" not read")
 	}
 	return admissions
+}
+
+// pending is head k's candidacy for a place where a subject at it is Not judged with a conflict
+// question unanswered at this base (judgement.unanswered) and no fact of its own unread, and every
+// other subject at it is free or queued: a pass with that answer may judge the head free and give
+// it a place. Its subjects are those free and those so unjudged, ranked as candidate ranks them.
+func (w *window) pending(k int, h headJudgement) (capCandidate, bool) {
+	waits := false
+	judged := slices.Clone(h.judged)
+	for m, j := range judged {
+		switch {
+		case j.kind == NotJudged && j.unanswered && !j.subjectUnread:
+			waits, judged[m].kind = true, Free
+		case j.kind == Held || j.kind == NotJudged:
+			return capCandidate{}, false
+		}
+	}
+	if !waits {
+		return capCandidate{}, false
+	}
+	return w.candidate(k, headJudgement{head: h.head, members: h.members, judged: judged, tops: h.tops, queued: h.queued})
+}
+
+// pendingBefore is the place in pendings of a pending head the cap's order (capOrder) may give a
+// place before candidate c once it is judged, or -1: c comes first only where it is ready and that
+// head is not, or both are ready alike and c's rank is above its by the total order. A pending head
+// with a rank not read takes no place in a whole pass either, so it keeps none.
+func (w *window) pendingBefore(pendings []capCandidate, c capCandidate) int {
+	return slices.IndexFunc(pendings, func(p capCandidate) bool {
+		if slices.ContainsFunc(p.sources, func(s int) bool { return !w.prs[s].Rank.Known }) {
+			return false
+		}
+		if c.ready != p.ready {
+			return p.ready
+		}
+		return !w.ranksAbove(c.sources, p.sources, CompareRank)
+	})
 }
 
 // blocked is, for each candidate, the place of a layer below it that can be neither queued nor

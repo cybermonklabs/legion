@@ -161,6 +161,10 @@ type Evaluator struct {
 	checkTokens      map[string]repositoryToken
 	permissionLogged map[string]bool
 	work             map[string]*workerMemo
+	// resume is, by repository, the number of the subject the repository's last pass left first
+	// without every answer in its rotated order (askSequence), absent where it left none; a base move
+	// keeps it, since it says how far the passes got, not what they answered.
+	resume map[string]int
 	// mintFailures bounds failed check-token mints, their installation lookup included, within
 	// this replica.
 	mintFailures map[string]mintFailure
@@ -905,13 +909,13 @@ func BaseHeads(s Snapshot) map[string]string {
 	return heads
 }
 
-// ask asks the worker every question the verdicts of s need, in the order needed gives them, the
-// subjects that may be admitted first first, 64 to a request and four requests at once, within
-// askTimeout, and answers the answers it got and whether it got every one. Each request carries by,
-// the moment its pass stops waiting (judge's askBy, on the evaluator's clock), as its deadline, by
-// which the worker answers every question it has answered and an error for each other one: a
-// request the worker cannot finish in time keeps its finished answers, and a pass that cannot ask
-// every question has the answers of the subjects it asked first. A repository whose GitHub facts
+// ask asks the worker every question the verdicts of s need, in the order askSequence gives them,
+// 64 to a request and four requests at once, within askTimeout, and answers the answers it got and
+// whether it got every one. Each request carries by, the moment its pass stops waiting (judge's
+// askBy, on the evaluator's clock), as its deadline, by which the worker answers every question it
+// has answered and an error for each other one: a request the worker cannot finish in time keeps
+// its finished answers. Which questions are answered by then is the worker's; the order only makes
+// the questions sent first the likeliest. A repository whose GitHub facts
 // are unread asks nothing: every subject that is not queued is Not judged, or gives way past
 // GitHubReadBound, whatever an answer says. An answer of another method than
 // conflicts.MethodVersion, a worker of another release's, is no answer: it is neither used nor
@@ -923,13 +927,14 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 	if s.Unread != "" {
 		return answers, true
 	}
-	all := w.needed()
-	if len(all) == 0 {
+	groups := w.neededBySubject()
+	if len(groups) == 0 {
 		return answers, true
 	}
 	memo := e.memo(repo, s.BaseSHA)
+	order, rotated := e.askSequence(repo, groups)
 	var needed []conflicts.Question
-	for _, q := range all {
+	for _, q := range order {
 		key := ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
 		if a, ok := memo.answers[key]; ok {
 			answers[key] = a
@@ -980,7 +985,7 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 	}
 	wg.Wait()
 	memo.answers = Answers{}
-	cost.failed = len(all)
+	cost.failed = len(order)
 	for key, a := range answers {
 		if answered(a) || staleStack(a) {
 			memo.answers[key] = a
@@ -988,7 +993,68 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 			cost.failed--
 		}
 	}
+	e.resumeAfter(repo, s.BaseSHA, rotated, answers)
 	return answers, cost.failed == 0
+}
+
+// askSequence is the questions of groups, each once, in the order a pass sends them: 64 at a time,
+// taken in turn from groups in the order the window may admit them (askOrder) and from the same
+// groups rotated to start at the subject repo's last pass left first without every answer in this
+// rotated order (resume). Half the requests a pass sends thus serve the subjects the merge bot
+// would take first, and half the subjects the passes before it got to last, so where bases move
+// faster than a pass can ask every question, each subject's questions are sent within about twice
+// as many passes as a pass that answered only the rotated half would take to go round. It answers
+// the rotated groups too, which resumeAfter reads.
+func (e *Evaluator) askSequence(repo string, groups []subjectQuestions) (order []conflicts.Question, rotated []subjectQuestions) {
+	e.mu.Lock()
+	at := e.resume[repo]
+	e.mu.Unlock()
+	start := max(0, slices.IndexFunc(groups, func(g subjectQuestions) bool { return g.number == at }))
+	rotated = append(slices.Clone(groups[start:]), groups[:start]...)
+	flat := func(groups []subjectQuestions) []conflicts.Question {
+		var out []conflicts.Question
+		for _, g := range groups {
+			out = append(out, g.questions...)
+		}
+		return out
+	}
+	first, second := flat(groups), flat(rotated)
+	sent := make(map[conflicts.Question]bool, len(first))
+	take := func(from *[]conflicts.Question) {
+		for n := 0; n < questionsPerRequest && len(*from) > 0; *from = (*from)[1:] {
+			if q := (*from)[0]; !sent[q] {
+				sent[q] = true
+				order = append(order, q)
+				n++
+			}
+		}
+	}
+	for len(first) > 0 || len(second) > 0 {
+		take(&first)
+		take(&second)
+	}
+	return order, rotated
+}
+
+// resumeAfter records, for repo's next pass (askSequence), the first subject of rotated that
+// answers, at base, leaves without every answer, or none where it leaves every subject answered.
+func (e *Evaluator) resumeAfter(repo, base string, rotated []subjectQuestions, answers Answers) {
+	next := slices.IndexFunc(rotated, func(g subjectQuestions) bool {
+		return slices.ContainsFunc(g.questions, func(q conflicts.Question) bool {
+			a, ok := answers[ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}]
+			return !ok || !answered(a) && !staleStack(a)
+		})
+	})
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.resume == nil {
+		e.resume = map[string]int{}
+	}
+	if next < 0 {
+		delete(e.resume, repo)
+		return
+	}
+	e.resume[repo] = rotated[next].number
 }
 
 // published is, of the heads of s's pull requests whose queue move waits for a read, those at

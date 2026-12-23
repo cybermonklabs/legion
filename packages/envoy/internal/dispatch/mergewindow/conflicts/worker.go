@@ -624,7 +624,7 @@ func (h *handler) landAll(ctx context.Context, repo *repository, req Request, pr
 
 // answerBatch judges one sub-batch of prepared questions within a held comparison slot, re-checking
 // the answer cache first in case another request populated it while waiting for the slot, and hands
-// put each answer.
+// put each answer the moment it is final (judgeBatch).
 func (h *handler) answerBatch(ctx context.Context, repo *repository, req Request, batch []int, put func(k int, a Answer)) {
 	toRunIdx := make([]int, 0, len(batch))
 	toRunQ := make([]Question, 0, len(batch))
@@ -640,11 +640,10 @@ func (h *handler) answerBatch(ctx context.Context, repo *repository, req Request
 	if len(toRunQ) == 0 {
 		return
 	}
-	results := repo.judgeBatch(ctx, req.FetchToken, req.Base, toRunQ)
-	for j, res := range results {
+	repo.judgeBatch(ctx, req.FetchToken, req.Base, toRunQ, func(j int, res judgeResult) {
 		q := toRunQ[j]
 		put(toRunIdx[j], h.finalizeAnswer(cacheKeyOf(req, q), q, res))
-	}
+	})
 }
 
 // finalizeAnswer converts a judge result into an Answer and caches definitive outcomes

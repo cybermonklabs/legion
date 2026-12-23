@@ -17,15 +17,17 @@ import (
 
 // StallingOrigin serves an Origin's repositories over plain http with git http-backend, as GitHub
 // serves a fetch, at URL, the root a conflict worker takes as its origin (URL()+"/o/r.git" is o/r).
-// It holds each upload-pack request that wants an object Stall named: it reads the request and
-// answers nothing, not a byte, until Release or until the client hangs up, as GitHub answered the
-// lazy blob fetches of the merge window's four requests at a new base of cybermonklabs/legion on
-// 2026-12-22. Every other request it serves.
+// It holds each upload-pack request that wants an object Stall named, and the first that wants an
+// object StallOnce named: it reads the request and answers nothing, not a byte, until Release or
+// until the client hangs up, as GitHub answered the lazy blob fetches of the merge window's four
+// requests at a new base of cybermonklabs/legion on 2026-12-22. Every other request it serves.
 type StallingOrigin struct {
 	URL string
 
 	mu      sync.Mutex
 	stalled map[string]bool
+	// once is each object StallOnce named whose first request the origin has not held yet.
+	once map[string]bool
 	// free is closed by Release, which lets every held request go and holds none after it.
 	free     chan struct{}
 	freeOnce sync.Once
@@ -47,7 +49,7 @@ func (o *Origin) ServeStalling(t testing.TB) *StallingOrigin {
 		Env: []string{"GIT_PROJECT_ROOT=" + filepath.Join(o.root, "server"), "GIT_HTTP_EXPORT_ALL=1",
 			"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "HOME=" + o.home},
 	}
-	s := &StallingOrigin{stalled: map[string]bool{}, free: make(chan struct{})}
+	s := &StallingOrigin{stalled: map[string]bool{}, once: map[string]bool{}, free: make(chan struct{})}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git-upload-pack") {
 			body, err := requestBody(r)
@@ -87,7 +89,8 @@ func requestBody(r *http.Request) ([]byte, error) {
 	return io.ReadAll(body)
 }
 
-// stalls is whether body, an upload-pack request, wants an object Stall named, before Release.
+// stalls is whether body, an upload-pack request, wants an object Stall named, or one StallOnce
+// named whose first request this is, before Release.
 func (s *StallingOrigin) stalls(body []byte) bool {
 	select {
 	case <-s.free:
@@ -96,8 +99,15 @@ func (s *StallingOrigin) stalls(body []byte) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	wants := func(object string) bool { return bytes.Contains(body, []byte("want "+object)) }
 	for object := range s.stalled {
-		if bytes.Contains(body, []byte("want "+object)) {
+		if wants(object) {
+			return true
+		}
+	}
+	for object := range s.once {
+		if wants(object) {
+			delete(s.once, object)
 			return true
 		}
 	}
@@ -110,6 +120,16 @@ func (s *StallingOrigin) Stall(objects ...string) {
 	defer s.mu.Unlock()
 	for _, object := range objects {
 		s.stalled[object] = true
+	}
+}
+
+// StallOnce makes the origin hold the next upload-pack request that wants each of objects, and
+// serve every request after it.
+func (s *StallingOrigin) StallOnce(objects ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, object := range objects {
+		s.once[object] = true
 	}
 }
 

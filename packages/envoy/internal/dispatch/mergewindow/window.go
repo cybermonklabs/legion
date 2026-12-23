@@ -794,15 +794,33 @@ func (w *window) addUnreadRanks(f *facts, places []int) {
 }
 
 // Needed is every conflict question Evaluate reads for s, for holders and unread pull requests
-// alike, each once, at s.BaseSHA, in the order a pass asks them (askOrder).
+// alike, each once, at s.BaseSHA, subject by subject in the order the window may admit them
+// (askOrder).
 func Needed(s Snapshot) []conflicts.Question {
 	return newWindow(s).needed()
 }
 
 func (w *window) needed() []conflicts.Question {
-	seen := map[conflicts.Question]bool{}
 	var needed []conflicts.Question
+	for _, g := range w.neededBySubject() {
+		needed = append(needed, g.questions...)
+	}
+	return needed
+}
+
+// subjectQuestions is the conflict questions of one subject, numbered number, that needed asks for
+// it: each question that no subject before it in askOrder asks.
+type subjectQuestions struct {
+	number    int
+	questions []conflicts.Question
+}
+
+// neededBySubject is needed by subject, in askOrder, each subject that asks a question of its own.
+func (w *window) neededBySubject() []subjectQuestions {
+	seen := map[conflicts.Question]bool{}
+	var groups []subjectQuestions
 	for _, i := range w.askOrder() {
+		g := subjectQuestions{number: w.prs[i].Number}
 		for _, q := range w.questions(i) {
 			if q.noHead {
 				continue
@@ -810,20 +828,23 @@ func (w *window) needed() []conflicts.Question {
 			c := conflicts.Question{Below: q.key.Below, Head: q.key.Head, Protected: q.key.Protected}
 			if !seen[c] {
 				seen[c] = true
-				needed = append(needed, c)
+				g.questions = append(g.questions, c)
 			}
 		}
+		if len(g.questions) > 0 {
+			groups = append(groups, g)
+		}
 	}
-	return needed
+	return groups
 }
 
-// askOrder is the subjects of w in the order a pass asks their questions (needed): a member of a
-// group in flight first, since it merges first, then the ready ones, then by delivery rank, a rank
-// read before one not read (postOrder), then as the queue cap orders readiness
-// (CompareAdmissionReadiness): the earliest recorded readiness first, then the lowest number. The
-// order moves no verdict, since a verdict reads its answers by key (judge); it decides only which
-// subjects a pass that cannot ask every question by its deadline (Evaluator.ask) has every answer
-// of, so a pass cut short judges those the merge bot would take first.
+// askOrder is the subjects of w in the order the window may admit them: a member of a group in
+// flight first, since it merges first, then the ready ones, then by delivery rank, a rank read
+// before one not read (postOrder), then as the queue cap orders readiness
+// (CompareAdmissionReadiness): the earliest recorded readiness first, then the lowest number. A pass
+// sends their questions in it, interleaved with the same order rotated to start where the last pass
+// stopped (Evaluator.askSequence). The order moves no verdict, since a verdict reads its answers by
+// key (judge); it decides only which questions a pass sends first.
 func (w *window) askOrder() []int {
 	var order []int
 	for i := range w.prs {
@@ -857,12 +878,15 @@ func (w *window) askOrder() []int {
 
 // judgement is one subject's own verdict before its head is judged, and, where the queue cap
 // makes it wait, what it waits on: a place in the queue (wait, WaitsForCap) or a layer below it in
-// its stack (lowerLayer, WaitsForLayer).
+// its stack (lowerLayer, WaitsForLayer). unanswered is whether a conflict question of the subject
+// has no answer at this base, the worker's error, the deadline's among them, included: a pass with
+// that answer may judge the subject free, and the queue cap keeps its place (window.pending).
 type judgement struct {
 	kind          VerdictKind
 	holders       []Holder
 	unread        facts
 	subjectUnread bool
+	unanswered    bool
 	wait          CapWait
 	lowerLayer    int
 }
@@ -958,7 +982,7 @@ func (w *window) judge(i int, a Answers) judgement {
 	subjectUnread := len(unread.names) > 0
 	asked := w.questions(i)
 	var holders []Holder
-	baseConflict := false
+	baseConflict, unanswered := false, false
 	for _, q := range asked {
 		x, other := w.prs[q.x], w.prs[q.q]
 		if q.noHead {
@@ -968,6 +992,7 @@ func (w *window) judge(i int, a Answers) judgement {
 		answer, ok := a[q.key]
 		switch {
 		case !ok || !answered(answer):
+			unanswered = unanswered || !staleStack(answer)
 			if staleStack(answer) {
 				unread.add(fmt.Sprintf("the stack of #%d, not up to date", x.Number), "")
 			} else if w.stateUnread(q.q) {
@@ -1011,7 +1036,7 @@ func (w *window) judge(i int, a Answers) judgement {
 	case len(holders) > 0:
 		return judgement{kind: Held, holders: holders, unread: unread, subjectUnread: subjectUnread}
 	case len(unread.names) > 0:
-		return judgement{kind: NotJudged, unread: unread, subjectUnread: subjectUnread}
+		return judgement{kind: NotJudged, unread: unread, subjectUnread: subjectUnread, unanswered: unanswered}
 	case baseConflict:
 		return judgement{kind: ConflictsWithBase}
 	}
@@ -1100,6 +1125,7 @@ func (w *window) judgeHead(head string, members []int, a Answers) headJudgement 
 		}
 		var holders []Holder
 		var unread facts
+		unanswered := false
 		for _, k := range tops {
 			if score(own[k].kind) != best {
 				continue
@@ -1112,6 +1138,7 @@ func (w *window) judgeHead(head string, members []int, a Answers) headJudgement 
 				}
 			}
 			unread.merge(own[k].unread)
+			unanswered = unanswered || own[k].unanswered
 		}
 		for k, i := range members {
 			switch {
@@ -1120,7 +1147,7 @@ func (w *window) judgeHead(head string, members []int, a Answers) headJudgement 
 			case best == 2:
 				judged[k] = judgement{kind: Held, holders: holders}
 			case best == 1:
-				judged[k] = judgement{kind: NotJudged, unread: unread}
+				judged[k] = judgement{kind: NotJudged, unread: unread, unanswered: unanswered}
 			case score(own[k].kind) != 0:
 				judged[k] = judgement{kind: Free}
 			default:
