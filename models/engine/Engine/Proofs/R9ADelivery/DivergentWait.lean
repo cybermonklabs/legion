@@ -1082,7 +1082,7 @@ theorem lateReverseAbortedHasNoOtherIssue (merge : OpaqueMerge.State) (i : Issue
     (world (lateReverseAborted merge)).dispatch.issues i = none := by
   repeat' first
     | rfl
-    | (change put _ 0 _ i = none; simp only [put, if_neg other])
+    | (change put _ 0 _ i = none; simp only [put, other, ite_false])
 
 #print axioms lateReverseAbortedHasNoOtherIssue
 #print axioms lateReverseAbortedSource
