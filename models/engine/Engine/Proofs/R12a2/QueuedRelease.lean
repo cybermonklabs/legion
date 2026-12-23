@@ -7,6 +7,7 @@ import Engine.Proofs.R12a2.ReleaseSample
 import Engine.Proofs.FairContinuation.Script
 import Engine.Proofs.FairContinuation.Prefix
 import Engine.Proofs.R12a2.ReleaseRetry
+import Engine.Proofs.R12a2.ReleaseSampling
 import Engine.Proofs.R12a2.SettledTail
 
 namespace Engine.V7.Contracts.Proofs.R12a2
@@ -2881,28 +2882,49 @@ private theorem repeatedTimedDispatchServices (merge : OpaqueMerge.State) :
 private def repeatNativeView (s : RuleRunner.State) :=
   (s.native.workers, s.native.duties, s.native.finalization, s.native.drain.control)
 
+private theorem repeatViewCapture {s : RuleRunner.State} {t : TimedFleet.State} {e : TimedFleet.Event}
+    (release : e = .tick ∨ (∃ ep, e = .beginRelease ep) ∨ ∃ ep, e = .finishRelease ep) :
+    repeatNativeView (capture s e t) = repeatNativeView s := by
+  rcases release with rfl | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;>
+    cases configured : s.native.limits <;>
+    simp [repeatNativeView, capture, NativeState.captureFleet, NativeState.afterFleet,
+      NativeDuties.State.captureFleet, NativeDrain.State.afterFleet, configured]
+
+@[local simp] private theorem repeatViewTick (s : RuleRunner.State) :
+    repeatNativeView (elapsed s) = repeatNativeView s :=
+  repeatViewCapture (.inl rfl)
+
+@[local simp] private theorem repeatViewQueue (s : RuleRunner.State) (ep : Nat) :
+    repeatNativeView (queueNext s ep) = repeatNativeView s := rfl
+
+@[local simp] private theorem repeatViewEnd (s : RuleRunner.State) (ep : Nat) :
+    repeatNativeView (ended s ep) = repeatNativeView s := by
+  unfold ended NativeState.recordReleaseEnd
+  split <;> rfl
+
+@[local simp] private theorem repeatViewGap (s : RuleRunner.State) (ep : Nat) :
+    repeatNativeView (gapAfter s ep) = repeatNativeView s :=
+  (repeatViewCapture (.inr (.inr ⟨ep, rfl⟩))).trans (repeatViewEnd s ep)
+
+@[local simp] private theorem repeatViewNextPause (s : RuleRunner.State) (ep : Nat) :
+    repeatNativeView (nextPause s ep) = repeatNativeView s :=
+  (repeatViewCapture (.inr (.inl ⟨ep + 1, rfl⟩))).trans (repeatViewGap s ep)
+
 private theorem repeatNativeUnchanged (merge : OpaqueMerge.State) (n : Nat) :
     repeatNativeView ((repeatedRun merge).state n) = repeatNativeView (repaused merge) := by
   have round (q : Nat) : repeatNativeView (repeats merge q) = repeatNativeView (repaused merge) := by
     induction q with
     | zero => rfl
     | succ q ih =>
-      have cut := repeatsFrame merge q
-      have later := elapsedFrame cut
-      refine Eq.trans ?_ ih
-      simp [repeatNativeView, repeats, elapsed, nextPause, gapAfter, ended, queueNext, capture,
-        NativeState.captureFleet, NativeState.afterFleet, NativeState.recordReleaseEnd, setRelease,
-        NativeDuties.State.captureFleet, NativeDrain.State.afterFleet, cut.limits, later.active]
+      change repeatNativeView (nextPause (elapsed (repeats merge q)) (2 + q)) = _
+      rw [repeatViewNextPause, repeatViewTick]
+      exact ih
   apply everyRoundPhase merge n (P := fun s => repeatNativeView s = repeatNativeView (repaused merge))
   intro q phase below
-  have frame := repeatsFrame merge q
-  have later := elapsedFrame frame
   refine Eq.trans ?_ (round q)
   rcases (show phase = 0 ∨ phase = 1 ∨ phase = 2 ∨ phase = 3 ∨ phase = 4 by omega) with
     rfl | rfl | rfl | rfl | rfl <;>
-    simp [repeatNativeView, roundState, elapsed, gapAfter, ended, queueNext, capture,
-      NativeState.captureFleet, NativeState.afterFleet, NativeState.recordReleaseEnd, setRelease,
-      NativeDuties.State.captureFleet, NativeDrain.State.afterFleet, frame.limits, later.active]
+    simp only [roundState, repeatViewTick, repeatViewQueue, repeatViewEnd, repeatViewGap]
 
 private theorem repeatedNoDrainRecovery (merge : OpaqueMerge.State) (n : Nat) (i : IssueId) :
     let s := (repeatedRun merge).state n
@@ -2914,7 +2936,10 @@ private theorem repeatedNoDrainRecovery (merge : OpaqueMerge.State) (n : Nat) (i
       let c := (row.map fun x =>
         ({ phase := .active (NativeDrain.issueMode x), epoch := x.modeEpoch } : NativeDrain.Control)).getD {}
       (¬ ∃ old target, c.phase = .draining old target) ∧ c.process ≠ .crashed := by
-    cases row <;> exact ⟨by rintro ⟨_, _, no⟩; cases no, by intro no; cases no⟩
+    cases row <;> constructor
+    all_goals first
+    | (rintro ⟨_, _, no⟩; cases no)
+    | (intro no; cases no)
   let s := (repeatedRun merge).state n
   have controls := ground ((world s).dispatch.issues i)
   unfold NativeDrain.InDrain
@@ -2926,7 +2951,8 @@ private theorem repeatedNoScopedService (merge : OpaqueMerge.State) {p label}
     (deny : ∀ {m next}, RuleRunner.Step skipsDrain ((repeatedRun merge).state m) p label next → False) :
     Services (repeatedRun merge) p (· = label) := by
   intro first recurs
-  obtain ⟨m, _, _, next, rfl, move, _⟩ := recurs first (Nat.le_refl _)
+  obtain ⟨m, _, _, next, selected, move, _⟩ := recurs first (Nat.le_refl _)
+  rw [selected] at move
   have actual : RuleRunner.Step skipsDrain ((repeatedRun merge).state m) p label next := by
     simpa only [Runner.policy, repeatedRun, Nat.not_lt_zero, ite_false] using move
   exact (deny actual).elim
@@ -3005,8 +3031,7 @@ private theorem repeatedNoSendRetry (merge : OpaqueMerge.State) (req : RequestRe
     SenderService (repeatedRun merge) (SenderOwner req) (.retry req) := by
   intro first recurs
   obtain ⟨m, _, t, move, _⟩ := recurs first (Nat.le_refl _)
-  cases move
-  have seen : settledGrantMail.expired req = some () := by assumption
+  have seen : settledGrantMail.expired req = some () := move.retryRequiresExpiration.2.2.2.1
   change (fun _ : RequestRef => none) req = some () at seen
   cases seen
 
@@ -3114,5 +3139,145 @@ theorem repeatedReleaseFromBootTemporal (merge : OpaqueMerge.State) : Temporal (
     (repeatBootCarry merge) (repeatedSuffixTemporal merge)
 
 #print axioms repeatedReleaseFromBootTemporal
+
+private def paddedPhase (j : Nat) : Nat :=
+  if j = 0 then 0 else if j ≤ 10 then 1 else if j = 11 then 2 else if j = 12 then 3 else 4
+
+private def phaseTaken : Nat → Nat
+  | 0 => 0
+  | 1 => 10
+  | 2 => 11
+  | 3 => 12
+  | _ => 15
+
+private def releaseSampleIndex (n : Nat) : Nat := 5 * (n / 16) + paddedPhase (n % 16)
+private def releaseTakenIndex (n : Nat) : Nat := 16 * (n / 5) + phaseTaken (n % 5)
+
+private theorem paddedDiv (n : Nat) : releaseSampleIndex n / 5 = n / 16 := by
+  unfold releaseSampleIndex paddedPhase
+  split <;> try omega
+  split <;> try omega
+  split <;> try omega
+  split <;> omega
+
+private theorem paddedMod (n : Nat) : releaseSampleIndex n % 5 = paddedPhase (n % 16) := by
+  unfold releaseSampleIndex paddedPhase
+  split <;> try omega
+  split <;> try omega
+  split <;> try omega
+  split <;> omega
+
+private theorem paddedAtTake (n : Nat) : releaseSampleIndex (releaseTakenIndex n) = n := by
+  let q := n / 5
+  let j := n % 5
+  have phase := relevantPhase n
+  have bound : phaseTaken j < 16 := by
+    rcases phase with h | h | h | h | h <;> simp [j, h, phaseTaken]
+  have same : paddedPhase (phaseTaken j) = j := by
+    rcases phase with h | h | h | h | h <;> simp [j, h, phaseTaken, paddedPhase]
+  change 5 * ((16 * q + phaseTaken j) / 16) + paddedPhase ((16 * q + phaseTaken j) % 16) = n
+  have dv : (16 * q + phaseTaken j) / 16 = q := by omega
+  have md : (16 * q + phaseTaken j) % 16 = phaseTaken j := by omega
+  rw [dv, md, same]
+  dsimp [q, j]
+  omega
+
+private theorem paddedAdvance (n : Nat) :
+    releaseSampleIndex (n + 1) = releaseSampleIndex n + if n = releaseTakenIndex (releaseSampleIndex n) then 1 else 0 := by
+  have splitPhase :
+      n % 16 = 0 ∨ (0 < n % 16 ∧ n % 16 < 10) ∨ n % 16 = 10 ∨ n % 16 = 11 ∨ n % 16 = 12 ∨
+      n % 16 = 13 ∨ n % 16 = 14 ∨ n % 16 = 15 := by omega
+  have dv := paddedDiv n
+  have md := paddedMod n
+  unfold releaseTakenIndex
+  rw [dv, md]
+  have wrap : (n + 1) / 16 = n / 16 + (if n % 16 = 15 then 1 else 0) := by split <;> omega
+  have next : (n + 1) % 16 = (n % 16 + 1) % 16 := by omega
+  simp only [releaseSampleIndex, wrap, next]
+  rcases splitPhase with h | h | h | h | h | h | h | h
+  · simp [h, paddedPhase, phaseTaken]; split <;> omega
+  · have advance : (n % 16 + 1) % 16 = n % 16 + 1 := by omega
+    have nonzero : n % 16 ≠ 0 := by omega
+    have nextNonzero : n % 16 + 1 ≠ 0 := by omega
+    have within : n % 16 ≤ 10 := by omega
+    have nextWithin : n % 16 + 1 ≤ 10 := by omega
+    have noWrap : n % 16 ≠ 15 := by omega
+    simp [advance, paddedPhase, phaseTaken, nonzero, nextNonzero, within, nextWithin, noWrap]
+    split <;> omega
+  all_goals simp [h, paddedPhase, phaseTaken] <;> split <;> omega
+
+private theorem repeatedQuietUnattached (merge : OpaqueMerge.State) (n : Nat) :
+    ((repeatedRun merge).state n).native.pendingInput = none ∧ ((repeatedRun merge).state n).modeIssue = none := by
+  apply everyRoundPhase merge n (P := fun s => s.native.pendingInput = none ∧ s.modeIssue = none)
+  intro q phase below
+  have frame := repeatsFrame merge q
+  have later := elapsedFrame frame
+  rcases (show phase = 0 ∨ phase = 1 ∨ phase = 2 ∨ phase = 3 ∨ phase = 4 by omega) with
+    rfl | rfl | rfl | rfl | rfl
+  · exact ⟨frame.unbuffered, frame.unattached⟩
+  · exact ⟨later.unbuffered, later.unattached⟩
+  · exact ⟨later.unbuffered, later.unattached⟩
+  · simp [roundState, ended, queueNext, NativeState.recordReleaseEnd, later.active, later.unbuffered, later.unattached]
+  · simp [roundState, gapAfter, ended, queueNext, capture, NativeState.captureFleet, NativeState.afterFleet,
+      NativeState.recordReleaseEnd, setRelease, later.active, later.unbuffered, later.unattached]
+
+private noncomputable def paddedRepeatedRun (merge : OpaqueMerge.State) : Runner skipsDrain where
+  state n := (repeatedRun merge).state (releaseSampleIndex n)
+  event n := if n = releaseTakenIndex (releaseSampleIndex n) then (repeatedRun merge).event (releaseSampleIndex n)
+    else .fleet ReleaseSample.releaseSample
+  owner _ := .daemon
+  sender _ := settledGrantMail
+  senderEvent _ := none
+  valid n := by
+    have advance := paddedAdvance n
+    simp only [Nat.not_lt_zero, ite_false]
+    split
+    · rename_i selected
+      rw [if_pos selected] at advance
+      simp only [advance, Nat.not_lt_zero, ite_false]
+      simpa only [repeatedRun, Nat.not_lt_zero, ite_false] using (repeatedRun merge).valid (releaseSampleIndex n)
+    · rename_i waiting
+      rw [if_neg waiting, Nat.add_zero] at advance
+      rw [advance]
+      let k := releaseSampleIndex n
+      have safe := repeatedQuietUnattached merge k
+      have ungapped : ((repeatedRun merge).state k).gap = none :=
+        congrArg (fun x => x.2.1) (roundTransport merge k)
+      exact localEdge (ReleaseSample.releaseSampleStep rfl ungapped safe.2 safe.1) safe.1
+
+private theorem paddedLast (n : Nat) : n ≤ releaseTakenIndex (releaseSampleIndex n) := by
+  unfold releaseTakenIndex
+  rw [paddedDiv, paddedMod]
+  unfold paddedPhase
+  split <;> try (simp only [phaseTaken]; omega)
+  split <;> try (simp only [phaseTaken]; omega)
+  split <;> try (simp only [phaseTaken]; omega)
+  split <;> (simp only [phaseTaken]; omega)
+
+private def mutantSampling (merge : OpaqueMerge.State) :
+    ReleaseSampling.Padding (repeatedRun merge) (paddedRepeatedRun merge) where
+  sample := releaseSampleIndex
+  takeAt := releaseTakenIndex
+  first := rfl
+  order i j later := by
+    induction j with
+    | zero => have same : i = 0 := by omega; subst i; exact Nat.le_refl _
+    | succ j ih =>
+      by_cases equal : i = j + 1
+      · rw [equal]
+      · exact Nat.le_trans (ih (by omega)) (by rw [paddedAdvance]; omega)
+  last := paddedLast
+  atTake := paddedAtTake
+  state _ := rfl
+  sender _ := rfl
+  policy n := by simp only [Runner.policy, paddedRepeatedRun, repeatedRun, Nat.not_lt_zero, ite_false]
+  owner _ := rfl
+  event n := by simp only [paddedRepeatedRun, paddedAtTake, ite_true]
+  wire _ := rfl
+
+private theorem paddedRepeatedTemporal (merge : OpaqueMerge.State) : Temporal (paddedRepeatedRun merge) :=
+  (mutantSampling merge).temporal (repeatedSuffixTemporal merge)
+
+#print axioms paddedRepeatedTemporal
 
 end Engine.V7.Contracts.Proofs.R12a2
