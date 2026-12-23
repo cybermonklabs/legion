@@ -1,16 +1,5 @@
 package main
 
-// legion_fence_e2e_test.go holds the Legion fence and role-holder revisions to the served binary
-// (TestTheServedFenceRefusesADeposedDaemonsWrites and TestTheServedRoleHolderSetIsRevised). Each
-// test starts envoy-dispatch as
-// cmdtest.Build makes it (startDispatchProcessWith) on a Postgres database of its own, with the
-// secrets broker's introspection stood in by ciphertokentest's stub, which answers each project's
-// daemon token as the broker mints one (session legion-daemon:<project>, the scope legion-status,
-// the project scope named with that one project), and with each daemon request signed by the key
-// that token is bound to (ciphertokentest.NewCaller), as the daemon's client signs it.
-// internal/dispatch/api's tests hold the same rules to the handler in process; these hold them to
-// the binary, its settings, its own pool, its file store and its /metrics.
-
 import (
 	"context"
 	"encoding/json"
@@ -39,44 +28,22 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-// The fixture projects: servedFenceA, whose daemon writes; servedFenceB, a project whose issue
-// that daemon writes too; servedFenceC, a project with no fence.
 const (
 	servedFenceA = "FENCEA"
 	servedFenceB = "FENCEB"
 	servedFenceC = "FENCEC"
 )
 
-// servedFenceOrigin is the origin the served process names as its own (DISPATCH_SERVER_URL), which
-// each proof names in its htu: with one origin the verifier checks a proof against it whatever
-// address the request reached (ciphertoken's atOrigin), so the test reaches the process at its
-// loopback port.
 const servedFenceOrigin = "http://dispatch.fence.example"
 
-// servedFenceBucket is the bucket the process stores uploads in (DISPATCH_FILE_STORE_BUCKET), the
-// fake S3 of filestest.ServeS3.
 const servedFenceBucket = "example-fence-files"
 
-// servedFenceWriteTables is every table the daemon writes of TestTheServedFenceRefusesADeposedDaemonsWrites
-// store their own rows in, as a diff of every table of the database around each of them at
-// FENCEA/2 reads: the issue and its events, the role-holder set by role and by session with its
-// revision and its project's mark, the project's gated steps, a document and its versions with what its settlement
-// owes and records, a message and its blocks, an Idempotency-Key's row, and the fence itself. It
-// leaves out the indexes and cursors the process's background passes keep (search_*, the
-// document blocks and their search, text_trees, the node and tuple store, embeddings,
-// issue_facts_cursor, event_horizon), which follow what committed before a request and so move
-// between two reads of a refused one; each is derived from a row this list holds. dpop_proofs,
-// where each request's spent proof is recorded before any refusal, is the caller's own
-// bookkeeping and not the write's.
 var servedFenceWriteTables = []string{
 	"artifact_versions", "artifacts", "doc_pending_authors", "doc_settlements_pending", "document_edit_notices",
 	"events", "issue_role_holder_revisions", "issue_role_holders", "issue_role_session_holders", "issues", "legion_fences", "message_block_state",
 	"message_blocks", "messages", "project_role_holder_marks", "projects", "request_keys",
 }
 
-// servedFence is one envoy-dispatch the fence's served tests drive: its database, the stub broker
-// that answers each project's daemon token, the key every daemon token is bound to, and the fake
-// bucket its uploads go to (nil for a process with no file store).
 type servedFence struct {
 	process  *dispatchProcess
 	database *store.Store
@@ -85,8 +52,6 @@ type servedFence struct {
 	bucket   *filestest.S3
 }
 
-// newServedFence is a servedFence on database with no process yet: a stub broker that answers the
-// daemon token of each fixture project (servedDaemonToken), each bound to one key of the daemon's.
 func newServedFence(t *testing.T, database *store.Store) *servedFence {
 	t.Helper()
 	served := &servedFence{database: database, broker: ciphertokentest.NewStubBroker(t), daemon: ciphertokentest.NewCaller(t)}
@@ -96,9 +61,6 @@ func newServedFence(t *testing.T, database *store.Store) *servedFence {
 	return served
 }
 
-// settings are what a process of this build takes to judge the daemon's broker tokens as
-// production does: its own origin, which each proof names, the stub broker with an account token
-// of Dispatch's own.
 func (s *servedFence) settings(t *testing.T) map[string]string {
 	t.Helper()
 	return map[string]string{
@@ -108,11 +70,6 @@ func (s *servedFence) settings(t *testing.T) map[string]string {
 	}
 }
 
-// startServedFence starts envoy-dispatch on a database of its own with the settings of a
-// servedFence and a settle delay of an hour, so a document settles only when a write settles it.
-// With bucket it stores uploads in that fake S3: the process's environment is built from a map
-// (startDispatchProcessWith), so each AWS variable filestest.PointSDKAt set in the test's own
-// environment is passed in it.
 func startServedFence(t *testing.T, bucket *filestest.S3) *servedFence {
 	t.Helper()
 	served := newServedFence(t, storetest.Open(t))
@@ -136,12 +93,8 @@ func startServedFence(t *testing.T, bucket *filestest.S3) *servedFence {
 	return served
 }
 
-// servedDaemonToken is the token the stub broker answers as project's daemon's own.
 func servedDaemonToken(project string) string { return "the-served-daemon-token-of-" + project }
 
-// servedDaemonAnswer is the broker's answer for project's daemon's own token bound to jkt, as the
-// broker mints it for the daemon's account entry: the fixed session legion-daemon:<project>, the
-// entry's person, the project scope named with project alone, and the scope legion-status alone.
 func servedDaemonAnswer(jkt, project string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active: true, Session: ciphertoken.LegionDaemonSessionPrefix + project, Person: dispatchTestLogin,
@@ -150,13 +103,10 @@ func servedDaemonAnswer(jkt, project string) ciphertoken.Introspection {
 	}
 }
 
-// servedDaemonActor is the actor project's daemon names in a body, as its client names it.
 func servedDaemonActor(project string) map[string]string {
 	return map[string]string{"kind": "session", "id": ciphertoken.LegionDaemonSessionPrefix + project}
 }
 
-// daemonWrite sends method path with body as project's daemon: its own broker token with a fresh
-// proof of its key, Legion-Epoch epoch where epoch is not empty, and header's other fields.
 func (s *servedFence) daemonWrite(t *testing.T, project, method, path, epoch string, header http.Header, body string) httpAnswer {
 	t.Helper()
 	signed := s.daemon.Signed(t, method, servedFenceOrigin+path, servedDaemonToken(project))
@@ -172,8 +122,6 @@ func (s *servedFence) daemonWrite(t *testing.T, project, method, path, epoch str
 	return s.process.send(t, method, path, body, sent)
 }
 
-// raise raises project's fence to epoch at /api/v1 as project's daemon and fails unless it
-// answers 200 with that fence.
 func (s *servedFence) raise(t *testing.T, project string, epoch int64) {
 	t.Helper()
 	answer := s.daemonWrite(t, project, http.MethodPut, "/api/v1/projects/"+project+"/legion/fence", "", nil, encodedBody(t, map[string]any{"epoch": epoch}))
@@ -186,8 +134,6 @@ func (s *servedFence) raise(t *testing.T, project string, epoch int64) {
 	}
 }
 
-// fenceChecks is each series of envoy_dispatch_legion_fence_checks_total on the process's own
-// /metrics, by "<check>/<outcome>"; a series no check has reached is absent, which reads as 0.
 func (s *servedFence) fenceChecks(t *testing.T) map[string]int64 {
 	t.Helper()
 	const metric = "envoy_dispatch_legion_fence_checks_total"
@@ -216,10 +162,6 @@ func (s *servedFence) fenceChecks(t *testing.T) map[string]int64 {
 	return counts
 }
 
-// requireChecksMoved fails unless each series of the checks counter moved from before by moved,
-// and every other series by nothing: check="request" by one for the request under
-// its outcome, and check="transaction" by one for each transaction of a passed daemon write that
-// wrote.
 func (s *servedFence) requireChecksMoved(t *testing.T, what string, before, moved map[string]int64) {
 	t.Helper()
 	after := s.fenceChecks(t)
@@ -234,8 +176,6 @@ func (s *servedFence) requireChecksMoved(t *testing.T, what string, before, move
 	}
 }
 
-// fingerprint hashes every row of each table of servedFenceWriteTables, in one statement, so a test
-// can tell a request stored nothing: no row inserted, updated or deleted.
 func (s *servedFence) fingerprint(t *testing.T) map[string]string {
 	t.Helper()
 	digests := make([]string, 0, len(servedFenceWriteTables))
@@ -262,8 +202,6 @@ func (s *servedFence) fingerprint(t *testing.T) map[string]string {
 	return fingerprint
 }
 
-// requireNothingStored fails for each table whose rows differ from before, and for each object the
-// bucket was asked to store since its requests numbered puts.
 func (s *servedFence) requireNothingStored(t *testing.T, what string, before map[string]string, puts int) {
 	t.Helper()
 	after := s.fingerprint(t)
@@ -281,7 +219,6 @@ func (s *servedFence) requireNothingStored(t *testing.T, what string, before map
 	}
 }
 
-// bucketRequests is how many requests the bucket has answered, 0 for a process with none.
 func (s *servedFence) bucketRequests() int {
 	if s.bucket == nil {
 		return 0
@@ -289,7 +226,6 @@ func (s *servedFence) bucketRequests() int {
 	return len(s.bucket.Requests())
 }
 
-// issueStatus is the stored status of issue.
 func (s *servedFence) issueStatus(t *testing.T, issue string) string {
 	t.Helper()
 	var status string
@@ -299,7 +235,6 @@ func (s *servedFence) issueStatus(t *testing.T, issue string) string {
 	return status
 }
 
-// count answers query, a count(*) of args.
 func (s *servedFence) count(t *testing.T, query string, args ...any) int {
 	t.Helper()
 	var n int
@@ -309,9 +244,6 @@ func (s *servedFence) count(t *testing.T, query string, args ...any) int {
 	return n
 }
 
-// servedFenceRefusal is one Legion-Epoch a write of FENCEA's daemon is refused at once FENCEA's
-// fence stands at 2: its value ("" sends no header), the answer, and the outcome the request check
-// counts it under.
 type servedFenceRefusal struct {
 	epoch   string
 	status  int
@@ -319,9 +251,6 @@ type servedFenceRefusal struct {
 	outcome string
 }
 
-// servedFenceRefusals are the refused Legion-Epoch cases: an epoch below the fence and no header,
-// STALE_EPOCH; an epoch above it, EPOCH_NOT_RAISED; and another project's epoch, 0, a sign, no
-// number and no slash, EPOCH_INPUT.
 var servedFenceRefusals = []servedFenceRefusal{
 	{servedFenceA + "/1", http.StatusConflict, contracts.StaleEpochCode, "stale_epoch"},
 	{"", http.StatusConflict, contracts.StaleEpochCode, "stale_epoch"},
@@ -333,7 +262,6 @@ var servedFenceRefusals = []servedFenceRefusal{
 	{servedFenceA + "2", http.StatusBadRequest, apicode.EpochInput.Name(), "epoch_input"},
 }
 
-// describeEpoch is a Legion-Epoch as a failure names it.
 func describeEpoch(epoch string) string {
 	if epoch == "" {
 		return "no " + contracts.LegionEpochHeader
@@ -341,23 +269,13 @@ func describeEpoch(epoch string) string {
 	return contracts.LegionEpochHeader + " " + epoch
 }
 
-// servedDaemonWrite is one write of FENCEA's daemon that TestTheServedFenceRefusesADeposedDaemonsWrites
-// sends at each refusal of servedFenceRefusals and then at FENCEA/2.
 type servedDaemonWrite struct {
-	name string
-	// send sends the write at Legion-Epoch epoch, "" for none.
-	send func(t *testing.T, epoch string) httpAnswer
-	// status is the answer of the write at FENCEA/2, as the route answers it today.
-	status int
-	// transactions is how many transactions that write commits that wrote, each checked again
-	// before its COMMIT and counted check="transaction" outcome="passed".
+	name         string
+	send         func(t *testing.T, epoch string) httpAnswer
+	status       int
 	transactions int64
-	// unstored fails unless what the write stores is still absent, after a refusal named what;
-	// the fingerprint holds every other row.
-	unstored func(t *testing.T, what string)
-	// stored fails unless the write at FENCEA/2 stored what it writes, so the refusals' checks are
-	// of a write that would store something.
-	stored func(t *testing.T, answer httpAnswer)
+	unstored     func(t *testing.T, what string)
+	stored       func(t *testing.T, answer httpAnswer)
 }
 
 // TestTheServedFenceRefusesADeposedDaemonsWrites tests the served binary's fence enforcement:
@@ -389,9 +307,6 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 		process.createProject(t, project, "The fence's project "+project)
 	}
 	daemonIssue, _ := process.createIssueIn(t, servedFenceA, "Written by a deposed daemon", "The work.\n")
-	// The close's issue's spec holds a person's live edit that only a settlement versions, and
-	// under the hour's delay only a write settles it: the close is that write, so a refused close
-	// that settled would leave a new version of it.
 	closeIssue, closeSpec := process.createIssueIn(t, servedFenceA, "Closed by a deposed daemon", "before")
 	editor := process.openEditor(t, closeSpec, "before\n")
 	waitForSettlementOwed(t, served.database, closeSpec, true)
@@ -698,8 +613,6 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 				}
 				return served.daemonWrite(t, servedFenceA, http.MethodPut, path, "", nil, encodedBody(t, body))
 			}
-			// stores sends the PUT, requires that it stored holders, and answers the revision it
-			// answered, which must be the one a read of the set gives.
 			stores := func(t *testing.T, what string, holders []map[string]string, expected ...int64) int64 {
 				t.Helper()
 				revision, pairs := decode(t, what, put(t, holders, expected...))
@@ -757,8 +670,6 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 				}
 			}
 
-			// Both PUTs wait on the issue's owner lock, which the test holds, so each reads the set
-			// only once the lock is let go, one after the other.
 			holder := lockIssue(t, served.database, issue)
 			sets := [][]map[string]string{third, first}
 			answers := make([]httpAnswer, len(sets))
@@ -797,8 +708,6 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 					stored, revision, pairs, sets[kept])
 			}
 
-			// The publication of the build before this one, which knows no revision: a statement that
-			// changes a pair.
 			if _, err := served.database.Pool.Exec(context.Background(),
 				`update issue_role_holders set session = 'ses-changed-by-an-earlier-build' where issue_key = $1 and role = $2`, issue, pairs[0]["role"]); err != nil {
 				t.Fatalf("change a pair of %s by a statement: %v", issue, err)
@@ -832,7 +741,6 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 			}
 			return set
 		}
-		// perRole reads the per-role set: its revision and its pairs, each "role=session".
 		perRole := func(t *testing.T) (int64, []string) {
 			t.Helper()
 			set := get(t, setPath)
@@ -861,8 +769,6 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 			t.Fatalf("after the per-role PUT the set reads revision %d with %v, want one above 0 with %v", start, pairs, want)
 		}
 
-		// A second session of the tester's role whose claim does not work the step, and claims on the
-		// two holders the per-role set names: the set by session changes, its fold does not.
 		kept := []holder{
 			{Role: "implementer", Session: "ses-implementer-1", Claim: claim("implementer"), WorksStep: true},
 			{Role: "tester", Session: "ses-tester-1", Claim: claim("tester"), WorksStep: true},
@@ -876,7 +782,6 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 			t.Errorf("after the by-session PUT that keeps the per-role pairs, the set reads revision %d with %v, want %d with the same pairs", revision, pairs, start)
 		}
 
-		// The tester's step moves to the second session: the per-role pair of the tester changes.
 		moved := []holder{
 			{Role: "implementer", Session: "ses-implementer-1", Claim: claim("implementer"), WorksStep: true},
 			{Role: "tester", Session: "ses-tester-1"},
@@ -889,7 +794,6 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 	})
 }
 
-// sortedRoleHolders is holders sorted by role, as the comparisons read a set.
 func sortedRoleHolders(holders []map[string]string) []map[string]string {
 	return slices.SortedFunc(slices.Values(holders), func(a, b map[string]string) int { return strings.Compare(a["role"], b["role"]) })
 }

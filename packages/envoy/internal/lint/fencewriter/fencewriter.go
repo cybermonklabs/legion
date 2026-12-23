@@ -1,24 +1,6 @@
-// Package fencewriter holds the rule that only legion.RaiseFence writes a row of legion_fences:
-// only its file, internal/dispatch/legion/fence.go (Writer), inserts, merges, copies, updates,
-// deletes or truncates the table or names it in a pgx.Identifier, and it holds one write of it,
-// the raise's insert (its on conflict arm moves an existing fence).
-//
-// The fence's guarantee rests on it: RaiseFence takes the fence's gate exclusively, so it waits
-// for every daemon write's transaction that passed its check under an older epoch, and it refuses
-// beside a server process of a build that does not check the fence. A write of the table anywhere
-// else would move a fence past both, and a deposed daemon's write in flight could commit after
-// the new leader saw its raise return.
-//
-// The rule reads each statement as package sqltext folds it, in every non-test file of the module.
-// It matches a write of the table, by the verb forms fenceWrite lists, then the table bare,
-// qualified by schema public or quoted (sqltext.TablePattern); and each pgx.Identifier composite
-// literal whose element is the string literal "legion_fences" (fenceTableIdentifiers), which a
-// CopyFrom takes. Any other spelling is beyond it, such as a table name built at run time, an SQL
-// comment between the verb and the table, a quoted name right after the verb with no space, a
-// schema name written apart from the table, a database-qualified name, a U&"..." name, the table
-// after a truncate list's entry that is not a plain name (truncate "audit log", legion_fences), or
-// an Identifier element that is a constant. A test writes the fence directly on purpose, to seed a
-// state, so test files are outside it, as are the migrations, which no Go analyzer reads.
+// Package fencewriter holds the rule that only legion.RaiseFence writes a row of legion_fences,
+// since a write anywhere else could move a fence past the raise's wait for the transactions of an
+// older epoch and past its refusal beside a build that does not check the fence.
 package fencewriter
 
 import (
@@ -55,18 +37,11 @@ const (
 
 var fenceTable = sqltext.TablePattern("legion_fences")
 
-// fenceWrite matches a write of the table: `insert into` or `copy`; `merge into`, `update` or
-// `delete from`, each with an optional `only`; or `truncate`, with an optional `table`, then the
-// names of its list before the table, each with an optional `only` and `*`, separated by commas,
-// and the table's own optional `only`. Its words are apart by \s+ so this source folds to no write
-// of its own.
 var fenceWrite = regexp.MustCompile(`(?i)\b(?:(?:insert\s+into|merge\s+into(?:\s+only)?|copy|update(?:\s+only)?|delete\s+from(?:\s+only)?)\s+` + fenceTable +
 	`|truncate\s+(?:table\s+)?(?:(?:only\s+)?[\w."]+(?:\s*\*)?\s*,\s*)*(?:only\s+)?` + fenceTable + `)`)
 
 func run(pass *analysis.Pass) (any, error) {
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
-	// writes is each write of the table the writer's file holds, by its text: the fold reads a
-	// constant's statement at its declaration and again at each name of it.
 	writes := map[string]bool{}
 	var writer *ast.File
 	for _, file := range folded.Files {
@@ -81,9 +56,6 @@ func run(pass *analysis.Pass) (any, error) {
 		if isWriter {
 			writer = file.Syntax
 		}
-		// names is whether a statement of the file holds the table's name: every write the
-		// pattern matches does, and so does each element of a pgx.Identifier, a statement of its
-		// own.
 		names := false
 		for _, statement := range file.Statements() {
 			if !strings.Contains(strings.ToLower(statement.Text), "legion_fences") {
@@ -120,13 +92,9 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// raiseThroughRaiseFence is what a write outside Writer does instead.
 const raiseThroughRaiseFence = "Raise a fence through legion.RaiseFence instead. It waits on the fence's gate for every transaction of an older epoch " +
 	"and refuses beside a process that does not check the fence, and a write anywhere else moves the fence past both"
 
-// fenceTableIdentifiers is every pgx.Identifier literal in file that names legion_fences, which
-// pgx's CopyFrom writes rows into: a composite literal of a type named Identifier of a package,
-// one of whose elements is the string literal legion_fences.
 func fenceTableIdentifiers(file *ast.File) []*ast.CompositeLit {
 	var literals []*ast.CompositeLit
 	ast.Inspect(file, func(node ast.Node) bool {

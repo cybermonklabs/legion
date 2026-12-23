@@ -27,8 +27,6 @@ func TestV2Refusals(t *testing.T) {
 	})
 
 	t.Run("a raise of a missing project's fence is 403 to every caller", func(t *testing.T) {
-		// With no private project, the daemon's project scope and the raise's caller check
-		// refuse a missing project before a handler could answer its absence with 404.
 		const missing = "NOPE"
 		route := tour.requireMounted(t, http.MethodPut, "/projects/{key}/legion/fence")
 		person := tourRequest{Path: map[string]string{"key": missing}, Body: map[string]any{"epoch": 1}, As: tourPerson("alice")}

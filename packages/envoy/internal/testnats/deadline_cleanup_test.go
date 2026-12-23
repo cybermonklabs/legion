@@ -16,7 +16,7 @@ type shutdownLogger struct {
 
 func (l *shutdownLogger) Noticef(string, ...any) { <-l.released }
 
-//nolint:paralleltest // it sets environment variables of the whole process (t.Setenv at deadline_test.go:33, in outerDeadlineSoon).
+//nolint:paralleltest // it sets environment variables of the whole process (t.Setenv in outerDeadlineSoon, deadline_test.go).
 func TestSharedServerCleanupCanFinishAfterOrdinaryWaitsGiveUp(t *testing.T) {
 	server, _ := Start(t)
 	srv := server.natsServer()
@@ -25,8 +25,6 @@ func TestSharedServerCleanupCanFinishAfterOrdinaryWaitsGiveUp(t *testing.T) {
 	held := &sharedTB{TB: test, report: &report}
 	released := make(chan struct{})
 	srv.SetLogger(&shutdownLogger{released: released}, false, false)
-	// The shutdown stays unfinished past the ordinary give-up, the margin before the outer
-	// deadline, so a stop bounded by that give-up reports it.
 	release := time.AfterFunc(time.Until(outer)/2, func() { close(released) })
 	defer release.Stop()
 	held.Cleanup(func() { server.cleanup(held) })
@@ -38,7 +36,7 @@ func TestSharedServerCleanupCanFinishAfterOrdinaryWaitsGiveUp(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (t.Setenv at deadline_test.go:33, in outerDeadlineSoon).
+//nolint:paralleltest // it sets environment variables of the whole process (t.Setenv in outerDeadlineSoon, deadline_test.go).
 func TestSharedServerCleanupStillStopsAtTheRealDeadline(t *testing.T) {
 	server, _ := Start(t)
 	srv := server.natsServer()

@@ -117,6 +117,14 @@ The three share one module, which pins their dependency versions, and one image;
   Each claim carries a holder epoch that only a change of holder raises and that never goes down or repeats for its role; Envoy carries it so that Dispatch and the daemon can check a former holder's effects against it, and each listed Envoy route refuses an older stated epoch as `superseded`.
   An answer carries a claim's epoch only where it names that claim's holder, so an edge listener tells no epoch of a holder it hides.
 
+- A Legion daemon's write whose epoch is below its project's fence, or that names none once the fence is above 0, is refused before any effect.
+  Each transaction of a daemon write in which it wrote checks the fence again before it commits.
+  A raise of a project's fence returns only after each transaction of that project of an older epoch that passed the check has committed or rolled back.
+  No option that a bookkeeping transaction of a daemon write takes removes the check.
+  The check rests on READ COMMITTED, so a change that moves a daemon write to another isolation level changes the fence's step first.
+  No raise passes beside a live process of a server build without the fence, and a trigger of the database refuses such a build's registration while a fence is above 0.
+  A pruned process of an earlier build whose registry connection alone failed still commits unfenced writes until it stops.
+
 - A session's state comes from its last registration alone.
   An `unresponsive` session keeps its claims, and messages wait for it.
 

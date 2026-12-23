@@ -1,9 +1,6 @@
-// Package daemonclient reads the write calls of the Legion daemon's Dispatch client from its
-// source, for api's tests: TestEachWriteOfTheDaemonsClientIsOnAWalkedRoute holds the route each
-// calls to the walk of the code rule fencewrite, and TestARaiseRefusesEachDaemonRouteBeforeItCommits
-// sends a write to each route they call. The client is the source of another module, which no
-// compile of this module takes as input, so no code rule can read it, and the tests read it from
-// disk.
+// Package daemonclient reads the write calls of the Legion daemon's Dispatch client from its source
+// on disk, for api's tests, since the client is another module's source, which no compile of this
+// module takes as input.
 package daemonclient
 
 import (
@@ -25,14 +22,8 @@ import (
 // of its non-test files.
 const Dir = "packages/daemon/internal/dispatch"
 
-// clientTransports are the *HTTPClient methods through which the daemon's client sends a request,
-// whose bodies forward their callers' method and path, each with the index of its method argument,
-// which its path follows: requestThrough and callThrough take the *http.Client they send through
-// before the method.
 var clientTransports = map[string]int{"request": 1, "requestKeyed": 1, "call": 1, "callKeyed": 1, "requestThrough": 2, "callThrough": 2}
 
-// wildcard is one wildcard of a mux pattern: a route the client's paths name is matched with each
-// written `{}`.
 var wildcard = regexp.MustCompile(`\{[^}]*\}`)
 
 // Call is one write call of the Legion daemon's client: the file of Dir that makes it,
@@ -78,8 +69,6 @@ func Shape(method, pattern string) string {
 // RoundTrip method to hand on the request it is handed unchanged.
 func Read(root string) ([]Call, []string, error) {
 	dir := filepath.Join(root, filepath.FromSlash(Dir))
-	// WalkDir takes a directory given through a symbolic link for a file, so the walk starts where
-	// the link leads.
 	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
 		dir = resolved
 	}
@@ -99,8 +88,6 @@ func Read(root string) ([]Call, []string, error) {
 		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			return nil
 		}
-		// Object resolution ties a path held in a local variable to the statement that declares
-		// it (pathExpression).
 		file, err := parser.ParseFile(fset, path, nil, 0)
 		if err != nil {
 			return err
@@ -132,20 +119,14 @@ func Read(root string) ([]Call, []string, error) {
 	return calls, problems, nil
 }
 
-// clientFile is one parsed file of Read: source names it relative to the repository root,
-// and pkg is its directory relative to Dir, "." for the client's own package.
 type clientFile struct {
 	source string
 	pkg    string
 	file   *ast.File
 }
 
-// clientType is the type whose methods clientTransports names, in Dir's own package.
 const clientType = "HTTPClient"
 
-// pathHelpers is each function of one package of the client's directory, by name, whose body is
-// one return statement of one value: a call of one as a transport call's path stands for that
-// value, its parameters as operands, as outagePath builds a route's path from its project.
 func pathHelpers(files []*ast.File) map[string]ast.Expr {
 	helpers := map[string]ast.Expr{}
 	for _, file := range files {
@@ -162,15 +143,11 @@ func pathHelpers(files []*ast.File) map[string]ast.Expr {
 	return helpers
 }
 
-// readClientFile is Read's reading of one parsed file, whose calls and problems it appends.
 func readClientFile(fset *token.FileSet, read clientFile, helpers map[string]ast.Expr, calls []Call, problems []string) ([]Call, []string) {
 	file, source := read.file, read.source
 	at := func(node ast.Node) string {
 		return fmt.Sprintf("%s:%d", source, fset.Position(node.Pos()).Line)
 	}
-	// httpNames are the names file imports net/http under. A name it does not import there is no
-	// package of net/http in file, though another file of its package may declare a variable of
-	// that name: http.Do there is a method, which sends reads by its name alone.
 	httpNames := map[string]bool{}
 	for _, spec := range file.Imports {
 		if path, _ := strconv.Unquote(spec.Path.Value); path != "net/http" {
@@ -195,9 +172,6 @@ func readClientFile(fset *token.FileSet, read clientFile, helpers map[string]ast
 		return true
 	})
 	for _, declaration := range file.Decls {
-		// transport is whether declaration is the body of one of the client's transports, which
-		// forwards its callers' method and path and may send; roundTrip is whether it is a method
-		// named RoundTrip, as a RoundTripper's is, whose RoundTrip calls hand on a request.
 		transport, roundTrip := false, false
 		if function, ok := declaration.(*ast.FuncDecl); ok && function.Recv != nil {
 			_, named := clientTransports[function.Name.Name]
@@ -239,8 +213,6 @@ func readClientFile(fset *token.FileSet, read clientFile, helpers map[string]ast
 	return calls, problems
 }
 
-// receiverName is the name of the type function is a method of, its pointer dropped, or its
-// receiver as written where that is no plain type name.
 func receiverName(function *ast.FuncDecl) string {
 	receiver := function.Recv.List[0].Type
 	if star, ok := receiver.(*ast.StarExpr); ok {
@@ -249,9 +221,6 @@ func receiverName(function *ast.FuncDecl) string {
 	return types.ExprString(receiver)
 }
 
-// packageFunction is the name expression selects through an identifier named one of pkgNames that
-// the parser resolved to no declaration of its file, as it leaves a package's name, and false for
-// any other expression, a selector of a local variable of such a name among them.
 func packageFunction(expression ast.Expr, pkgNames map[string]bool) (string, bool) {
 	selector, ok := expression.(*ast.SelectorExpr)
 	if !ok {
@@ -264,15 +233,6 @@ func packageFunction(expression ast.Expr, pkgNames map[string]bool) (string, boo
 	return selector.Sel.Name, true
 }
 
-// sends is the name of the send that function names, where function is a call's function or a value
-// and httpNames the names its file imports net/http under: a function of net/http that builds or
-// sends a request (NewRequest, NewRequestWithContext, Get, Head, Post, PostForm), or a method that
-// sends one, on whatever receiver (Do, Post and PostForm of *http.Client, RoundTrip of an
-// http.RoundTripper). The reader reads no types, so a method of another type of one of those
-// names, sync.Once's Do among them, is taken for a send too: a false problem fails its caller's
-// test where a missed send would pass it. The methods Get and Head of *http.Client are left out:
-// they send no write, and a method named Get is as often a read of a header or a query, which the
-// reader could not tell from them.
 func sends(function ast.Expr, httpNames map[string]bool) (string, bool) {
 	if name, ok := packageFunction(function, httpNames); ok {
 		switch name {
@@ -292,9 +252,6 @@ func sends(function ast.Expr, httpNames map[string]bool) (string, bool) {
 	return "", false
 }
 
-// readTransportCall reads call where it is a call of a transport of the client, appending the write
-// it makes or the problem that keeps it from being read; httpNames are the names file imports
-// net/http under.
 func readTransportCall(fset *token.FileSet, file *ast.File, source string, helpers map[string]ast.Expr, httpNames map[string]bool, call *ast.CallExpr, calls []Call, problems []string) ([]Call, []string) {
 	selector, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok {
@@ -332,8 +289,6 @@ func readTransportCall(fset *token.FileSet, file *ast.File, source string, helpe
 	return append(calls, Call{File: source, Line: line, Transport: selector.Sel.Name, Method: method, Pattern: pattern}), problems
 }
 
-// methodName is the method an http.Method<X> selector names, net/http imported under one of
-// httpNames, upper-cased as net/http spells it, and false for any other expression.
 func methodName(expression ast.Expr, httpNames map[string]bool) (string, bool) {
 	name, ok := packageFunction(ast.Unparen(expression), httpNames)
 	if !ok || !strings.HasPrefix(name, "Method") {
@@ -342,10 +297,6 @@ func methodName(expression ast.Expr, httpNames map[string]bool) (string, bool) {
 	return strings.ToUpper(strings.TrimPrefix(name, "Method")), true
 }
 
-// pathExpression is the expression a path argument stands for: the argument itself, or, for a
-// local variable, the expression its one := declaration gives it. It is false for a variable
-// declared otherwise, or assigned again anywhere in file, whose value at the call the declaration
-// does not say.
 func pathExpression(file *ast.File, argument ast.Expr) (ast.Expr, bool) {
 	ident, ok := ast.Unparen(argument).(*ast.Ident)
 	if !ok {
@@ -380,9 +331,6 @@ func pathExpression(file *ast.File, argument ast.Expr) (ast.Expr, bool) {
 	return value, value != nil && !reassigned
 }
 
-// pathPattern is the pattern a path expression of the client builds: for a fmt.Sprintf call, its
-// sprintfPattern, and for any other expression its concatenationPattern; up to a query's ?. It is
-// false where either is, or for a pattern that does not start with /.
 func pathPattern(expression ast.Expr) (string, bool) {
 	built, ok, sprintf := sprintfPattern(expression)
 	if !sprintf {
@@ -392,8 +340,6 @@ func pathPattern(expression ast.Expr) (string, bool) {
 	return built, ok && strings.HasPrefix(built, "/")
 }
 
-// concatenationPattern is the pattern of a + chain: its string literals as written and each other
-// operand as one wildcard ({}). It is false for a chain whose first operand is no string literal.
 func concatenationPattern(expression ast.Expr) (string, bool) {
 	var operands []ast.Expr
 	var flatten func(ast.Expr)
@@ -425,19 +371,10 @@ func concatenationPattern(expression ast.Expr) (string, bool) {
 	return pattern.String(), true
 }
 
-// formatVerb is one verb of a fmt format, with flags and a width and precision written as numbers,
-// or the escaped %%. A % it does not match, as one that starts a * width or an [n] index, is left
-// in the format, and sprintfPattern refuses a format that keeps one.
 var formatVerb = regexp.MustCompile(`%%|%[-+# 0]*[0-9]*(?:\.[0-9]+)?[a-zA-Z]`)
 
-// fmtName is the one name sprintfPattern takes fmt under: a call of Sprintf through another name is
-// no fmt.Sprintf to it, so its path is refused.
 var fmtName = map[string]bool{"fmt": true}
 
-// sprintfPattern reads expression where it is a call of fmt.Sprintf (sprintf true): its literal
-// format with each verb written {} and %% written %, and ok false where the call has no format or
-// spreads its arguments (args...), the format is no string literal or holds a % that starts no
-// formatVerb, or its verbs are not one for each argument after it.
 func sprintfPattern(expression ast.Expr) (pattern string, ok, sprintf bool) {
 	call, isCall := ast.Unparen(expression).(*ast.CallExpr)
 	if !isCall {

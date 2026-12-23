@@ -227,8 +227,6 @@ func (run prebuilt) command(importPath, pattern string) []string {
 	return append(converter, "-t", "-p", importPath, run.binary, "-test.v=test2json", "-test.run", pattern, "-test.count=1")
 }
 
-// A rules_go binary otherwise inherits the enclosing test's reporting, selection and timeout,
-// and can change out of the scratch tree. Its XML wrapper would overwrite the enclosing report.
 var bazelTestVariables = []string{
 	"XML_OUTPUT_FILE", "GO_TEST_RUN_FROM_BAZEL", "TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "TEST_SHARD_STATUS_FILE",
 	"TESTBRIDGE_TEST_ONLY", "TESTBRIDGE_TEST_RUNNER_FAIL_FAST", "TEST_TIMEOUT",
@@ -361,8 +359,6 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	return row, nil
 }
 
-// A prebuilt binary skips go list, which loads the workspace's build list and so waits on Go's module
-// cache; the binary needs only the import path that labels its events.
 func prebuiltImportPath(mod string, test manifest.GoTest) (string, error) {
 	name := path.Join(filepath.ToSlash(test.Module), "go.mod")
 	data, err := manifest.ReadSource(filepath.Join(mod, "go.mod"))
@@ -380,7 +376,6 @@ func prebuiltImportPath(mod string, test manifest.GoTest) (string, error) {
 	return path.Join(module, filepath.ToSlash(test.Package)), nil
 }
 
-// goModulePath reads the module line as golang.org/x/mod/modfile.ModulePath does.
 func goModulePath(gomod string) string {
 	for line := range manifest.Lines(gomod) {
 		line, _, _ = strings.Cut(line, "//")

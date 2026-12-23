@@ -676,7 +676,6 @@ func beginFromAnotherSite(ctx context.Context, pool *Pool) (pgx.Tx, error) {
 	return pool.Begin(ctx)
 }
 
-// stepRefusal is a BeforeCommit step's own error, which a caller of Commit looks for by its type.
 type stepRefusal struct{ step string }
 
 func (r *stepRefusal) Error() string { return r.step + " refused the commit" }
@@ -719,13 +718,10 @@ func TestTheFenceStepRunsBeforeTheCommitMark(t *testing.T) {
 	}
 	tracked := poolguard.WithTransactionTracking(context.Background())
 	for n, row := range []struct {
-		name string
-		ctx  context.Context
-		// failed is a transaction whose last statement failed before its commit.
-		failed bool
-		ran    []string
-		// refusal is the step's error Commit answers through *RolledBackBeforeCommit, nil where the
-		// transaction commits; failed answers pgx's own rollback.
+		name    string
+		ctx     context.Context
+		failed  bool
+		ran     []string
 		refusal error
 	}{
 		{name: "both steps", ctx: both(context.Background(), nil, nil), ran: []string{"fence", "mark"}},
@@ -757,7 +753,6 @@ func TestTheFenceStepRunsBeforeTheCommitMark(t *testing.T) {
 				t.Fatalf("begin: %v", err)
 			}
 			defer func() { _ = tx.Rollback(context.Background()) }()
-			// The lock the transaction holds until it ends, which the refusal's call reads as taken.
 			lock := int64(0x5345414d0000 + n)
 			if _, err := tx.Exec(row.ctx, `select pg_advisory_xact_lock($1)`, lock); err != nil {
 				t.Fatalf("take the transaction's lock: %v", err)
@@ -774,8 +769,6 @@ func TestTheFenceStepRunsBeforeTheCommitMark(t *testing.T) {
 			var lockFree bool
 			err = tx.Commit(WithStepRefused(row.ctx, func(refusal error) {
 				handed = append(handed, refusal)
-				// A session of its own: the transaction's lock is still taken while it has not
-				// rolled back.
 				if err := database.Pool.QueryRow(context.Background(), `select pg_try_advisory_xact_lock($1)`, lock).Scan(&lockFree); err != nil {
 					t.Errorf("read the transaction's lock from another session: %v", err)
 				}

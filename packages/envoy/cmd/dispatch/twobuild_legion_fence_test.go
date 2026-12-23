@@ -2,20 +2,6 @@
 
 package main
 
-// The Legion fence beside an earlier build (cmd/dispatch/README.md, "Two builds at once"). Each
-// process of this tree registers its fence protocol, 1 (processes.FenceProtocol), in its row of
-// server_process_fence_protocols, and a process of a build before the fence writes no row there,
-// which reads as 0. A raise of a fence to a higher epoch answers 503 FENCE_NOT_CHECKED while any
-// server_processes row has no fence row at 1, and the trigger
-// server_processes_legion_fence_activation refuses the insert of such a row once a fence stands,
-// so a build that does not check the fence never serves beside one.
-//
-// The row reads which kind the previous build is from the protocol its process registers, never
-// from a job's name, a variable or the build's commit: dispatch-two-builds pairs this tree with
-// the newest release, a build before the fence until a release carries it (protocol 0, no fence
-// row), and dispatch-two-builds-same pairs it with its own build (protocol 1), beside which the
-// raise passes and both builds serve.
-
 import (
 	"context"
 	"encoding/json"
@@ -28,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fenceOf is project's fence as p answers its read to the test's person.
 func fenceOf(t *testing.T, p *dispatchProcess, project string) int64 {
 	t.Helper()
 	var fence struct {

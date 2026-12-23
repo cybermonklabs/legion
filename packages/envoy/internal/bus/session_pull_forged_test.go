@@ -39,8 +39,6 @@ func (f *forger) publish(t *testing.T, ctx context.Context, inbox, reply, data s
 	}
 }
 
-// rowWait is the context a row's NATS calls take: testnats.Context, whose shown deadline nats.go
-// accepts under -timeout 0 too, where FlushWithContext refuses a context with no deadline.
 func rowWait(t *testing.T) context.Context {
 	t.Helper()
 	return testnats.Context(t)

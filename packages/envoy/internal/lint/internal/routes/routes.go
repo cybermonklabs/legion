@@ -5,13 +5,10 @@
 // function's last statement returns, its only return, whatever statements but a defer come
 // before it (routes_table.go, routes_versions.go). Of each it reads the method (a constant of
 // net/http), the pattern (a literal or a constant, through go/types), the handler (a method of
-// the package), the scopes, the versions, the test-hook, INFRA-979 and fence-raise marks, the
-// query and body types, the write class (a routeDecl's WriteClass, a routeRow's Scope), the
-// functions a routeRow's keyed write runs beside its handler (Replay, Reread, RefuseKey,
-// KeyedFor) and a routeDecl's Reread, which keyedRereads names for it. The routes the server
-// mounts with its test hooks in, which of them register keys, and which the rules of /api/v2 bind,
-// are derived from them as routes(), keyedMethod (request_keys.go) and apiRoute.v2Bound
-// (decode_v2.go) compute them (Table.Routes).
+// the package), the scopes, the versions, the test-hook and INFRA-979 marks, and the query and
+// body types. The routes the server mounts with its test hooks in, which of them register keys,
+// and which the rules of /api/v2 bind, are derived from them as routes(), keyedMethod
+// (request_keys.go) and apiRoute.v2Bound (decode_v2.go) compute them (Table.Routes).
 //
 // A declaration, or a field of one, in a form the reader does not know is never a row it passes
 // over: the table lists it (Table.Unread), and each rule that reads the table reports it.
@@ -501,10 +498,6 @@ func (r *reader) table() {
 	}
 }
 
-// rereads puts on each routeDecl the Reread keyedRereads names for its "<method> <pattern>", as
-// v1Route puts it on the route's row, since a routeDecl names none. A value that is no method of
-// the package is that declaration's unread Reread; no keyedRereads, or a table or a key the reader
-// cannot read, is an unread Reread of the table, which only a rule that reads Rereads reports.
 func (r *reader) rereads() {
 	unread := func(at token.Pos, why string) {
 		r.result.Table.Unreadable = append(r.result.Table.Unreadable, Unread{Site: r.site(at), Field: FieldReread, Why: why, pos: at})

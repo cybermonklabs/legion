@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// fenceRig is a database with the projects FENCEA and FENCEB, neither fenced, and fence_writes,
-// the table the tests' transactions write as a daemon write's transaction writes its own rows.
 func fenceRig(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
@@ -33,7 +31,6 @@ func fenceRig(t *testing.T) *store.Store {
 	return database
 }
 
-// mustRaise raises project's fence to epoch, as its daemon's session, and requires it raised.
 func mustRaise(t *testing.T, database *store.Store, project string, epoch int64) RaiseResult {
 	t.Helper()
 	raised, err := RaiseFence(context.Background(), database.Pool, project, epoch, "legion-daemon:"+project, RaiseHooks{})
@@ -43,7 +40,6 @@ func mustRaise(t *testing.T, database *store.Store, project string, epoch int64)
 	return raised
 }
 
-// readFence is project's fence as it stands.
 func readFence(t *testing.T, database *store.Store, project string) Fence {
 	t.Helper()
 	fence, err := ReadFence(context.Background(), database.Pool, project)
@@ -53,17 +49,12 @@ func readFence(t *testing.T, database *store.Store, project string) Fence {
 	return fence
 }
 
-// sameFence reports whether a and b are one fence: one project, epoch, raise time and raiser.
 func sameFence(a, b Fence) bool {
 	sameTime := (a.RaisedAt == nil) == (b.RaisedAt == nil) && (a.RaisedAt == nil || a.RaisedAt.Equal(*b.RaisedAt))
 	sameBy := (a.RaisedBy == nil) == (b.RaisedBy == nil) && (a.RaisedBy == nil || *a.RaisedBy == *b.RaisedBy)
 	return a.Project == b.Project && a.Epoch == b.Epoch && sameTime && sameBy
 }
 
-// gateHeld reports whether a backend holds project's fence gate in mode (pg_locks' ShareLock for
-// shared, ExclusiveLock for exclusive) in database's own database, read on a connection of its
-// own. pg_locks lists the advisory locks of every database on the server, and other tests, of this
-// package and of others, take the gates of the same projects in databases of their own.
 func gateHeld(t *testing.T, database *store.Store, project, mode string) bool {
 	t.Helper()
 	var held bool
@@ -96,7 +87,6 @@ func TestTheFenceStepJudgesEachTransactionThatWrote(t *testing.T) {
 		level   pgx.TxIsoLevel
 		writes  bool
 		outcome string
-		// refused is how the commit is refused: "", "stale" or "isolation".
 		refused string
 	}{
 		{name: "a write with no epoch to a project with no fence", project: "FENCEB", writes: true, outcome: "passed"},
@@ -217,7 +207,6 @@ func TestAnIsolationRefusalIsLoggedWithTheEpochAndTheFence(t *testing.T) {
 	}
 }
 
-// pgxLevelName is how transaction_isolation names level.
 func pgxLevelName(level pgx.TxIsoLevel) string {
 	return strings.ToLower(string(level))
 }
@@ -260,10 +249,6 @@ func TestARaiseMovesTheFenceOnlyUp(t *testing.T) {
 	}
 }
 
-// insertEarlierBuild writes, through q, the registration of a process of a build before the fence
-// in the form that build's admit sends it: its server_processes row, whose conflict it takes as a
-// heartbeat, and the keyword and excerpt registration rows that row feeds, and no row in
-// server_process_fence_protocols, so the trigger of migration 20261208055908 judges it.
 func insertEarlierBuild(ctx context.Context, q interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 }, id string) error {
@@ -352,8 +337,6 @@ func TestNoRaiseBesideAnEarlierBuildAndNoEarlierBuildBesideAFence(t *testing.T) 
 		t.Fatalf("commit this build's registration: %v", err)
 	}
 
-	// A lapsed row of an earlier build that stood before the fence: written while FENCEA's fence
-	// is taken away, and the fence written back as it stood.
 	stood := readFence(t, database, "FENCEA")
 	lapsed := uuid.NewString()
 	if _, err := database.Pool.Exec(ctx, `delete from legion_fences where project_key = $1`, "FENCEA"); err != nil {

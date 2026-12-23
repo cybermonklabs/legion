@@ -24,14 +24,10 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.Main(m))
 }
 
-// modelFile is fence.qnt, as modelreplay.RunOptions.Main names it from the repository's root.
 const modelFile = "packages/envoy/internal/dispatch/legion/fencemodel/fence.qnt"
 
-// epochs matches EPOCHS in fence.qnt: one daemon write and one raise at each epoch.
 var epochs = []int64{1, 2, 3}
 
-// The seeds and the count of traces each seed gives when the models command does not name them
-// (LEGION_MODEL_SEEDS, LEGION_MODEL_CASES): a run of this test by name with go test.
 const (
 	defaultSeed   = "0x7307"
 	defaultTraces = 24
@@ -78,7 +74,6 @@ func TestTheFenceCodeAgreesWithItsModel(t *testing.T) {
 func replayDatabase(t *testing.T) *store.Store {
 	t.Helper()
 	ready := false
-	// storetest.Open ends the test itself, so its setup failures need a marker before the test exits.
 	defer func() {
 		if !ready {
 			t.Log("model replay unavailable: prepare the replay database")
@@ -97,16 +92,10 @@ func replayDatabase(t *testing.T) *store.Store {
 	return database
 }
 
-// unavailable is the error of a statement the replay itself sends PostgreSQL (a begin, a read of
-// its state, a row of its own tables, a cancel), formatted as fmt.Errorf formats it and marked so
-// that the models command reads the run as no result: no fault of the fence's code makes such a
-// statement fail, and a run it ends compared nothing at that state.
 func unavailable(format string, args ...any) error {
 	return fmt.Errorf("model replay unavailable: "+format, args...)
 }
 
-// modelBounds is the replay's seeds and traces per seed: the depth's that the models command
-// passes, else defaultSeed and defaultTraces.
 func modelBounds(t *testing.T) ([]string, int) {
 	t.Helper()
 	seeds := []string{defaultSeed}
@@ -124,8 +113,6 @@ func modelBounds(t *testing.T) ([]string, int) {
 	return seeds, traces
 }
 
-// coverage is which of the steps that tell a code that differs from the model apart the traces
-// reached.
 type coverage struct {
 	committed, rolledBack, answeredBelow, answeredAtFence, raised, reread, raiseProbed, writeQueued, raiseQueued bool
 }
@@ -165,9 +152,6 @@ func (c coverage) missing() []string {
 	return missing
 }
 
-// write is a daemon write's transaction as the code ran it: the step's verdict once its commit
-// took the gate, and the hook (TransactionStep's testAfterGate) that holds a passed step between
-// the gate and its COMMIT until the model finishes the write. release is nil once closed.
 type write struct {
 	phase      string
 	tx         pgx.Tx
@@ -183,11 +167,6 @@ type write struct {
 	done       chan error
 }
 
-// raise is a raise as the code ran it: RaiseFence started at the model's ask, held by its hooks
-// before its first lock (queued, proceed) until the model's gateRaise, and between the gate and
-// its commit (reached, release) until the model's commitRaise. cancel ends a raise the trace left
-// before its first lock. proceed and release are nil once closed, or once the raise answered at
-// once and holds no hook.
 type raise struct {
 	state   string
 	queued  chan struct{}
@@ -198,15 +177,11 @@ type raise struct {
 	done    chan raised
 }
 
-// raised is RaiseFence's answer.
 type raised struct {
 	result legion.RaiseResult
 	err    error
 }
 
-// queuedWrite is a daemon write's transaction at epoch, outside the model, that waits behind a
-// raise holding the gate (queueBehind): its backend is pid, and once the raise commits, its
-// commit's answer comes on done.
 type queuedWrite struct {
 	epoch int64
 	pid   int32
@@ -214,22 +189,16 @@ type queuedWrite struct {
 }
 
 type replay struct {
-	t        testing.TB
-	ctx      context.Context
-	database *store.Store
-	project  string
-	writes   map[int64]*write
-	raises   map[int64]*raise
-	// returned is the highest epoch of the raises the code has answered, 0 where none has: what
-	// the model's returnedEpoch is.
-	returned int64
-	// at names the trace's state the replay is in, as modelreplay.Replay names a failed step's.
-	at string
-	// probed names each probe this trace ran, so a state that lasts several steps is probed once.
-	probed  map[string]bool
-	covered coverage
-	// queuedWrites and queuedRaise are the probes waiting behind the raise the model commits now:
-	// queuedRaise carries the answer of a RaiseFence to that raise's own epoch, nil where none waits.
+	t            testing.TB
+	ctx          context.Context
+	database     *store.Store
+	project      string
+	writes       map[int64]*write
+	raises       map[int64]*raise
+	returned     int64
+	at           string
+	probed       map[string]bool
+	covered      coverage
 	queuedWrites []*queuedWrite
 	queuedRaise  chan raised
 }
@@ -251,8 +220,6 @@ func newReplay(t *testing.T, database *store.Store, project string) *replay {
 	return r
 }
 
-// close ends what the trace left open: each passed write held at its hook, each write whose
-// commit never started, each raise held at its hook, and then the probes queued behind it.
 func (r *replay) close() {
 	r.t.Helper()
 	ctx := context.WithoutCancel(r.ctx)
@@ -332,8 +299,6 @@ func (r *replay) writeStep(state modelreplay.State, epoch int64) error {
 	}
 	switch state.Action {
 	case "check":
-		// The first check is the API's request check (judgeLegionEpoch), which the model's guard
-		// follows; the replay opens the write the model's check passed.
 		return r.open(epoch, w)
 	case "takeGate":
 		return r.takeGate(epoch, w)
@@ -352,8 +317,6 @@ func (r *replay) writeStep(state modelreplay.State, epoch int64) error {
 	return nil
 }
 
-// open begins the write's transaction, which writes its row, under the fence's step at the write's
-// epoch.
 func (r *replay) open(epoch int64, w *write) error {
 	w.reached, w.release, w.done = make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	reached, release := w.reached, w.release
@@ -375,15 +338,11 @@ func (r *replay) open(epoch int64, w *write) error {
 	return nil
 }
 
-// takeGate commits the write's transaction, whose step takes the gate shared, reads the fence and
-// compares: a passed step stops at its hook with the gate held; a refused one has rolled back.
 func (r *replay) takeGate(epoch int64, w *write) error {
 	w.committing = true
 	go func() { w.done <- w.tx.Commit(r.ctx) }()
 	passed, err := reachedOrDone(r.t, fmt.Sprintf("the step of the write at epoch %d to pass or refuse it", epoch), w.reached, w.done)
 	if passed {
-		// The write holds the gate at its hook from here, so close releases its commit even when
-		// the read below fails.
 		w.gated, w.passed = true, true
 		fence, err := r.fence()
 		if err != nil {
@@ -399,9 +358,6 @@ func (r *replay) takeGate(epoch int64, w *write) error {
 	return nil
 }
 
-// reachedOrDone waits until a hook closes reached or the call it holds delivers on done, and
-// reports which, with done's value: a step the model grants ends one way or the other once
-// PostgreSQL grants its lock, and one the code holds back fails the wait.
 func reachedOrDone[T any](t testing.TB, what string, reached <-chan struct{}, done <-chan T) (bool, T) {
 	t.Helper()
 	type outcome struct {
@@ -460,9 +416,6 @@ func (r *replay) raiseStep(state modelreplay.State, epoch int64) error {
 	rs := r.raises[epoch]
 	switch state.Action {
 	case "ask":
-		// The raise route hands every raise to RaiseFence, which answers one at or below the fence
-		// it reads at once; the replay holds any other at its hook before its first lock, where the
-		// model's raise waits.
 		ctx, cancel := context.WithCancel(r.ctx)
 		rs.queued, rs.proceed, rs.reached, rs.release = make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
 		rs.cancel, rs.done = cancel, make(chan raised, 1)
@@ -517,8 +470,6 @@ func (r *replay) raiseStep(state modelreplay.State, epoch int64) error {
 		if rs.state != "holding" {
 			return fmt.Errorf("the model commits the raise to %d, which the code does not hold at its gate", epoch)
 		}
-		// The raise holds the gate and has not committed, so the committed fence is the one it
-		// reads under the gate.
 		before, err := r.fence()
 		if err != nil {
 			return err
@@ -552,10 +503,6 @@ func (r *replay) raiseStep(state modelreplay.State, epoch int64) error {
 	return nil
 }
 
-// compare holds the code's state to the model's after a step: the fence, each write and raise, and
-// the gate as PostgreSQL grants it. A write the step refused rolled back at once in the code, where
-// the model releases its gate only at its finish, so the gate's shared holders are the passed
-// writes still open.
 func (r *replay) compare(state modelreplay.State) error {
 	want, err := modelFence(state)
 	if err != nil {
@@ -612,11 +559,6 @@ func (r *replay) compare(state modelreplay.State) error {
 	return nil
 }
 
-// probe tries each raise the model refuses the gate because a passed write or another raise holds
-// it, where the code holds the gate too: it must queue for the gate in PostgreSQL rather than take
-// it. A write the model holds back from a raise's gate is probed by queueBehind. The probe is a
-// RaiseFence of its own, which answers at once where the committed fence has reached its epoch, as
-// a raise the model asks then does, so only a raise above the committed fence is probed.
 func (r *replay) probe() error {
 	var holder string
 	for _, epoch := range epochs {
@@ -646,12 +588,6 @@ func (r *replay) probe() error {
 	return nil
 }
 
-// probeRaise starts RaiseFence to epoch and waits until its request for the gate shows in
-// pg_locks, exclusive and not granted, behind holder's: the code holding the raise back where the
-// model does. Its hook, which runs once the raise holds the gate, or its answer coming first fails
-// the probe. It then cancels the queued statement, so the probe's raise ends with nothing written,
-// and waits until its backend has left the lock queue, where it would queue the next step's
-// request for the gate behind its own.
 func (r *replay) probeRaise(epoch int64, holder string) error {
 	ctx, cancel := context.WithCancel(r.ctx)
 	defer cancel()
@@ -698,13 +634,6 @@ func (r *replay) probeRaise(epoch int64, holder string) error {
 	return nil
 }
 
-// queueBehind starts calls that wait behind the raise to epoch, which holds the gate: a probe
-// write at the epoch of each write the model holds back from the gate, with no bound on its lock
-// wait, and, where the model's commit of the raise moves the fence, a probe RaiseFence to epoch.
-// Each must show in pg_locks waiting for the gate before the raise commits; one that ends first
-// took the gate the raise holds, or did not wait for it, and leaves the probes. The model's own
-// calls stay out of the queue, since PostgreSQL grants a released lock in queue order and the
-// model in any order.
 func (r *replay) queueBehind(epoch int64, moves bool) error {
 	for _, e := range epochs {
 		if w := r.writes[e]; w.phase == "open" && !w.gated {
@@ -749,8 +678,6 @@ func (r *replay) queueBehind(epoch int64, moves bool) error {
 	return early
 }
 
-// queueWrite begins a daemon write's transaction at epoch under the fence's step, writes a row of
-// the probes' table, which no other transaction's key can hold, and starts its commit.
 func (r *replay) queueWrite(epoch int64) error {
 	tx, err := r.database.Pool.BeginTx(store.WithFenceStep(r.ctx, legion.TransactionStep(r.project, epoch, nil, nil)),
 		pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -771,9 +698,6 @@ func (r *replay) queueWrite(epoch int64) error {
 	return nil
 }
 
-// allQueued reports whether the backends waiting for the gate are the queued probes alone: each
-// probe write's backend asking for it shared, and one more asking for it exclusively where a probe
-// raise is queued.
 func (r *replay) allQueued(waiters []gateWaiter) bool {
 	want := len(r.queuedWrites)
 	for _, q := range r.queuedWrites {
@@ -790,10 +714,6 @@ func (r *replay) allQueued(waiters []gateWaiter) bool {
 	return len(waiters) == want
 }
 
-// settleQueued judges the probes once the raise to epoch has committed and left the fence at
-// fence, moved where it raised it: a probe write the step refused names that fence, one it passed
-// is at or above every raise returned by then (noOlderCommitAfterRaise), and the probe raise
-// changed nothing and answers that fence.
 func (r *replay) settleQueued(epoch, fence int64, moved bool) error {
 	writes, queuedRaise := r.queuedWrites, r.queuedRaise
 	r.queuedWrites, r.queuedRaise = nil, nil
@@ -825,14 +745,11 @@ func (r *replay) settleQueued(epoch, fence int64, moved bool) error {
 	return failure
 }
 
-// gateWaiter is a backend that waits for the project's gate, and the mode it asks for.
 type gateWaiter struct {
 	pid  int32
 	mode string
 }
 
-// untilWaiters reads the backends that wait for the project's gate until holds reports true of a
-// reading, and returns that reading; a read that fails fails the test, naming the trace's state.
 func (r *replay) untilWaiters(what string, holds func([]gateWaiter) bool) []gateWaiter {
 	r.t.Helper()
 	return testwait.Until(r.t, what, func() ([]gateWaiter, bool) {
@@ -856,7 +773,6 @@ func (r *replay) untilWaiters(what string, holds func([]gateWaiter) bool) []gate
 	})
 }
 
-// gate is how many backends hold the project's gate shared, and whether one holds it exclusively.
 func (r *replay) gate() (int, bool, error) {
 	var shared int
 	var exclusive bool
@@ -872,8 +788,6 @@ func (r *replay) gate() (int, bool, error) {
 	return shared, exclusive, nil
 }
 
-// fence is the project's fence as the replay reads it itself, as gate reads the gate, so that a
-// failed read is the replay's own and no fence code stands between: no row is a fence of 0.
 func (r *replay) fence() (int64, error) {
 	var epoch int64
 	if err := r.database.Pool.QueryRow(r.ctx,
@@ -883,7 +797,6 @@ func (r *replay) fence() (int64, error) {
 	return epoch, nil
 }
 
-// pick is the epoch the model's nondeterministic pick name chose for this step.
 func pick(state modelreplay.State, name string) (int64, error) {
 	chosen, ok := state.NondetPicks[name].(modelreplay.Variant)
 	if !ok || chosen.Tag != "Some" {
@@ -896,7 +809,6 @@ func pick(state modelreplay.State, name string) (int64, error) {
 	return epoch, nil
 }
 
-// modelWriteState is fence.qnt's Write record.
 type modelWriteState struct {
 	phase              string
 	gated              bool
@@ -939,7 +851,6 @@ func modelRaise(state modelreplay.State, epoch int64) (string, error) {
 	return raise, nil
 }
 
-// entry is the value of an ITF map keyed by epochs at epoch.
 func entry(value modelreplay.Value, epoch int64) (modelreplay.Value, error) {
 	entries, ok := value.(modelreplay.Map)
 	if !ok {

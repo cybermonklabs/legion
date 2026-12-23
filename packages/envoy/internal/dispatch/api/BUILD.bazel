@@ -208,9 +208,6 @@ go_test(
         "//packages/contracts:fixtures/live/event.json",  # keep
         "//packages/contracts:fixtures/priority-ids.json",  # keep
         "//packages/contracts:srcs",  # keep
-        # The raise test (TestARaiseRefusesEachDaemonRouteBeforeItCommits) and
-        # TestEachWriteOfTheDaemonsClientIsOnAWalkedRoute read the files of the daemon's client that
-        # daemonclient.Read reads, for the write calls it makes (daemonClientWrites).
         "//packages/daemon/internal/dispatch:client_go_files",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",  # keep
@@ -702,12 +699,6 @@ filegroup(
     visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
 )
 
-# The fence's files of this package that the dispatch-fence model's target holds in its data
-# (beside the apicode library, whose codes they answer), so a change to one reaches the model's
-# run, whose trace driver imports none of them: the request check and its mount (legion_fence.go,
-# server.go, and the raise's route row, whose RaisesFence, declared in routes_versions.go, picks
-# its caller check over the epoch comparison), the fence's counters and barriers
-# (server_fence_state.go), and the handler errors.
 exports_files(
     [
         "handler_errors.go",

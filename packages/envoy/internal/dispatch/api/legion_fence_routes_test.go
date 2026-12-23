@@ -1,13 +1,5 @@
 package api
 
-//ci:reads packages/daemon/internal/dispatch/**/*.go daemonClientWrites (TestARaiseRefusesEachDaemonRouteBeforeItCommits, TestEachWriteOfTheDaemonsClientIsOnAWalkedRoute) reads the Legion daemon's client, runtime-relative to the repository root (repositoryRoot), for each write call it makes
-
-// legion_fence_routes_test.go holds the Legion fence's first check over its class: every write
-// route both versions mount runs behind the wrapper (fenceDaemonWrites). It also reads the write
-// calls of the Legion daemon's client (daemonClientWrites), holds the route each calls to the walk
-// of the code rule fencewrite, which holds what the fence's second check rests on, and lists those
-// routes for the test that sends a write to each.
-
 import (
 	"context"
 	"encoding/json"
@@ -30,34 +22,22 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/fencewrite"
 )
 
-// fenceTestProject is the project whose Legion daemon the fence's tests write as, and
-// fenceTestDaemon the session that daemon proves.
 const (
 	fenceTestProject = "FENCEA"
 	fenceTestDaemon  = legionDaemonSessionPrefix + fenceTestProject
 )
 
-// fenceDaemonToken is the broker's answer for the token of project's Legion daemon bound to jkt:
-// liveDaemonToken's shape, its session legion-daemon:<project> and its one project project.
 func fenceDaemonToken(jkt, project string) ciphertoken.Introspection {
 	token := liveDaemonToken(jkt)
 	token.Session, token.Projects = legionDaemonSessionPrefix+project, []string{project}
 	return token
 }
 
-// fenceRaiseRoutes are the two mounts of the raise (routeRow.RaisesFence), which the wrapper's
-// comparison passes over: the raise's epoch is the value it would compare against.
 var fenceRaiseRoutes = []string{
 	"PUT /api/v1/projects/{key}/legion/fence",
 	"PUT /api/v2/projects/{key}/legion/fence",
 }
 
-// fenceOuterRefusal is the code a layer outside the wrapper answers the FENCEA daemon's write to
-// route with, and "" for a row whose outer layers let that write through to the wrapper: the
-// layer fencewrite.OuterRefusal names for the row (fenceRoute), the test the code rule fencewrite
-// puts to each route's declaration, so the walk holds that test, though not the rule's reading of
-// the declarations, to what the outer layers answer. The scope gate (gateRouteScopes) answers
-// OAUTH_SCOPE_REQUIRED, and the project check PROJECT_SCOPE_DEPLOYMENT.
 func fenceOuterRefusal(route apiRoute) string {
 	switch fencewrite.OuterRefusal(fenceRoute(route)) {
 	case fencewrite.ScopeGate:
@@ -68,8 +48,6 @@ func fenceOuterRefusal(route apiRoute) string {
 	return ""
 }
 
-// fenceRoute is route as the code rule fencewrite reads it off the route's declaration, to decide
-// whether its walk takes the route (fencewrite.DaemonWrite).
 func fenceRoute(route apiRoute) fencewrite.Route {
 	return fencewrite.Route{
 		Method: route.Method, RaisesFence: route.RaisesFence, OAuthScopes: route.OAuthScopes,
@@ -77,10 +55,6 @@ func fenceRoute(route apiRoute) fencewrite.Route {
 	}
 }
 
-// fenceWalkPath is the path the FENCEA daemon's request to pattern takes: each wildcard filled with
-// an object of fixture where the outer layers resolve one (the issue or the project a {key}
-// names, and the object of the route's ProjectOf an {id} names), the daemon's own session for a
-// {session_id}, and a value of the right form for every other.
 func fenceWalkPath(route apiRoute, fixture projectFixture) string {
 	segments := strings.Split(route.Pattern, "/")
 	for index, segment := range segments {
@@ -165,7 +139,6 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 	rig.served.fenceMounted = func(name string) { mounted[name] = true }
 	keys := map[string]string{}
 	raises, writes, refusedOutside, fenced := 0, 0, 0, 0
-	// outside counts the rows the walk meets that an outer layer refuses, by the code it answers.
 	outside := map[string]int{}
 	for index, route := range routes {
 		if route.Method == http.MethodGet {
@@ -251,8 +224,6 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 	}
 }
 
-// unmountedWrites names, in the order routes holds them, each write route of routes whose name
-// mounted lacks: a route whose chain routeHandler built without the fence's wrapper.
 func unmountedWrites(routes []apiRoute, mounted map[string]bool) []string {
 	var missing []string
 	for _, route := range routes {
@@ -263,25 +234,16 @@ func unmountedWrites(routes []apiRoute, mounted map[string]bool) []string {
 	return missing
 }
 
-// The count of what the Legion daemon's client (daemonclient.Dir) writes through today, which
-// daemonClientWriteRoutes holds the client to, so a write route added to the client, or taken out
-// of it, is seen here.
 const (
 	daemonClientWriteRouteCount = 21
 	daemonClientWriteCallCount  = 26
 )
 
-// daemonClientWrite is one write call of the Legion daemon's client and the mounted route that
-// serves it.
 type daemonClientWrite struct {
 	daemonclient.Call
 	route *apiRoute
 }
 
-// daemonClientWrites is each write call of the Legion daemon's client, read from the client's
-// source by daemonclient.Read rather than written out here, with the one route of routes whose
-// pattern its pattern fits (daemonclient.Shape). It fails t on each problem the reader reports and
-// on a call no mounted route serves or two serve, each named by its file and line.
 func daemonClientWrites(t *testing.T, routes []apiRoute) []daemonClientWrite {
 	t.Helper()
 	clientCalls, problems, err := daemonclient.Read(repositoryRoot(t))
@@ -312,17 +274,11 @@ func daemonClientWrites(t *testing.T, routes []apiRoute) []daemonClientWrite {
 	return writes
 }
 
-// daemonClientWriteRoute is one write route the Legion daemon's client calls: the mounted route
-// that serves it, "<method> <pattern>", and how many concrete calls of the client's transport
-// methods (daemonclient.Read) name it.
 type daemonClientWriteRoute struct {
 	Name  string
 	Calls int
 }
 
-// daemonClientWriteRoutes is every write route the Legion daemon's client calls
-// (daemonClientWrites), sorted by name. It fails t where daemonClientWrites does, and on a count
-// of routes or of calls other than daemonClientWriteRouteCount and daemonClientWriteCallCount.
 func daemonClientWriteRoutes(t *testing.T, routes []apiRoute) []daemonClientWriteRoute {
 	t.Helper()
 	writes := daemonClientWrites(t, routes)

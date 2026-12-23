@@ -1,8 +1,5 @@
 package api
 
-// legion_fence_test.go holds the Legion fence's request check and its raise and read routes
-// (legion_fence.go) to their contract.
-
 import (
 	"bufio"
 	"context"
@@ -51,10 +48,8 @@ import (
 func TestTheLegionEpochHeaderParses(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		lines []string
-		// epoch is what the header names, and named whether it names one; refused is a row
-		// parseLegionEpoch answers EPOCH_INPUT.
+		name    string
+		lines   []string
 		epoch   int64
 		named   bool
 		refused bool
@@ -107,25 +102,15 @@ func TestTheLegionEpochHeaderParses(t *testing.T) {
 	}
 }
 
-// The projects of the raise's tests beside fenceTestProject: fenceOtherProject, which has a daemon
-// of its own, and fencePrivateProject, which a test makes private, owned by brokerTestPerson.
 const (
 	fenceOtherProject   = "FENCEB"
 	fencePrivateProject = "FENCEP"
 )
 
-// fenceVersions are the two mounts of the raise and the read.
 var fenceVersions = [...]string{"v1", "v2"}
 
-// fenceOutcomes are the outcomes legionFenceRaisesMetric counts.
 var fenceOutcomes = []string{raiseOutcomeRaised, raiseOutcomeUnchanged, raiseOutcomeBusy, raiseOutcomeNotChecked, raiseOutcomeRefused, raiseOutcomeInput}
 
-// earlierBuildAdmit is how the release before the fence registers its process, and writes its row
-// again after a lapse or a prune (that release's processes.admit): its server_processes row, whose
-// conflict it takes as a heartbeat, and the keyword and excerpt registration rows that row feeds.
-// It writes no row in server_process_fence_protocols, so the trigger of migration 20261208055908
-// judges it. Its other values are that release's own: owner_lock_protocol, legion_state_intake and
-// keyword_spec_vectors 1, commit c0. $1 is the instance.
 const earlierBuildAdmit = `
 	with registered as (
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
@@ -143,20 +128,13 @@ const earlierBuildAdmit = `
 	select instance from registered
 	on conflict (instance) do nothing`
 
-// fenceBarrier is one of the fence's hooks as a test holds it: the server's (afterFenceGate,
-// afterRaiseGate) or a registration's (processes.Instance.AfterFenceRow): the next call that
-// reaches the hook once the test arms it waits there until the test releases it, and every other
-// call passes.
 type fenceBarrier struct{ armed atomic.Pointer[fenceHold] }
 
-// fenceHold is one armed hold: reached closes once a call waits at the hook, and release lets it
-// go on.
 type fenceHold struct {
 	reached chan struct{}
 	release <-chan struct{}
 }
 
-// pass is the hook the code under test calls.
 func (b *fenceBarrier) pass() {
 	if hold := b.armed.Swap(nil); hold != nil {
 		close(hold.reached)
@@ -164,9 +142,6 @@ func (b *fenceBarrier) pass() {
 	}
 }
 
-// arm holds the next call of the hook. It answers a channel that closes once that call waits
-// there, and its release, which the test's cleanup runs too (heldUntilReleased), so a test that
-// fails while a call waits leaves none waiting.
 func (b *fenceBarrier) arm(t *testing.T) (<-chan struct{}, func()) {
 	t.Helper()
 	released, release := heldUntilReleased(t)
@@ -175,22 +150,13 @@ func (b *fenceBarrier) arm(t *testing.T) (<-chan struct{}, func()) {
 	return hold.reached, release
 }
 
-// fenceRig is the fence's tests' server: the broker-token rig, FENCEA and FENCEB, each with one
-// issue and its own daemon's broker token (fenceDaemonToken, fenceDaemonTokenOf), the fence's
-// counters on a registry of the rig's own, and the server's three barriers: check in
-// afterFenceCheck, which holds a daemon's write once it has passed the first check, before its
-// handler and so before its first transaction asks for the gate; step in afterFenceGate, which
-// holds a daemon write's transaction once its step holds the gate shared and has passed, before its
-// COMMIT; and raise in afterRaiseGate, which holds a raise once it holds the gate exclusively,
-// before it writes the fence and commits.
 type fenceRig struct {
 	*brokerTokenRig
 	caller             *brokerCaller
 	registry           *metrics.Registry
 	check, step, raise *fenceBarrier
 	issues             map[string]string
-	// beatPIDs, when set, receives each beat's backend process id from checkingRegistration.
-	beatPIDs chan uint32
+	beatPIDs           chan uint32
 }
 
 func newFenceRig(t *testing.T) *fenceRig {
@@ -198,9 +164,6 @@ func newFenceRig(t *testing.T) *fenceRig {
 	return newFenceRigOn(t, testServerOptions{})
 }
 
-// newFenceRigOn is newFenceRig on a server built from serving, whose fence settings and barriers
-// the rig sets itself: a test that needs a document settle delay, a file store or a database of its
-// own sets them there.
 func newFenceRigOn(t *testing.T, serving testServerOptions) *fenceRig {
 	t.Helper()
 	rig := &fenceRig{
@@ -220,10 +183,8 @@ func newFenceRigOn(t *testing.T, serving testServerOptions) *fenceRig {
 	return rig
 }
 
-// fenceDaemonTokenOf is the token the fence rig's broker answers as project's own daemon's.
 func fenceDaemonTokenOf(project string) string { return "the-daemon-token-of-" + project }
 
-// createProject has the test's person create project, public.
 func (rig *fenceRig) createProject(t *testing.T, project string) {
 	t.Helper()
 	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
@@ -231,15 +192,12 @@ func (rig *fenceRig) createProject(t *testing.T, project string) {
 	}
 }
 
-// makePrivate makes project private, owned by the test's person, as the route tour does.
 func (rig *fenceRig) makePrivate(t *testing.T, project string) {
 	t.Helper()
 	seedExec(t, rig.database, project+" made private",
 		`update projects set owner = $2, visibility = 'private' where key = $1`, project, brokerTestPerson)
 }
 
-// raiseRequest is a raise of project's fence to epoch at version as token, with a fresh proof of
-// the rig's caller, under key where it is not empty.
 func (rig *fenceRig) raiseRequest(t *testing.T, version, project, token string, epoch any, key string) *http.Request {
 	t.Helper()
 	request := rig.caller.presenting(t, http.MethodPut, "/api/"+version+"/projects/"+project+"/legion/fence", token,
@@ -250,23 +208,17 @@ func (rig *fenceRig) raiseRequest(t *testing.T, version, project, token string, 
 	return request
 }
 
-// raiseBy is a raise of project's fence to epoch at version by project's own daemon, unkeyed.
 func (rig *fenceRig) raiseBy(t *testing.T, version, project string, epoch int64) *http.Request {
 	t.Helper()
 	return rig.raiseRequest(t, version, project, fenceDaemonTokenOf(project), epoch, "")
 }
 
-// personRaise is a raise of project's fence to epoch at version by the test's person at a browser.
 func personRaise(t *testing.T, version, project string, epoch int64, login string) *http.Request {
 	t.Helper()
 	return withPerson(brokerRequest(t, http.MethodPut, "/api/"+version+"/projects/"+project+"/legion/fence",
 		map[string]any{"epoch": epoch}, "", ""), login)
 }
 
-// publishRequest is the write of project's daemon at Legion-Epoch project/epoch that names session
-// the tester of the rig's issue of project, so each write with a session of its own changes the
-// set and opens one transaction that writes: PUT /api/v1/issues/{key}/role-holders, which takes no
-// key, or, under key, the keyed PUT /api/v2/issues/{key}/role-holder-set.
 func (rig *fenceRig) publishRequest(t *testing.T, project string, epoch int64, session, key string) *http.Request {
 	t.Helper()
 	path := "/api/v1/issues/" + rig.issues[project] + "/role-holders"
@@ -283,14 +235,10 @@ func (rig *fenceRig) publishRequest(t *testing.T, project string, epoch int64, s
 	return request
 }
 
-// sent serves request through the rig's server on a goroutine of its own and answers the channel
-// its answer arrives on.
 func (rig *fenceRig) sent(request *http.Request) <-chan *httptest.ResponseRecorder {
 	return sentThrough(rig.handler, request)
 }
 
-// sentThrough serves request through handler on a goroutine of its own and answers the channel its
-// answer arrives on.
 func sentThrough(handler http.Handler, request *http.Request) <-chan *httptest.ResponseRecorder {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -301,17 +249,6 @@ func sentThrough(handler http.Handler, request *http.Request) <-chan *httptest.R
 	return answered
 }
 
-// oneConnectionServer is a server of the rig's own on a store of one connection of its own
-// (oneConnectionStore), with that connection's backend process id, for a call a test watches wait
-// for a lock the rig's server holds at a barrier (awaitFenceLockWait): every statement a request
-// sent through it makes on the server's store runs on that backend, so the wait reads that
-// request's backend and no other. It is the rig's Deps with the store replaced, as
-// oneConnectionHandler builds one, the broker-token verifier, LegionStatusScope and the document
-// service among them, and the fence state of the rig's server (serverFenceState): its three
-// barriers, and the fence's counters on the rig's registry, which count the request as the rig's
-// server counts its own. It registers no metric of its own (Deps.Metrics nil): a second counter
-// under the same name would stand beside the rig's in the scrape, and fenceSamples would read one
-// of the two.
 func (rig *fenceRig) oneConnectionServer(t *testing.T) (http.Handler, uint32) {
 	t.Helper()
 	callStore, pid := oneConnectionStore(t, rig.deps)
@@ -320,12 +257,10 @@ func (rig *fenceRig) oneConnectionServer(t *testing.T) (http.Handler, uint32) {
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), callDeps)
 	served.serverFenceState = rig.served.serverFenceState
-	// Registered after the store's close and so run before it, as oneConnectionHandler's wait is.
 	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	return mux, pid
 }
 
-// fence is project's fence as committed.
 func (rig *fenceRig) fence(t *testing.T, project string) legion.Fence {
 	t.Helper()
 	fence, err := legion.ReadFence(context.Background(), rig.database.Pool, project)
@@ -335,7 +270,6 @@ func (rig *fenceRig) fence(t *testing.T, project string) legion.Fence {
 	return fence
 }
 
-// tester is the session the rig's issue of project stores as its tester, empty for none.
 func (rig *fenceRig) tester(t *testing.T, project string) string {
 	t.Helper()
 	var session string
@@ -347,8 +281,6 @@ func (rig *fenceRig) tester(t *testing.T, project string) string {
 	return session
 }
 
-// earlierFenceBuilds counts the rows of server_processes whose process has no row in
-// server_process_fence_protocols at processes.FenceProtocol.
 func (rig *fenceRig) earlierFenceBuilds(t *testing.T) int {
 	t.Helper()
 	var rows int
@@ -361,11 +293,6 @@ func (rig *fenceRig) earlierFenceBuilds(t *testing.T) int {
 	return rows
 }
 
-// checkingRegistration registers a process of this build on the rig's database with
-// processes.Register, as cmd/dispatch's joinRegistry does, its registry's timers on clk, so its
-// heartbeat beats only when the test moves clk (fenceTick), and, where admission is not nil,
-// admission's hook as its AfterFenceRow. Each beat's bound is past the test binary's run, and,
-// when rig.beatPIDs is set, each beat sends its backend process id there. Its cleanup deregisters it.
 func (rig *fenceRig) checkingRegistration(t *testing.T, clk *clocktest.Fake, admission *fenceBarrier) *processes.Registration {
 	t.Helper()
 	instance := processes.Instance{
@@ -378,8 +305,6 @@ func (rig *fenceRig) checkingRegistration(t *testing.T, clk *clocktest.Fake, adm
 	if admission != nil {
 		instance.AfterFenceRow = admission.pass
 	}
-	// Registration needs the build's assets published (processes' tryRegister), so publish the row
-	// it reads.
 	if _, err := rig.database.Pool.Exec(context.Background(), `
 		insert into dashboard_builds (build, entry, owner_lock_protocol) values ($1, '', $2)
 		on conflict do nothing`, instance.DashboardBuild, store.OwnerLockProtocol); err != nil {
@@ -393,8 +318,6 @@ func (rig *fenceRig) checkingRegistration(t *testing.T, clk *clocktest.Fake, adm
 	return registration
 }
 
-// fenceTick moves clk to the heartbeat's next tick, once the heartbeat has armed it, which starts
-// one beat of the registration (processes' Registration.renew), and answers the tick's moment.
 func fenceTick(t *testing.T, clk *clocktest.Fake, what string) time.Time {
 	t.Helper()
 	tick := clk.AwaitArmed(t, what+": the heartbeat's next tick", 1)[0]
@@ -402,14 +325,10 @@ func fenceTick(t *testing.T, clk *clocktest.Fake, what string) time.Time {
 	return tick
 }
 
-// beatEnded reports whether the beat the tick at started has ended: the heartbeat arms its next
-// tick once a beat ends, whatever the beat did.
 func beatEnded(clk *clocktest.Fake, at time.Time) bool {
 	return slices.ContainsFunc(clk.Armed(), func(deadline time.Time) bool { return deadline.After(at) })
 }
 
-// awaitBeatEnded waits for the beat the tick at started to end, and fails the test where the beat
-// refused to count the registration's process as live again.
 func awaitBeatEnded(t *testing.T, clk *clocktest.Fake, at time.Time, registration *processes.Registration, what string) {
 	t.Helper()
 	clk.AwaitArmedWhere(t, what+": the beat to end and arm the heartbeat's next tick", func(armed []time.Time) bool {
@@ -422,8 +341,6 @@ func awaitBeatEnded(t *testing.T, clk *clocktest.Fake, at time.Time, registratio
 	}
 }
 
-// requireCheckingProcess fails the test unless the process instance is live and has its row of
-// server_process_fence_protocols at processes.FenceProtocol.
 func (rig *fenceRig) requireCheckingProcess(t *testing.T, instance, what string) {
 	t.Helper()
 	ctx := context.Background()
@@ -445,16 +362,11 @@ func (rig *fenceRig) requireCheckingProcess(t *testing.T, instance, what string)
 	}
 }
 
-// raiseCounts is each outcome's count of legionFenceRaisesMetric, by "<outcome>" (fenceSamples);
-// an outcome no raise has reached is absent, which reads as 0.
 func (rig *fenceRig) raiseCounts(t *testing.T) map[string]int64 {
 	t.Helper()
 	return fenceSamples(t, rig.registry, legionFenceRaisesMetric)
 }
 
-// requireRaisesCounted fails unless legionFenceRaisesMetric moved from before by moved, outcome by
-// outcome: by one for each raise the raise rows judged, and by nothing for a keyed repeat,
-// a caller an outer layer refused, or a read.
 func (rig *fenceRig) requireRaisesCounted(t *testing.T, before, moved map[string]int64) {
 	t.Helper()
 	after := rig.raiseCounts(t)
@@ -470,7 +382,6 @@ func (rig *fenceRig) requireRaisesCounted(t *testing.T, before, moved map[string
 	}
 }
 
-// requireFenceAnswer fails unless response is 200 with project's fence at epoch, and answers it.
 func requireFenceAnswer(t *testing.T, what string, response *httptest.ResponseRecorder, project string, epoch int64) legionFenceAnswer {
 	t.Helper()
 	if response.Code != http.StatusOK {
@@ -483,7 +394,6 @@ func requireFenceAnswer(t *testing.T, what string, response *httptest.ResponseRe
 	return answer
 }
 
-// requireSameFence fails unless answer is fence, its time and its raiser included.
 func requireSameFence(t *testing.T, what string, answer legionFenceAnswer, fence legion.Fence) {
 	t.Helper()
 	sameTime := (answer.RaisedAt == nil) == (fence.RaisedAt == nil) && (answer.RaisedAt == nil || answer.RaisedAt.Equal(*fence.RaisedAt))
@@ -493,7 +403,6 @@ func requireSameFence(t *testing.T, what string, answer legionFenceAnswer, fence
 	}
 }
 
-// describeFence is fence as a failure names it.
 func describeFence(fence legion.Fence) string {
 	at, by := "null", "null"
 	if fence.RaisedAt != nil {
@@ -505,8 +414,6 @@ func describeFence(fence legion.Fence) string {
 	return fmt.Sprintf("%s at epoch %d, raised at %s by %s", fence.Project, fence.Epoch, at, by)
 }
 
-// requireFenceRefusal fails unless response is status with code, its Retry-After retryAfter
-// (empty for none), and answers its message.
 func requireFenceRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code, retryAfter string) string {
 	t.Helper()
 	refusal := decodeBody[refusalAnswer](t, response)
@@ -519,14 +426,6 @@ func requireFenceRefusal(t *testing.T, what string, response *httptest.ResponseR
 	return refusal.Error
 }
 
-// awaitFenceLockWait waits until backend pid, the one connection the call what names runs on
-// (oneConnectionServer's, or a connection the test acquired), waits for one of the fence's
-// advisory locks, the one whose first key is namespace (legion.FenceGateNamespace, a project's
-// gate, or legion.FenceActivationNamespace, the activation lock): a backend pg_blocking_pids names
-// for pid holds that lock, granted, in the test's own database. It is for a lock the server under
-// test holds at one of its barriers, of which the test holds no transaction to watch the call
-// through (storetest.WaitForQueuedBehind). answered is where the call's answer arrives, which
-// fails the test when it comes first, since that call never waited.
 func awaitFenceLockWait[T any](t *testing.T, database *store.Store, pid uint32, namespace int32, what string, answered <-chan T) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%s (backend %d) to wait for the fence's lock (the backends that block it last read)", what, pid), func() (string, bool) {
@@ -552,7 +451,6 @@ func awaitFenceLockWait[T any](t *testing.T, database *store.Store, pid uint32, 
 	})
 }
 
-// describeAnswer is a call's answer as a failure names it: an HTTP answer's status and body.
 func describeAnswer(answer any) string {
 	if response, ok := answer.(*httptest.ResponseRecorder); ok {
 		return fmt.Sprintf("%d %s", response.Code, response.Body.String())
@@ -560,8 +458,6 @@ func describeAnswer(answer any) string {
 	return fmt.Sprint(answer)
 }
 
-// requireSQLState fails unless err is a refusal of Postgres with SQLSTATE state, and answers that
-// refusal's message.
 func requireSQLState(t *testing.T, what string, err error, state string) string {
 	t.Helper()
 	var refusal *pgconn.PgError
@@ -571,8 +467,6 @@ func requireSQLState(t *testing.T, what string, err error, state string) string 
 	return refusal.Message
 }
 
-// ageHeartbeat sets the heartbeat of instance's row of server_processes back by age, as the
-// processes package's own tests lapse a row.
 func (rig *fenceRig) ageHeartbeat(t *testing.T, instance string, age time.Duration) {
 	t.Helper()
 	tag, err := rig.database.Pool.Exec(context.Background(),
@@ -605,7 +499,6 @@ func TestOnlyTheProjectsDaemonRaisesItsFence(t *testing.T) {
 	unscoped := fenceDaemonToken(rig.caller.jkt, fenceTestProject)
 	unscoped.Scope = "dispatch.write"
 	rig.broker.Says(unscopedToken, unscoped)
-	// The daemon's person, the login its keys are stored under, on a token of a session of its own.
 	otherSession := liveNamedToken(rig.caller.jkt)
 	otherSession.Projects = []string{fenceTestProject}
 	rig.broker.Says(otherSessionToken, otherSession)
@@ -645,7 +538,6 @@ func TestOnlyTheProjectsDaemonRaisesItsFence(t *testing.T) {
 		}
 		refused++
 	}
-	// The control: the key holds the daemon's answer, which its own repeat is given.
 	repeat := rig.serve(rig.raiseRequest(t, "v2", fenceTestProject, fenceDaemonTokenOf(fenceTestProject), 2, raiseKey))
 	requireSameFence(t, "the daemon's repeat of its raise", requireFenceAnswer(t, "the daemon's repeat of its raise", repeat, fenceTestProject, 2), stood)
 	if !replayed(repeat) {
@@ -791,10 +683,6 @@ func TestARaiseWaitsForATransactionThatHoldsTheGate(t *testing.T) {
 	epoch := int64(1)
 	requireFenceAnswer(t, "the raise to 1", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, epoch)), fenceTestProject, epoch)
 	before := rig.raiseCounts(t)
-	// held sends the daemon's write at the fence's epoch under key, holds its transaction at the
-	// gate, and sends the raise to the next epoch at version through a server of one connection of
-	// its own (oneConnectionServer), whose backend it waits to see waiting for the gate. It answers
-	// the write's and the raise's answers, and the hold's release.
 	held := func(version, session, key string) (write, raise <-chan *httptest.ResponseRecorder, release func()) {
 		t.Helper()
 		raiseServer, raisePID := rig.oneConnectionServer(t)
@@ -875,7 +763,6 @@ func TestARaiseGivesUpAfterFiveSeconds(t *testing.T) {
 		busy := testwait.Receive(t, version+": the raise to 3", raise)
 		waited := time.Since(sent)
 		requireFenceRefusal(t, version+": the raise to 3 past its bound", busy, http.StatusServiceUnavailable, contracts.FenceBusyCode, "1")
-		// 5 s is the raise's lock wait; the 1.5 s above it is the request's own path around that wait.
 		if waited < 5*time.Second || waited >= 6500*time.Millisecond {
 			t.Errorf("%s: the raise answered FENCE_BUSY %v after it was sent, want no sooner than 5 s, its lock wait's bound, and sooner than 6.5 s", version, waited)
 		}
@@ -975,7 +862,6 @@ func TestNoEarlierBuildRegistersOnceAFenceStands(t *testing.T) {
 	_, err = rig.database.Pool.Exec(ctx, earlierBuildAdmit, pruned)
 	requireSQLState(t, "the re-admission of a pruned instance with no fence protocol beside a fence", err, legion.SQLStateActivationBesideAFence)
 
-	// A lapsed row of the earlier build still in the registry, seeded with the fence beside it.
 	stood := rig.fence(t, fenceTestProject)
 	lapsed := uuid.NewString()
 	seedExec(t, rig.database, "no fence, for the lapsed row's insert", `delete from legion_fences`)
@@ -1118,7 +1004,6 @@ func TestACheckingBuildReadmissionSurvivesConcurrentPrune(t *testing.T) {
 		err    error
 	}
 
-	// Admission first.
 	rig.ageHeartbeat(t, registration.ID, processes.PruneAge+time.Second)
 	reached, release := admission.arm(t)
 	at := fenceTick(t, clk, "admission first")
@@ -1164,7 +1049,6 @@ func TestACheckingBuildReadmissionSurvivesConcurrentPrune(t *testing.T) {
 	}
 	survived("admission first")
 
-	// Prune first.
 	rig.ageHeartbeat(t, registration.ID, processes.PruneAge+time.Second)
 	pruning, err := rig.database.Pool.Begin(ctx)
 	if err != nil {
@@ -1405,8 +1289,6 @@ func TestTheFenceRead(t *testing.T) {
 	}
 }
 
-// fenceCheckSamples is every sample of legionFenceChecksMetric on registry's /metrics, in the
-// scrape's order.
 func fenceCheckSamples(t *testing.T, registry *metrics.Registry) string {
 	t.Helper()
 	var samples strings.Builder
@@ -1418,9 +1300,6 @@ func fenceCheckSamples(t *testing.T, registry *metrics.Registry) string {
 	return samples.String()
 }
 
-// fenceSamples is each series of metric on registry's /metrics, read as a scrape reads it and
-// keyed by its label values in the order the series names them, joined with "/": a series no
-// count has reached is absent, which reads as 0.
 func fenceSamples(t *testing.T, registry *metrics.Registry, metric string) map[string]int64 {
 	t.Helper()
 	counts := map[string]int64{}
@@ -1444,8 +1323,6 @@ func fenceSamples(t *testing.T, registry *metrics.Registry, metric string) map[s
 	return counts
 }
 
-// daemonWrite is a write of FENCEA's daemon at Legion-Epoch FENCEA/epoch: method on path with body,
-// on the daemon's own broker token with a fresh proof.
 func (rig *fenceRig) daemonWrite(t *testing.T, method, path string, epoch int64, body any) *http.Request {
 	t.Helper()
 	request := rig.caller.presenting(t, method, path, fenceDaemonTokenOf(fenceTestProject), body)
@@ -1453,17 +1330,11 @@ func (rig *fenceRig) daemonWrite(t *testing.T, method, path string, epoch int64,
 	return request
 }
 
-// checkCounts is each series of legionFenceChecksMetric, by "<check>/<outcome>" (fenceSamples); a
-// series no check has reached is absent, which reads as 0.
 func (rig *fenceRig) checkCounts(t *testing.T) map[string]int64 {
 	t.Helper()
 	return fenceSamples(t, rig.registry, legionFenceChecksMetric)
 }
 
-// requireChecksCounted fails unless legionFenceChecksMetric moved from before by moved, series by
-// series: check="request" by one for each daemon write the first check judged, and
-// check="transaction" by one for each transaction of a daemon write that wrote, under its outcome,
-// and every other series by nothing.
 func (rig *fenceRig) requireChecksCounted(t *testing.T, what string, before, moved map[string]int64) {
 	t.Helper()
 	after := rig.checkCounts(t)
@@ -1478,26 +1349,14 @@ func (rig *fenceRig) requireChecksCounted(t *testing.T, what string, before, mov
 	}
 }
 
-// fenceRouteWrite is one write of FENCEA's daemon at FENCEA/2 that
-// TestARaiseRefusesEachDaemonRouteBeforeItCommits sends: the route it is sent to, "<method>
-// <pattern>" as the table mounts it, and what it sends, so that the write would store something.
 type fenceRouteWrite struct {
-	route string
-	// also describes an extra fixture; empty for a primary fixture in the route census.
-	also string
-	// before stores what the write needs to store something beyond the rig's issue (the claim a
-	// release gives up, the delivery or the thread a reply answers), before the counters are read;
-	// nil for a write that needs nothing more.
+	route   string
+	also    string
 	before  func(t *testing.T)
 	request func(t *testing.T) *http.Request
-	// key is the Idempotency-Key to set on the request, or empty to keep the request's own header.
-	key string
-	// file is the bytes of the file the write uploads, nil for a write that uploads none.
-	file []byte
-	// reads is a POST that computes an answer and writes nothing (POST
-	// /api/v1/projects/{key}/delivery-rank): its read-only transaction commits unchanged after the
-	// raise, so it answers 200 and no transaction of it is counted.
-	reads bool
+	key     string
+	file    []byte
+	reads   bool
 }
 
 // TestARaiseRefusesEachDaemonRouteBeforeItCommits: for each route the Legion daemon's client calls
@@ -1520,7 +1379,6 @@ type fenceRouteWrite struct {
 func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 	t.Parallel()
 	memory := filestest.NewMemory()
-	// An hour, so no document of the rig settles on its own between two fingerprints.
 	rig := newFenceRigOn(t, testServerOptions{settle: time.Hour, files: memory})
 	requireFenceAnswer(t, "the raise to 2", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 2)), fenceTestProject, 2)
 	issue := createdIssue(t, "file the issue the daemon writes", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -1586,8 +1444,6 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 			map[string]any{"body": "A notice of a deposed daemon.", "actor": daemon})},
 		{route: "POST /api/v1/issues/{key}/artifacts", request: write(http.MethodPost, issuePath+"/artifacts",
 			map[string]any{"name": "notes.md", "content": "# Notes\n\nWritten by a deposed daemon.\n", "actor": daemon})},
-		// Each reply names the daemon's own session, the one its seeded delivery went to: a broker
-		// token's body actor must be the session the token proves (bearerSessionActor).
 		{route: "POST /api/v1/messages/{id}/reply", before: func(t *testing.T) {
 			message = createIssueMessage(t, rig.handler, issue.Key, map[string]any{"body": "A question for the daemon's session."}, brokerTestPerson).ID
 			seedExec(t, rig.database, "the message's attempt to the daemon's session", `
@@ -1642,8 +1498,6 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 			return request
 		}},
 	}
-	// Primary fixtures cover each client route once, keyed or not; also marks extra fixtures
-	// for other forms and legacy routes, all exercised below.
 	var daemonRoutes, primary []string
 	for _, route := range daemonClientWriteRoutes(t, rig.served.routes()) {
 		daemonRoutes = append(daemonRoutes, route.Name)
@@ -1878,7 +1732,6 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 	if err := insertLiveBlocks(rig.database, rig.deps.Docs, spec, edited+"\n", model.Actor{Kind: "user", ID: brokerTestPerson}); err != nil {
 		t.Fatalf("edit the spec live: %v", err)
 	}
-	// savedEdit reports whether the spec's newest version holds the live edit.
 	savedEdit := func() bool {
 		t.Helper()
 		var markdown string
@@ -1965,8 +1818,6 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 // each refusal is the fence's.
 func TestEveryBookkeepingTransactionOfADaemonWriteIsFenced(t *testing.T) {
 	t.Parallel()
-	// admissionRows is what the seam after the conditional edit's admission reads of the document's
-	// queue, once watchAdmission arms it.
 	type admissionRows struct {
 		rows int64
 		err  error
@@ -1974,7 +1825,6 @@ func TestEveryBookkeepingTransactionOfADaemonWriteIsFenced(t *testing.T) {
 	var rig *fenceRig
 	var watchAdmission atomic.Bool
 	atAdmission := make(chan admissionRows, 1)
-	// An hour, so the notes document settles only when a write of this test settles it.
 	rig = newFenceRigOn(t, testServerOptions{settle: time.Hour, afterConditionalEditAdmission: func(artifactID string) {
 		if !watchAdmission.CompareAndSwap(true, false) {
 			return
@@ -2203,8 +2053,6 @@ func TestAKeyedDaemonWriteKeepsItsCommitMark(t *testing.T) {
 func TestTheFenceStepRefusesAnotherIsolationLevel(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	// A pool of its own, each connection of which, once atRepeatable is set, has its default level
-	// set to REPEATABLE READ as the pool hands it out.
 	var atRepeatable atomic.Bool
 	repeatable := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.PrepareConn = func(ctx context.Context, conn *pgx.Conn) (bool, error) {
@@ -2263,11 +2111,8 @@ func TestTheFenceStepRefusesAnotherIsolationLevel(t *testing.T) {
 // and the browser show it, and still no room failed.
 func TestARefusedDocumentWriteLeavesItsRoom(t *testing.T) {
 	t.Parallel()
-	// The document service's line for each room that fails (docs' failRoomLocked), which it writes
-	// before the failing call returns.
 	const roomFailed = "dispatch: a document room failed"
 	logs := &storetest.LockedLog{}
-	// An hour, so no settlement versions the document while the test reads it.
 	rig := newFenceRigOn(t, testServerOptions{settle: time.Hour, documentSocket: true, documentLogger: slog.New(slog.NewTextHandler(logs, nil))})
 	documents, ok := rig.deps.Docs.(*docs.Service)
 	if !ok {
@@ -2282,8 +2127,6 @@ func TestARefusedDocumentWriteLeavesItsRoom(t *testing.T) {
 			"name": "notes.md", "content": content, "actor": daemonSessionOf(fenceTestProject),
 		})
 	}
-	// storedHistory is what the store holds of the document beside its versions: its stored updates,
-	// by count and head, and the settlements it owes.
 	type storedHistory struct{ updates, head, owed int64 }
 	stored := func() storedHistory {
 		t.Helper()

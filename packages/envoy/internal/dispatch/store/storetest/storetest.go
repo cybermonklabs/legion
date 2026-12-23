@@ -568,16 +568,8 @@ func closeThroughTheSharedWait(t testing.TB, what string, pool *store.Pool) {
 	})
 }
 
-// hangGuardMargin is what a hang guard leaves before go test's alarm (the binary's deadline), for
-// the failure it reports and the cleanups after it. hangGuardPast takes at most a quarter of
-// testwait's margin for it, so with a short budget's margin the guard still comes after the
-// failure a test reports at half that margin past the connect end.
 const hangGuardMargin = 5 * time.Second
 
-// hangGuardAt is the moment a wait past the connect end (end, testdb.ConnectEnd) gives up: past
-// that end the shared wait cannot serve, since it gives up there itself, so such a wait runs until
-// the hang guard (hangGuardPast). Only a call that never returns reaches it: a guard against a
-// hang, never a bound a row proves.
 func hangGuardAt(end time.Time) time.Time {
 	return end.Add(hangGuardPast(testwait.Margin()))
 }

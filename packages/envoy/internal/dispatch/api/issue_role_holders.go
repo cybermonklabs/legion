@@ -42,28 +42,12 @@ type issueRoleHolderRecord struct {
 	RecordedAt time.Time `json:"recorded_at"`
 }
 
-// The fold has a revision (issueRoleHolders.Revision), which the /api/v1 and role-holder-set routes
-// answer. A role-holder write of this build raises it by one, itself, where the fold it answers
-// changes a pair (putIssueRoleHoldersFrom). The triggers on issue_role_holders and
-// issue_role_session_holders raise it by one for each other transaction that changes a pair of
-// either table, the writes of the builds before this one included (migrations
-// 20261202231036_issue_role_holder_revisions and 20261222211500_issue_role_session_holder_revisions).
-// The /api/v1 route of the build before this one deletes and inserts every pair at each
-// publication, so its publication of the stored pairs raises it too. A write that only repairs
-// the legacy copy or changes a claim leaves the answered fold and its revision unchanged.
-// Revision is 0 for a fold that no transaction changed since migration 20261202231036, one more
-// for each write of this build that changed a pair of the fold it answers
-// (putIssueRoleHoldersFrom), and one more for each other transaction that changed a pair of
-// issue_role_holders or issue_role_session_holders, whose triggers count it.
 type issueRoleHolders struct {
 	Issue    string                  `json:"issue"`
 	Holders  []issueRoleHolderRecord `json:"holders"`
 	Revision int64                   `json:"revision" minimum:"0"`
 }
 
-// ExpectedRevision is the revision of the fold the write replaces, as a read answered it. It is a
-// pointer, so a body that names no revision differs from one that names 0: a write that names none
-// replaces the set whatever its revision (putIssueRoleHoldersFrom).
 type issueRoleHoldersInput struct {
 	Holders          *[]issueRoleHolder `json:"holders" required:"true"`
 	ExpectedRevision *int64             `json:"expected_revision" minimum:"0"`
@@ -247,9 +231,6 @@ func readIssueRoleHolderSet(ctx context.Context, q queryer, issueKey string) (is
 	return set, found, err
 }
 
-// readIssueRoleHolderSetRevised answers the stored by-session set of issueKey and its fold's
-// revision (issueRoleHolders.Revision), both from one statement, and false when no issue carries
-// the key.
 func readIssueRoleHolderSetRevised(ctx context.Context, q queryer, issueKey string) (issueRoleHolderSet, int64, bool, error) {
 	rows, err := q.Query(ctx, issueRoleHolderSetStatement, issueKey, legionclaim.Roles)
 	if err != nil {
@@ -351,26 +332,6 @@ func foldRoleHolders(records []issueRoleHolderSetRecord) []issueRoleHolderRecord
 	return fold
 }
 
-// expectedRevision, where the body names it (the /api/v1 and role-holder-set routes), is a whole
-// number from 0, or the body is 400 INVALID_ROLE_HOLDER too. A write that names it compares it with
-// the stored fold's revision under the issue's owner lock, after its read of the stored set and
-// before its first write, as writeIssue compares expected_sequence: at another revision it answers
-// 409 ROLE_HOLDERS_CHANGED and writes nothing, also where its pairs are the stored ones. So of two
-// writes that read one revision and each change the pairs, the one that takes the lock second is
-// refused (a first write that keeps the pairs leaves the revision, and the second is stored), where
-// a write that names no revision stores the set of the one that finishes last.
-// checkUnchanged is not asked of a write that names expectedRevision, whose answer from pool reads
-// before the owner lock would compare no revision under it.
-//
-// The write does every read before its first write. It clears the by-session table and each pair
-// of the fold the new fold does not hold in one statement, then inserts the new set and upserts
-// its fold in one statement, and, where the answered fold changed a pair, raises the revision once
-// and appends the issue.role_holders_changed event. The revision triggers on both tables
-// (migrations 20261202231036 and 20261222211500) skip a transaction that set
-// legion.role_holder_revision, as this write does and no earlier build's does. That leaves a
-// repair of the legacy copy uncounted, while earlier builds' writes are still counted. The answer
-// is one more than the revision it read where its fold's pairs differ from the fold it read, since
-// the write raises it then, else the revision it read.
 func putIssueRoleHoldersFrom[A any](
 	s *server, w http.ResponseWriter, r *http.Request,
 	input issueRoleHolderSetInput,
@@ -480,8 +441,6 @@ func putIssueRoleHoldersFrom[A any](
 		return
 	}
 	defer tx.Rollback(r.Context())
-	// Only this build sets the revision marker, so older builds' writes still raise the revision
-	// through the triggers; this write raises it once where the answered fold changes.
 	if _, err := tx.Exec(r.Context(), `select pg_catalog.set_config('legion.role_holders_by_session', 'on', true), pg_catalog.set_config('legion.role_holder_revision', 'on', true)`); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -522,16 +481,8 @@ func putIssueRoleHoldersFrom[A any](
 	for index, record := range storedV1 {
 		foldRoles[index], foldSessions[index], foldAts[index] = record.Role, record.Session, record.RecordedAt
 	}
-	// A write that only repairs the copy in issue_role_holders that a roll left behind the
-	// by-session set (TestRoleHolderV2ChecksRepairADriftedFold) changes no pair of the answered fold,
-	// so it neither raises the revision nor appends the event.
 	foldChanged := !sameRoleHolders(previous, storedV1)
 
-	// The writes, the whole of the xid window. Clear the by-session set and each pair of the fold the
-	// new fold does not hold, and raise the revision where the fold changes, in one statement: the
-	// delete of issue_role_holders is the main statement, the delete of the by-session set and the
-	// raise its data-modifying CTEs, so the raise adds no statement to the window. The mirror trigger
-	// and the revision triggers these deletes fire skip, since the transaction set their markers.
 	if _, err := tx.Exec(r.Context(), `
 		with cleared_sessions as (
 			delete from issue_role_session_holders where issue_key = $1

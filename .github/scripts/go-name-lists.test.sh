@@ -16,16 +16,7 @@
 # part's -test.run ^$ passes while its -test.bench names benchmarks of the package, read up to a
 # sub-benchmark's /, and fails with no -test.bench, or with one naming a name no benchmark has (a
 # test's among them); rule 3 fails naming the !race file's test once its only plain part is a race
-# build, the tagged wrapper covering none of it; a wrapper whose args name its inner in no
-# $(rootpath) fails by name, unless it is a model's leg (tests/models/matrix-leg.sh run in the
-# checkout by bazel/sh:checkout.sh) whose model's manifest entry lists the inner's package under
-# go_tests, which is no target, while a leg whose entry lists it not, and a step of another runner
-# or another command, still fail; a model's leg passes while the env gives each fault that names a
-# binary the go_test its data holds that one go_patched_library builds from the fault's own patch,
-# and fails naming the fault and its variable where the env sets no such variable or no one label,
-# where the leg's data lacks the target, where it is no go_test, the unpatched inner or another
-# fault's binary, where it holds two patched libraries, and where its library applies another
-# patch too; a
+# build, the tagged wrapper covering none of it; a wrapper whose args name its inner in no $(rootpath) fails by name; a
 # with_tools_test (daemon_tools_test) names its inner in its env and passes it every arg, so rule 1
 # reads its -test.run, and one whose env names no inner it holds fails by name; rule 1 fails naming
 # TestGhost, which a file writes at column 0 only in a block comment and in a raw string; a test
@@ -95,12 +86,6 @@ cat "$STUB_QUERY"
 STUB
 chmod +x "$work/bazel"
 
-# rule <label> <rule class> <race> <tags> <data> [<arg>...]: one rule as bazel query
-# --output=streamed_jsonproto prints it; tags and data are comma-separated, and - is none (and,
-# for race, an attribute the rule does not have). RULE_ENV, where set, is its env's entries,
-# KEY=VALUE, one per line; RULE_INPUTS, where set, its direct inputs (ruleInput), comma-separated;
-# RULE_BINARIES, where set, its binaries, comma-separated; RULE_GOTAGS and RULE_GC_GOOPTS its
-# gotags and gc_goopts, comma-separated; RULE_X_DEFS its x_defs' one entry.
 rule() {
   python3 - "$@" <<'PY'
 import json
@@ -417,12 +402,10 @@ check "names the wrapper and its inner" \
 
 echo "case: a model's leg that names its inner in no \$(rootpath) is no target; any other such step fails"
 defaults
-# The models manifest a model's leg is read against: model lists the daemon package's Go test.
 cat > "$root/tests/models/manifest.json" <<'JSON'
 {"schema":1,"models":[{"id":"model","kind":"quint","properties":[{"name":"modelHolds","kind":"hold"}],"go_tests":[{"name":"replay","module":"packages/daemon","package":"./internal/daemon","run":"^TestA$"}]},{"id":"other","kind":"quint","properties":[],"go_tests":[]}]}
 JSON
 step_inner=$(rule "$pkg:daemon_model_step_inner" go_test auto "ci-inner,manual" "//:bazel_pins")
-# Each word of the step's command as step_test writes it, shell-quoted.
 extra="$(rule "$pkg:daemon_model_step" sh_test - "deadline:900,requires-network" "$pkg:daemon_model_step_inner,//:bazel_pins" \
   900 '$(rootpath //bazel/sh:checkout.sh)' --in . -- "'bash'" "'tests/models/matrix-leg.sh'" "'run'" "'model'")
 $step_inner
@@ -511,25 +494,15 @@ extra=
 printf '{"schema":1,"models":[]}\n' > "$root/tests/models/manifest.json"
 
 echo "case: a model's leg gives each fault that names a binary the go_test built from that fault's own patch"
-# The models manifest: model's go test replay runs a prebuilt binary, and each of its two Go faults
-# names the variable of its own patched binary.
 cat > "$root/tests/models/manifest.json" <<'JSON'
 {"schema":1,"models":[{"id":"model","kind":"quint","properties":[{"name":"codeAgrees","kind":"hold","go_test":"replay"}],"go_tests":[{"name":"replay","module":"packages/daemon","package":"./internal/daemon","run":"^TestA$","binary":"MODELS_MODEL_REPLAY_TEST"}],"faults":[{"name":"go-one","patch":"packages/daemon/internal/daemon/faults/go-one.patch","violates":"codeAgrees","binary":"MODELS_MODEL_GO_ONE"},{"name":"go-two","patch":"packages/daemon/internal/daemon/faults/go-two.patch","violates":"codeAgrees","binary":"MODELS_MODEL_GO_TWO"}]}]}
 JSON
-# What a case changes of go-two: go_two_binary, the leg's env value of MODELS_MODEL_GO_TWO (empty:
-# unset); go_two_held, the leg's data entry that holds go-two's inner; go_two_libraries, the direct
-# inputs of that inner; go_two_patches, the patches its library applies. go-one's patch is a file of
-# the inners' package, and go-two's a file of a package of its own, as the graph labels each.
 fault_defaults() {
   go_two_binary='$(rlocationpath :daemon_model_step_go-two)'
   go_two_held=",$pkg:daemon_model_step_go-two"
   go_two_libraries="$pkg:daemon_model_step_go-two_daemon"
   go_two_patches="//$dir/faults:go-two.patch"
 }
-# fault_leg: the leg as formal_model_dispatch_fence is built (a tool_step_test under a deadline),
-# its unpatched inner, and for each fault the inner daemon_model_step_<fault>, whose one
-# go_patched_library daemon_model_step_<fault>_daemon applies faults/<fault>.patch to the base
-# library.
 fault_leg() {
   local env=$'LEGION_WRAPPED_TEST=$(rlocationpath //bazel/sh:checkout.sh)\nMODELS_MODEL_REPLAY_TEST=$(rlocationpath :daemon_model_step_inner)\nMODELS_MODEL_GO_ONE=$(rlocationpath :daemon_model_step_go-one)'
   if [ -n "$go_two_binary" ]; then

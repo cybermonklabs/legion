@@ -9,56 +9,43 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// What the summary reads of where a function's functions and contexts flow: the functions a
-// return gives (Function.Returns) and the parameters it gives (Function.ReturnParams), a parameter
-// stored in a field (Function.Fills), a call's result stored in a variable or field (Store.Calls),
-// and where each context a call is handed, a return gives, a field is written or a transaction of
-// the shared pool is begun on comes from (Origin).
-
 // SharedPool is the shared pool's type: its transactions take the steps a request's context
 // carries (the Legion fence's, store.WithFenceStep, and the keyed layer's commit mark,
 // store.WithBeforeCommit), and its bare statements take none.
 const SharedPool = storePackage + ".Pool"
 
 const (
-	storePackage  = report.ModulePath + "/internal/dispatch/store"
-	legionPackage = report.ModulePath + "/internal/dispatch/legion"
-	pgxPackage    = "github.com/jackc/pgx/v5"
-	// requestContext is the method that answers a request's own context.
+	storePackage   = report.ModulePath + "/internal/dispatch/store"
+	legionPackage  = report.ModulePath + "/internal/dispatch/legion"
+	pgxPackage     = "github.com/jackc/pgx/v5"
 	requestContext = "(*net/http.Request).Context"
 )
 
-// paramOf is a parameter of a body, by its place among the body's parameters.
 type paramOf struct {
 	node  *node
 	index int
 }
 
-// def is a value an assignment or a declaration in node writes to a variable.
 type def struct {
 	node  *node
 	value ast.Expr
 }
 
-// fieldWrite is a value a body writes to a struct field.
 type fieldWrite struct {
 	field *types.Var
 	value ast.Expr
 }
 
-// fillOf is a struct field a declared function writes from its parameter param.
 type fillOf struct {
 	param int
 	field *types.Var
 }
 
-// argCall is an argument of a function type that is a call.
 type argCall struct {
 	arg  int
 	call *call
 }
 
-// origin is an Origin before the summary numbers the bodies, fields and functions it names.
 type origin struct {
 	kind   OriginKind
 	at     token.Pos
@@ -71,27 +58,21 @@ type origin struct {
 	of     []*origin
 }
 
-// contextArg is a ContextArg before the summary numbers what its origins name.
 type contextArg struct {
 	index   int
 	origins []*origin
 }
 
-// beginOf is a Begin before the summary numbers what its origins name.
 type beginOf struct {
 	at      token.Pos
 	origins []*origin
 }
 
-// contextFieldOf is a ContextField before the summary numbers what its origins name.
 type contextFieldOf struct {
 	field   *types.Var
 	origins []*origin
 }
 
-// indexFlows reads, across every body of the package, each body's parameters, each value written
-// to a variable or a struct field, the parameters declared functions store in fields of a
-// function type (Fills), and each argument of a function type that is a call.
 func (b *builder) indexFlows() {
 	info := b.pass.TypesInfo
 	for _, n := range b.nodes {
@@ -148,8 +129,6 @@ func (b *builder) indexFlows() {
 	}
 }
 
-// assign records what an assignment or a declaration in n writes to each variable and struct
-// field: one value to each target, or one call's results to them all.
 func (b *builder) assign(n *node, lhs, rhs []ast.Expr) {
 	info := b.pass.TypesInfo
 	for index, target := range lhs {
@@ -181,9 +160,6 @@ func (b *builder) assign(n *node, lhs, rhs []ast.Expr) {
 	}
 }
 
-// writeField records value written to field in n: a context, whose origin n's summary holds, and
-// a parameter of a declared function stored in a field of a function type, which that function
-// fills.
 func (b *builder) writeField(n *node, field *types.Var, value ast.Expr) {
 	field = field.Origin()
 	switch {
@@ -204,10 +180,6 @@ func (b *builder) writeField(n *node, field *types.Var, value ast.Expr) {
 	}
 }
 
-// readFlows reads n's own flows: the functions, the calls of a function type and the parameters
-// of a function type that its returns give; where the contexts its field writes hold and its
-// shared-pool transactions begin on come from; and, for a declared function only, whose signature
-// says which results are contexts, where the contexts its returns give come from.
 func (b *builder) readFlows(n *node) {
 	for _, written := range n.fieldWrites {
 		n.contextFields = append(n.contextFields, contextFieldOf{field: written.field, origins: b.contextOrigins(n, written.value, map[*types.Var]bool{})})
@@ -258,14 +230,10 @@ func (b *builder) readFlows(n *node) {
 	}
 }
 
-// flows is whether n holds a flow a rule follows: a parameter it stores in a field or returns, a
-// context it returns or writes to a field, or a transaction of the shared pool it begins.
 func (n *node) flows() bool {
 	return len(n.fills) > 0 || len(n.returnParams) > 0 || len(n.contextResults) > 0 || len(n.begins) > 0 || len(n.contextFields) > 0
 }
 
-// returnedParam is the index of n's parameter of a function type that result, a value one of its
-// returns gives, is.
 func (b *builder) returnedParam(n *node, result ast.Expr) (int, bool) {
 	ident, ok := ast.Unparen(result).(*ast.Ident)
 	if !ok {
@@ -279,9 +247,6 @@ func (b *builder) returnedParam(n *node, result ast.Expr) (int, bool) {
 	return param.index, ok && param.node == n
 }
 
-// beginsOnSharedPool is the context of a call that begins a transaction of the shared pool: its
-// Begin or BeginTx, called on the pool or as a method expression handed the pool first, or pgx's
-// BeginFunc or BeginTxFunc handed it.
 func (b *builder) beginsOnSharedPool(c *ast.CallExpr) (ast.Expr, bool) {
 	args := b.arguments(c)
 	if len(args) == 0 {
@@ -305,8 +270,6 @@ func (b *builder) beginsOnSharedPool(c *ast.CallExpr) (ast.Expr, bool) {
 	return nil, false
 }
 
-// namedPath is the named type t is, through a pointer, as "<package path>.<name>"; empty for any
-// other type.
 func namedPath(t types.Type) string {
 	if pointer, ok := t.(*types.Pointer); ok {
 		t = pointer.Elem()
@@ -318,8 +281,6 @@ func namedPath(t types.Type) string {
 	return named.Obj().Pkg().Path() + "." + named.Obj().Name()
 }
 
-// readCallContexts reads where each context argument of each call the summary keeps comes from,
-// and keeps each body whose parameter an origin names, so the origin can name it.
 func (b *builder) readCallContexts() {
 	for _, n := range b.nodes {
 		if !n.recorded {
@@ -373,8 +334,6 @@ func (b *builder) readCallContexts() {
 	}
 }
 
-// declared is the declared function whose body holds n's, n itself for a declared function; nil
-// for a literal of a package-level declaration.
 func (n *node) declared() *node {
 	if n.object != nil {
 		return n
@@ -382,9 +341,6 @@ func (n *node) declared() *node {
 	return n.declaring
 }
 
-// contextOrigins is every place the context expression, read in n's body, may come from:
-// visiting holds each variable whose values are being read, so one written from itself
-// (ctx = context.WithValue(ctx, …)) ends the read.
 func (b *builder) contextOrigins(n *node, expression ast.Expr, visiting map[*types.Var]bool) []*origin {
 	made := func(what string) []*origin {
 		return []*origin{{kind: FromNothing, at: expression.Pos(), in: n.declared(), what: what}}
@@ -438,9 +394,6 @@ func (b *builder) contextOrigins(n *node, expression ast.Expr, visiting map[*typ
 	return made("an expression the summary does not follow")
 }
 
-// embeddedOrigins is where a struct literal used as a context comes from: the context its embedded
-// context.Context field is set to, which answers every value the struct does not; made from
-// nothing where the literal sets none.
 func (b *builder) embeddedOrigins(n *node, literal *ast.CompositeLit, visiting map[*types.Var]bool) []*origin {
 	made := []*origin{{kind: FromNothing, at: literal.Pos(), in: n.declared(), what: "a struct literal that sets no embedded context"}}
 	structure, ok := b.pass.TypesInfo.TypeOf(literal).Underlying().(*types.Struct)
@@ -467,12 +420,6 @@ func (b *builder) embeddedOrigins(n *node, literal *ast.CompositeLit, visiting m
 	return made
 }
 
-// callOrigins is where the context call returns comes from: the request's own for
-// http.Request.Context; for store.WithFenceStep, the request's where its step is the one the
-// fence's check makes (legion.TransactionStep), the step store.FenceStepOf reads off a context
-// (FromStep), and no request's for any other; the context a function of the module returns
-// (FromCall); and, for a call of a function of no body in the module, its first context argument's,
-// or none where it takes none.
 func (b *builder) callOrigins(n *node, c *ast.CallExpr, visiting map[*types.Var]bool) []*origin {
 	at := func(kind OriginKind, what string) *origin {
 		return &origin{kind: kind, at: c.Pos(), in: n.declared(), what: what}
@@ -508,8 +455,6 @@ func (b *builder) callOrigins(n *node, c *ast.CallExpr, visiting map[*types.Var]
 	return []*origin{at(FromNothing, name+", which takes no context")}
 }
 
-// stepOrigin is where the context store.WithFenceStep returns at c comes from, by the step it
-// puts on it.
 func (b *builder) stepOrigin(n *node, c *ast.CallExpr, visiting map[*types.Var]bool) *origin {
 	foreign := &origin{kind: FromNothing, at: c.Pos(), in: n.declared(), what: "store.WithFenceStep with a step that is not the request's"}
 	if len(c.Args) != 2 {
@@ -531,7 +476,6 @@ func (b *builder) stepOrigin(n *node, c *ast.CallExpr, visiting map[*types.Var]b
 	return foreign
 }
 
-// recordOrigins writes origins as the summary holds them.
 func (b *builder) recordOrigins(origins []*origin) []Origin {
 	if len(origins) == 0 {
 		return nil
@@ -562,7 +506,6 @@ func (b *builder) recordOrigins(origins []*origin) []Origin {
 	return recorded
 }
 
-// recordFlows writes n's flows into fn, once every call of n is numbered.
 func (b *builder) recordFlows(n *node, fn *Function) {
 	for _, t := range n.returns {
 		if b.targetLive(t) {
@@ -589,8 +532,6 @@ func (b *builder) recordFlows(n *node, fn *Function) {
 	}
 }
 
-// recordCallFlows writes what record's Call holds of c's flows: the parameter it runs through,
-// the calls its arguments of a function type are, and where its contexts come from.
 func (b *builder) recordCallFlows(c *call, record *Call) {
 	if param, ok := b.params[c.variable]; ok && c.variable != nil && param.node.recorded {
 		record.Through = ParamRef{Func: param.node.index + 1, Index: param.index}
@@ -605,12 +546,10 @@ func (b *builder) recordCallFlows(c *call, record *Call) {
 	}
 }
 
-// isContext is whether t is context.Context.
 func isContext(t types.Type) bool {
 	return t != nil && types.TypeString(t, nil) == "context.Context"
 }
 
-// isFunction is whether t is of a function type, or a tuple that holds one.
 func isFunction(t types.Type) bool {
 	if t == nil {
 		return false

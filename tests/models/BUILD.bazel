@@ -143,8 +143,6 @@ exports_files(
 
 all_files()
 
-# The files of the dispatch-fence model that loading the manifest reads (its dir, README, code and
-# faults), for a target that loads the whole manifest in a tree of its declared files.
 # keep
 filegroup(
     name = "dispatch_fence_manifest_paths",

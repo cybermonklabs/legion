@@ -685,10 +685,6 @@ func (tx refusedCommitTx) Commit(ctx context.Context) error {
 	return errors.New("injected commit refusal")
 }
 
-// beginRefusedAtItsStep begins a transaction on service's pool that a step refuses just before its
-// COMMIT (store.WithFenceStep), as the Legion fence's step refuses a deposed daemon's write: its
-// Commit rolls it back and answers a *store.RolledBackBeforeCommit. The test's end rolls back one
-// it did not commit.
 func beginRefusedAtItsStep(t *testing.T, service *Service) pgx.Tx {
 	t.Helper()
 	refuse := func(context.Context, pgx.Tx) error { return errors.New("a step refused the transaction") }
@@ -790,7 +786,6 @@ func TestACommitRefusedBeforeItsCOMMITLeavesItsRoomAsItWas(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			service, artifactID := newTestService(t)
-			// The test hooks count each room failure (RoomCounters.RoomFailures).
 			service.hooks = newTestHooks()
 			seedServiceText(t, service, artifactID, "before")
 			ctx := context.Background()
@@ -870,7 +865,6 @@ func TestABrowserAppendRightAfterARefusedWriteIsStored(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	// The test hooks count each room failure (RoomCounters.RoomFailures).
 	service.hooks = newTestHooks()
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	ctx := context.Background()
@@ -883,8 +877,6 @@ func TestABrowserAppendRightAfterARefusedWriteIsStored(t *testing.T) {
 			return
 		}
 		appended = true
-		// The lock's next holder, in the window it takes it in: the refused write's transaction
-		// has rolled back and its slot is still held.
 		requireRoomStillWrites(t, service, artifactID, 1)
 	}
 	joined, ledger := service.Join(ctx, beginRefusedAtItsStep(t, service))

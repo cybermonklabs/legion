@@ -65,8 +65,6 @@ func TestAPrebuiltBinaryReportsItsSelectedTests(t *testing.T) {
 			s.env["XML_OUTPUT_FILE"], s.env["GO_TEST_WRAP"] = "/must-not-overwrite.xml", "1"
 			s.env["TEST_TOTAL_SHARDS"], s.env["TEST_SHARD_INDEX"] = "2", "1"
 			s.env["TESTBRIDGE_TEST_ONLY"] = "TestNotSelected"
-			// The package's TestMain moves into its own source directory unless this is set, and the
-			// replay must run in the package directory the runner starts it in.
 			s.env["LEGION_TEST_CHECKOUT"] = s.Root
 			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
 				if goList(c) {

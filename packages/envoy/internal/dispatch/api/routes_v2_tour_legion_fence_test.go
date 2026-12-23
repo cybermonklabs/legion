@@ -11,9 +11,6 @@ import (
 
 func init() { addTourSteps("legion-fence", legionFenceTourSteps) }
 
-// legionFenceTourSteps are the route tour's steps of a project's Legion fence
-// (legion_fence.go): its read before any raise and after one, and its raise by the project's own
-// daemon, each on a project of its own.
 func legionFenceTourSteps() []tourStep {
 	alice := tourPerson("alice")
 	projectMissing := []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}}
@@ -38,9 +35,6 @@ func legionFenceTourSteps() []tourStep {
 			Missing: projectMissing,
 		},
 		{
-			// A missing project is the project check's 403 PROJECT_SCOPE to the daemon's token, which
-			// names one project, and FENCE_WRITER to every other caller, so the step names no
-			// missing object; TestV2Refusals holds both answers.
 			Method: http.MethodPut, Pattern: "/projects/{key}/legion/fence", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tour.legionFenceRaise(t, tour.project(t), 1)
@@ -49,9 +43,6 @@ func legionFenceTourSteps() []tourStep {
 	}
 }
 
-// legionFenceRaise is the raise of project's fence to epoch by the project's own Legion daemon: a
-// broker token the tour's broker answers for as that daemon's (fenceDaemonToken), bound to a key
-// of its own.
 func (tour *routeTour) legionFenceRaise(t *testing.T, project string, epoch int64) tourRequest {
 	t.Helper()
 	caller := newBrokerCaller(t)

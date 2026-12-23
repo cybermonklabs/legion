@@ -15,21 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The Legion fence (migration 20261202165325_legion_fences): each Legion daemon project has one,
-// the highest epoch a daemon leader of the project raised it to, 0 until a raise sets it. A write
-// of the project's daemon names its epoch (Legion-Epoch), or none while the fence is 0, and
-// Dispatch refuses an epoch below the fence (409 STALE_EPOCH) before the write has any effect, and again
-// before each transaction of the write that wrote commits (TransactionStep). A new leader raises
-// the fence before its first write (RaiseFence), and the raise returns only once no transaction
-// that passed its check under an older epoch can still commit. This file holds the fence's SQL:
-// its record, its gate and its activation lock, the transaction step, and the raise.
-
 // Fence is one project's fence: Epoch is 0, and RaisedAt and RaisedBy nil, where no raise set it.
 type Fence struct {
-	Project string
-	Epoch   int64
-	// RaisedAt is when the raise that set the fence wrote it, holding the gate, just before its
-	// commit, by the database's clock, and RaisedBy the session that raised it.
+	Project  string
+	Epoch    int64
 	RaisedAt *time.Time
 	RaisedBy *string
 }
@@ -154,7 +143,6 @@ func (e *FenceNotCheckedError) Error() string {
 // for longer. The raise changed nothing. The API answers it 503 FENCE_BUSY.
 var ErrFenceBusy = errors.New("the raise of the Legion fence waited longer than its bound for a lock")
 
-// selectFence is ReadFence's statement: the one row of the project's fence, by its primary key.
 const selectFence = `select epoch, raised_at, raised_by from legion_fences where project_key = $1`
 
 // ReadFence is project's fence, read in one statement through db, the pool or a transaction a
@@ -174,13 +162,6 @@ func ReadFence(ctx context.Context, db store.Queryer, project string) (Fence, er
 	return fence, nil
 }
 
-// The transaction step's two statements, sent in one batch (TransactionStep). The first reads
-// whether the transaction wrote (it holds a transaction id) and its isolation level, and takes the
-// project's gate shared ($1 FenceGateNamespace, $2 the project) only where it wrote at read
-// committed: gated answers whether it did. The second reads the fence. They stay two statements:
-// at read committed the second takes its snapshot once the first's wait for the gate has ended, so
-// it reads a raise that committed during that wait, which a lock and a read in one statement would
-// not (store.LockOwner).
 const (
 	fenceStepGate = `
 		select state.wrote, state.isolation,
@@ -284,16 +265,11 @@ type RaiseHooks struct {
 	AfterGate   func()
 }
 
-// The raise's statements (RaiseFence).
 const (
 	raiseLockTimeout = `select set_config('lock_timeout', $1, true)`
 	raiseActivation  = `select pg_advisory_xact_lock_shared($1, $2)`
 	raiseGate        = `select pg_advisory_xact_lock($1, hashtext($2::text))`
-	// raiseWrite writes the raised epoch, and changes nothing where the stored fence is at or
-	// above it already: the raise reads the fence under the gate first, so it writes only above it.
-	// Its time is clock_timestamp(), the time of the write under the gate; now() is the start of
-	// the raise's transaction, before its wait for the gate.
-	raiseWrite = `
+	raiseWrite       = `
 		insert into legion_fences (project_key, epoch, raised_at, raised_by) values ($1, $2, clock_timestamp(), $3)
 		on conflict (project_key) do update
 			set epoch = excluded.epoch, raised_at = excluded.raised_at, raised_by = excluded.raised_by
@@ -334,8 +310,6 @@ func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int
 	if hooks.BeforeLocks != nil {
 		hooks.BeforeLocks()
 	}
-	// failed is the raise's answer to err, which names the step that failed: ErrFenceBusy beside
-	// it where that step's lock wait outlasted RaiseLockTimeout.
 	failed := func(err error) (RaiseResult, error) {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
@@ -347,7 +321,6 @@ func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int
 	if err != nil {
 		return failed(fmt.Errorf("begin: %w", err))
 	}
-	// A no-op once the transaction has committed.
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	batch := &pgx.Batch{}
 	store.QueueExec(batch, "bound its lock waits", raiseLockTimeout, fmt.Sprintf("%dms", RaiseLockTimeout.Milliseconds()))

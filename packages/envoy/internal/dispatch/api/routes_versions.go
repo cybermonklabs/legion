@@ -232,11 +232,7 @@ type routeRow struct {
 	BodyLimit routeBodyLimit
 	// spooled (refuseUploadToAClosedIssue).
 	RefusesClosedOwner bool
-	// RaisesFence is the raise of a project's Legion fence (PUT /projects/{key}/legion/fence),
-	// which the fence's first check passes over and whose caller it checks instead
-	// (fenceDaemonWrites), and whose body's epoch is checked just outside the keyed layer
 	// (refuseFenceInput); false for every other route, each write of which the first check
-	// compares.
 	RaisesFence          bool
 	NoRequestKey         bool
 	NoSession            bool

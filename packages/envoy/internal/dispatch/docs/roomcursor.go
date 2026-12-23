@@ -82,9 +82,6 @@ func (s *Service) takeLoadedState(room string) []byte {
 	return nil
 }
 
-// One hold of load.mu covers the check of load.instance, the mark and the move: start folds
-// load.appended into a new instance under the same lock, so this commit's versions go either all to
-// a started instance's cursor, under a cursor mark, or all to load.appended, under a load mark.
 func (load *roomLoad) takeMarked(marks *roomCursorMarks, room string, versions []persistence.Version) {
 	load.mu.Lock()
 	defer load.mu.Unlock()

@@ -23,9 +23,6 @@ import (
 
 const poolHoldEnv = "STORETEST_POOL_HOLD"
 
-// hangGuardReport is how long past the connect end these tests report that Empty has not
-// returned: half testwait's margin, before the hang guard (hangGuardPast), so a row can still
-// release what Empty waits for and join it.
 func hangGuardReport(margin time.Duration) time.Duration { return margin / 2 }
 
 func TestTheHangGuardComesAfterTheReportAndBeforeTheDeadline(t *testing.T) {

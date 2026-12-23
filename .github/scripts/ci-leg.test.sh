@@ -59,9 +59,8 @@
 #     49732616412) holding targets' base rather than main's tip, a base off HEAD's history
 #     refused, and a checkout the history step never ran in refused with nothing fetched;
 #   - prepare's publication of @bun_checkout; its list of the part's Go tests, a go_test and a
-#     wrapper whose data holds a ci-inner go_test, never a shell harness, the inner or a model's
-#     leg (tests/models/matrix-leg.sh, whose test.log is the models command's report), and for a
-#     part that holds a Go test the Go SDK's test2json, built by Bazel, copied and recorded in
+#     wrapper whose data holds a ci-inner go_test, never a shell harness or the inner, and for a
+#     part that holds one the Go SDK's test2json, built by Bazel, copied and recorded in
 #     leg/test2json, with no go run, a second prepare replacing the read-only copy, and a failed
 #     build a warning that leaves no record and prepare passing; for a part with none no
 #     test2json built;
@@ -2341,9 +2340,6 @@ done
 
 new_case "prepare lists direct and service-wrapped Go tests without their internal runners or a model's leg"
 select_leg test-arm64 1 '["//pkg:harness_test", "//pkg:plain_test", "//pkg:wrapped_test", "//pkg:service_test", "//pkg:timed_test", "//pkg:model_leg_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
-# The public service and timed-service rules also hold their ci-inner Go test directly in data. A
-# model's leg holds its ci-inner trace driver too, and runs the models command, which step_test
-# writes shell-quoted in its args.
 rule() {
   jq -nc --arg name "$1" --arg class "$2" --argjson tags "$3" --argjson data "$4" --argjson args "${5:-[]}" \
     '{type: "RULE", rule: {name: $name, ruleClass: $class, attribute: [

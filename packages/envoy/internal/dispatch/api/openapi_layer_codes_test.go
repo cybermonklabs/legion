@@ -52,8 +52,6 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 		return request
 	}
 	retitle := []byte(`{"title":"Retitled by a layer's test"}`)
-	// daemonWrite is the retitle of issue by the Legion daemon of its project, on that daemon's
-	// own broker token (fenceDaemonToken), carrying epoch as its Legion-Epoch.
 	daemonWrite := func(t *testing.T, issue tourIssue, epoch string) *http.Request {
 		t.Helper()
 		project := tour.projectOf(t, issue)

@@ -83,8 +83,6 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	seedExec(t, tour.database, "name HIDDEN's controller", `insert into project_controllers
 		(project_key, session, written_at, publication_revision, published_session) values ($1, $2, now(), 1, $2)`,
 		sightHidden, sightHiddenSession)
-	// Only the project's own Legion daemon raises its fence, with a broker credential the tour does
-	// not mint, so the raise is made as the fence's one writer makes it (legion.RaiseFence).
 	if _, err := legion.RaiseFence(t.Context(), tour.database.Pool, sightHidden, 1, sightHiddenSession, legion.RaiseHooks{}); err != nil {
 		t.Fatalf("raise HIDDEN's fence to 1: %v", err)
 	}

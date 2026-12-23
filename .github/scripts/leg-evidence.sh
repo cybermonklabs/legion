@@ -25,23 +25,6 @@
 #                       Bazel writes it: the verdict reads each failed build's log line from here
 #                       (bazel-cache verdict --action-logs). A URI that is no file path, or a file
 #                       that is gone, is named on stderr and not copied;
-#   go-test-events/     the test2json events of each Go test result this run executed (not one
-#                       a cache served), as the bazel-test action's step "Keep each Go test
-#                       target's test2json events" wrote them: one file per result,
-#                       bazel-<job>-<leg>-<package, / as ->-<target>-<run>-<shard>-<attempt>.jsonl
-#                       (the job in the unit's place, as each test job is one unit), converted
-#                       from the result's own test.log with the Go SDK's test2json -t -p <its
-#                       import path> (the binary whose path ci-leg.sh prepare wrote to
-#                       $RUNNER_TEMP/leg/test2json, //bazel/go:test2json), with no Time, and the
-#                       package's Elapsed the result's BEP attempt
-#                       duration; and bazel/<job>-<leg>/executed.jsonl, one {id, events} line per
-#                       file, its BEP id and its name. A Go test is a label of
-#                       $RUNNER_TEMP/leg/go-tests, which ci-leg.sh prepare wrote from the graph:
-#                       each go_test of the part, and each wrapper whose data holds a ci-inner
-#                       go_test, whose test.log is that inner's output (bazel/go/defs.bzl,
-#                       .github/scripts/go_name_lists.py's rule), but a model's leg, whose
-#                       test.log is the models command's report. A package in no Go module of
-#                       the checkout is left out, as the action left it out.
 #   go-test-events/bazel/<job>-<leg>/bep.json and go-targets.txt
 #                       the rest of the run's Go ledger, where the run has one (the ledger form
 #                       below wrote it) and left a BEP: bep.json, a copy of the BEP, and

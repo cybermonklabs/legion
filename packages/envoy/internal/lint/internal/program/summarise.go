@@ -340,8 +340,6 @@ func (b *builder) resolveCall(c *call) {
 	}
 }
 
-// arguments is c's arguments as the callee's parameters take them: a method expression
-// ((*T).m(t, x)) hands its receiver first, which is no parameter.
 func (b *builder) arguments(c *ast.CallExpr) []ast.Expr {
 	selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
 	if !ok || len(c.Args) == 0 {

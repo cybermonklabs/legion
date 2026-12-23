@@ -830,8 +830,6 @@ func TestTheRoleHoldersTableChecksTheRoleGrammar(t *testing.T) {
 	}
 }
 
-// roleHolderSetRoutes are the routes of an issue's role-holder set at each version, named by the
-// version, which is a subtest's name: the read and the PUT of one version share one path.
 var roleHolderSetRoutes = []struct {
 	version string
 	path    func(issue string) string
@@ -840,8 +838,6 @@ var roleHolderSetRoutes = []struct {
 	{"v2", func(issue string) string { return "/api/v2/issues/" + issue + "/role-holder-set" }},
 }
 
-// answeredRevision is the revision an answer of an issue's role-holder set names. It fails the
-// test on an answer other than 200 and on one that names no revision.
 func answeredRevision(t *testing.T, what string, response *httptest.ResponseRecorder) int64 {
 	t.Helper()
 	if response.Code != http.StatusOK {
@@ -856,8 +852,6 @@ func answeredRevision(t *testing.T, what string, response *httptest.ResponseReco
 	return *answer.Revision
 }
 
-// storedRevisionRow is the issue's row of issue_role_holder_revisions, read past the routes: its
-// revision, and whether the issue has a row.
 func storedRevisionRow(t *testing.T, database *store.Store, issue string) (int64, bool) {
 	t.Helper()
 	var revision int64
@@ -872,8 +866,6 @@ func storedRevisionRow(t *testing.T, database *store.Store, issue string) (int64
 	return revision, true
 }
 
-// execInOneTransaction runs statements past the routes, each with issue as $1, in one transaction
-// of their own, and commits it.
 func execInOneTransaction(t *testing.T, database *store.Store, issue string, statements ...string) {
 	t.Helper()
 	ctx := context.Background()
@@ -892,10 +884,6 @@ func execInOneTransaction(t *testing.T, database *store.Store, issue string, sta
 	}
 }
 
-// publishAsTheReleaseBefore stores holders as issue's set with the statements of the /api/v1
-// publication of the release before this one, the release of the by-session set, which knows no
-// revision: with legion.role_holders_by_session on for its transaction, it clears both tables of
-// the issue in one statement, then inserts the set, unclaimed, into both in another.
 func publishAsTheReleaseBefore(t *testing.T, database *store.Store, issue string, holders []issueRoleHolder) {
 	t.Helper()
 	ctx := context.Background()
@@ -933,13 +921,6 @@ func publishAsTheReleaseBefore(t *testing.T, database *store.Store, issue string
 	}
 }
 
-// seedRoleHoldersBeforeTheTriggers writes holders as issue's set the way a set stood when the
-// migration of issue_role_holder_revisions applied, as the later migrations carried it: rows of
-// issue_role_holders that no revision trigger saw, and their copy in issue_role_session_holders,
-// which the reads fold. The transaction sets legion.role_holder_revision, which every revision
-// trigger skips for, and not legion.role_holders_by_session, so the mirror trigger
-// (role_holders_mirror) writes that copy as migration 20261203183106_issue_role_holders_by_session's
-// backfill wrote it.
 func seedRoleHoldersBeforeTheTriggers(t *testing.T, database *store.Store, issue string, holders []issueRoleHolder) {
 	t.Helper()
 	ctx := context.Background()
@@ -962,7 +943,6 @@ func seedRoleHoldersBeforeTheTriggers(t *testing.T, database *store.Store, issue
 	}
 }
 
-// inRoleOrder is holders sorted by role, as sortedPairs puts an answer's pairs.
 func inRoleOrder(holders []issueRoleHolder) []issueRoleHolder {
 	return slices.SortedFunc(slices.Values(holders), func(a, b issueRoleHolder) int { return strings.Compare(a.Role, b.Role) })
 }
@@ -995,15 +975,9 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 	first := []issueRoleHolder{{Role: "implementer", Session: "ses-implementer-1"}, {Role: "tester", Session: "ses-tester-1"}}
 	second := []issueRoleHolder{{Role: "implementer", Session: "ses-implementer-2"}, {Role: "tester", Session: "ses-tester-1"}}
 	third := []issueRoleHolder{{Role: "reviewer", Session: "ses-reviewer-3"}}
-	// second with its two sessions in each other's roles: one PUT deletes both pairs and inserts
-	// two, in one transaction.
 	swapped := []issueRoleHolder{{Role: "implementer", Session: "ses-tester-1"}, {Role: "tester", Session: "ses-implementer-2"}}
 
 	t.Run("an issue's delete takes its row with it and fails nothing", func(t *testing.T) {
-		// No route deletes an issue, and an issue a route made is held by its documents and its
-		// events, whose keys do not cascade. So this issue and its pair are written past the
-		// routes, with no document and no event, and the issue's own delete cascades to its pair,
-		// whose trigger then finds no issue.
 		const issue = brokerTestProject + "-9001"
 		execInOneTransaction(t, rig.database, issue,
 			`insert into issues (key, project_key, number, title, created_by, rank)
@@ -1023,8 +997,6 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 
 	for _, route := range roleHolderSetRoutes {
 		t.Run(route.version, func(t *testing.T) {
-			// put sends holders as issue's whole set on credential, naming expected as its
-			// expected_revision where one is given. The shared token names the daemon's session.
 			put := func(t *testing.T, credential legionCredential, issue string, holders []issueRoleHolder, expected ...int64) *httptest.ResponseRecorder {
 				t.Helper()
 				body := map[string]any{"holders": holders}
@@ -1042,8 +1014,6 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 				revision := answeredRevision(t, "the read of "+issue, response)
 				return revision, sortedPairs(decodeBody[issueRoleHolders](t, response).Holders)
 			}
-			// stores sends the PUT, requires that it stored holders, and answers the revision it
-			// answered, which is the revision a read gives next.
 			stores := func(t *testing.T, credential legionCredential, issue string, holders []issueRoleHolder, expected ...int64) int64 {
 				t.Helper()
 				what := fmt.Sprintf("the PUT of %v on %s", holders, issue)
@@ -1092,15 +1062,10 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 				if again := stores(t, shared, issue, reversedTour(first)); again != revision {
 					t.Errorf("the stored pairs again, in another order, answered revision %d, want %d", again, revision)
 				}
-				// The daemon's own token republishes the stored pairs and changes no pair; the route
-				// writes the by-session pairs' daemon_proven from its credential but no daemon_proven
-				// of issue_role_holders, so each pair there keeps its default, false.
 				if republished := stores(t, daemon, issue, first); republished != revision {
 					t.Errorf("the stored pairs again on the daemon's own token answered revision %d, want %d", republished, revision)
 				}
 				requireStoredRoleHolders(t, readStoredRoleHolders(t, rig.database, issue), first)
-				// daemon_proven is a column outside the set: changing it, false to true, leaves the
-				// revision.
 				execInOneTransaction(t, rig.database, issue, `update issue_role_holders set daemon_proven = true where issue_key = $1`)
 				requireRevision(t, issue, revision, "an update of daemon_proven alone")
 			})
@@ -1164,10 +1129,6 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 			})
 
 			t.Run("a write that changes the answered fold where its stored copy does not move raises it by one", func(t *testing.T) {
-				// The state a roll leaves (TestRoleHolderV2ChecksRepairADriftedFold builds it with a
-				// by-session publication and then the release before's delete of the fold's winner):
-				// a session in the by-session set with no row in issue_role_holders, so the fold the
-				// routes answer names it and issue_role_holders does not.
 				issue := rig.issue(t, nil, "", "")
 				execInOneTransaction(t, rig.database, issue, `
 					insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at)
@@ -1184,11 +1145,6 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 			})
 
 			t.Run("an unmarked write of the stored copy raises it by one, and a repair of that copy that keeps the answered fold leaves it", func(t *testing.T) {
-				// A statement that sets no legion.role_holder_revision is counted by the triggers: here
-				// one deletes the copy's tester alone, with legion.role_holders_by_session on, so the
-				// mirror leaves the by-session set and the answered fold as they were. This build's
-				// PUT of that fold repairs the copy and changes no pair of the fold, so it raises
-				// nothing; its next PUT, which changes a pair, raises it once.
 				issue := rig.issue(t, nil, "", "")
 				revision := stores(t, shared, issue, first)
 				execInOneTransaction(t, rig.database, issue,
@@ -1209,9 +1165,6 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 			})
 
 			t.Run("the release before's publication of no holder over a fold whose copy is gone raises it by one", func(t *testing.T) {
-				// Over the same drift, the by-session release's publication deletes the by-session set
-				// and finds no row of issue_role_holders to delete; the triggers on
-				// issue_role_session_holders count the clear of the answered fold.
 				issue := rig.issue(t, nil, "", "")
 				execInOneTransaction(t, rig.database, issue, `
 					insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at)
@@ -1297,8 +1250,6 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 			t.Run("of two PUTs at once that name one revision and each change the pairs, one stores and the other answers 409 ROLE_HOLDERS_CHANGED", func(t *testing.T) {
 				issue := rig.issue(t, nil, "", "")
 				revision := stores(t, shared, issue, first)
-				// Both PUTs wait on the issue's owner lock, so both read the set only once the lock
-				// is let go, one after the other.
 				ctx := context.Background()
 				holding, err := rig.database.Pool.Begin(ctx)
 				if err != nil {

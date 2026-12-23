@@ -12,30 +12,24 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
-// reported is what the rule reports in the root cmd/tool of the tree at dir, each line that keep
-// picks.
 func reported(t *testing.T, dir string, keep func(line string) bool) []string {
 	t.Helper()
 	got := linttest.Reported(t, dir, fencewrite.Analyzer, linttest.Elsewhere, "github.com/sjawhar/envoy/cmd/tool")
 	return slices.DeleteFunc(got, func(line string) bool { return !keep(line) })
 }
 
-// census is whether line reports a census entry the rule no longer sees as it says.
 func census(line string) bool {
 	return strings.Contains(line, "a census of fencewrite names") || strings.Contains(line, "(fencewrite.")
 }
 
-// contextual is whether line reports a transaction begun on a context that is not the request's.
 func contextual(line string) bool {
 	return strings.Contains(line, "on a context that is not the request's")
 }
 
-// unread is whether line reports a field of a route the route reader cannot read.
 func unread(line string) bool {
 	return strings.Contains(line, "the route reader cannot read")
 }
 
-// at is a report of the main tree's root at file:line, in function, of what.
 func at(file string, line int, function, what string) string {
 	return fmt.Sprintf("cmd/tool: internal/dispatch/%s:%d: fencewrite: a route a Legion daemon's write reaches runs, in %s, %s", file, line, function, what)
 }

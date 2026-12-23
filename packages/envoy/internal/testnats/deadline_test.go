@@ -20,10 +20,6 @@ type deadlineTB struct {
 
 func (t deadlineTB) Deadline() (time.Time, bool) { return t.end, true }
 
-// outerDeadlineSoon sets bazel/sh/deadline.sh's outer deadline a second or two from now, before
-// the deadline of the test the shared server stands in for (a minute later), so the real deadline
-// is the outer one, as under a Bazel target's budget. It reckons testwait's margin first, from the
-// binary's own deadline, since the margin is reckoned once per binary.
 func outerDeadlineSoon(t *testing.T) (outer time.Time, test deadlineTB) {
 	t.Helper()
 	if testwait.Margin() <= 0 {
@@ -89,7 +85,7 @@ func TestNATSDeadlineChild(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (t.Setenv at deadline_test.go:33, in outerDeadlineSoon).
+//nolint:paralleltest // it sets environment variables of the whole process (t.Setenv in outerDeadlineSoon, deadline_test.go).
 func TestSharedCleanupKeepsTheRealDeadlineAfterTests(t *testing.T) {
 	actual, test := outerDeadlineSoon(t)
 	held := &sharedTB{TB: test}

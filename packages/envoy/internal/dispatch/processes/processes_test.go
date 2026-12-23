@@ -213,8 +213,6 @@ func versionFormsRow(t *testing.T, database *store.Store, id string) (forms int,
 	return forms, true
 }
 
-// fenceRegistration reports whether id has a row in server_process_fence_protocols, and the
-// protocol that row holds, 0 where it has none.
 func fenceRegistration(t *testing.T, database *store.Store, id string) (exists bool, protocol int) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -1133,10 +1131,6 @@ func lapse(t *testing.T, tx pgx.Tx, id string) {
 	}
 }
 
-// prunedRow deletes every row of id, its server_processes row and its registration rows, with
-// Deregister's statement, as Prune does once its heartbeat is PruneAge old. The outer delete is of
-// the excerpt registration through the removed server_processes row, so it affects one row where
-// that registration was present.
 func prunedRow(t *testing.T, tx pgx.Tx, id string) {
 	t.Helper()
 	tag, err := tx.Exec(context.Background(), deregisterStatement, id)

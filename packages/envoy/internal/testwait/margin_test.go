@@ -43,8 +43,6 @@ const marginChildEnv = "TESTWAIT_MARGIN_CHILD"
 
 const marginChildReport = "testwait margin child: "
 
-// marginChildLaunched names when the parent launched the child, in Unix nanoseconds: the child's
-// budget runs from its start, after that and before its test runs, to its deadline.
 const marginChildLaunched = "TESTWAIT_MARGIN_LAUNCHED"
 
 func TestAWaitOfABinaryUnderA60SecondTimeoutGivesUp15SecondsBeforeItsDeadline(t *testing.T) {
@@ -67,8 +65,6 @@ func TestAWaitOfABinaryUnderA60SecondTimeoutGivesUp15SecondsBeforeItsDeadline(t 
 	if _, err := fmt.Sscanf(report, "%d %d", &giveUp, &reported); err != nil {
 		t.Fatalf("read the child's report %q: %v", report, err)
 	}
-	// Margin() counts the budget from the process's start, and the alarm that Run sets counts from
-	// m.Run's, so in a binary whose TestMain calls Run the budget is longer by the time before m.Run.
 	const want, tolerance = 15 * time.Second, time.Second
 	for _, got := range []struct {
 		what string
@@ -80,8 +76,6 @@ func TestAWaitOfABinaryUnderA60SecondTimeoutGivesUp15SecondsBeforeItsDeadline(t 
 	}
 }
 
-// withoutOuterDeadline is environ less bazel/sh/deadline.sh's outer deadline, so the child's
-// deadline is the -test.timeout it is given.
 func withoutOuterDeadline(environ []string) []string {
 	kept := make([]string, 0, len(environ))
 	for _, entry := range environ {

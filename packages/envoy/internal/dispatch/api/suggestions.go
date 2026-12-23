@@ -828,8 +828,6 @@ func (s *server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 		"dispatch: related-item check not recorded", "rows", len(inserts))
 }
 
-// A record's retry takes the Legion fence's step over from request, the context of the request
-// whose record it is (store.FenceStepOf), so a raise between attempts still refuses its commit.
 func (s *server) retryRecord(request context.Context, err error, write func(context.Context) error, message string, attrs ...any) {
 	logged := func(err error) []any { return append(slices.Clip(attrs), "error", err) }
 	if !relatedRecordRetryable(err) {
@@ -851,10 +849,6 @@ func (s *server) retryRecord(request context.Context, err error, write func(cont
 	})
 }
 
-// execRecord runs statement, a record's write, in a transaction of its own taken
-// store.WithoutBeforeCommit: it runs after the request's own transactions marked its key, and it
-// keeps the request's Legion fence step, so the record of a daemon's write is refused when a raise
-// returned before it commits (going_request_posts, search_records).
 func (s *server) execRecord(ctx context.Context, statement string, args ...any) error {
 	tx, err := s.deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
 	if err != nil {
@@ -867,10 +861,6 @@ func (s *server) execRecord(ctx context.Context, statement string, args ...any) 
 	return tx.Commit(ctx)
 }
 
-// insertRelatedChecks takes one round trip between its BEGIN and its COMMIT, and one more for a
-// Legion daemon's write, whose fence step sends its own batch before the COMMIT. The rows record a
-// write that already committed and marked its key, so they are made under a context with the
-// request's commit step taken off (store.WithoutBeforeCommit), which keeps the fence step.
 func (s *server) insertRelatedChecks(ctx context.Context, inserts [][]any) error {
 	tx, err := s.deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
 	if err != nil {
@@ -895,10 +885,6 @@ func relatedRecordRetryable(err error) bool {
 	return s.TransactionRollback() || s.ObjectNotInPrerequisiteState()
 }
 
-// The rows persistSuggestions writes commit after the request marked its key. Their transaction is
-// taken store.WithoutBeforeCommit as insertRelatedChecks takes its: it keeps the request's fence
-// step, so a raise between the request's commit and the suggestions' commit still refuses these
-// rows.
 func (s *server) persistSuggestions(ctx context.Context, source suggestionSource, suggestions *displaymodel.Suggestions) {
 	type row struct {
 		role string

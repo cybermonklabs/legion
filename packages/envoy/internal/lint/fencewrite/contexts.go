@@ -11,44 +11,27 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
 )
 
-// derivations is how many origins deep the rule follows one context, through calls' returns,
-// fields' writers and steps, before it takes the context as made from nothing.
 const derivations = 12
 
-// contexts holds each transaction of the shared pool a daemon route's walk reaches to a context
-// that comes from the request (program.Origin says where each comes from). A context reaches a
-// function through its parameters: a parameter is the request's where every reached call hands it
-// one that is, through a function value handed down too (retryRecord's write).
 type contexts struct {
-	p     *program.Program
-	guard *keyedwrite.Guard
-	// reached is the reached functions, in the program's order; fields each function's writes of
-	// a context to each field, by the field's key; values each function handed to each parameter
-	// of a function type, by any call of the program.
-	reached []*program.Func
-	fields  map[string][]fieldWrite
-	values  map[param][]*program.Func
-	// notRequest is each context parameter of a reached function that some reached call hands a
-	// context that is not the request's, with each such context by the declared function it was
-	// made in; mark decides it.
+	p          *program.Program
+	guard      *keyedwrite.Guard
+	reached    []*program.Func
+	fields     map[string][]fieldWrite
+	values     map[param][]*program.Func
 	notRequest map[param]map[*program.Func]*root
 }
 
-// param is a function's parameter, by its index.
 type param struct {
 	fn    *program.Func
 	index int
 }
 
-// fieldWrite is where the context a function writes to a field comes from.
 type fieldWrite struct {
 	fn      *program.Func
 	origins []program.Origin
 }
 
-// root is where a context that is not the request's was made: what says so, and the declared
-// function it was made in, which Allowed may name; nil for a literal of a package-level
-// declaration.
 type root struct {
 	what string
 	in   *program.Func
@@ -84,9 +67,6 @@ func newContexts(p *program.Program, guard *keyedwrite.Guard, reached []*program
 	return c
 }
 
-// report reports each transaction of the shared pool that a reached function begins on a context
-// that is not the request's, but where Allowed names the function that begins it or the one the
-// context was made in.
 func (c *contexts) report(pass *analysis.Pass) {
 	c.mark()
 	for _, fn := range c.reached {
@@ -101,9 +81,6 @@ func (c *contexts) report(pass *analysis.Pass) {
 	}
 }
 
-// mark finds the context parameters of the reached functions that are not the request's: each is
-// the request's until a reached call hands it a context that is not, and then a call it hands its
-// own to is read again, until no call finds another.
 func (c *contexts) mark() {
 	for changed := true; changed; {
 		changed = false
@@ -130,9 +107,6 @@ func (c *contexts) mark() {
 	}
 }
 
-// targets is each function site runs: what it names or the variable or field it runs through
-// holds, and, for a call of a parameter of a function type, each function handed to that
-// parameter.
 func (c *contexts) targets(site *program.CallSite) []*program.Func {
 	targets := slices.Collect(site.Runs())
 	if through := site.Call.Through; through.Func > 0 {
@@ -143,9 +117,6 @@ func (c *contexts) targets(site *program.CallSite) []*program.Func {
 	return targets
 }
 
-// origin is where a context made from origins, of pkg's summary, comes from: the first that is
-// not the request's, nil where each is. env, where a function's returns are read for one call,
-// holds what that call hands its context parameters.
 func (c *contexts) origin(pkg *program.Package, origins []program.Origin, env map[param]*root, depth int) *root {
 	for _, o := range origins {
 		if made := c.one(pkg, o, env, depth); made != nil {
@@ -222,9 +193,6 @@ func (c *contexts) one(pkg *program.Package, o program.Origin, env map[param]*ro
 	return c.at(pkg, o, fmt.Sprintf("an origin of kind %d the rule does not know", o.Kind))
 }
 
-// pick is the context, among made, that a parameter is judged by: one made in a function Allowed
-// does not name, where there is one, so that an allowed context handed to the parameter hides no
-// other; else the first, by the name of the function it was made in.
 func (c *contexts) pick(made map[*program.Func]*root) *root {
 	functions := make([]*program.Func, 0, len(made))
 	for fn := range made {
@@ -243,7 +211,6 @@ func (c *contexts) pick(made map[*program.Func]*root) *root {
 	return picked
 }
 
-// nameOf is fn's name, empty for nil.
 func nameOf(fn *program.Func) string {
 	if fn == nil {
 		return ""
@@ -251,12 +218,10 @@ func nameOf(fn *program.Func) string {
 	return fn.Name
 }
 
-// at is a context made at o from no request, said as what.
 func (c *contexts) at(pkg *program.Package, o program.Origin, what string) *root {
 	return &root{c.place(pkg, o.At, what), c.p.At(pkg, o.In)}
 }
 
-// place is what, said of a place in pkg, with where it is.
 func (c *contexts) place(pkg *program.Package, at program.Pos, what string) string {
 	site := pkg.Site(at)
 	return fmt.Sprintf("%s at %s:%d", what, site.Path, site.Line)

@@ -38,8 +38,6 @@ func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testi
 	requireMigrationsTakeNoAccessExclusiveLock(t, priorityMembersTableVersion, priorityMembersMigrationFiles, nil)
 }
 
-// The Legion fence's two migrations: legion_fences, server_process_fence_protocols and the
-// function of the fence's trigger, then that trigger on server_processes.
 const (
 	legionFencesVersion       = 20261202165325
 	legionFenceTriggerVersion = 20261208055908

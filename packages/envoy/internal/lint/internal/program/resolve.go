@@ -174,10 +174,6 @@ func newProgram(packages []*Package) *Program {
 		}
 	}
 	p.link()
-	// A store's call can run through, or be handed, a variable another store fills, which holds
-	// that store's results only once link has run after it, so the stores are read and linked again
-	// until no stored set grows. A pass that grows adds a function of the program to the set of a
-	// store, so more passes than the stores times the functions mean a set that never stops growing.
 	stores := 0
 	for _, pkg := range packages {
 		stores += len(pkg.Stores)
@@ -214,8 +210,6 @@ func (p *Program) link() {
 	}
 }
 
-// storeResults adds to each store's set what each call stored in it returns, and is whether a set
-// grew.
 func (p *Program) storeResults() bool {
 	grew := false
 	for _, pkg := range p.Packages {
@@ -240,8 +234,6 @@ func (p *Program) fill() {
 	callers := map[*Func][]*CallSite{}
 	for _, fn := range p.Functions {
 		for _, site := range fn.Calls {
-			// A call of an interface method names the interface's method, whose parameters no body
-			// stores, so it hands an implementation's parameter nothing.
 			if site.Call.Names.Func == 0 {
 				continue
 			}
@@ -258,8 +250,6 @@ func (p *Program) fill() {
 	}
 }
 
-// funcParam keys handedTo's visits by function, since a ParamRef's function index is local to its
-// package and two packages' functions can share one.
 type funcParam struct {
 	fn    *Func
 	index int
@@ -340,8 +330,6 @@ func (p *Program) Argument(site *CallSite, index int) []*Func {
 	return p.argumentFrom(site, index, 3, true)
 }
 
-// argumentFrom is Argument, with what a call the argument is returns read depth calls deep: with
-// what that call hands a parameter its callee returns only where params is.
 func (p *Program) argumentFrom(site *CallSite, index, depth int, params bool) []*Func {
 	var handed []*Func
 	for _, argument := range site.Arguments {

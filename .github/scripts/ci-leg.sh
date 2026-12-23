@@ -616,12 +616,6 @@ inheritors() {
   query_part "the part's tests that inherit $1" "attr(env_inherit, \"\\b$1\\b\", $(part_set))"
 }
 
-# go_tests lists the part's Go tests and public shell or service wrappers that directly hold a
-# ci-inner Go test. Their test.log contains that inner test's output, but for a model's leg (a step
-# whose command is tests/models/matrix-leg.sh, which step_test writes shell-quoted): it holds its
-# inner as an input and its models command runs the inner's package with go test itself, so its
-# test.log is the models command's report, and it is left out. The query loads the part's tests
-# and their direct Go inputs; a failed query fails the leg.
 go_tests() {
   local file="$RUNNER_TEMP/ci-leg-part.query" rules
   printf '%s\n' "let p = $(part_set) in kind(\"(go|sh|service|timed_service)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test(_binary)? rule\$\", labels(data, \$p)))" > "$file"

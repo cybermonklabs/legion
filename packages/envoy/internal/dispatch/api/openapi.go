@@ -745,8 +745,6 @@ var callerCodes = []apicode.Code{
 	apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
 }
 
-// The Legion fence's STALE_EPOCH, EPOCH_NOT_RAISED and EPOCH_INPUT belong on every write but the
-// raise of the fence: its first check skips the raise, whose row declares its own refusals.
 func openAPIOperationCodes(route apiRoute) map[string]any {
 	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.InternalError}
 	for _, refusal := range route.Refusals {

@@ -7,11 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/daemonclient"
 )
 
-// clientRoot stands in for the repository root: its daemonclient.Dir holds the stand-in of the
-// Legion daemon's client.
 const clientRoot = "testdata"
 
-// readClient is what daemonclient.Read reads of the stand-in client.
 func readClient(t *testing.T) ([]daemonclient.Call, []string) {
 	t.Helper()
 	calls, problems, err := daemonclient.Read(clientRoot)

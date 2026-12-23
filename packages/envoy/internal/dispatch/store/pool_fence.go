@@ -2,8 +2,6 @@ package store
 
 import "context"
 
-// fenceStepKey holds the Legion fence's step (WithFenceStep), and stepRefusedKey the call a step's
-// refusal makes before the rollback (WithStepRefused).
 type (
 	fenceStepKey   struct{}
 	stepRefusedKey struct{}

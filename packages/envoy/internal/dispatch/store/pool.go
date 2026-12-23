@@ -1712,9 +1712,9 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 // begin is the guarded body both transaction entry points share: guard runs in the exported
 // method, as it does in every exported method that hands out one of this pool's connections,
 // so a refusal records the caller that asked for the transaction rather than one of this
-// pool's own frames. A transaction with nothing to do at either end - no hold mark to clear, and
-// no step to take before its COMMIT (BeforeCommit) - is handed on as pgx opened it: a trackedTx
-// around it would only forward its Commit and Rollback. Any one step has it wrapped. A transaction opened under a cut is read-only, whatever access
+// pool's own frames. A transaction with nothing to do at either end - no hold mark to clear and no
+// BeforeCommit step to take - is handed on as pgx opened it: a trackedTx around it would only
+// forward its Commit and Rollback. A transaction opened under a cut is read-only, whatever access
 // mode options name, and binds its statements to that cut (cutTx), around whatever begin would
 // hand on without one. A begin query that options name (pgx.TxOptions.BeginQuery) sets its own
 // access mode, so under a cut the pool refuses it.
@@ -1824,11 +1824,6 @@ func WithoutBeforeCommit(ctx context.Context) context.Context {
 	return context.WithValue(WithoutRequestWriteCommit(ctx), beforeCommitKey{}, BeforeCommit(nil))
 }
 
-// trackedTx clears the caller's hold mark however the transaction ends, and takes the caller's
-// BeforeCommit steps before it commits: the fence's, then the request-write and ordinary steps
-// (beforeCommitOf), the commit mark among them. Callers commit and then run a deferred rollback;
-// the release absorbs that second call. Each part may be absent: a context the pool does not track
-// has no hold mark, and one with no step commits as it is.
 type trackedTx struct {
 	pgx.Tx
 	release func()

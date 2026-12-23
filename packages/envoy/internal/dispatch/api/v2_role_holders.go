@@ -24,9 +24,6 @@ func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
 	putIssueRoleHoldersFrom(s, w, r, body.asSetInput(), body.ExpectedRevision, v1RoleHolderShape, true)
 }
 
-// putIssueRoleHolderSessionSet answers the by-session publication. It takes no expected_revision
-// and answers no revision, since the revision is the fold's (issueRoleHolders.Revision): its write
-// raises the revision only where it changes the fold's pairs.
 func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return

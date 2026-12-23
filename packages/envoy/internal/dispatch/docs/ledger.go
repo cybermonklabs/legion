@@ -800,9 +800,6 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 					l.service.afterRefusedCommit(artifactID)
 				}
 			}
-			// The rollback stored nothing and the refusal set the cursors and loads back, so the
-			// rooms keep their state; only a room whose load started its instance between
-			// takeRoomCursors giving it the versions and the refusal took them in.
 			marks.failStarted(l.service, err)
 			l.Discard()
 			return err
@@ -867,9 +864,6 @@ func (l *Ledger) takeRoomCursors() roomCursorMarks {
 	return marks
 }
 
-// roomCursorMarks holds each room cursor and room load one commit moved, as it stood before the
-// commit first moved it, so that a step's refusal before the COMMIT can set them back (setBack) and
-// fail the room of each load that started its instance in between (failStarted).
 type roomCursorMarks struct {
 	cursors []roomCursorMark
 	loads   []roomLoadMark
@@ -907,11 +901,6 @@ func (marks *roomCursorMarks) moved() bool {
 	return len(marks.cursors) > 0 || len(marks.loads) > 0
 }
 
-// If a step refuses the commit before its COMMIT, the refusal sets the marked cursors and loads
-// back before the rollback drops the documents' advisory locks (store.WithStepRefused), so a writer
-// queued on one of those locks finds a marked cursor not past the head the rollback leaves; a room
-// whose load started its instance between its mark and the refusal is failed afterwards instead
-// (failStarted).
 func (marks *roomCursorMarks) commitContext(ctx context.Context) context.Context {
 	if !marks.moved() {
 		return ctx
@@ -919,11 +908,6 @@ func (marks *roomCursorMarks) commitContext(ctx context.Context) context.Context
 	return store.WithStepRefused(ctx, func(error) { marks.setBack() })
 }
 
-// setBack runs inside the refused tx.Commit, before the rollback (store.WithStepRefused), while
-// commitConsuming still holds the captures' room-state locks, so it takes no state lock, only the
-// cursors' and the loads' own. A load whose instance started after its mark has had start fold the
-// versions into that instance's cursor, whose earlier state no mark holds; setBack only records its
-// room for failStarted.
 func (marks *roomCursorMarks) setBack() {
 	for _, marked := range marks.cursors {
 		marked.cursor.mu.Lock()
@@ -943,8 +927,6 @@ func (marks *roomCursorMarks) setBack() {
 	}
 }
 
-// failStarted runs after commitConsuming has returned, from a caller that holds no room's state
-// lock: failRoom takes the room's state lock, which commitConsuming can hold while setBack runs.
 func (marks *roomCursorMarks) failStarted(s *Service, cause error) {
 	for _, room := range marks.started {
 		s.failRoom(room, fmt.Errorf("a room started holding versions of a commit that rolled back: %w", cause))
