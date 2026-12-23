@@ -82,7 +82,7 @@ type Entry struct {
 }
 
 const (
-	limitedTokenCheck = "the limited-token gate's check (refuseLimitedToken), outside the caller gate, of the caller decided before it (resolvedCredential)"
+	limitedTokenCheck = "the limited-token gate's check (refuseLimitedToken), outside the caller gate, of the caller decided before it (resolvedActor)"
 	documentSocket    = "the document socket (GET /ws/doc/{room}), mounted beside the route table"
 	agentMessage      = "the agent listener's answer to a command-bar agent's message, which no route's gate runs: the listener's gate (authorizeCall, authorizeCallOn) decides its caller from the run's grant, and a read it sends through the route chain passes that chain's gate (serveRead)"
 )
@@ -109,7 +109,9 @@ var Allowed = []Entry{
 	{Function: "server.routeHandler", CalledBy: []string{"register"}, Reason: "builds each route's chain, the token decisions outside its caller gate among them (decideServiceToken, decideBrokerToken)"},
 	{Function: "server.refuseLimitedToken", CalledBy: []string{"server.routeLayers", "server.liveSocketHandler", "server.refuseDocumentSocketCredential"}, Reason: "the limited-token gate, outside the caller gate: it resolves a personal token (resolvePersonalToken) before it refuses a limited one"},
 	{Function: "server.resolvePersonalToken", CalledBy: []string{"server.refuseLimitedToken"}, Reason: "the limited-token gate's resolution of a personal token, outside the caller gate, carried on the context (withResolvedCaller) so the token is looked up once a request"},
-	{Function: "resolvedCredential", CalledBy: []string{"approveOnlyRequest", "delegatedRequest", "nameTokenExpiry", "readOnlyCredential", "resultsOnlyRequest", "signInApproveRequest", "server.asOfGate"}, Reason: "the one read of the caller decided before the caller gate (resolvedCallerKey), which the limited-token gate's checks share"},
+	{Function: "resolvedActor", CalledBy: []string{"legionPublisherRequest", "resolvedCredential"}, Reason: "the one read of the caller decided before the caller gate (resolvedCallerKey), which the limited-token gate's checks share"},
+	{Function: "resolvedCredential", CalledBy: []string{"approveOnlyRequest", "delegatedRequest", "nameTokenExpiry", "readOnlyCredential", "resultsOnlyRequest", "signInApproveRequest", "server.asOfGate"}, Reason: "the credential of the caller decided before the caller gate (resolvedActor), which the limited-token gate's checks and the as_of gate read"},
+	{Function: "legionPublisherRequest", CalledBy: []string{"server.refuseLimitedToken"}, Reason: "the Legion full-suite publisher's part of " + limitedTokenCheck},
 	{Function: "readOnlyCredential", CalledBy: []string{"server.refuseLimitedToken"}, Reason: "the read-only token's part of " + limitedTokenCheck},
 	{Function: "approveOnlyRequest", CalledBy: []string{"server.refuseLimitedToken"}, Reason: "the approve-only token's part of " + limitedTokenCheck},
 	{Function: "delegatedRequest", CalledBy: []string{"server.refuseLimitedToken"}, Reason: "the delegation-only token's part of " + limitedTokenCheck},

@@ -2758,6 +2758,10 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 	// closure holds no apiRoute (routeHandler), with read, refusesACut and noPastAnswer; a request
 	// it does not refuse answers the zero code.
 	limitedTokenRefusal := func(r *http.Request) (code apicode.Code, message string, refused bool) {
+		if legionPublisherRequest(r) && (readOnlyCredential(r.Context()) == nil ||
+			r.Method != http.MethodGet || r.URL.EscapedPath() != "/api/v2/merge-bot/staging") {
+			return apicode.ReadOnlyToken, legionPublisherReadRefusal, true
+		}
 		if introspection {
 			return
 		}
@@ -2800,6 +2804,19 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 		next(w, r)
 	}
 }
+
+// The broker verifies the service name before this gate. A session name or an
+// HTTP header cannot give a caller the Legion publisher's permission.
+func legionPublisherRequest(r *http.Request) bool {
+	actor, ok := resolvedActor(r.Context())
+	return ok && legionPublisher(actor)
+}
+
+func legionPublisher(actor model.Actor) bool {
+	return actor.Service != nil && *actor.Service == "legion-full-suite-publisher"
+}
+
+const legionPublisherReadRefusal = "this credential reads only Legion merge-bot staging records"
 
 // signInApproveRequest reports whether the caller decided before the route's caller gate
 // (resolvedCredential) holds a confirmed box sign-in token: the limited-token gate's read

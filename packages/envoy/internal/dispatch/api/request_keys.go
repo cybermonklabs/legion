@@ -201,12 +201,17 @@ type resolvedCaller struct {
 	err   error
 }
 
+func resolvedActor(ctx context.Context) (model.Actor, bool) {
+	caller, found := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
+	return caller.actor, found && caller.err == nil
+}
+
 func resolvedCredential(ctx context.Context) *model.Credential {
-	caller, _ := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
-	if caller.err != nil {
+	actor, ok := resolvedActor(ctx)
+	if !ok {
 		return nil
 	}
-	return caller.actor.Credential
+	return actor.Credential
 }
 
 func readOnlyCredential(ctx context.Context) *model.Credential {
