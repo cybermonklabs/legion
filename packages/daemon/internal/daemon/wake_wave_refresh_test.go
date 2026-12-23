@@ -8,7 +8,7 @@ package daemon
 // the runtime, and the one line each wake writes where it runs (supervise's wakeRan).
 //
 // What the rig next door drives is one admitted wave end to end; what these two drive is a fleet:
-// a hundred and twenty live claims on an earlier plugin contract, which at the shipped rate of
+// a hundred and twenty live claims on an earlier plugin contract, which at the test rate of
 // eight wakes a minute is fifteen minutes of refresh, with the launches of twelve roots the same
 // boot raises queued in the same pacing. The gate (supervise.RefreshGate) is what holds the lane
 // to one minute of that pacing at a time, and these cases are what say the operator can see it.
@@ -105,7 +105,7 @@ const (
 // Claude Code backend: the one thing a wave of this lane needs that tmux cannot give it is a
 // claim whose launch installs no plugin, which the daemon reads from the runtime and the role's
 // backend together and from nothing else (noPluginInstall). Everything else is waveConfig's: the
-// shipped pace, and every other timer put out past the wave's own span.
+// eight wakes a minute, and every other timer put out past the wave's own span.
 func refreshWaveConfig(t *testing.T) config.Config {
 	t.Helper()
 	cfg := kubernetesConfig(t, refreshWaveCluster)
