@@ -62,6 +62,11 @@ const (
 // accessCaseDefinition is the definition the stand-in model answers a Define with (case 4).
 const accessCaseDefinition = `{"definitions":[{"words":"way","meaning":"The course the project takes.","links":[]}]}`
 
+const (
+	accessCaseDefinitionPost = "POST /api/v2/definitions (the private project's ask by ask_id)"
+	accessCaseDefinitionList = "GET /api/v2/me/definitions"
+)
+
 // accessCaseQuery is a query value every read under test refuses or ignores, each parameter set
 // to a value none of them reads: a read that judges its query before it reads its row refuses
 // this one there (case 2a).
@@ -166,8 +171,13 @@ type accessCaseNotes struct {
 // take records one answer, as what names the request it answers.
 func (notes accessCaseNotes) take(world *accessCaseWorld, what, reader string, answer *httptest.ResponseRecorder) {
 	body := answer.Body.String()
-	if notes.request == sessionAnswersRoute && answer.Code == http.StatusOK {
+	switch {
+	case notes.request == sessionAnswersRoute && answer.Code == http.StatusOK:
 		body = accessCaseStableAnswersCursor(body)
+	case notes.request == accessCaseDefinitionPost && answer.Code == http.StatusCreated:
+		body = accessCaseStableDefinitionElapsed(body, "calls", "", "elapsed_ms")
+	case notes.request == accessCaseDefinitionList && answer.Code == http.StatusOK:
+		body = accessCaseStableDefinitionElapsed(body, "items", "", "calls", "", "elapsed_ms")
 	}
 	*notes.seen = append(*notes.seen, accessCaseObservation{
 		number: notes.number, request: notes.request + " [" + what + "]", reader: reader,
@@ -371,6 +381,76 @@ func accessCaseStableAnswersCursor(body string) string {
 	return body[:start] + strconv.Quote(position.Cursor()) + body[end:]
 }
 
+// accessCaseStableDefinitionElapsed replaces only the measured call's duration value.
+// It neither re-encodes the response nor changes a missing, malformed or ambiguous value.
+func accessCaseStableDefinitionElapsed(body string, path ...string) string {
+	if !json.Valid([]byte(body)) {
+		return body
+	}
+	start, end := 0, len(body)
+	for _, field := range path {
+		lo, hi := accessCaseJSONSpan(body[start:end], field)
+		if hi == 0 {
+			return body
+		}
+		end = start + hi
+		start += lo
+	}
+	raw := body[start:end]
+	elapsed, err := strconv.ParseFloat(raw, 64)
+	if err != nil || elapsed < 0 {
+		return body
+	}
+	if raw[0] == '-' {
+		// A tiny negative number can round to zero. Check its significand;
+		// literal negative zero is still zero.
+		mantissa := raw
+		if e := strings.IndexAny(raw, "eE"); e >= 0 {
+			mantissa = raw[:e]
+		}
+		if strings.ContainsAny(mantissa, "123456789") {
+			return body
+		}
+	}
+	return body[:start] + "0" + body[end:]
+}
+
+// accessCaseJSONSpan finds the byte span of one unambiguous field in a JSON
+// object, or the first element of an array when field is empty.
+func accessCaseJSONSpan(body, field string) (int, int) {
+	dec := json.NewDecoder(strings.NewReader(body))
+	open, err := dec.Token()
+	if err != nil {
+		return 0, 0
+	}
+	var value json.RawMessage
+	if field == "" {
+		if open != json.Delim('[') || !dec.More() || dec.Decode(&value) != nil {
+			return 0, 0
+		}
+		end := int(dec.InputOffset())
+		return end - len(value), end
+	}
+	if open != json.Delim('{') {
+		return 0, 0
+	}
+	var start, end int
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil || dec.Decode(&value) != nil {
+			return 0, 0
+		}
+		if key == field {
+			if end != 0 {
+				return 0, 0
+			}
+			end = int(dec.InputOffset())
+			start = end - len(value)
+		}
+	}
+	return start, end
+}
+
 // stable is text with each value that differs between two runs of one tree read as a name that
 // does not: each id the world seeded as its own name (accessCaseWorld.identities), so an answer
 // that names another row reads differently; each other id and each hash by the order it first
@@ -500,13 +580,11 @@ func accessCaseNamesRow(number, request, reader string, who accessCaseReader, me
 		}}
 }
 
-// accessCaseCountRow reads a row whose answer names no row and counts them. Where the reader is
-// answered a count, the row is hidden where that count is zero and leaks where it is not. Where
-// it is refused, the refusal is compared with the same reader's request for a project nobody
-// holds - status, body and every header (answerDifferences) - so a refusal that tells the private
-// project from a missing one leaks. A 200 that holds no count is no reading at all, and fails the
-// row. Alice's count of the private project must be above zero, and bob's of the public project
-// too, or the count counts nothing under test.
+// accessCaseCountRow compares the private project with a project nobody holds.
+// A positive count leaks, and a zero count is hidden only if the twin also answers
+// with zero and the responses are indistinguishable. Refusals use the same status,
+// body and header comparison. A private 200 with no count fails the row.
+// Alice on the private project and bob on the public project must see positive counts.
 func accessCaseCountRow(number, request, reader string, who accessCaseReader, pattern string) accessCaseRow {
 	return accessCaseRow{number: number, request: request, reader: reader,
 		read: func(t *testing.T, world *accessCaseWorld, notes accessCaseNotes) accessCaseVerdict {
@@ -528,12 +606,10 @@ func accessCaseCountRow(number, request, reader string, who accessCaseReader, pa
 				}
 			}
 			if count, counted := accessCaseCountIn(hidden); counted {
-				if count == 0 {
-					return accessCaseHidden
+				if twinCount, twinCounted := accessCaseCountIn(twin); count != 0 || !twinCounted || twinCount != 0 {
+					return accessCaseLeaks
 				}
-				return accessCaseLeaks
-			}
-			if hidden.Code == http.StatusOK {
+			} else if hidden.Code == http.StatusOK {
 				t.Errorf("%s / %s: %s is answered 200 with no count: %s; a body this reading cannot read is no evidence either way",
 					number, request, reader, strings.TrimSpace(hidden.Body.String()))
 				return accessCaseLeaks
@@ -831,7 +907,7 @@ func accessCaseGraphRows() []accessCaseRow {
 func accessCaseAskRows() []accessCaseRow {
 	bob := unlistedPerson
 	return []accessCaseRow{
-		accessCaseTwin("4", "POST /api/v2/definitions (the private project's ask by ask_id)", bob, accessCaseBob, http.MethodPost,
+		accessCaseTwin("4", accessCaseDefinitionPost, bob, accessCaseBob, http.MethodPost,
 			"/api/v2/definitions", `{"ask_id":"{ask}","words":["way"]}`),
 		// The open lists are read for the ask open on each project's issue; the session's
 		// answers are read for the ask that session opened, which alice answered.
@@ -904,7 +980,7 @@ func accessCaseInboxRows() []accessCaseRow {
 			http.MethodGet, "/api/v2/me/marks/thread/{thread}", ""),
 		accessCaseTwin("8", "GET /api/v2/definitions/{id} (bob's own definition of the private project's ask)", bob, accessCaseBob,
 			http.MethodGet, "/api/v2/definitions/{definition}", ""),
-		accessCaseNamesRow("8", "GET /api/v2/me/definitions", bob, accessCaseBob, http.MethodGet, "/api/v2/me/definitions", "",
+		accessCaseNamesRow("8", accessCaseDefinitionList, bob, accessCaseBob, http.MethodGet, "/api/v2/me/definitions", "",
 			"{definition}", "{document_definition}"),
 	}
 }
