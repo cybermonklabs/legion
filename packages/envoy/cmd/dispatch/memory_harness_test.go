@@ -18,7 +18,6 @@ import (
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1174,7 +1173,7 @@ func (p *memoryServer) tryLoadOverWebsocket(artifactID string) error {
 func (p *memoryServer) tryWaitForRequestLine(offset int, want lineWant) error {
 	return waitForMemory(p.waitCtx, p.testName, "the server to log the request "+want.String(), func() (string, bool, error) {
 		logged := p.outputFrom(offset)
-		if slices.ContainsFunc(logtest.ServerLines(logged), want.holds) {
+		if want.in(logged) {
 			return "", true, nil
 		}
 		select {

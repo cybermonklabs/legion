@@ -132,10 +132,6 @@ type nativeTransport func(*http.Request) (*http.Response, error)
 
 func (f nativeTransport) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
 
-// emitFixtureReceipts makes the shared fixture's calls through a real Counter and its
-// ReceiptStream, then opens and closes the fixture's quiet second process, writing every receipt
-// through a handler of build's into the buffer it returns. It also returns the Counter's own
-// legacy count of each caller's GraphQL calls to installation 101.
 func emitFixtureReceipts(t *testing.T, manifest NativeManifest, want []githubrate.Receipt, build func(io.Writer) slog.Handler) ([]byte, map[string]int) {
 	t.Helper()
 	now := manifest.Start.Add(-time.Minute)
@@ -204,9 +200,6 @@ func emitFixtureReceipts(t *testing.T, manifest NativeManifest, want []githubrat
 	return []byte(out.String()), own
 }
 
-// The real shared emitter reproduces the reusable receipts, not a second test
-// accumulator. GraphQL reset changes outside the legacy drift bound discard no
-// native price, and two callers sharing one token remain separate.
 // If this test fails because it is brittle, delete it.
 func TestNativeReceiptEmitterUsesSharedFixturesAndRetainsResetDrift(t *testing.T) {
 	manifest, membership, want := nativeFixture(t)
@@ -301,8 +294,6 @@ func TestNativeReceiptGraphQLClassificationRequiresPOST(t *testing.T) {
 	}
 }
 
-// Renumber a deliberately changed scenario, preserving attempt pairing. Cases
-// about missing records intentionally do not call this helper.
 func resequenceNative(events []githubrate.Receipt) []githubrate.Receipt {
 	seq := map[string]uint64{}
 	ids := map[string]map[uint64]uint64{}
@@ -485,8 +476,6 @@ func TestNativeCostBoundaryAttribution(t *testing.T) {
 	}
 }
 
-// A census measures a leave by a clock of its own, such as the process's exit, so an orderly close
-// lands shortly before it.
 func TestNativeCostMembershipIncludesJoinsLeavesAndQuietProcesses(t *testing.T) {
 	const skew = 10 * time.Millisecond
 	want := ReadNativeCost("testdata/native/pass.json")
@@ -600,7 +589,6 @@ func TestNativeCostStderrLineBounds(t *testing.T) {
 			}
 			offset := 0
 			if !row.before {
-				// Insert after the REST answer, before all GraphQL charges.
 				for range 3 {
 					offset += bytes.IndexByte(body[offset:], '\n') + 1
 				}
@@ -638,11 +626,6 @@ func TestNativeCostStderrLineBounds(t *testing.T) {
 	}
 }
 
-// A receipt reaches the reader as a log line, whose time, level and message are its handler's:
-// slog's JSON handler (Dispatch's and the daemon's) writes time, level and msg, and
-// logging.NewCloudHandler writes time, severity and message. The fixture's receipts, made by a
-// real Counter's calls and written by its stream through one of those handlers, read as the
-// fixture itself does: complete, with its verdict, totals and budgets.
 func TestNativeCostReadsReceiptsInEitherLogForm(t *testing.T) {
 	want := ReadNativeCost("testdata/native/pass.json")
 	for _, row := range []struct {
@@ -750,10 +733,6 @@ func TestNativeCostMalformedReceiptsStayUnknown(t *testing.T) {
 	}
 }
 
-// A linked person's user-token calls by the judged caller, one priced REST read and one GraphQL
-// read left unpriced, spend no installation's budget: the interval stays complete and its verdict
-// stands, and those calls are totalled apart. The same calls made with a token no registration
-// names still make it UNKNOWN.
 func TestNativeCostUserTokenCallsSpendNoInstallation(t *testing.T) {
 	for _, row := range []struct{ credential, verdict string }{{"user", "PASS"}, {"unknown", "UNKNOWN"}} {
 		t.Run(row.credential, func(t *testing.T) {
