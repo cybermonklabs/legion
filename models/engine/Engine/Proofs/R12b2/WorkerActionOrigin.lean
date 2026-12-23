@@ -80,22 +80,23 @@ theorem coreDispatchUsesPendingWorker {before after : World} {p e issue request}
       before.daemon.attempts turn.attempt = some a ∧ a.role = .worker ∧ a.phase = .pending ∧
       after.daemon.attempts turn.attempt = some { a with phase := .running } := by
   obtain ⟨turn, atScope, req, wrote⟩ := receipt
-  cases step <;> try (have wrong := congrArg List.length wrote; simp at wrong)
+  cases step <;> try
+    (change before.daemon.workerOutbox = turn :: before.daemon.workerOutbox at wrote
+     have lengthEq := congrArg List.length wrote
+     simp only [List.length_cons] at lengthEq
+     omega)
   case receiveRunning =>
     expose_names
     cases role : a.role with
     | architect =>
       simp [Daemon.emitWorkerTurn, role] at wrote
-      have wrong := congrArg List.length wrote
-      simp at wrong
     | worker =>
-      cases found : s.daemon.workerTickets id with
-      | none =>
-        simp [Daemon.emitWorkerTurn, role, found] at wrote
-        have wrong := congrArg List.length wrote
-        simp at wrong
+      cases found : before.daemon.workerTickets id with
+      | none => simp [Daemon.emitWorkerTurn, role, found] at wrote
       | some stamped =>
-        have same : stamped = turn := (List.cons.inj (by simpa [Daemon.emitWorkerTurn, role, found] using wrote)).1
+        have consEq : stamped :: before.daemon.workerOutbox = turn :: before.daemon.workerOutbox := by
+          simpa [Daemon.emitWorkerTurn, role, found] using wrote
+        have same : stamped = turn := (List.cons.inj consEq).1
         subst stamped
         obtain ⟨idEq, workerEq, _, assigned⟩ := precise id turn found
         have sameIssue : turn.key.issue = issue := congrArg EscalationKey.issue atScope
