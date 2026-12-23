@@ -193,3 +193,28 @@ func TestEngineStatusFactNamesTheControllerWithoutTheChildStatusRule(t *testing.
 		}
 	}
 }
+
+func TestEngineControllerBindingDoesNotOverrideThePersonOrDaemonWriter(t *testing.T) {
+	t.Parallel()
+	rig := newControllerAPIRig(t, testServerOptions{})
+	const project, personSession = brokerTestProject, "engine-person-session"
+	person := personScopedTokenAnswer(rig.caller.jkt)
+	person.Session, person.Projects = personSession, []string{project}
+	rig.broker.Says("person-session", person)
+	for i, writer := range []struct{ token, session, kind string }{
+		{"person-session", personSession, "person"},
+		{"daemon-" + project, "legion-daemon:" + project, "daemon"},
+	} {
+		rig.publishRevision(t, project, &writer.session, int64(i+1))
+		issue := rig.issue(t, project, writer.kind+" writes its issue", nil)
+		path := "/api/v1/issues/" + issue.Key
+		requireTaken(t, "move the issue with its proven writer",
+			rig.send(t, writer.token, http.MethodPatch, path, map[string]any{"status": "todo"}), http.StatusOK)
+		var got string
+		err := rig.database.Pool.QueryRow(t.Context(), `select engine_payload->'payload'->>'writer_kind'
+			from events where issue_key=$1 and type='issue.status_changed'`, issue.Key).Scan(&got)
+		if err != nil || got != writer.kind {
+			t.Errorf("%s writer_kind = %q, want %q (%v)", issue.Key, got, writer.kind, err)
+		}
+	}
+}
