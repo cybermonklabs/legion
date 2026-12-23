@@ -59,6 +59,16 @@ func TestFitReplacesSerialCap(t *testing.T) {
 	}
 }
 
+func TestFitAllowsBaselineToQueueBeforeFaults(t *testing.T) {
+	m := fitCatalogModel(t, "role-epoch")
+	// The baseline can start its first two TLC waves at 40 and 70. At 100 the last
+	// witness starts beside the first two faults' simulations; those faults hold the
+	// fault workers until 170. The last fault then takes 10 + 30 + 30 minutes.
+	if got := FitAt(m, "deep", "", HostedRunner, 4); got.WorstMinutes < 240 {
+		t.Fatalf("FitAt(4) = %+v, does not cover the legal 240-minute queue order", got)
+	}
+}
+
 // At the re-reviewed bounds, simulate.timeout 30m, W(4) is 286 and 286 + 15 > 288.
 func TestFitRefusesOversizedLeg(t *testing.T) {
 	m := fitCatalogModel(t, "agentsession")

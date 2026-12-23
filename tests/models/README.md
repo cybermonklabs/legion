@@ -104,8 +104,8 @@ A transpile that reaches the `transpile` bound gives every check of that entry `
 The inductive `timeout` bounds each inductive check as one deadline too, from when the check holds its slot: the start of the check's own Apalache server counts in it, and `quint verify` ends at it, which gives `NORESULT`.
 
 The validator holds each model's `deep` depth to the fit rule, and each leg of `depths.deep.legs` on its own.
-The rule runs the runner's own schedule for the leg once at each `--jobs` J, with every checker taking its full bound and every search missing: no violation, no witness and no planted fault is found, so every search a miss would start runs.
-That run gives the leg's end `W(J)` and its peak memory `H(J)`: each TLC run takes its `exhaustive.heap` and 0.25 GiB more, each inductive check takes its `inductive.heap`, and the shared transpile server takes 2 GiB while it is running.
+The rule simulates queue orders at each `--jobs` J with every checker taking its full bound. No search finds a violation, a witness or a planted fault, so all searches that follow a miss run.
+`W(J)` is the latest end and `H(J)` is the largest peak memory in those simulations. Each TLC run takes its `exhaustive.heap` and 0.25 GiB more, each inductive check takes its `inductive.heap`, and the shared transpile server takes 2 GiB while it is running.
 If a TLC heap plus its overhead and the shared transpiler would exceed the hosted runner's allowance, a transpile owns its server and stops it before freeing its slot and Java permit. Only one Java process runs at a time for that model, and waiting Java processes do not block non-Java checks from using available CPU slots.
 Each JVM counts at its heap cap, not at a resident size measured on one model: an inductive check's server held 1.04 GB in one run of the agent session model and 1.52 GB in another, and a bigger model grows toward the cap, so a figure measured once would not hold.
 A leg fits a runner of C CPUs, M GiB and a job limit of L minutes at J when `W(J) + 15 ≤ 0.8 × L`, the 15 minutes being the job's setup, and `H(J) + 1 ≤ M − 1`, the 1 GiB added for the simulators and Go and the 1 GiB taken for the system.
@@ -116,8 +116,8 @@ Each checker takes the bound the runner gives it: the depth's `simulate.timeout`
 These are 30 minutes for `lake build` of the model's tree, 10 minutes for `lake build` of a fault's copy of the built tree, 2 minutes for `go list` and `go env GOCACHE`, and 10 minutes for every other command, such as `typecheck`, `quint test`, the axioms script, `go test -list` and `go test`.
 The two shorter bounds come from airlock's `ci` run on a loaded 4-CPU pod: a fault's `lake build` of the built tree took 29 to 56 s, and `go list` at most 3 s, 5.7 s with an empty module and build cache, so each bound is at least ten times the slowest reading.
 They live once, as `WarmLeanBuildBound` and `GoMetadataBound` in `tools/models/internal/manifest/fit.go`, which the runner and the fit rule both read.
-The stages that start together once `typecheck` ends (`test`, `inductive`, `simulate`, `exhaustive` and `go-tests`) ask for their first slots in an order that their goroutines race for, so the rule runs the schedule once for each order, and `W(J)` and `H(J)` are the latest end and the largest peak of those runs.
-`W(J)` is not a proven maximum: a check that ends early can reorder later grants and lengthen the run.
+The rule tries each order in which `test`, `inductive`, `simulate`, `exhaustive` and `go-tests` can first request slots after `typecheck`. When the baseline publishes a result, it also tries letting baseline checks request their next slots before faults that became ready at the same time.
+`W(J)` is an estimate, not a proven maximum: other queue orders or checks that end early can lengthen the run.
 The Job deadline (see [Build Jobs](#build-jobs)) is the same latest end for the stage the Job runs, at the `--jobs 1` it runs with.
 
 ## Commands

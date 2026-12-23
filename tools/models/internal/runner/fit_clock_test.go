@@ -110,7 +110,7 @@ func fitModels(t *testing.T) []manifest.Model {
 	if err := json.Unmarshal(data, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	ids := []string{"agentsession", "fixture"}
+	ids := []string{"agentsession", "fixture", "role-epoch"}
 	models := make([]manifest.Model, len(ids))
 	for _, raw := range catalog.Models {
 		m, err := manifest.ModelOf(raw)
@@ -269,7 +269,7 @@ func TestFitMatchesRunnerOnAFakeClock(t *testing.T) {
 	for _, tc := range []struct {
 		model manifest.Model
 		jobs  int
-	}{{models[0], 4}, {models[0], 3}, {models[0], 1}, {models[1], 4}} {
+	}{{models[0], 4}, {models[0], 3}, {models[0], 1}, {models[1], 4}, {models[2], 4}} {
 		t.Run(fmt.Sprintf("%s/jobs=%d", tc.model.ID, tc.jobs), func(t *testing.T) {
 			fit := manifest.FitAt(tc.model, "deep", "", manifest.HostedRunner, tc.jobs)
 			end, meter := fitRun(t, tc.model, tc.jobs)

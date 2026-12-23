@@ -86,9 +86,9 @@ func ModelOf(entry []byte) (Model, error) {
 }
 
 // Fit gives the largest --jobs, from r's CPUs down to 1, at which the leg fits r, or the terms that
-// break at each. An empty leg is the whole depth. The schedule behind it is one discrete-event run of
-// the runner's own rules, with every checker taking its full bound and every search missing; it
-// is not a proven maximum, since a check that ends early can reorder later grants.
+// break at each. An empty leg is the whole depth. The estimator tries several legal queue orders,
+// with every checker taking its full bound and every search missing. It is not a proven maximum:
+// a different order or a check ending early can reorder later grants.
 func Fit(m Model, depth, leg string, r Runner) FitResult {
 	if _, _, err := selected(m, depth, leg); err != nil {
 		return FitResult{Reason: err.Error()}
@@ -208,8 +208,7 @@ func PeakSlots(m Model, depth, leg string, jobs int) int {
 // race between their goroutines, decided by the scratch trees each copies first.
 const quintLanes = 5
 
-// A span is what one leg's schedule gives over every order of its quintLanes' first requests: the
-// latest end, and the largest peaks of heap and of slots.
+// A span is the latest end and largest peaks of heap and slots across the simulated queue orders.
 type span struct {
 	high      time.Duration
 	peakHeap  float64
@@ -227,11 +226,15 @@ func spanWithTranspiler(m Model, depth string, stages []string, props []Property
 	}
 	var sp span
 	for _, order := range orders {
-		s := newSchedule(jobs, transpileHeap)
-		s.isolateJava = isolateJava
-		s.order = order
-		s.run(m, depth, stages, props)
-		sp.high, sp.peakHeap, sp.peakSlots = max(sp.high, s.end), max(sp.peakHeap, s.peakHeap), max(sp.peakSlots, s.peakSlots)
+		for _, faultsLast := range []bool{false, true} {
+			if faultsLast && (m.Kind == "lean" || jobs <= 1 || len(m.Faults) == 0) {
+				break
+			}
+			s := newSchedule(jobs, transpileHeap)
+			s.isolateJava, s.order, s.faultsLast = isolateJava, order, faultsLast
+			s.run(m, depth, stages, props)
+			sp.high, sp.peakHeap, sp.peakSlots = max(sp.high, s.end), max(sp.peakHeap, s.peakHeap), max(sp.peakSlots, s.peakSlots)
+		}
 	}
 	return sp
 }
@@ -256,6 +259,7 @@ func permutations(n int) [][]int {
 type schedule struct {
 	jobs          int
 	order         []int // The order of the quintLanes' first requests.
+	faultsLast    bool
 	now, end      time.Duration
 	events        events
 	seq           int
@@ -279,16 +283,23 @@ type slotWaiter struct {
 }
 
 type event struct {
-	at  time.Duration
-	seq int
-	do  func()
+	at         time.Duration
+	seq        int
+	faultReady bool
+	do         func()
 }
 
 type events []event
 
 func (e events) Len() int { return len(e) }
 func (e events) Less(i, j int) bool {
-	return e[i].at < e[j].at || e[i].at == e[j].at && e[i].seq < e[j].seq
+	if e[i].at != e[j].at {
+		return e[i].at < e[j].at
+	}
+	if e[i].faultReady != e[j].faultReady {
+		return !e[i].faultReady
+	}
+	return e[i].seq < e[j].seq
 }
 func (e events) Swap(i, j int) { e[i], e[j] = e[j], e[i] }
 func (e *events) Push(x any)   { *e = append(*e, x.(event)) }
@@ -312,7 +323,7 @@ func newSchedule(jobs int, transpileHeap float64) *schedule {
 
 func (s *schedule) after(d time.Duration, do func()) {
 	s.seq++
-	heap.Push(&s.events, event{s.now + d, s.seq, do})
+	heap.Push(&s.events, event{at: s.now + d, seq: s.seq, do: do})
 }
 
 func (s *schedule) acquire(n int, java bool, start func()) {
@@ -1014,7 +1025,17 @@ func (s *schedule) faultLane(m Model, d Depth, runs func(string) bool, o faults)
 		return
 	}
 	for _, t := range all {
-		s.await(t.ready, func() { p.add(t.run) })
+		s.await(t.ready, func() {
+			if !s.faultsLast {
+				p.add(t.run)
+				return
+			}
+			// In the runner, publishing a baseline row wakes the fault pool through
+			// channels. The baseline pool can queue its next checks before that wakeup
+			// reaches the slot queue, even at the same clock tick.
+			s.seq++
+			heap.Push(&s.events, event{at: s.now, seq: s.seq, faultReady: true, do: func() { p.add(t.run) }})
+		})
 	}
 }
 
