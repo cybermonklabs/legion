@@ -440,9 +440,15 @@ SELECT 'acme/widgets','9999999999999999999999999999999999999999',99,1,'completed
 			want:  "1\t1\t0\t0\t0",
 		},
 	}
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	reset := false
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			store := migratedStore(t)
+			if reset {
+				resetEventRows(t, store)
+			}
+			reset = true
 			f := newTimelineFixture(t)
 			f.issue("TL-94", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
 			f.dispatch("TL-94", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "acme/widgets", "number": 94, "to": "TL-94"})

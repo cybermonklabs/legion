@@ -35,6 +35,9 @@ const (
 	backupPrefix = "events/"
 )
 
+// This test restores the backup, not Keeper's log after a crash.
+const backupTestKeeperSettings = "<coordination_settings><force_sync>false</force_sync></coordination_settings>"
+
 func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	binary := os.Getenv("EVENTSTORE_CLICKHOUSE")
 	wgetBinary := "wget"
@@ -68,13 +71,44 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 		override: "<keeper_server>\n" +
 			"        <log_storage_path>{data}/coordination/log</log_storage_path>\n" +
 			"        <snapshot_storage_path>{data}/coordination/snapshots</snapshot_storage_path>\n" +
+			"        " + backupTestKeeperSettings + "\n" +
 			"    </keeper_server>",
 	})
 	source.exec(t, "default", "", createDatabase)
-	applied, err := telemetry.Migrate(t.Context(), telemetry.NewClient(source.url, telemetry.Login{User: eventstore.SchemaUser, Password: passwords.Schema}),
-		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
-	require.NoError(t, err)
-	require.NotEmpty(t, applied)
+	members := []string{claimHost(t), claimHost(t), claimHost(t)}
+	for i, host := range members {
+		startKeeper(t, binary, i+1, host, members)
+	}
+	waitCtx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	wait := exec.CommandContext(waitCtx, eventstore.KeeperWaitCommand(members)[0], eventstore.KeeperWaitCommand(members)[1:]...)
+	out, err := wait.CombinedOutput()
+	require.NoError(t, err, "a member of the ensemble joins its quorum: %s", out)
+	startReplica := func(i int) *server {
+		name := fmt.Sprintf("replica-%d", i)
+		r := startServer(t, binary, serverFiles{
+			name: name, replica: name, offset: i,
+			config: eventstore.EnsembleConfigXML(members), backup: eventstore.BackupEndpointXML(endpoint, signing),
+			passwords: passwords, backupUsers: eventstore.BackupUsersXML(backupPassword, endpoint),
+		})
+		r.exec(t, "default", "", createDatabase)
+		return r
+	}
+	writer := startReplica(1)
+	// The source and destination use independent servers and Keeper logs.
+	var applied []int
+	if !t.Run("Migrate", func(t *testing.T) {
+		t.Run("Source", func(t *testing.T) {
+			t.Parallel()
+			require.NotEmpty(t, migrateBackupStore(t, source, passwords.Schema))
+		})
+		t.Run("Destination", func(t *testing.T) {
+			t.Parallel()
+			applied = migrateBackupStore(t, writer, passwords.Schema)
+		})
+	}) {
+		t.FailNow()
+	}
 	source.exec(t, "default", "", "SYSTEM RELOAD USERS")
 	insertRows(t, source, passwords.BusWriter)
 	snapshots := source.snapshots(t)
@@ -112,39 +146,24 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	bucket.clearLaterPage()
 	source.stop(t)
 
-	members := []string{claimHost(t), claimHost(t), claimHost(t)}
-	for i, host := range members {
-		startKeeper(t, binary, i+1, host, members)
-	}
-	waitCtx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-	defer cancel()
-	wait := exec.CommandContext(waitCtx, eventstore.KeeperWaitCommand(members)[0], eventstore.KeeperWaitCommand(members)[1:]...)
-	out, err := wait.CombinedOutput()
-	require.NoError(t, err, "a member of the ensemble joins its quorum: %s", out)
-	var replicas []*server
-	for i := range 2 {
-		replicas = append(replicas, startServer(t, binary, serverFiles{
-			name: fmt.Sprintf("replica-%d", i), replica: fmt.Sprintf("replica-%d", i), offset: i,
-			config: eventstore.EnsembleConfigXML(members), backup: eventstore.BackupEndpointXML(endpoint, signing),
-			passwords: passwords, backupUsers: eventstore.BackupUsersXML(backupPassword, endpoint),
-		}))
-	}
-	for _, r := range replicas {
-		r.exec(t, "default", "", createDatabase)
-	}
-	applied, err = telemetry.Migrate(t.Context(), telemetry.NewClient(replicas[1].url, telemetry.Login{User: eventstore.SchemaUser, Password: passwords.Schema}),
-		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
-	require.NoError(t, err)
+	started := time.Now()
+
+	// A joining replica loads the final schema from Keeper rather than running every migration's DDL in lockstep.
+	restorer := startReplica(0)
+	restorer.exec(t, "default", "", "SYSTEM SYNC DATABASE REPLICA events")
+	t.Logf("loading the schema on the second replica took %s", time.Since(started))
 	const later = 5
-	replicas[1].exec(t, eventstore.BusWriterUser, passwords.BusWriter, fmt.Sprintf(
+	writer.exec(t, eventstore.BusWriterUser, passwords.BusWriter, fmt.Sprintf(
 		"INSERT INTO events.bus_in (stream, subject, body) SELECT 'ENVOY_NOTIFICATIONS', 'notifications.envoy.backup_test._', concat('{\"later\":', toString(number), '}') FROM numbers(%d)", later))
 
 	newest := endpoint + strings.TrimPrefix(names[2], backupPrefix)
-	replicas[0].exec(t, "default", "", eventstore.RestoreStatement(newest), "s3_allow_server_credentials_in_user_queries", "1")
+	started = time.Now()
+	restorer.exec(t, "default", "", eventstore.RestoreStatement(newest), "s3_allow_server_credentials_in_user_queries", "1")
+	t.Logf("restoring the backup took %s", time.Since(started))
 	held := maps.Clone(want)
 	held["events.bus"] += later
 	delete(held, "events.legion_schema_versions")
-	for _, r := range replicas {
+	for _, r := range []*server{restorer, writer} {
 		for _, table := range strings.Fields(r.query(t, "default", "", "SELECT name FROM system.tables WHERE database = 'events' AND engine LIKE 'Replicated%'")) {
 			r.exec(t, "default", "", "SYSTEM SYNC REPLICA events.`"+table+"`")
 		}
@@ -161,6 +180,16 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 }
 
 const createDatabase = "CREATE DATABASE IF NOT EXISTS events ENGINE = Replicated('/clickhouse/databases/events', '{shard}', '{replica}')"
+
+func migrateBackupStore(t *testing.T, s *server, password string) []int {
+	t.Helper()
+	started := time.Now()
+	applied, err := telemetry.Migrate(t.Context(), telemetry.NewClient(s.url, telemetry.Login{User: eventstore.SchemaUser, Password: password}),
+		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
+	require.NoError(t, err)
+	t.Logf("migrating %s took %s", s.name, time.Since(started))
+	return applied
+}
 
 func insertRows(t *testing.T, s *server, password string) {
 	t.Helper()
@@ -257,6 +286,7 @@ func startServer(t *testing.T, binary string, f serverFiles) *server {
 		"config.d/" + eventstore.ConfigFile: f.config,
 		"config.d/" + eventstore.BackupFile: f.backup,
 		"config.d/zz-test.xml": expand(fmt.Sprintf("<clickhouse>\n    <listen_host replace=\"replace\">127.0.0.1</listen_host>\n"+
+			"    <interserver_listen_host>127.0.0.1</interserver_listen_host>\n"+
 			"    <http_port>%d</http_port>\n    <tcp_port>%d</tcp_port>\n    <interserver_http_port>%d</interserver_http_port>\n"+
 			"    <path>{data}/</path>\n    %s\n</clickhouse>\n", httpPort, nativePort, interserverPort, f.override)),
 		"users.d/" + eventstore.UsersFile:  eventstore.UsersXML(f.passwords),
@@ -290,6 +320,7 @@ func startKeeper(t *testing.T, binary string, id int, host string, members []str
 		"conf.d/zz-test.xml": "<clickhouse>\n    <listen_host replace=\"replace\">" + host + "</listen_host>\n" +
 			"    <interserver_listen_host>" + host + "</interserver_listen_host>\n    <path>" + data + "/</path>\n" +
 			"    <keeper_server>\n        <log_storage_path>" + data + "/log</log_storage_path>\n" +
+			"    " + backupTestKeeperSettings + "\n" +
 			"        <snapshot_storage_path>" + data + "/snapshots</snapshot_storage_path>\n    </keeper_server>\n</clickhouse>\n",
 	})
 	cmd := exec.Command(binary, "keeper", "--config-file="+filepath.Join(dir, eventstore.KeeperConfigFile))

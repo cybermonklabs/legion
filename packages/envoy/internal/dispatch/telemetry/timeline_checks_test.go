@@ -49,6 +49,19 @@ func (f *timelineFixture) payload(value any) map[string]any {
 	return payload
 }
 
+func TestTimelineCheckAttempts(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	runStoreCases(t, store,
+		storeCase{"TestEveryCheckRunHasItsStageRecord", everyCheckRunHasItsStageRecord},
+		storeCase{"TestACheckResultIsItsRecordingIssuesOwn", checkResultIsItsRecordingIssuesOwn},
+		storeCase{"TestAPrivateChecksResultReachesNoPublicVisit", privateChecksResultReachesNoPublicVisit},
+		storeCase{"TestAVisitLinksTheNextComparableCheck", visitLinksTheNextComparableCheck},
+		// This case creates an additional materialized view and table.
+		storeCase{"TestCheckResultsKeepTheRowIssueFactsKeeps", checkResultsKeepTheRowIssueFactsKeeps},
+	)
+}
+
 // Every check run has its stage record (INFRA-979 plan row 73; gap 7 of INFRA-9398's telemetry
 // gaps, where a merger's session ran checks with no tester visit): a result recorded against a
 // check joins the stage visit it was recorded in, and a result recorded in no visit is a visit of
@@ -66,9 +79,7 @@ func (f *timelineFixture) payload(value any) map[string]any {
 // which reads none: the check runs do not appear), one whose results join no visit, one whose
 // returns may mark a check run, and the results keyed by the check's issue, which moves TL-32's
 // tester's result to TL-33.
-func TestEveryCheckRunHasItsStageRecord(t *testing.T) {
-	store := migratedStoreWith(t, telemetrytest.EnvOptions())
-	holdTimelineRefreshes(t, store)
+func everyCheckRunHasItsStageRecord(t *testing.T, store *telemetrytest.Store) {
 	f := newTimelineFixture(t)
 	d := func(hm string) string { return "2026-12-20T" + hm + ":00Z" }
 	const a, b, c = "aaaaaaaa", "bbbbbbbb", "cccccccc"
@@ -245,9 +256,7 @@ func (f *timelineFixture) dispatchIn(project, issue, kind, when string, actor mo
 // that visit. The control is the materialized view that keys the result by its check's project
 // (the event's), which gives a public visit `PUB PRIV-3` holding the private issue's check, marks
 // (PUB, PRIV-3) changed and leaves PRIV-3's visits empty.
-func TestACheckResultIsItsRecordingIssuesOwn(t *testing.T) {
-	store := migratedStoreWith(t, telemetrytest.EnvOptions())
-	holdTimelineRefreshes(t, store)
+func checkResultIsItsRecordingIssuesOwn(t *testing.T, store *telemetrytest.Store) {
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
 		{Project: "PUB", EventID: 1, Visibility: model.ProjectPublic}, {Project: "PRIV", EventID: 1, Visibility: "private"}}); err != nil {
 		t.Fatal(err)
@@ -323,9 +332,7 @@ func TestACheckResultIsItsRecordingIssuesOwn(t *testing.T) {
 // every column of every row of a public project, which shows `PUB PUB-3
 // [('PRIV-1','private-check-id','bbbbbbbb','pass')]`; and events.issue_intervals reading the
 // check runs, which gives PUB-4 a `before first stage`.
-func TestAPrivateChecksResultReachesNoPublicVisit(t *testing.T) {
-	store := migratedStoreWith(t, telemetrytest.EnvOptions())
-	holdTimelineRefreshes(t, store)
+func privateChecksResultReachesNoPublicVisit(t *testing.T, store *telemetrytest.Store) {
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
 		{Project: "PUB", EventID: 1, Visibility: model.ProjectPublic}, {Project: "PRIV", EventID: 1, Visibility: "private"}}); err != nil {
 		t.Fatal(err)
@@ -393,7 +400,7 @@ func TestAPrivateChecksResultReachesNoPublicVisit(t *testing.T) {
 	}
 	restore := changedView(t, store, "stage_visits_public",
 		"arrayFilter(c -> has(public_keys, splitByChar('-', c.check_issue)[1]), v.checks) AS checks", "v.checks AS checks",
-		"\n    AND (NOT startsWith(v.vid, 'check/') OR has(public_keys, splitByChar('-', v.checks[1].check_issue)[1]))", "")
+		"\nWHERE NOT startsWith(v.vid, 'check/') OR has(public_keys, splitByChar('-', v.checks[1].check_issue)[1])", "")
 	if got := store.Query(t, telemetrytest.Reader, public); !strings.Contains(got, "('PRIV-1','private-check-id','bbbbbbbb','pass')") {
 		t.Errorf("control: the public view of every column of a public project's rows gives PUB-3's visits with nothing of PRIV-1:\n%s", got)
 	}
@@ -409,8 +416,7 @@ func TestAPrivateChecksResultReachesNoPublicVisit(t *testing.T) {
 // keyed by the recording issue and the event id alone, where the superseding row and the live row
 // share a key: the later superseding row deletes the live result there, while events.issue_facts
 // keeps it.
-func TestCheckResultsKeepTheRowIssueFactsKeeps(t *testing.T) {
-	store := migratedStore(t)
+func checkResultsKeepTheRowIssueFactsKeeps(t *testing.T, store *telemetrytest.Store) {
 	schema := store.Client(telemetrytest.Schema)
 	for _, statement := range []string{
 		strings.NewReplacer("events.check_results (", "events.check_results_control (",
@@ -461,11 +467,9 @@ func TestCheckResultsKeepTheRowIssueFactsKeeps(t *testing.T) {
 // both again, the private one first: Dispatch's login reads G linked to the private result, and
 // legion_reader reads it linked to the public one, as if the private result did not exist.
 // Controls: comparable without the head (C then links to B's successors), no ambiguity rule (B
-// links to one of two), and the public twin computing the next check from every project's results,
-// not the public projects' alone (it then names the private result).
-func TestAVisitLinksTheNextComparableCheck(t *testing.T) {
-	store := migratedStoreWith(t, telemetrytest.EnvOptions())
-	holdTimelineRefreshes(t, store)
+// links to one of two), and the public twin reading the trusted successor (it then names the
+// private result).
+func visitLinksTheNextComparableCheck(t *testing.T, store *telemetrytest.Store) {
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
 		{Project: "TL", EventID: 1, Visibility: model.ProjectPublic}, {Project: "PRIV", EventID: 1, Visibility: "private"}}); err != nil {
 		t.Fatal(err)

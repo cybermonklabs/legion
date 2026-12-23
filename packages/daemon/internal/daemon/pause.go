@@ -58,22 +58,21 @@ func newProjectPause(ctx context.Context, cfg config.Config, st *store.Store, to
 		return nil, err
 	}
 	if flag != nil {
-		flag.bind(p.service.Paused)
+		flag.service = p.service
 	}
 	return p, nil
 }
 
 type pauseFlag struct {
-	read func() (int64, bool)
+	service *pause.Service
 }
 
-func (f *pauseFlag) bind(read func() (int64, bool)) { f.read = read }
-
-func (f *pauseFlag) paused() (int64, bool) {
-	if f.read == nil {
-		return 0, false
+func (f *pauseFlag) paused() bool {
+	if f.service == nil {
+		return false
 	}
-	return f.read()
+	_, paused := f.service.Paused()
+	return paused
 }
 
 func releaseBackstop(cfg config.Config) time.Duration {

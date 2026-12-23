@@ -722,7 +722,23 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 
 func (r *Runtime) launcherContainer(l launch, providersMounts []corev1.VolumeMount) corev1.Container {
 	resolved, _ := r.launchEnvironment(l)
+	if l.microVM != nil && l.microVM.Metadata != nil {
+		resolved = r.appendLauncherMetadataEnv(resolved)
+	}
 	return l.kind.launcherContainer(r, l, resolved, providersMounts)
+}
+
+func (r *Runtime) appendLauncherMetadataEnv(env []corev1.EnvVar) []corev1.EnvVar {
+	for _, name := range [...]string{
+		launcher.MetadataProjectNumberVariable,
+		launcher.MetadataInstanceIDVariable,
+		launcher.MetadataInstanceZoneVariable,
+	} {
+		if value := r.pod.Env[name]; value != "" {
+			env = append(env, corev1.EnvVar{Name: name, Value: value})
+		}
+	}
+	return env
 }
 
 func kubeletLiteral(c *corev1.Container) {

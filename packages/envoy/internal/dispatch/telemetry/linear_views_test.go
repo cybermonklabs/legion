@@ -114,7 +114,8 @@ func TestTheLinearViewsGiveTheQuadraticViewsRows(t *testing.T) {
 func TestTheRefreshStoresIssuesOfTenThousandClaimChanges(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	options.ClickHouseMemory = linearViewsClickHouseMemory
-	store := migratedStoreWith(t, options)
+	store := telemetrytest.Start(t, options)
+	store.MigrateSchema(t)
 	holdTimelineRefreshes(t, store)
 	admin := store.Client(telemetrytest.Admin)
 	for _, statement := range claimsFill {
