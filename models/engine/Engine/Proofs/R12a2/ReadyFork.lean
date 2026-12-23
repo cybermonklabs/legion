@@ -814,6 +814,22 @@ private theorem readyTrigger {bad : Bool} :
   cases bad <;>
     exact ⟨rfl, rfl, rfl, ⟨active, rfl, rfl, .inl rfl⟩, 8, by decide, rfl, rfl, rfl, rfl⟩
 
+/-- The original ready-control arm supplies one common witness for all of
+the service premises and the actual timely Ready arrival. -/
+theorem configuredTimelyReadyWitness :
+    ∃ (r : Runner Original) (input : InputTrace) (send id : Nat) (clock : StartClock),
+      Boots r ∧ CausalInputs r input ∧ Temporal r ∧
+      (timed (r.state send)).starts id = some clock ∧ StartSent r send id clock.key ∧
+      ∃ arrival > send, (project r input).runtimeReady arrival id ∧
+        (timed (r.state arrival)).now < clock.dueAt ∧ (timed (r.state arrival)).results id = none ∧
+        (timed (r.state arrival)).current clock.key := by
+  obtain ⟨arrived, deadline, pending, current, send, earlier, written, sent⟩ := readyTrigger (bad := false)
+  exact ⟨goodReady, readyInput, send, 3, ticket, readyBoot readyMerge false,
+    readyTimeoutArmsCausal readyMerge false, readyTimeoutArmsTemporal readyMerge false, written, sent,
+    9, earlier, arrived, Nat.lt_of_succ_le (Nat.le_of_eq deadline), pending, current⟩
+
+#print axioms configuredTimelyReadyWitness
+
 private theorem readyRejectsRecovery : ¬ SessionRecovery badReady (project badReady readyInput) :=
   prematureTimeoutBreaksReadyService (r := badReady) (b := project badReady readyInput)
     (send := 8) (arrival := 9) (timeout := 11) (ticket := ticket) (id := 3)
