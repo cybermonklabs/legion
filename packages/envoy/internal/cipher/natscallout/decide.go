@@ -544,12 +544,12 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if entry.Kind == config.NATSOperator {
 		return decideOperator(ctx, deps, *entry, caller.Expiry)
 	}
+	var grant natsgrant.Permissions
 	if entry.Kind == config.NATSDaemon && !entry.AllProjects && deps.DaemonProjects != nil {
 		projects, ok := deps.DaemonProjects(caller.Account.Address)
 		if !ok || len(projects) == 0 {
 			return Decision{}, refuse(labelHeldToProjects, "daemon account has no exchange projects")
 		}
-		var grant natsgrant.Permissions
 		if strings.HasPrefix(req.ClientName, "legion-go-") && strings.Contains(req.ClientName, "/") {
 			grant, err = natsgrant.DaemonGenerationGrant(projects, caller.Account.Address, req.ClientName)
 		} else {
@@ -558,9 +558,9 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		if err != nil {
 			return Decision{}, refuse(labelHeldToProjects, "daemon account's exchange projects cannot scope its grant").because(err)
 		}
-		return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: grant, Expires: caller.Expiry})
+	} else {
+		grant, err = scopeGrant(*entry, serviceGrant(*entry))
 	}
-	grant, err := scopeGrant(*entry, serviceGrant(*entry))
 	if err != nil {
 		return Decision{}, err
 	}
