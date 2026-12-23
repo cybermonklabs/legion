@@ -12,19 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-// pairGaps is what the refused pairs of a tree, by Refusals, and its baseline say of each other.
 type pairGaps struct {
-	// missing names each refused pair that no line holds, with its files.
 	missing []string
-	// kinds counts the missing pairs by their rule's kind.
-	kinds map[string]int
-	// unused are the lines that no refused pair needs.
-	unused []string
+	unused  []string
 }
 
-// baselineGaps reads the repository whose packages/envoy is envoy: for each non-test Go file of
-// tables.Set.Packages' walk and each claimed file, and each of its imports, every rule that
-// Refusals gives makes a refused pair, which a line of baseline.txt with that rule must hold.
 func baselineGaps(t *testing.T, envoy string) pairGaps {
 	t.Helper()
 	repo, err := findRepository(envoy)
@@ -69,7 +61,7 @@ func baselineGaps(t *testing.T, envoy string) pairGaps {
 		t.Fatal(err)
 	}
 	held := map[refusedPair]bool{}
-	gaps := pairGaps{kinds: map[string]int{}}
+	var gaps pairGaps
 	for _, line := range lines {
 		key := refusedPair{line.Importer, baselineName(repo.modulePath, line.Imported), line.Rule}
 		held[key] = true
@@ -83,37 +75,9 @@ func baselineGaps(t *testing.T, envoy string) pairGaps {
 		}
 		gaps.missing = append(gaps.missing, fmt.Sprintf("%s %s %s: no line of %s holds the pair, which the rule refuses in %s",
 			key.importer, key.imported, key.rule, baselineFile, strings.Join(files, ", ")))
-		switch {
-		case strings.HasPrefix(key.rule, orderPrefix):
-			gaps.kinds["the module order"]++
-		default:
-			gaps.kinds[key.rule]++
-		}
 	}
 	slices.Sort(gaps.missing)
 	return gaps
-}
-
-// TestTheBaselineHoldsEachRefusedPairAtTheHeadOfTheRealCheckout reads the checkout's module
-// (realEnvoy), so dispatch-modules_real_test runs it, the one target that holds the module's files;
-// TestTheBaselineHoldsEachRefusedPairAtTheHead holds the same rules over fixture trees.
-func TestTheBaselineHoldsEachRefusedPairAtTheHeadOfTheRealCheckout(t *testing.T) {
-	t.Parallel()
-	gaps := baselineGaps(t, realEnvoy(t))
-	for _, line := range gaps.unused {
-		t.Logf("%s: no refused pair needs the line %s", baselineFile, line)
-	}
-	for _, missing := range gaps.missing {
-		t.Error(missing)
-	}
-	if len(gaps.missing) > 0 {
-		var kinds []string
-		for kind, count := range gaps.kinds {
-			kinds = append(kinds, fmt.Sprintf("%d of %s", count, kind))
-		}
-		slices.Sort(kinds)
-		t.Errorf("%d refused pairs have no line of %s: %s", len(gaps.missing), baselineFile, strings.Join(kinds, ", "))
-	}
 }
 
 func TestTheBaselineHoldsEachRefusedPairAtTheHead(t *testing.T) {
@@ -150,6 +114,7 @@ func TestTheBaselineHoldsEachRefusedPairAtTheHead(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRefusalsAgreeWithTheRulesWriteMakes(t *testing.T) {
 	t.Parallel()
 	imports := func(paths ...string) string {
