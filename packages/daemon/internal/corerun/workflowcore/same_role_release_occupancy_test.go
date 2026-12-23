@@ -14,21 +14,23 @@ import (
 )
 
 // The requesting implementer would use the same physical claim as the terminal run, even when
-// that run's planned agent was different. The issue displays the implementer's earlier phase.
+// that run's planned agent was different. The issue displays the implementer's earlier phase. The
+// control is the terminal task at its retro with no run started: on a different planned agent it
+// holds no agent, so the wait comes from the run's claim.
 func TestTerminalRunOwnsTheAgentOnlyWhileItsWorkIsOpen(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name                                      string
-		kind                                      string
-		role                                      claim.Role
-		matchingPlan, waitBefore, ended, wantWait bool
+		name                                 string
+		kind                                 string
+		role                                 claim.Role
+		matchingPlan, noRun, ended, wantWait bool
 	}{
 		{name: "retro whose planned agent agrees with the stored claim", kind: record.PlaceRetro, role: claim.RoleImplementer, matchingPlan: true, wantWait: true},
 		{name: "retro on a different stored claim", kind: record.PlaceRetro, role: claim.RoleImplementer, wantWait: true},
 		{name: "merger on a different stored claim", kind: record.PlaceMerge, role: claim.RoleMerger, wantWait: true},
 		{name: "past the actual end of the retro", kind: record.PlaceRetro, role: claim.RoleImplementer, ended: true},
 		{name: "past the actual end of the merge", kind: record.PlaceMerge, role: claim.RoleMerger, ended: true},
-		{name: "before the child-waited retro started", kind: record.PlaceRetro, role: claim.RoleImplementer, matchingPlan: true, waitBefore: true},
+		{name: "retro with no run started, on a different planned agent", kind: record.PlaceRetro, role: claim.RoleImplementer, noRun: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t, phase.Implementing)
@@ -77,18 +79,8 @@ func TestTerminalRunOwnsTheAgentOnlyWhileItsWorkIsOpen(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if tc.waitBefore {
-					issue, err := records.Issue(ctx, tx, issueKey)
-					if err != nil {
-						return err
-					}
-					const child = "LEGION-209"
-					if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: child, Project: "LEGION", Seq: 1,
-						Status: record.Carry("todo"), Parent: record.Carry(issueKey)}); err != nil {
-						return err
-					}
-					issue.SetChildrenWait(&record.ChildrenWait{Owner: b, Start: phase.Retro, Since: epoch, Children: []string{child}})
-					return recordtest.WriteIssue(ctx, tx, records, *issue)
+				if tc.noRun {
+					return nil
 				}
 				run, err := records.StartRun(ctx, tx, b, place, record.RunStart{Claim: token, StartedAt: epoch,
 					Entry: record.RunEntry{Entry: 7, Task: "Finish the integration."}, Record: func(ref record.StepRef) record.StepRecord {
