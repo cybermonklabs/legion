@@ -36,9 +36,12 @@ type expiringToken struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
+// personalTokenTestLifetime leaves time to mint the token and open a socket before the real expiry.
+const personalTokenTestLifetime = 12 * time.Second
+
 // On one envoy-dispatch process, row by row:
 //
-//   - a token minted with expires_at 30 seconds ahead answers GET /api/v1/whoami 200 before that
+//   - a token minted with a near-future expiry answers GET /api/v1/whoami 200 before that
 //     time and 401 TOKEN_EXPIRED, naming the expiry, once the database's clock has passed it, and
 //     the live socket it opened before then closes within 10 seconds of the moment the row sees
 //     the database's clock pass the expiry;
@@ -71,10 +74,9 @@ func TestAPersonalTokensExpiryOnTheRunningServer(t *testing.T) {
 		return token
 	}
 
-	// The token that expires during the row, minted and its socket opened first, so the rows below
-	// run while its 30 seconds pass.
-	expiry := expiryDatabaseNow(t, database).Add(30 * time.Second)
-	soon := minted(t, mint(t, map[string]any{"name": "expires in 30 seconds", "scopes": []string{model.ScopePerson}, "expires_at": expiry.Format(time.RFC3339Nano)}))
+	// Open the socket first so the other scenarios run while this token's lifetime passes.
+	expiry := expiryDatabaseNow(t, database).Add(personalTokenTestLifetime)
+	soon := minted(t, mint(t, map[string]any{"name": "expires during the test", "scopes": []string{model.ScopePerson}, "expires_at": expiry.Format(time.RFC3339Nano)}))
 	if !soon.ExpiresAt.Equal(expiry) {
 		t.Errorf("the mint answered expires_at %s, want the %s it named", soon.ExpiresAt.Format(time.RFC3339Nano), expiry.Format(time.RFC3339Nano))
 	}

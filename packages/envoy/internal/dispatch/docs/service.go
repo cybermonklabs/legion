@@ -98,6 +98,9 @@ type Deps struct {
 	UnrecordedMarkTTL time.Duration
 	MaxLiveRooms      int
 	MaxDocConnections int
+	// SettlementResumePeriod overrides the resumption cadence in tests only. Zero keeps
+	// SettlementResumeInterval. It does not change how old a pending settlement must be.
+	SettlementResumePeriod time.Duration
 	// DeferBlockIndexBlocks is the number of blocks above which a document write leaves its block
 	// index to the block-index reconciliation (deferBlockIndexBlocks, IndexDocumentReferences).
 	// Zero or less means deferBlockIndexBlocks, 2,000, and a deployment leaves it zero. Only a
@@ -251,6 +254,7 @@ type Service struct {
 	// nil until api.NewSpecForm sets it: a carry with no gate writes nothing (writeCarriedReview).
 	formGate          atomic.Pointer[FormGate]
 	settle            time.Duration
+	resumePeriod      time.Duration
 	markWait          time.Duration
 	unrecordedMarkTTL time.Duration
 	// editNoticeQuiet is Deps.EditNoticeQuiet, with its default applied.
@@ -1226,6 +1230,7 @@ func New(deps Deps) *Service {
 		identity:          deps.Identity,
 		origins:           deps.Origins,
 		settle:            settle,
+		resumePeriod:      deps.SettlementResumePeriod,
 		markWait:          markWait,
 		now:               time.Now,
 		markTimer:         markTimerOn(deps.Clock),

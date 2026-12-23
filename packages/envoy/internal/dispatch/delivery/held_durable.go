@@ -406,9 +406,10 @@ func (d *heldDurable) run(ctx context.Context) {
 		arm()
 		d.stop(stopping)
 	}()
-	binds := clock.NewTicker(d.holdClock, cmp.Or(d.bindEvery, durableBindInterval), false)
+	_, renew, poll := d.tuning.holdSchedule()
+	binds := clock.NewTicker(d.holdClock, cmp.Or(d.bindEvery, poll), false)
 	defer binds.Stop()
-	checks := clock.NewTicker(d.holdClock, intakeHoldRenew, false)
+	checks := clock.NewTicker(d.holdClock, renew, false)
 	defer checks.Stop()
 	// lapse fires as the hold the last attempt found held live lapses: the
 	// time that attempt's read left it on the database's clock, counted from the read's answer,
@@ -584,8 +585,9 @@ func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 		d.throttle.reportStandby(d.tuning.log, d.name, heldElsewhere)
 		return left
 	}
+	ttl, renew, _ := d.tuning.holdSchedule()
 	hold, err := duty.TryHold(bounded, d.leases, holdName, d.holder, duty.HoldOptions{
-		TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin, Token: token, CompareToken: true, Logger: d.tuning.log,
+		TTL: ttl, Renew: renew, Margin: intakeHoldMargin, Token: token, CompareToken: true, Logger: d.tuning.log,
 		Clock: d.holdClock,
 	})
 	if err != nil {

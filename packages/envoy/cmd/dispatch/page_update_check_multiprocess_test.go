@@ -371,10 +371,17 @@ func checkedPageRefusalRows() []checkedPageRefusalRow {
 // lands (checkParkedPage).
 func TestAPageUpdateOutsideTheSchemaHasNoEffectOnEitherProcess(t *testing.T) {
 	t.Parallel()
-	// Each subtest runs on a stack of its own, whose processes it starts and stops.
-	t.Run("own-apply", func(t *testing.T) { checkOwnApplies(t) })
+	// Each scenario owns its database, broker, and processes. The stack's slot reservation
+	// bounds concurrent processes even when the independent scenarios run beside one another.
+	t.Run("own-apply", func(t *testing.T) {
+		t.Parallel()
+		checkOwnApplies(t)
+	})
 	for _, mode := range []checkedPageParkMode{parkThenRestart, predecessorFromB, predecessorFromTheSender, mixedSenderOpen, mixedSenderGone, mixedRestartBeforeP} {
-		t.Run(string(mode), func(t *testing.T) { checkParkedPage(t, newCheckedPageStack(t), mode) })
+		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
+			checkParkedPage(t, newCheckedPageStack(t), mode)
+		})
 	}
 }
 

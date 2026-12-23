@@ -49,6 +49,8 @@ type intakeTuning struct {
 	// over it, which production's one bound on both keeps under the hold's lifetime; no test that
 	// sets the deadline records a take-over start in that gap.
 	takeDeadline clock.Deadline
+	// shortHolds is set only in subprocess tests of the delivery intakes' handover.
+	shortHolds bool
 	// clock is the time every intake built with this tuning runs its own deadlines and waits on
 	// (heldDurable.clock, which newHeldDurable sets to it), and the settings cache built with it
 	// arms its retry on (newSettingsCache): clock.Real, unless a test sets a clocktest.Fake it moves
@@ -185,6 +187,23 @@ type IntakeOption func(*intakeTuning)
 // own waits give up.
 func WithTakeDeadline(deadline clock.Deadline) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.takeDeadline = deadline }
+}
+
+// ShortTestIntakeRenewal is the renewal and check period used with WithShortTestHolds.
+const ShortTestIntakeRenewal = intakeHoldRenew / 2
+
+// WithShortTestHolds halves the expiry, renewal and standby poll intervals together, so a
+// subprocess test need not move the database's clock ahead of the stopped holder's loss timer.
+// The loss margin, statement budgets and ownership checks are unchanged.
+func WithShortTestHolds(enabled bool) IntakeOption {
+	return func(tuning *intakeTuning) { tuning.shortHolds = enabled }
+}
+
+func (t *intakeTuning) holdSchedule() (ttl, renew, poll time.Duration) {
+	if t.shortHolds {
+		return intakeHoldTTL / 2, ShortTestIntakeRenewal, durableBindInterval / 2
+	}
+	return intakeHoldTTL, intakeHoldRenew, durableBindInterval
 }
 
 // tunedBy is production's tuning (newIntakeTuning) with options applied.
