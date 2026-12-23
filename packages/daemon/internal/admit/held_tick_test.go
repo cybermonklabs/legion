@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// registerControllerFor is registerController under a Dispatch project key of its own, for the
-// test of two projects below: a controller is recorded under the project token, which is what
-// the wake asks about (wakeController), so a second project's controller is a second record.
 func registerControllerFor(t *testing.T, pool *pgxpool.Pool, project string) {
 	t.Helper()
 	ctx := context.Background()
@@ -43,11 +40,6 @@ func registerControllerFor(t *testing.T, pool *pgxpool.Pool, project string) {
 	}
 }
 
-// tickNoticeOf is the tick notice the outbox holds for project, decoded and the row's own JSON
-// beside it. The decode is the validator that reads an outbox payload against its kind
-// (record.DecodeOutboxPayload, which the executor does before it publishes), so a payload the
-// rules refused would fail here rather than reach the controller; the JSON is read beside it
-// because a field a notice does not carry is absent from the row, which no decoded value shows.
 func tickNoticeOf(t *testing.T, pool *pgxpool.Pool, project string) (record.ControllerNotice, string) {
 	t.Helper()
 	var row record.OutboxRow
@@ -103,37 +95,19 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 			Status: status, Rank: "M", HandedOver: true}
 	}
 
-	// A tree a person parked: its root is out of the workflow at backlog, and the member the park
-	// left behind is in it, held by the tree rather than by anything of its own.
 	putIssue(t, pool, record.Issue{Key: parked, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: parked, Tree: parked, Phase: phase.Admitted, Generation: 1,
 		Status: "backlog", Rank: "A", HandedOver: true})
 	seedLifecycle(t, pool, parked)
 	putIssue(t, pool, member(parkedMember, parked, phase.Admitted, "todo"))
-	// A tree whose design gate stands shut: its root holds a slot and no step of its gate is
-	// registered, so its child waits for the gate.
 	seedSlotted(t, pool, gated, "B")
 	putIssue(t, pool, member(gatedChild, gated, phase.Admitted, "todo"))
-	// No subject stands for `at_work`, which an issue in accepting, retro or merging reads where
-	// it is not held (record.HeldAtWork); this fixture builds none.
 	approved := 1
-	// A tree whose root a person took out of the workflow at triage, with a person's approval
-	// standing on its design gate. Its root stands at phase done, so the tick's live read leaves
-	// it out (record.Store.LiveIssues) and the member's tree is read from the records that read
-	// leaves behind (record.ReadTreeRoots), while the state's read holds the root itself: the
-	// two readers meet one issue over two reads, and the gates of those roots are read where the
-	// facts are built (record.ReadLineFacts), so both classify over the same gates. Nothing of
-	// the tree is closed, parked or waiting on a person and the gate is open, so no word above
-	// `unclassified` is true of the member, in either reader.
 	putIssue(t, pool, record.Issue{Key: triaged, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: triaged, Tree: triaged, Phase: phase.Done, Generation: 1,
 		Status: "triage", Rank: "E", HandedOver: true})
 	seedGate(t, pool, record.DesignGate{Issue: triaged, ArtifactID: "artifact-triaged", LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true})
 	putIssue(t, pool, member(triagedMember, triaged, phase.Admitted, "todo"))
-	// A root an unfinished Dispatch issue holds, so that the notice carries blocked rows beside
-	// the held ones: it keeps its place in the waiting line, which is where the state shows it
-	// too, so it is a blocked row and no held row. The two lists answer two questions of one
-	// pass, and nothing stands in both.
 	seedWaiting(t, pool, blockedRoot, "D")
 	seedMirror(t, pool, blockedRoot, "todo", blocker)
 	seedMirror(t, pool, blocker, "in_progress")
@@ -141,7 +115,6 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 	tick(t, pool, admission, "tick-held")
 
 	notice, _ := tickNoticeOf(t, pool, testProject)
-	// The tick's slots reading is TestTickNoticeCarriesTheSlotsLine's to hold.
 	notice.Slots = nil
 	want := record.ControllerNotice{
 		Kind:             record.TickNotice,
@@ -157,8 +130,6 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 		t.Fatalf("the tick notice = %#v, want %#v: one held row for each issue nothing starts, beside the open capabilities and the blocked rows", notice, want)
 	}
 
-	// The state's own word for each of those issues, read through the projection that builds
-	// `admission.held` over its own candidate read rather than copied from the notice above.
 	var held map[string]record.HeldReason
 	inTx(t, pool, func(tx pgx.Tx) {
 		state, err := projection.Project(context.Background(), projection.Inputs{
@@ -179,8 +150,6 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 		}
 	}
 
-	// A project holding nothing: its one issue stands in the active set, so its tick carries no
-	// held rows at all, and the field is absent from the row as the blocked field is.
 	other := newAdmissionForProject(t, otherProject, 1, nil, log)
 	registerControllerFor(t, pool, otherProject)
 	seedSlottedForProject(t, pool, otherProject, otherRoot, "A")

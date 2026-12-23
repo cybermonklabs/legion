@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// registerServerProcess writes a process's registry row with its start and heartbeat relative to
-// the database's clock. A positive heartbeatOffset past the run keeps a live fixture live without
-// a heartbeat loop; a negative one past processes.LiveWindow makes it expired without pruning it.
 func registerServerProcess(t *testing.T, database *store.Store, commit string, startedAgo, heartbeatOffset time.Duration) string {
 	t.Helper()
 	var id string
