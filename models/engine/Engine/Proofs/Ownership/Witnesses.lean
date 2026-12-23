@@ -395,13 +395,25 @@ private theorem trainIdleBase {n : Nat} {action : Fleet.Action} {next : Fleet.St
     all_goals
       cases move
       cases ‹V7.Step _ _ _ _› <;> first
-      | (obtain ⟨_, _, h⟩ : ∃ id duty, (fleet (trainIdle n)).engine.pending id = some duty := ⟨_, _, by assumption⟩
+      | (have evidence : ∃ id duty, (fleet (trainIdle n)).engine.pending id = some duty := by
+           refine ⟨_, _, ?_⟩
+           assumption
+         obtain ⟨_, _, h⟩ := evidence
          unfold fleet trainIdle at h; rw [tickFleet] at h; cases h)
-      | (obtain ⟨_, _, h⟩ : ∃ key choice, (fleet (trainIdle n)).engine.parentChoices key = some choice := ⟨_, _, by assumption⟩
+      | (have evidence : ∃ key choice, (fleet (trainIdle n)).engine.parentChoices key = some choice := by
+           refine ⟨_, _, ?_⟩
+           assumption
+         obtain ⟨_, _, h⟩ := evidence
          unfold fleet trainIdle at h; rw [tickFleet] at h; cases h)
-      | (obtain ⟨_, _, h⟩ : ∃ key choice, (fleet (trainIdle n)).engine.decisions key = some choice := ⟨_, _, by assumption⟩
+      | (have evidence : ∃ key choice, (fleet (trainIdle n)).engine.decisions key = some choice := by
+           refine ⟨_, _, ?_⟩
+           assumption
+         obtain ⟨_, _, h⟩ := evidence
          unfold fleet trainIdle at h; rw [tickFleet] at h; cases h)
-      | (obtain ⟨_, h⟩ : ∃ key, ((fleet (trainIdle n)).engine.owed key).isSome := ⟨_, by assumption⟩
+      | (have evidence : ∃ key, ((fleet (trainIdle n)).engine.owed key).isSome := by
+           refine ⟨_, ?_⟩
+           assumption
+         obtain ⟨_, h⟩ := evidence
          unfold fleet trainIdle at h; rw [tickFleet] at h; cases h)
 
 private theorem trainIdleTimed {n : Nat} {event : TimedFleet.Event} {next : TimedFleet.State}
@@ -437,8 +449,8 @@ private theorem idleDrainPhase (n : Nat) (issue : Nat) :
     ∃ mode, ((trainIdle n).native.drain.ledger (trainIdle n).fleet issue).phase = .active mode := by
   rw [trainIdle, tickDrain, tickFleet]
   unfold NativeDrain.State.ledger
-  change ∃ mode, ((Option.map (fun x : Issue => ({ phase := .active (NativeDrain.issueMode x),
-    epoch := x.modeEpoch } : NativeDrain.Control)) (NativeDrain.world finalTrainState.fleet |>.dispatch.issues issue)).getD {}).phase =
+  let control := fun x : Issue => (⟨.active (NativeDrain.issueMode x), x.modeEpoch, .running⟩ : NativeDrain.Control)
+  change ∃ mode, ((Option.map control ((NativeDrain.world finalTrainState.fleet).dispatch.issues issue)).getD {}).phase =
     .active mode
   cases (NativeDrain.world finalTrainState.fleet).dispatch.issues issue <;> exact ⟨_, rfl⟩
 
@@ -446,9 +458,8 @@ private theorem idleDrainProcess (n : Nat) (issue : Nat) :
     ((trainIdle n).native.drain.ledger (trainIdle n).fleet issue).process = .running := by
   rw [trainIdle, tickDrain, tickFleet]
   unfold NativeDrain.State.ledger
-  change ((Option.map (fun x : Issue => ({ phase := .active (NativeDrain.issueMode x),
-    epoch := x.modeEpoch } : NativeDrain.Control)) (NativeDrain.world finalTrainState.fleet |>.dispatch.issues issue)).getD {}).process =
-    .running
+  let control := fun x : Issue => (⟨.active (NativeDrain.issueMode x), x.modeEpoch, .running⟩ : NativeDrain.Control)
+  change ((Option.map control ((NativeDrain.world finalTrainState.fleet).dispatch.issues issue)).getD {}).process = .running
   cases (NativeDrain.world finalTrainState.fleet).dispatch.issues issue <;> rfl
 
 private theorem idleNoAttempt (n : Nat) (id : Nat) : (world (trainIdle n)).daemon.attempts id = none := by
@@ -507,9 +518,9 @@ private theorem trainNoDispatch {n : Nat} {event : RuleRunner.Event} {next : Rul
   case finalization =>
     expose_names
     cases event <;> simp at selected
-    have original := move
-    rw [show decide (Original.fleet = Audit.Variant.acceptsSelfPass) = false by decide] at original
-    have found := original.publishEffects.2.1
+    have original : NativeFinalization.Step _ _ .dispatch (.publish _ _) _ _ := by
+      simpa only [show decide (Original.fleet = Audit.Variant.acceptsSelfPass) = false by decide] using move
+    have found := NativeFinalization.Step.publishEffects original |>.2.1
     have missing := (original.publishedAt_iff _ _).mpr rfl |>.1
     rw [fields.2.2.2.1] at found missing
     change put (fun _ => none) delivery (some Result.landedProtected) _ = some _ at found
@@ -521,18 +532,24 @@ private theorem trainNoDispatch {n : Nat} {event : RuleRunner.Event} {next : Rul
     all_goals
       cases ‹NativeDrain.Step _ _ .dispatch _ _ _›
       first
-      | (obtain ⟨i, down⟩ : ∃ i, ((trainIdle n).native.drain.ledger (trainIdle n).fleet i).process = .crashed :=
-          ⟨_, by assumption⟩
+      | (have evidence : ∃ i, ((trainIdle n).native.drain.ledger (trainIdle n).fleet i).process = .crashed := by
+           refine ⟨_, ?_⟩
+           assumption
+         obtain ⟨i, down⟩ := evidence
          rw [idleDrainProcess] at down
          cases down)
-      | (obtain ⟨i, old, target, drain⟩ :
-          ∃ i old target, ((trainIdle n).native.drain.ledger (trainIdle n).fleet i).phase = .draining old target :=
-          ⟨_, _, _, by assumption⟩
+      | (have evidence :
+          ∃ i old target, ((trainIdle n).native.drain.ledger (trainIdle n).fleet i).phase = .draining old target := by
+           refine ⟨_, _, _, ?_⟩
+           assumption
+         obtain ⟨i, _, _, drain⟩ := evidence
          obtain ⟨_, active⟩ := idleDrainPhase n i
          rw [active] at drain
          cases drain)
-      | (obtain ⟨i, drain⟩ : ∃ i, NativeDrain.InDrain (trainIdle n).native.drain (trainIdle n).fleet i :=
-          ⟨_, by assumption⟩
+      | (have evidence : ∃ i, NativeDrain.InDrain (trainIdle n).native.drain (trainIdle n).fleet i := by
+           refine ⟨_, ?_⟩
+           assumption
+         obtain ⟨i, drain⟩ := evidence
          obtain ⟨_, _, phase⟩ := drain.2
          obtain ⟨_, active⟩ := idleDrainPhase n i
          rw [active] at phase
