@@ -22,6 +22,11 @@ inductive ReleaseActor where
   | operator (person : Nat) | releaseLane (job : Nat)
   deriving DecidableEq, Repr
 
+inductive RefusalAddress where
+  | terminal (request : Nat)
+  | work (request : Nat)
+  deriving DecidableEq, Repr
+
 structure RefusalDuty where
   key : EscalationKey
   nextBy : Nat
@@ -41,8 +46,8 @@ structure State where
   results : Table SessionId StartResult := fun _ => none
   releaseActor : Option ReleaseActor := none
   deliveries : Table (ParentDutyKey × SessionId) Unit := fun _ => none
-  refusalDuties : Table Nat RefusalDuty := fun _ => none
-  refusalDecisions : Table Nat RefusalDecision := fun _ => none
+  refusalDuties : Table RefusalAddress RefusalDuty := fun _ => none
+  refusalDecisions : Table RefusalAddress RefusalDecision := fun _ => none
   drainReleaseStarts : Bool := true
 
 inductive Event where
@@ -53,7 +58,7 @@ inductive Event where
   | timeout (id : SessionId) | runtimeRefused (id : SessionId) | retire (id : SessionId)
   | beginRelease (episode : Nat) | finishRelease (episode : Nat)
   | parentDelivered (key : ParentDutyKey) (id : SessionId)
-  | refusalDecided (id : Nat)
+  | refusalDecided (id : RefusalAddress)
   deriving DecidableEq, Repr
 
 def Event.project : Event → Fleet.Action
@@ -133,44 +138,51 @@ private theorem failureProjects (s : State) (id : SessionId) (ticket : StartCloc
   .engine _ _ _ _ (.failAttempt _ id ⟨ticket.key, ticket.role, .pending⟩ s.now s.backoffCap
     why pending.2.2 (by decide : AttemptPhase.pending ≠ .ended)) trivial trivial
 
-def State.afterBase (s : State) (e : Fleet.Action) (next : Fleet.State) : State :=
-  let updated := { s with fleet := next }
+private def workRefusalKey (next : Fleet.State) (key : EscalationKey) : Option EscalationKey :=
+  match next.engine.world.dispatch.issues key.issue with
+  | none => none
+  | some row =>
+    haveI : Decidable row.active := by unfold Issue.active; infer_instance
+    if row.key key.issue = key ∧ row.active ∧ row.stepless = true then some key else none
+
+@[simp] def newRefusal (e : Fleet.Action) (next : Fleet.State) : Option (RefusalAddress × EscalationKey) :=
   match e with
   | .terminal (.answer id) =>
     match next.finalReplies id, next.refusalActs id with
     | some .refused, some issue =>
-      match next.engine.world.dispatch.issues issue with
-      | some row => { updated with
-          refusalDuties := put updated.refusalDuties id (some ⟨row.key issue, s.now + s.startLimit⟩) }
-      | none => updated
-    | _, _ => updated
-  | _ => updated
+      (next.engine.world.dispatch.issues issue).map fun row => (.terminal id, row.key issue)
+    | _, _ => none
+  | .work (.answer id) =>
+    match next.workReplies id, next.workRequests id with
+    | some .preconditionFailed, some (.commit _ decision) =>
+      (workRefusalKey next decision.key).map fun key => (.work id, key)
+    | _, _ => none
+  | .work (.rejectDecision obligation id) =>
+    match next.engine.world.dispatch.workRejections obligation with
+    | some envelope => (workRefusalKey next envelope.decision.key).map fun key => (.work id, key)
+    | none => none
+  | _ => none
+
+def State.afterBase (s : State) (e : Fleet.Action) (next : Fleet.State) : State :=
+  match newRefusal e next with
+  | some (address, key) =>
+    { s with fleet := next
+             refusalDuties := put s.refusalDuties address (some ⟨key, s.now + s.startLimit⟩) }
+  | none => { s with fleet := next }
 
 theorem afterBaseFleet (s : State) (e : Fleet.Action) (next : Fleet.State) :
     (s.afterBase e next).fleet = next := by
   unfold State.afterBase
-  split
-  · split
-    · split <;> rfl
-    · rfl
-  · rfl
+  split <;> rfl
 
 theorem afterBaseClockAndStarts (s : State) (e : Fleet.Action) (next : Fleet.State) :
     (s.afterBase e next).now = s.now ∧ (s.afterBase e next).starts = s.starts := by
   unfold State.afterBase
-  split
-  · split
-    · split <;> exact ⟨rfl, rfl⟩
-    · exact ⟨rfl, rfl⟩
-  · exact ⟨rfl, rfl⟩
+  split <;> exact ⟨rfl, rfl⟩
 theorem afterBaseResults (s : State) (e : Fleet.Action) (next : Fleet.State) :
     (s.afterBase e next).results = s.results := by
   unfold State.afterBase
-  split
-  · split
-    · split <;> rfl
-    · rfl
-  · rfl
+  split <;> rfl
 
 
 inductive Step : State → Part → Event → State → Prop where
@@ -231,7 +243,7 @@ inductive Step : State → Part → Event → State → Prop where
       (live : s.fleet.engine.world.daemon.attempts id = some ⟨key.parent, .architect, .running⟩)
       (fresh : s.deliveries (key, id) = none) :
       Step s .daemon (.parentDelivered key id) { s with deliveries := put s.deliveries (key, id) (some ()) }
-  | refusalDecided (s : State) (id actor : Nat) (architect : SessionId)
+  | refusalDecided (s : State) (id : RefusalAddress) (actor : Nat) (architect : SessionId)
       (duty : RefusalDuty) (issue : Issue) (decision : RefusalDecision)
       (owed : s.refusalDuties id = some duty) (undecided : s.refusalDecisions id = none)
       (found : s.fleet.engine.world.dispatch.issues duty.key.issue = some issue)

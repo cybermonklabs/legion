@@ -7,16 +7,17 @@ open Engine.V6
 
 inductive EngineDuty where
   | deliverReport (id : Nat)
-  | commitWork (issue : IssueId) (id : V3.RequestKey)
+  | commitWork (obligation : Nat) (decision : AuthoredDecision)
 
 def EngineDuty.action : EngineDuty → Event
   | .deliverReport id => .reportRecorded id
-  | .commitWork issue id => .workCommitted issue id
+  | .commitWork id decision => .workCommitted id decision
 
 def EngineDuty.completed : EngineDuty → World → Prop
   | .deliverReport id, s => ∃ r owed, s.dispatch.recordedReports id = some r ∧
       s.dispatch.obligations r.obligation = some owed ∧ owed.key = r.key
-  | .commitWork issue id, s => ∃ work, s.dispatch.work issue id = some work
+  | .commitWork id d, s =>
+    s.agents.decisions id = some d ∧ s.dispatch.decided id = some d.work
 
 /-- Readiness is tested on records, not assumed to supply a transition. -/
 def EngineDuty.ready : EngineDuty → World → Prop
@@ -24,13 +25,12 @@ def EngineDuty.ready : EngineDuty → World → Prop
     ∃ r x, s.agents.reports id = some r ∧ s.dispatch.issues r.key.issue = some x ∧
       r.key = x.key r.key.issue ∧ s.dispatch.recordedReports id = none ∧
       s.dispatch.obligations r.obligation = none ∧ s.reportMayCommit id r x
-  | .commitWork i key, s =>
-    ∃ obligation owed x d updated,
-      s.dispatch.obligations obligation = some owed ∧ owed.key.issue = i ∧
-      s.dispatch.issues i = some x ∧ s.agents.decisions obligation = some d ∧
-      owed.key = d.key ∧ d.request = key ∧ s.decisionMayCommit d x ∧ s.dispatch.decided obligation = none ∧
+  | .commitWork obligation d, s =>
+    ∃ owed x updated, s.dispatch.obligations obligation = some owed ∧ owed.key = d.key ∧
+      s.dispatch.issues d.key.issue = some x ∧ s.agents.decisions obligation = some d ∧
+      s.workDecisionMayApply obligation d x ∧ s.dispatch.decided obligation = none ∧
       V3.writeWork x.row ((s.daemon.architectAuthority d.key).getD (d.architectAttempt + 1))
-        d.architectAttempt key d.work (s.dispatch.work i) = some updated
+        d.architectAttempt d.request d.work (s.dispatch.work d.key.issue) = some updated
 
 theorem engineDutyReadyEnablesAction (duty : EngineDuty) (s : World) (ready : duty.ready s) :
     ∃ p t, Move s p duty.action t := by
@@ -38,11 +38,11 @@ theorem engineDutyReadyEnablesAction (duty : EngineDuty) (s : World) (ready : du
   | deliverReport id =>
     obtain ⟨r, x, authored, found, epoch, fresh, newOwed, allowed⟩ := ready
     exact ⟨.dispatch, _, .recordReport s id 0 1 r x authored found epoch fresh newOwed allowed⟩
-  | commitWork i key =>
-    obtain ⟨id, owed, x, d, updated, obligation, scope, found, decision, answers, request, authority, unused, written⟩ := ready
-    subst i
-    subst key
-    exact ⟨.dispatch, _, .commitWork s id d owed x updated obligation answers found decision authority unused written⟩
+  | commitWork id d =>
+    obtain ⟨owed, x, updated, obligation, answers, found, decision, authority, unused, written⟩ := ready
+    exact ⟨.dispatch, _, .commitWork s id d owed x updated obligation answers
+      (by simpa only [answers] using found) decision authority unused
+      (by simpa only [answers] using written)⟩
 
 def AttemptDisposition (s : State) (id : SessionId) : Prop :=
   ∃ a, s.world.daemon.attempts id = some a ∧

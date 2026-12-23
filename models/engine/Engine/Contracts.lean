@@ -267,6 +267,11 @@ def DrainDispositionService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ issue epoch source, ServicesAt r .dispatch (AttachedDispositionSelects issue epoch source)) ∧
   (∀ issue epoch duty, ServicesAt r .dispatch (DutyDispositionSelects issue epoch duty))
 
+def DecisionRejectionSelects (obligation : Nat) (decision : AuthoredDecision)
+    (s : RuleRunner.State) (event : RuleRunner.Event) : Prop :=
+  (fleet s).work.mayRejectDecision obligation decision ∧
+    ∃ transport, timedEvent event = some (.base (.work (.rejectDecision obligation transport)))
+
 def DispatchService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ e, DispatchHandler e → Services r .dispatch fun input => timedEvent input = some e) ∧
   (∀ id, Services r .dispatch (fun e => timedEvent e = some (.base (.engine (.engine (.commitAsk id)))))) ∧
@@ -278,7 +283,8 @@ def DispatchService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ issue, (r.state 0).modeIssue = some issue → Services r .dispatch (· = .mode .boot)) ∧
   (∀ key, Services r .dispatch fun e => ∃ owed, e = .openChoice key owed) ∧
   (∀ issue attempt, Services r .dispatch (· = .drain (.authorizeStartCancellation issue attempt))) ∧
-  DrainConclusionService r ∧ DrainDispositionService r
+  DrainConclusionService r ∧ DrainDispositionService r ∧
+  ∀ obligation decision, ServicesAt r .dispatch (DecisionRejectionSelects obligation decision)
 
 def EnvoyService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ id, Services r .daemon (· = .request (.receive id))) ∧
@@ -294,7 +300,7 @@ def ClockRuns {rules : Rules} (r : Runner rules) : Prop :=
 -- inputs and effects, not an alternative transition relation. A proof must
 -- build this observation from the owning input or commit, not postulate it.
 inductive DutyId where
-  | work (id : Nat) | parent (id : ParentDutyKey) | refusal (id : Nat)
+  | work (id : Nat) | parent (id : ParentDutyKey) | refusal (id : RefusalAddress)
   deriving DecidableEq
 
 inductive TrainResult where
@@ -1120,7 +1126,7 @@ def ExecutableDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
   (∃ id req, (fleet s).workRequests id = some req ∧ (fleet s).workReplies id = none ∧
     (match req with
       | .deliver report => ∃ a, (world s).agents.reports report = some a ∧ a.key = key
-      | .commit issue req => issue = key.issue ∧ req.runEpoch = key.epoch) ∧
+      | .commit _ decision => decision.key = key) ∧
     ∃ m ≥ n, ∃ reply, Seen r m (.base (.work (.answer id))) ∧
       (fleet (r.state m)).workRequests id = some req ∧ (fleet (r.state m)).workReplies id = none ∧
       (fleet (r.state (m + 1))).workReplies id = some reply ∧
@@ -1400,7 +1406,7 @@ def r9C {rules : Rules} (r : Runner rules) : Prop :=
       (¬ ready → (fleet (r.state (m + 1))).finalReplies id = some .refused ∧
         (fleet (r.state (m + 1))).refusalActs id = some req.key.issue ∧
         ((timed (r.state (m + 1))).current req.key →
-          ∃ duty, (timed (r.state (m + 1))).refusalDuties id = some duty ∧ duty.key = req.key)))
+          ∃ duty, (timed (r.state (m + 1))).refusalDuties (.terminal id) = some duty ∧ duty.key = req.key)))
 
 def singleOwnership {rules : Rules} (r : Runner rules) : Prop :=
   ∀ n, let s := r.state n; let t := r.state (n + 1); let p := r.owner n
@@ -1595,7 +1601,7 @@ def DispositionAt {rules : Rules} (r : Runner rules) (b : Boundary) (origin n : 
       Seen r n (.base (.terminal (.answer id))) ∧ ¬ req.ready (world (r.state n)) ∧
       (fleet (r.state (n + 1))).finalReplies id = some .refused ∧
       ((timed (r.state (n + 1))).current req.key →
-        ∃ next, (timed (r.state (n + 1))).refusalDuties id = some next ∧ next.key = req.key)
+        ∃ next, (timed (r.state (n + 1))).refusalDuties (.terminal id) = some next ∧ next.key = req.key)
   | .failed => ∃ req attempt, action = .worker req ∧ WorkerFailureAt r b origin n issue req attempt
   | .cancelled => ∃ req work, action = .worker req ∧
       (world (r.state origin)).dispatch.work issue req = some work ∧ b.cancelledStart n work.worker
@@ -1607,9 +1613,10 @@ def RecoveryRecords {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
     (∃ m ≥ n, (world (r.state m)).agents.decisions id ≠ none) →
     ∃ m ≥ n, (world (r.state m)).dispatch.decided id ≠ none ∨ IssueReplaced r m key ∨
       ∃ decision, (world (r.state m)).agents.decisions id = some decision ∧
-        ∃ req, (fleet (r.state m)).workRequests req = some (.commit key.issue decision.request) ∧
+        ∃ req, ((fleet (r.state m)).workRequests req = some (.commit id decision) ∨
+          (world (r.state m)).dispatch.workRejections id = some ⟨req, decision⟩) ∧
         (fleet (r.state m)).workReplies req = some .preconditionFailed ∧
-        ∃ refusal, (timed (r.state m)).refusalDuties req = some refusal ∧ refusal.key = key) ∧
+        ∃ refusal, (timed (r.state m)).refusalDuties (.work req) = some refusal ∧ refusal.key = key) ∧
   (∀ n i id d action, (world (r.state n)).dispatch.obligations id = some d → d.key.issue = i →
     (world (r.state n)).dispatch.decided id ≠ none → b.actionOf i id action →
     (∃ m < n, b.actionIntent m i action) ∨ ∃ m ≥ n, b.actionIntent m i action ∨ IssueReplaced r m d.key) ∧
@@ -1721,7 +1728,7 @@ def AppliedFleetEffect {rules : Rules} (r : Runner rules) (n : Nat) (issue : Iss
   (kind = .workDecision ∧
     ∃ decision transport, (world s).agents.decisions id = some decision ∧ decision.key.issue = issue ∧
       (r.event n).capturedFleet = some (.base (.work (.answer transport))) ∧
-      (fleet s).workRequests transport = some (.commit issue decision.request) ∧
+      (fleet s).workRequests transport = some (.commit id decision) ∧
       (world s).dispatch.decided id = none ∧ (world t).dispatch.decided id = some decision.work) ∨
   (kind = .terminalRequest ∧
     ∃ req, (fleet s).finalRequests id = some req ∧ req.key.issue = issue ∧
@@ -3254,7 +3261,7 @@ def r12_19_obligationDecision (mutant : Rules) : Prop :=
     (fun r _ n w => ∃ m ≥ n, (world (r.state m)).dispatch.decided w.1 = some w.2.2.work)
     (fun r _ n w => ∀ m ≥ n, ¬ IssueReplaced r m w.2.1.key ∧
       (world (r.state m)).dispatch.decided w.1 = none ∧
-      ∀ req, (fleet (r.state m)).workRequests req = some (.commit w.2.1.key.issue w.2.2.request) →
+      ∀ req, (fleet (r.state m)).workRequests req = some (.commit w.1 w.2.2) →
         (fleet (r.state m)).workReplies req ≠ some .preconditionFailed)
 def r12_19_decisionIntent (mutant : Rules) : Prop :=
   ExactControl mutant DurableLife true
