@@ -219,7 +219,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
-		// The backlog can settle a record before the start spends a GitHub read on it.
 		w.readIssuesAtStart(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})

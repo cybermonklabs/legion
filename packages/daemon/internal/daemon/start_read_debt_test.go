@@ -40,8 +40,6 @@ func TestABasePushReadSettlesTheDebtWithGitHubsOlderBaseSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	applyStartupFact(t, ctx, w, "base-moved", intake.BasePush{Repo: "acme/widgets", Branch: "main", Before: "main-1", After: "main-2"})
-	// GitHub's base SHA is the pull request's snapshot, not the current branch tip.
-	// A fresh answer can therefore name main-1 even though it was computed after the push.
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, HeadSHA: "code", Base: "main", BaseSHA: "main-1",
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: time.Now().UTC()}
 	applyStartupFact(t, ctx, w, "fresh-answer-with-old-snapshot", read)

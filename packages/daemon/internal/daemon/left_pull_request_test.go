@@ -22,11 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// an open left row of an issue in the workflow once per start for its end; a head GitHub
-// moved is not followed and no merge state is read. An issue out of the workflow is skipped
-// until a link makes the pull request its own again; the ordinary rules then apply.
-
-// until the boot names it. CAPTURE-2's #87 is already current and is not read.
 func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *testing.T) {
 	t.Parallel()
 
@@ -55,7 +50,6 @@ func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *test
 		answer86   startAnswer
 
 		done, linkBetween bool
-		// reads86 is how many times the two starts ask GitHub for #86, under either name.
 
 		reads86                 int
 		passedOver, unnamedOver int

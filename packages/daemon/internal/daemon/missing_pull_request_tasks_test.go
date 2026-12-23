@@ -186,9 +186,6 @@ func TestTheReadAfterACompletionJudgesTheCompletingTasksPullRequest(t *testing.T
 	}
 }
 
-// The tasks each have an open pull request without a merge answer. Startup must read each
-// pull request by its own number, not use the issue's branch for both.
-
 func TestTheStartReadReadsTheOpenPullRequestOfEachTask(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

@@ -284,9 +284,6 @@ const (
 	followEndLine  = "github: the merge state reads after the ladder end: the pull request is no longer open at the head they read"
 )
 
-// memory, and a restart ends it; the record of a head it follows holds `unknown`, so the daemon's
-// start reads it (startReadOwed) and queues a ladder while GitHub still answers `unknown` for it
-// (readIssuesAtStart), which climbs and follows in turn.
 func (w *workflowRuntime) followBase(ctx context.Context, key string) {
 	for w.baseFollowWait(ctx, key) {
 		w.readBase(ctx, key)

@@ -85,9 +85,7 @@ type ConsumerSpec struct {
 	DispatchGivenUp func(issue string)
 
 	DispatchGap func()
-	// GitHubGap persists the reads owed after a GitHub delivery gap, before creating the consumer
-	// that would skip the missing events. Failure leaves the create retryable.
-	GitHubGap func(context.Context) error
+	GitHubGap   func(context.Context) error
 
 	HandlerLimit time.Duration
 	Logger       *slog.Logger
@@ -146,7 +144,6 @@ type Consumers struct {
 }
 
 type consumerNaming interface {
-	// read. Only boot checks an existing GitHub consumer for a gap in retained messages.
 	open(ctx context.Context, config jetstream.ConsumerConfig, checkExistingGap bool) (jetstream.Consumer, error)
 	info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error)
 	watch(ctx context.Context) error
@@ -375,9 +372,6 @@ func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.
 	return stream.UpdateConsumer(ctx, config)
 }
 
-// A durable can survive the expiry of messages it never applied. Read the current retained
-// boundary before the consumer starts. The stored position can lag on a quiet project, so
-// an apparent gap may owe a recovery read even when no matching message actually expired.
 func recoverExistingGitHubGap(ctx context.Context, js jetstream.JetStream, pool store.TxPool, durable string, info *jetstream.ConsumerInfo, recoverReads func(context.Context) error) error {
 	position, stored, err := storedStreamTime(ctx, pool, durable)
 	if err != nil {
@@ -392,8 +386,6 @@ func recoverExistingGitHubGap(ctx context.Context, js jetstream.JetStream, pool 
 	if start := info.Config.OptStartSeq; start > 0 && start-1 > floor {
 		floor = start - 1
 	}
-	// A consumer created within retention may have no acknowledgements, for example
-	// DeliverNew on a quiet project. Its zero floor does not predate its creation.
 	hasPosition := floor != 0 || !retained.FirstTime.IsZero() && info.Created.Before(retained.FirstTime)
 	pastFloor := hasPosition && retained.FirstSeq > 1 && floor < retained.FirstSeq-1
 	pastStored := stored && position.Before(retained.FirstTime.Truncate(time.Microsecond))
@@ -430,7 +422,6 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 		return nil, fmt.Errorf("read %s info: %w", notificationStream, err)
 	}
 	info := fresh.CachedInfo()
-	// A stored timestamp has microsecond precision; equality with the first message is not a gap.
 	first := info.State.FirstTime
 	gap := start.Before(first.Truncate(time.Microsecond))
 	if gap {

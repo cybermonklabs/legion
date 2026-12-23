@@ -291,7 +291,6 @@ func (a startAnswer) json(number int, issue string, updated time.Time) string {
 		number, a.state, number, issue, a.base, issue, a.head, at, a.mergeable, a.mergeState, closed)
 }
 
-// A restart must read a record with unfinished merge-state work without reading a current record.
 func TestTheStartReadReadsOnlyARecordThatOwesItARead(t *testing.T) {
 	t.Parallel()
 	updated := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)

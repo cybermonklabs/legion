@@ -65,10 +65,7 @@ type Store interface {
 	ReopenPullRequestsEndedWhileLeft(ctx context.Context, tx pgx.Tx, issue, repo string) (reopened, open []int, err error)
 
 	ReopenPullRequestEndedWhileLeft(ctx context.Context, tx pgx.Tx, repo string, number int, reopenedAt *time.Time) (bool, error)
-	// MarkPullRequestMergeStateUnread invalidates an open row's merge answer when its issue
-	// regains ownership, so a restart can recover a queued read.
 	MarkPullRequestMergeStateUnread(ctx context.Context, tx pgx.Tx, repo string, number int) error
-	// MarkProjectPullRequestMergeStatesUnread restores the reads a known consumer gap owes.
 	MarkProjectPullRequestMergeStatesUnread(ctx context.Context, tx pgx.Tx, project string) error
 
 	NoteIssueRepositoryChange(ctx context.Context, tx pgx.Tx, key string, change *RepositoryChange) error
@@ -171,7 +168,6 @@ type Store interface {
 	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
 
 	SetPullRequestDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at, recordedAt time.Time) (changed bool, err error)
-	// other judgement: this write also advances the merge-answer fence to at.
 	SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo string, number int, after string, at time.Time) error
 
 	MovePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int, to string) error

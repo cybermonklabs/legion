@@ -15,14 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// open pull request whose record still owes such a read (startReadOwed) and queues a ladder again
-// for each one GitHub still answers `unknown` for (readIssuesAtStart), which climbs and follows in
-// turn - but for an issue in merging, for which that start read was its one read (ladderAtStart,
-// classify.MergeStateReadOnce), or, where it failed, its base's batch makes that one read
-// (startReadFailed), as a push to its base asks one read of it (queueBaseMergeStates,
-// baseOwed.once): its head sits in GitHub's merge queue, where GitHub answers `unknown`. An issue
-// can hold several pull requests, and each of these reads is of
-
 const (
 	mergeStateLadderReads = 5
 	mergeStateLadderWait  = 30 * time.Second

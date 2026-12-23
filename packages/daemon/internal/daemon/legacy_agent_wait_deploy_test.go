@@ -28,9 +28,6 @@ const attestationBlockIdentityStamp = 20261222161400
 
 const dismissedReviewsStamp = 20261222161500
 
-// one transaction), plus the additive migrations the current record writer needs to seed it.
-// The legacy wait still starts with the mark 0 that 20261217084907_core_agent_wait gave it.
-// Migrate then applies the still-pending migrations, including the legacy wait conversion.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -45,7 +42,6 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	}
 	widened := false
 	for _, migration := range all {
-		// Seed with the current record writer without applying the legacy wait conversion.
 		if migration.Version >= legacyAgentWaitsMigration && migration.Version != attestationBlockIdentityStamp &&
 			migration.Version != dismissedReviewsStamp && !strings.HasSuffix(migration.Name, "_start_fresh.up.sql") &&
 			!strings.HasSuffix(migration.Name, "_pull_request_merge_read_fence.up.sql") {

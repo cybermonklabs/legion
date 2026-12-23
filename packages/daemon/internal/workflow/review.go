@@ -83,10 +83,6 @@ const conflictConfirmWait = time.Minute
 
 const MergeStateReadLine = "workflow: GitHub's merge state of a pull request was read"
 
-// Drop an answer older than the recorded read, or received before or at an invalidation or
-// base push. A GitHub response can wait for the fact lock while a push applies; it must
-// not clear the read that push leaves owed. A fact with no read time is not ordered by time.
-
 func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMergeability) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil {

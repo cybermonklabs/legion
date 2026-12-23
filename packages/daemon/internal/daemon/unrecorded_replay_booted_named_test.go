@@ -116,8 +116,6 @@ func (w *replayIdentityWait) requireMarkBackend(t *testing.T) {
 	}
 }
 
-// boot the daemon again: no-sequence to exercise a start read that follows a head, and epoch
-// to make the stream again while it is stopped.
 func replayNamedSubtests(t *testing.T) {
 	b := newReplayBoot(t)
 	from, to := "acme/u1named9065", "ACME/U1Named9065To"
@@ -360,9 +358,6 @@ func replayNamedSubtests(t *testing.T) {
 			t.Fatalf("reads of %s's branches written = %d, want none: the older close closed nothing", r.key, got)
 		}
 	})
-
-	// no-sequence: after the link read records the head, an owed read survives a restart.
-	// Its synchronize has no stream sequence, so it must not be held or treated as older.
 
 	t.Run("no-sequence", func(t *testing.T) {
 		r := rows["no-sequence"]

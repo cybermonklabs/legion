@@ -22,16 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// through it except for the cases named below. It is written where a pull request is opened, reopened,
-
-// The exceptions write the row through the store themselves, and each says why where it
-
-// the base at and fences out answers received before the push
-// (record.Store.SetPullRequestBaseMoved): a base that moved is no fact
-
-// A repository return, a link, a retarget or an unanswered conflict check can invalidate
-// a merge answer through the store. These writes leave work owed without recording an answer.
-
 func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRequest) error {
 	to, err := e.issueSpelling(ctx, tx, pr)
 	if err != nil {
@@ -436,8 +426,6 @@ func (e *Engine) pullRequestBaseObserved(ctx context.Context, tx pgx.Tx, fact in
 	if !changed {
 		return nil
 	}
-	// If the edit observes a different head, let the read follow it rather than invent a
-	// push or fence out its synchronize. The unread mark survives a restart in either case.
 	if err := e.store.MarkPullRequestMergeStateUnread(ctx, tx, pr.Repo, pr.Number); err != nil {
 		return err
 	}

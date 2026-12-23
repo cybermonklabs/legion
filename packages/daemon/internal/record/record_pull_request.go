@@ -17,12 +17,9 @@ type PullRequest struct {
 	Number int
 	Branch string
 
-	Base string
-	// BaseMoved is the commit the last applied push onto Base reported. It marks the
-	// merge state due for a read, and applying a read clears it.
+	Base      string
 	BaseMoved string
 	HeadSHA   string
-	// reopened, synchronize, a same-head edit or closed; one with no clock never lowers it): an older one is a late
 
 	HeadUpdatedAt time.Time
 
@@ -79,22 +76,8 @@ type PullRequest struct {
 	NullMergeableSince time.Time
 
 	EvidenceReadAt time.Time
-	// StateReadAt is when the daemon received its last merge-state answer about this head.
 
-	// answered otherwise since. A confirming read advances the timestamp too; it records
-	// when the answer arrived, not when its contents last changed. A fact with no read time
-	// does not change this stamp and is not dropped for its time.
-	// What clears it, with MergeState and Mergeability: moving or reopening the head, or
-	// invalidating the answer (MergeReadFence). It must never represent an invalidation time.
-
-	// (classify's replayRun and withJudgement). Replaying the same head preserves an unread
-	// state's fence; an older anchor must not make it look read again.
-
-	// predates it; beside MergeState's "" the record holds no answer for its head.
-	StateReadAt time.Time
-	// MergeReadFence is the latest time the daemon invalidated an answer or applied a base
-	// push. It applies to this pull request across head replays. The store updates it
-	// separately from the judgement, so a copy of an older row cannot lower it.
+	StateReadAt    time.Time
 	MergeReadFence time.Time
 
 	ConflictingHead string

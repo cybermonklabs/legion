@@ -293,7 +293,6 @@ func TestChangingRepositoriesDoesNotRecheckAnExistingConsumerForAStartupGap(t *t
 			stop := runConsumers(t, consumers, factMarks())
 			defer stop()
 
-			// Messages unrelated to this project can age out past its last applied event.
 			publish(t, js, "notifications.test.retained", []byte("retained"))
 			info, err := stream.Info(ctx)
 			if err != nil || info.State.FirstTime.IsZero() {

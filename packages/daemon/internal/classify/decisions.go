@@ -893,10 +893,6 @@ func ConflictDefersForRound(current phase.Phase, hold *record.Hold) bool {
 	return at == phase.Testing || at == phase.Reviewing
 }
 
-// A push to the base queues the one read in its batch (workflow's basePush), and marks the record
-// owed that read (record.PullRequest.BaseMoved). At daemon start, the start read of a record owed a
-// read counts (readIssuesAtStart, ladderAtStart). If it fails, the base's batch takes its place
-// (startReadFailed).
 func MergeStateReadOnce(issue record.Issue) bool {
 	return record.StandsIn(issue, phase.Merging)
 }

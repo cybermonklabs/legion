@@ -28,10 +28,6 @@ func (w *workflowRuntime) backlog() githubBacklog {
 	return nil
 }
 
-// awaitGitHubBacklog lets the GitHub consumer apply events queued at startup before the
-// listing decides whether a pull request needs a read. A read that races those events can
-// repeat work they would have done. If the consumer cannot catch up, the bound keeps the
-// outstanding reads from waiting indefinitely.
 func (w *workflowRuntime) awaitGitHubBacklog(ctx context.Context) bool {
 	backlog := w.backlog()
 	if backlog == nil {

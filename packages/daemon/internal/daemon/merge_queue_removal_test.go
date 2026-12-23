@@ -52,9 +52,6 @@ const (
 
 const dequeueRetry = 20 * time.Millisecond
 
-// Count GitHub reads after the start reports boot_read_summary, so reads from the start do not
-// count toward a case. The stand-in answers no read `unknown` and no head conflicting.
-
 func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 	t.Parallel()
 	rig := newDequeueRig(t)
@@ -645,8 +642,6 @@ func (r *dequeueRig) claim(t *testing.T, key string, role claim.Role, state supe
 func dequeueHead(number int) string {
 	return fmt.Sprintf("%040x", 0xc0ffee0000+number)
 }
-
-// /healthz and its start read (readIssuesAtStart) has logged its boot_read_summary line, which is
 
 func (r *dequeueRig) boot(t *testing.T) {
 	t.Helper()

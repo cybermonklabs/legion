@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// headRepositoryActions are the pull-request actions on an issue's branch the decoder reads.
 var headRepositoryActions = []string{"opened", "reopened", "synchronize", "edited", "closed", "dequeued", "review_requested", "review_request_removed", "converted_to_draft", "ready_for_review"}
 
 func headRepositoryPayload(t *testing.T, repo, action string, head any) []byte {

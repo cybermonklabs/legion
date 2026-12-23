@@ -692,9 +692,7 @@ type PullRequestSynchronized struct {
 	Base      string
 	Body      string
 	UpdatedAt time.Time
-	// BaseOnly identifies a pull_request.edited observation. Its head is evidence for
-	// ordering the base observation, not a notification that a push moved the head.
-	BaseOnly bool
+	BaseOnly  bool
 
 	ReadHeadSHA       string
 	ReadHeadUpdatedAt time.Time
@@ -751,9 +749,6 @@ type PullRequestChecks struct {
 }
 
 func (PullRequestChecks) namedIssue() (string, bool) { return "", false }
-
-// is the pull request's base snapshot, not necessarily the tip of its base branch or the
-// commit GitHub compared the head against. The engine logs it with the answer.
 
 type PullRequestMergeability struct {
 	Repo             string

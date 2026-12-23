@@ -215,7 +215,6 @@ func (s *Postgres) SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo 
 			where lower(repo) = lower($1) and number = $2 returning issue`, repo, number, after, at)
 }
 
-// Stamp the invalidation on the daemon's clock, which also dates incoming merge answers.
 const unreadMergeState = `merge_state = '', mergeability = '', reviews_requested = default,
 	head_checks = default, null_mergeable_reads = default, null_mergeable_since = default, evidence_read_at = default,
 	merge_read_fence = greatest(merge_read_fence, state_read_at, $1), state_read_at = default`
@@ -301,8 +300,6 @@ func (s *Postgres) ReopenPullRequestsEndedWhileLeft(ctx context.Context, tx pgx.
 	}
 	noteRowsWritten(ctx, rows.CommandTag())
 	slices.Sort(reopened)
-	// A repository return queues a read in memory. Invalidate the old answer before the
-	// transaction commits so the next start can recover the read if the daemon stops first.
 	rows, err = tx.Query(ctx, `update pull_requests set `+unreadMergeState+`
 		where issue = $2 and lower(repo) = lower($3) and state = $4 and not `+pullRequestLinked+` returning number`, time.Now().UTC(), issue, repo, PullRequestOpen)
 	if err != nil {

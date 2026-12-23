@@ -321,9 +321,6 @@ func TestTheMergeStateFollowsGitHubAfterASecondReadEndsOnUnknown(t *testing.T) {
 	}
 }
 
-// daemon's start read of each pull request whose record they leave owed a read - here holding
-// GitHub's `unknown` (startReadOwed) - is what takes them up again. A start read that
-
 func TestTheMergeStateFollowsGitHubAcrossARestart(t *testing.T) {
 	t.Parallel()
 	const pull = `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},`
@@ -518,9 +515,6 @@ func captureOnMain(at phase.Phase, status string) func(*testing.T, *store.Pool) 
 	}
 }
 
-// holdingUnknown is seed with CAPTURE-1's pull request holding GitHub's `unknown` and `mergeable`
-// null as its last read answered: the record a ladder the restart ended leaves, or a head that
-// sits in GitHub's merge queue, which owes the daemon's start a read (startReadOwed).
 func holdingUnknown(seed func(*testing.T, *store.Pool)) func(*testing.T, *store.Pool) {
 	return func(t *testing.T, pool *store.Pool) {
 		t.Helper()

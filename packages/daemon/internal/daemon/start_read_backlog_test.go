@@ -124,7 +124,6 @@ func (unreadableStream) GitHubCaughtUp(context.Context, int64) (intake.GitHubCat
 	return intake.GitHubCatchUp{}, errors.New("GitHubCaughtUp is read after DispatchTarget answered")
 }
 
-// The summary distinguishes a read after the backlog from one that could not wait.
 func assertBacklogLines(t *testing.T, logs *syncBuffer, caughtUp bool) {
 	t.Helper()
 	summaries := loggedMessages(t, logs.String(), "boot_read_summary")

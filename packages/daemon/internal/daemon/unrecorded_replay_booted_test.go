@@ -37,7 +37,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// bootedReplayWait bounds waits for the daemon's facts and reads.
 const bootedReplayWait = 60 * time.Second
 
 var replayNumbers atomic.Int64
@@ -333,8 +332,6 @@ func replaySHA(key, what string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Wait for both boot paths before a case shows GitHub its pull request. Otherwise the start
-// could record it rather than the path the case is testing.
 func (b *replayBoot) boot(tune func(*overrides)) {
 	b.t.Helper()
 	before := b.bootMarks()
@@ -378,7 +375,6 @@ func TestAStartupPastTheGitHubConsumerGapReadsACurrentPullRequest(t *testing.T) 
 		t.Fatalf("normal restart with the existing durable read #%d at %q, want it left at moved", r.number, got.Head)
 	}
 
-	// Keep the durable, but put its stored position before the retained stream.
 	b.stop()
 	ctx := t.Context()
 	const stream = "ENVOY_NOTIFICATIONS"
