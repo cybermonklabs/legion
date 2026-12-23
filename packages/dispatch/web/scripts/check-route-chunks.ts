@@ -37,6 +37,6 @@ for (const script of ["today-chunks", "bundle-budget"]) {
     throw new Error(`signal control did not fire: exit=${exitCode}, signal=${signalCode}`);
   }
   console.log(`${script} exit=${exitCode}${kill ? ` signal=${signalCode}` : ""}`);
-  if (exitCode !== 0) status = exitCode;
+  if (exitCode !== 0) status = exitCode ?? 1;
 }
 process.exit(status);
