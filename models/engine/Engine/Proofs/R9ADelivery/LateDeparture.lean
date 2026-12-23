@@ -401,7 +401,7 @@ private theorem coveredLegacyFinish (merge : OpaqueMerge.State) :
 
 private theorem lateExit (merge : OpaqueMerge.State) (b : Boundary) :
     LateDutyCutover (execution merge) b 11 key duty := by
-  refine ⟨0, 9, 10, 15, slot, clock, false, by decide, by decide, by decide, ⟨rfl, rfl, .a1, Or.inl rfl⟩,
+  refine ⟨0, 9, 10, 15, slot, clock, false, .a2, .a1, by decide, by decide, by decide, ⟨rfl, rfl, Or.inl rfl⟩,
     ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, rfl, ?_, rfl, rfl, rfl, ?_, ?_,
     coveredLegacyFinish merge, ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, rfl, rfl, ⟨_, rfl, rfl, rfl, rfl⟩⟩
   · rintro ⟨_, absent, _⟩
@@ -409,7 +409,7 @@ private theorem lateExit (merge : OpaqueMerge.State) (b : Boundary) :
   · intro k lower upper
     have point : k = 10 ∨ k = 11 ∨ k = 12 ∨ k = 13 ∨ k = 14 ∨ k = 15 := by omega
     rcases point with rfl | rfl | rfl | rfl | rfl | rfl <;>
-      exact ⟨⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, ⟨rfl, .a1, rfl⟩, rfl, rfl, rfl⟩
+      exact ⟨⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, rfl, rfl, rfl, rfl, rfl⟩
   · intro k lower upper
     have point : k = 11 ∨ k = 12 ∨ k = 13 ∨ k = 14 ∨ k = 15 ∨ k = 16 := by omega
     rcases point with rfl | rfl | rfl | rfl | rfl | rfl <;> exact ⟨⟨_, rfl, rfl, rfl⟩, rfl⟩
@@ -971,8 +971,8 @@ private theorem noGrantAfterLegacyCheck (merge : OpaqueMerge.State) (id : Nat) :
   subst id
   cases unanswered
 
-private theorem legacyAbortCoverage (merge : OpaqueMerge.State) :
-    (legacyDrainingCheck merge).native.drain.coveredAtSwitch (legacyDrainingCheck merge).fleet 0 3 := by
+private theorem legacyReturnCoverage (merge : OpaqueMerge.State) (generation : Nat) :
+    (legacyDrainingCheck merge).native.drain.coveredAtSwitch (legacyDrainingCheck merge).fleet 0 generation := by
   let s := completedEmptyCut merge
   have noHandover := NativeDrain.State.handoverGrantsNoneHeld s.native.drain s.fleet 0 .a1 1
     (noEmptyCutPendingGrant merge)
@@ -1002,7 +1002,7 @@ private theorem legacyAbortAgainEdge (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (legacyDrainingCheck merge) .dispatch (.drain (.abortSwitch 0 2)) (legacyAbortAgain merge) := by
   have cover : (legacyDrainingCheck merge).native.dutyDrain.covered (legacyDrainingCheck merge).fleet 0 .a1 1 := trivial
   exact .drain _ rfl (.abortSwitch _ _ 0 legacyDrainingCheckedRow .a1 .a2 2 rfl (by intro h; cases h) rfl rfl rfl
-    (legacyAbortCoverage merge)) (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
+    (legacyReturnCoverage merge 3)) (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
     (Or.inr (Or.inr cover))
 
 /-- The old decider can open a new source during its own drain and then
@@ -1034,6 +1034,222 @@ theorem legacyOriginDrainCanOpenThenReturn (merge : OpaqueMerge.State) :
     · cases notA1
 
 #print axioms legacyOriginDrainCanOpenThenReturn
+
+private def legacyFinishAgain (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := legacyDrainingCheck merge
+  let f := NativeDrain.reflect s.fleet 0 legacyDrainingCheckedRow .a2 2
+  let d := (s.native.drain.handoverGrants s.fleet 0 .a2 2).setControl 0 {phase := .active .a2, epoch := 2}
+  let debts := Original.afterNativeDutyDrain s 0 f (.finishSwitch 0 2 .a2)
+  {s with fleet := f, native := {s.native with drain := d, dutyDrain := debts}}
+
+private theorem legacyFinishAgainEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (legacyDrainingCheck merge) .dispatch (.drain (.finishSwitch 0 2 .a2)) (legacyFinishAgain merge) :=
+  .drain _ rfl (.finishSwitch _ _ 0 legacyDrainingCheckedRow .a1 .a2 2 rfl (by intro h; cases h) rfl rfl rfl
+    (legacyReturnCoverage merge 2)) (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
+    (Or.inr (Or.inr trivial))
+
+private def returnedRow : Issue := {legacyDrainingCheckedRow with stepless := true}
+
+private def retiredAfterLegacy (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := legacyFinishAgain merge
+  {s with fleet := NativeTiming.retireOlder s.fleet 3 incumbent}
+
+private theorem retireAfterLegacyEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (legacyFinishAgain merge) .daemon (.retireOlder 3) (retiredAfterLegacy merge) := by
+  let s := legacyFinishAgain merge
+  have stampEq : (s.native.drain.rows 0).effects start = some ⟨3, .start, .a2, 0⟩ := by
+    let d := (legacyDrainingCheck merge).native.drain
+    let f := (legacyDrainingCheck merge).fleet
+    have second := NativeDrain.State.handoverGrantsNoneHeld d f 0 .a2 2 (noGrantAfterLegacyCheck merge)
+    change ((d.handoverGrants f 0 .a2 2).rows 0).effects start = _
+    rw [second]
+    let earlier := completedEmptyCut merge
+    have first := NativeDrain.State.handoverGrantsNoneHeld earlier.native.drain earlier.fleet 0 .a1 1
+      (noEmptyCutPendingGrant merge)
+    change (((earlier.native.drain.handoverGrants earlier.fleet 0 .a1 1).rows 0).effects start) = _
+    rw [first]
+    rfl
+  exact .retireOlder s 3 incumbent returnedRow rfl rfl (Or.inr
+    ⟨rfl, rfl, ⟨returnedRow, rfl, rfl, rfl, rfl, rfl⟩, ⟨key, .architect, 1⟩, 0, rfl, rfl, rfl,
+      stampEq, by change 0 < 2; decide⟩) (by decide)
+
+private theorem architectOwedAfterLegacy (merge : OpaqueMerge.State) :
+    ArchitectOwed (retiredAfterLegacy merge) key := by
+  refine ⟨⟨returnedRow, slot, List.mem_cons_self .., rfl, rfl, rfl, Or.inl rfl, ?_, Or.inr ⟨_, rfl⟩⟩,
+    ?_, ⟨returnedRow, rfl, rfl, rfl, rfl, rfl⟩⟩
+  · rintro ⟨_, _, absent, _⟩
+    cases absent
+  · rintro ⟨id, a, found, _, _, phase⟩
+    by_cases same : id = 3
+    · subst id
+      have exactAttempt : (⟨key, .architect, .ended⟩ : Attempt) = a := Option.some.inj found
+      subst a
+      rcases phase with running | pending <;> contradiction
+    · change put (put (put (fun _ => none) 3 (some (⟨key, .architect, .pending⟩ : Attempt)))
+        3 (some ⟨key, .architect, .running⟩)) 3 (some ⟨key, .architect, .ended⟩) id = some a at found
+      simp [put, same] at found
+
+private def reverseSettled (merge : OpaqueMerge.State) (abort : Bool) :=
+  if abort then tick (legacyAbortAgain merge) else retiredAfterLegacy merge
+
+private def reverseTail (merge : OpaqueMerge.State) (abort : Bool) : Nat → RuleRunner.State
+  | 0 => reverseSettled merge abort
+  | n + 1 => tick (reverseTail merge abort n)
+
+private theorem reverseTick (merge : OpaqueMerge.State) (abort : Bool) (n : Nat) :
+    (reverseTail merge abort n).native.limits = some {} ∧ (reverseTail merge abort n).native.pendingInput = none ∧
+    (reverseTail merge abort n).gap = none ∧ (reverseTail merge abort n).modeIssue = none := by
+  induction n with
+  | zero => cases abort <;> exact ⟨rfl, rfl, rfl, rfl⟩
+  | succ n same => exact same
+
+private def reverseTape (merge : OpaqueMerge.State) (abort : Bool) (n : Nat) : RuleRunner.State :=
+  match n with
+  | 15 => legacyFenceAgain merge
+  | 16 => legacyDrainingCheck merge
+  | 17 => if abort then legacyAbortAgain merge else legacyFinishAgain merge
+  | _ => if n < 15 then legacyTape merge n else reverseTail merge abort (n - 18)
+
+private def reverseEvent (abort : Bool) (n : Nat) : RuleRunner.Event :=
+  match n with
+  | 14 => .drain (.fence 0 .a2)
+  | 15 => legacyCheck
+  | 16 => if abort then .drain (.abortSwitch 0 2) else .drain (.finishSwitch 0 2 .a2)
+  | 17 => if abort then .fleet .tick else .retireOlder 3
+  | _ => if n < 14 then legacyTapeEvent n else .fleet .tick
+
+private def reverseOwner (n : Nat) : Part :=
+  if n < 14 then legacyTapeOwner n else if n < 17 then .dispatch else .daemon
+
+private theorem reversePrefix (merge : OpaqueMerge.State) (abort : Bool) (n : Nat) (early : n < 18) :
+    ComposedStep Original (reverseTape merge abort n) {} (reverseOwner n) (reverseEvent abort n) none
+      (reverseTape merge abort (n + 1)) {} := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+  · exact legacyBeforeTick merge 0 (by decide)
+  · exact legacyBeforeTick merge 1 (by decide)
+  · exact legacyBeforeTick merge 2 (by decide)
+  · exact legacyBeforeTick merge 3 (by decide)
+  · exact legacyBeforeTick merge 4 (by decide)
+  · exact legacyBeforeTick merge 5 (by decide)
+  · exact legacyBeforeTick merge 6 (by decide)
+  · exact legacyBeforeTick merge 7 (by decide)
+  · exact legacyBeforeTick merge 8 (by decide)
+  · exact legacyBeforeTick merge 9 (by decide)
+  · exact legacyBeforeTick merge 10 (by decide)
+  · exact legacyBeforeTick merge 11 (by decide)
+  · exact legacyBeforeTick merge 12 (by decide)
+  · exact legacyBeforeTick merge 13 (by decide)
+  · exact ⟨legacyFenceAgainEdge merge, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨legacyDrainingCheckEdge merge, rfl, Or.inr (Or.inl trivial)⟩
+  · cases abort
+    · exact ⟨legacyFinishAgainEdge merge, rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨legacyAbortAgainEdge merge, rfl, Or.inr (Or.inl trivial)⟩
+  · cases abort
+    · exact ⟨retireAfterLegacyEdge merge, rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨clockEdge _ (limits := {}) rfl rfl rfl rfl, rfl, Or.inr (Or.inl trivial)⟩
+  · omega
+
+private theorem reverseAfterPrefix (merge : OpaqueMerge.State) (abort : Bool) (n : Nat) (late : 18 ≤ n) :
+    ComposedStep Original (reverseTape merge abort n) {} (reverseOwner n) (reverseEvent abort n) none
+      (reverseTape merge abort (n + 1)) {} := by
+  have atN : reverseTape merge abort n = reverseTail merge abort (n - 18) := by
+    unfold reverseTape
+    split <;> first | omega | rw [if_neg (by omega)]
+  have atNext : reverseTape merge abort (n + 1) = reverseTail merge abort (n + 1 - 18) := by
+    unfold reverseTape
+    split <;> first | omega | rw [if_neg (by omega)]
+  have label : reverseEvent abort n = .fleet .tick := by
+    unfold reverseEvent
+    split <;> first | omega | rw [if_neg (by omega)]
+  have actor : reverseOwner n = .daemon := by
+    simp [reverseOwner, show ¬ n < 14 by omega, show ¬ n < 17 by omega]
+  have next : n + 1 - 18 = n - 18 + 1 := by omega
+  have ⟨config, quiet, gap, untracked⟩ := reverseTick merge abort (n - 18)
+  rw [atN, atNext, label, actor, next]
+  exact ⟨clockEdge _ config quiet gap untracked, rfl,
+    Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))⟩
+
+private def reverseRun (merge : OpaqueMerge.State) (abort : Bool) : Runner Original where
+  state := reverseTape merge abort
+  event := reverseEvent abort
+  owner := reverseOwner
+  sender := fun _ => {}
+  senderEvent := fun _ => none
+  valid n := by
+    simp only [Nat.not_lt_zero, ite_false]
+    by_cases early : n < 18
+    · exact reversePrefix merge abort n early
+    · exact reverseAfterPrefix merge abort n (Nat.le_of_not_gt early)
+
+private theorem reverseCAS (merge : OpaqueMerge.State) (abort : Bool) :
+    CutoverConclusion (reverseRun merge abort) 16 0 2 .a1 .a2 abort := by
+  cases abort
+  · exact ⟨rfl, Or.inl rfl, rfl, rfl, legacyReturnCoverage merge 2, rfl, rfl, rfl, rfl, rfl,
+      fun id held => (noGrantAfterLegacyCheck merge id held).elim⟩
+  · exact ⟨rfl, Or.inl rfl, rfl, rfl, legacyReturnCoverage merge 3, rfl, rfl, rfl, rfl, rfl,
+      fun id held => (noGrantAfterLegacyCheck merge id held).elim⟩
+
+private theorem reverseNativeSettlement (merge : OpaqueMerge.State) (b : Boundary) :
+    InstalledNativeDutySettlement (reverseRun merge false) b 17 key legacyWork 2 slot clock := by
+  refine ⟨18, by decide, ?_, Or.inl ⟨(architectOwedAfterLegacy merge).2.2,
+    Or.inr (Or.inl (architectOwedAfterLegacy merge))⟩⟩
+  intro t start finish
+  have atCut : t = 17 ∨ t = 18 := by omega
+  rcases atCut with rfl | rfl <;>
+    exact ⟨⟨⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, rfl, rfl⟩, ⟨_, rfl, rfl, rfl⟩, rfl⟩
+
+private theorem reverseLateExit (merge : OpaqueMerge.State) (b : Boundary) (abort : Bool) :
+    LateDutyCutover (reverseRun merge abort) b 16 key legacyWork := by
+  have installed : let generation := if abort then 3 else 2
+      CutoverRunAt ((reverseRun merge abort).state 17) key generation slot := by
+    cases abort <;> exact ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩
+  refine ⟨1, 14, 15, 16, slot, clock, abort, .a1, .a2, by decide, by decide, by decide,
+    ⟨rfl, rfl, Or.inl rfl⟩, ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, rfl, ?_, rfl, rfl, rfl,
+    ?_, ?_, reverseCAS merge abort, installed, ?_, ?_, ?_⟩
+  · rintro ⟨_, absent, _⟩
+    cases absent
+  · intro t start finish
+    have atCut : t = 15 ∨ t = 16 := by omega
+    rcases atCut with rfl | rfl <;>
+      exact ⟨⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, rfl, rfl, rfl, rfl, rfl⟩
+  · intro t start finish
+    have atCut : t = 16 ∨ t = 17 := by omega
+    cases abort <;> rcases atCut with rfl | rfl <;> exact ⟨⟨_, rfl, rfl, rfl⟩, rfl⟩
+  · cases abort <;> rfl
+  · cases abort <;> rfl
+  · cases abort
+    · exact reverseNativeSettlement merge b
+    · exact ⟨_, rfl, rfl, rfl, rfl⟩
+
+/-- Both actual conclusions of the same A1-origin drain settle its late
+source. Native finish must then retire the old architect before retry is owed. -/
+theorem reverseSwitchSettlesExactLateSource (merge : OpaqueMerge.State) (b : Boundary) (abort : Bool) :
+    ∃ r : Runner Original, FirstExecutable r 16 key legacyWork ∧
+      (world (r.state 16)).currentArchitect key 3 ∧ LateDutyCutover r b 16 key legacyWork ∧
+      (abort = false → r.event 17 = .retireOlder 3 ∧ ArchitectOwed (r.state 18) key) := by
+  refine ⟨reverseRun merge abort, ⟨?_, ?_⟩, ⟨rfl, rfl⟩, reverseLateExit merge b abort, ?_⟩
+  · refine ⟨⟨_, rfl, rfl, rfl⟩, ⟨_, rfl, rfl, Or.inl rfl⟩,
+      ⟨slot, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩, ?_, Or.inl ⟨3, rfl, rfl⟩⟩
+    rintro ⟨_, _, missing, _⟩
+    cases missing
+  · intro t early executable
+    obtain ⟨_, absent, _⟩ := executable.1
+    rcases t with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | t <;>
+      first | cases absent | omega
+  · rintro rfl
+    exact ⟨rfl, architectOwedAfterLegacy merge⟩
+
+/-- A real native installation and owed retry in epoch two cannot
+settle the same duty as though it belonged to epoch one. -/
+theorem reverseFinishDoesNotSettleOlderGeneration (merge : OpaqueMerge.State) (b : Boundary) :
+    ¬ InstalledNativeDutySettlement (reverseRun merge false) b 17 key legacyWork 1 slot clock := by
+  rintro ⟨n, after, lineage, _⟩
+  have epoch := (lineage 17 (Nat.le_refl _) after).1.2.2
+  change 2 = 1 at epoch
+  cases epoch
+
+#print axioms reverseSwitchSettlesExactLateSource
+#print axioms reverseFinishDoesNotSettleOlderGeneration
 
 end
 end Engine.V7.Contracts.Proofs.R9ADelivery
