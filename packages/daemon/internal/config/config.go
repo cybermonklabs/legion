@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -53,6 +54,7 @@ const (
 
 type Config struct {
 	Revision         string
+	SourceDigest     [sha256.Size]byte
 	Project          string
 	Port             int
 	Bind             string
@@ -317,6 +319,8 @@ func load(path string, env func(string) string, purpose loadPurpose) (Config, er
 		if cfg.ConfigFile, err = filepath.Abs(path); err != nil {
 			return Config{}, fmt.Errorf("resolve the path of %s: %w", path, err)
 		}
+	} else {
+		cfg.SourceDigest = sha256.Sum256(data)
 	}
 	if purpose != loadLookup {
 		for _, role := range rolePromptFileRoles {
