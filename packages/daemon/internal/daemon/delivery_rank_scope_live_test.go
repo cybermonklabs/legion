@@ -51,6 +51,11 @@ func (c *rankCredentials) person(login string) (string, func(*http.Request)) {
 // mint has the broker answer a new token with answer, live for an hour and bound to a key of its
 // own, and returns the token and the function that presents it with that key's proof.
 func (c *rankCredentials) mint(answer ciphertest.Introspection) (string, func(*http.Request)) {
+	token, _, present := c.mintWithKey(answer)
+	return token, present
+}
+
+func (c *rankCredentials) mintWithKey(answer ciphertest.Introspection) (string, *ecdsa.PrivateKey, func(*http.Request)) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		c.t.Fatal(err)
@@ -72,7 +77,7 @@ func (c *rankCredentials) mint(answer ciphertest.Introspection) (string, func(*h
 		req.Header.Set("Authorization", signed.Request.Header.Get("Authorization"))
 		req.Header.Set("DPoP", signed.Request.Header.Get("DPoP"))
 	}
-	return token, present
+	return token, key, present
 }
 
 type rankCaptureRequest struct{}
