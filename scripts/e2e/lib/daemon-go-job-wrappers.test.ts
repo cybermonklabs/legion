@@ -15,6 +15,8 @@ import { settled } from "@legion/test-fixtures/wait";
 const graphGate = hostGate({ programs: ["python3"] });
 const streamingGate = hostGate({ programs: ["bash", "python3", "tee", "timeout"] });
 const prepareGate = hostGate({ programs: ["bash", "python3", "tee", "timeout"] });
+const jqGate = hostGate({ programs: ["jq"] });
+const reportScratch = temporaryDirectories("go-ci-only-report");
 const python = hostTool("python3");
 const bash = hostTool("bash");
 const jq = hostTool("jq");
@@ -753,14 +755,25 @@ esac
   return { exitCode, stderr, root, out, remote };
 }
 
-stepGate.test("renders the same CI-only reasons with or without a step prefix", async () => {
-  if (jq === null) throw new Error("jq missing");
-  const { remote } = await runJobSteps({ routeDamage: "directory" });
-  const file = join(remote, "run.json");
-  const run = JSON.parse(readFileSync(file, "utf8"));
-  const requires = run.ci_only[0].targets[0].requires;
-  requires.services = ["//bazel/clickhouse:replicas", "//bazel/clickhouse:replicas"];
-  requires.tags.push("another-tag");
+jqGate.test("renders the same CI-only reasons with or without a step prefix", () => {
+  const file = join(reportScratch(), "run.json");
+  const run = {
+    ci_only: [
+      {
+        step: 3,
+        test: "TestUnprovided",
+        package: "./step3",
+        targets: [
+          {
+            requires: {
+              services: ["//bazel/clickhouse:replicas", "//bazel/clickhouse:replicas"],
+              tags: ["requires-docker", "requires-userns", "another-tag"],
+            },
+          },
+        ],
+      },
+    ],
+  };
   writeFileSync(file, JSON.stringify(run));
   const message =
     "CI only, not run here: TestUnprovided in ./step3. This Job lacks Docker and " +
@@ -770,7 +783,7 @@ stepGate.test("renders the same CI-only reasons with or without a step prefix", 
     [true, "Step 3: "],
   ] as const) {
     const rendered = Bun.spawnSync([
-      jq,
+      "jq",
       "-r",
       "--argjson",
       "with_step",
