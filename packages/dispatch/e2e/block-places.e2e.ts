@@ -182,6 +182,7 @@ test(`placements equal a full read ${BLOCKS}`, async ({ browser, page }) => {
         message: "the observing reader has a visible layout",
       })
       .toBe("visible");
+    await expect(editor.locator(".proof-mark-new"), "seed marks are stable").toHaveCount(0);
     await reportsSettled(page);
     const loaded = await freshReport(page, "the report of the opened document", (report) =>
       ids.every((id) => id in report.marks)
