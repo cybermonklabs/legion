@@ -286,20 +286,20 @@ func endedByLapse(sessionID string, absent bool) {
 	}
 }
 
+// finishedDeletes decides each delete of a session's consumer that one of the session consumers'
+// calls finished (bus.SessionConsumers.SetDeleteFinished, which startConsumerNaming sets to
+// finished): a goroutine of its own reads the session's key from the bucket's leader under ctx,
+// and writes the lapsed line where that read finds no message at all.
 type finishedDeletes struct {
 	ctx        context.Context
 	delivery   *sessionDelivery
-	deps       *listenerDeps
+	sessions   *session.SessionRegistry
 	running    sync.WaitGroup
 	beforeRead func(sessionID string)
 }
 
-func watchFinishedDeletes(ctx context.Context, m *sessionDelivery, d *listenerDeps) *finishedDeletes {
-	f := &finishedDeletes{ctx: ctx, delivery: m, deps: d}
-	if m != nil && m.consumers != nil {
-		m.consumers.SetDeleteFinished(f.finished)
-	}
-	return f
+func newFinishedDeletes(ctx context.Context, m *sessionDelivery, sessions *session.SessionRegistry) *finishedDeletes {
+	return &finishedDeletes{ctx: ctx, delivery: m, sessions: sessions}
 }
 
 func (f *finishedDeletes) finished(sessionID string) {
@@ -311,7 +311,7 @@ func (f *finishedDeletes) finished(sessionID string) {
 		}
 		ctx, cancel := clock.WithShownTimeout(f.delivery.clk(), f.ctx, sessionConsumerCallTimeout)
 		defer cancel()
-		_, absent, err := f.deps.sessions.RefreshNewestFromLeader(ctx, sessionID)
+		_, absent, err := f.sessions.RefreshNewestFromLeader(ctx, sessionID)
 		endedByLapse(sessionID, absent && errors.Is(err, nats.ErrKeyNotFound))
 	}()
 }

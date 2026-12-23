@@ -391,7 +391,7 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 	// Start in one process panics. The replica is the project, which every line the daemon logs
 	// about itself names, since one daemon serves a project.
 	eventline.Start(eventline.Daemon, cfg.Project)
-	err = runDaemon(ctx, cfg, log, inherited, dispatchRelease(), func() { stopBegan(ctx) })
+	err = runDaemon(ctx, cfg, log, inherited, dispatchRelease(), startLines.Begin)
 	// The Log's write of what it holds queued ends by the start's stop window: before the kill a
 	// SIGTERM stamped, or five seconds after a stop it did not begin.
 	startLines.StopLog()
@@ -413,12 +413,6 @@ func killAfterSIGTERM(ctx context.Context, grace time.Duration) func(arrived tim
 			return arrived.Add(grace)
 		}
 		return time.Time{}
-	}
-}
-
-func stopBegan(ctx context.Context) {
-	if status, ok := signalled(ctx); !ok || status != 128+int(syscall.SIGTERM) {
-		startLines.Begin()
 	}
 }
 

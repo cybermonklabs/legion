@@ -165,8 +165,8 @@ func TestADeleteRemovesASessionRecordNamingAnotherKey(t *testing.T) {
 			if after := storedValue(t, client.Conn, "ses_priv"); !bytes.Equal(after, source) {
 				t.Fatalf("ses_priv's record after %s is %s, want it unchanged: %s", tc.name, after, source)
 			}
-			requireEnds(t, lines, tc.victim, tc.name+" of a copy of ses_priv's record", nil)
-			requireEnds(t, lines, "ses_priv", tc.name+" of a copy of ses_priv's record", nil)
+			lines.RequireSessionEnds(t, tc.victim, tc.name+" of a copy of ses_priv's record", nil)
+			lines.RequireSessionEnds(t, "ses_priv", tc.name+" of a copy of ses_priv's record", nil)
 		})
 	}
 }

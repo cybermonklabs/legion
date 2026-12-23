@@ -21,32 +21,38 @@ type StopWindow struct {
 	mu sync.Mutex
 	// by is when the write ends, and timer closes ended then; both are zero until a cause opens
 	// the window.
-	by      time.Time
-	ended   chan struct{}
-	timer   *time.Timer
-	watched []watch
-}
-
-// watch is a context a StopWindow watches, with stamped, closed once its end is in the window.
-type watch struct {
-	ctx     context.Context
+	by    time.Time
+	ended chan struct{}
+	timer *time.Timer
+	// signals is the context Watch watches, and stamped closes once the kill its end answered is
+	// in the window; both are nil until Watch.
+	signals context.Context
 	stamped <-chan struct{}
 }
 
 // Begin opens the window drainWait from now, for a stop that no signal of a runtime's kill began:
-// a failure, or an exit. A window that a cause opened already keeps its end.
+// a failure, or an exit. A signal that ended the watched context before it is the stop's first
+// cause, and its kill is put in by a goroutine of its own (Watch), so Begin first waits for that
+// kill to be in the window. A window that a cause opened already keeps its end.
 func (w *StopWindow) Begin() {
+	w.mu.Lock()
+	signals, stamped := w.signals, w.stamped
+	w.mu.Unlock()
+	if signals != nil && signals.Err() != nil {
+		<-stamped
+	}
 	w.open(time.Now().Add(drainWait), false)
 }
 
 // Watch puts the end of signals into the window as it comes. kill answers the runtime's kill after
 // a signal that arrived at arrived, which opens the window exitAfterLines before it or brings the
 // end there; it answers zero for an end that no runtime's kill follows, such as the stop of the
-// program's signal handling, which leaves the window as it is.
+// program's signal handling, which leaves the window as it is. A window watches one context, so a
+// program calls Watch once, before its stop can begin.
 func (w *StopWindow) Watch(signals context.Context, kill func(arrived time.Time) time.Time) {
 	stamped := make(chan struct{})
 	w.mu.Lock()
-	w.watched = append(w.watched, watch{ctx: signals, stamped: stamped})
+	w.signals, w.stamped = signals, stamped
 	w.mu.Unlock()
 	context.AfterFunc(signals, func() {
 		defer close(stamped)
@@ -79,19 +85,9 @@ func (w *StopWindow) endedLocked() chan struct{} {
 	return w.ended
 }
 
-// StopLog stops the process's Log as StopBy does, until the window's end. It first waits for the
-// end of each watched context that has ended to be in the window, since a signal's kill is put in
-// by a goroutine of its own, and then opens the window as Begin does where no cause has. A signal
-// that brings the end sooner while it waits ends the wait then.
+// StopLog stops the process's Log as StopBy does, until the window's end: it opens the window as
+// Begin does, and a signal that brings the end sooner while it waits ends the wait then.
 func (w *StopWindow) StopLog() {
-	w.mu.Lock()
-	watched := w.watched
-	w.mu.Unlock()
-	for _, each := range watched {
-		if each.ctx.Err() != nil {
-			<-each.stamped
-		}
-	}
 	w.Begin()
 	w.mu.Lock()
 	ended := w.endedLocked()

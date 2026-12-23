@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -31,22 +30,6 @@ var (
 	cleanStopOnce = map[eventline.SessionEndHow]int{eventline.SessionEndCleanStop: 1}
 	reapedOnce    = map[eventline.SessionEndHow]int{eventline.SessionEndReaped: 1}
 )
-
-// requireEnds fails t unless lines holds exactly want of sessionID's end lines, counted by how
-// each says the session ended; a nil want is none.
-func requireEnds(t *testing.T, lines *eventlinetest.Lines, sessionID, what string, want map[eventline.SessionEndHow]int) {
-	t.Helper()
-	got := map[eventline.SessionEndHow]int{}
-	for _, entry := range lines.Entries(t) {
-		if entry["event"] == "envoy.session_end" && entry["session"] == sessionID {
-			how, _ := entry["how"].(string)
-			got[eventline.SessionEndHow(how)]++
-		}
-	}
-	if !maps.Equal(got, want) {
-		t.Errorf("%s: the end lines of %s are %v, want %v", what, sessionID, got, want)
-	}
-}
 
 // requireGone fails t unless the bucket holds no record for key.
 func requireGone(t *testing.T, kv natsgo.KeyValue, key, what string) {
@@ -149,7 +132,7 @@ func TestADeleteOfAWritersValueThatIsNoRegistrationWritesNoEnd(t *testing.T) {
 					t.Errorf("%s handed its beforeDelete records %v, want %v", deletes.name, records, want)
 				}
 				requireGone(t, kv, key, deletes.name)
-				requireEnds(t, lines, key, deletes.name+" of "+value.name, nil)
+				lines.RequireSessionEnds(t, key, deletes.name+" of "+value.name, nil)
 			})
 		}
 	}
@@ -194,7 +177,7 @@ func TestADeleteOfARecordTheServerWroteWritesNoEnd(t *testing.T) {
 					t.Errorf("%s handed its beforeDelete records %v, want %v", deletes.name, records, want)
 				}
 				requireGone(t, kv, key, deletes.name)
-				requireEnds(t, lines, key, deletes.name+" of a RePublished record "+body.name, nil)
+				lines.RequireSessionEnds(t, key, deletes.name+" of a RePublished record "+body.name, nil)
 			})
 		}
 	}
@@ -238,7 +221,7 @@ func TestAStopWhoseDeleteTakesARecordTheServerWroteSinceWritesNoEnd(t *testing.T
 		t.Fatalf("the stop ran its beforeDelete %d times, want once: DeleteAt's leader read deletes the server's record", calls)
 	}
 	requireGone(t, kv, key, "the stop")
-	requireEnds(t, lines, key, "a stop whose delete took the server's record", nil)
+	lines.RequireSessionEnds(t, key, "a stop whose delete took the server's record", nil)
 }
 
 // A writer's registration of the session - this build's, naming its key, or an earlier build's,
@@ -294,7 +277,7 @@ func TestADeleteOfAWritersRegistrationWritesOneEnd(t *testing.T) {
 					}
 				}
 				requireGone(t, kv, key, deletes.name)
-				requireEnds(t, lines, key, deletes.name+" and its repeat", cleanStopOnce)
+				lines.RequireSessionEnds(t, key, deletes.name+" and its repeat", cleanStopOnce)
 			})
 		}
 		key := fmt.Sprintf("ses_never_registered_end_%d", i)
@@ -302,7 +285,7 @@ func TestADeleteOfAWritersRegistrationWritesOneEnd(t *testing.T) {
 			if outcome, _, err := deletes.delete(testwait.Context(t), r, key); err != nil || outcome != EntryDeleted {
 				t.Fatalf("%s of %s = %s, %v; want deleted", deletes.name, key, outcome, err)
 			}
-			requireEnds(t, lines, key, deletes.name+" of a key never registered", nil)
+			lines.RequireSessionEnds(t, key, deletes.name+" of a key never registered", nil)
 		})
 	}
 
@@ -318,7 +301,7 @@ func TestADeleteOfAWritersRegistrationWritesOneEnd(t *testing.T) {
 		if _, err := kv.Get(key); err != nil {
 			t.Fatalf("%s after the kept stop: %v; want its registration standing", key, err)
 		}
-		requireEnds(t, lines, key, "a stop its condition keeps", nil)
+		lines.RequireSessionEnds(t, key, "a stop its condition keeps", nil)
 	})
 
 	t.Run("a stop whose fenced deletes both lose", func(t *testing.T) {
@@ -334,7 +317,7 @@ func TestADeleteOfAWritersRegistrationWritesOneEnd(t *testing.T) {
 		if _, err := kv.Get(key); err != nil {
 			t.Fatalf("%s after the lost stop: %v; want its registration standing", key, err)
 		}
-		requireEnds(t, lines, key, "a stop whose fenced deletes both lose", nil)
+		lines.RequireSessionEnds(t, key, "a stop whose fenced deletes both lose", nil)
 	})
 
 	for i, deletes := range endingDeletes {
@@ -349,7 +332,7 @@ func TestADeleteOfAWritersRegistrationWritesOneEnd(t *testing.T) {
 			if _, err := kv.Get(key); err != nil {
 				t.Fatalf("%s after %s under an ended context: %v; want its registration standing", key, deletes.name, err)
 			}
-			requireEnds(t, lines, key, deletes.name+" under an ended context", nil)
+			lines.RequireSessionEnds(t, key, deletes.name+" under an ended context", nil)
 		})
 	}
 
@@ -360,7 +343,7 @@ func TestADeleteOfAWritersRegistrationWritesOneEnd(t *testing.T) {
 			t.Fatalf("DeleteIf(%s) = %s, %v; want deleted", key, outcome, err)
 		}
 		requireGone(t, kv, key, "DeleteIf")
-		requireEnds(t, lines, key, "DeleteIf's delete of a revision its direct get read", nil)
+		lines.RequireSessionEnds(t, key, "DeleteIf's delete of a revision its direct get read", nil)
 	})
 }
 
@@ -437,9 +420,9 @@ func TestAReapWritesAnEndOnlyForAWritersRegistration(t *testing.T) {
 	if logged := logs.Lines("session_id=" + unproven); !strings.Contains(logged, "session reaper deleted the record of a session that reached the gone horizon") {
 		t.Errorf("the pass logged %q for %s, want its reap", logged, unproven)
 	}
-	requireEnds(t, lines, bound, "the reap of this build's registration", reapedOnce)
-	requireEnds(t, lines, legacy, "the reap of an earlier build's registration", reapedOnce)
-	requireEnds(t, lines, judged, "the reap of a registration judged again", reapedOnce)
-	requireEnds(t, lines, republished, "the reap of a RePublished record", nil)
-	requireEnds(t, lines, unproven, "the reap of a record whose leader read failed", nil)
+	lines.RequireSessionEnds(t, bound, "the reap of this build's registration", reapedOnce)
+	lines.RequireSessionEnds(t, legacy, "the reap of an earlier build's registration", reapedOnce)
+	lines.RequireSessionEnds(t, judged, "the reap of a registration judged again", reapedOnce)
+	lines.RequireSessionEnds(t, republished, "the reap of a RePublished record", nil)
+	lines.RequireSessionEnds(t, unproven, "the reap of a record whose leader read failed", nil)
 }

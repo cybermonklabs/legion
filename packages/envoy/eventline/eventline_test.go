@@ -2,9 +2,7 @@ package eventline_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -23,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // copyRole names what a copy of this test binary does in TestAProcessCopy. A Start is once in a
@@ -94,16 +93,6 @@ func decodeLines(t *testing.T, text string) []map[string]any {
 func writeEachLine() {
 	for _, kind := range kinds {
 		kind.write()
-	}
-}
-
-// waitFor asks done until it answers true, failing t once ten seconds have passed.
-func waitFor(t *testing.T, what string, done func() bool) {
-	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); !done(); time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("gave up waiting for %s", what)
-		}
 	}
 }
 
@@ -227,7 +216,10 @@ func TestAMarkTakesTheNextLineAndCarriesTheLineIssuedBeforeIt(t *testing.T) {
 	for range 3 {
 		eventline.NewSessionStart("ses_a").Write()
 	}
-	waitFor(t, "a mark after the three lines", func() bool { return number(lastMark(lines.Entries(t)), "line") > 4 })
+	testwait.Until(t, "a mark after the three lines", func() (float64, bool) {
+		line := number(lastMark(lines.Entries(t)), "line")
+		return line, line > 4
+	})
 	for _, mark := range marks(lines.Entries(t)) {
 		if _, held := mark["roles_held"]; held || mark["last_line"] != number(mark, "line")-1 {
 			t.Errorf("mark %v: want last_line one below its line, and no roles_held", mark)
@@ -264,7 +256,10 @@ func TestEveryMarkOfTheListenerCarriesTheRolesHeldItRegistered(t *testing.T) {
 		t.Fatalf("the registration's mark = %v, want %v", entries[2], want)
 	}
 	held.Store(7)
-	waitFor(t, "a mark with roles_held 7", func() bool { return number(lastMark(lines.Entries(t)), "roles_held") == 7 })
+	testwait.Until(t, "a mark with roles_held 7", func() (float64, bool) {
+		count := number(lastMark(lines.Entries(t)), "roles_held")
+		return count, count == 7
+	})
 	for _, mark := range marks(lines.Entries(t)) {
 		if count := mark["roles_held"]; count != float64(4) && count != float64(7) {
 			t.Errorf("mark %v: want roles_held 4 or 7", mark)
@@ -317,7 +312,10 @@ func TestLinesFromManyGoroutinesRunOneSequenceWithTheMarks(t *testing.T) {
 		}
 		writers.Wait()
 		written := len(marks(lines.Entries(t)))
-		waitFor(t, fmt.Sprintf("a mark after round %d", round), func() bool { return len(marks(lines.Entries(t))) > written })
+		testwait.Until(t, fmt.Sprintf("a mark after round %d", round), func() (int, bool) {
+			now := len(marks(lines.Entries(t)))
+			return now, now > written
+		})
 	}
 	entries := lines.Entries(t)
 	numbers := make([]float64, 0, len(entries))
@@ -791,121 +789,6 @@ func TestAStopByADeadlineWaitsNoLaterThanIt(t *testing.T) {
 			}
 		})
 	})
-}
-
-// A stop window ends the Log's write by its stop's first cause: 5 seconds after a stop no signal
-// began, half a second before the kill of a signal that began it. A signal after that cause, before
-// the write or during it, brings the end to half a second before its own kill where that comes
-// sooner, and never moves it later; a stop that begins after a signal keeps the signal's end. An end
-// of the watched context that no runtime's kill follows opens nothing, and the write waits for the
-// kill of a signal that has ended the watched context to be put in, however long that takes,
-// rather than open the window itself.
-//
-//nolint:paralleltest // eventline.InstallForTest replaces the process's Log.
-func TestAStopWindowEndsTheWriteByItsFirstCause(t *testing.T) {
-	afterGrace := func(grace time.Duration) func(time.Time) time.Time {
-		return func(arrived time.Time) time.Time { return arrived.Add(grace) }
-	}
-	for _, row := range []struct {
-		name string
-		kill func(arrived time.Time) time.Time
-		run  func(w *eventline.StopWindow, signal func())
-		want time.Duration
-	}{
-		{name: "an exit no cause began", kill: afterGrace(30 * time.Second), run: func(w *eventline.StopWindow, _ func()) {
-			w.StopLog()
-		}, want: 5 * time.Second},
-		{name: "a stop no signal began, then a signal whose kill comes later", kill: afterGrace(30 * time.Second), run: func(w *eventline.StopWindow, signal func()) {
-			w.Begin()
-			time.Sleep(time.Second)
-			signal()
-			w.StopLog()
-		}, want: 5 * time.Second},
-		{name: "a stop no signal began, then a signal whose kill comes sooner", kill: afterGrace(2 * time.Second), run: func(w *eventline.StopWindow, signal func()) {
-			w.Begin()
-			time.Sleep(time.Second)
-			signal()
-			w.StopLog()
-		}, want: 2500 * time.Millisecond},
-		{name: "a stop no signal began, then a signal during its write whose kill comes later", kill: afterGrace(30 * time.Second), run: func(w *eventline.StopWindow, signal func()) {
-			w.Begin()
-			go func() {
-				time.Sleep(time.Second)
-				signal()
-			}()
-			w.StopLog()
-		}, want: 5 * time.Second},
-		{name: "a stop no signal began, then a signal during its write whose kill comes sooner", kill: afterGrace(2 * time.Second), run: func(w *eventline.StopWindow, signal func()) {
-			w.Begin()
-			go func() {
-				time.Sleep(time.Second)
-				signal()
-			}()
-			w.StopLog()
-		}, want: 2500 * time.Millisecond},
-		{name: "a stop a signal began, then a stop no signal began", kill: afterGrace(30 * time.Second), run: func(w *eventline.StopWindow, signal func()) {
-			signal()
-			time.Sleep(time.Second)
-			w.Begin()
-			w.StopLog()
-		}, want: 29500 * time.Millisecond},
-		{name: "an end of the watched context that no kill follows", kill: func(time.Time) time.Time { return time.Time{} }, run: func(w *eventline.StopWindow, signal func()) {
-			signal()
-			time.Sleep(time.Second)
-			w.StopLog()
-		}, want: 6 * time.Second},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			if waited := stopWindowRun(t, row.kill, row.run); waited != row.want {
-				t.Errorf("the write ended %v after the window's first moment; want %v", waited, row.want)
-			}
-		})
-	}
-	t.Run("a signal whose kill is still being put in", func(t *testing.T) {
-		var answered chan struct{}
-		held := func(arrived time.Time) time.Time {
-			<-answered
-			return arrived.Add(30 * time.Second)
-		}
-		waited := stopWindowRun(t, held, func(w *eventline.StopWindow, signal func()) {
-			answered = make(chan struct{})
-			signal()
-			go func() {
-				time.Sleep(time.Second)
-				close(answered)
-			}()
-			w.StopLog()
-		})
-		if want := 29500 * time.Millisecond; waited != want {
-			t.Errorf("the write ended %v after a signal whose kill took a second to put in; want %v", waited, want)
-		}
-	})
-}
-
-// stopWindowRun runs run in a synctest bubble beside a Log whose output takes nothing, with a line
-// queued behind it, and a window that watches the context run's signal ends with a signal's cause
-// for the kill that kill answers. It answers how long run took.
-func stopWindowRun(t *testing.T, kill func(arrived time.Time) time.Time, run func(w *eventline.StopWindow, signal func())) time.Duration {
-	t.Helper()
-	var waited time.Duration
-	synctest.Test(t, func(t *testing.T) {
-		output := &heldOutput{}
-		log, restore := eventline.InstallForTest(eventline.Dispatch, "replica-a", output, eventline.MarkEvery(time.Hour))
-		defer restore()
-		log.Flush()
-		waiting, release := output.hold()
-		defer release()
-		eventline.NewSessionStart("ses_held").Write()
-		<-waiting
-		signals, end := context.WithCancelCause(context.Background())
-		defer end(nil)
-		var w eventline.StopWindow
-		w.Watch(signals, kill)
-		began := time.Now()
-		run(&w, func() { end(errors.New("terminated signal received")) })
-		waited = time.Since(began)
-	})
-	return waited
 }
 
 // A Log installed for a test ends once its output takes lines again, though its restore found the

@@ -37,10 +37,8 @@ func (r *SessionRegistry) Delete(ctx context.Context, sessionID string) error {
 		return err
 	}
 	r.reconcileDeleted(ctx, kv, epoch, sessionID, max(revision, read.Revision))
-	// The delete ended the session only where it took a writer's record DecodeEntry binds to it: an
-	// absent key, a delete marker, a record the server wrote and a writer's value that is no
-	// registration of the session are no session to end, so a repeated stop writes none.
-	if read.Kind == bus.LeaderPut && r.recordOf(sessionID)(read.Value) {
+	// DeleteAtRead answers what it deleted at the revision the delete took.
+	if r.endsRegistration(sessionID, read, read.Revision) {
 		eventline.NewSessionEnd(sessionID, eventline.SessionEndCleanStop).Write()
 	}
 	return nil
@@ -51,6 +49,16 @@ func (r *SessionRegistry) recordOf(sessionID string) func(value []byte) bool {
 		_, err := DecodeEntry(sessionID, value)
 		return err == nil
 	}
+}
+
+// endsRegistration says whether a delete of sessionID's entry at revision deleted ended a stored
+// registration of the session, by read, a read of the key from the bucket stream's leader: a
+// writer's put at the revision deleted whose value DecodeEntry binds to the session. An absent key,
+// a delete marker, a record the server wrote, a revision other than the one deleted, a writer's
+// value that is no registration of the session and the zero LeaderEntry of a read that was no
+// leader's prove no session ended, so a repeated delete writes no end.
+func (r *SessionRegistry) endsRegistration(sessionID string, read bus.LeaderEntry, deleted uint64) bool {
+	return read.Kind == bus.LeaderPut && read.Revision == deleted && r.recordOf(sessionID)(read.Value)
 }
 
 // DeleteOutcome is what a conditional delete (DeleteIf) did with the entry it was asked to
@@ -275,11 +283,7 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 		switch {
 		case err == nil:
 			r.reconcileDeleted(ctx, kv, epoch, sessionID, max(fence, deletedAt))
-			// The delete ended the session only where it took the revision it read, and the
-			// leader's read answered that revision as a writer's put DecodeEntry binds to sessionID:
-			// a record the server wrote that DeleteAt deleted in its place, and a revision a direct
-			// get alone read, prove no registration ended.
-			if entry.writer && record && deletedAt == revision {
+			if r.endsRegistration(sessionID, entry.leader, deletedAt) {
 				eventline.NewSessionEnd(sessionID, eventline.SessionEndCleanStop).Write()
 			}
 			return EntryDeleted, nil
@@ -295,9 +299,12 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 	}
 }
 
+// stopRead is a stop's read of sessionID's entry, with leader, the leader's classification of it
+// where the read was the leader's, and the zero LeaderEntry, which proves no end
+// (endsRegistration), where it was a direct get's.
 type stopRead struct {
 	nats.KeyValueEntry
-	writer bool
+	leader bus.LeaderEntry
 }
 
 func (r *SessionRegistry) readForStop(ctx context.Context, kv bus.KeyValue, sessionID string, fromLeader bool) (stopRead, error) {
@@ -311,7 +318,7 @@ func (r *SessionRegistry) readForStop(ctx context.Context, kv bus.KeyValue, sess
 	if err != nil {
 		return stopRead{}, err
 	}
-	return stopRead{KeyValueEntry: entry, writer: bus.LeaderEntryOf(entry).Kind == bus.LeaderPut}, nil
+	return stopRead{KeyValueEntry: entry, leader: bus.LeaderEntryOf(entry)}, nil
 }
 
 func (r *SessionRegistry) reconcileDeleted(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, revision uint64) {

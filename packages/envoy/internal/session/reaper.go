@@ -142,12 +142,13 @@ func (r *SessionRegistry) deleteGone(ctx context.Context, candidate goneCandidat
 		}
 	}
 	revision := judged.revision
-	registration := r.writerRecordAt(ctx, kv, candidate.sessionID, revision)
+	read, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) { return kv.ReadFromLeader(ctx, candidate.sessionID) })
+	registration := answered && err == nil && r.endsRegistration(candidate.sessionID, read, revision)
 	r.mu.Lock()
 	r.beginOwnDeleteLocked(candidate.sessionID)
 	r.mu.Unlock()
 	defer r.endOwnDelete(candidate.sessionID)
-	_, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) {
+	_, answered, err = bus.BoundedOn(ctx, kv, func() (struct{}, error) {
 		return struct{}{}, kv.DeleteWithin(ctx, candidate.sessionID, jetstream.LastRevision(revision))
 	})
 	if !answered {
@@ -166,11 +167,6 @@ func (r *SessionRegistry) deleteGone(ctx context.Context, candidate goneCandidat
 		eventline.NewSessionEnd(candidate.sessionID, eventline.SessionEndReaped).Write()
 	}
 	return true, nil
-}
-
-func (r *SessionRegistry) writerRecordAt(ctx context.Context, kv bus.KeyValue, sessionID string, revision uint64) bool {
-	read, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) { return kv.ReadFromLeader(ctx, sessionID) })
-	return answered && err == nil && read.Kind == bus.LeaderPut && read.Revision == revision && r.recordOf(sessionID)(read.Value)
 }
 
 func (r *SessionRegistry) judgeGone(ctx context.Context, kv bus.KeyValue, sessionID string) (revision uint64, lastSeen int64, err error) {

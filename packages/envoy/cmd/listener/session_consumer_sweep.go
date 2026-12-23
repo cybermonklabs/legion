@@ -55,7 +55,6 @@ func newSessionConsumerSweep(edge *edgeGrant, delivery *sessionDelivery, session
 }
 
 func startSessionConsumerSweep(ctx context.Context, clk clock.Clock, delivery *sessionDelivery, deps *listenerDeps, sweep *sessionConsumerSweep, ends sessionRecordEnds, interval, phase time.Duration) <-chan struct{} {
-	watchFinishedDeletes(ctx, delivery, deps)
 	if sweep == nil {
 		return startSweep(ctx, clk, interval, phase, func(ctx context.Context) { delivery.retryFailedDeletes(ctx, deps) })
 	}

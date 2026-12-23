@@ -30,6 +30,14 @@ func freshSweepRig(t *testing.T, uri string) *sweepRig {
 	return newSweepRigVia(t, uri, uri, sweepRecordTTL, heldSweepClock(), bus.WithConsumerNames(consumernames.ModeFresh))
 }
 
+// watchFinishedDeletes decides the deletes the calls of m's session consumers finish, under ctx,
+// hooked as startConsumerNaming hooks it.
+func watchFinishedDeletes(ctx context.Context, m *sessionDelivery, d *listenerDeps) *finishedDeletes {
+	finished := newFinishedDeletes(ctx, m, d.sessions)
+	m.consumers.SetDeleteFinished(finished.finished)
+	return finished
+}
+
 // leaveDeleteOpen runs del, a delete of sessionID's consumer current, with every delete request
 // rig sends for current failing before it reaches the server, and fails the row unless the
 // session's selection record then holds that delete open while the stream still holds current.
@@ -136,61 +144,21 @@ func TestAPassWhoseCleanupFinishesItsOwnFailedDeleteWritesOneLapsedLine(t *testi
 	if held := consumersOf(t, admin, lapsing); len(held) != 0 {
 		t.Fatalf("after the pass the stream holds %v of %s; want none", held, lapsing)
 	}
-	requireSessionEnds(t, lines, lapsing, "once the pass's cleanup finished the delete its own delete left open,", lapsedOnce)
+	lines.RequireSessionEnds(t, lapsing, "once the pass's cleanup finished the delete its own delete left open", lapsedOnce)
 	rig.deps.consumers.retryFailedDeletes(ctx, rig.deps)
 	rig.sweep.pass(ctx)
 	finished.running.Wait()
-	requireSessionEnds(t, lines, lapsing, "after the retry by name and another pass,", lapsedOnce)
-}
-
-// finishingConsumerCalls is each call of a listener's session consumers but Delete whose selection
-// step finishes a delete an earlier call left open: a relay's info read and restarts, a filter
-// write, a registration's and a repair's creates, and the sweep's cleanup. creates says the call
-// makes the session a fresh current.
-var finishingConsumerCalls = []struct {
-	name    string
-	creates bool
-	call    func(ctx context.Context, consumers *bus.SessionConsumers, sessionID string) error
-}{
-	{"Info", false, func(ctx context.Context, consumers *bus.SessionConsumers, sessionID string) error {
-		_, err := consumers.Info(ctx, sessionID)
-		return err
-	}},
-	{"UpdateFilter", false, func(ctx context.Context, consumers *bus.SessionConsumers, sessionID string) error {
-		return consumers.UpdateFilter(ctx, sessionID, sessionConsumerFilter(sessionID, nil))
-	}},
-	{"RestartAtFloor", false, func(ctx context.Context, consumers *bus.SessionConsumers, sessionID string) error {
-		_, err := consumers.RestartAtFloor(ctx, sessionID, sessionConsumerFilter(sessionID, nil))
-		return err
-	}},
-	{"RestartAtFloorDroppingRequests", false, func(ctx context.Context, consumers *bus.SessionConsumers, sessionID string) error {
-		_, err := consumers.RestartAtFloorDroppingRequests(ctx, sessionID, sessionConsumerFilter(sessionID, nil))
-		return err
-	}},
-	{"CleanRetired", false, func(ctx context.Context, consumers *bus.SessionConsumers, sessionID string) error {
-		_, err := consumers.CleanRetired(ctx, sessionID)
-		return err
-	}},
-	{"Ensure", true, func(ctx context.Context, consumers *bus.SessionConsumers, sessionID string) error {
-		_, err := consumers.Ensure(ctx, sessionID, sessionConsumerFilter(sessionID, nil), 0)
-		return err
-	}},
-	{"EnsureAfterStop", true, func(ctx context.Context, consumers *bus.SessionConsumers, sessionID string) error {
-		_, err := consumers.EnsureAfterStop(ctx, sessionID, sessionConsumerFilter(sessionID, nil), 0)
-		return err
-	}},
-	{"Prepare", true, func(ctx context.Context, consumers *bus.SessionConsumers, sessionID string) error {
-		_, _, err := consumers.Prepare(ctx, sessionID, sessionConsumerFilter(sessionID, nil), 0, 0, false)
-		return err
-	}},
+	lines.RequireSessionEnds(t, lapsing, "after the retry by name and another pass", lapsedOnce)
 }
 
 // A consumer call of another listener whose selection step finishes the delete a lapsed session's
 // sweep left open writes the session's one lapsed line, on that listener, from its own read of the
-// key, whichever call it is. The same call again writes none, and neither does the first
-// listener's retry by name of its failed delete, which finds the consumer gone; a call that made
-// the session a fresh current is left out of that retry, which would take that current as a
-// registration whose entry never landed.
+// key: an info read, which then finds no current, and a registration's create, which makes the
+// session a fresh current. bus's TestEveryFreshCallButDeleteTellsOfTheDeleteItsSelectionFinished
+// holds every call that finishes such a delete to telling the hook. The same call again writes
+// none, and neither does the first listener's retry by name of its failed delete, which finds the
+// consumer gone; a call that made the session a fresh current is left out of that retry, which
+// would take that current as a registration whose entry never landed.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestAnotherListenersCallThatFinishesALapsedSessionsDeleteWritesOneLapsedLine(t *testing.T) {
@@ -202,22 +170,35 @@ func TestAnotherListenersCallThatFinishesALapsedSessionsDeleteWritesOneLapsedLin
 	finishingWatch := watchFinishedDeletes(ctx, finishing.deps.consumers, finishing.deps)
 	wait := func() { deletingWatch.running.Wait(); finishingWatch.running.Wait() }
 	t.Cleanup(wait)
-	for _, c := range finishingConsumerCalls {
+	for _, c := range []struct {
+		name    string
+		creates bool
+		call    func(consumers *bus.SessionConsumers, sessionID string) error
+	}{
+		{"Info", false, func(consumers *bus.SessionConsumers, sessionID string) error {
+			_, err := consumers.Info(ctx, sessionID)
+			return err
+		}},
+		{"Ensure", true, func(consumers *bus.SessionConsumers, sessionID string) error {
+			_, err := consumers.Ensure(ctx, sessionID, sessionConsumerFilter(sessionID, nil), 0)
+			return err
+		}},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			lapsing := "ses_finished_" + strings.ToLower(c.name)
 			current := openLapsedDelete(t, deleting, admin, lapsing)
-			err := c.call(ctx, finishing.deps.consumers.consumers, lapsing)
+			err := c.call(finishing.deps.consumers.consumers, lapsing)
 			wait()
 			if slices.Contains(consumersOf(t, admin, lapsing), current) {
 				t.Fatalf("after the other listener's %s, which answered %v, the stream still holds %s", c.name, err, current)
 			}
-			requireSessionEnds(t, lines, lapsing, fmt.Sprintf("once the other listener's %s, which answered %v, finished the delete,", c.name, err), lapsedOnce)
-			_ = c.call(ctx, finishing.deps.consumers.consumers, lapsing)
+			lines.RequireSessionEnds(t, lapsing, fmt.Sprintf("once the other listener's %s, which answered %v, finished the delete", c.name, err), lapsedOnce)
+			_ = c.call(finishing.deps.consumers.consumers, lapsing)
 			if !c.creates {
 				deleting.deps.consumers.retryFailedDeletes(ctx, deleting.deps)
 			}
 			wait()
-			requireSessionEnds(t, lines, lapsing, "after the call again and the retry by name,", lapsedOnce)
+			lines.RequireSessionEnds(t, lapsing, "after the call again and the retry by name", lapsedOnce)
 		})
 	}
 }
@@ -247,16 +228,16 @@ func TestAFinishedDeleteWritesNoLapsedLineWithoutALapseOrADeleteItTook(t *testin
 		record, _ := freshSessionRecord(t, admin, stopped)
 		leaveDeleteOpen(t, deleting, admin, stopped, record.Current, func() { deleting.deregister(t, stopped, "") })
 		ended := map[eventline.SessionEndHow]int{eventline.SessionEndCleanStop: 1}
-		requireSessionEnds(t, lines, stopped, "once the stop deleted the record,", ended)
+		lines.RequireSessionEnds(t, stopped, "once the stop deleted the record", ended)
 		err := info(stopped)
 		wait()
 		if slices.Contains(consumersOf(t, admin, stopped), record.Current) {
 			t.Fatalf("UNKNOWN: after the other listener's info read, which answered %v, the stream still holds %s", err, record.Current)
 		}
-		requireSessionEnds(t, lines, stopped, "once the other listener's info read finished the stop's delete,", ended)
+		lines.RequireSessionEnds(t, stopped, "once the other listener's info read finished the stop's delete", ended)
 		deleting.deps.consumers.retryFailedDeletes(ctx, deleting.deps)
 		wait()
-		requireSessionEnds(t, lines, stopped, "after the retry by name,", ended)
+		lines.RequireSessionEnds(t, stopped, "after the retry by name", ended)
 	})
 	t.Run("a finishing delete the server refuses", func(t *testing.T) {
 		const lapsing = "ses_finished_refused"
@@ -275,10 +256,10 @@ func TestAFinishedDeleteWritesNoLapsedLineWithoutALapseOrADeleteItTook(t *testin
 			t.Fatalf("UNKNOWN: the info read whose delete was refused answered %v, the stream holding %s: %t; want an error and the consumer held",
 				err, current, slices.Contains(consumersOf(t, admin, lapsing), current))
 		}
-		requireSessionEnds(t, lines, lapsing, "after the refused delete,", noEnds)
+		lines.RequireSessionEnds(t, lapsing, "after the refused delete", noEnds)
 		err = info(lapsing)
 		wait()
-		requireSessionEnds(t, lines, lapsing, fmt.Sprintf("once the next info read, which answered %v, finished the delete,", err), lapsedOnce)
+		lines.RequireSessionEnds(t, lapsing, fmt.Sprintf("once the next info read, which answered %v, finished the delete", err), lapsedOnce)
 	})
 	t.Run("a finishing delete that finds the consumer gone", func(t *testing.T) {
 		const lapsing = "ses_finished_gone"
@@ -292,7 +273,7 @@ func TestAFinishedDeleteWritesNoLapsedLineWithoutALapseOrADeleteItTook(t *testin
 		}
 		err = info(lapsing)
 		wait()
-		requireSessionEnds(t, lines, lapsing, fmt.Sprintf("after an info read, which answered %v, found the consumer gone,", err), noEnds)
+		lines.RequireSessionEnds(t, lapsing, fmt.Sprintf("after an info read, which answered %v, found the consumer gone", err), noEnds)
 	})
 	t.Run("a cleanup of retired names alone", func(t *testing.T) {
 		const lapsing = "ses_finished_retired_only"
@@ -304,7 +285,7 @@ func TestAFinishedDeleteWritesNoLapsedLineWithoutALapseOrADeleteItTook(t *testin
 		if err != nil || deleted != 1 {
 			t.Fatalf("UNKNOWN: CleanRetired of %s = %d, %v; want its one retired name deleted", lapsing, deleted, err)
 		}
-		requireSessionEnds(t, lines, lapsing, "after a cleanup of its retired name alone,", noEnds)
+		lines.RequireSessionEnds(t, lapsing, "after a cleanup of its retired name alone", noEnds)
 	})
 }
 
@@ -330,7 +311,7 @@ func TestAFinishedDeleteWhoseReadOfTheKeyFailsWritesNoLine(t *testing.T) {
 	if slices.Contains(consumersOf(t, admin, lapsing), current) {
 		t.Fatalf("UNKNOWN: after the info read the stream still holds %s", current)
 	}
-	requireSessionEnds(t, lines, lapsing, "after a finished delete whose read failed,", noEnds)
+	lines.RequireSessionEnds(t, lapsing, "after a finished delete whose read failed", noEnds)
 }
 
 // A finished delete's read of the session's key comes after the call that finished it has
@@ -368,41 +349,35 @@ func TestAFinishedDeletesReadComesAfterItsCallReturnedAndTakesNoLock(t *testing.
 	if got := testwait.Receive(t, "the finished delete's decision to reach its read", reached); got != lapsing {
 		t.Fatalf("the decision read the key of %s, want %s", got, lapsing)
 	}
-	requireSessionEnds(t, lines, lapsing, "while the read is held,", noEnds)
+	lines.RequireSessionEnds(t, lapsing, "while the read is held", noEnds)
 	releaseRead()
 	finished.running.Wait()
-	requireSessionEnds(t, lines, lapsing, "once the read was let go, the session's lock still held,", lapsedOnce)
+	lines.RequireSessionEnds(t, lapsing, "once the read was let go, the session's lock still held", lapsedOnce)
 }
 
-// Every listener decides the deletes its consumer calls finish from the start of its sweep's loop
-// (startSessionConsumerSweep), an edge listener's included, and decides one a call finished before
-// that start, while /v1 already served, at it.
+// A listener decides the deletes its consumer calls finish from the start of its consumer naming
+// (startConsumerNaming), which comes before its first consumer call.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
-func TestAListenerDecidesADeleteItsCallFinishedBeforeItsSweepLoopStarted(t *testing.T) {
+func TestAListenerDecidesTheDeletesItsCallsFinishFromItsConsumerNamingsStart(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Listener, "finished-deletes", time.Hour)
 	uri, admin := selectionHub(t)
-	for _, edge := range []bool{false, true} {
-		kind := map[bool]string{false: "shared", true: "edge"}[edge]
-		t.Run("an "+kind+" listener", func(t *testing.T) {
-			rig := freshSweepRig(t, uri)
-			if edge {
-				rig.sweep = newSessionConsumerSweep(testEdgeGrant(t, metrics.New()), rig.deps.consumers, rig.harness.sessions, rig.deps, &sessionRelays{}, rig.harness.config.logger)
-			}
-			lapsing := "ses_finished_before_loop_" + kind
-			current := openLapsedDelete(t, rig, admin, lapsing)
-			if _, err := rig.deps.consumers.consumers.Info(testwait.Context(t), lapsing); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
-				t.Fatalf("the info read that finished the delete answered %v, want %v", err, bus.ErrSessionConsumerNotFound)
-			}
-			if slices.Contains(consumersOf(t, admin, lapsing), current) {
-				t.Fatalf("UNKNOWN: after the info read the stream still holds %s", current)
-			}
-			requireSessionEnds(t, lines, lapsing, "before the sweep's loop started,", noEnds)
-			rig.startLoop(t, newSweepLoopClock())
-			testwait.Eventually(t, "the lapsed line of "+lapsing+" once the sweep's loop started", func() bool {
-				return sessionEnds(t, lines, lapsing)[eventline.SessionEndLapsed] > 0
-			})
-			requireSessionEnds(t, lines, lapsing, "once the sweep's loop started,", lapsedOnce)
-		})
+	rig := freshSweepRig(t, uri)
+	ctx := testwait.Context(t)
+	finished := newFinishedDeletes(ctx, rig.deps.consumers, rig.deps.sessions)
+	t.Cleanup(finished.running.Wait)
+	converted := func(err error) { t.Errorf("the fresh naming mode stopped the listener: %v", err) }
+	if err := startConsumerNaming(false, rig.deps.consumers.consumers, finished, rig.deps.client, metrics.New(), rig.harness.config.logger, converted); err != nil {
+		t.Fatalf("start the consumer naming: %v", err)
 	}
+	const lapsing = "ses_finished_after_naming"
+	current := openLapsedDelete(t, rig, admin, lapsing)
+	if _, err := rig.deps.consumers.consumers.Info(ctx, lapsing); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
+		t.Fatalf("the info read that finished the delete answered %v, want %v", err, bus.ErrSessionConsumerNotFound)
+	}
+	finished.running.Wait()
+	if slices.Contains(consumersOf(t, admin, lapsing), current) {
+		t.Fatalf("UNKNOWN: after the info read the stream still holds %s", current)
+	}
+	lines.RequireSessionEnds(t, lapsing, "once the info read finished the delete", lapsedOnce)
 }

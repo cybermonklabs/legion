@@ -8,7 +8,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 
 	"github.com/nats-io/nats.go"
@@ -25,11 +24,9 @@ type freshSessions struct {
 	names        *consumernames.Names
 	store        *consumernames.KVStore
 	observe      atomic.Pointer[func(consumernames.Operation, consumernames.Outcome)]
+	finished     atomic.Pointer[func(sessionID string)]
 	storeRefusal atomic.Pointer[error]
 	key          atomic.Pointer[keyRefusal]
-	finishedMu   sync.Mutex
-	finished     func(sessionID string)
-	unheard      []string
 }
 
 type keyRefusal struct {
@@ -135,20 +132,12 @@ func (s *SessionConsumers) ObserveNames(observe func(consumernames.Operation, co
 // selection step that finished it has returned, whatever the call answers after it. Delete is
 // not among them: its answer carries that delete as its own (SessionConsumerDelete.Deleted).
 // finished runs on the caller's goroutine, which can hold the caller's locks, so it must return
-// at once. A delete finished before the hook is set is kept and told to it when it is set, so a
-// call made before its caller's start sets the hook loses none. It does nothing in the fixed
-// mode, which keeps no record.
+// at once. A delete finished before the hook is set is told to none, so a caller sets it before
+// its first call of s, as it sets ObserveNames. It does nothing in the fixed mode, which keeps no
+// record.
 func (s *SessionConsumers) SetDeleteFinished(finished func(sessionID string)) {
-	if s.fresh == nil {
-		return
-	}
-	s.fresh.finishedMu.Lock()
-	s.fresh.finished = finished
-	unheard := s.fresh.unheard
-	s.fresh.unheard = nil
-	s.fresh.finishedMu.Unlock()
-	for _, sessionID := range unheard {
-		finished(sessionID)
+	if s.fresh != nil {
+		s.fresh.finished.Store(&finished)
 	}
 }
 
@@ -156,14 +145,8 @@ func (s *SessionConsumers) deleteFinished(sessionID string, deleted *consumernam
 	if deleted == nil {
 		return
 	}
-	s.fresh.finishedMu.Lock()
-	finished := s.fresh.finished
-	if finished == nil {
-		s.fresh.unheard = append(s.fresh.unheard, sessionID)
-	}
-	s.fresh.finishedMu.Unlock()
-	if finished != nil {
-		finished(sessionID)
+	if finished := s.fresh.finished.Load(); finished != nil {
+		(*finished)(sessionID)
 	}
 }
 

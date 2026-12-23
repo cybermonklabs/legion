@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -1149,33 +1148,11 @@ func (rig *sweepRig) sweepArms() uint64 {
 	return rig.sweep.arms
 }
 
-// sessionEnds is how many end lines of sessionID lines holds, by how.
-func sessionEnds(t *testing.T, lines *eventlinetest.Lines, sessionID string) map[eventline.SessionEndHow]int {
-	t.Helper()
-	ends := map[eventline.SessionEndHow]int{}
-	for _, entry := range lines.Entries(t) {
-		if entry["event"] == "envoy.session_end" && entry["session"] == sessionID {
-			how, _ := entry["how"].(string)
-			ends[eventline.SessionEndHow(how)]++
-		}
-	}
-	return ends
-}
-
-// requireSessionEnds fails the row unless lines holds exactly want of sessionID's end lines, by
-// how, once what came first has happened.
-func requireSessionEnds(t *testing.T, lines *eventlinetest.Lines, sessionID, what string, want map[eventline.SessionEndHow]int) {
-	t.Helper()
-	if got := sessionEnds(t, lines, sessionID); !maps.Equal(got, want) {
-		t.Fatalf("%s the Log holds the end lines %v of %s, want %v", what, got, sessionID, want)
-	}
-}
-
 // requireLapsedLines fails the row unless lines holds want lapsed end lines of sessionID, once what
 // came first has happened.
 func requireLapsedLines(t *testing.T, lines *eventlinetest.Lines, sessionID, what string, want int) {
 	t.Helper()
-	if got := sessionEnds(t, lines, sessionID)[eventline.SessionEndLapsed]; got != want {
+	if got := lines.SessionEnds(t, sessionID)[eventline.SessionEndLapsed]; got != want {
 		t.Fatalf("%s the Log holds %d lapsed end lines of %s, want %d", what, got, sessionID, want)
 	}
 }
@@ -1382,10 +1359,10 @@ func TestALapsedSessionsEndLineIsWrittenOnceByTheDeleteThatTakesItsConsumer(t *t
 		rig.deregister(t, lapsing, "")
 		rig.requireNoConsumer(t, lapsing)
 		lapsed := map[eventline.SessionEndHow]int{eventline.SessionEndLapsed: 1}
-		requireSessionEnds(t, lines, lapsing, "once the stop's delete took the consumer", lapsed)
+		lines.RequireSessionEnds(t, lapsing, "once the stop's delete took the consumer", lapsed)
 		rig.deps.consumers.retryFailedDeletes(ctx, rig.deps)
 		rig.sweep.pass(ctx)
-		requireSessionEnds(t, lines, lapsing, "after a retry and a pass", lapsed)
+		lines.RequireSessionEnds(t, lapsing, "after a retry and a pass", lapsed)
 	})
 	t.Run("a lapse another listener's pass took, then a later registration's stop here", func(t *testing.T) {
 		rig, lines := newRig(t)
@@ -1406,17 +1383,17 @@ func TestALapsedSessionsEndLineIsWrittenOnceByTheDeleteThatTakesItsConsumer(t *t
 		rig.requireConsumer(t, lapsing)
 		other.sweep.pass(ctx)
 		rig.requireNoConsumer(t, lapsing)
-		requireSessionEnds(t, lines, lapsing, "once the other listener's pass took the consumer",
+		lines.RequireSessionEnds(t, lapsing, "once the other listener's pass took the consumer",
 			map[eventline.SessionEndHow]int{eventline.SessionEndLapsed: 1})
 		// The session registers again here and stops cleanly before this listener's retry by name.
 		rig.register(t, lapsing)
 		rig.deregister(t, lapsing, "")
 		rig.requireNoConsumer(t, lapsing)
 		ended := map[eventline.SessionEndHow]int{eventline.SessionEndLapsed: 1, eventline.SessionEndCleanStop: 1}
-		requireSessionEnds(t, lines, lapsing, "once the later registration's stop took its consumer", ended)
+		lines.RequireSessionEnds(t, lapsing, "once the later registration's stop took its consumer", ended)
 		rig.deps.consumers.retryFailedDeletes(ctx, rig.deps)
 		rig.sweep.pass(ctx)
-		requireSessionEnds(t, lines, lapsing, "after a retry and a pass", ended)
+		lines.RequireSessionEnds(t, lapsing, "after a retry and a pass", ended)
 	})
 	t.Run("a listener that started after the lapse", func(t *testing.T) {
 		rig, lines := newRig(t)
@@ -1430,9 +1407,9 @@ func TestALapsedSessionsEndLineIsWrittenOnceByTheDeleteThatTakesItsConsumer(t *t
 		started.sweep.pass(ctx)
 		rig.requireNoConsumer(t, lapsing)
 		lapsed := map[eventline.SessionEndHow]int{eventline.SessionEndLapsed: 1}
-		requireSessionEnds(t, lines, lapsing, "once the started listener's pass took the consumer", lapsed)
+		lines.RequireSessionEnds(t, lapsing, "once the started listener's pass took the consumer", lapsed)
 		rig.sweep.pass(ctx)
-		requireSessionEnds(t, lines, lapsing, "after the pass of the listener that heard the lapse", lapsed)
+		lines.RequireSessionEnds(t, lapsing, "after the pass of the listener that heard the lapse", lapsed)
 	})
 	t.Run("passes that run while a stop's accepted delete has no answer yet", func(t *testing.T) {
 		rig, lines := newRig(t)
@@ -1461,7 +1438,7 @@ func TestALapsedSessionsEndLineIsWrittenOnceByTheDeleteThatTakesItsConsumer(t *t
 			t.Fatal("UNKNOWN: no pass ran while the stop's delete held its answer")
 		}
 		rig.requireNoConsumer(t, lapsing)
-		requireSessionEnds(t, lines, lapsing, "once the stop's delete had its answer",
+		lines.RequireSessionEnds(t, lapsing, "once the stop's delete had its answer",
 			map[eventline.SessionEndHow]int{eventline.SessionEndLapsed: 1})
 	})
 	// stoppedRecord stops a session cleanly on rig while its consumer delete fails, so the record's
@@ -1482,14 +1459,14 @@ func TestALapsedSessionsEndLineIsWrittenOnceByTheDeleteThatTakesItsConsumer(t *t
 		consumers.SetDeleteSendFault(nil)
 		rig.requireConsumer(t, stopped)
 		ended := map[eventline.SessionEndHow]int{eventline.SessionEndCleanStop: 1}
-		requireSessionEnds(t, lines, stopped, "once the stop deleted the record", ended)
+		lines.RequireSessionEnds(t, stopped, "once the stop deleted the record", ended)
 		testwait.Until(t, "the other listener's copy to read "+stopped+" gone", func() (session.State, bool) {
 			_, state := other.harness.sessions.Lookup(stopped)
 			return state, state == session.Gone
 		})
 		take(ctx, rig, other)
 		rig.requireNoConsumer(t, stopped)
-		requireSessionEnds(t, lines, stopped, "once a later delete took the consumer", ended)
+		lines.RequireSessionEnds(t, stopped, "once a later delete took the consumer", ended)
 	}
 	t.Run("a stopped record whose consumer another listener's pass takes", func(t *testing.T) {
 		stoppedRecord(t, func(ctx context.Context, _, other *sweepRig) { other.sweep.pass(ctx) })

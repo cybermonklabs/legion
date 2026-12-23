@@ -163,25 +163,6 @@ func TestEveryFreshCallButDeleteTellsOfTheDeleteItsSelectionFinished(t *testing.
 			t.Fatalf("after Delete the hook was told of %v; want none", got)
 		}
 	})
-	t.Run("a delete finished before the hook is set", func(t *testing.T) {
-		t.Parallel()
-		_, consumers, store := freshSessionConsumersOnStream(t)
-		ctx := testwait.Context(t)
-		openFreshDelete(t, consumers, store, session, filters)
-		if _, err := consumers.Info(ctx, session); !errors.Is(err, ErrSessionConsumerNotFound) {
-			t.Fatalf("Info = %v, want %v once the delete was finished", err, ErrSessionConsumerNotFound)
-		}
-		var told toldSessions
-		consumers.SetDeleteFinished(told.finished)
-		if got := told.told(); !slices.Equal(got, []string{session}) {
-			t.Fatalf("once set, the hook was told of %v; want %s once", got, session)
-		}
-		var again toldSessions
-		consumers.SetDeleteFinished(again.finished)
-		if got := again.told(); len(got) != 0 {
-			t.Fatalf("a hook set after that was told of %v; want none", got)
-		}
-	})
 	t.Run("control: a delete that finds the consumer gone", func(t *testing.T) {
 		t.Parallel()
 		owner, consumers, store := freshSessionConsumersOnStream(t)
