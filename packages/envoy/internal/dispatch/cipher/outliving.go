@@ -27,13 +27,20 @@ var unrevokedTokenSQL = func() string {
 // (DISPATCH_AGENT_SECRETS_URL unset) leaves the tables' answer alone. An error means the question
 // cannot be asked, and every caller reads it as such access.
 func Outliving(ctx context.Context, q store.Queryer, client *Client, person string) (bool, error) {
+	return outliving(ctx, ctx, q, client, person, nil)
+}
+
+func outliving(ctx, beforeStart context.Context, q store.Queryer, client *Client, person string, mayStart func() bool) (bool, error) {
 	person = fold.Login(person)
 	var tokens bool
-	if err := q.QueryRow(ctx, unrevokedTokenSQL, person).Scan(&tokens); err != nil {
+	if err := q.QueryRow(beforeStart, unrevokedTokenSQL, person).Scan(&tokens); err != nil {
 		return false, fmt.Errorf("read whether %s holds an unrevoked personal token: %w", person, err)
 	}
 	if tokens || client == nil {
 		return tokens, nil
+	}
+	if mayStart != nil && !mayStart() {
+		return false, context.DeadlineExceeded
 	}
 	access, err := client.PersonAccess(ctx, person)
 	if err != nil {
@@ -42,9 +49,16 @@ func Outliving(ctx context.Context, q store.Queryer, client *Client, person stri
 	return access.Any(), nil
 }
 
-// OutlivingAsk binds the query source for sign-out and the background membership pass.
+// OutlivingAsk binds the query source for sign-out.
 func OutlivingAsk(q store.Queryer, client *Client) auth.OutlivingAsk {
 	return func(ctx context.Context, email string) (bool, error) {
 		return Outliving(ctx, q, client, email)
+	}
+}
+
+// PassOutlivingAsk binds the query source for the membership pass's two budgets.
+func PassOutlivingAsk(q store.Queryer, client *Client) auth.PassOutlivingAsk {
+	return func(ctx, beforeStart context.Context, person string, mayStart func() bool) (bool, error) {
+		return outliving(ctx, beforeStart, q, client, person, mayStart)
 	}
 }

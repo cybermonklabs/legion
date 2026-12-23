@@ -67,6 +67,11 @@ const (
 // nothing, and its answer is no.
 type OutlivingAsk func(ctx context.Context, email string) (bool, error)
 
+// PassOutlivingAsk bounds the personal-token read by the start window and
+// starts the broker call only while mayStart is true. Once started, the call
+// has its own budget under ctx, not the earlier start window.
+type PassOutlivingAsk func(ctx, beforeStart context.Context, email string, mayStart func() bool) (bool, error)
+
 // SignInOutlivingAsk uses the transaction that holds the person's row; acquiring
 // another connection here can stall all sign-ins on a busy pool.
 type SignInOutlivingAsk func(ctx context.Context, tx pgx.Tx, email string) (bool, error)

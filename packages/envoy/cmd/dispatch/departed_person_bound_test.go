@@ -157,7 +157,7 @@ func testHoldBoundWorstSchedule(t *testing.T) {
 	brokerTokenFile := writeFile(t, "pass-broker-account-token", r.broker.UIToken+"\n")
 	pass := identity.MembershipPass{
 		People: people, Membership: membership,
-		Outliving: dispatchcipher.OutlivingAsk(pool, dispatchcipher.New(r.brokerFront.url, brokerTokenFile)),
+		Outliving: dispatchcipher.PassOutlivingAsk(pool, dispatchcipher.New(r.brokerFront.url, brokerTokenFile)),
 	}
 	leases := storetest.Leases(t, pool)
 	const sweepDelay = 29*time.Second + 500*time.Millisecond

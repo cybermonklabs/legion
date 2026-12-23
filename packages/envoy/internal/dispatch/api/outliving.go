@@ -20,6 +20,15 @@ func OutlivingAsk(deps *Deps) auth.OutlivingAsk {
 	return cipher.OutlivingAsk(deps.Store.Pool, deps.AgentSecrets)
 }
 
+// PassOutlivingAsk supplies the same access check for the membership pass,
+// with separate budgets for its token read and broker call.
+func PassOutlivingAsk(deps *Deps) auth.PassOutlivingAsk {
+	if deps.Store == nil || deps.Store.Pool == nil {
+		return nil
+	}
+	return cipher.PassOutlivingAsk(deps.Store.Pool, deps.AgentSecrets)
+}
+
 // SignInOutlivingAsk reads the same access as sign-out using the sign-in transaction.
 func SignInOutlivingAsk(deps *Deps) auth.SignInOutlivingAsk {
 	if deps.Store == nil || deps.Store.Pool == nil {

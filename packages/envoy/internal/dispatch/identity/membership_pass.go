@@ -20,6 +20,11 @@ const (
 	// row to refresh: none this long or more after. A refresh taken just before runs to its own
 	// refreshTimeout, so with the first step's window and an ask's 5 s a pass ends within 50 s.
 	passRefreshWindow = 20 * time.Second
+	// A broker ask started inside the 10-second window has up to five seconds
+	// to finish. The refresh step then has 20 seconds to start work, and the
+	// last refresh has its own 15-second bound.
+	passSignedOutLimit = 15 * time.Second
+	passLimit          = passSignedOutLimit + passRefreshWindow + refreshTimeout
 	// signedOutCheckAge is how long after its last check a signed-out row that keeps its refresh
 	// token is due to be asked about again.
 	signedOutCheckAge = time.Hour
@@ -53,7 +58,7 @@ type MembershipPass struct {
 	// share, so a person's refresh is one flight whoever needs it.
 	Membership *Membership
 	// Outliving asks whether a signed-out person still has access that outlives the browser.
-	Outliving auth.OutlivingAsk
+	Outliving auth.PassOutlivingAsk
 	// Clock reads the moments the two steps' windows are measured from. A nil Clock is
 	// clock.Real().
 	Clock clock.Clock
@@ -88,8 +93,11 @@ func (p MembershipPass) Run(ctx context.Context) PassCounts {
 	if c == nil {
 		c = clock.Real()
 	}
+	began := c.Now()
+	ctx, cancel := c.WithDeadline(ctx, began.Add(passLimit))
+	defer cancel()
 	var counts PassCounts
-	claimed := p.checkSignedOut(ctx, c, &counts)
+	claimed := p.checkSignedOut(ctx, c, began, &counts)
 	claimed += p.confirmDue(ctx, c, &counts)
 	if claimed > 0 {
 		slog.Info("dispatch: membership pass", "confirmed", counts.Confirmed, "held", counts.Held, "kept", counts.Kept, "forgot", counts.Forgot, "could_not_ask", counts.CouldNotAsk)
@@ -98,10 +106,15 @@ func (p MembershipPass) Run(ctx context.Context) PassCounts {
 }
 
 // checkSignedOut is Run's first step, answering how many rows it took.
-func (p MembershipPass) checkSignedOut(ctx context.Context, c clock.Clock, counts *PassCounts) (claimed int) {
-	began := c.Now()
-	for claimed < passRows && c.Now().Sub(began) < passAskWindow && ctx.Err() == nil {
-		email, signedOutAt, signedInAt, ok, err := p.People.ClaimSignedOutHolder(ctx, signedOutCheckAge)
+func (p MembershipPass) checkSignedOut(ctx context.Context, c clock.Clock, began time.Time, counts *PassCounts) (claimed int) {
+	ctx, finish := c.WithDeadline(ctx, began.Add(passSignedOutLimit))
+	defer finish()
+	cutoff := began.Add(passAskWindow)
+	beforeStart, stop := c.WithDeadline(ctx, cutoff)
+	defer stop()
+	mayStart := func() bool { return beforeStart.Err() == nil && c.Now().Before(cutoff) }
+	for claimed < passRows && mayStart() {
+		email, signedOutAt, signedInAt, ok, err := p.People.ClaimSignedOutHolder(beforeStart, signedOutCheckAge)
 		if err != nil {
 			slog.Warn("dispatch: the membership pass could not take a signed-out person to check", "error", err)
 			return claimed
@@ -110,8 +123,11 @@ func (p MembershipPass) checkSignedOut(ctx context.Context, c clock.Clock, count
 			return claimed
 		}
 		claimed++
+		if !mayStart() {
+			return claimed
+		}
 		if p.Outliving != nil {
-			outlives, err := p.Outliving(ctx, email)
+			outlives, err := p.Outliving(ctx, beforeStart, email, mayStart)
 			if err != nil {
 				slog.Warn("dispatch: the membership pass could not ask whether a signed-out person has access that outlives the browser, so their refresh token is kept", "email", email, "error", err)
 				continue
@@ -134,9 +150,12 @@ func (p MembershipPass) checkSignedOut(ctx context.Context, c clock.Clock, count
 
 // confirmDue is Run's second step, answering how many rows it took.
 func (p MembershipPass) confirmDue(ctx context.Context, c clock.Clock, counts *PassCounts) (claimed int) {
-	began := c.Now()
-	for claimed < passRows && c.Now().Sub(began) < passRefreshWindow && ctx.Err() == nil {
-		email, ok, err := p.People.ClaimOverdueConfirmation(ctx, MembershipMaxAge)
+	cutoff := c.Now().Add(passRefreshWindow)
+	beforeStart, stop := c.WithDeadline(ctx, cutoff)
+	defer stop()
+	mayStart := func() bool { return beforeStart.Err() == nil && c.Now().Before(cutoff) }
+	for claimed < passRows && mayStart() {
+		email, ok, err := p.People.ClaimOverdueConfirmation(beforeStart, MembershipMaxAge)
 		if err != nil {
 			slog.Warn("dispatch: the membership pass could not take a person due for confirmation", "error", err)
 			return claimed
@@ -145,7 +164,10 @@ func (p MembershipPass) confirmDue(ctx context.Context, c clock.Clock, counts *P
 			return claimed
 		}
 		claimed++
-		switch _, err := p.Membership.Confirm(ctx, email); {
+		if !mayStart() {
+			return claimed
+		}
+		switch _, err := p.Membership.confirm(ctx, beforeStart, email, mayStart); {
 		case err == nil:
 			counts.Confirmed++
 		case errors.Is(err, ErrEndedHeld):

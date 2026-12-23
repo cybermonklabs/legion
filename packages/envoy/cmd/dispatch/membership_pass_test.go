@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"slices"
@@ -14,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -221,6 +224,69 @@ func TestMembershipPassBoundsEachRun(t *testing.T) {
 	}
 	if took := fake.Now().Sub(start); *end.counts != (identity.PassCounts{CouldNotAsk: 2}) || took > 50*time.Second {
 		t.Errorf("the pass while Google answers nothing: %+v after %s, want 2 it could not ask, within 50 s", *end.counts, took)
+	}
+}
+
+type passTokenReadAtCutoff struct {
+	store.Queryer
+	clock   *clocktest.Fake
+	started bool
+	bounded bool
+}
+
+type passTokenReadRow func(...any) error
+
+func (r passTokenReadRow) Scan(dest ...any) error { return r(dest...) }
+
+func (q *passTokenReadAtCutoff) QueryRow(ctx context.Context, _ string, _ ...any) pgx.Row {
+	return passTokenReadRow(func(dest ...any) error {
+		q.started = true
+		q.clock.Advance(10 * time.Second)
+		q.bounded = errors.Is(ctx.Err(), context.DeadlineExceeded)
+		if !q.bounded {
+			q.clock.Advance(41 * time.Second)
+		}
+		// A database answer may arrive just as its context ends.
+		*dest[0].(*bool) = false
+		return nil
+	})
+}
+
+func TestMembershipPassBoundsThePersonalTokenReadBeforeAskingTheBroker(t *testing.T) {
+	if os.Getenv(storetest.DatabaseURLEnv) == "" {
+		t.Fatal("DISPATCH_TEST_DATABASE_URL is unset")
+	}
+	database := storetest.Open(t)
+	people := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey(membershipPassSigningKey), nil)
+	ctx := t.Context()
+	const person = "ask-cutoff@example.com"
+	if _, err := people.SignInSubject(ctx, person, "account-at-cutoff", "refresh-token", "", "example.com", nil); err != nil {
+		t.Fatal(err)
+	}
+	passExec(t, database.Pool, "make the fresh confirmation signed out", `update people set signed_out_at = clock_timestamp() where email = $1`, person)
+	start := time.Now()
+	fake := clocktest.New(start)
+	var calls atomic.Int32
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer broker.Close()
+	read := &passTokenReadAtCutoff{Queryer: database.Pool, clock: fake}
+	client := dispatchcipher.New(broker.URL, writeFile(t, "pass-account-token", "account-token\n"))
+	pass := identity.MembershipPass{
+		Clock: fake, People: people, Membership: &identity.Membership{People: people},
+		Outliving: dispatchcipher.PassOutlivingAsk(read, client),
+	}
+	pass.Run(ctx)
+	if !read.started || !read.bounded {
+		t.Errorf("the pass's token read started=%t, bounded by the 10s cutoff=%t, want both true", read.started, read.bounded)
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("a personal-token read crossed the cutoff and started %d broker asks, want none", n)
+	}
+	if took := fake.Now().Sub(start); took > 50*time.Second {
+		t.Errorf("the pass took %s after a stalled token read, want at most 50s", took)
 	}
 }
 

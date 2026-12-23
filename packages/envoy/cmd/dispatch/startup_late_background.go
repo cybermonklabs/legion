@@ -80,8 +80,8 @@ func (state *startupState) startLateBackgroundLoops() {
 }
 
 // membershipPass is one run of the membership pass (identity.MembershipPass) over the process's
-// people store, through the membership its requests confirm with and the question its sign-out
-// asks (api.OutlivingAsk, on the API's own database and broker client); nil under every rule but
+// people store, through the membership its requests confirm with and the access
+// question sign-out also asks, bounded for the pass (api.PassOutlivingAsk); nil under every rule but
 // the Google rule, which alone holds people and keeps refresh tokens for them.
 func (state *startupState) membershipPass() func(context.Context) {
 	cookie, ok := state.requestIdentity.(identity.CookieIdentity)
@@ -89,7 +89,7 @@ func (state *startupState) membershipPass() func(context.Context) {
 		return nil
 	}
 	deps := state.appCtx.APIDeps()
-	pass := identity.MembershipPass{People: state.people, Membership: cookie.Membership, Outliving: api.OutlivingAsk(&deps)}
+	pass := identity.MembershipPass{People: state.people, Membership: cookie.Membership, Outliving: api.PassOutlivingAsk(&deps)}
 	return func(ctx context.Context) { pass.Run(ctx) }
 }
 

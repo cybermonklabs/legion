@@ -80,14 +80,33 @@ type Membership struct {
 // age, or MembershipMaxAge after a fresh confirmation. It returns ErrNoIdentity when the sign-in
 // ended and ErrSignInUnavailable when the issuer could not renew a lapsed confirmation.
 func (m *Membership) Confirm(ctx context.Context, email string) (time.Duration, error) {
-	membership, found, err := m.People.Membership(ctx, email)
+	return m.confirm(ctx, ctx, email, nil)
+}
+
+// confirm bounds the initial read and the start of a pass's refresh separately
+// from the refresh itself. A request has no separate start window.
+func (m *Membership) confirm(ctx, beforeStart context.Context, email string, mayStart func() bool) (time.Duration, error) {
+	membership, found, err := m.People.Membership(beforeStart, email)
 	if err != nil {
 		return 0, err
 	}
 	if found && m.fresh(membership) {
 		return MembershipMaxAge - membership.ConfirmedAge, nil
 	}
-	result := <-m.flight(ctx, email)
+	if mayStart != nil && !mayStart() {
+		return 0, context.DeadlineExceeded
+	}
+	flight := m.flight(ctx, email)
+	var result singleflight.Result
+	if mayStart == nil {
+		result = <-flight
+	} else {
+		select {
+		case result = <-flight:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
 	if result.Err != nil {
 		return 0, result.Err
 	}
