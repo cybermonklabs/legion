@@ -36,6 +36,26 @@ The three share one module, which pins their dependency versions, and one image;
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked, and a schema change made outside Dispatch's migrations to a counted table (a child table attached, a column swapped) or to a function the count calls marks nothing either: after either, the operator inserts `('everything', '')` into `backlink_pending`.
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
 
+- `store.Pool` opens only the store's classed transaction type, the only entry point for a request's write transaction.
+  Only named background exceptions may write through raw pgx pools or connections outside the store, each with its reason in `rawWriteExceptions` (`internal/dispatch/api/write_transaction_entry_test.go`).
+
+- The classed transaction type records which statements wrote, using each statement's class.
+  The keyed-write commit mark uses that record and commits in the transaction that wrote, without reading a lock table.
+
+- A serialization failure or deadlock restarts a write's handler only before the attempt made anything durable or sent answer bytes.
+  The handler runs at most three times.
+  Three such conflicting attempts produce `503 WRITE_CONFLICT`.
+  The server can answer it earlier if the request's bound ends first, its rooms do not recover, or the client leaves.
+
+- A failed or unanswered commit fails the document rooms it wrote or flushed and releases their writer slots.
+  A rollback before commit releases live-write slots without failing rooms.
+  Failed rooms are evicted, and their next access reloads durable state.
+  The route layer waits for recovery outside every transaction before another attempt.
+
+- Compaction reads the document in a snapshot and holds no lock while it folds.
+
+- No call outside Postgres runs inside a request's write transaction.
+
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.

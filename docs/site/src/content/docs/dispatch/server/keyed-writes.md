@@ -88,10 +88,22 @@ Each item below names a status and code, then its meaning.
   A repeat whose first answer Dispatch gives no copy of: one larger than the 1 MiB a key keeps, or one that holds a comment or a message that was deleted or a document version name a delete replaced.
   What a caller does with it - what a request that wrote made is read back, and a call that wrote nothing may be sent again under a new key - is `IDEMPOTENCY_ANSWER_NOT_KEPT`'s description in `packages/contracts/src/dispatch-api-constants.ts`.
 
+- `503 WRITE_CONFLICT`, `Retry-After: 1`
+
+  Serialization failures and deadlocks restart a write's handler only before the attempt made anything durable or sent answer bytes.
+  There are at most three server-side runs.
+  Three such conflicting attempts produce `503 WRITE_CONFLICT`.
+  The server can answer it earlier if the request's bound ends first, its rooms do not recover, or the client leaves.
+  That request leaves nothing of its own under its key.
+  A recovery point or commit mark from an earlier holder remains.
+
+  The dashboard and the `dispatch` command retry `503 WRITE_CONFLICT` under the same key after their backoff.
+
 - `409 KEY_IN_FLIGHT`, `Retry-After: 1`
 
   A repeat while the key's first request still runs (its lease renewed every 20 s while it does); nothing ran, and the caller asks again under the same key.
   A repeat once the lease has lapsed, 60 s after the last renewal, takes over a key whose holder died before it committed anything, and runs the request.
+  A repeat that takes over the key makes the old holder's writing transaction roll back.
 
 - `409 KEY_COMMITTED`, no `Retry-After`
 
