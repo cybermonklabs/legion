@@ -20947,7 +20947,7 @@ describe("envoy OMP extension", () => {
     });
 
     test("the journal's first read of the branch draws no line under a reply a person interrupted, after the release rewrote its errorId", async () => {
-      const branch: Record<string, unknown>[] = [];
+      const { append, branch } = messageBranch();
       const { context, fixture } = await bootDirectSession("stop-branch-projection", {
         branch,
         entries: branch,
@@ -20956,13 +20956,7 @@ describe("envoy OMP extension", () => {
       const at = Date.now();
       const appended = { ...INTERRUPTED, timestamp: at };
       await fixture.handlers.get("message_end")?.({ message: structuredClone(appended) }, context);
-      branch.push({
-        type: "message",
-        id: "interrupted",
-        parentId: null,
-        timestamp: new Date(at).toISOString(),
-        message: { ...structuredClone(appended), errorId: ABORT_FLAG },
-      });
+      append({ ...structuredClone(appended), errorId: ABORT_FLAG });
 
       const replay = await controlAnswer({ type: "replay", v: 1 }, "inbox-stop-projection");
       const published = natsState.published.flatMap((each) =>

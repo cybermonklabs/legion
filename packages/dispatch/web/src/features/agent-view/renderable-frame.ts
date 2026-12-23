@@ -125,6 +125,23 @@ const RESULT_FIELDS: FieldReaders = [
   ["view", readAgentStreamToolResultView],
 ];
 
+const TEXT_KEYS = ["text", "type"] as const;
+const CALL_KEYS = ["argsText", "toolCallId", "toolName", "type"] as const;
+const RESULT_KEYS = ["at", "isError", "output", "toolCallId", "toolName"] as const;
+
+function holdsOnly(fields: object, keys: readonly string[], held: number): boolean {
+  return Object.keys(fields).length === keys.length + held;
+}
+
+function picked<K extends string>(
+  fields: Record<string, unknown>,
+  keys: readonly K[]
+): Record<K, unknown> {
+  const copy = {} as Record<K, unknown>;
+  for (const key of keys) copy[key] = fields[key];
+  return copy;
+}
+
 /** How many of the fields `readers` names `fields` holds, or undefined where one of them would
  *  read as something else or is held as undefined, so that a copy would differ. */
 function heldFields(fields: object, readers: FieldReaders): number | undefined {
@@ -150,12 +167,10 @@ function withReadFields<T extends object>(copy: T, fields: object, readers: Fiel
   return copy;
 }
 
-function textPart(
-  fields: Record<string, unknown>,
-  text: string,
-  type: "text" | "reasoning"
-): AgentStreamPart {
-  return Object.keys(fields).length === 2 ? (fields as AgentStreamPart) : { text, type };
+function textPart(fields: Record<string, unknown>): AgentStreamPart {
+  return holdsOnly(fields, TEXT_KEYS, 0)
+    ? (fields as AgentStreamPart)
+    : (picked(fields, TEXT_KEYS) as AgentStreamPart);
 }
 
 function renderablePart(
@@ -165,11 +180,11 @@ function renderablePart(
   if (typeof part !== "object" || part === null) return undefined;
   const fields = part as Record<string, unknown>;
   if (fields.type === "text") {
-    return typeof fields.text === "string" ? textPart(fields, fields.text, "text") : undefined;
+    return typeof fields.text === "string" ? textPart(fields) : undefined;
   }
   if (role !== "assistant") return undefined;
   if (fields.type === "reasoning") {
-    return typeof fields.text === "string" ? textPart(fields, fields.text, "reasoning") : undefined;
+    return typeof fields.text === "string" ? textPart(fields) : undefined;
   }
   if (
     fields.type !== "tool-call" ||
@@ -180,19 +195,8 @@ function renderablePart(
     return undefined;
   }
   const held = heldFields(fields, CALL_FIELDS);
-  if (held !== undefined && Object.keys(fields).length === 4 + held) {
-    return fields as AgentStreamPart;
-  }
-  return withReadFields<AgentStreamPart>(
-    {
-      argsText: fields.argsText,
-      toolCallId: fields.toolCallId,
-      toolName: fields.toolName,
-      type: "tool-call",
-    },
-    fields,
-    CALL_FIELDS
-  );
+  if (held !== undefined && holdsOnly(fields, CALL_KEYS, held)) return fields as AgentStreamPart;
+  return withReadFields(picked(fields, CALL_KEYS) as AgentStreamPart, fields, CALL_FIELDS);
 }
 
 function renderableMessage(value: unknown): AgentStreamMessage | undefined {
@@ -242,20 +246,12 @@ function renderableResult(value: unknown): AgentStreamToolResult | undefined {
     return undefined;
   }
   const held = typeof result.isError === "boolean" ? heldFields(result, RESULT_FIELDS) : undefined;
-  if (held !== undefined && Object.keys(result).length === 5 + held) {
+  if (held !== undefined && holdsOnly(result, RESULT_KEYS, held)) {
     return value as AgentStreamToolResult;
   }
-  return withReadFields<AgentStreamToolResult>(
-    {
-      at: result.at,
-      isError: result.isError === true,
-      output: result.output,
-      toolCallId: result.toolCallId,
-      toolName: result.toolName,
-    },
-    result,
-    RESULT_FIELDS
-  );
+  const copy = picked(result, RESULT_KEYS);
+  copy.isError = result.isError === true;
+  return withReadFields(copy as AgentStreamToolResult, result, RESULT_FIELDS);
 }
 
 /** A frame reading drops nothing from comes back as given, so a frame read again costs no copy and
