@@ -417,7 +417,6 @@ type GoingAction struct {
 	// matched against them.
 	Routes []GoingRoute `json:"routes"`
 	// Relations is every graph relation this action's verbs write, over all its rows, each a
-	// structural edge kind (blockwire.GraphEdgeKinds) or a `block[]` attribute of a typed block
 	// (pmdoc.LinkKinds).
 	Relations []string `json:"relations,omitempty"`
 	// Request is the action's arguments: the tool spec's own schema.
