@@ -1,0 +1,55 @@
+{
+  "properties": {
+    "note": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "segments": {
+      "items": {
+        "$ref": "#/components/schemas/IssueSegmentFigure"
+      },
+      "type": "array"
+    },
+    "stage_stats": {
+      "items": {
+        "$ref": "#/components/schemas/StageStat"
+      },
+      "type": "array"
+    },
+    "stages": {
+      "items": {
+        "$ref": "#/components/schemas/IssueStageFigure"
+      },
+      "type": "array"
+    },
+    "state": {
+      "enum": [
+        "configured",
+        "not_configured",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "type_summaries": {
+      "items": {
+        "$ref": "#/components/schemas/IssueTypeSummary"
+      },
+      "type": "array"
+    },
+    "window": {
+      "$ref": "#/components/schemas/DeliveryWindowView"
+    }
+  },
+  "required": [
+    "state",
+    "note",
+    "window",
+    "segments",
+    "stages",
+    "stage_stats",
+    "type_summaries"
+  ],
+  "type": "object"
+}

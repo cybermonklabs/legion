@@ -157,7 +157,6 @@ func TestAResultEntryMatchesARefByPattern(t *testing.T) {
 	if again, err := decide(p, resultRunToken(branch), resultsSession, nil); err != nil || !sameClaims(again, want) {
 		t.Errorf("Decide(a run naming the session the entry fixes) = %+v, %v; want %+v", again, err, want)
 	}
-	// A request may name the entry's project, which changes nothing, and no other.
 	if named, err := decide(p, resultRunToken(branch), "", []string{project}); err != nil || !sameClaims(named, want) {
 		t.Errorf("Decide(a run naming its entry's project) = %+v, %v; want %+v", named, err, want)
 	}
@@ -184,7 +183,6 @@ func TestAResultTokenWithoutACheckRunIsRefused(t *testing.T) {
 		{name: "a check run of zero", claim: "check_run_id", value: "0"},
 		{name: "a check run that is no number", claim: "check_run_id", value: "9a"},
 		{name: "a check run as a JSON number", claim: "check_run_id", value: float64(9)},
-		// Nineteen digits, and past the largest int64: Dispatch reads the number as a bigint.
 		{name: "a check run past a signed 64-bit integer", claim: "check_run_id", value: "9999999999999999999"},
 		{name: "no commit", claim: "sha"},
 		{name: "a short commit", claim: "sha", value: commitSHA[:7]},
@@ -342,8 +340,6 @@ func TestNewRefusesAResultEntryItCannotServe(t *testing.T) {
 			}
 		})
 	}
-	// A session name two entries fix is refused where the registry composes the listings, as it
-	// is for every other entry of this provider (build).
 	exact := github.WorkflowEntry{Repository: repository, Workflow: workflow, Ref: ref, Project: project, Person: person, Session: resultsSession}
 	p, err := github.New(github.Config{Workflows: []github.WorkflowEntry{exact}, Results: []github.ResultEntry{resultEntry(resultsPattern)}})
 	if err != nil {

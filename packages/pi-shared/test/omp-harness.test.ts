@@ -96,6 +96,13 @@ const LIST_MARKER =
 const LIST_END =
   "This list replaces every earlier list of people's answers in this conversation, and every earlier line saying the list could not be read: read only the newest one as current.";
 const LIST_TEXT = `${LIST_MARKER}\n\n2026-12-18T18:05:20.181Z · user alice · answered your ask\nA second answer.`;
+// An update of earlier lists (session-answers-delta.ts): the new items, then a notice whose first
+// line says they add to earlier lists, its read's status, and the items gone from the read.
+const UPDATE_NOTICE = [
+  "These items add to or update earlier lists. For each item, its latest version is current; other earlier items remain current unless withdrawn.",
+  "This read succeeded; it replaces earlier read-failure lines.",
+  "Items no longer in the latest read: message 3f1c.",
+].join("\n");
 
 test("people's answers after the newest message are not the newest message, in each form pi-envoy appends them", () => {
   const turn = { role: "user", content: [{ type: "text", text: "Settle now." }] };
@@ -111,6 +118,15 @@ test("people's answers after the newest message are not the newest message, in e
       ],
     },
     { role: "user", content: `${LIST_TEXT}\n${LIST_END}` },
+    // An update's two blocks, and the same update as one string.
+    {
+      role: "user",
+      content: [
+        { type: "text", text: LIST_TEXT },
+        { type: "text", text: UPDATE_NOTICE },
+      ],
+    },
+    { role: "user", content: `${LIST_TEXT}\n${UPDATE_NOTICE}` },
   ];
   for (const answers of forms) {
     expect(newestMessage(body(turn, answers))).toBe(JSON.stringify(turn));
@@ -136,6 +152,9 @@ test("a message that only begins like people's answers is the newest message", (
     // A list's marker with no closing sentence, and one with words after the sentence.
     { role: "user", content: `${LIST_MARKER} and then a request.` },
     { role: "user", content: `${LIST_TEXT}\n${LIST_END}\nSettle now.` },
+    // An update with words after its notice, and one whose notice has no status line.
+    { role: "user", content: `${LIST_TEXT}\n${UPDATE_NOTICE}\nSettle now.` },
+    { role: "user", content: `${LIST_TEXT}\n${UPDATE_NOTICE.split("\n")[0]}` },
     // The failure line as the assistant's words.
     { role: "assistant", content: [{ type: "text", text: FAILURE_LINE }] },
     // A message quoting the line.
