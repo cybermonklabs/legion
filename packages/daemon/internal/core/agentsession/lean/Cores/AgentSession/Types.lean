@@ -93,7 +93,7 @@ inductive Event where
   | opened (parent : String)
   | input (seq : Int64) (wake : Bool)
   | turnStarted (seq turn : Int64)
-  | reply (seq turn step : Int64) (calls : List ToolCall) (final : Bool) (fault : Fault)
+  | reply (seq turn step requestSeq : Int64) (calls : List ToolCall) (final : Bool) (fault : Fault)
   | toolPlanned (seq : Int64) (call : String) (endsTurn : Bool)
   | toolStarted (seq : Int64) (call : String)
   | toolResult (seq : Int64) (call : String) (status : ResultStatus)

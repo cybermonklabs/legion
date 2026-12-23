@@ -59,9 +59,10 @@ func (s *session) translate(ev event.Event) (core.Event, error) {
 			if !ok {
 				return nil, nil
 			}
-			return core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), Fault: fault}, nil
+			return core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), Fault: fault, RequestSeq: r.RequestSeq}, nil
 		}
-		return core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), Calls: s.replyToolCalls(r.Items), Final: true}, nil
+		return core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), Calls: s.replyToolCalls(r.Items), Final: true,
+			RequestSeq: r.RequestSeq}, nil
 	case event.KindToolPlanned:
 		b, err := event.Decode[event.ToolPlanned](ev.Body)
 		if err != nil {

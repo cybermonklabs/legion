@@ -336,7 +336,7 @@ def step (s : State) (e : Event) : State × List Effect :=
     | .opened p => ({ s with parent := p }, [])
     | .input q wake => seqOfFresh s q (input · q wake)
     | .turnStarted q t => seqOfFresh s q (turnStarted · t)
-    | .reply q t k calls final fault => seqOfFresh s q (reply · q t k calls final fault)
+    | .reply q t k _ calls final fault => seqOfFresh s q (reply · q t k calls final fault)
     | .toolPlanned q id ends => seqOfFresh s q (toolPlanned · id ends)
     | .toolStarted q id => (toolStarted (advance s q) id q, [])
     | .toolResult q id _ => toolResult (advance s q) id q

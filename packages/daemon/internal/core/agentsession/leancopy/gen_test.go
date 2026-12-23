@@ -97,6 +97,9 @@ type gen struct {
 	owed    []agentsession.Effect
 	events  []agentsession.Event
 	logged  []bool
+	// asked is the newest seq when Step asked for each model call; its request holds that much at
+	// least, and whatever the driver fed before it built the request.
+	asked map[agentsession.CallModel]int64
 }
 
 // isLogEvent says that an event of e's type stands for a log record, as a replay feeds it; the
@@ -145,6 +148,12 @@ func (g *gen) feed(e agentsession.Event, logged bool) {
 	next, effects := agentsession.Step(g.s, e)
 	g.s = next
 	for _, effect := range effects {
+		if call, ok := effect.(agentsession.CallModel); ok {
+			if g.asked == nil {
+				g.asked = map[agentsession.CallModel]int64{}
+			}
+			g.asked[call] = g.seq
+		}
 		if g.valid && synchronous(effect) {
 			switch g.src.intn(12) {
 			case 0, 1:
@@ -263,7 +272,8 @@ func (g *gen) answer(e agentsession.Effect) {
 			// model_reply for it.
 			return
 		}
-		r := agentsession.Reply{Seq: g.nextSeq(), Turn: e.Turn, Step: e.Step}
+		from, seq := g.asked[e], g.nextSeq()
+		r := agentsession.Reply{Seq: seq, Turn: e.Turn, Step: e.Step, RequestSeq: from + int64(g.src.intn(int(seq-from)))}
 		switch g.src.intn(8) {
 		case 0:
 			r.Fault = agentsession.FaultCostLimit + agentsession.Fault(g.src.intn(int(agentsession.FaultRefusedLoop-agentsession.FaultCostLimit)+1))
@@ -364,7 +374,7 @@ func (g *gen) junk() {
 	case 3:
 		g.add(agentsession.TurnStarted{Seq: seq, Turn: g.s.Turn + int64(g.src.intn(3)) - 1})
 	case 4:
-		g.add(agentsession.Reply{Seq: seq, Turn: g.s.Turn, Step: g.s.Step, Final: true})
+		g.add(agentsession.Reply{Seq: seq, Turn: g.s.Turn, Step: g.s.Step, RequestSeq: int64(g.src.intn(int(seq) + 1)), Final: true})
 	case 5:
 		g.add(agentsession.CancelApplied{Seq: seq, Turn: g.s.Turn, Code: g.turnCode()})
 	case 6:

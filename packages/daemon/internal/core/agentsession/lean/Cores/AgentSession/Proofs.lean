@@ -310,7 +310,7 @@ private theorem step_mem (s : State) (e : Event) (x : Effect) (hx : x ∈ (step 
       split at hx
       · exact Or.inl (turnStarted_benign _ _ x hx)
       · simp at hx
-    | reply q t k calls final fault =>
+    | reply q t k _ calls final fault =>
       simp only [seqOfFresh] at hx
       split at hx
       · exact Or.inl (reply_benign _ _ _ _ _ _ _ x hx)
@@ -454,12 +454,12 @@ theorem checkpointKeepsPairs : CheckpointKeepsPairs step := by
     · simp only [Effect.compact.injEq] at h
       obtain ⟨-, rfl⟩ := h
       exact ⟨h1, h2, (validBoundary_iff _ _).mp h3⟩
-  · intro s q t k cs f u id p h
+  · intro s q t k r cs f u id p h
     by_cases hl : s.lost = true
     · simp [step, hl] at h
     · have hl' : s.lost = false := by simpa using hl
       by_cases hq : s.seq < q
-      · have hs : step s (.reply q t k cs f u) = reply { s with seq := q } q t k cs f u := by
+      · have hs : step s (.reply q t k r cs f u) = reply { s with seq := q } q t k cs f u := by
           simp [step, hl', seqOfFresh, hq]
         rw [hs] at h ⊢
         exact reply_planned _ _ _ _ _ _ _ _ _ h
@@ -702,7 +702,7 @@ private theorem step_keeps (s : State) (e : Event) (hc : e.isCheckpoint = false)
         · split <;> exact keeps_of_eq (by simp)
         · exact keeps_refl _
       · exact keeps_refl _
-    | reply q t k calls final fault =>
+    | reply q t k _ calls final fault =>
       simp only [seqOfFresh, reply, endTurn, callModel]
       split
       · split
@@ -973,7 +973,7 @@ theorem cancelKillsRunning : CancelKillsRunning step := by
           · split <;> exact Or.inl (by simpa using hc)
           · exact Or.inl hc
         · exact Or.inl hc
-      | reply q t k calls final fault =>
+      | reply q t k _ calls final fault =>
         simp only [seqOfFresh, reply, endTurn, callModel]
         split
         · split
@@ -1476,7 +1476,7 @@ theorem noLostInput : NoLostInput step := by
     | turnStarted q t =>
       simpa [admits, listsAt] using
         (pending_seqOfFresh s q _ fun s' => pending_turnStarted s' t).symm
-    | reply q t k cs f u =>
+    | reply q t k _ cs f u =>
       simpa [admits, listsAt] using
         (pending_seqOfFresh s q _ fun s' => pending_reply s' q t k cs f u).symm
     | toolPlanned q id ends =>

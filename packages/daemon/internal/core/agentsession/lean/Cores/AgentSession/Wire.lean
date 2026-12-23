@@ -148,8 +148,8 @@ instance : Wire Event where
     | .opened p => tag 0 <| Wire.put p rest
     | .input q w => tag 1 <| Wire.put q <| Wire.put w rest
     | .turnStarted q t => tag 2 <| Wire.put q <| Wire.put t rest
-    | .reply q t k c f u => tag 3 <| Wire.put q <| Wire.put t <| Wire.put k <| Wire.put c <|
-        Wire.put f <| Wire.put u rest
+    | .reply q t k r c f u => tag 3 <| Wire.put q <| Wire.put t <| Wire.put k <| Wire.put r <|
+        Wire.put c <| Wire.put f <| Wire.put u rest
     | .toolPlanned q c e => tag 4 <| Wire.put q <| Wire.put c <| Wire.put e rest
     | .toolStarted q c => tag 5 <| Wire.put q <| Wire.put c rest
     | .toolResult q c st => tag 6 <| Wire.put q <| Wire.put c <| Wire.put st rest
@@ -182,10 +182,11 @@ instance : Wire Event where
         let (q, bs) ← Wire.get bs
         let (t, bs) ← Wire.get bs
         let (k, bs) ← Wire.get bs
+        let (r, bs) ← Wire.get bs
         let (c, bs) ← Wire.get bs
         let (f, bs) ← Wire.get bs
         let (u, bs) ← Wire.get bs
-        pure (.reply q t k c f u, bs)
+        pure (.reply q t k r c f u, bs)
       else if i = 4 then do
         let (q, bs) ← Wire.get bs
         let (c, bs) ← Wire.get bs
@@ -378,8 +379,8 @@ instance : Mark Event where
     | .opened a => .opened (Mark.mark (p + 1) a)
     | .input q w => .input (Mark.mark (p + 1) q) (Mark.mark (p + 2) w)
     | .turnStarted q t => .turnStarted (Mark.mark (p + 1) q) (Mark.mark (p + 2) t)
-    | .reply q t k c f u => .reply (Mark.mark (p + 1) q) (Mark.mark (p + 2) t) (Mark.mark (p + 3) k)
-        (Mark.mark (p + 4) c) (Mark.mark (p + 5) f) (Mark.mark (p + 6) u)
+    | .reply q t k r c f u => .reply (Mark.mark (p + 1) q) (Mark.mark (p + 2) t) (Mark.mark (p + 3) k)
+        (Mark.mark (p + 4) r) (Mark.mark (p + 5) c) (Mark.mark (p + 6) f) (Mark.mark (p + 7) u)
     | .toolPlanned q c e =>
       .toolPlanned (Mark.mark (p + 1) q) (Mark.mark (p + 2) c) (Mark.mark (p + 3) e)
     | .toolStarted q c => .toolStarted (Mark.mark (p + 1) q) (Mark.mark (p + 2) c)

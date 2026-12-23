@@ -242,11 +242,12 @@ type TurnStarted struct{ Seq, Turn int64 }
 
 // Reply is a committed model_reply of step Step of turn Turn. A reply with calls asks for them; a
 // reply with none ends the turn if Final, and asks for the next step if not (a paused turn).
+// RequestSeq is the highest seq its request held (the model_reply's request_seq).
 type Reply struct {
-	Seq, Turn, Step int64
-	Calls           []ToolCall
-	Final           bool
-	Fault           Fault
+	Seq, Turn, Step, RequestSeq int64
+	Calls                       []ToolCall
+	Final                       bool
+	Fault                       Fault
 }
 
 // ToolPlanned is a committed tool_planned; EndsTurn marks a call whose result ends the turn.
