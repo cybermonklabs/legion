@@ -63,16 +63,6 @@ const idleRigStoppedTopic = "notifications.team.idlerig-stopped"
 
 const idleRigSender = "idle-rig-sender"
 
-// TestIdleReleaseAndWake is INFRA-945's A3 acceptance rig: the Go daemon on a real Postgres, a
-// real nats-server, a real Envoy listener and the Sandbox runtime on a fake Kubernetes API that
-// starts a real `legion launcher` for each pod it reports Ready, whose role processes are
-// scripted stand-ins for Oh My Pi that register, claim their role and record each message they
-// get. idle_rig_test.go says where each part comes from.
-//
-// Every pod of the rig is launched and made quiet, and one pass of the daemon's own idle tick
-// releases them all: each live claim suspended with the source `released`, and the pod, its disk
-// and its Sandbox deleted. Each of the five wake sources resumes its own pod, and the role
-// receives its wake's task once. The restart uses the same listener and a pod still released.
 func TestIdleReleaseAndWake(t *testing.T) {
 	t.Parallel()
 	rig := newIdleWakeRigWith(t, idleRigOptions{parallelStarts: true, outboxSweep: idleRigTick}, nil,
@@ -1193,18 +1183,6 @@ func (r *idleWakeRig) startArchitect(issue idleRigIssue) idleRigIssue {
 
 const idleRigWaitsOnAnother = "waits-on-another"
 
-// R9 of dispatch://INFRA-2746, on the acceptance rig of INFRA-945 (idle_rig_test.go says where
-// each part comes from). The rig's real idle release of the issue arms its open phase's backstop
-// through armBackstops, and the row's armed_at is the moment of that release, within a second of
-// the release record. The issue is then recorded as waiting on another issue, its slot given back
-// for an unfinished Dispatch blocker (record.Issue.ReleasedForWaitAt), and its backstop brought
-// due: the daemon's own wake tick (fireDueBackstops) wakes nothing, pass after pass, and leaves the
-// row unfired, since a waiting issue's backstop wakes its pod only workflow.WaitSilenceBound after
-// the release armed it. With the arm time moved more than a day back, the next tick wakes the pod,
-// and the woken role's task names the backstop.
-//
-// INFRA-2753 is the case: its released pod was woken by the backstop seven times in a night while
-// it waited on LINUX-1478.
 func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsNotWokenByItsBackstopUnderADay(t *testing.T) {
 	t.Parallel()
 	rig := newIdleWakeRig(t, nil, idleRigWaitsOnAnother)

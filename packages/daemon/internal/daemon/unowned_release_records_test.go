@@ -92,16 +92,6 @@ func (r *idleRig) startQueuedAt(t *testing.T, row int64, role claim.Role) {
 	}
 }
 
-// INFRA-1341 R6 and R9: what the release of a pod no role can use leaves behind for a deployment
-// to read — the record of the release, the mark the teardown reads, the line that ends the
-// release and the line its pass writes — and, as much, what none of them says.
-//
-// Every reading here is of a release that suspended no role, which is the whole of this rule:
-// the record names no role, the mark names the rule rather than a role, and both lines say that
-// the pod went with nobody in it. The idle release's own two lines say the opposite — the roles
-// resume in the same sessions, the roles go on in the same pod — and an operator reading one of
-// them over this release would wait for sessions that are failed, retired or suspended, and for a
-// pod that is gone.
 func TestAReleaseOfAnIssueWithNoLiveClaimRecordsItself(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

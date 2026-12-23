@@ -29,8 +29,6 @@ func (s launchGatedStore) CheckLaunch(ctx context.Context, c supervise.Claim) er
 	return s.Store.CheckLaunch(ctx, c)
 }
 
-// AdmitClaim refuses a claim that is spawned, resumed or retried while the release holds, before
-// the store binds it to its tree's epoch, so a refused start writes nothing (supervise's revive).
 func (s launchGatedStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
 	if s.release.held() {
 		return supervise.Claim{}, fmt.Errorf("admit %s: %w", c.Token, errProjectReleased)

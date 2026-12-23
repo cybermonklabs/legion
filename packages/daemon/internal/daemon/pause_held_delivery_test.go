@@ -17,14 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A merge forward's message the pause held for a role released before the pause wakes that role
-// after the resume with the pause's held wake, which pairs with no release (decision 15 of
-// dispatch://INFRA-3759, store.Store.TakePodWake). The pause did not stop the role, since it was
-// already released, so no stop says the wake is the pause's (store.StoppingPauseTx answers 0) and
-// the project is no longer paused when the row runs: the row's mark (record.OutboxRow.HeldByPause),
-// which deliverHeld passes to wakeForDelivery, is the one thing that does. Without it the wake
-// pairs with the release from before the pause, and the release records count the pause's wait as
-// that release's. deliverHeld is the delivery a merge-queue removal shares, so this holds for both.
 func TestAHeldMergeForwardMessageWakesARoleReleasedBeforeThePauseWithThatPause(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.Gates.Design = config.DesignGateOff.Steps() })

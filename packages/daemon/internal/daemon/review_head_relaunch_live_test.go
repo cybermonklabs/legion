@@ -1,34 +1,5 @@
 //go:build e2e
 
-// The live proof's driver for the reviewer's launch head (check c53-review-workspace's daemon arm):
-// when the head the daemon records for an issue's pull request moves between two review rounds,
-// the whole daemon starts the reviewer's process again, on its session, at the new head before it
-// sends the reviewer its task, and that task names the new head (`Recorded review head: <sha>.`,
-// reviewround.LaunchHeadLabel, which supervise's Delivery.message writes) just before its two
-// closing sentences; a send to the reviewer at the head its process was launched at starts
-// nothing. scripts/e2e/review-head-relaunch.sh builds this driver with `-tags e2e` and owns the
-// nats-server and the PostgreSQL it runs against.
-//
-// The rig is the review range proof's (reviewRangeLive, review_range_live_test.go), over the
-// handoff records proof's (startOnDispatch, handoff_records_live_test.go): the real Dispatch
-// server of the checkout, the whole daemon booted with dispatch_url at it, each handoff written
-// with the real `dispatch` CLI as the session its claim registered, each phase completed through
-// POST /legion/v1/handoff/complete, the review App's review, the implementer's push and GitHub's
-// synchronize published as Envoy relays them, and each claim driven over the daemon's worker
-// stream as its pane's shim drives it (handoffClaimant), the task it is prompted with read as the
-// shim reads it. GitHub's REST API is reviewRangeGitHub, which answers each pull request at the
-// head the step last set, on a base tip of its own.
-//
-// Each launch is the package's fake runtime's, which records the spec the daemon handed it: the
-// reviewer's launch head is that spec's ReviewHead, which the tmux runtime hands its pane as
-// LEGION_REVIEW_HEAD (the daemon's reviewerEnvironment) and the Sandbox runtime its pod
-// (podkind.go), and which the claims record keeps as review_launch_head beside the generation of
-// that launch (supervise.Claim.ReviewLaunchHead, ReviewLaunchGeneration). The process of a
-// generation is the shim the driver dials with that launch's boot token: a task that reaches a
-// shim reached that launch's process and no other. shared_review_live_test.go and
-// runtime/tmux/shared_review_live_test.go are the arms that start a real reviewer at a spec's head
-// and run its ordinary writable review of that recorded commit; this arm is the daemon's decision
-// to start it again and where it sends the task.
 package daemon
 
 import (
@@ -51,9 +22,6 @@ type reviewHeadRelaunchLive struct {
 	moved, held *reviewRangeIssue
 }
 
-// TestReviewHeadRelaunchLive drives the proof's four checks against one booted daemon and one
-// Dispatch.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestReviewHeadRelaunchLive(t *testing.T) {
 	fixtureenv.Live(t)

@@ -2,22 +2,16 @@ package record
 
 import "testing"
 
-// OwnsUnder is the one rule of which issues an architect moves into or out of the workflow: the
-// API's rerun_child takes it, and so does the engine's exception for the owning architect's status
-// on a child (workflow's sessionStatusWrite). The root's architect owns every issue of its tree. A
-// sub-architect owns only the issues under its own issue through their recorded parents, and not
-// its own issue, which an architect above it moves. A chain that leaves the tree, or loops back on
-// itself, ends at the root (Ancestors), so only the root's architect owns an issue on such a chain.
 func TestOwnsUnderIsTheRuleOfTheArchitectsChildOperations(t *testing.T) {
 	const (
 		root            = "LEGION-1"
 		child           = "LEGION-2"
-		grandchild      = "LEGION-3" // under child
-		greatGrandchild = "LEGION-4" // under grandchild
+		grandchild      = "LEGION-3"
+		greatGrandchild = "LEGION-4"
 		sibling         = "LEGION-5"
-		nephew          = "LEGION-6" // under sibling
-		strayed         = "LEGION-7" // its parent is no issue of the tree
-		looped          = "LEGION-8" // its parent's parent is itself
+		nephew          = "LEGION-6"
+		strayed         = "LEGION-7"
+		looped          = "LEGION-8"
 		loop            = "LEGION-9"
 	)
 	member := func(key, parent string) Issue {

@@ -446,11 +446,6 @@ func (b *livenessBoard) decide(project string, returned, starting, holding, wait
 	return &decision
 }
 
-// An edit that changes no rank input, a title, of an issue the decision read leaves the decision
-// current, and an answer to a read under way when such an edit comes stands, so edits that come
-// faster than Dispatch answers stop no start. Here Dispatch answers each read 20 s late, a waiting
-// root's title changes every 5 s, and a holder finishes each minute: each free slot takes the next
-// root within the bound.
 func TestAdmissionStartsWaitingRootsWhileUnrelatedEditsOutpaceDispatchsAnswers(t *testing.T) {
 	t.Parallel()
 	const latency = 20 * time.Second
@@ -474,10 +469,6 @@ func TestAdmissionStartsWaitingRootsWhileUnrelatedEditsOutpaceDispatchsAnswers(t
 	}
 }
 
-// Admission's own starts leave its decision current: a start adds a holder and takes an entry out of
-// the line, and neither changes the order of the roots that still wait. Here Dispatch answers the
-// first reads and then stops answering, and a holder finishes each minute: each free slot takes the
-// next root of the decision admission holds, in that decision's order, with no further read.
 func TestAdmissionRefillsFreedSlotsFromItsDecisionWhenDispatchStopsAnswering(t *testing.T) {
 	t.Parallel()
 	const latency = 5 * time.Second
@@ -501,11 +492,6 @@ func TestAdmissionRefillsFreedSlotsFromItsDecisionWhenDispatchStopsAnswering(t *
 	}
 }
 
-// Only a root the last decision does not rank waits for Dispatch: a root that arrives once Dispatch
-// has stopped answering has no place in that decision and waits for a read that never comes, while
-// the roots the decision ranks start as slots come free, though the new root ranks above them.
-// Where Dispatch serves no delivery-rank route, the line takes the order before the reader release
-// instead (record.LineBeforeRank) and starts the new root first.
 func TestARootTheDecisionDoesNotCoverWaitsForDispatch(t *testing.T) {
 	t.Parallel()
 	for _, noRoute := range []bool{false, true} {
@@ -551,14 +537,6 @@ func TestARootTheDecisionDoesNotCoverWaitsForDispatch(t *testing.T) {
 	}
 }
 
-// A rank read whose reader the machine holds back once Dispatch has taken the read, before the
-// reader waits for the answer, is answered when the rig's clock reaches the answer's moment. The
-// rig moves its clock while the stand-in Dispatch says the reader waits on an answer the clock has
-// not reached (livenessBoard.holding), so that answer must be armed on the clock by then: one armed
-// later, after the rig moved the clock past its moment, leaves the reader waiting on it while the
-// board says the reader is free, and the rig waiting for ever for a wake the reader cannot take.
-// Here the reader is held back at each read until the board no longer says it waits, and two roots
-// arrive at a cap of one: the first starts once a read is answered.
 func TestARankReadTheMachineHoldsBackIsAnsweredAtItsMoment(t *testing.T) {
 	t.Parallel()
 	const latency = 5 * time.Second
@@ -577,13 +555,6 @@ func TestARankReadTheMachineHoldsBackIsAnsweredAtItsMoment(t *testing.T) {
 	}
 }
 
-// Seeded runs of edits of waiting and started roots that change no rank input, starts, finishes
-// that return a slot, new roots, moves of a waiting root's rank, and Dispatch answering each read
-// up to a seed's longest latency late, or, from a step on, never, in an order and at moments each
-// seed draws. Each run keeps the rig's rule (livenessRig.check). Once Dispatch has stopped
-// answering, a run makes no new root, which would wait for a read that never comes
-// (TestARootTheDecisionDoesNotCoverWaitsForDispatch), and Dispatch stops only a bound after the
-// last new root, which an answer has ranked by then.
 func TestAdmissionKeepsItsRuleThroughSeededEvents(t *testing.T) {
 	t.Parallel()
 	for seed := uint64(1); seed <= 8; seed++ {
@@ -655,11 +626,6 @@ func runSeededAdmission(t *testing.T, seed uint64, steps int) {
 	}
 }
 
-// A stream of rank moves faster than Dispatch answers never empties the line: an answer read
-// before a move is kept as the last decision with a fresh read due, and admission starts from it,
-// while each move reorders the line at the next answer. Here Dispatch answers each read 30 s late,
-// a waiting root moves rank every 2 to 6 s, and a holder finishes and a new root arrives about
-// every half minute.
 func TestAdmissionStartsWhileRankMovesOutpaceDispatchsAnswers(t *testing.T) {
 	t.Parallel()
 	for seed := uint64(1); seed <= 4; seed++ {

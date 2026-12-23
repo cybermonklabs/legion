@@ -156,9 +156,6 @@ func composedHTTP(t *testing.T, r *personHandoverRig, name, method, path string,
 	return answer
 }
 
-// TestComposedWorkflowsCaptureWriter is compiled in the requested producer's archive with this
-// file alone overlaid. It refuses every form that producer could not write.
-//
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it writes Dispatch's and the daemon's logs, its captures and its database dumps into the one directory LEGION_E2E_COMPOSED_EVIDENCE names, which a proof beside it would share.
 func TestComposedWorkflowsCaptureWriter(t *testing.T) {
 	producer := os.Getenv("LEGION_E2E_COMPOSED_WRITER")

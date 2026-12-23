@@ -10,6 +10,9 @@ import whose path is computed, unless it is inside a callback that Playwright ru
 holds the directory's contents, not every file the action read: an edit to a module none of the
 group's files import runs the action again, which writes the same directory, and the test's key
 stays as it was.
+
+With stack "none", the roots are web unit tests and their preloads. The action also walks
+workspace package exports and copies the files listed in web/test-reads.bzl for each module.
 """
 
 def _e2e_import_closure_impl(ctx):
@@ -37,11 +40,15 @@ def _e2e_import_closure_impl(ctx):
         "reads": reads,
         "specs": specs,
         "stack": ctx.attr.stack,
+        "roots": ctx.attr.roots,
+        "workspaces": ctx.attr.workspaces,
+        "unit_reads": ctx.attr.unit_reads,
+        "dynamic_readers": ctx.attr.dynamic_readers,
     }))
     ctx.actions.run(
         executable = ctx.file._bun,
         arguments = [ctx.file._generator.path, request.path],
-        inputs = depset([request, ctx.file._generator, ctx.file._typescript] + files.values()),
+        inputs = depset([request, ctx.file._generator, ctx.file._typescript, ctx.file._unit_reads] + files.values()),
         outputs = [out],
         env = {
             "BROWSER_IMPORT_TYPESCRIPT": ctx.file._typescript.path,
@@ -64,8 +71,12 @@ e2e_import_closure = rule(
             allow_files = True,
             doc = "Each file or target a module reads by path (e2e/browser-reads.bzl), and the modules that read it, from the directory, separated by spaces.",
         ),
+        "roots": attr.string_list(doc = "Web unit preloads, as paths from the package or workspace module specifiers."),
+        "workspaces": attr.string_dict(doc = "Unit-mode workspace package names and their directories from the root."),
+        "unit_reads": attr.string_list_dict(doc = "Unit-mode readers and their paths relative to the package. A trailing slash declares a directory."),
+        "dynamic_readers": attr.string_list(doc = "Unit-mode readers whose computed paths are accounted for in their declaration or at their caller."),
         "specs": attr.label_list(
-            allow_files = [".ts"],
+            allow_files = [".ts", ".tsx"],
             mandatory = True,
             doc = "The group's specs, files under the directory.",
         ),
@@ -77,6 +88,7 @@ e2e_import_closure = rule(
         "stack": attr.string(
             mandatory = True,
             values = [
+                "none",
                 "real",
                 "stub",
             ],
@@ -95,6 +107,10 @@ e2e_import_closure = rule(
             default = "//bazel/bun:typescript",
             allow_single_file = True,
             cfg = "exec",
+        ),
+        "_unit_reads": attr.label(
+            default = "//packages/dispatch:e2e/web-unit-reads.ts",
+            allow_single_file = True,
         ),
     },
     doc = "A browser spec group's import closure and the files it reads, copied into one directory.",

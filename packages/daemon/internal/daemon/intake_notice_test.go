@@ -15,12 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// Each give-up counts itself in the project's intake-gave-up notice (record.Postgres.RecordUndecodable
-// here), and the outbox executor publishes that row as it publishes every controller notice: on the
-// role topic of the daemon's own project's controller, once the registered controller session
-// holds that role live, under the row's own key, with the count of the give-ups it took and the
-// id, consumer and subject of each. The two give-ups come from two of the project's consumers, so
-// the row they join is the project's, not one consumer's.
 func TestTheIntakeGaveUpNoticeReachesTheControllersRoleTopic(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

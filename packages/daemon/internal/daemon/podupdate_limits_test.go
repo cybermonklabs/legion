@@ -147,14 +147,6 @@ func (r *fleetRig) recordAsServed(rounds api.PodUpdateRounds) string {
 	return string(served)
 }
 
-// The cap on open rounds is a cap on how much of the fleet is held waiting at once: an issue in a
-// round has every worker of it told to do the steps of its update message (supervise.UpdateTask)
-// and start nothing new, so a fleet-wide drift with no cap stops every worker of every issue at
-// the first sweep. Under the cap the issues that fit go first — in the order of their keys, which
-// is the order the sweep walks them in, and which is a fleet's keys as strings rather than as
-// numbers — and an issue waits until one of them has finished and freed its slot. Nothing is lost
-// by waiting: every pod of the fleet is replaced in the end, each after its own workers have
-// pushed.
 func TestPodUpdateMaxOpenRounds(t *testing.T) {
 	t.Parallel()
 	keys := []string{"LEGION-2", "LEGION-10", "LEGION-1000", "LEGION-30", "LEGION-4"}
@@ -191,12 +183,6 @@ func TestPodUpdateMaxOpenRounds(t *testing.T) {
 	rig.replacedOnce(keys...)
 }
 
-// The slots are counted from the claims, so a daemon that boots into a fleet already in rounds
-// counts the rounds it finds rather than the ones it opened itself. Counted from its own memory
-// — which a boot empties — it would read the whole project as idle and open the cap again over
-// a fleet that is already at it, which is the one thing the cap is there to stop. And a round it
-// did not open is still none of its business to end: a worker told to do the steps of its update
-// message (supervise.UpdateTask) is waited for, boot or no boot.
 func TestPodUpdateMaxOpenRoundsRestart(t *testing.T) {
 	t.Parallel()
 	keys := []string{"LEGION-1", "LEGION-2", "LEGION-3", "LEGION-4"}
@@ -232,12 +218,6 @@ func TestPodUpdateMaxOpenRoundsRestart(t *testing.T) {
 	next.sweepUntilRounds("the second was replaced, which leaves fewer than two", "LEGION-3", "LEGION-4")
 }
 
-// A slot is a pod being carried, not a row in a table. An issue whose claims record no pod has
-// nothing for its round to replace and nothing the round holds up — the round waits for a claim
-// to run in a pod again — so holding a slot for it would spend the project's capacity on an
-// issue the sweep can decide nothing of. The other way round, an issue waiting for a slot is
-// asked afresh when it gets one: a pod whose drift has gone away in the meantime, because an
-// operator rolled the template back, is a pod no round need stop any worker for.
 func TestPodUpdateMaxOpenRoundsPodless(t *testing.T) {
 	t.Parallel()
 	rig := newLimitRig(t, "LEGION-1", "LEGION-2", "LEGION-3")
@@ -261,14 +241,6 @@ func TestPodUpdateMaxOpenRoundsPodless(t *testing.T) {
 	rig.awaitRounds("three sweeps with a free slot and nothing left that has drifted", "LEGION-1")
 }
 
-// A round over a pod its claims no longer record is a round over a pod that is gone, and it is
-// carrying nothing: the walk ends it at the very sweep that reads it (reconcileIssuePodUpdate).
-// So the count of the slots at the top of the sweep leaves it out, and an issue waiting for the
-// one slot opens in that same sweep. The waiting issue is walked before the dead round's own, so
-// nothing the walk does to the dead round can be what freed the slot: the slots are counted once,
-// before the walk, and no end in the walk gives one back. The opening is read off the waiting
-// issue's claim recording its round: the sweep asks the round's roles only at a tick after the
-// one that opened it, once the claims record the round (askRound).
 func TestPodUpdateADeadRoundHoldsNoSlot(t *testing.T) {
 	t.Parallel()
 	const waiting, waitingPod = "LEGION-483", "7d2b5e90-1c4a-4e36-b8f7-03a9c6d1e5b8"
@@ -296,11 +268,6 @@ func TestPodUpdateADeadRoundHoldsNoSlot(t *testing.T) {
 		func(c supervise.Claim) bool { return c.UpdateRound == "" })
 }
 
-// Which group holds a slot, read over each shape a sweep can find (holdsOpenRound). A round is
-// carried where a claim holds the round over the pod the claims record, wherever that claim
-// sorts, and where the claims record two pods with a round open, which is a replacement in
-// flight. A round over a pod no claim records holds none, nor does a round no claim records any
-// pod for, nor a group in no round.
 func TestPodUpdateHoldsASlotOnlyForARoundItsClaimsCarry(t *testing.T) {
 	t.Parallel()
 	recording := func(role claim.Role, pod, round string) supervise.Claim {
@@ -347,11 +314,6 @@ func TestPodUpdateHoldsASlotOnlyForARoundItsClaimsCarry(t *testing.T) {
 	}
 }
 
-// An opening is an ask that reached a worker. An issue no agent has run for has nobody to ask,
-// so the sweep posts it nothing and its claims record no round: charged a slot and an opening all
-// the same, such an issue would take the one opening of every sweep for ever — it can never
-// record the round that would free it — and every issue behind it would wait on a round that
-// never opened.
 func TestPodUpdateMaxOpenRoundsChargesOnlyAnAskThatReachedAWorker(t *testing.T) {
 	t.Parallel()
 	workerless := "LEGION-1"
@@ -388,14 +350,6 @@ func TestPodUpdateMaxOpenRoundsChargesOnlyAnAskThatReachedAWorker(t *testing.T) 
 	rig.replacedOnce(keys[1:]...)
 }
 
-// An opening is charged for an ask that can reach a claim whose machine records it, and a failed
-// claim is not one: it is posted like every other claim with a session and its machine ignores
-// the post (supervise's table). An issue whose only claim with a session has failed therefore
-// records no round however often it is asked, while another claim of it — one launching for the
-// first time — records the pod, which is what keeps the sweep reading the issue as one whose
-// round this daemon opened and whose claims have not recorded it yet. Charged an opening, it
-// would hold its own slot for ever: at a cap of one, every other drifted issue of the fleet
-// would wait for the daemon to restart.
 func TestPodUpdateMaxOpenRoundsChargesNoOpeningPostedOnlyToAFailedClaim(t *testing.T) {
 	t.Parallel()
 	unreachable := "LEGION-1"
@@ -439,20 +393,6 @@ func TestPodUpdateMaxOpenRoundsChargesNoOpeningPostedOnlyToAFailedClaim(t *testi
 	rig.replacedOnce("LEGION-2")
 }
 
-// An opening still in flight is one round, not two. The post that carries a round to a machine
-// is asynchronous and a machine in a relaunch takes minutes to take it, so the sweep after an
-// opening reads the claims of that issue recording no round at all. Read there as a new opening,
-// the issue is either held behind the slot it is itself holding — and the operator's line then
-// names an issue in a round as one waiting for a slot — or opened again and charged a second
-// slot, which leaves another drifted issue waiting for a slot nothing is using.
-//
-// The lever is the state the defect is about. The issue's architect is held inside a Resume, as
-// a relaunch into a pod being built holds it: its machine's lock is held for the whole of the
-// sweeps below, so the round posted to it waits in its inbox and no sleep is needed to say so. A
-// relaunching claim records no locator (supervise's letGo), so the pod the sweep reads is the
-// one the issue's implementer records — a process that has started whose agent has not
-// registered yet, which the round posts nothing to — and no claim of the issue can record the
-// round until that relaunch ends.
 func TestPodUpdateMaxOpenRoundsChargesNoSecondSlotForAnOpeningStillInFlight(t *testing.T) {
 	t.Parallel()
 	inFlight, second := "LEGION-1", "LEGION-2"
@@ -591,14 +531,6 @@ func podChangedUnderAnOpening(t *testing.T, changed, second string) *fleetRig {
 	return rig
 }
 
-// The slot of an opening whose pod changed under it comes back, where the pod in its place has
-// drifted from nothing. The sweep's walk never reaches such an issue — a pod that has drifted
-// from nothing with no round open over it is decided nothing — so the openings' own record is
-// the only thing that can free the slot, and the round it names can never be recorded by any
-// claim: the one claim it was posted to failed before its machine took the post, and the pod it
-// is over is gone. Kept on the reading that a claim of the issue records a pod, the entry holds
-// the slot for ever, and at a cap of one every other drifted issue of the project waits for the
-// daemon to restart.
 func TestPodUpdateMaxOpenRoundsFreesTheSlotOfAnOpeningWhosePodChangedToAnUndriftedOne(t *testing.T) {
 	t.Parallel()
 	changed, second := "LEGION-1", "LEGION-2"
@@ -617,12 +549,6 @@ func TestPodUpdateMaxOpenRoundsFreesTheSlotOfAnOpeningWhosePodChangedToAnUndrift
 	}
 }
 
-// The same slot comes back where the pod in its place is drifted too, which is the harder half
-// of the reading: the issue is an opening again at the next sweep, over the pod its claims
-// record now, and the entry the openings still hold names the round over the pod that went. Read
-// as a slot held, that entry holds the issue's own opening back — the issue waits behind a slot
-// nothing but its own stale entry is using, which no later sweep can overwrite — and the issue
-// behind it waits with it.
 func TestPodUpdateMaxOpenRoundsFreesTheSlotOfAnOpeningWhosePodChangedToADriftedOne(t *testing.T) {
 	t.Parallel()
 	changed, second := "LEGION-1", "LEGION-2"
@@ -662,12 +588,6 @@ func (r *fleetRig) askRowsOf(issue string, role claim.Role) []int64 {
 	return ids
 }
 
-// The per-minute limit is what paces a fleet-wide roll in time rather than in slots: with it, the
-// workers of the fleet are asked a few at a minute, so a change lands as a sequence of small
-// interruptions rather than one that stops everyone at once. It paces openings and nothing else
-// — a round already open is neither ended nor paused nor asked again by it, since a worker told
-// to do the steps of its update message (supervise.UpdateTask) and wait must be waited for — and
-// every pod of the fleet is replaced in the end.
 func TestPodUpdateRoundsPerMinute(t *testing.T) {
 	t.Parallel()
 	keys := []string{"LEGION-1", "LEGION-2", "LEGION-3", "LEGION-4", "LEGION-5"}
@@ -726,12 +646,6 @@ func TestPodUpdateRoundsPerMinute(t *testing.T) {
 	two.awaitRounds("the first sweep at two rounds a minute", "LEGION-1", "LEGION-2")
 }
 
-// The gap the limit holds is shorter than the minute it is written in, because a sweep's own
-// arrival wanders: ticks a minute apart reach the sweep a little early and a little late, and a
-// gap of exactly a minute would drop every opening of a sweep that arrived early — one round a
-// minute would become one every two. A gap short enough to pass that wander is still long
-// enough to stop the burst it is there to stop: a sweep that ran long and the tick that follows
-// it do not open two minutes' worth of rounds between them.
 func TestPodUpdateRoundsPerMinuteJitter(t *testing.T) {
 	t.Parallel()
 	keys := []string{"LEGION-1", "LEGION-2", "LEGION-3", "LEGION-4", "LEGION-5"}
@@ -759,13 +673,6 @@ func TestPodUpdateRoundsPerMinuteJitter(t *testing.T) {
 	rig.awaitRounds("two sweeps 50 seconds after the last opening", "LEGION-1", "LEGION-2", "LEGION-3", "LEGION-4")
 }
 
-// A sweep's openings are dated from the sweep rather than from whatever its replacements took
-// afterwards. A replacement waits its pod out, which is minutes, and the sweep makes them after
-// it has walked the issues: dated from the end of the call, the openings of a slow sweep would
-// be read as made minutes after they were, every sweep behind a slow one would fall inside the
-// gap, and the fleet would be paced by how long its pods take to come back rather than by the
-// key the operator set. A restarted daemon is at the other end of the same question: it has no
-// record of what the daemon before it opened, so its first sweep opens as a first sweep does.
 func TestPodUpdateRoundsPerMinuteSlowSweep(t *testing.T) {
 	t.Parallel()
 	keys := []string{"LEGION-1", "LEGION-2", "LEGION-3", "LEGION-4"}
@@ -807,13 +714,6 @@ func TestPodUpdateRoundsPerMinuteSlowSweep(t *testing.T) {
 	next.awaitRounds("the first sweep of a restarted daemon", "LEGION-2", "LEGION-3", "LEGION-4")
 }
 
-// The one line an operator reads for the sweep (`legion claims list`) is this record, and these
-// are real sweeps of the fleet writing it. Nothing else holds what it says: an issue in a round
-// has that round on its claims, but an issue a limit held back is posted nothing at all and no
-// claim of it says a word, so a fleet-wide roll that has stalled and one the limits are pacing
-// read exactly alike without it. Each waiting issue is under the limit that held it back at that
-// sweep, because that is the one an operator would have to raise to free it: the limits are read
-// off the record together with the issues they are holding.
 func TestClaimsListPodUpdateLine(t *testing.T) {
 	t.Parallel()
 	keys := []string{"LEGION-2", "LEGION-10", "LEGION-1000", "LEGION-30", "LEGION-4"}

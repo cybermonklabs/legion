@@ -14,18 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A claim of another project's issue is a session this daemon runs, so a pause of the project
-// stops it and holds it as it holds every other claim but the controller's (the Summary and R2 of
-// dispatch://INFRA-3759: while the project is paused, the daemon launches no session and hands
-// none a task except the controller's, and each other session stops; the architect's reading at
-// dispatch://INFRA-3759/comment/80967314-0b83-4d8a-8a0c-a329afb72e1e). The operator's spawn makes
-// such a claim under the daemon's own project token (api/operator.go builds the token from
-// s.project and checks only the key's shape). Review round 2's defect stays fixed too: the pause
-// succeeds with such a claim live, rather than failing on the stop table's foreign key.
-//
-// While the project is paused, a spawn of another project's issue answers 409 PROJECT_PAUSED and
-// launches nothing, as a spawn of the project's own issue does, and so does a delivery to the
-// claim the pause stopped.
 func TestAPauseStopsAndHoldsAClaimOfAnotherProjectsIssue(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)

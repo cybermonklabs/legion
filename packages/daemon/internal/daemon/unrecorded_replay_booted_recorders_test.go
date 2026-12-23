@@ -102,24 +102,6 @@ func checkRecorded(t *testing.T, r *replayRow, when, second, first string) {
 	}
 }
 
-// c-unrecorded-replay's test of the two boot recorders of one pull request at once, through
-// startDaemon. The issue stands in merging with no pull request recorded and links one in Dispatch,
-// open on its task's branch on GitHub, so both boot recorders record it: the start read, which
-// lists the task's branch and applies the opened (readIssuesAtStart, issuePullRequest), and the
-// boot's read of links (DaemonBooted.Links). Both are held at the start of their apply, past the
-// stream point each read, and the pull request's checks settlement is delivered then and kept.
-// One recorder is let go and held again in its transaction right after it applied the kept
-// settlement, the pull request written and its identity lock held; the other is let go, and the
-// test waits until pg_locks shows it waiting on that lock (legion_take_pull_request_keys), or it
-// reaches the seam right after that lock, which it can reach only once the first one's transaction
-// ended; the first then commits. Each order runs on a boot of its own.
-// The fact transactions take no project barrier and no fact gate anywhere, their handlers included
-// (testpg.TransactUnserialized), so the second recorder has to wait on the pull request's identity
-// lock.
-//
-// A run passes when the second recorder waited, the pull request is recorded with nothing kept and
-// the kept settlement's checks on its row both once the two recorders committed and once the reads
-// that follow ended, the settlement applied once, and neither recorder failed its apply.
 func TestTheTwoBootRecordersOfAPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, first := range []string{"start read", "boot links"} {
@@ -130,10 +112,6 @@ func TestTheTwoBootRecordersOfAPullRequest(t *testing.T) {
 	}
 }
 
-// A boot recorder that skips serialization (testpg.TransactUnserialized) must not take the project
-// barrier from its workflow handler. A normal fact can already hold the barrier and be waiting for
-// the recorder's identity key.
-//
 //nolint:paralleltest // intake.UseTestHooksFor changes the hook for #86, which other tests use.
 func TestUnserializedBootRecorderDoesNotDeadlockWithSerializedFact(t *testing.T) {
 	r := heldReadsRig(t, &atomic.Bool{})

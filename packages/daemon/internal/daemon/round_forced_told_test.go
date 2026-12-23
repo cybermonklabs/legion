@@ -11,10 +11,6 @@ import (
 
 const roundBreakingDrift = "[breaks the pod] image legion-worker:v22.16.2, now legion-worker:v22.17.0"
 
-// A round over a drift that breaks the pod replaces the pod as before, over a workspace that holds
-// one commit origin does not hold, and the issue's architect is told once what the replacement
-// took, naming the commit. It keeps no pod, so it records no decline. The control is the same round
-// over a clean workspace, which tells nobody.
 func TestARoundOverADriftThatBreaksThePodSaysWhatItTook(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

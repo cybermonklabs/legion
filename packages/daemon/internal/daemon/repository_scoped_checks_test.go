@@ -141,8 +141,6 @@ func requireScopedCloseHeld(t *testing.T, r *doneByChecksRig, after string) {
 	}
 }
 
-// The new field must survive the real process's JSON decode and influence the actual close.
-// A source pass never covers the unscoped primary obligation, even after the source merged first.
 func TestRepositoryScopedBeforeMergeChecksUseTheirOwnHeadsAtClose(t *testing.T) {
 	t.Parallel()
 	r, source := repositoryScopedCloseRig(t, dispatch.CheckBeforeMerge, "main")
@@ -168,8 +166,6 @@ func TestRepositoryScopedBeforeMergeChecksUseTheirOwnHeadsAtClose(t *testing.T) 
 	r.awaitIssue(r.key, "both applicable proofs", inPhase(phase.Done))
 }
 
-// The Legion source merges into source-release first; the primary merges into main last.
-// Neither the primary's branch nor the source's unmerged default branch proves source-release.
 func TestRepositoryScopedAfterMergeChecksUseTheirOwnMergedBranch(t *testing.T) {
 	t.Parallel()
 	r, source := repositoryScopedCloseRig(t, dispatch.CheckAfterMerge, "source-release")

@@ -41,10 +41,6 @@ type checkerWaitClock struct {
 
 func (c *checkerWaitClock) Now() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) }
 
-// The actual daemon, listener, Dispatch, launchers and Sandbox runtime keep the checking
-// session reachable between looks. A verifying issue keeps its pod; once the workflow has
-// left, each message route must independently wake a checker from a real release.
-// A queued start or a message mark cannot satisfy the receiver assertions.
 func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T) {
 	t.Parallel()
 	testWaitingProductionChecker(t, "done")

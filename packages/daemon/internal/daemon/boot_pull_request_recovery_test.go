@@ -342,9 +342,6 @@ func TestALinkReadCloseFollowedByItsWebhookQueuesOneBranchRead(t *testing.T) {
 	}
 }
 
-// A read looks the record up open, asks GitHub, then applies the close it read. A webhook or
-// another read can apply the same close in between, and GitHub's updated_at moves after the close
-// (when the branch is deleted), so only closed_at says the read's close is the one applied.
 func TestTwoObservationsOfOneCloseQueueOneBranchRead(t *testing.T) {
 	t.Parallel()
 	closedAt := captureHeadUpdated.Add(time.Minute)
@@ -387,12 +384,6 @@ func TestTwoObservationsOfOneCloseQueueOneBranchRead(t *testing.T) {
 	}
 }
 
-// A read finds the own pull request of the issue's task closed at a time before the run began,
-// while the record holds it open (its close event lost). Where the task stands at its merge, the
-// earlier run's clear keeps the row: the close is the task's whatever its date, so the row is held
-// closed and the close is decided as a close of the run, here by the branch read it queues, whose
-// end tells the architect `pr-closed-unmerged`. Where the task stands at any other step, the clear
-// takes the row as before: the close records nothing and queues nothing.
 func TestAClosedPullRequestFromBeforeTheRunIsTheTasksCloseOnlyAtItsMerge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -444,8 +435,6 @@ func TestAClosedPullRequestFromBeforeTheRunIsTheTasksCloseOnlyAtItsMerge(t *test
 	}
 }
 
-// A batch read whose merge or close the record did not take keeps its one-read place, so the pull
-// request is read again rather than left unread until its next event.
 func TestAFailedFallbackApplyRemainsOwed(t *testing.T) {
 	t.Parallel()
 	at := captureHeadUpdated.Add(time.Minute)

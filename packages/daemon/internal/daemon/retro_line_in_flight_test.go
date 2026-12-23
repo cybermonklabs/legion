@@ -1,6 +1,3 @@
-// A run started before the retro-beside-merge release keeps its original line. Later runs,
-// including a next change retaining its approved gate, walk the retro beside the merge.
-// The rig seeds the old schema, migrates it, and boots the daemon against real Dispatch.
 package daemon
 
 import (
@@ -37,19 +34,6 @@ type retroLineRig struct {
 	specs   map[string]string
 }
 
-// A run of the release before keeps the retro before the merge. The three issues of the release
-// before walk that release's line to done: c's sign-off moves c into its retro, and each retro's
-// completion moves its issue into merging, where the merger starts: a's in the session the release
-// before recorded, and b's once the start that release queued has been delivered, as that retro.
-// c's sign-off comes first, so the line each run's record gives is read at a sign-off before any
-// retro ends.
-// After them an issue admitted after the boot, d, walks the retro beside the merge
-// (walkBesideTheMerge).
-// A person's todo after c's merge starts c's next change at generation 2 with its approved gate kept.
-// Admission promotes it straight to planning without another register_gate.
-// That change walks the retro beside the merge too.
-// Each run's record says which line it walked (runWalked), and no answer of the daemon's state names
-// a phase LEGION_WORKFLOW_PHASES does not hold (phase.All, watchPhaseWords).
 func TestARunOfTheReleaseBeforeKeepsTheRetroBeforeTheMerge(t *testing.T) {
 	t.Parallel()
 	r := newRetroLineRig(t)

@@ -27,18 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A review decides a round only from an account with write access or higher, which the daemon
-// reads from GitHub's collaborator permission before the fact is applied. GitHub's legacy
-// `permission` answers `admin` for an admin, `write` for a maintainer as well as a writer, and
-// `read` (a triage collaborator's too) or `none` below that; an answer naming another account than
-// the review's author, matched without case, is no write access either. An account GitHub does not
-// know on the repository (404) has none, and nor does one the installation may not read (a 403 that
-// is not a rate limit), which is logged at error naming the installation, since it holds for every
-// author. A rate limit is returned with the wait GitHub names, read at the runtime's clock, so
-// intake waits it out before the review is read again; any other failure is returned too, so
-// intake retries the review rather than applying it with a permission nobody read. The review
-// App's own login, and a review on a pull request the daemon does not record, are answered without
-// a GitHub call.
 func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionPool(t)
@@ -151,10 +139,6 @@ func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 	}
 }
 
-// Under github_apps.one_app_for_both_roles a review decides a round only from a person's account:
-// beside write access, GitHub's answer must give the author the type User, since an account of any
-// other type is an App whose tokens agents can hold, and the one App's own reviews are no person's
-// (the review App's row above). With two Apps the type is not read.
 func TestUnderOneAppForBothRolesOnlyAPersonsWriteAccessDecides(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionPool(t)
@@ -185,12 +169,6 @@ func TestUnderOneAppForBothRolesOnlyAPersonsWriteAccessDecides(t *testing.T) {
 	}
 }
 
-// GitHub answers 401 for a review App token it has not yet accepted (a token minted moments
-// before) as for one whose installation was removed since. Neither says anything about the
-// author, so a 401 decides nothing and keeps nothing, and GitHub's rate limit is not held for it.
-// A token older than the acceptance window is dropped and the delivery retried with a fresh mint,
-// which either reads the permission or, for a removed App, is refused as not installed; a younger
-// one is kept and tried again once it is that old.
 func TestA401ForTheReviewAppsTokenIsRetriedWithAFreshOne(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -254,13 +232,6 @@ func (t *forgettingTokens) Forget(role appauth.AppRole, owner string) {
 	t.forgot = string(role) + " " + owner
 }
 
-// Any account can review a public repository's pull request, so an account GitHub gives no write
-// access is asked about once per reviewPermissionTTL, whatever case its login comes in, however
-// many reviews it submits, and asked about again once that passes. Write access is never kept: a
-// writer reviews rarely, and a kept answer would let one whose access was just removed decide, and
-// would skip the check that GitHub's answer names the review's author. While GitHub's rate limit
-// stands, an account with no answer kept is answered with the wait left, with no call made against
-// a limited API; once the wait has passed, reads resume, so the writer the limit hid still decides.
 func TestAReviewersPermissionIsReadOncePerWindow(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionPool(t)
@@ -360,11 +331,6 @@ func TestAReviewersPermissionIsReadOncePerWindow(t *testing.T) {
 	})
 }
 
-// Minting the review App's token can itself meet GitHub's rate limit, answered as GitHub's own
-// trouble rather than a permission (appauth.TransientError) rather than an answer about the
-// account. That is retried in a minute, same as a rate-limited permission read, and holds the
-// limit the same way, so the next uncached review inside the hold is answered without minting
-// again: minting on through the App's own limit risks the ban GitHub warns a repeated call does.
 func TestAReviewMintThatFailsTransientlyHoldsTheLimitWithoutMintingAgain(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionPool(t)
@@ -394,13 +360,6 @@ func TestAReviewMintThatFailsTransientlyHoldsTheLimitWithoutMintingAgain(t *test
 	}
 }
 
-// In token mode a human-tier review App's grant is reused, and its waiting request joined, only
-// for the same owner, so while one owner's request waits on a person the broker refuses another
-// owner's REQUEST_PENDING, or `agent-secrets` exits 75 once its own wait ends. That is the
-// broker's answer about one owner's grant, not GitHub's trouble: the review on that owner is
-// retried in a minute, and no hold is set, so a review on another owner, whose token the broker
-// releases, is read at once. The review App here is a real token-mode Manager whose token_command
-// answers as the broker does for each owner.
 func TestAPendingGrantForOneOwnerHoldsNoOtherOwnersPermissionRead(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionPool(t)
@@ -473,11 +432,6 @@ esac`, appauth.TokenCommandOwner, tc.pending, time.Now().Add(time.Hour).UTC().Fo
 	}
 }
 
-// A review on a repository whose owner the review App is not installed on (installed once, then
-// removed, while a record still names the repository, which GitHub intake keeps hearing) decides
-// nothing: the mint's refusal is answered at once as no write access, logged at error naming the
-// owner, and held for the permission window, rather than returned for a delivery that would mint
-// again on every redelivery.
 func TestAReviewOnAnOwnerTheReviewAppIsNotInstalledOnDecidesNothing(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionPool(t)
@@ -551,12 +505,6 @@ func reviewPermissionRuntimeRenamed(pool *store.Pool, githubAPI string, log *slo
 		githubAPI: githubAPI, log: log, reviewAppLogin: "legion-reviewer[bot]", repositories: newRepositories("LEGION", renames)}
 }
 
-// A review on a pull request already open when its repository was transferred finds the record:
-// the row keeps acme/widgets, the name the pull request opened under, while the review names
-// cybermonklabs/widgets, so the record is read under both names of the configured pair
-// (ghrepo.Under). The permission is then read on the repository the review names, the
-// one GitHub serves. With no pair configured no name finds the row, the review is one the daemon
-// does not record, and GitHub is asked nothing at all.
 func TestAReviewNamingARenamedRepositoryReadsThePermissionOfTheRecordedPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionPool(t)
@@ -611,18 +559,6 @@ func reviewPermissionTransferredPool(t *testing.T) *store.Pool {
 	return pool
 }
 
-// A review GitHub published before the transfer and the daemon processed after it names
-// sjawhar/legion — the daemon hears both names of a configured pair (heardRepositories), so a
-// review arrives under the old name whenever the daemon was down or behind across the transfer,
-// or its delivery was redelivered across it, and that is also the name the record keeps. The
-// GitHub read such a review costs is made on cybermonklabs/legion, the repository GitHub holds
-// it under now (reviewAppClient, through repositories.serving), since only cybermonklabs'
-// installation covers the repository: this token source mints for that owner alone and refuses
-// every other, as GitHub's does after a transfer (servedOwnerTokens).
-//
-// The caller of the mint is driven: a person's review, whose permission read decides the round.
-// With no pair configured the mint is made for the owner the review names and refused, which is
-// the failure the pair exists to prevent: a permission read refused decides nothing.
 func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderNow(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionTransferredPool(t)

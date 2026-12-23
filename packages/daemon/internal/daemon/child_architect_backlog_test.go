@@ -20,16 +20,6 @@ func launchesSince(rt *fake.Runtime, token claim.Token, after int) []fake.Call {
 	return launches
 }
 
-// A child's architect leaves the workflow with its child and comes back with it. The architect
-// above the child writes backlog on it in Dispatch, and the daemon takes that write's event, whose
-// actor is that architect's session, as it takes a person's move: the child leaves the workflow,
-// which suspends every claim of the child (the workflow's leave), the child's architect's among
-// them. The claim stays the child's, suspended by the daemon with the session its agent
-// registered, and its process is stopped once. The rerun_child of the architect above (its own
-// write of todo on the child in backlog) starts the child's first phase again, and that start
-// resumes the child's architect's claim in its session: the runtime is asked to resume the
-// process from the session file the claim recorded, and no fresh one is spawned. Its ready tells
-// it the child at the generation the rerun opened.
 func TestAChildsArchitectIsSuspendedByTheOwnersBacklogAndItsRerunResumesItsSession(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)

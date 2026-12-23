@@ -43,8 +43,6 @@ func (d *heldRoleHoldersPublish) PutRoleHolders(ctx context.Context, key string,
 	return d.Client.PutRoleHolders(ctx, key, holders)
 }
 
-// IssueEvent reads back through the client the fake wraps: a real Dispatch's, or a stand-in's with
-// an IssueEvent of its own, never none (newHeldRoleHoldersPublish).
 func (d *heldRoleHoldersPublish) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
 	return d.Client.IssueEvent(ctx, key, id)
 }
@@ -91,15 +89,6 @@ func (d *heldRoleHoldersPublish) drain(t *testing.T, r *roleHoldersRig, issue st
 	}
 }
 
-// An architect whose claim readies while its issue's role-holder publication is inside its PUT,
-// carrying the set read before that ready, is named on Dispatch as soon as that PUT ends: the
-// board lane runs the publication again at once, with the set the ready made. So once the lane
-// drains, the role holders Dispatch stores for the issue are the architect alone; a lane that
-// drops the publication queued while the first was in flight leaves Dispatch holding the empty
-// set that first PUT carried. The worker is held inside its PUT (heldRoleHoldersPublish) rather
-// than raced for, and the lane's clock is held (microClock), so the lease the worker took never
-// lapses inside the test however slow the machine is: the test fails on every run of the code it
-// guards against.
 func TestAnArchitectThatReadiesDuringItsIssuesPublicationIsNamedWhenThatPublicationEnds(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -130,15 +119,6 @@ func TestAnArchitectThatReadiesDuringItsIssuesPublicationIsNamedWhenThatPublicat
 	}
 }
 
-// A role-holder publication whose issue's set changes while it is inside its PUT keeps its lease
-// until its run ends, renewed as any running row's is, so another daemon's sweep (a daemon of an
-// earlier release, which takes no project hold, runs beside this one during an upgrade) claims
-// nothing while it runs. So the older set it carries lands
-// first, and the newer set the change queued lands after it, run by the same lane as soon as the
-// first run ends. The PUT is held past the moment the row's first lease would have lapsed, which
-// the client's own request timeout keeps a real PUT short of, so the renewed lease alone is what
-// keeps the order here. A daemon frozen past its lease, its renewal frozen with it, is outside
-// what a lease can hold: another daemon then runs the row, as it runs any row whose lease lapsed.
 func TestAPublicationQueuedAgainInFlightKeepsItsLeaseSoTheOlderSetNeverLandsLast(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"

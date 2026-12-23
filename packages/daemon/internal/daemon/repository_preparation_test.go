@@ -47,11 +47,6 @@ func handedOver(key, resolved string, seq int64) (dispatch.Issue, intake.Dispatc
 		intake.DispatchIssue{Key: key, Seq: seq, Status: "todo", Title: key, Rank: "A", HandedOver: true, ResolvedRepo: resolved}
 }
 
-// An issue whose repository no record names is recorded on it, with GitHub's own spelling of the
-// repository and its default branch, and admitted, once GitHub answers that both role Apps are
-// installed on it: Dispatch's resolution of the issue decides which repository it works, and
-// GitHub whether Legion can work it (R4). Nothing is said on the issue, and the reads are the
-// preparation's own.
 func TestAnIssueOnARepositoryNoRecordNamesIsRecordedWithGitHubsSpellingAndAdmitted(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -87,9 +82,6 @@ func TestAnIssueOnARepositoryNoRecordNamesIsRecordedWithGitHubsSpellingAndAdmitt
 	}
 }
 
-// One recorded repository is read once however many issues name it: the recorded set holds
-// GitHub's spelling and the default branch, so the second issue's preparation reads neither
-// installation nor the repository again.
 func TestTwoIssuesOnOneRecordedRepositoryMakeOneSetOfReads(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -135,10 +127,6 @@ func TestTwoIssuesOnOneRecordedRepositoryMakeOneSetOfReads(t *testing.T) {
 	}
 }
 
-// An issue whose repository GitHub did not answer for waits: its event is applied and
-// acknowledged, nothing is said on it and nothing is recorded, and the daemon reads the
-// repository again of its own until GitHub answers, then recovers the issue from Dispatch's
-// listing and admits it on it — with nobody moving the issue and no restart.
 func TestAnIssueWaitsWhileGitHubHasNotAnsweredForItsRepositoryAndIsAdmittedWhenItDoes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -182,12 +170,6 @@ func TestAnIssueWaitsWhileGitHubHasNotAnsweredForItsRepositoryAndIsAdmittedWhenI
 	testwait.Eventually(t, "the daemon waiting on no repository", func() bool { return len(w.unreadReasons()) == 0 })
 }
 
-// An issue left on a repository no record names while GitHub did not answer is admitted once
-// GitHub answers the preparation of another issue on that repository, with no event of its own,
-// no restart and no read of the refresher's own: the answer moves the repository to the ones to
-// recover and asks for the read that runs the recovery, which takes the issue from Dispatch's
-// listing. The answer dropped the marker alone before, which took the repository out of every
-// recovery, so the issue stood unadmitted until the next boot.
 func TestAnIssueLeftUnreadIsAdmittedWhenAnotherIssuesPreparationGetsGitHubsAnswer(t *testing.T) {
 	t.Parallel()
 	failing := &installations{}
@@ -228,13 +210,6 @@ func TestAnIssueLeftUnreadIsAdmittedWhenAnotherIssuesPreparationGetsGitHubsAnswe
 	})
 }
 
-// A recovery GitHub fails again for a repository no record names tells no architect that GitHub
-// answered for it, and keeps the children a release left to it: the failure of its own
-// re-preparation is swallowed, so its listing succeeds while GitHub answered nothing. The
-// architect is told once, of the child still unrecorded, by the recovery GitHub does answer.
-// Every pass counted the repository as recovered before, so the first one told the architect
-// that GitHub had answered for it again and dropped the wait, and the recovery that followed
-// GitHub's answer told nothing.
 func TestARecoveryGitHubFailsAgainTellsNoArchitectAndKeepsItsReleaseWaits(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
@@ -284,12 +259,6 @@ func TestARecoveryGitHubFailsAgainTellsNoArchitectAndKeepsItsReleaseWaits(t *tes
 	}
 }
 
-// A repository no record names that GitHub did not answer for is let go once no todo issue is
-// left on it: the only issue whose preparation reads GitHub for it left todo before a read
-// answered, so no preparation will ever drop its marker, and the refresher stops listing the
-// project for it. The issue coming back to todo is prepared afresh and admitted on what GitHub
-// says then. The marker stood for ever before, and the refresher listed the whole project on its
-// backoff for as long as the daemon ran.
 func TestARepositoryLeftUnreadIsLetGoOnceNoTodoIssueIsLeftOnIt(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
@@ -329,15 +298,6 @@ func TestARepositoryLeftUnreadIsLetGoOnceNoTodoIssueIsLeftOnIt(t *testing.T) {
 	}
 }
 
-// Letting a repository go tells each tree's architect, once, of every child its release_children
-// left to that repository's recovery that nothing will record: the daemon stops reading GitHub
-// for the repository, so no recovery will ever take these children, and the notice says that,
-// names the status Dispatch gives each child now and what to release: here the child's parent
-// first, since the daemon records neither and a child only under a recorded parent. The waits
-// leave with the repository's marker, so nothing is told twice. A child recorded since is named
-// in no notice. Before, the waits stayed in the daemon's memory for the whole of its life and the
-// architect, whose release_children had answered that the child was released, heard nothing at
-// all.
 func TestLettingARepositoryGoTellsTheArchitectOfTheChildrenNothingWillRecord(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
@@ -388,14 +348,6 @@ func TestLettingARepositoryGoTellsTheArchitectOfTheChildrenNothingWillRecord(t *
 	}
 }
 
-// A let-go notice says what is true of the repository it names and of each child. It opens with
-// why the repository was let go: no todo issue an admission would record names it. It names a
-// child whose parent the daemon does not record with that parent to release first, as the
-// recovery's own notice does: release_children files a todo child under its parent's unread
-// repository when the parent is what waits, and the child is recorded only under a recorded
-// parent, while a child whose parent is recorded is told to be released again once it is todo.
-// Before, every let-go notice told a child that was todo all along to be released again once it
-// is todo, which did nothing while its parent was unrecorded.
 func TestALetGoNoticeSaysWhyTheRepositoryWasLetGoAndWhatToReleaseFirst(t *testing.T) {
 	t.Parallel()
 	const tree, parent, child = "LEGION-985", "LEGION-986", "LEGION-987"
@@ -437,11 +389,6 @@ func TestALetGoNoticeSaysWhyTheRepositoryWasLetGoAndWhatToReleaseFirst(t *testin
 	}
 }
 
-// An issue whose repository a role App is not installed on is refused with that App named, and
-// nothing of the refusal is kept: the next preparation of the same issue reads GitHub again and
-// admits it the moment GitHub answers installed — with no clock moved and no restart. GitHub
-// answering for the repository neither as installed nor as present is one answer, so the note
-// says both, since the name may be a person's typo.
 func TestARepositoryARoleAppIsNotInstalledOnIsRefusedAndAdmittedAtTheNextPreparation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -482,12 +429,6 @@ func TestARepositoryARoleAppIsNotInstalledOnIsRefusedAndAdmittedAtTheNextPrepara
 	}
 }
 
-// Recording an issue on a repository no record named before puts that repository in the GitHub
-// consumer's filters in the same pass, with no restart: work in a repository the project never
-// worked gets the same event service as work in one it did (R5). The repository caches follow
-// the same records, the repositories of the project's live records, and the state lists the
-// repository from the same moment (R6). Control (dispatch://INFRA-4401 check a-go, item 3b): with
-// the record-driven path deleted (hearRecorded), the repository stays unheard.
 func TestRecordingAnIssueOnANewRepositoryHearsItInTheSamePass(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -527,14 +468,6 @@ func TestRecordingAnIssueOnANewRepositoryHearsItInTheSamePass(t *testing.T) {
 	}
 }
 
-// A launch of an issue whose record names a repository the cache set does not hold — a production
-// check's look on a done issue, whose repository no live record names any longer — prepares that
-// repository first and adds it to the cache set and the heard set (issueLaunchRepository,
-// INFRA-4401 D8), so the pod it launches finds the repository's cache, with no restart. The launch
-// works the record's repository at the record's default branch. Control (dispatch://INFRA-4401
-// check a-go, item 3b): with the launch's preparation deleted (repositoryOf's launch path), the
-// repository is neither cached nor heard. The done record is written through the bare store, so
-// no read of the live records it would ask for replaces the cache set the launch adds to.
 func TestALaunchAddsItsRepositoryToTheCacheSetAndTheHeardSet(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -559,12 +492,6 @@ func TestALaunchAddsItsRepositoryToTheCacheSetAndTheHeardSet(t *testing.T) {
 	}
 }
 
-// The state lists a repository only a record names from the records themselves (R6): a daemon
-// that boots over a live tree on a repository no other record names reports it from its boot's
-// own read of the records, with no event of the issue and no preparation, and reports it no
-// longer once that record is done. The state read the reads the preparations kept before, which a
-// restart empties, so the repository stood in neither of its lists until an issue on it was
-// prepared again.
 func TestTheStateListsARepositoryOnlyALiveRecordNamesAfterARestart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -587,11 +514,6 @@ func TestTheStateListsARepositoryOnlyALiveRecordNamesAfterARestart(t *testing.T)
 	}
 }
 
-// The preparation of an issue Legion never records puts no repository in the state (R6): a todo
-// child under a parent no live tree holds is prepared as any issue admission would record is,
-// which reads GitHub for its repository and keeps the read, and no record names the repository.
-// The state listed every repository a preparation had kept a read of before, so it named a
-// repository no tree of the project works in.
 func TestTheStateListsNoRepositoryOfAnIssueLegionNeverRecords(t *testing.T) {
 	t.Parallel()
 	w, client, installs, _ := preparationRig(t, &installations{})
@@ -611,12 +533,6 @@ func TestTheStateListsNoRepositoryOfAnIssueLegionNeverRecords(t *testing.T) {
 	}
 }
 
-// A person's own todo issue — not handed to Legion and under no parent — on a repository no
-// record names asks GitHub nothing, at any of its events: admission never records it, so its
-// apply never resolves the repository, and a read made for it is a read made for nothing. Nothing
-// is left unread for it either, since no recovery would ever record it. Its preparation read both
-// Apps' installations and the repository's name at every event of the issue before, since no
-// refusal is kept, each read up to reads().attempt long.
 func TestAPersonsOwnTodoIssueOnARepositoryNoRecordNamesAsksGitHubNothing(t *testing.T) {
 	t.Parallel()
 	var named atomic.Int64
@@ -675,9 +591,6 @@ func (i *bootCountedInstallations) InstalledUnder(ctx context.Context, role appa
 	return i.InstalledOn(ctx, role, repo)
 }
 
-// The reconcile's listing reads GitHub for no unrecorded repository. It leaves the issue
-// unread for the refresher, which reads the repository after boot and admits the issue only
-// on GitHub's answer. Neither reads GitHub for a person's own todo issue.
 func TestTheBootsListingAsksGitHubNothingForARepositoryNoRecordNamesAndItsRecoveryAdmitsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -714,10 +627,6 @@ func TestTheBootsListingAsksGitHubNothingForARepositoryNoRecordNamesAndItsRecove
 	}
 }
 
-// The read that repairs a lost pull_request.opened event looks the pull request up on the issue's
-// own repository, whatever else the records name, so a tree on a repository no other record names
-// is repaired like any other (R5). The read mints on that repository's owner account, which is
-// what lets it reach that repository.
 func TestThePerIssueReadLooksUpARepositoryOnlyARecordNames(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

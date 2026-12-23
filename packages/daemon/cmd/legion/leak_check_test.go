@@ -107,7 +107,6 @@ func says(t *testing.T, printed string, wants []string) {
 }
 
 func TestLeakCheckPrePushRunsTheGuardOverGitsUpdateLines(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory; it sets the package variable leakCheckStdin (leakCheck).
 	for _, tc := range []struct {
 		name             string
 		message          string
@@ -241,7 +240,6 @@ exec `+shellprefix.Literal(fixturegit.CompiledGit(t))+` "$@"
 }
 
 func TestLeakCheckPrePushPrintsOneLineForAParentItCouldNotRead(t *testing.T) {
-	// Not parallel: it changes the environment, working directory, leakguardCurl and leakCheckStdin.
 	dir, _, line := aPushFixture(t, "a commit of nothing in particular")
 	bin := gitWithNoAdvertisedTips(t)
 	visibilityArgs := strings.Join(leakguard.VisibilityReadWithHeadersArgs("acme/widgets"), " ")
@@ -351,7 +349,6 @@ func TestASignalToLeakChecksGroupStopsTheSharedCheck(t *testing.T) {
 }
 
 func TestLeakCheckTextRunsTheGuardOverWhatItIsPiped(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable leakCheckStdin (leakCheck).
 	const kind = "the pull request body"
 	for _, tc := range []struct {
 		name, text       string
@@ -415,7 +412,6 @@ func TestLeakCheckTextRunsTheGuardOverWhatItIsPiped(t *testing.T) {
 }
 
 func TestLeakCheckPrePushRefusalShowsMatch(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory; it sets the package variable leakCheckStdin (leakCheck).
 	const line = "moved the run to " + leakguardtest.RulesHost + " this morning"
 	dir, url, update := aGuardedPushFixture(t, "a subject of no interest\n\n"+line)
 	t.Chdir(dir)
@@ -431,7 +427,6 @@ func TestLeakCheckPrePushRefusalShowsMatch(t *testing.T) {
 }
 
 func TestLeakCheckTextRefusalShowsMatch(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable leakCheckStdin (leakCheck).
 	const (
 		kind = "the pull request body"
 		line = "the runner answers at " + leakguardtest.RulesHost + " today"
@@ -447,7 +442,6 @@ func TestLeakCheckTextRefusalShowsMatch(t *testing.T) {
 }
 
 func TestLeakCheckCredentialsRunsGitleaksDefaultRulesAlone(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable leakCheckStdin (leakCheck).
 	sum := sha256.Sum256([]byte("a token the credentials form's test plants"))
 	token := "ghp_" + hex.EncodeToString(sum[:18])
 	const kind = "rebuilt case"
@@ -474,7 +468,6 @@ func TestLeakCheckCredentialsRunsGitleaksDefaultRulesAlone(t *testing.T) {
 }
 
 func TestLeakCheckWithNoRuleFileRunsNoRuleSilently(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory; it sets the package variable leakCheckStdin (leakCheck).
 	t.Run("pre-push", func(t *testing.T) {
 		dir, url, update := aGuardedPushFixture(t, "moved the run to "+leakguardtest.RulesHost+" this morning")
 		t.Chdir(dir)
@@ -597,7 +590,6 @@ func TestLeakCheckPrePushPrintsNoCredentialItsRemoteCarries(t *testing.T) {
 }
 
 func TestLeakCheckPrePushReadsAnUnservedOwnersVisibilityWithNoCredential(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory; it sets the package variables leakCheckStdin (leakCheck) and ghRoleStateBase.
 	root, defaultDir := gitCredentialBundle(t)
 	help, err := filepath.Abs(ghHelpDir)
 	if err != nil {
@@ -698,7 +690,6 @@ func writeLegacyRemote(t *testing.T, dir, kind, name, content string) {
 }
 
 func TestLeakCheckPrePushClearsAPushThatCanOnlyWriteToALocalPath(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory; it sets the package variable leakCheckStdin (leakCheck).
 	type row struct {
 		name string
 		push func(t *testing.T, root string) (line, url string)
@@ -809,7 +800,6 @@ func (r localPush) pushElsewhere(t *testing.T, runner fixturegit.Runner, remote 
 }
 
 func TestLeakCheckPrePushGuardsEveryOtherPushAsItsBaseDid(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory; it sets the package variable leakCheckStdin (leakCheck).
 	for _, tc := range []struct {
 		name         string
 		push         func(t *testing.T, r localPush) string

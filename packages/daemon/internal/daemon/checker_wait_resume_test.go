@@ -122,9 +122,6 @@ func TestARejectedCheckerWakeClosesOnlyItsOwnUnfinishedResume(t *testing.T) {
 	}
 }
 
-// A pause can replace an unfinished resume, and a newer wake can be queued or accepted before an
-// older start's retry: lifecycle leases exclude concurrency, not out-of-id-order execution.
-// Rejecting the obsolete check must leave that replacement resume alone in either window.
 func TestAnObsoleteCheckerWakeKeepsTheResumeOfANewerWake(t *testing.T) {
 	t.Parallel()
 	for _, stage := range []string{"queued", "accepted"} {

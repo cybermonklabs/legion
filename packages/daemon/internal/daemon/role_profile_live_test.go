@@ -1,59 +1,5 @@
 //go:build e2e
 
-// The driver of the two role-profile live proofs: scripts/e2e/role-profile-tmux.sh runs it in a
-// Legion pod under the tmux runtime, with the implementer on Claude Code through worker_backends;
-// scripts/e2e/role-profile-kind.sh runs it in a container on a throwaway kind cluster's network,
-// under the Agent Sandbox runtime and gVisor, on the worker image of the checkout's own commit.
-// Each script builds it with `-tags e2e` and names its runtime in LEGION_E2E_ROLE_RUNTIME.
-//
-// Each first model request holds the current prompts, skill row, agents and tools.
-// The daemon boots on five scratch repositories: plain role files, replace mode, overlay mode,
-// absent role files, and this repository's own role files. No project selects a prompt catalog.
-//
-// Each leg seeds one tree through the daemon's own start path (startRoles, the
-// workflow engine's StartArchitect and StartPromotedWorker, as admission's promotion starts them):
-// its root's architect and its planner, the architect of a child (a sub-architect, whose claim a
-// previous daemon began launching), and on five more children in their phases the implementer, the
-// tester, the reviewer, the merger and the implementer's retro; the daemon launches its controller
-// itself (`controller: daemon`). The proof holds each start row the outbox would run
-// (overrides.holdOutbox) and lets one through at a time, suspending each role through the
-// operator's API once its first request is read, so at most three agents run at once on the
-// pod or the node: the controller, the role under read, and for a moment the one before it.
-//
-// The runtime is the production one. Under kubernetes it is the daemon's own factory, image probe
-// included. Under tmux it is tmux.New on the configuration's own options (tmuxOptions), launchers
-// (resolveLaunchers) and the daemon's environment, with one difference from boot's factory: the
-// pane runs the `legion` this checkout builds, where boot names its own executable, which in a
-// test is this binary (tmuxRuntime would hand it os.Executable).
-//
-// Each launch's model is one HTTP stand-in of the driver's (role_profile_requests_live_test.go),
-// which records the whole body of every request and answers each turn with one text block. A
-// request is the launch whose own role topic the daemon's addressing names first (ownTopic), or
-// the controller where it holds the controller's composition; its main request is a turn that
-// offers tools, which no token count, side question, summary or title request is. Every request
-// is written to the evidence the moment it arrives.
-//
-// What each launch's first main request is held to:
-//
-//   - its prompt holds runtime.ComposePrompt of the role parts, backend part, repository role
-//     file, addressing and deployment instructions, byte for byte;
-//   - replace mode keeps only Working with Legion, overlay mode matches plain files, and an
-//     absent repository file adds no text;
-//   - its listed skills of Legion's and the community packages are its whole role row under Oh My
-//     Pi, and the visible skills of its generated plugins under Claude Code, and other sources
-//     remain visible;
-//   - its task tool offers the canonical shipped agent definitions;
-//   - it offers no `ask` (Oh My Pi) or `AskUserQuestion` (Claude Code), holds no superpowers start
-//     text, and holds the dispatch-first text.
-//
-// And beyond those: the reviewer loads thermonuclear-code-quality through its own `read` tool in
-// its launched session. The controller reads its default repository's skill references through
-// its own read tool. A peer's message sent to the controller's session reaches its model, as a
-// person's message does.
-// Under tmux, ordinary sessions provide controls for the superpowers start text and ask tool.
-// The ordinary architect reads the pinned simplification skill and dispatches its complete
-// package persona through the offered generic task agent; that child's own request proves receipt.
-// A final fresh tmux-side session, not a daemon role, observes native pi-legion package removal.
 package daemon
 
 import (
@@ -171,8 +117,6 @@ var roleProfileRoles = []roleProfileRole{
 	{slug: "retro", issue: 7, role: claim.RoleImplementer, row: "implementer", phase: phase.Retro},
 }
 
-// TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive is the proof (the file's header).
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive(t *testing.T) {
 	fixtureenv.Live(t)

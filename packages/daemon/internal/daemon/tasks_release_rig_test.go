@@ -1,19 +1,3 @@
-// The rig of the whole-daemon tests of an issue of one task that the release before this slice left
-// mid-walk (tasks_release_test.go): the tasks rig (tasksRig, tasks_rig_test.go) over a store that
-// release wrote. The store holds every embedded migration up to and including the newest one on
-// main before part P1's first (releaseBeforeMigration, below 20261202072600_task_copies), applied by
-// hand (applyMigrationsByHand), and the record of one issue (leftIssue) written in that release's
-// columns by plain SQL (seedLeft): its plan of one task standing at a step, the phases rows of
-// the steps before it and of the step it stands at, its pull request once it is past its
-// implementer, and the claims that release recorded, each with its session. The repository behind
-// the rig's GitHub holds the issue's branch with the work its implementer pushed, and its open pull
-// request; the pod's disk holds the session file of each claim recorded (keepSessionFile). The
-// store is then migrated to this release's schema, as a deploy migrates it, and the whole daemon
-// of this release boots on it, which resumes each recorded claim in its launch; the rig plays each
-// launch as the tasks rig does (agentOf), a resumed one in the session the release before recorded.
-//
-// A trigger of the test's own keeps each row queued in the outbox after the migration, by its kind
-// and issue (watchOutbox), since the outbox deletes a row once it is done.
 package daemon
 
 import (

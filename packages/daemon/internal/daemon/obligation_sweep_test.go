@@ -161,10 +161,6 @@ func pointLane(r *stepRecordsRig, now func() time.Time) {
 	}
 }
 
-// A running daemon delivers an obligation's work point once its clock is past it, with no fact,
-// completion or restart to prompt it: the owner the obligation names is told the obligation is
-// still open. The daemon's outbox runs the point's row on the daemon's own clock, at the outbox's
-// next sweep (obligationOutboxSweep).
 func TestADueWorkPointTellsTheOwnerInARunningDaemon(t *testing.T) {
 	t.Parallel()
 	r := newObligationSweepRig(t, 0, &hourClock{}, func(o *overrides) { o.outboxSweep = obligationOutboxSweep })
@@ -178,11 +174,6 @@ func TestADueWorkPointTellsTheOwnerInARunningDaemon(t *testing.T) {
 	r.requireOwnerTold(point, r.ownerNotices())
 }
 
-// A work point that comes due while the daemon is stopped is delivered at the restarted daemon's
-// first outbox sweep: that sweep wakes the lane of every row the outbox holds, the point's among
-// them, and the lane runs the row now due. Nothing else of the restarted daemon wakes the point's
-// lane: its later sweeps wait an hour, and the entry sweep's tick waits a day (bootOnlySweepPeriod),
-// so no fact of that tick stands in for the delivery.
 func TestAWorkPointDueAcrossARestartTellsTheOwnerWithinRAfterTheOutboxsFirstSweep(t *testing.T) {
 	t.Parallel()
 	r := newObligationSweepRig(t, bootOnlySweepPeriod, &hourClock{}, func(o *overrides) { o.outboxSweep = time.Hour })
@@ -201,12 +192,6 @@ func TestAWorkPointDueAcrossARestartTellsTheOwnerWithinRAfterTheOutboxsFirstSwee
 	r.requireOwnerTold(point, r.ownerNotices())
 }
 
-// A running daemon delivers a work point at its due time, within the runner's allowance of it: the
-// planner's completion puts the work point of the implementer's owed task two minutes on, the
-// point's lane arms its timer on the daemon's clock for the row's own due time, and the owner is
-// told once that timer fires and not before. The entry sweep's tick waits a day
-// (bootOnlySweepPeriod) and the outbox's sweep an hour, so neither can stand in for the point's
-// lane timer.
 func TestADueWorkPointTellsTheOwnerWithinTheRunnersAllowance(t *testing.T) {
 	t.Parallel()
 	clock := &heldClock{}
@@ -242,11 +227,6 @@ func (c *heldClock) liveAt(kind supervise.TimerKind, at time.Time) int {
 	return live
 }
 
-// The control of the tests above, on the same walk: the core-point lane of the issue, run as the
-// daemon's outbox runs it on the daemon's clock (pointLane), leaves the work point's row queued and
-// tells no one while the clock is short of the work point, and writes the owner notice they wait
-// for once the clock is past it. So the notice they read is the one the point's row writes, and the
-// work point is the moment it comes due.
 func TestThePointLaneTellsTheOwnerAtTheWorkPointAndNotBefore(t *testing.T) {
 	t.Parallel()
 	r := newObligationSweepRig(t, 0, &hourClock{}, nil)

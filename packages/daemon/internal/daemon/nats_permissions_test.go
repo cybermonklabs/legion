@@ -47,13 +47,6 @@ func withoutEarlierDelete(lines []string) []string {
 	return slices.DeleteFunc(lines, func(line string) bool { return strings.Contains(line, earlierDeleteGrantSubject) })
 }
 
-// The deployment and this proof share natsgrant.Daemon: core wraps the same values as the
-// NATS server grant, while this test drives the daemon's real connection, durable consumers,
-// acknowledgements, and exceptions subscription through it. The one call the grant refuses is
-// each start's delete of the consumer earlier releases made (earlierDeleteGrantSubject): the
-// daemon logs it at warn and starts. Both rows open a database of their own (grantWorkflow's
-// isolatedOutboxPool) on the Postgres server daemon_nats_grant_servers_test starts, and under
-// Bazel fail without it rather than skip (testdb.RequireUnderBazel).
 func TestDaemonPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
 	testdb.RequireUnderBazel(t)
@@ -290,18 +283,6 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 	})
 }
 
-// Every NATS connection a fresh daemon opens goes through its one dial (workflowRuntime.dial), and
-// so dials as its own connection does: the dial hears the daemon's own connection and one
-// generation of each of its three durables, named <logical>/<generation>, each name ending in the
-// daemon's build token ` legion@<commit>` as its own connection's does (natsauth.ConnectionName);
-// the server admits only the daemon's nkey user and the admin, so a generation's connection that
-// presented another credential, or none, would end the boot; and when the daemon's path to the
-// server is cut, each of the four connections logs its loss through the daemon's own events
-// (natsauth.LogEvents). The daemon dials through a proxy the row cuts (testnats.NewCutProxy), so
-// the server keeps running and its own leak check reads it at the row's end. The control is a
-// generation dial written apart from the daemon's one dial, with the same arguments: the one dial
-// then hears the daemon's own connection alone, and the row fails naming the generations it did
-// not hear.
 func TestEveryConnectionOfAFreshDaemonDialsAsItsOwn(t *testing.T) {
 	t.Parallel()
 	daemonSeed, admin, js, _, uri := startDaemonGrantServer(t, testnats.Release, natsgrant.Daemon())
@@ -348,14 +329,6 @@ func TestEveryConnectionOfAFreshDaemonDialsAsItsOwn(t *testing.T) {
 	}
 }
 
-// Each fresh generation's connection is watched for a reconnect as the daemon's own is
-// (reconnectWatchdogWith): one that stays disconnected warns "NATS has not reconnected" every
-// reconnectWarnEvery, naming the connection, until it reconnects or closes. Its durable reads
-// nothing meanwhile, and nats.go logs its loss once. The daemon dials through a proxy the row cuts
-// and keeps cut (testnats.NewCutProxy), so the server keeps running and its own leak check reads it
-// at the row's end. The daemon's own connection's watchdog runs beside Run and is not started
-// here, so each warn the row reads is a generation's. The control, a daemon that watches its own
-// connection alone, warns for no generation.
 // If this test fails because it is brittle, delete it.
 func TestEachFreshGenerationsConnectionIsWatchedForItsReconnect(t *testing.T) {
 	t.Parallel()

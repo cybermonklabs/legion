@@ -53,15 +53,6 @@ func servedBlockedRows(t *testing.T, rig *stateRig, contract int, parent string)
 	return rows
 }
 
-// A blocked_by cycle in a running tree, read off the state route over the real store: LEGION-301,
-// a member of LEGION-300's tree held at admitted, is blocked_by LEGION-300, which waits for its
-// three open Dispatch children. The child hold names LEGION-301 for its link (blockers.Holds), and
-// the children-first judgement names the same link as a cycle (record.ChildWaitRows), so the two
-// rows merge into one (blockers.Blocked), which must keep the cycle: the served row names
-// LEGION-300 as what it waits on and as the cycle. The parent's own row names its open children
-// and no cycle. A caller below the contract entry that added the key is served the same rows with
-// no `cycle` (withoutBlockedCycles). The projection's and admission's cycle tests hold a child that
-// is its own root, whose cycle row is never merged; this one holds the merge.
 func TestABlockedByCycleInARunningTreeIsServedAsACycle(t *testing.T) {
 	t.Parallel()
 	rig := newStateRig(t)

@@ -9,14 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Every claim answers, and then one claim runs a turn the daemon did not prompt: an Envoy notice
-// delivered into its session, or a person's steer. The answer stands through that turn, so the
-// round waits for the turn and for nothing else: no ask is published again, and the pod is
-// replaced once that turn ends, before the round's bound.
-//
-// The negative control is the base branch's take-back, which withdraws an answer when such a turn
-// starts: the round then waits for an answer nobody is asked for again, the pod waits to the
-// bound, and the replacement here comes at the bound rather than before it.
 func TestPodUpdateEarlyReleaseAnAnswerStandsThroughATurnTheDaemonDidNotPrompt(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
@@ -62,16 +54,6 @@ func TestPodUpdateEarlyReleaseAnAnswerStandsThroughATurnTheDaemonDidNotPrompt(t 
 	}
 }
 
-// An answered claim is handed no task until its round ends (sendPending's answeredOpenRound): a
-// task queued for it waits, through the sweeps of the open round, and no prompt reaches its
-// worker. The round ends with the pod's replacement once the other claim answers. The replacement
-// holds the implementer's process in the replaced pod until it is displaced (supervise's
-// podReplacementHolds), so that process is sent nothing, and the task the round held is sent to
-// the implementer relaunched in the pod that replaced it.
-//
-// The negative controls: with the answered round's hold dropped, the task is prompted into the
-// worker at once and the first assertion fails; with the replacement's hold dropped, the task is
-// prompted into the process in the replaced pod once the round ends and the second fails.
 func TestPodUpdateEarlyReleaseAnAnsweredClaimIsHandedNoTaskUntilTheRoundEnds(t *testing.T) {
 	t.Parallel()
 	const task = "review the pull request"
@@ -118,11 +100,6 @@ func TestPodUpdateEarlyReleaseAnAnsweredClaimIsHandedNoTaskUntilTheRoundEnds(t *
 	})
 }
 
-// A claim that answers brings the round's end forward, and a claim that says nothing delays
-// nothing past the bound. Two claims, neither in a turn and neither reporting background work
-// (the rig's answers report none): where both answer ten minutes in, the pod is replaced then;
-// where one says nothing, the pod waits for it a minute before the bound and is replaced at the
-// bound.
 func TestPodUpdateEarlyReleaseAnAnswerReleasesTheRoundAndSilenceDelaysNothingPastTheBound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

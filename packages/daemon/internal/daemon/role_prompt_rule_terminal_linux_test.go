@@ -1,11 +1,5 @@
 //go:build linux && e2e
 
-// The pseudo-terminal the role-prompt proof (role_prompt_rule_live_test.go) runs `legion
-// controller start` at, as an operator's terminal runs it. It is Linux's: it unlocks and names the
-// terminal /dev/ptmx opens with Linux's own ioctls (TIOCSPTLCK, TIOCGPTN) and opens it under
-// /dev/pts. Every live proof that drives real panes runs on Linux alone, and the counterpart on any
-// other platform fails the test that calls it (role_prompt_rule_terminal_other_test.go), so this
-// package still builds where the proofs cannot run.
 package daemon
 
 import (

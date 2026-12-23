@@ -250,19 +250,6 @@ func (rig *taskBranchRig) pullRequestStates() map[int]string {
 	return states
 }
 
-// The merge of the pull request of the task that merges closes each other open pull request of the
-// issue's tasks, as the implement App, each with the comment `Merged in #<n>.`: b needs a, c and d,
-// so b is the task that merges. a's pull request #1 is on the issue's branch, b's #2, c's #3 and
-// d's #4 on their own, and #5 is on a branch no task of the issue holds, which Legion did not open.
-// #4 merges first, which queues no close: d is no task that merges. Then #2 merges: the merge
-// queues one row that closes #1 and #3, which comments `Merged in #2.` on each and then closes it,
-// and leaves #2, the merged #4 and #5 alone. The row run again finds both closed and does nothing
-// more.
-//
-// The fault it catches is the pull requests of the other tasks left open after the issue merged,
-// which GitHub leaves open (its control: the merge without the row, which leaves #1 and #3 open),
-// and the implement App's close of a pull request it did not open (its control: the row that reads
-// each open pull request of the issue, whatever its branch, which closes #5).
 func TestTheMergeClosesEachOtherPullRequestOfTheIssue(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b", needs: []string{"a", "c", "d"}}, plannedTask{id: "c"}, plannedTask{id: "d"})
@@ -306,9 +293,6 @@ func TestTheMergeClosesEachOtherPullRequestOfTheIssue(t *testing.T) {
 	}
 }
 
-// The merge of an issue of one task finds no other pull request of its tasks, so it queues no close:
-// task a's pull request #1 merges, and the issue's other open pull request, #2 on a branch no task
-// holds, is no task's.
 func TestTheMergeOfAnIssueOfOneTaskQueuesNoCloseOfPullRequests(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, plannedTask{id: "a"})

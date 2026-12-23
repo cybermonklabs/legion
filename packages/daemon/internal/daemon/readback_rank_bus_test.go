@@ -19,11 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Each row starts the whole daemon and lets its rank reader accept Dispatch's decision. The
-// read set watches both a project and a foreign issue. Subsequent rank reads stay held, so the
-// persisted read-to-unread transition cannot be hidden by a replacement decision. The future
-// project's give-up uses hold_release_test.go's controlled consumers on the same durable and
-// database, with real NATS deliveries and the real HTTP client, not a production timing switch.
 func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 	t.Parallel()
 	t.Run("a forged future project update", func(t *testing.T) {

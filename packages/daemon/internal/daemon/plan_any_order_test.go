@@ -1,7 +1,3 @@
-// An owner's plan names its steps in any order, and the whole daemon walks them in that order. Each
-// test boots the whole daemon over the real Dispatch of this package's tests (ownerStepsRig,
-// owner_steps_rig_test.go, or the store the release before leaves, inFlightRig,
-// plan_in_flight_test.go), and every fact of GitHub reaches it through its own reads and intake.
 package daemon
 
 import (
@@ -30,14 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A plan in another order than the default steps' runs to done: the issue whose plan is
-// `implementer reviewer tester` launches its implementer, its reviewer and its tester in that order.
-// The tester fails the task through the completion route, and the implementer takes it again in
-// the session it registered, with no launch of its own, told the tester's handoff record and its
-// verdict. The reviewer and the tester then run again, the tester's pass moves the issue to merging
-// with the retro beside the merge, the retro rates the plan, and the merge ends the walk at done.
-// The control is a second issue given the same steps as `implementer tester reviewer`: it launches
-// its tester before its reviewer, and the same check of the order must fail.
 func TestAPlanInAnyOrderRunsToDone(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
@@ -135,14 +123,6 @@ func (r *ownerStepsRig) launchedInOrder(steps []claim.Role) error {
 	return nil
 }
 
-// A step that reads the implementer's pull request waits for an implementer step before it:
-// register_plan of `tester implementer reviewer` is refused (testerFirstRefused), and so is
-// `implementer planner`, since no step attests a's work (unattestedRefused). register_plan of
-// `implementer planner tester` answers 200, and the issue walks it: no planner starts while the
-// implementer works, GitHub lists the pull request from the implementer's completion on, the
-// planner starts after that completion with the pull request recorded open, its pass moves the
-// issue to testing, and the tester's pass to merging with the retro beside the merge; the retro and
-// the merge end the walk at done.
 func TestAStepThatReadsAPullRequestWaitsForAnImplementer(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
@@ -228,22 +208,6 @@ func (r *ownerStepsRig) pullRequest() *record.PullRequest {
 
 const releaseBeforeTaskText = "Make the change the issue asks for."
 
-// An issue of the release before goes on. The store holds every migration of the release of the
-// owner's plan, which this release keeps, and an issue that the release before left in reviewing on
-// the plan `implementer reviewer`, its rows written with plain SQL in that release's columns
-// (seedPlanInReviewing): its task at step 2, the reviewer's, with the counts of one round that
-// requested changes, and the claims of its architect and its reviewer each a launch that release
-// began in the session it recorded. This release's daemon boots on it and resumes both. The
-// reviewer requests changes once more, the implementer implements again, and the reviewer's approval
-// moves the issue into its retro, the step after the review on the plan's line
-// `implementing reviewing retro merging`; the retro rates the plan 4, and the merge ends the walk at
-// done. Each claim keeps its session, the task's counts go on from the ones the release before
-// left (pass 2 and two moves back from reviewing to implementing, where counts read from zero would
-// show 1 and one), and the read of the project on Dispatch lists the issue with the
-// retro's rating and its reason. The control, every run, is a second issue seeded the same with
-// its rows of issue_plans, plan_tasks and plan_steps deleted before the boot: it walks today's
-// line, the approval moves it to accepting, and the same check of the move into the retro must
-// fail on it.
 func TestAnIssueOfTheReleaseBeforeGoesOn(t *testing.T) {
 	t.Parallel()
 	r := newReleaseBeforeRig(t)

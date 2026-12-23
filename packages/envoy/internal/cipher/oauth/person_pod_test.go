@@ -1,7 +1,3 @@
-// person_pod_test.go drives the token exchange of a person's pod: a pod of a role namespace's
-// shared account on the person pods' cluster, whose owner label names the person it acts for
-// (podperson.Persons). Its token acts as that person, as the person's own machine login's does,
-// under the session its trade names, held under the person's own principal.
 package oauth_test
 
 import (
@@ -25,18 +21,11 @@ import (
 )
 
 const (
-	// engineeringPods and researchPods are the shared accounts every person's pod of the two role
-	// namespaces runs as.
 	engineeringPods = "system:serviceaccount:engineering:agent-session"
 	researchPods    = "system:serviceaccount:research:agent-session"
-	// agentSession is the session an agent in a person's pod trades under: its own session id.
-	agentSession = "01a28aca-4b67-7b70-95e9-33d7e6441d3f"
+	agentSession    = "01a28aca-4b67-7b70-95e9-33d7e6441d3f"
 )
 
-// personPodFixture is an exchange of two clusters: boxes, the fixture's own, whose tokens the
-// fixture's entries take and where any box account can make an account of any name, and central,
-// the person pods' cluster, with its API server (cluster) and the roster groups of its two role
-// namespaces (rosters), which list ada in engineering and in research.
 type personPodFixture struct {
 	*exchangeFixture
 	central    *oidctest.Issuer
@@ -70,8 +59,6 @@ func newPersonPodFixture(t *testing.T, adjust func(*oauth.Config)) *personPodFix
 	return &personPodFixture{exchangeFixture: f, central: central, centralKey: centralKey, api: cluster, rosters: rosters, persons: persons}
 }
 
-// podOf is the projected token of a pod of central running as of, bound to uid, which the cluster
-// holds as namespace/pod-<uid> with owner as its owner label and accepts the token for.
 func (f *personPodFixture) podOf(t *testing.T, of, namespace, uid, owner string) string {
 	t.Helper()
 	token := podTokenOfIssuer(t, f.central, f.centralKey, of, uid)
@@ -79,18 +66,11 @@ func (f *personPodFixture) podOf(t *testing.T, of, namespace, uid, owner string)
 	return token
 }
 
-// adasPodForm is the trade of a new pod of ada's in engineering, bound to uid, under session.
 func (f *personPodFixture) adasPodForm(t *testing.T, uid, session string) url.Values {
 	t.Helper()
 	return exchangeForm(f.podOf(t, engineeringPods, "engineering", uid, "ada"), oauthwire.SubjectTokenTypeKubernetes, session)
 }
 
-// TestAPersonsPodTradesForItsPersonsToken: a pod whose cluster says ada owns it, of a namespace
-// whose roster group lists her, is minted a token that acts as ada, as a token of her own machine
-// login does: the person scope, the projects its trade names (none here), and the session its
-// trade names. It needs no registration. It records no account and no credential time, since no
-// credential of the person's made it, so a resource server that serves a token only with a
-// credential time (the model gateway) refuses it.
 // If this test fails because it is brittle, delete it.
 func TestAPersonsPodTradesForItsPersonsToken(t *testing.T) {
 	t.Parallel()
@@ -104,15 +84,6 @@ func TestAPersonsPodTradesForItsPersonsToken(t *testing.T) {
 	}
 }
 
-// TestAPersonsPodIsItsPersonOnEnvoyAsItsBoxIs: Envoy reads a person's pod's token as the person's
-// own (ciphertoken.Caller.Principal, person:<email>), the principal it reads the person's dev box
-// token as, and never as an entry's acting for the person (named:<projects>:<email>). Envoy's
-// role handover and Dispatch's reply routing each compare the principal a session last registered
-// as, so a session moved from the person's box into a pod registers as the same principal, hands
-// its messages over to its successor and answers its own deliveries, as a session moved between
-// two of the person's boxes does (the listener's TestTheHandoverGateHandsOverOnlyBetweenSessionsOfOnePrincipal
-// and Dispatch's TestASuccessorsReplyIsHeldToThePrincipalTheListenerNamesIt, rows of a session
-// moved from a box into a pod).
 func TestAPersonsPodIsItsPersonOnEnvoyAsItsBoxIs(t *testing.T) {
 	t.Parallel()
 	f := newPersonPodFixture(t, func(*oauth.Config) {})
@@ -132,10 +103,6 @@ func TestAPersonsPodIsItsPersonOnEnvoyAsItsBoxIs(t *testing.T) {
 	}
 }
 
-// TestAPersonsPodNamesOnlyProjectsItsPersonSees: a person's pod's trade names the projects its
-// session works on, and the exchange holds them to what Dispatch says the person sees, as it holds
-// a token of the person's own machine login (projectaccess.Visible). A project the person sees is
-// minted on the token; one the person does not see is refused, naming it, and mints nothing.
 // If this test fails because it is brittle, delete it.
 func TestAPersonsPodNamesOnlyProjectsItsPersonSees(t *testing.T) {
 	t.Parallel()
@@ -149,14 +116,6 @@ func TestAPersonsPodNamesOnlyProjectsItsPersonSees(t *testing.T) {
 	}
 }
 
-// TestAPersonsPodTradesOnlyWhatItsClusterSays: the exchange keys on the one decision that a
-// person's pod's login and enrollment key on (podperson.Persons.PersonOfPod). A pod the cluster no
-// longer holds, a pod whose owner label names nobody, an owner the namespace's roster group does
-// not list (the roster check), the shared account from boxes, a token bound to no pod, a token of
-// an issuer the exchange does not take, and an account of a namespace no roster names are each
-// refused 400 invalid_request with no access token; a cluster that cannot be asked is refused 503
-// temporarily_unavailable, which a client asks again on. The exchange's own entries trade as
-// before.
 // If this test fails because it is brittle, delete it.
 func TestAPersonsPodTradesOnlyWhatItsClusterSays(t *testing.T) {
 	t.Parallel()
@@ -198,12 +157,6 @@ func TestAPersonsPodTradesOnlyWhatItsClusterSays(t *testing.T) {
 	})
 }
 
-// TestAPersonsPodsSessionIsItsPersons: a person's pod's session name is held under its person's
-// own principal, the holder of the person's machine logins. So another identity's name is refused
-// it; a second pod of the person, of another role namespace, takes over the name the first pod
-// traded under, as a session resumed in a new pod does; and a pod takes over the name the person's
-// dev box traded under, as a session moved from the box into a pod does. A trade naming no session
-// is refused naming the person's pod's account, since no entry lists it.
 // If this test fails because it is brittle, delete it.
 func TestAPersonsPodsSessionIsItsPersons(t *testing.T) {
 	t.Parallel()
@@ -230,11 +183,6 @@ func TestAPersonsPodsSessionIsItsPersons(t *testing.T) {
 	})
 }
 
-// TestARestrictedMembersPersonPodIsRefused: a person's pod's token acts as its person, which a
-// restricted member's token never does: a restricted member's own machine login is held to one
-// project under the named scope instead (exchange.Set.Machine). So where the exchange checks
-// people against Dispatch, the trade of a pod that acts for a restricted member is refused, naming
-// the person, whether it names no project or one the person sees.
 // If this test fails because it is brittle, delete it.
 func TestARestrictedMembersPersonPodIsRefused(t *testing.T) {
 	t.Parallel()
@@ -252,12 +200,6 @@ func TestARestrictedMembersPersonPodIsRefused(t *testing.T) {
 	}
 }
 
-// TestAPersonsPodMintsNothingWhileDispatchCannotSayWhoItsPersonIs: the exchange asks Dispatch what
-// kind of member a person's pod's person is before it mints (personPodKind), as it asks for a
-// machine login, and never mints unchecked: while Dispatch cannot be asked, the trade is refused
-// temporarily_unavailable, a project named or none, and mints nothing. Once Dispatch answers, the
-// same trade mints. The person is read from the pod's label, and no operator's entry chose them,
-// so the unchecked mint of an operator's entry naming no project does not apply.
 func TestAPersonsPodMintsNothingWhileDispatchCannotSayWhoItsPersonIs(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
@@ -276,13 +218,6 @@ func TestAPersonsPodMintsNothingWhileDispatchCannotSayWhoItsPersonIs(t *testing.
 	f.introspectsAs(t, f.exchanged(t, exchangeForm(token, oauthwire.SubjectTokenTypeKubernetes, agentSession), newKey(t)), agentSession, person, "")
 }
 
-// TestAnAccountASettingNamesIsNoPersonsPod: an account a service setting names
-// (BROKER_SERVICE_LOGINS, BROKER_SERVICES or BROKER_POD_OPERATORS, which podperson.Persons.Named
-// answers) is that setting's at every decision, the exchange's included, whatever namespace it is
-// in. So a pod of the research namespace's shared account, which a service setting binds, trades
-// for no person's token though its owner label names ada and the research roster lists her, and
-// is refused as an account no entry lists. A pod of the engineering namespace, whose account no
-// setting names, still trades for ada's.
 // If this test fails because it is brittle, delete it.
 func TestAnAccountASettingNamesIsNoPersonsPod(t *testing.T) {
 	t.Parallel()
@@ -294,8 +229,6 @@ func TestAnAccountASettingNamesIsNoPersonsPod(t *testing.T) {
 	f.introspectsAs(t, f.exchanged(t, f.adasPodForm(t, "pod-uid-unbound", agentSession), newKey(t)), agentSession, person, "")
 }
 
-// TestPersonPodTradeRetriesWhenRosterIsStale checks that a stale roster gives a retryable refusal
-// without minting a token, and that the same trade succeeds after the roster is refreshed.
 func TestPersonPodTradeRetriesWhenRosterIsStale(t *testing.T) {
 	t.Parallel()
 	f := newPersonPodFixture(t, func(*oauth.Config) {})
@@ -312,10 +245,6 @@ func TestPersonPodTradeRetriesWhenRosterIsStale(t *testing.T) {
 	f.introspectsAs(t, f.exchanged(t, exchangeForm(token, oauthwire.SubjectTokenTypeKubernetes, agentSession), key), agentSession, person, "")
 }
 
-// TestAPersonsPodIgnoresEveryIdentityItsRequestNames: the person a pod's token acts for comes from
-// the pod decision alone, never from the request. A trade that names another person in a form
-// field, whatever the field is called, still mints for the person the pod's cluster and roster
-// name.
 // If this test fails because it is brittle, delete it.
 func TestAPersonsPodIgnoresEveryIdentityItsRequestNames(t *testing.T) {
 	t.Parallel()
@@ -329,9 +258,6 @@ func TestAPersonsPodIgnoresEveryIdentityItsRequestNames(t *testing.T) {
 	}
 }
 
-// TestAPersonsPodStopsTradingOnceItsRosterDropsItsPerson: the roster is read at each trade, so a
-// pod whose person the namespace's roster group no longer lists mints nothing from then on, and
-// trades again once the roster lists them.
 func TestAPersonsPodStopsTradingOnceItsRosterDropsItsPerson(t *testing.T) {
 	t.Parallel()
 	f := newPersonPodFixture(t, func(*oauth.Config) {})
@@ -349,9 +275,6 @@ func TestAPersonsPodStopsTradingOnceItsRosterDropsItsPerson(t *testing.T) {
 	f.introspectsAs(t, f.exchanged(t, form, key), agentSession, person, "")
 }
 
-// TestAPersonsPodTokenIsRefusedPastItsOwnLife: a projected token the cluster would accept is still
-// the exchange's subject token, so one that has expired, and one whose life is longer than the
-// exchange takes, mint nothing.
 // If this test fails because it is brittle, delete it.
 func TestAPersonsPodTokenIsRefusedPastItsOwnLife(t *testing.T) {
 	t.Parallel()

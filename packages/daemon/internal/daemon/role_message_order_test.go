@@ -46,10 +46,6 @@ func roleMessageOrderRig(t *testing.T, publisher *outboxPublisher) (*outbox, *st
 	return runner, pool, token, queue
 }
 
-// When a role message finishes, the oldest role message of its issue still in the outbox for the
-// same role is made due at once. Three CI messages held while a woken role's session claims its
-// topic each back off on their own; once the topic is held and the first one's backoff comes due,
-// the three arrive in order at that one instant, none waiting out the backoff of its held try.
 func TestOutboxHeldRoleMessagesDrainInOrderWithoutWaitingOutTheirBackoff(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -112,10 +108,6 @@ func TestOutboxHeldRoleMessagesDrainInOrderWithoutWaitingOutTheirBackoff(t *test
 	}
 }
 
-// A conflict notice is not ordered with the other role messages to its role: an older conflict
-// notice still in the outbox holds no newer CI message back, and an older CI message still in the
-// outbox holds no newer conflict notice back, which runs its own rules (conflictRoleMessage) and
-// here finishes as one the workflow no longer owes.
 func TestOutboxConflictNoticesAreNotOrderedWithTheOtherRoleMessages(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

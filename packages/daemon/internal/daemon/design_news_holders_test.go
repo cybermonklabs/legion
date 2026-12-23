@@ -29,15 +29,6 @@ func (noOpenRuns) OpenRuns(context.Context, pgx.Tx, []string) ([]record.Run, err
 	return nil, nil
 }
 
-// A phase worker holds a member's phase, and only a phase worker does (record.PhaseHolder):
-// admitted, which the tree's architect works, has no phase holder, since a member
-// there has not started its work and its first phase's start carries its news; accepting, which
-// the owning architect holds, is named through record.NewsClaims.HolderOf and not here; a phase no
-// role works names none. A member in reviewing names its reviewer's claim, the claim its step's
-// start runs on where no run of the step is open. Each member is read as the store reads an issue
-// whose run has no plan rows, with the one running step of the task default at its phase
-// (record.IssueStanding), which is how every member reaches record.PhaseHolder
-// (record.NewsClaims.Member).
 func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -68,8 +59,6 @@ func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 	}
 }
 
-// Two agents of one member read its open runs once, and each holder is the actual claim of its
-// own step, including a claim whose name belongs to another role.
 func TestPhaseHoldersOfTwoAgentsReadTheirMembersOpenRunsOnce(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -103,12 +92,6 @@ func TestPhaseHoldersOfTwoAgentsReadTheirMembersOpenRunsOnce(t *testing.T) {
 	}
 }
 
-// The holder of a member's phase is named from the member's record (record.NewsClaims.Member). A caller
-// that read none of the tree's issues hands none over (record.NewNewsClaims), and a member is then read
-// from the record with the rest of the tree, so the tester's claim is named for a member in
-// testing, and that claim is told by a task now. Without that read the member would be the zero
-// issue, in no phase, which names no holder and reads as told at its next start. A key the record
-// holds no issue of in the tree is an error, never a member told at its next start.
 func TestAMemberIsNamedByItsRealPhaseWhenItsCallerHandedNoIssueOver(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -170,17 +153,6 @@ func (s *readsByIssue) EntryRuns(ctx context.Context, tx pgx.Tx, issues []string
 	return s.Store.EntryRuns(ctx, tx, issues)
 }
 
-// A phase worker that holds a told row owed news is named, with its entry, in the read of who is
-// told each such row (record.ReadOwedHolders), which a settlement runs under the fact lock
-// (settleNews): its claim by one read of its member's open runs (record.PhaseHolder), and its
-// entry by the one read of the entry runs of every holder's issue (record.Store.EntryRuns,
-// record.RoleEntryRun). The root's architect is named from no rows
-// (record.NewsClaims.RootArchitect), so the root's phases rows are read for its entry
-// (record.ArchitectRow). Here the member's tester stands at entry 1 and the root's architect,
-// which holds one told row, at entry 2; the member's open runs, the entry runs and the root's
-// phases rows are each read once. The two are each other's control: a read that took each
-// holder's entry from a second read reads twice, and one that read no rows for the architect's
-// entry names it at entry 0.
 func TestAPhaseWorkerHoldingOwedNewsIsNamedWithItsEntryByOneReadOfItsRuns(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -218,13 +190,6 @@ func TestAPhaseWorkerHoldingOwedNewsIsNamedWithItsEntryByOneReadOfItsRuns(t *tes
 	}
 }
 
-// The owner walk of a member in accepting reads every issue of the tree (record.NewsClaims' owner walk),
-// since a caller hands over the facts it read of the tree, whole, or nothing (record.NewNewsClaims). So a
-// member in accepting whose parent's own architect holds its role is held by that architect, never
-// by the root's, whether the walk reads the tree itself, asked first with nothing handed over, or
-// reads the facts its caller handed over. The member is read from the store, which gives its running
-// steps, and the agent asked is the agent of its acceptance step, as OwedNews names the agent of
-// each step's news.
 func TestAMemberInAcceptingIsHeldByItsParentsArchitectWhateverItsCallerHandedOver(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -282,15 +247,6 @@ func (r *newsReconcileRig) runOn(issue string, role claim.Role, token claim.Toke
 	})
 }
 
-// The claim that holds a member's phase is the claim of the open run of the step of the phase's
-// role (record.PhaseHolder, record.Run.ClaimOf), not that role's own claim. Here the run of the
-// tester's step is on the claim of the agent of a key, started as the implementer (runOn), and
-// the tester's own claim of an earlier version of the plan stands beside it, given the same entry.
-// The member is owed the spec's news on the record of the agent that claim names: the keyed
-// agent's claim is named its holder, the reconcile queues the member's news-only start naming
-// that claim and the run's task, since a start naming none reads back as the tester's own token
-// (record.SuperviseRequest.ClaimOf), and that start hands the news to the keyed agent's claim. The
-// tester's own claim is told nothing.
 func TestADesignNewsOfAStepAKeyedAgentWorksReachesThatAgentsClaim(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -396,9 +352,6 @@ func TestANewsStartForTheRolesOwnClaimDoesNotCountForAKeyedHolder(t *testing.T) 
 	}
 }
 
-// A member in accepting that no sub-architect owns is held by the tree's root architect, which
-// answers its news itself: the root architect's summary says so (workflow.NewsYouAnswer), and never
-// that a task tells it or that its next start carries it.
 func TestTheRootArchitectsSummarySaysItAnswersAMemberInAcceptingItOwns(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -530,9 +483,6 @@ func agentToken(t *testing.T, agent claim.Agent) claim.Token {
 	return token
 }
 
-// Joined steps stand at the first place, but each has its own run at its own place. Its holder is
-// the claim on that run, or its assigned claim before it starts; an old row supplies neither the
-// holder nor its entry. Exercise both join orders and report each step independently.
 func TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace(t *testing.T) {
 	t.Parallel()
 	for _, join := range []struct {
@@ -665,19 +615,6 @@ func TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace(t *testing.T) {
 	}
 }
 
-// Two tasks of one plan each run a step of one role on a claim of its own. Task a's tester runs on
-// the tester's own claim at entry 1, and task b's runs on tester-2's claim at entry 2. Each holder
-// takes the entry and task of its own run (record.ReadOwedHolders). The reconcile queues each
-// claim's news-only start for its task. Each start runs through the outbox on an idle claim that
-// was given its own entry and reads the claim's run again (outbox.startEntry), so each is handed the
-// spec from 4 to 5 on its own agent's record, by its own start, on its own task. Task a's start
-// tells task b's claim nothing, and the credit of task a's turn raises task a's record alone, so
-// task b's start still tells task b.
-//
-// The fault, at the queue: each holder read its role's row now, the row with the highest entry. So
-// the claim of task a was weighed at task b's entry and named task b, and it received no news-only
-// start. The fault, at the start: the executor read its role's row now too. So task a's start
-// weighed task a's claim at task b's entry and finished without telling it.
 func TestTwoClaimsOfOneRoleAreEachToldAtTheirOwnStepsEntryAndTask(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)

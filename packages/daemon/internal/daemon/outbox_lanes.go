@@ -131,14 +131,6 @@ func (p *lanePermits) running() int {
 	return p.held
 }
 
-// Run runs the lanes until ctx ends. It opens the registry, sweeps at once — a restart recovers
-// every unfinished row, and the rows written while the outbox was not yet attached, without waiting
-// for a wake — and then sweeps every sweepInterval on the clock. A sweep whose read fails (a Postgres
-// restart drops the pool's connections) is logged and tried again at the next tick, so the runner
-// outlives the failure instead of ending with it. Once ctx ends it closes the registry, so no wake
-// starts a lane, and waits for every lane to return: a row mid-run ends and settles first
-// (runRow), so the daemon's stop is a real join. Every call a lane makes to GitHub counts as the
-// outbox's (callerOutbox).
 func (r *outbox) Run(ctx context.Context) {
 	ctx = githubrate.WithCaller(ctx, callerOutbox)
 	if r.log == nil {

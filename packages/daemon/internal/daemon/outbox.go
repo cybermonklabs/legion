@@ -327,14 +327,6 @@ func (r *outbox) heldTopic(topic string) (claim.Token, bool) {
 	return claim.Token(role), true
 }
 
-// RunOnce drains every row of the project due now, in the order the lanes would run them within
-// one issue (next_at, then id), on the caller's goroutine: the tests' synchronous drain. Production
-// runs the lanes (Run, outbox_lanes.go), which this never starts. Each row is claimed by id as its
-// turn comes (runRow), so a row another runner has leased since the list is skipped; and the list
-// is made once, so a row that a listed row's finish makes claimable — an issue's second status
-// write, once its first is done — runs on the next drain, as it did when the drain claimed a batch.
-// As on a board lane, a runner without a broker publisher leaves controller publications queued,
-// and a runner that leaves a lane to another (runsLane) leaves that lane's rows to it.
 func (r *outbox) RunOnce(ctx context.Context) error {
 	if r.log == nil {
 		r.log = slog.Default()
@@ -5506,8 +5498,8 @@ func branchLeftNotice(issue string, from record.BranchFrom, result ghbranch.Resu
 			result.Head, result.Base)
 	}
 	return record.Notice{Kind: "next-change-workspace", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("Legion left branch %s where it stands, at %s. %s The next change's task that starts the working copy at the branch is told to merge %s into %s.",
-			branch, result.Tip, why, result.Base, branch)}
+		Reason: fmt.Sprintf("Legion left branch %s where it stands, at %s. %s",
+			branch, result.Tip, why)}
 }
 
 func branchRefusedNotice(refusal record.BranchRefusal) record.Notice {

@@ -137,12 +137,6 @@ func (r *bootRig) wantNextTurn(k int) {
 	}
 }
 
-// A restart puts every launch the previous daemon left waiting in the wake pacing back in it, and
-// the queue it rebuilds keeps the order the previous daemon was draining: the claim whose work
-// has waited longest is let out first, and each after it in the order its work was owed, whatever
-// order the store hands the claims back in. Reserved in whatever order the boot's relaunches
-// happened to reach the gate, a claim that had waited most of an hour went back to a random place
-// in a queue of hundreds at each restart, twice on 2026-11-23 (dispatch://INFRA-5482).
 func TestABootRelaunchesUnfinishedLaunchesInTheOrderTheirWorkWasOwed(t *testing.T) {
 	t.Parallel()
 	const n = 6
@@ -159,16 +153,6 @@ func TestABootRelaunchesUnfinishedLaunchesInTheOrderTheirWorkWasOwed(t *testing.
 	r.wantNextTurn(n)
 }
 
-// A restart relaunches the charged deaths the previous daemon recorded ahead of the launches it
-// left unfinished, whatever their claims' work was owed: the relaunch of a role whose own process
-// died waits in the pacing's first queue (supervise.WakeQueue, dispatch://INFRA-5682 R2), and the
-// boot's pass places the first queue before the second, so the death takes the first turn the
-// pass hands out and the unfinished launches follow in the order their work was owed. Before R2
-// the boot placed both in one owed order, and a death owed after an unfinished launch waited
-// behind it; this test held that order, and holds the new one. Another launch of the restarted
-// daemon has taken the fresh bucket's one turn already, so every relaunch of the pass waits at
-// its place, and the order reads off those places, as the budgets the replay leaves read off a
-// relaunch that has not run.
 func TestABootRelaunchesRecordedDeathsAheadOfTheUnfinishedLaunches(t *testing.T) {
 	t.Parallel()
 	const n = 4
@@ -194,10 +178,6 @@ func TestABootRelaunchesRecordedDeathsAheadOfTheUnfinishedLaunches(t *testing.T)
 	}
 }
 
-// A recorded death whose claim holds a suspension is placed in no queue. The death's own report
-// ends that hold as a suspension, and the replay leaves it to that report (supervise's
-// relaunchRecordedDeath), so a place taken for it would be given up again, and one that went
-// unbound until its turn would let nothing out and put every wake behind it an interval late.
 func TestABootPlacesNoRelaunchForARecordedDeathWithAHeldSuspension(t *testing.T) {
 	t.Parallel()
 	const n = 4
@@ -239,9 +219,6 @@ func recordedDeathOwed(t *testing.T, owed time.Time) supervise.Claim {
 	return c
 }
 
-// A claim that holds only the daemon's own notice of its relaunch (queueRelaunch) owes no work, so
-// it goes behind every claim owed a task, however long ago its notice was queued: the notice is
-// the daemon's sentence of what the last process ended, not work a person waits on.
 func TestABootRelaunchOfAClaimHoldingOnlyItsRelaunchNoticeGoesBehindOwedWork(t *testing.T) {
 	t.Parallel()
 	const n = 4
@@ -259,10 +236,6 @@ func TestABootRelaunchOfAClaimHoldingOnlyItsRelaunchNoticeGoesBehindOwedWork(t *
 	r.wantWaitingAt(n-1, 3)
 }
 
-// A claim whose release the store refuses at the boot keeps the place the boot took for it in the
-// order of the work it is owed, and waits at that place when the sweep that retries it releases
-// it before the place is let out: a transient refusal does not put the claim behind every claim
-// released after it in owed order.
 func TestABootRelaunchWhoseReleaseIsRefusedKeepsItsTurnForTheRetry(t *testing.T) {
 	t.Parallel()
 	const n = 4
@@ -290,9 +263,6 @@ func TestABootRelaunchWhoseReleaseIsRefusedKeepsItsTurnForTheRetry(t *testing.T)
 	r.wantNextTurn(n)
 }
 
-// A refusal that outlasts the places it kept leaves no burst behind it: each kept place the pacer
-// let out by the retry, unbound, is joined afresh, in owed order, so the claims a store outage held
-// launch at the pace the operator set rather than all at once.
 func TestABootRelaunchRefusedPastItsTurnIsPacedAgainAtTheRetry(t *testing.T) {
 	t.Parallel()
 	const n = 4
@@ -323,11 +293,6 @@ func TestABootRelaunchRefusedPastItsTurnIsPacedAgainAtTheRetry(t *testing.T) {
 	r.wantNextTurn(12)
 }
 
-// The claims owed longest keep the earliest places however a refusal leaves the places they kept:
-// the store refuses all four releases at the boot, and by the retry, an interval and a half on,
-// the pacer has let the two earliest kept places out while the two later still wait. The retry
-// pools the two still waiting with two places joined afresh and hands them out in owed order, so
-// the claim owed longest still launches first, and no more places are joined than were let out.
 func TestABootRelaunchRefusedAcrossPassingTurnsKeepsTheOwedOrder(t *testing.T) {
 	t.Parallel()
 	const n = 4
@@ -355,10 +320,6 @@ func TestABootRelaunchRefusedAcrossPassingTurnsKeepsTheOwedOrder(t *testing.T) {
 	r.wantNextTurn(n + 2)
 }
 
-// A refusal that never clears takes no turn of the pacing at every sweep: the claim's one place is
-// let out, and the sweeps after it join it nothing more until its release comes. Where this test
-// once counted the limiter's reservations, it holds the sweeps to handing back the one place the
-// boot took: a place joined at each sweep would take a turn at each.
 func TestABootRelaunchRefusedAtEverySweepTakesOneTurn(t *testing.T) {
 	t.Parallel()
 	store := &releaseRefusingStore{outboxClaimStore: &outboxClaimStore{}}

@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The record of a step names its agent's session and the model that answered it, and the daemon
-// reads both off the claim's machine where the engine writes the record (workflow.Config.StepAgent):
-// the session the machine published, and the model that answered last in that session. Two claims
-// of one issue each read as their own, so a record of one never names the other's session or
-// model. A fact the boot applies before attach reads nothing, and so does a claim this daemon does
-// not supervise.
 func TestTheDaemonReadsAStepsAgentFromItsClaimsMachine(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -76,9 +70,6 @@ func admitted(t *testing.T, machine *supervise.Machine) *supervise.Machine {
 	return machine
 }
 
-// An answer whose model no store can keep reaches the daemon as an Answered that names no model
-// (stream.Conn's answeredBy), and the daemon reads it as the claim's last answer like any other: the
-// record of the step names the session and no model, never the model that answered before it.
 func TestAnAnswerWithNoModelLeavesTheStepWithNone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -113,12 +104,6 @@ func TestAnAnswerWithNoModelLeavesTheStepWithNone(t *testing.T) {
 	}
 }
 
-// The model and the session reach the daemon from the agent's own frames, and the record of a step
-// takes neither unless it is in the form Dispatch holds a step's agent text to
-// (steprecord.AgentTextHolds): printable ASCII with no space, at most 128 characters. One outside it
-// is left out where the daemon reads it, so the end names no model, or no session, and is still
-// written whole: it never shifts the columns of `dispatch steps`, forges a line of it, or has
-// Dispatch refuse the record. A model and a session inside the form are kept, which is the control.
 func TestAStepsAgentLeavesOutTextOutsideTheForm(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

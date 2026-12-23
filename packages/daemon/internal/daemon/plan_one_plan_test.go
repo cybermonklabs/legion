@@ -1,9 +1,3 @@
-// One plan of an issue, through the whole daemon over a real Dispatch of this tree
-// (ownerStepsRig, owner_steps_rig_test.go). The issue's plan.md holds the owner's task block and
-// the planner's task blocks under it, by their parent. Each planner's block is an element of the
-// owner's task, and Legion carries out the owner's task alone. An owner's version that changes
-// only the text of its block leaves each planner's block as it was. The test writes parent, which
-// this tree's Dispatch creates.
 package daemon
 
 import (
@@ -310,26 +304,6 @@ func (r *ownerStepsRig) standsAsItWas(after, task, before string) {
 	}
 }
 
-// The one plan of an issue, through the whole daemon over a real Dispatch of this tree. Four
-// issues are walked. D, E and F run on a project whose default steps start with the planner, and
-// G on one whose default steps name no planner. (The walk has no issue C, which ran joined default
-// steps: plans refuse joins.)
-//
-// Issue D runs an owner's plan whose task a names the planner as a step. The planner writes two
-// task blocks under a. While the implementer works, the owner gives a version that changes only
-// a's text. The answer is 200, task a goes on at its step, and the planner's blocks stay as they
-// were.
-//
-// Issue E runs the default steps, and its planner's three blocks stand at the top of plan.md with
-// no block default. The owner's version adds default and gives each block the parent default. The
-// answer is 200, the three blocks keep their ids, and Legion carries out the one task default.
-//
-// Issue F is as E, but the owner's version leaves t1 at the top. Legion refuses it, each reason
-// naming default and t1 and neither block under default, and records nothing.
-//
-// Issue G runs default steps that name no planner and has no plan.md. While the implementer works,
-// the owner writes plan.md with the one block default and gives it. The answer is 200, and the
-// reviewer's start task holds the owner's text.
 func TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks(t *testing.T) {
 	t.Parallel()
 	t.Run("default steps with a planner", func(t *testing.T) {
