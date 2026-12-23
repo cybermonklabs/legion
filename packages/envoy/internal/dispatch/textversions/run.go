@@ -123,20 +123,18 @@ type Config struct {
 	// it asserts come at the moments it moves the fake to.
 	Clock clock.Clock
 	// waiting, when set, is called in await before it waits for the next pass, with the wait due
-	// then, zero for none, on the fill's own goroutine. awaitingServing, when set, is called in run
-	// before it waits for Serving. sweepRows, sweepBytes and staleMarks, when set, bound a batch of
+	// then, zero for none, on the fill's own goroutine. sweepRows, sweepBytes and staleMarks, when set, bound a batch of
 	// the spec vector pass to that many rows and that many bytes of the vectors it reads, and its
 	// delete of the marks of a table a reset emptied to that many marks, in place of sweepRows,
 	// sweepBytes and sweepStaleMarks, and sweepWritten is called in each batch of the pass once it
 	// has written, before it commits (filler.sweepWritten). Nil and zero, as every serving process
 	// leaves them, call nothing and keep the production bounds; a test of this package reads the
 	// fill's state and the pass's batches through them.
-	waiting         func(due time.Duration)
-	awaitingServing func()
-	sweepRows       int
-	sweepBytes      int64
-	staleMarks      int
-	sweepWritten    func(ctx context.Context, tx pgx.Tx, result sweepResult)
+	waiting      func(due time.Duration)
+	sweepRows    int
+	sweepBytes   int64
+	staleMarks   int
+	sweepWritten func(ctx context.Context, tx pgx.Tx, result sweepResult)
 }
 
 // releaseBound is how long the holder's release of its hold may take (runner.end): one renewal
@@ -247,9 +245,6 @@ const (
 )
 
 func (r *runner) run(ctx context.Context) {
-	if r.cfg.awaitingServing != nil {
-		r.cfg.awaitingServing()
-	}
 	select {
 	case <-ctx.Done():
 		return
