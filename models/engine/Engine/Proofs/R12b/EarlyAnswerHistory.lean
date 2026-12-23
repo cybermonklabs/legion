@@ -356,7 +356,7 @@ def earlyPrefix (merge : OpaqueMerge.State) (faulty : Bool) : FairContinuation.P
     refine ⟨earlyBootStep merge faulty n bound, rfl, ?_⟩
     cases faulty <;>
       rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later <;>
-      first | exact Or.inr (Or.inl trivial) | exact Or.inr (Or.inr ⟨.ready 3, rfl, trivial⟩) | omega
+      first | exact Or.inr (Or.inl trivial) | exact Or.inr (Or.inr ⟨.ready 3, rfl, Or.inl rfl⟩) | omega
 
 theorem earlyPrefixSameHistory (merge : OpaqueMerge.State) (n : Nat) :
     (earlyPrefix merge false).state n = (earlyPrefix merge true).state n ∧

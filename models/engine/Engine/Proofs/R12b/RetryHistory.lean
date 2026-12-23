@@ -88,7 +88,9 @@ private theorem typedEnqueue (merge : OpaqueMerge.State) (v : RequestTransport.V
   have ready : duty.effect.ready (world s) := ⟨4, debt, issue, decision, storedWork,
     rfl, rfl, rfl, rfl, rfl, rfl, permit, rfl, rfl⟩
   have enqueue : TimedFleet.Step s.fleet .daemon enqueueEvent (requestedFleet merge) :=
-    .base _ _ _ _ (.work _ _ _ _ (.enqueue _ 5 duty ready rfl) trivial) trivial trivial
+    .base s.fleet .daemon (.work (.enqueue 5 duty)) (requestedFleet merge).fleet
+      (.work s.fleet.fleet .daemon (.enqueue 5 duty) _
+        (.enqueue (fleet s).work 5 duty ready rfl) trivial) trivial trivial
   have drain : (rules v).permitsDrainFleet s enqueueEvent (requestedFleet merge) := by
     refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro i ⟨kind, id⟩ effect captured
@@ -106,7 +108,9 @@ private theorem typedAnswer (merge : OpaqueMerge.State) (v : RequestTransport.Va
   have commit : Move (world s) .dispatch (.workCommitted 0 workKey) (acceptedWorld merge) :=
     .commitWork _ 4 decision debt issue storedWork rfl rfl rfl rfl permit rfl rfl
   have answer : TimedFleet.Step s.fleet .dispatch answerEvent t :=
-    .base _ _ _ _ (.work _ _ _ _ (.execute _ 5 duty _ rfl rfl commit) trivial) trivial trivial
+    .base s.fleet .dispatch (.work (.answer 5)) t.fleet
+      (.work s.fleet.fleet .dispatch (.answer 5) _
+        (.execute (fleet s).work 5 duty (acceptedWorld merge) rfl rfl commit) trivial) trivial trivial
   have drain : (rules v).permitsDrainFleet s answerEvent t := by
     refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro i ⟨kind, id⟩ effect captured
@@ -287,7 +291,7 @@ def lostPrefix (merge : OpaqueMerge.State) (v : RequestTransport.Variant) :
     rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later <;>
       first
       | exact Or.inr (Or.inl trivial)
-      | exact Or.inr (Or.inr ⟨.ready 3, rfl, trivial⟩)
+      | exact Or.inr (Or.inr ⟨.ready 3, rfl, Or.inl rfl⟩)
       | omega
 
 theorem lostPrefixSameTrace (merge : OpaqueMerge.State) :
