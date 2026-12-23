@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A start's task names a decision a person made while nobody in the root's tree could hear it, and
@@ -149,7 +150,7 @@ func toldInATurnWhoseConfirmationIsRefused(t *testing.T) refusedConfirmationTurn
 		supervise.StreamPromptResult{Claim: r.token, DeliveryID: sent, AgentInvoked: true},
 	} {
 		_ = machine.Handle(r.ctx, ev)
-		machine.Wait()
+		testwait.Returns(t, "the architect's machine's decisions in flight to end", machine.Wait)
 	}
 	for _, statement := range []string{
 		"drop trigger refuse_the_tell on parked_decisions",
@@ -172,5 +173,5 @@ func (turn refusedConfirmationTurn) repairAfterTheWindow(t *testing.T) {
 	if err := turn.machine.Handle(r.ctx, aliveObservation(turn.machine)); err != nil {
 		t.Fatalf("observe the architect's process after the window: %v", err)
 	}
-	turn.machine.Wait()
+	testwait.Returns(t, "the architect's machine's decisions in flight to end", turn.machine.Wait)
 }

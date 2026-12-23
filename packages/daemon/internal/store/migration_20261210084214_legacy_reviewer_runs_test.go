@@ -309,8 +309,9 @@ func reviewerEntryRuns(t *testing.T, st *store.Store, keys ...string) map[string
 // 20261207052831_step_runs's (legacyReviewBefore), which that migration converts: each issue gets
 // its plan of one task, default, and each reviewer's row the stamp of that task's reviewing step,
 // place 4. The fixture also takes 20261211171401_saved_start_pull,
-// 20261212225005_pull_request_draft and 20261217084907_core_agent_wait out of order, since this
-// release's run readers, its read of a plan and StartRun name their columns; each only adds
+// 20261212225005_pull_request_draft, 20261217084907_core_agent_wait and
+// 20261222161500_dismissed_reviews out of order, since this release's run readers, its read of a
+// plan, its read of a pull request and StartRun name their columns; each only adds
 // columns with defaults, so the rows read are the release's.
 // At the version before this one no reviewer's run of that step holds an entry
 // (reviewerEntryRuns) for the unrecorded issue and the lingering member, whose reviewer's places hold no run,
@@ -361,6 +362,9 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 	store.ApplyVersion(t, st, store.SavedStartPullVersion)
 	store.ApplyVersion(t, st, store.PullRequestDraftVersion)
 	store.ApplyVersion(t, st, store.CoreAgentWaitVersion)
+	store.ApplyVersion(t, st, store.AttestationBlockIdentityVersion)
+	store.ApplyVersion(t, st, store.StartFreshVersion)
+	store.ApplyVersion(t, st, store.DismissedReviewsVersion)
 
 	keys := []string{"LEGION-301", "LEGION-303", "LEGION-305", "LEGION-307"}
 	const reviewer305 = "legion-legion-legion-305-reviewer"

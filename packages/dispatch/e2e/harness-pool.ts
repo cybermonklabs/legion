@@ -79,8 +79,7 @@ export interface StackPoolOptions {
   /** Whether each stack runs a bus (`e2e/harness-bus.ts`): the run's projects are all bus
    *  projects (`busRunOf`, e2e/configurations.ts), which `e2e/global-setup.ts` reads. */
   readonly bus?: boolean;
-  /** Listener table forwarded to `startHarness`, for harness tests that run stand-in listeners
-   *  (`e2e/__tests__/harness-control.test.ts`). */
+  /** Listener table forwarded to `startHarness`, for a caller that runs stand-in listeners. */
   readonly listeners?: readonly HarnessListener[];
 }
 
@@ -184,11 +183,11 @@ async function terminate(signal: TerminatingSignal): Promise<void> {
   // server that is still up. The wait is bounded, so a start that never settles still ends.
   if (starting !== undefined) await Promise.race([starting, sleep(terminateGraceMs)]);
   // Stacks that are up are stopped keeping what a failed run keeps, since nothing here knows how
-  // the run ended: the log directories of a run of more than one stack (a run of one stack, such
-  // as e2e/harness-up.ts's, has none, and `clearRunDir` removes its directory either way). No
-  // container's log is printed for them: a SIGTERM is how e2e/visual-run.sh ends harness-up after
-  // every run, passed or failed, and printing there would put a whole Postgres log in every visual
-  // job's output. A signal that lands while stacks are still starting ends that start: the log of
+  // the run ended: the log directories for multiple stacks, or the one-stack PostgreSQL log
+  // when explicitly requested. No container's log is printed for them: a SIGTERM is how
+  // e2e/visual-run.sh ends harness-up after every run, passed or failed, and printing there
+  // would put a whole Postgres log in every visual job's output. A signal that lands
+  // while stacks are still starting ends that start: the log of
   // each stack's container that had come up is printed as the start stops it, and a container
   // still waiting to answer is removed unread; a start that has not settled within
   // `terminateGraceMs` is left, and the stacks that are up are stopped here, printing nothing.
@@ -393,7 +392,7 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
 /** The variable that names the stacks' buckets in the file store the caller started, joined by
  *  commas: entry `index` is stack `index`'s. A caller sets it only for buckets it made before the
  *  run, as the real-stack browser groups do (`.github/scripts/dispatch-browser-shard-suite.sh`). */
-export const stackBucketsVariable = "DISPATCH_E2E_FILE_STORE_STACK_BUCKETS";
+const stackBucketsVariable = "DISPATCH_E2E_FILE_STORE_STACK_BUCKETS";
 
 /** The stack's bucket in the file store the caller started. A bucket is mutable state every stack
  *  would otherwise share; a run of one stack keeps the caller's own.
@@ -404,7 +403,7 @@ export const stackBucketsVariable = "DISPATCH_E2E_FILE_STORE_STACK_BUCKETS";
  *  tag 3.97). Without that variable the stack makes a bucket of its own with one PutBucket, and
  *  every answer but success is a refusal, an existing bucket's among them: a bucket this run did
  *  not make can hold another run's objects. */
-export async function stackBucket(
+async function stackBucket(
   index: number,
   count: number,
   env: NodeJS.ProcessEnv
@@ -450,7 +449,10 @@ function clearRunDir(keepLogs: boolean): void {
   if (runDir === "") return;
   const root = runDir;
   runDir = "";
-  const keep = keepLogs && stacks.some((stack) => stack.logDir !== undefined);
+  const keep =
+    keepLogs &&
+    (process.env.DISPATCH_E2E_KEEP_LOGS === "1" ||
+      stacks.some((stack) => stack.logDir !== undefined));
   // Every data directory under the run's own, named from that directory rather than from the
   // stacks that started: a stack that failed to start left a copy of the template there and no
   // entry among them, and those copies are the bulk this branch is here to lose.

@@ -39,8 +39,10 @@ import (
 
 // sourceSettingsTimeout bounds the settings read describe makes. It is short because naming the
 // store is an addition to an answer the command already has: a slow broker must delay neither an
-// injection nor a refusal.
-const sourceSettingsTimeout = 5 * time.Second
+// injection nor a refusal. It is a variable only so the test-only build (backoff_test_hook.go,
+// AGENT_SECRETS_TEST_PEER_PATIENCE) can give a stand-in broker in a loaded test process a longer
+// budget; no other code sets it.
+var sourceSettingsTimeout = 5 * time.Second
 
 // source is where this process's answers about a secret come from: the broker it asks, and that
 // broker's own store where it is known.
@@ -103,8 +105,6 @@ func (c *client) source(ctx context.Context) source {
 func (s source) withSettings(settings Settings) source {
 	b, err := backends.Lookup(cmp.Or(settings.Store, secretstore.DefaultName))
 	if err != nil {
-		// A store this release does not know: name it as the broker spells it rather than
-		// leave the source silent about where the value came from.
 		s.kind = settings.words(settings.Store)
 		s.store = s.kind
 		return s

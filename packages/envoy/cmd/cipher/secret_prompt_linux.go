@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/secret_prompt_linux.go
 //go:build linux && (amd64 || arm64)
 
 package main
@@ -58,7 +57,7 @@ func processGroupOrphaned() (bool, error) {
 		}
 		member, err := readProcStat(pid)
 		if err != nil || member.pgrp != self.pgrp || member.state == 'Z' {
-			continue // gone since the listing, another group's, or a zombie
+			continue
 		}
 		if parent, err := readProcStat(member.ppid); err == nil && parent.pgrp != self.pgrp && parent.session == self.session {
 			return false, nil
@@ -88,7 +87,7 @@ func sessionLeaderGone() (bool, error) {
 	}
 	leader, err := readProcStat(sid)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ESRCH) {
-		return true, nil // reaped
+		return true, nil
 	}
 	if err != nil {
 		return false, err
@@ -108,7 +107,6 @@ func readProcStat(pid int) (procStat, error) {
 	if err != nil {
 		return procStat{}, err
 	}
-	// The command name, in parentheses, can hold spaces and parentheses of its own.
 	end := bytes.LastIndexByte(data, ')')
 	if end < 0 || end+2 > len(data) {
 		return procStat{}, fmt.Errorf("read /proc/%d/stat: no command name", pid)

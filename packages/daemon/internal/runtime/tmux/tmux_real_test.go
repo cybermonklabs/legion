@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testgo"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -137,8 +138,8 @@ func standins(t *testing.T) (legion, omp string) {
 			if build.Dir, standinErr = testcheckout.Find(); standinErr != nil {
 				return
 			}
-			if out, err := build.CombinedOutput(); err != nil {
-				standinErr = fmt.Errorf("build %s: %v\n%s", source, err, out)
+			if _, err := testgo.Output(build); err != nil {
+				standinErr = fmt.Errorf("build %s: %v", source, err)
 				return
 			}
 		}
@@ -471,13 +472,11 @@ func (c *stubConn) request(ctx context.Context, build func(id string) shimwire.F
 	}
 }
 
-func (c *stubConn) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
-	var request string
+func (c *stubConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
 	_, err := c.request(ctx, func(id string) shimwire.Frame {
-		request = id
-		return shimwire.Prompt{ID: id, DeliveryID: deliveryID, Message: message}
+		return shimwire.Prompt{ID: id, DeliveryID: send.Delivery, Message: message}
 	})
-	return request, err
+	return err
 }
 
 func (c *stubConn) GetState(ctx context.Context) (runtime.ConnState, error) {
@@ -504,6 +503,10 @@ func (c *stubConn) Sequence() uint64 { return c.seq }
 
 func (c *stubConn) Compact(context.Context, string, time.Duration) error {
 	return errors.New("the stream stub does not compact sessions")
+}
+
+func (c *stubConn) ReadUnpushed(context.Context, runtime.UnpushedRead, time.Duration) (runtime.UnpushedWork, error) {
+	return runtime.UnpushedWork{}, errors.New("the stream stub reads no workspace")
 }
 
 func (c *stubConn) WorkspaceWork(context.Context, string, time.Duration, []string) (runtime.WorkspaceWork, error) {
@@ -1055,7 +1058,7 @@ func TestRealTmuxLifecycle(t *testing.T) {
 
 	// OMP's RPC frames reach the pane's process and come back.
 	conn := r.stream.await(t, spec.Claim)
-	if _, err := conn.Prompt(ctx, "delivery-1", "hello"); err != nil {
+	if err := conn.Prompt(ctx, runtime.NewSend("delivery-1"), "hello"); err != nil {
 		t.Fatalf("Prompt: %v", err)
 	}
 	conn.awaitEvent(t, shimwire.TypeAgentStart)
@@ -1203,7 +1206,7 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	// (shim.DefaultGrace), a real timer in another process that a loaded machine can let run out
 	// before the row moves the rig's clock, and the pane is then gone before it can be killed.
 	conn2 := r.stream.await(t, spec.Claim)
-	if _, err := conn2.Prompt(ctx, "delivery-2", "ignore SIGTERM"); err != nil {
+	if err := conn2.Prompt(ctx, runtime.NewSend("delivery-2"), "ignore SIGTERM"); err != nil {
 		t.Fatalf("Prompt: %v", err)
 	}
 	conn2.holdShutdowns.Store(true)

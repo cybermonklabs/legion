@@ -103,11 +103,7 @@ type mappedAccountRefusalCase struct {
 	names []string
 }
 
-// mappedAccountRefusalCases are the rows of
-// TestPodOperatorsRefusesAMappedAccountAnotherSettingGivesARole, one or more for each setting
-// mappedAccountRefusal checks. TestEveryBrokerSettingLoadReadsIsMarked reads their names, beside
-// which its table marks each setting that gives a Kubernetes account a role, and loads their
-// environments.
+// mappedAccountRefusalCases covers each setting checked by mappedAccountRefusal.
 func mappedAccountRefusalCases(t *testing.T) []mappedAccountRefusalCase {
 	natsUser, natsIssuer, natsCurve, _ := natsSeeds(t)
 	return []mappedAccountRefusalCase{

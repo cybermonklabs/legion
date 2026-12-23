@@ -354,6 +354,89 @@ func TestARoleWithNoCopyReadsTheHeadWhereGitHubTwiceKnowsNoPushedCommit(t *testi
 	github.assertReads(t, "at the implementer's launch after it", 4, mainHead, mainHead, movedHead, movedHead, movedHead, movedHead)
 }
 
+func TestRegisterPlanRoleReadsForgetOnlyTheRejectedHead(t *testing.T) {
+	t.Parallel()
+	const dir = "/repos/acme/widgets/contents/.legion/roles"
+	const fuzzer = dir + "/fuzzer.md"
+	for _, tc := range []struct {
+		name, failedPath string
+		pushed           bool
+	}{
+		{"listing", dir, false},
+		{"file", fuzzer, false},
+		{"listing with newer push", dir, true},
+		{"file with newer push", fuzzer, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			github := newRoleFileGitHub(t, map[string]string{
+				dir:                      `[{"name":"fuzzer.md","type":"file","size":48}]`,
+				fuzzer + "@" + mainHead:  "---\ntype: testing\n---\n# Kept owner copy\n",
+				fuzzer + "@" + movedHead: "---\ntype: testing\n---\n# Rejected commit\n",
+				fuzzer + "@" + thirdHead: "---\ntype: testing\n---\n# Current head\n",
+			})
+			files, _, waits := recordingRoleFiles(github)
+			ctx := context.Background()
+			widgets := ghrepo.MustParse("acme/widgets")
+			if roles, err := files.definedRoles(ctx, widgets, "main"); err != nil || len(roles) != 1 || roles[0].Prompt != "# Kept owner copy\n" {
+				t.Fatalf("owner role reads = %+v, %v; want a known earlier copy", roles, err)
+			}
+			files.pushed(widgets.String(), "main", earlierHead, mainHead)
+			if roles, err := files.definedRoles(ctx, widgets, "main"); err != nil || len(roles) != 1 {
+				t.Fatalf("owner role reads after push = %+v, %v; want one role", roles, err)
+			}
+			files.pushed(widgets.String(), "main", mainHead, movedHead)
+			github.moveBranch("main", thirdHead)
+			github.mu.Lock()
+			github.unservedPath = tc.failedPath
+			github.mu.Unlock()
+			github.serveLater(movedHead, 4)
+			if tc.pushed {
+				wait := files.wait
+				files.wait = func(d time.Duration) <-chan time.Time {
+					files.pushed(widgets.String(), "main", movedHead, thirdHead)
+					return wait(d)
+				}
+			}
+			headsBefore, readsBefore := len(github.branchReads()), len(github.contentsReads())
+			roles, refused, err := files.definitions(ctx, widgets, "main", []string{"fuzzer"})
+			wantErr := "read .legion/roles/fuzzer.md of acme/widgets at " + movedHead
+			if tc.failedPath == dir {
+				wantErr = "read .legion/roles/fuzzer.md of acme/widgets: list .legion/roles of acme/widgets at " + movedHead
+			}
+			wantErr += ": GitHub answered that it knows no such commit, which may be one it does not serve yet"
+			if err == nil || err.Error() != wantErr || len(roles) != 0 || len(refused) != 0 {
+				t.Fatalf("definition on rejected head = %+v, %+v, %v; want no roles and %q", roles, refused, err, wantErr)
+			}
+			var paths []string
+			for _, read := range github.contentsReads()[readsBefore:] {
+				paths = append(paths, read.path)
+				if read.ref != movedHead {
+					t.Errorf("failing request read ref %q, want only %s", read.ref, movedHead)
+				}
+			}
+			wantPaths := []string{dir, dir}
+			if tc.failedPath == fuzzer {
+				wantPaths = []string{dir, fuzzer, fuzzer}
+			}
+			if !slices.Equal(paths, wantPaths) || len(github.branchReads()) != headsBefore || len(*waits) != 1 {
+				t.Fatalf("failing request read %v and waited %v; want %v with one wait and no branch-head read", paths, *waits, wantPaths)
+			}
+
+			roles, refused, err = files.definitions(ctx, widgets, "main", []string{"fuzzer"})
+			if err != nil || len(refused) != 0 || len(roles) != 1 || roles[0].Prompt != "# Current head\n" {
+				t.Fatalf("caller retry = %+v, %+v, %v; want only the current head's role", roles, refused, err)
+			}
+			wantHeadReads := 2 // A ref read and its recheck while the rejected push is recent.
+			if tc.pushed {
+				wantHeadReads = 0
+			}
+			if got := len(github.branchReads()) - headsBefore; got != wantHeadReads {
+				t.Fatalf("caller retry read the branch head %d times; want %d", got, wantHeadReads)
+			}
+		})
+	}
+}
+
 // A plain 404 for a role's file at the commit the daemon holds is no file, whichever role's read of
 // the branch's head taught the daemon that commit: a role with no file and no copy, launched once
 // another role learned the commit, reads the file once, waits for nothing, logs no WARN, and goes

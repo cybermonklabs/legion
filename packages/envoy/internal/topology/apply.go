@@ -48,7 +48,7 @@ type Refusal struct {
 
 // Error names the store, the field, both values and the reason.
 func (r *Refusal) Error() string {
-	return r.Difference.String() + ": " + r.Reason
+	return r.String() + ": " + r.Reason
 }
 
 // UnansweredWrite is a create or an update that the hub answered ErrCodeTemporarilyUnavailable,

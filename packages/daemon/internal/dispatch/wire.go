@@ -17,14 +17,15 @@ type issueSummaryResponse struct {
 	Priority *int    `json:"priority"`
 	// ResolvedPriority is raw so that an absent field, a Dispatch release that resolves no
 	// priority, reads apart from a present null (resolvedPriority).
-	ResolvedPriority json.RawMessage `json:"resolved_priority"`
-	PriorityFrom     *string         `json:"priority_from"`
-	Labels           []string        `json:"labels"`
-	LastSeq          int64           `json:"last_seq"`
-	RankRevision     *int64          `json:"rank_revision"`
-	ResolvedRepo     *string         `json:"resolved_repo"`
-	BlockedBy        []string        `json:"blocked_by"`
-	Claim            *claimResponse  `json:"claim"`
+	ResolvedPriority json.RawMessage   `json:"resolved_priority"`
+	PriorityFrom     *string           `json:"priority_from"`
+	Labels           []string          `json:"labels"`
+	LastSeq          int64             `json:"last_seq"`
+	RankRevision     *int64            `json:"rank_revision"`
+	CreatedAt        IssueCreationTime `json:"created_at"`
+	ResolvedRepo     *string           `json:"resolved_repo"`
+	BlockedBy        []string          `json:"blocked_by"`
+	Claim            *claimResponse    `json:"claim"`
 	// PrimaryArtifactID is the issue's spec, "" for an issue that holds none.
 	PrimaryArtifactID string `json:"primary_artifact_id"`
 }
@@ -33,6 +34,7 @@ type issueSummaryResponse struct {
 func (r issueSummaryResponse) summary() IssueSummary {
 	return IssueSummary{
 		Key:               r.Key,
+		CreatedAt:         r.CreatedAt.Time,
 		Title:             r.Title,
 		Status:            r.Status,
 		Parent:            r.Parent,
@@ -52,23 +54,24 @@ func (r issueSummaryResponse) summary() IssueSummary {
 }
 
 type issueResponse struct {
-	Key                    string          `json:"key"`
-	Project                string          `json:"project"`
-	Title                  string          `json:"title"`
-	Status                 string          `json:"status"`
-	Parent                 *string         `json:"parent"`
-	Rank                   string          `json:"rank"`
-	Priority               *int            `json:"priority"`
-	ResolvedPriority       json.RawMessage `json:"resolved_priority"`
-	PriorityFrom           *string         `json:"priority_from"`
-	Labels                 []string        `json:"labels"`
-	PrimaryArtifactID      string          `json:"primary_artifact_id"`
-	VerificationArtifactID string          `json:"verification_artifact_id"`
-	LastSeq                int64           `json:"last_seq"`
-	RankRevision           *int64          `json:"rank_revision"`
-	ResolvedRepo           *string         `json:"resolved_repo"`
-	BlockedBy              []string        `json:"blocked_by"`
-	Claim                  *claimResponse  `json:"claim"`
+	Key                    string            `json:"key"`
+	Project                string            `json:"project"`
+	CreatedAt              IssueCreationTime `json:"created_at"`
+	Title                  string            `json:"title"`
+	Status                 string            `json:"status"`
+	Parent                 *string           `json:"parent"`
+	Rank                   string            `json:"rank"`
+	Priority               *int              `json:"priority"`
+	ResolvedPriority       json.RawMessage   `json:"resolved_priority"`
+	PriorityFrom           *string           `json:"priority_from"`
+	Labels                 []string          `json:"labels"`
+	PrimaryArtifactID      string            `json:"primary_artifact_id"`
+	VerificationArtifactID string            `json:"verification_artifact_id"`
+	LastSeq                int64             `json:"last_seq"`
+	RankRevision           *int64            `json:"rank_revision"`
+	ResolvedRepo           *string           `json:"resolved_repo"`
+	BlockedBy              []string          `json:"blocked_by"`
+	Claim                  *claimResponse    `json:"claim"`
 	// ExternalLinks is nil where the answer carries no `external_links`, or a null, and a slice,
 	// empty for an issue with none, where it carries a list (Issue.LinksKnown).
 	ExternalLinks []IssueLink `json:"external_links"`
@@ -81,6 +84,7 @@ func (r issueResponse) issue() Issue {
 	return Issue{
 		Key:                    r.Key,
 		Project:                r.Project,
+		CreatedAt:              r.CreatedAt.Time,
 		Title:                  r.Title,
 		Status:                 r.Status,
 		Parent:                 r.Parent,
@@ -100,6 +104,19 @@ func (r issueResponse) issue() Issue {
 		Links:                  r.ExternalLinks,
 		LinksKnown:             r.ExternalLinks != nil,
 	}
+}
+
+// IssueCreationTime decodes an unreadable date as unknown so it cannot enroll an
+// issue in a hash experiment or prevent ordinary admission.
+type IssueCreationTime struct{ time.Time }
+
+func (t *IssueCreationTime) UnmarshalJSON(data []byte) error {
+	var at time.Time
+	if at.UnmarshalJSON(data) != nil {
+		at = time.Time{}
+	}
+	t.Time = at.UTC()
+	return nil
 }
 
 // resolvedPriority is a read's `resolved_priority` and `priority_from`: nil where the read carries no
@@ -199,6 +216,7 @@ type versionBlocksResponse struct {
 // markdown and attributes, each a name and the value its opening line writes.
 type versionBlockAnswer struct {
 	ID         string `json:"id"`
+	BlockID    string `json:"block_id"`
 	Type       string `json:"type"`
 	From       int    `json:"from"`
 	To         int    `json:"to"`

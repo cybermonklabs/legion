@@ -11,14 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// buildChildEnv makes this test binary run TestBuildChild under Main when set to "main".
-const buildChildEnv = "CMDTEST_BUILD_CHILD"
-
-// TestMain runs a build row's child under Main and other tests without it.
+// TestMain runs the tests through testwait.Run, so go test's alarm comes before deadline.sh's TERM.
 func TestMain(m *testing.M) {
-	if os.Getenv(buildChildEnv) == "main" {
-		os.Exit(Main(m))
-	}
 	os.Exit(testwait.Run(m))
 }
 

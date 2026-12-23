@@ -57,7 +57,7 @@ const awaitingChildren: LegionIssueResponse = {
   state: { ...another.state, phase: "awaiting_children" },
 };
 
-/** `step`, a step of a role the deployment defines, which may stand at any place of the plan, so
+/** `step`, a step of a role the issue's plan defines, which may stand at any place of the plan, so
  *  it marks no step of the track. No captured body holds it, so this one is the captured `another`
  *  with only its phase changed, as `awaitingChildren` is. */
 const atDeploymentStep: LegionIssueResponse = {

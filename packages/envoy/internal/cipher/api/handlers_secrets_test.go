@@ -512,18 +512,6 @@ func postReread(t *testing.T, ts *testServer, name string, headers map[string]st
 	return resp.StatusCode, resp.Header, body
 }
 
-func TestRereadIsRateLimitedPerAddress(t *testing.T) {
-	t.Parallel()
-	ts := newTestServerWith(t, func(d *api.Deps) { d.RereadLimit = &ratelimit.Limit{Every: time.Hour, Burst: 1} })
-	if status, body := ts.req(t, http.MethodPost, "/v1/secrets/WORKER_TOKEN/reread", nil, nil); status != http.StatusAccepted {
-		t.Fatalf("first reread: %d %s", status, body)
-	}
-	status, headers, body := postReread(t, ts, "WORKER_TOKEN", nil)
-	if status != http.StatusTooManyRequests || headers.Get("Retry-After") != "3600" || decode[wireError](t, body).Code != "RATE_LIMITED" {
-		t.Fatalf("second reread: %d Retry-After=%q %s, want 429 RATE_LIMITED with Retry-After 3600", status, headers.Get("Retry-After"), body)
-	}
-}
-
 // TestOneAddressNeverOutlastsTheSharedRereadBucket pins the ordering the whole fan-out leans on,
 // as a relation between the two buckets rather than as two numbers.
 //
@@ -617,8 +605,8 @@ func TestOneAddressFloodingItsLimitLeavesOthersTheirRereads(t *testing.T) {
 		t.Fatalf("flooder's first reread: %d %s", status, body)
 	}
 	for i := range 5 {
-		if status, headers, body := postReread(t, ts, "WORKER_TOKEN", flooder); status != http.StatusTooManyRequests || headers.Get("Retry-After") != "3600" {
-			t.Fatalf("flooder's reread %d: %d Retry-After=%q %s, want 429 from its own bucket", i+2, status, headers.Get("Retry-After"), body)
+		if status, headers, body := postReread(t, ts, "WORKER_TOKEN", flooder); status != http.StatusTooManyRequests || headers.Get("Retry-After") != "3600" || decode[wireError](t, body).Code != "RATE_LIMITED" {
+			t.Fatalf("flooder's reread %d: %d Retry-After=%q %s, want 429 RATE_LIMITED from its own bucket", i+2, status, headers.Get("Retry-After"), body)
 		}
 	}
 	if status, _, body := postReread(t, ts, "WORKER_TOKEN", map[string]string{"X-Forwarded-For": "198.51.100.2"}); status != http.StatusAccepted {

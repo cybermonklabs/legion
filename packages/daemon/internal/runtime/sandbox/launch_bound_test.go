@@ -97,7 +97,7 @@ func awaitingItsRoleLauncher(t *testing.T, g *rig, spec runtime.SpawnSpec) {
 		return err == nil && unbound == ""
 	})
 	cutShort()
-	<-ended
+	testwait.Receive(t, "the first launch to end once cut short", ended)
 }
 
 // Through the supervisor, a try that runs out of its bound is a launch failure like a refusal: the
@@ -121,7 +121,7 @@ func TestALaunchTryThatRunsOutIsChargedAndTheNextTryRuns(t *testing.T) {
 			view.State, view.Generation, view.Budgets.LaunchFailures, view.Locator)
 	}
 
-	err := <-launched
+	err := testwait.Receive(t, "the supervised launch", launched)
 	if err == nil || !strings.Contains(err.Error(), "the launch try's bound of 500ms ran out") {
 		t.Fatalf("the launch ended with %v, want the last try's error naming the bound", err)
 	}
@@ -151,7 +151,7 @@ func TestALaunchTryItsContextEndsIsChargedNothing(t *testing.T) {
 	g.pendingPod(SandboxName(spec.Claim), pulling)
 	cancel()
 
-	err := <-launched
+	err := testwait.Receive(t, "the cut-short launch", launched)
 	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "the launch try's bound") {
 		t.Fatalf("the launch ended with %v, want the caller's cancellation, naming no bound", err)
 	}

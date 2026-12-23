@@ -12,8 +12,6 @@
  * | The root is deleted                    | typed   | typed   | -         | -          |
  * | The ask opens again, then settles      | -       | -       | typed     | -          |
  * | The page reloaded, then back           | all     | all     | typed     | -          |
- *
- * `draft-matrix.thread-item.coverage.ts` ties the census to these cells and its numbered reasons.
  */
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";

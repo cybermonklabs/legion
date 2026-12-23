@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A task's delivered mark says a worker may have read it, which is what lets a completion from a
@@ -392,7 +393,7 @@ func TestAStaleRefusalLeavesARunningTurnsRun(t *testing.T) {
 	}
 
 	if err := h.m.Handle(h.ctx, StreamLateRefusal{Claim: testToken, DeliveryID: first.DeliveryID, Error: "the model provider refused the request",
-		Request: first.Request}); err != nil {
+		SendID: first.SendID}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -409,7 +410,7 @@ func TestAStaleRefusalLeavesARunningTurnsRun(t *testing.T) {
 	// refusal and left the mark standing.
 	gated.FailPrompt(busyRefusal())
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	if p := h.pending(); !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
 		t.Fatalf("pending after the re-send was refused = %+v, want it neither confirmed nor marked", p)
 	}
@@ -438,11 +439,11 @@ func TestAGivenUpPromptsRefusalLeavesTheSendInFlightToItsOwnAnswer(t *testing.T)
 	}
 	waitFor(t, "the next send", gated.entered)
 	if err := h.m.Handle(h.ctx, StreamLateRefusal{Claim: testToken, DeliveryID: first.DeliveryID,
-		Error: "the model provider refused the request", Request: first.Request}); err != nil {
+		Error: "the model provider refused the request", SendID: first.SendID}); err != nil {
 		t.Fatal(err)
 	}
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 	if sent := gated.Prompts(); len(sent) != 1 || sent[0].DeliveryID != first.DeliveryID {
 		t.Fatalf("prompts through the next connection = %+v, want the task once", sent)
@@ -479,13 +480,13 @@ func TestAnOldRefusalHandledAfterTheNextSendsAcknowledgementLeavesItsMark(t *tes
 	if acknowledged.DeliveredAt.IsZero() || acknowledged.ID != first.DeliveryID {
 		t.Fatalf("pending after the next send = %+v, want it acknowledged under the task's one id", acknowledged)
 	}
-	if next := h.wantPrompts(base + 2)[base+1]; next.Request == first.Request {
-		t.Fatalf("the next send went under the first prompt's request %s: this test proves nothing", first.Request)
+	if next := h.wantPrompts(base + 2)[base+1]; next.SendID == first.SendID {
+		t.Fatalf("the next send went under the first prompt's send %s: this test proves nothing", first.SendID)
 	}
 
 	// The refusal of the first prompt is handled only now.
 	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: first.DeliveryID, Error: "the model provider refused the request",
-		Request: first.Request})
+		SendID: first.SendID})
 
 	if p := h.pending(); p.DeliveredAt.IsZero() {
 		t.Fatalf("pending after the old refusal = %+v, want the acknowledged send's mark kept", p)
@@ -515,8 +516,8 @@ func TestAnOldRefusalHandledAfterARebuildLeavesTheAcknowledgedSendsConfirmation(
 	first := h.wantPrompts(base + 1)[base]
 	h.advance(2 * testRPC)
 	h.observe(runtime.Alive) // the next send goes out and is acknowledged
-	if next := h.wantPrompts(base + 2)[base+1]; next.Request == first.Request {
-		t.Fatalf("the next send went under the first prompt's request %s: this test proves nothing", first.Request)
+	if next := h.wantPrompts(base + 2)[base+1]; next.SendID == first.SendID {
+		t.Fatalf("the next send went under the first prompt's send %s: this test proves nothing", first.SendID)
 	}
 	h.must(StreamTurnStart{Claim: h.token})
 	wantStoredConfirmed(h, first.DeliveryID)
@@ -528,7 +529,7 @@ func TestAnOldRefusalHandledAfterARebuildLeavesTheAcknowledgedSendsConfirmation(
 	before := h.claim().Budgets
 
 	h.must(StreamLateRefusal{Claim: h.token, DeliveryID: first.DeliveryID, Error: "the model provider refused the request",
-		Request: first.Request})
+		SendID: first.SendID})
 
 	if p := h.pending(); p.ConfirmedAt.IsZero() || p.DeliveredAt.IsZero() {
 		t.Fatalf("pending after the old refusal = %+v, want the acknowledged send's confirmation and mark kept", p)
@@ -556,14 +557,14 @@ func TestAReplayedRefusalOfTheLostResendLeavesTheEarlierMark(t *testing.T) {
 	h.conn.FailPrompt(errBoom)
 	h.observe(runtime.Alive)
 	resent := h.wantPrompts(2)[1]
-	if p := h.pending(); p.ID != first.DeliveryID || p.DeliveredAt.IsZero() || resent.Request == first.Request {
-		t.Fatalf("pending after the lost resend = %+v (resent under request %s), want the first prompt's mark standing", p, resent.Request)
+	if p := h.pending(); p.ID != first.DeliveryID || p.DeliveredAt.IsZero() || resent.SendID == first.SendID {
+		t.Fatalf("pending after the lost resend = %+v (resent as send %s), want the first prompt's mark standing", p, resent.SendID)
 	}
 
 	next := fake.NewConn()
 	h.conns.Register(testToken, next)
 	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: resent.DeliveryID, Error: "Agent is busy", Replayed: true,
-		ConnSequence: next.Sequence(), Request: resent.Request})
+		ConnSequence: next.Sequence(), SendID: resent.SendID})
 
 	if p := h.pending(); p.DeliveredAt.IsZero() {
 		t.Fatalf("pending after the replayed refusal = %+v, want the first prompt's mark standing", p)
@@ -594,7 +595,7 @@ func TestTheGivenUpPromptsRefusalEndsTheWaitTheShimsAnswerArmed(t *testing.T) {
 	// Oh My Pi refuses the first prompt, and the shim fans that refusal out to the second send it
 	// answered from its record (shimwire's Dedupe), so the refusal names the second send.
 	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: first.DeliveryID, Error: "the model provider refused the request",
-		Request: second.Request})
+		SendID: second.SendID})
 	if p := h.pending(); !p.DeliveredAt.IsZero() || p.ID != first.DeliveryID {
 		t.Fatalf("pending after the refusal = %+v, want %s waiting unread", p, first.DeliveryID)
 	}
@@ -677,7 +678,7 @@ func TestAnOldProcessesRefusalLeavesTheSendInFlightUnanswered(t *testing.T) {
 	}
 
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	if p := h.pending(); p.ID != first.DeliveryID || p.DeliveredAt.IsZero() {
 		t.Fatalf("pending after the send's acknowledgement = %+v, want %s marked read by it", p, first.DeliveryID)
 	}
@@ -725,7 +726,7 @@ func TestAnUnacknowledgedResendLeavesTheGivenUpPromptsRefusalToClearTheMark(t *t
 				h.t.Fatal(err)
 			}
 			gated.release <- struct{}{}
-			h.m.Wait()
+			testwait.Returns(h.t, "the machine's decisions in flight to end", h.m.Wait)
 		}},
 		{name: "a relaunch, then the new process's send is lost", resend: func(h *harness) {
 			h.conn.FailPrompt(errBoom)

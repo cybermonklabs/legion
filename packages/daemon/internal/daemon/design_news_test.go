@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -341,7 +342,7 @@ func startsTo(starts []entryStartRow) []string {
 // the test where the machine holds no task.
 func pendingNews(t *testing.T, machine *supervise.Machine) (string, record.DeliveryNews) {
 	t.Helper()
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	pending := machine.Claim().Pending
 	if pending == nil {
 		t.Fatalf("the claim %s holds no task, want the one the start delivered", machine.Claim().Token)
@@ -868,7 +869,7 @@ func TestANewsOnlyStartForAMemberWhosePhaseMovedFinishesWithoutActing(t *testing
 	if err := r.runner.execute(r.ctx, row); err != nil {
 		t.Fatalf("run the news-only start of a phase the member left: %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if pending := machine.Claim().Pending; pending != nil || len(r.rt.Calls()) != 0 {
 		t.Fatalf("the reviewer's claim holds %+v and the runtime saw %d calls, want nothing: the start finishes without acting",
 			pending, len(r.rt.Calls()))

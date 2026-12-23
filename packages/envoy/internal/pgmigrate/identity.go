@@ -707,8 +707,17 @@ func CheckVersions(ctx context.Context, conn *pgx.Conn, migrations []Migration, 
 	if err != nil {
 		return nil, err
 	}
-	check := judge(migrations, recorded)
+	check := CheckRecorded(migrations, recorded)
 	check.Table = table
+	return check, nil
+}
+
+// CheckRecorded is CheckVersions over recorded, rows a version table records, read already: what
+// the runner's next boot would do with each row against migrations (judge), and each file the rows
+// do not record (Pending). A recorded inventory of a database a person cannot reach from a build is
+// judged by the same code as a live one. Its Table is empty for the caller to name.
+func CheckRecorded(migrations []Migration, recorded []Recorded) *VersionCheck {
+	check := judge(migrations, recorded)
 	versions := make(map[int]bool, len(recorded))
 	for _, row := range recorded {
 		versions[row.Version] = true
@@ -718,12 +727,12 @@ func CheckVersions(ctx context.Context, conn *pgx.Conn, migrations []Migration, 
 			check.Pending = append(check.Pending, migration.Name)
 		}
 	}
-	return check, nil
+	return check
 }
 
 // RecordedVersions reads every version versionTable records; none when the table does not exist.
 // A reader that holds a database to the migrations its binary embeds reads it so (dispatch's
-// store.UnappliedMigrations).
+// store.UnappliedRequiredMigrations).
 func RecordedVersions(ctx context.Context, tx pgx.Tx, versionTable string) (map[int]bool, error) {
 	recorded := map[int]bool{}
 	var exists bool

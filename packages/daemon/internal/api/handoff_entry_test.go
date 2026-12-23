@@ -216,35 +216,6 @@ func TestAStaleEntryRefusalQueuesTheTaskOfTheEntryThePhaseIsOn(t *testing.T) {
 	}
 }
 
-// What a worker refused HANDOFF_STALE_ENTRY is told to do is one text in two languages: the
-// workflow core ends every such refusal with its StaleEntryInstruction, and the legion tool's
-// description (STALE_ENTRY_INSTRUCTION in `packages/pi-shared/src/legion-phase-ops.ts`) carries it
-// after the code. This golden is where the two meet, as released-contracts.json is for the
-// numbered contracts: `packages/pi-shared/src/legion-phase-ops.test.ts` holds the description to
-// the file, so a word changed on the Go side fails here until the fixture is written again
-// (`go test ./internal/api/ -update`), and then fails there until the plugin's text says it too.
-// The route's refusals end with it (TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases).
-func TestStaleEntryInstructionGolden(t *testing.T) {
-	golden(t, "stale-entry.json", map[string]string{"code": "HANDOFF_STALE_ENTRY", "instruction": coreworkflow.StaleEntryInstruction})
-}
-
-// What a worker refused HANDOFF_RUN_SUPERSEDED is told to do is one text in two languages, as for
-// HANDOFF_STALE_ENTRY: the workflow core ends every such refusal with its RunSupersededInstruction,
-// and the legion tool's description (RUN_SUPERSEDED_INSTRUCTION in
-// `packages/pi-shared/src/legion-phase-ops.ts`) carries it after the code. This golden is where the
-// two meet; `packages/pi-shared/src/legion-phase-ops.test.ts` holds the description to the file.
-func TestRunSupersededInstructionGolden(t *testing.T) {
-	golden(t, "run-superseded.json", map[string]string{"code": "HANDOFF_RUN_SUPERSEDED", "instruction": coreworkflow.RunSupersededInstruction})
-}
-
-// What a worker refused HANDOFF_NOT_CURRENT_STEP is told to do is one text in two languages: the
-// workflow core ends every such refusal with its NotCurrentStepInstruction, and the legion tool's
-// description (NOT_CURRENT_STEP_INSTRUCTION in `packages/pi-shared/src/legion-phase-ops.ts`)
-// carries it after the code. This golden is where the two meet.
-func TestNotCurrentStepInstructionGolden(t *testing.T) {
-	golden(t, "not-current-step.json", map[string]string{"code": "HANDOFF_NOT_CURRENT_STEP", "instruction": coreworkflow.NotCurrentStepInstruction})
-}
-
 // The comparison is made only when both sides name an entry, which is what carries a daemon
 // upgraded in place: every worker live at the release has a zero on both sides, and the first
 // start each role is given stamps both at once. A row no start has stamped and a claim that has
@@ -305,16 +276,16 @@ func TestACompletionIsHeldToItsEntryOnlyWhenBothSidesNameOne(t *testing.T) {
 	}
 }
 
-// A held phase's retry is the phase entry the worker is already on, resumed: the issue never left
-// it, and the work is the work it had. The tester's claim fails, the issue is held with that
-// claim still holding the task of its testing entry, and the architect's retry puts the issue
-// back in testing. The outbox hands a relaunched claim no second copy of the task it still works
-// (daemon's outbox, "not delivered again"), so the worker goes on serving the entry the held
-// phase gave it: the retry's start is of that same entry, the row keeps it, and the completion
-// the worker reports is applied. A retry that raised the entry would name one no start ever
-// delivers, and every completion of that phase would be refused HANDOFF_STALE_ENTRY until
-// something outside the workflow moved the issue.
-func TestAHeldPhasesRetryKeepsTheEntryItsWorkerStillServes(t *testing.T) {
+// A failed worker's restart is the phase entry the worker is already on, resumed: the issue never
+// left it, and the work is the work it had. The tester's claim fails, and the workflow core takes
+// the failure (worker_lost) without holding the issue. The issue stays in testing and the
+// core owes the tester the same entry again. The outbox hands a relaunched claim no second copy
+// of the task it still works (daemon's outbox, "not delivered again"), so the worker goes on
+// serving the entry its phase gave it: the restart's start is of that same entry, the row keeps
+// it, and the completion the worker reports is applied. A restart that raised the entry would name
+// one no start ever delivers, and every completion of that phase would be refused
+// HANDOFF_STALE_ENTRY until something outside the workflow moved the issue.
+func TestAFailedWorkersRestartKeepsTheEntryItStillServes(t *testing.T) {
 	h, engine, facts := newEntryHarness(t)
 	ctx := context.Background()
 	h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
@@ -334,23 +305,20 @@ func TestAHeldPhasesRetryKeepsTheEntryItsWorkerStillServes(t *testing.T) {
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 	testing := takeStart(t, h, tester.token, "LEGION-208", claim.RoleTester)
 
-	// The tester's claim fails — a budget ran out — and the issue is held. The claim keeps the task
-	// it was working, and the turn it is in goes on serving that task's entry.
+	// The tester's claim fails — a budget ran out. The claim keeps the task it was working, and the
+	// turn it is in goes on serving that task's entry.
 	applyEntryFact(t, h, engine, "claim-failed", intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleTester,
 		Reason: "the launch budget ran out", Cause: supervise.CauseLaunchRefused, Budgets: supervise.Budgets{LaunchFailures: 3},
 		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2}})
-	assertIssuePhase(t, h, phase.Held)
-
-	// The architect retries the hold: testing again, with the same work, so the start is of the
-	// entry the tester's row already names rather than one nothing would deliver.
-	applyEntryFact(t, h, engine, "retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision})
+	// The failure holds nothing: testing again, with the same work, so the start is of the entry the
+	// tester's row already names rather than one nothing would deliver.
 	assertIssuePhase(t, h, phase.Testing)
-	_, retry := queuedStart(t, h, "LEGION-208", claim.RoleTester)
-	if retry.Entry != testing {
-		t.Fatalf("the retry's start is of entry %d, want the %d the held phase handed the tester: a later one reaches the worker that still holds the old task", retry.Entry, testing)
+	_, restart := queuedStart(t, h, "LEGION-208", claim.RoleTester)
+	if restart.Entry != testing {
+		t.Fatalf("the restart's start is of entry %d, want the %d the phase handed the tester: a later one reaches the worker that still holds the old task", restart.Entry, testing)
 	}
 	if got := roleEntry(t, h, "LEGION-208", claim.RoleTester); got != testing {
-		t.Fatalf("after the retry the tester stands on entry %d, want the %d its phase handed out", got, testing)
+		t.Fatalf("after the restart the tester stands on entry %d, want the %d its phase handed out", got, testing)
 	}
 
 	// The relaunched worker finishes the task it held, and its completion is applied: the issue

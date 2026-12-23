@@ -12,15 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A Request answers ErrUnavailable the moment the life its window pinned ends (connLife), whether
-// or not the client has heard of the loss yet: lifeEnded says why the two come in either order.
-//
-// The row ends the window's life as the drain does on nats.go's report, while the connection stays
-// up, so the client hears of nothing and no connection event comes at all. The request's subject
-// is a role lane, which no stream subject captures, so nothing acknowledges it, and its timeout is
-// a day: the answer can only be the life's end. A Request that waits for the client's event
-// instead waits until the test binary's deadline less testwait's margin, the row's one bound, or
-// under -timeout 0 until its day runs out and it answers ErrNotAcknowledged; either fails the row.
 func TestARequestAnswersUnavailableOnceItsWindowsLifeEndsBeforeTheClientHearsOfTheLoss(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)

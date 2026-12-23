@@ -1,11 +1,4 @@
-// packages/envoy/internal/cipher/helper/signinkeep_unrecorded_test.go
 //go:build linux
-
-// A helper that finds no record of the boxes it enrolled under a person's sign-in cannot tell
-// which boxes stand under the sign-in on this box: the release before kept no such record, and a
-// lost one keeps none. A box a launcher enrolled there renews with its own key and tells the
-// helper nothing, and the broker refuses it its renewal an hour after the sign-in's last trade.
-// So the helper holds the sign-in on the box, and trades it until that sign-in leaves the box.
 
 package helper
 

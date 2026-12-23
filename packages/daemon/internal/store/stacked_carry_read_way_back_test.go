@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // stackedCarryReadWayBackSQL is the procedure's executable artifact, shared with operators.
@@ -68,11 +69,12 @@ func TestTheStackedCarryReadWayBackDeletesOnlyItsProjectsReads(t *testing.T) {
 	// whole file in one simple-protocol request would give it an implicit transaction.
 	sql := procedureSQL(t, stackedCarryReadWayBackSQL, "LEGION")
 	runWayBack := func() error {
-		conn, release, err := store.PG().Acquire(ctx)
-		if err != nil {
-			return err
-		}
-		defer func() { closeHijacked(ctx, conn); release() }()
+		conn := otherSession(t, store, "stacked carry read way back")
+		defer func() {
+			closeCtx, cancel := testwait.TeardownContext(t)
+			defer cancel()
+			_ = conn.Close(closeCtx)
+		}()
 		for statement := range strings.SplitAfterSeq(sql, ";\n") {
 			if strings.TrimSpace(statement) == "" {
 				continue

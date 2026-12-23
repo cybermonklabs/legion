@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -99,7 +100,7 @@ func seedStepStartPlan(t *testing.T, pool *store.Pool, records record.Store, at 
 	}
 }
 
-// Every role the deployment defines runs as the phase step, so a start that names the phase alone
+// Every role outside Legion's six runs as the phase step, so a start that names the phase alone
 // does not say which step it is of. The linter's start of step 3 of `implementer checker linter`
 // was queued, under the transition's lock, while the task stood at step 3. It waited on its row's
 // backoff (an operator's suspension of the claim, or a pod built before the role); meanwhile a
@@ -156,7 +157,7 @@ func TestAStartOfAnotherStepsRoleFinishesWithoutActing(t *testing.T) {
 			machine, found := sup.Machine(mustClaimToken(t, stepStartKey, stepStartLinter))
 			var pending string
 			if found {
-				machine.Wait()
+				testwait.Returns(t, "the linter's machine's decisions in flight to end", machine.Wait)
 				if p := machine.Claim().Pending; p != nil {
 					pending = p.Task
 				}
@@ -252,7 +253,7 @@ func TestALateStartWhoseStepTheTaskLeftSpawnsNoProcess(t *testing.T) {
 			if !found {
 				t.Fatalf("the linter's start (execute = %v) created no claim, want the claim it creates before its spawn", execErr)
 			}
-			machine.Wait()
+			testwait.Returns(t, "the linter's machine's decisions in flight to end", machine.Wait)
 			spawned := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume"))
 			// What the started process then does: its agent comes up, and the task it was handed is
 			// sent or dropped under the machine's lock (StepStands).
@@ -267,7 +268,7 @@ func TestALateStartWhoseStepTheTaskLeftSpawnsNoProcess(t *testing.T) {
 						t.Fatalf("bring the linter's agent up: handle %T: %v", ev, err)
 					}
 				}
-				machine.Wait()
+				testwait.Returns(t, "the linter's machine's decisions in flight to end", machine.Wait)
 			}
 			after := machine.Claim()
 			var pending string
@@ -337,7 +338,7 @@ func (r *promotionRig) start(t *testing.T, id int64, generation uint64) (*superv
 		Generation: generation}, time.Now())
 	start.ID = id
 	execErr := runner.execute(ctx, start)
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	return machine, len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")), execErr
 }
 

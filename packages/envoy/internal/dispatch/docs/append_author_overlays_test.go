@@ -14,31 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// An append's writes are queued on the transaction's write phase, so the tables they write hold
-// nothing of them until that phase runs, and a read the same transaction makes afterwards reads
-// the ledger's overlay beside the table (transactionPendingAuthors,
-// transactionRecordedAskAuthors). Each table's insert is queued in one place, which records the
-// overlay with it (queuePendingAuthors, queueAskAuthors), so the append's rows are in the overlay
-// as the writers that queue the same statements on their own put theirs there.
-//
-// No production read consults the durable ask authors after an append of its own transaction
-// today: the one settlement that reads them reconciles before it flushes the room's updates
-// (settleRoomWithin). These tests are at the level that does exercise both halves - the real
-// append, then the real read, in one joined transaction - so a queue site that records no overlay
-// is caught where it is made rather than when a caller's order changes.
-
-// browserUpdateBytes is an encoded document update, what a room hands its store for an append.
 func browserUpdateBytes() []byte {
 	doc := crdt.New()
 	doc.GetXmlFragment(fragmentName)
 	return crdt.EncodeStateAsUpdateV1(doc, nil)
 }
 
-// appendCredit is one browser update's in-flight credit of artifactID's room, as the room's
-// update observer leaves it for the update's append (newUpdateCredit): authors, whom the edit
-// credits, and askAuthors, the ask blocks its render first showed with the author named for each.
-// The credit lands at the end of the test, which takes its record out of the room's in-flight
-// credits as a committed append does (UpdateCredit.landed).
 func appendCredit(t *testing.T, service *Service, artifactID string, authors []model.Actor, askAuthors map[string]model.Actor) *UpdateCredit {
 	t.Helper()
 	state := service.lockState(artifactID)
@@ -153,9 +134,7 @@ func TestAQueuedPendingAuthorIsProvenOnlyWhenEveryRowIs(t *testing.T) {
 		return pendingAuthor{actor: actor, writtenThrough: version}
 	}
 	for _, tc := range []struct {
-		name string
-		// stored is what the table holds before the transaction; queued is each upsert the
-		// transaction queues, in order.
+		name   string
 		stored []pendingAuthor
 		queued [][]pendingAuthor
 		want   model.Actor
@@ -197,8 +176,6 @@ func TestAQueuedPendingAuthorIsProvenOnlyWhenEveryRowIs(t *testing.T) {
 						return err
 					}
 				}
-				// The queued rows are the ledger's alone until the write phase runs, so the read
-				// below takes them from its overlay.
 				var rows int
 				if err := tx.QueryRow(ctx, `select count(*) from doc_pending_authors where artifact_id = $1`, artifactID).Scan(&rows); err != nil {
 					return err

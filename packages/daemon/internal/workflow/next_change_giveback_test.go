@@ -85,10 +85,13 @@ func TestADefectAVersionGivesBackJoinsTheOpenChange(t *testing.T) {
 			waitRoot, got.Generation, got.NextChange, got.NextChanges, changeGeneration)
 	}
 
-	// The change opened a pull request of its own, so c's ready implementation moves to its
-	// tester's step, and the tester's pass moves c to its merge.
-	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44, Branch: claim.IssueBranch(waitRoot),
-		Base: "main", HeadSHA: headTwo, Failing: []string{}})
+	// The change opened a pull request of its own, on c's branch, so c's ready implementation moves
+	// to its tester's step, and the tester's pass moves c to its merge. c's branch is read, not
+	// named: a's return took a branch for a, which the fixture seeded at its retro with none (the
+	// workflow core's move gives a task that holds none its branch), so whether c takes the issue's
+	// own branch depends on that.
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44,
+		Branch: tasksOf(t, rig.pool, rig.engine, waitRoot)["c"].BranchOf(waitRoot), Base: "main", HeadSHA: headTwo, Failing: []string{}})
 	taskMoves(t, rig.pool, rig.engine, waitRoot, "c", TriggerImplementationReady, "")
 	taskMoves(t, rig.pool, rig.engine, waitRoot, "c", TriggerTesterPassed, "")
 	rig.stands(waitRoot, phase.Merging, "retro")

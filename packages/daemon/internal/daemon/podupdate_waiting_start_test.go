@@ -1,7 +1,7 @@
 package daemon
 
-// A role the deployment adds is no drift of a live issue pod built before it: the pod keeps
-// working until its release. Only a start that waits on the pod, of that role (the outbox's
+// A role the issue's plan names after a live issue pod was built is no drift of that pod: the pod
+// keeps working until its release. Only a start that waits on the pod, of that role (the outbox's
 // roleWaitsForItsPod), whose retry records the wait in the row's awaits_pod_since, opens the pod's
 // update round, at once, over a reason of runtime.DriftRoles, which drains (waitingStartDrift).
 // That round's reasons carry no runtime.BreakingDrift, so its read of the workspace keeps a pod
@@ -33,13 +33,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// checkerRole is a role the deployment defined after the rig's issue pod was built.
+// checkerRole is a role the issue's plan named after the rig's issue pod was built.
 const checkerRole = claim.Role("checker")
 
 // checkerWaits is the last error of a start of the checker that waits for the rig's pod, as the
 // outbox's roleWaitsForItsPod writes it: the text people read, which the walk decides nothing on.
 var checkerWaits = pods.StartWaitsForPodPrefix + "checker of " + podUpdateIssue + ": the pod " + podUpdatePod +
-	" was built before the deployment defined checker; its update round or its release replaces it"
+	" was built before the issue's plan named checker; its update round or its release replaces it"
 
 // implementerWaits is the last error of a start of the implementer that waits for the rig's pod,
 // built from pods.StartWaitsForPodPrefix as checkerWaits is.
@@ -109,7 +109,7 @@ func (r *podUpdateRig) startTried(id int64, lastError string, waits bool) {
 	}
 }
 
-// A pod built before the deployment defined the checker opens no round while the issue runs no
+// A pod built before the issue's plan named the checker opens no round while the issue runs no
 // start of the checker that waits on it: with no start of it, with a start whose try ended another
 // way, with a start whose last error reads as the wait but whose try recorded none, with a start
 // whose pod the runtime says is another than the one the claims record, and with a start of a role
@@ -363,8 +363,7 @@ func TestAStartWaitingOnReviewCommitsOpensItsPodsUpdateRound(t *testing.T) {
 			rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: tc.made}}, readyWorker(claim.RoleImplementer))
 			reason, _ := sandboxContracts().ReviewRolesGap(belowReviewCommits(podUpdatePod), role)
 			rt := rig.s.runtime
-			_, rig.s.planRole = planRolesFixture(podUpdateIssue, nil, nil, nil)
-			rig.s.cfg.Roles = deployedRoles(map[claim.Role]stepplan.Type{role: stepplan.TypeReview}).Roles
+			_, rig.s.planRole = planRolesFixture(podUpdateIssue, map[claim.Role]stepplan.Type{role: stepplan.TypeReview}, nil)
 			token := agentClaimToken(t, podUpdateIssue, "critic-2")
 			row := rig.startWaitsOn(role, token, "transient error", false)
 			rig.clock.advance(time.Minute)
@@ -522,7 +521,7 @@ func TestABootReadingByIssueGivesAReviewRoleItsReviewCommitsReason(t *testing.T)
 	member := suspendedRole(critic, supervise.SuspendedByOperator)
 	member.round, member.reasons = podUpdateRound, reason.Text
 	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: made}}, member)
-	_, rig.s.planRole = planRolesFixture(podUpdateIssue, nil, map[claim.Role]stepplan.Type{critic: stepplan.TypeReview}, nil)
+	_, rig.s.planRole = planRolesFixture(podUpdateIssue, map[claim.Role]stepplan.Type{critic: stepplan.TypeReview}, nil)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	rig.rt.ScriptIssuePodDrift(podUpdateIssue)
 	rig.tick()
@@ -538,11 +537,10 @@ func TestAReviewOnlyClaimWaitOutdatesADeclineWithoutDatingAnOlderUnrelatedWait(t
 	t.Parallel()
 	const critic = claim.Role("critic")
 	for _, tc := range []struct {
-		name              string
-		deployed, planned stepplan.Type
-		reviews           bool
+		name    string
+		planned stepplan.Type
+		reviews bool
 	}{
-		{name: "the deployment's review role", deployed: stepplan.TypeReview, reviews: true},
 		{name: "the plan's review role", planned: stepplan.TypeReview, reviews: true},
 		{name: "the plan's testing role", planned: stepplan.TypeTesting},
 	} {
@@ -552,15 +550,8 @@ func TestAReviewOnlyClaimWaitOutdatesADeclineWithoutDatingAnOlderUnrelatedWait(t
 			rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: made}}, readyWorker(claim.RoleImplementer), readyWorker(critic))
 			reason, _ := sandboxContracts().ReviewRolesGap(made, critic)
 			rt := rig.s.runtime
-			deployed, planned := map[claim.Role]stepplan.Type{}, map[claim.Role]stepplan.Type{}
-			if tc.deployed != "" {
-				deployed[critic] = tc.deployed
-			}
-			if tc.planned != "" {
-				planned[critic] = tc.planned
-			}
-			_, rig.s.planRole = planRolesFixture(podUpdateIssue, nil, planned, nil)
-			rig.s.cfg.Roles = deployedRoles(deployed).Roles
+			planned := map[claim.Role]stepplan.Type{critic: tc.planned}
+			_, rig.s.planRole = planRolesFixture(podUpdateIssue, planned, nil)
 
 			// A remembered launch refusal no longer has a live drift reason.
 			rig.drifts(podUpdateExchangeDrift)
@@ -615,7 +606,7 @@ func TestAReviewOnlyClaimWaitOutdatesADeclineWithoutDatingAnOlderUnrelatedWait(t
 			}
 			_, groups := rig.sup.podUpdateGroups(claims)
 			group := groups[podUpdateIssue]
-			declined, stands, err := rig.s.podKeepStands(rig.ctx, podUpdateIssue, podUpdatePod, group, time.Time{}, rig.clock.Now())
+			declined, stands, err := rig.s.podKeepStands(rig.ctx, podUpdateIssue, podUpdatePod, group, time.Time{}, roundClock{now: rig.clock.Now()})
 			if err != nil || !stands || !declined.At.Equal(declinedAt) {
 				t.Fatalf("decline = %+v, stands=%t, error=%v; want the standing decline at %s", declined, stands, err, declinedAt)
 			}
@@ -642,7 +633,7 @@ func TestAReviewOnlyClaimWaitOutdatesADeclineWithoutDatingAnOlderUnrelatedWait(t
 }
 
 // liveReviewHoldRig is the pod-update rig with the implementer and a critic, a review role of the
-// deployment, both running in the rig's pod, made below the review-commits capability, and the
+// issue's plan, both running in the rig's pod, made below the review-commits capability, and the
 // daemon's own record of held review deliveries: newSupervision's, on the plan's clock, wired as
 // openSupervision wires it (holdReviewDeliveries), so a delivery is held through the gate the
 // machines and the outbox read (supervise.Deps.DeliveryWaits). It answers the rig, the critic's
@@ -653,8 +644,7 @@ func liveReviewHoldRig(t *testing.T) (*podUpdateRig, supervise.Claim, runtime.Dr
 	made := belowReviewCommits(podUpdatePod)
 	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: made}}, readyWorker(claim.RoleImplementer), readyWorker(critic))
 	reason, _ := sandboxContracts().ReviewRolesGap(made, critic)
-	_, rig.s.planRole = planRolesFixture(podUpdateIssue, nil, nil, nil)
-	rig.s.cfg.Roles = deployedRoles(map[claim.Role]stepplan.Type{critic: stepplan.TypeReview}).Roles
+	_, rig.s.planRole = planRolesFixture(podUpdateIssue, map[claim.Role]stepplan.Type{critic: stepplan.TypeReview}, nil)
 	rig.s.reviewRolePods = newSupervision(rig.s.cfg, quietLogger(), rig.s.plan, rig.s.runtime, rig.sup, nil, nil).reviewRolePods
 	rig.s.holdReviewDeliveries(rig.sup)
 	live := rig.claimOf(critic)

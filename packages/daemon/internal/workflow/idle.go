@@ -75,7 +75,8 @@ const (
 	IdleHoldNoPod
 	// IdleHoldReleasing: a release of this pod is already in progress. It is the idle tick's own
 	// word for "my release is already running", never a release that stopped short: a release
-	// cancelled at one of its own rows records IdleHoldOvertaken or IdleHoldUnauthorized.
+	// cancelled at one of its own rows records the hold of its cancel, IdleHoldOvertaken,
+	// IdleHoldUnauthorized, IdleHoldPaused or IdleHoldPauseStoppedAfterCheck.
 	IdleHoldReleasing
 	// IdleHoldUnpushedWork: the release's check found a commit that no branch or tag on origin
 	// holds, or a working-copy change, so the release was declined. The daemon pushes nothing for
@@ -96,10 +97,9 @@ const (
 	// and the roles go on in the same pod. It is one hold wherever the release read it, because
 	// it is one thing that happened (store.ReleaseCauseOvertaken).
 	IdleHoldOvertaken
-	// IdleHoldUnauthorized: the store no longer authorized the teardown when it asked — the run
-	// the release was taken against has moved on, the issue has left the workflow, its tree
-	// lingers or its cleanup is reserved — so the teardown cancelled the release instead of
-	// deleting the pod (store.ReleaseCauseUnauthorized).
+	// IdleHoldUnauthorized: the store withheld permission to tear down the pod. The issue
+	// started verifying, its run moved on, it left the workflow, its tree lingers, or its
+	// cleanup is reserved. The teardown cancelled the release (store.ReleaseCauseUnauthorized).
 	IdleHoldUnauthorized
 	// IdleHoldNoLiveClaim: the record holds the issue, and every claim of it has failed, been
 	// retired or been suspended, so this rule finds no live role to read the workspace through and no
@@ -193,6 +193,16 @@ const (
 	// until a start of a claim of the issue, another pod, or pods.DeclineUnreadRetry.
 	IdleHoldUnownedWorkspaceUnread
 
+	// IdleHoldPauseStoppedAfterCheck: a project's pause stopped a role in the pod after the
+	// release's workspace check read the disk, and that read was not the read of every head, so the
+	// teardown cancelled the release before it took the pod (internal/daemon's releaseIssue):
+	// a stop covers its pod until the pod goes, and such a pod goes only
+	// after a read of every head of its disk finds nothing that origin lacks. The teardown of either
+	// rule's release records it; no pass decides it. The next pass decides the pod afresh, and since
+	// the stop covers the pod, its check is the pod's launcher's read of every head
+	// (pods.IdleView.PauseStopCovers).
+	IdleHoldPauseStoppedAfterCheck
+
 	// The two holds below are a pod no path can read (pods.DeclineWorkspaceNoReader): the read of
 	// its workspace found no role shim that answers the read and no launcher that makes it
 	// (runtime.ErrNoWorkspaceReader). The first is the idle rule's and the close's of a left pod
@@ -209,6 +219,10 @@ const (
 	// IdleHoldUnownedWorkspaceNoReader: IdleHoldWorkspaceNoReader for a pod with no live claim
 	// (NoRoleDiskHold), where the act deletes the disk.
 	IdleHoldUnownedWorkspaceNoReader
+
+	// IdleHoldVerifying is shared by the claimed and unowned rules. The issue keeps its pod
+	// while its close awaits verification, even with no live claim.
+	IdleHoldVerifying
 )
 
 var idleHoldNames = map[IdleHold]string{
@@ -251,6 +265,9 @@ var idleHoldNames = map[IdleHold]string{
 
 	IdleHoldUnownedUnpushedWork:    "unowned_unpushed_work",
 	IdleHoldUnownedWorkspaceUnread: "unowned_workspace_unread",
+	IdleHoldVerifying:              "verifying",
+
+	IdleHoldPauseStoppedAfterCheck: "pause_stopped_after_check",
 
 	// Named by the reason the decline records, as the two decline holds above are.
 	IdleHoldWorkspaceNoReader:        pods.DeclineWorkspaceNoReader,
@@ -324,9 +341,9 @@ func (d IdleDecision) TurnsOnKeptVolume() bool {
 // decision reports:
 //
 //   - the issue and its tree are live, or an open production check or a retro after a close
-//     still uses the pod (pods.InWorkflowNotLingering). An open check keeps its saved session,
-//     not idle compute. Every other pod outside the workflow is a close's to stop, and so is one
-//     outside the workflow whose check has a look open (LeftPodClose);
+//     still uses the pod (pods.InWorkflowNotLingering). Outside verifying an open check keeps
+//     its saved session, not idle compute. Other pods outside the workflow are for close
+//     cleanup (LeftPodClose), including an issue outside the workflow with an open look;
 //
 //   - the daemon's project is not paused (IdleHoldPaused), and no pause holds the pod
 //     (IdleHoldPauseHeld). A pause keeps every pod of its project and starts no release (decision
@@ -338,6 +355,9 @@ func (d IdleDecision) TurnsOnKeptVolume() bool {
 //     outside verifying is no look of the change the issue works now — the issue runs again
 //     (record.RunsAgain), or works its next change while the check stays open — and it holds
 //     nothing of that change's pod, which the conditions below decide;
+//
+//   - the issue is not verifying (IdleHoldVerifying). Between looks, or when the project runs
+//     no production check, a merged issue still keeps its pod while it verifies;
 //
 //   - the pod is not a root's that waits on an answer a person has not given. A root whose answer
 //     has come waits only for the pass that resumes it on its slot and qualifies, and the children of a root that waits on a
@@ -429,25 +449,18 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 		view.CheckLookOpen && !pods.InWorkflowNotLingering(ordinary, root, record.OutOfWorkflow) {
 		return LeftPodClose(view, now, idle)
 	}
-	// Where neither the issue's own standing nor a retro after its close keeps the pod live, the
-	// open check alone makes it the release's. Without the check LeftPodClose would decide such a
-	// pod, and the hold that rule keeps for a suspension that holds stays here (below).
-	withoutCheck := issue
-	withoutCheck.CheckOpen = false
-	checkOnly := !pods.InWorkflowNotLingering(withoutCheck, root, record.OutOfWorkflow)
 	if view.Paused {
 		return IdleDecision{Hold: IdleHoldPaused}
 	}
 	if view.PauseHeld {
 		return IdleDecision{Hold: IdleHoldPauseHeld}
 	}
-	// A look open here is on a live issue. In verifying it is the look of the change the issue
-	// verifies, and it holds the pod until its report or its bound, whether or not a turn of it
-	// runs. Outside verifying it is not the look of the change the issue works now, whether a new
-	// run (record.RunsAgain) or the next change while the check stays open, and it holds nothing
-	// of that change's pod, which the rules below decide.
-	if view.CheckOpen && view.CheckLookOpen && issue.Phase == phase.Verifying {
-		return IdleDecision{Hold: IdleHoldCheckLookOpen}
+	// An open look keeps the more specific hold while the issue is verifying.
+	if issue.Phase == phase.Verifying {
+		if view.CheckOpen && view.CheckLookOpen {
+			return IdleDecision{Hold: IdleHoldCheckLookOpen}
+		}
+		return IdleDecision{Hold: IdleHoldVerifying}
 	}
 	if view.IsRoot() && view.Root.AwaitingPerson && !view.Root.Answered {
 		return IdleDecision{Hold: IdleHoldAwaitingPerson}
@@ -472,6 +485,11 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 			return IdleDecision{Hold: IdleHoldInTurn}
 		}
 	}
+	// Only an open check makes some closed pods eligible for release. Keep the suspension
+	// protection that the ordinary close would have applied to those pods.
+	withoutCheck := issue
+	withoutCheck.CheckOpen = false
+	checkOnly := !pods.InWorkflowNotLingering(withoutCheck, root, record.OutOfWorkflow)
 	if checkOnly {
 		for _, c := range view.Claims {
 			if c.SuspensionHolds() {
@@ -513,6 +531,10 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 	since, ok := view.QuietSince()
 	if !ok || now.Sub(since) < idle {
 		return IdleDecision{Hold: IdleHoldNotIdle}
+	}
+	// A confirmation is not the clean read of every head that a pause stop requires.
+	if view.PauseStopCovers() {
+		view.Declined.Confirmation = pods.ReleaseConfirmation{}
 	}
 	if view.Declined.Stands(view, now) {
 		return IdleDecision{Hold: declineHold(view.Declined)}
@@ -856,13 +878,14 @@ func leftUnderRunningTree(view pods.IdleView) bool {
 //   - the daemon's project is not paused (pods.IdleView.Paused). The release's own transaction
 //     marks no release while the project is paused (store.Store.ReleaseIdleIssue, decision 12 of
 //     dispatch://INFRA-3759), so a pod this rule would otherwise release is kept, and the hold
-//     says what kept it (IdleHoldPaused).
+//     says what kept it (IdleHoldPaused);
 //
-// The quiet conjunct comes before the last three, where the idle rule's comes last but for its
-// decline, so that a pass records a hold only for a pod that has already stood past the period: a
-// pod inside it is simply not this rule's yet, while every other hold names something true of a
-// pod that has stood past it. The pause's comes last, since a pause keeps only a pod this rule
-// would release.
+//   - the issue is not verifying (IdleHoldVerifying). The pod stays even though no live claim
+//     owns it.
+//
+// The quiet conjunct comes before the verifying, disk and pause holds, so a pass records those
+// holds only for a pod that has stood past the idle period. A verifying hold does not hide
+// a workspace problem or a pause that already keeps the pod.
 //
 // The decision names no roles. There is no live claim to suspend, so the release this answers
 // changes no claim at all: it takes the Sandbox, the pod and the disk, and every path that starts
@@ -908,11 +931,18 @@ func UnownedPodRelease(view pods.IdleView, now time.Time, idle time.Duration, sa
 	if since, ok := view.QuietSince(); !ok || now.Sub(since) < idle {
 		return IdleDecision{Hold: IdleHoldUnownedNotIdle}
 	}
+	// This release is subject to the pause stop's clean-read rule; a left-pod close is not.
+	if view.PauseStopCovers() {
+		view.Declined.Confirmation = pods.ReleaseConfirmation{}
+	}
 	if hold := NoRoleDiskHold(view, now); hold != IdleHoldNone {
 		return IdleDecision{Hold: hold}
 	}
 	if view.Paused {
 		return IdleDecision{Hold: IdleHoldPaused}
+	}
+	if view.Phase == phase.Verifying {
+		return IdleDecision{Hold: IdleHoldVerifying}
 	}
 	return IdleDecision{Release: true, Read: !view.KeptVolume}
 }

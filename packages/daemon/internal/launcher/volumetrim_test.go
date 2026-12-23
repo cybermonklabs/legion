@@ -185,6 +185,11 @@ func coverUnder(t *testing.T, root string) RoleCover {
 	t.Helper()
 	var cover RoleCover
 	for _, named := range roleCoverFlags {
+		// An optional directory, vwsd's admin directory, is a virtual-mode pod's alone: a case of
+		// one names it itself.
+		if named.optional {
+			continue
+		}
 		dir := filepath.Join(root, named.flag)
 		*named.at(&cover) = dir
 		mkdirFixture(t, dir)
@@ -3632,7 +3637,7 @@ func TestNoSweepStartsWhileOneRunsAndTheNextReadingIsAnIntervalAfterItEnds(t *te
 	if !f.ticks.offer(t, 0, waitBound(t)) {
 		f.t.Fatal("the trimmer took no tick on the clock it started with")
 	}
-	<-reached
+	testwait.Receive(t, "the sweep's second read", reached)
 
 	// A tick while the sweep runs is taken by nobody: the loop is inside the sweep.
 	if f.ticks.offer(t, 0, 300*time.Millisecond) {

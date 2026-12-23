@@ -185,7 +185,7 @@ func issueChanges(before, after *record.Issue) []issueChange {
 // summaryOf is issue, Dispatch's row of one issue (dispatch.Client.IssueRow), as the listing would
 // show it, for the listing's path to apply.
 func summaryOf(issue dispatch.Issue) dispatch.IssueSummary {
-	return dispatch.IssueSummary{Key: issue.Key, Title: issue.Title, Status: issue.Status, Parent: issue.Parent, Rank: issue.Rank,
+	return dispatch.IssueSummary{Key: issue.Key, CreatedAt: issue.CreatedAt, Title: issue.Title, Status: issue.Status, Parent: issue.Parent, Rank: issue.Rank,
 		HandedOver: issue.HandedOver, Priority: issue.Priority, Resolved: issue.Resolved, Labels: issue.Labels,
 		PrimaryArtifactID: issue.PrimaryArtifactID, LastSeq: issue.LastSeq, RankRevision: issue.RankRevision, ResolvedRepo: issue.ResolvedRepo,
 		BlockedBy: issue.BlockedBy, ClaimedBy: issue.Claim.Holder(), ClaimUnread: issue.ClaimUnread}

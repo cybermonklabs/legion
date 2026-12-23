@@ -21,17 +21,8 @@ import {
  *
  * Every page keeps its own parameter names - the Inbox's `?assignee=`, the project's `?label=`,
  * the Agents page's `?machine=`, the Delivery page's facets, the priorities page's `?p.sort=` -
- * but the pages this module serves do not reach for the address themselves. In the eight
- * features `components/one-definition.test.ts` names in `ADDRESS_FEATURES` - `agents`,
- * `architecture`, `artifacts`, `delivery`, `inbox`, `priorities`, `project` and `search` - that
- * test refuses `useSearchParams`, `useLocation`, React Router's own `<Navigate>` (a page there
- * redirects through `AddressRedirect`), a hand-built `URLSearchParams`, a `navigate` or a
- * `<Link>` to a query of the page's own, the browser's own location (`window.location`, the bare
- * `location` and its other names), and `history.pushState` or `history.replaceState`, so for
- * those pages the address is read and written here alone and there is one rule for how a
- * parameter is read, how it is written, and what happens to the browser's history when it
- * changes. A page moved onto this module joins the list, and the next one is held to it from its
- * first line.
+ * but the pages this module serves do not reach for the address themselves. This module gives
+ * each one the same rules for reading and writing parameters and for changing browser history.
  *
  * This module is the machinery every page shares, and it imports nothing from `features/`. A
  * page's own grammar - its parameter names and the words they take - lives beside the page,

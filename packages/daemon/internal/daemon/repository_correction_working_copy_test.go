@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -204,7 +205,7 @@ func (r *workingCopyRig) machine() *supervise.Machine {
 
 func (r *workingCopyRig) wait() {
 	if machine, found := r.sup.Machine(r.token); found {
-		machine.Wait()
+		testwait.Returns(r.t, "the implementer's machine's decisions in flight to end", machine.Wait)
 	}
 }
 

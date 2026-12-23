@@ -333,11 +333,11 @@ func servesAny(set *Set, match func(Secret) bool) bool {
 }
 
 // scopedOnlyByProxy reports whether a credential of secretType is one a profile cannot narrow at a
-// mint, so only Cipher's proxy scopes it: a stored token (no type), a google-login, an azure-login
-// or an anthropic-federation secret's.
+// mint, so only Cipher's proxy scopes it: a stored token (no type), a google-login, an azure-login,
+// an anthropic-federation or a slack-login secret's.
 func scopedOnlyByProxy(secretType string) bool {
 	switch secretType {
-	case "", TypeGoogleLogin, TypeAzureLogin, TypeAnthropicFederation:
+	case "", TypeGoogleLogin, TypeAzureLogin, TypeAnthropicFederation, TypeSlackLogin:
 		return true
 	}
 	return false

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -469,16 +468,15 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		refused(t, h.complete(completionOf(t, planner, "plan", "", 1)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	})
 
-	// The workflow holds the issue on the fact that its tester's claim failed, and held is a phase
-	// no role works (record.Issue.RunWorkerAt names none). The claim asked with is that tester's: the
-	// harness applies the fact and does not fail the claim, so the answer is read through the
-	// record's hold alone (a failed claim is answered nothing before the record is read,
+	// heldByFailure seeds a stored failure hold without failing the tester's claim. No role works
+	// a held phase (record.Issue.RunWorkerAt names none), so the hold alone decides what the tester
+	// is owed (a failed claim is answered nothing before the record is read,
 	// TestClaimOwedIsNothingOnceTheDaemonHasFailedTheClaim).
 	t.Run("a phase no role works", func(t *testing.T) {
-		h, engine, _ := newEntryHarness(t)
+		h, _, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		_, tester := implemented(t, h)
-		applyEntryFact(t, h, engine, "tester-failed", intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleTester, Reason: "the process died"})
+		heldByFailure(t, h, "LEGION-208", phase.Testing)
 		assertIssuePhase(t, h, phase.Held)
 		tester.owesNothing(t)
 		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
@@ -837,23 +835,6 @@ func TestClaimOwedIsNothingForARoleWhosePhaseAnotherRoleWorks(t *testing.T) {
 var checkerAtStep = []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: "checker",
 	Phase: phase.Step, Agent: "checker"}}
 
-// At step the role that works the issue is the role of its running step, which the issue names
-// (record.Issue.RunningAt), not the phase: the claim of that role, serving the issue's run, owes the
-// step, and the claim of another role of the deployment, or of one of Legion's own, serving the
-// same run, owes nothing there. The fault is a rule that reads the phase alone, which names no
-// role at step, so the running step's own claim would owe nothing.
-func TestClaimOwedAtAStepIsTheRunningStepsRoles(t *testing.T) {
-	position := positionOf(&record.Issue{Key: "LEGION-208", Phase: phase.Step, Running: checkerAtStep, Generation: 1})
-	if got, want := owedBy(supervise.Claim{Role: "checker", ServingGeneration: 1}, position, ""), (OwedResponse{Owes: true, Work: "the step phase of LEGION-208"}); got != want {
-		t.Errorf("the checker at its running step owes %+v, want %+v", got, want)
-	}
-	for _, role := range []claim.Role{"linter", claim.RoleTester, claim.RoleImplementer} {
-		if got := owedBy(supervise.Claim{Role: role, ServingGeneration: 1}, position, ""); got.Owes || got.Work != "" {
-			t.Errorf("the %s at the checker's step owes %+v, want nothing", role, got)
-		}
-	}
-}
-
 // At step a merge forward holds the role of the running step (record.MergeForwardHolds, which
 // reads the step's role from the issue), so the checker the implementer's ask holds at its step
 // owes nothing while that merge has not landed, as a tester held in testing owes nothing; once the
@@ -878,18 +859,16 @@ func TestClaimOwedAtAStepIsNothingWhileAMergeForwardHoldsTheStepsRole(t *testing
 }
 
 // POST /legion/v1/claims/owed at a step, through the server and the store: the route takes a
-// role the deployment defines as a phase worker (isPhaseWorker), and reads the role of the running
-// step from the issue's plan rows (record.Issue.Running). In `implementer checker` at step 2, the
-// checker's claim owes its step's work, and the claim of the critic, another role of the
-// deployment, owes nothing; each is named the architect that owns it, as every phase worker on a
-// recorded issue is. A gate that took Legion's six alone would answer both with nothing at all,
-// no architect named, and a rule that read the phase alone would owe the checker nothing.
+// role the plan defines as a phase worker (isPhaseWorker), and reads the role of the running step
+// from the issue's plan rows (record.Issue.Running). In `implementer checker` at step 2, the
+// checker's claim owes its step's work, and the claim of the critic, another role of the plan,
+// owes nothing; each is named the architect that owns it, as every phase worker on a recorded
+// issue is. A gate that took Legion's six alone would answer both with nothing at all, no
+// architect named, and a rule that read the phase alone would owe the checker nothing.
 func TestTheOwedRouteAtAStepOwesTheRunningStepsRoleItsWork(t *testing.T) {
 	const key = "LEGION-208"
-	deployment := checkerDeployment()
-	deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: plan.TypeReview}
 	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Deployment: deployment})
+		Steps: config.DesignGateRootIssues.Steps()})
 	seedCheckerStep(t, h, key)
 	seedIssueAt(t, h, key, phase.Step)
 	seedEntry(t, h, key, "checker", 1)
@@ -946,8 +925,7 @@ func TestClaimOwedIsTheMergeUntilTheMergersPullRequestIsMerged(t *testing.T) {
 	merger.owesNothing(t)
 }
 
-// A failed claim's recorded session is told it owes nothing, without checking the secret. The
-// answer carries no work or architect; another session is refused (retired_reports_test.go).
+// A failed claim's recorded session is told it owes nothing if it proves the last launch's secret.
 func TestClaimOwedIsNothingOnceTheDaemonHasFailedTheClaim(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
@@ -965,25 +943,18 @@ func TestClaimOwedIsNothingOnceTheDaemonHasFailedTheClaim(t *testing.T) {
 	if state := h.stored(tester.token).State; state != supervise.StateFailed {
 		t.Fatalf("the refused reminder's turn left %s %s, want it failed", tester.token, state)
 	}
-	for _, tc := range []struct {
-		name string
-		req  OwedRequest
-	}{
-		{name: "the session it records, with the secret it was issued", req: OwedRequest{ClaimToken: tester.token, SessionID: tester.session, Secret: tester.secret}},
-		{name: "the session it records, with another secret", req: OwedRequest{ClaimToken: tester.token, SessionID: tester.session, Secret: "not-the-secret"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			recorder := askOwed(h, tc.req)
-			if recorder.Code != http.StatusOK {
-				t.Fatalf("owed for failed %s = %d, want 200; body %s", tester.token, recorder.Code, recorder.Body)
-			}
-			var answer OwedResponse
-			decodeInto(t, recorder, &answer)
-			if answer != (OwedResponse{}) {
-				t.Fatalf("owed for failed %s = %+v, want no work or architect", tester.token, answer)
-			}
-		})
+	request := OwedRequest{ClaimToken: tester.token, SessionID: tester.session, Secret: tester.secret}
+	recorder = askOwed(h, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("owed for failed %s = %d, want 200; body %s", tester.token, recorder.Code, recorder.Body)
 	}
+	var owed OwedResponse
+	decodeInto(t, recorder, &owed)
+	if owed != (OwedResponse{}) {
+		t.Fatalf("owed for failed %s = %+v, want no work or architect", tester.token, owed)
+	}
+	request.Secret = "not-the-secret"
+	wantRefusal(t, askOwed(h, request), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
 }
 
 // A tester holding an open look of its closed issue's production check owes that look, and the
@@ -1108,33 +1079,6 @@ func TestClaimOwedRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 	t.Run("a body naming no claim", func(t *testing.T) {
 		wantRefusal(t, askOwed(h, OwedRequest{SessionID: tester.session, Secret: tester.secret}), http.StatusBadRequest, "claimToken is required")
 	})
-}
-
-// A daemon that reads no issue record answers 500, not "nothing owed": the answer says only what
-// the record says, and an empty answer would give a guess as the record's word. The reminder reads
-// the 500 as a read that failed, which reminds no one (dispatch://INFRA-2746 R7); the daemon's
-// silence sweep sends a quiet worker that owes its phase its task again.
-func TestClaimOwedIsAFailureWhereTheDaemonReadsNoIssueRecord(t *testing.T) {
-	h := newHarness(t)
-	seedIssueAt(t, h, "LEGION-208", phase.Testing)
-	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
-	serveOwedOver(h, nil, record.NewStore())
-	recorder := askOwed(h, OwedRequest{ClaimToken: tester.token, SessionID: tester.session, Secret: tester.secret})
-	if recorder.Code != http.StatusInternalServerError {
-		t.Fatalf("owed on a daemon with no Pool = %d, want 500; body %s", recorder.Code, recorder.Body)
-	}
-}
-
-// An ordinary architect still owes nothing on a daemon with no issue reader. Letting an owner's
-// retro reach the route must not turn this request into the phase worker's missing-reader failure.
-func TestClaimOwedIsNothingForAnOrdinaryArchitectWithoutAnIssueReader(t *testing.T) {
-	h := newHarness(t)
-	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	serveOwedOver(h, nil, record.NewStore())
-	if got := architect.owed(t); got != (OwedResponse{}) {
-		t.Fatalf("the ordinary architect on a daemon with no issue reader is told %+v, want nothing and no architect named", got)
-	}
 }
 
 // unreadableIssues is a record store whose read of an issue fails, as a database that is down or

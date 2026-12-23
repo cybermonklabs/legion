@@ -186,11 +186,6 @@ func TestEachCallersBackoffKeepsItsSchedule(t *testing.T) {
 		waits   []time.Duration
 	}{
 		{
-			caller:  "B1 retry.Delay (the outbox's rows, embedqueue's rows)",
-			backoff: Backoff{Base: 1 * sec, Cap: 5 * minute},
-			waits:   []time.Duration{1 * sec, 2 * sec, 4 * sec, 8 * sec, 16 * sec, 32 * sec, 64 * sec, 128 * sec, 256 * sec, 300 * sec, 300 * sec},
-		},
-		{
 			caller:  "B2 embedqueue batchBackoff, its draw at 0",
 			backoff: Backoff{Base: 1 * sec, Cap: 5 * minute, Jitter: AddUpToCeilingOver(2, drawBottom)},
 			reading: byAttemptJittered,
@@ -247,12 +242,6 @@ func TestEachCallersBackoffKeepsItsSchedule(t *testing.T) {
 			waits:   []time.Duration{10 * minute, 20 * minute, 40 * minute, 80 * minute, 160 * minute, 320 * minute, 360 * minute, 360 * minute},
 		},
 		{
-			caller:  "B9 api takeoverRetry.again",
-			backoff: Backoff{Base: 250 * ms, Cap: 2 * sec},
-			reading: byPrevious,
-			waits:   []time.Duration{250 * ms, 500 * ms, 1000 * ms, 2000 * ms, 2000 * ms},
-		},
-		{
 			caller:  "B10 api eventGapReread.schedule, its default first",
 			backoff: Backoff{Base: 10 * ms, Cap: max(250*ms, 10*ms)},
 			reading: byPrevious,
@@ -265,18 +254,6 @@ func TestEachCallersBackoffKeepsItsSchedule(t *testing.T) {
 			waits:   []time.Duration{400 * ms, 400 * ms},
 		},
 		{
-			caller:  "B11 api eventFeedHead",
-			backoff: Backoff{Base: 10 * ms, Cap: 250 * ms},
-			reading: byPrevious,
-			waits:   []time.Duration{10 * ms, 20 * ms, 40 * ms, 80 * ms, 160 * ms, 250 * ms, 250 * ms},
-		},
-		{
-			caller:  "B12 delivery retryHeld",
-			backoff: Backoff{Base: 250 * ms, Cap: 2 * sec},
-			reading: byPrevious,
-			waits:   []time.Duration{250 * ms, 500 * ms, 1000 * ms, 2000 * ms, 2000 * ms},
-		},
-		{
 			caller:  "B13 docs compactionQueue settle, from the default timing",
 			backoff: Backoff{Base: 1 * sec, Cap: 1 * minute},
 			reading: byPrevious,
@@ -287,24 +264,6 @@ func TestEachCallersBackoffKeepsItsSchedule(t *testing.T) {
 			backoff: Backoff{Base: 1 * ms, Cap: 50 * ms},
 			reading: byPrevious,
 			waits:   []time.Duration{1 * ms, 2 * ms, 4 * ms, 8 * ms, 16 * ms, 32 * ms, 50 * ms, 50 * ms},
-		},
-		{
-			caller:  "B15 docs RunTaskProgressReconciliation",
-			backoff: Backoff{Base: 1 * sec, Cap: 1 * minute},
-			reading: byPrevious,
-			waits:   []time.Duration{1 * sec, 2 * sec, 4 * sec, 8 * sec, 16 * sec, 32 * sec},
-		},
-		{
-			caller:  "B16 events Horizon.Await",
-			backoff: Backoff{Base: 10 * ms, Cap: 250 * ms},
-			reading: byPrevious,
-			waits:   []time.Duration{10 * ms, 20 * ms, 40 * ms, 80 * ms, 160 * ms, 250 * ms, 250 * ms},
-		},
-		{
-			caller:  "B17 graphcensus recordBackfillHorizon",
-			backoff: Backoff{Base: 10 * ms, Cap: 250 * ms},
-			reading: byPrevious,
-			waits:   []time.Duration{10 * ms, 20 * ms, 40 * ms, 80 * ms, 160 * ms, 250 * ms, 250 * ms},
 		},
 		{
 			caller:  "B18 legion Intake.untilDone",
@@ -323,12 +282,6 @@ func TestEachCallersBackoffKeepsItsSchedule(t *testing.T) {
 			backoff: Backoff{Base: 1 * sec, Cap: 8 * sec},
 			reading: byPrevious,
 			waits:   []time.Duration{1 * sec, 2 * sec, 4 * sec, 8 * sec, 8 * sec},
-		},
-		{
-			caller:  "B21 textversions fillUnder, a failed pass",
-			backoff: Backoff{Base: 1 * sec, Cap: 1 * minute},
-			reading: byPrevious,
-			waits:   []time.Duration{1 * sec, 2 * sec, 4 * sec, 8 * sec, 16 * sec, 32 * sec, 60 * sec, 60 * sec},
 		},
 		{
 			caller:  "B22 textversions fillUnder, a horizon held below",

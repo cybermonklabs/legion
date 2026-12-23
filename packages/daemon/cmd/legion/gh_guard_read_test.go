@@ -104,6 +104,79 @@ func TestAGuardedGhCallStartsOneLegionGhAndReadsItsVisibilityWithTheRealGh(t *te
 	}
 }
 
+// CI skips this regression because no job supplies LEGION_TEST_SHARED_GH_CHECK.
+// The off-box proof runs it with the installed checker.
+func TestNumberedPullRequestsWithTheInstalledLeakChecker(t *testing.T) {
+	check := os.Getenv("LEGION_TEST_SHARED_GH_CHECK")
+	if check == "" {
+		t.Skip("set LEGION_TEST_SHARED_GH_CHECK to an absolute path to the installed shared checker")
+	}
+	t.Parallel()
+	check, err := filepath.Abs(check)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, defaultDir := gitCredentialBundle(t)
+	home := t.TempDir()
+	fixture := fixturegit.Isolated(t, home)
+	checkout := t.TempDir()
+	fixture.Run(checkout, fixturegit.InitWorkTree("", "")...)
+	fixture.Run(checkout, "git", "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	noRemote := t.TempDir()
+	fixture.Run(noRemote, fixturegit.InitWorkTree("", "")...)
+
+	// A failed API read makes the installed checker run without its protected-name list.
+	stub := filepath.Join(t.TempDir(), "gh")
+	script := "#!/bin/sh\n" +
+		"for last; do :; done\n" +
+		"if [ \"$last\" = --help ]; then exec " + shellWord(ghHelpStandIn(t)) + " \"$@\"; fi\n" +
+		"if [ \"$1\" = api ]; then exit 1; fi\n" +
+		"printf '%s\\000' \"$@\" >>\"$GH_STANDIN_RECORD\"\n"
+	if err := execfile.Write(stub, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const comment = "Closed unmerged. Evidence: https://example.invalid/check/17"
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		refusal string
+		dir     string
+	}{
+		{name: "close", args: []string{"close", "17", "--delete-branch", "--comment", comment}},
+		{name: "explicit close", args: []string{"close", "17", "--repo", "acme/widgets", "--delete-branch", "--comment", comment}, dir: noRemote},
+		{name: "view", args: []string{"view", "17"}},
+		{name: "comment", args: []string{"comment", "17", "--body", comment}},
+		{name: "merge", args: []string{"merge", "17", "--squash", "--body", comment}},
+		{name: "unserved owner", args: []string{"close", "17", "--repo", "unserved-owner/widgets"}, refusal: `not installed on "unserved-owner"`},
+		{name: "unknown destination", args: []string{"close", "17"}, refusal: "the destination is not known", dir: noRemote},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := filepath.Join(t.TempDir(), "gh-ran")
+			args := append([]string{"pr"}, tc.args...)
+			dir := tc.dir
+			if dir == "" {
+				dir = checkout
+			}
+			code, stdout, stderr := legionGhIn(t, dir, map[string]string{
+				"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
+				"HOME": home, "XDG_CACHE_HOME": t.TempDir(), "XDG_STATE_HOME": t.TempDir(),
+				"PATH":              ghWrapperDir(t) + ":" + filepath.Dir(fixturegit.CompiledGit(t)) + ":/usr/bin:/bin",
+				"PUBLIC_LEAK_CHECK": check, "GH_STANDIN_RECORD": record,
+			}, "", args...)
+			if tc.refusal != "" {
+				if code != 2 || stdout != "" || !strings.Contains(stderr, tc.refusal) || readRecord(t, record) != "" {
+					t.Fatalf("gh %q = %d, stdout %q, stderr %q; want %q before real gh runs", args, code, stdout, stderr, tc.refusal)
+				}
+				return
+			}
+			want := strings.Join(args, "\x00") + "\x00"
+			if got := readRecord(t, record); code != 0 || got != want {
+				t.Fatalf("gh %q = %d, stdout %q, stderr %q; recorded arguments %q, want %q", args, code, stdout, stderr, got, want)
+			}
+		})
+	}
+}
+
 // The shared check's own visibility read, which the check makes through `gh` on PATH, the pane's
 // wrapper, starts `legion gh` once: the read itself, which `legion gh` answers by the guard's rule
 // (answerVisibilityRead). The guard of that answer runs its REST read with the real gh itself, as

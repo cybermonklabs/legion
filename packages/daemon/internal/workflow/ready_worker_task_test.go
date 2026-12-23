@@ -448,9 +448,9 @@ func TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted(t *testing.T) {
 	}
 }
 
-// A failed claim's notices name both of the causes the claim recorded — why its process last died
-// and why its last start failed — since the architect reading them has no other way to learn
-// either (dispatch://INFRA-714 R6).
+// A failed claim's worker-died names both of the causes the claim recorded — why its process last
+// died and why its last start failed — since the architect reading it has no other way to learn
+// either. A phase worker's failure holds nothing (worker_lost), so it writes no held notice.
 func TestAFailedClaimsNoticesNameTheDeathAndTheFailedStart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -470,7 +470,10 @@ func TestAFailedClaimsNoticesNameTheDeathAndTheFailedStart(t *testing.T) {
 	}
 
 	failures := noticeKindFailures(t, pool, "LEGION-208")
-	for _, kind := range []string{"held", "worker-died"} {
+	if _, held := failures["held"]; held {
+		t.Fatalf("a phase worker's failure wrote a held notice; notices: %+v", failures)
+	}
+	for _, kind := range []string{"worker-died"} {
 		failure, told := failures[kind]
 		if !told || failure == nil {
 			t.Fatalf("the %s notice carries no failure record; notices: %+v", kind, failures)

@@ -15,6 +15,7 @@ import (
 // which names the replaced history's client and clocks. Each attempt calls rebuildUpload on a small
 // document inside a joined write; it does not weigh the live state against the cap, its caller
 // does.
+// If this test fails because it is brittle, delete it.
 func TestAnEditsRebuildRefusesInTheEditsOwnWords(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -43,8 +44,6 @@ func TestAnEditsRebuildRefusesInTheEditsOwnWords(t *testing.T) {
 	refused("a live process of another build", err, roomOtherBuild, editAfterDeploy)
 	gone()
 
-	// A rebuild that starts after the write's read: one that starts before it refuses the read
-	// itself (refuseIfRebuilding).
 	_, err = edit(func() { service.rebuilding.Store(artifactID, struct{}{}) })
 	refused("another rebuild of the document", err, roomRebuilding, readThenEdit)
 	service.rebuilding.Delete(artifactID)

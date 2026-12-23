@@ -79,17 +79,24 @@ var wantStreamRead = PullRequestStreamRead{Repo: "sjawhar/legion", Number: 7, Wh
 	ReadAt: time.Date(2026, 12, 20, 3, 0, 0, 123_000_000, time.UTC), HeadSHA: "head-7", BaseRef: "main", BaseSHA: "base-7",
 	State: "open", Draft: true, Mergeable: new(true), MergeableState: "clean", ReviewsRequested: new(2)}
 
-// A `.read` cipher publishes with the envelope source envoy, on the stream subject of a pull request
-// of a heard repository, decodes to the read's fact and is applied, and the intake records no
-// give-up of it. Cipher watches the pull requests other readers ask it to watch as well, so every
-// daemon that hears the repository receives its reads.
-func TestAnEnvoySourcedStreamReadDecodesAndIsNotGivenUp(t *testing.T) {
+// Each stream fact the daemon understands must reach its real consumer and handler.
+func TestTheDaemonReceivesEachNamedGitHubStreamFact(t *testing.T) {
 	t.Parallel()
-	const subject = "notifications.github.sjawhar.legion.stream.7.read"
-	data := streamEnvelope(t, "stream-read-1", "envoy", streamReadFields())
-	decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, data, nil)
-	if err != nil || !reflect.DeepEqual(decoded.Fact, wantStreamRead) || len(decoded.Unread) != 0 {
-		t.Fatalf("decode the read = %#v (unread %v), %v; want %#v", decoded.Fact, decoded.Unread, err, wantStreamRead)
+	const prefix = "notifications.github.sjawhar.legion.stream.7."
+	rows := []struct {
+		kind, id, source string
+		fields           map[string]any
+		want             Fact
+	}{
+		{"read", "stream-read-1", "envoy", streamReadFields(), wantStreamRead},
+		{"merge_conflict", "stream-conflict-1", "github", streamCloudEvent("merge_conflict"), PullRequestConflictSeen{
+			Repo: "sjawhar/legion", Number: 7, EventID: "stream-conflict-1-source",
+			At: time.Date(2026, 12, 20, 3, 1, 0, 0, time.UTC),
+		}},
+		{"unwatched", "stream-unwatched-1", "envoy", streamUnwatchedFields(), PullRequestUnwatched{
+			Repo: "sjawhar/legion", Number: 7, Reason: "until_reached",
+			At: time.Date(2026, 12, 20, 3, 2, 0, 0, time.UTC),
+		}},
 	}
 
 	pool := migratedPool(t)
@@ -104,13 +111,35 @@ func TestAnEnvoySourcedStreamReadDecodesAndIsNotGivenUp(t *testing.T) {
 		return Result{}, nil
 	}))
 	defer stop()
-	sent := publish(t, js, subject, data)
-	if fact := testwait.Receive(t, "the read's fact to reach the handler", applied); !reflect.DeepEqual(fact, wantStreamRead) {
-		t.Fatalf("the handler was given %#v, want %#v", fact, wantStreamRead)
+	ctx := testwait.Context(t)
+	consumer, err := stream.Consumer(ctx, githubConsumerName(spec.Project))
+	if err != nil {
+		t.Fatalf("find the daemon's GitHub consumer: %v", err)
 	}
-	assertAcknowledgedThrough(t, stream, githubConsumerName(spec.Project), sent)
+	info, err := consumer.Info(ctx)
+	if err != nil {
+		t.Fatalf("read the daemon's GitHub consumer: %v", err)
+	}
+	if !slices.Contains(info.Config.FilterSubjects, "notifications.github.sjawhar.legion.stream.>") {
+		t.Fatal("the daemon's GitHub consumer does not name the repository's stream kind")
+	}
+	for _, row := range rows {
+		t.Run(row.kind, func(t *testing.T) {
+			subject := prefix + row.kind
+			data := streamEnvelope(t, row.id, row.source, row.fields)
+			decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, data, nil)
+			if err != nil || !reflect.DeepEqual(decoded.Fact, row.want) || len(decoded.Unread) != 0 {
+				t.Fatalf("decode %s = %#v (unread %v), %v; want %#v", subject, decoded.Fact, decoded.Unread, err, row.want)
+			}
+			sent := publish(t, js, subject, data)
+			if fact := testwait.Receive(t, subject+" to reach the handler", applied); !reflect.DeepEqual(fact, row.want) {
+				t.Fatalf("the handler was given %#v, want %#v", fact, row.want)
+			}
+			assertAcknowledgedThrough(t, stream, githubConsumerName(spec.Project), sent)
+		})
+	}
 	if records := intakeRecords(t, pool); len(records) != 0 {
-		t.Fatalf("intake_failures holds %+v, want no failure and no give-up of the read", records)
+		t.Fatalf("intake_failures holds %+v, want no failure or give-up", records)
 	}
 }
 

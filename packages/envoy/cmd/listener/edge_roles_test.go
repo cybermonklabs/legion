@@ -93,7 +93,7 @@ func TestAnEdgeClaimsPublishesAndReadsAFreeFormRoleOfItsProject(t *testing.T) {
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	const bare = "ses_edge_ff_bare"
 	rig.placeElsewhere(t, bare, "INFRA")
-	if _, err := rig.deps.registry.SetRole(bare, "shared-listener", "lead-reviewer", false); err != nil {
+	if _, _, err := rig.deps.registry.SetRole(bare, "shared-listener", "lead-reviewer", false); err != nil {
 		t.Fatalf("claim lead-reviewer for %s: %v", bare, err)
 	}
 	const holder, sender = "ses_edge_ff_holder", "ses_edge_ff_sender"
@@ -146,7 +146,7 @@ func TestARoleLaneOfAnotherProjectReachesNoHolderOfItsLegionRole(t *testing.T) {
 	other := lane("PRIV", "lane-other")
 	// The lane records its forward before it hands it on, in the call that took the message, so
 	// a forward to the holder is seen here as soon as that call returns.
-	if cfg.attemptCache.Seen(other.DedupeKey, holder) || cfg.dedupeCache.Seen(other.DedupeKey, holder) {
+	if cfg.attemptCache.Seen(bus.MsgIDKey(other), holder) || cfg.dedupeCache.Seen(bus.MsgIDKey(other), holder) {
 		t.Fatalf("the role lane forwarded the message on %s to %s, the holder of INFRA's %s", other.Topic, holder, role)
 	}
 	after := lane("INFRA", "lane-after")
@@ -386,7 +386,7 @@ func TestAnEdgeRoleAnswerNamesNoForeignHolder(t *testing.T) {
 		{SessionID: gone, MachineID: "shared-listener", ClientInstanceID: goneInstance, Role: goneRole},
 		{SessionID: peer, MachineID: "test-machine", Role: peerRole},
 	} {
-		if _, err := rig.deps.registry.SetRoleWithPrevious(context.Background(), claim); err != nil {
+		if _, _, err := rig.deps.registry.SetRoleWithPrevious(context.Background(), claim); err != nil {
 			t.Fatalf("claim %s for %s: %v", claim.Role, claim.SessionID, err)
 		}
 	}
@@ -605,7 +605,7 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 	defer cancel()
 	var moved atomic.Bool
 	rig.placeElsewhere(t, holder, project)
-	if _, err := rig.deps.registry.SetRole(holder, "shared-listener", role, false); err != nil {
+	if _, _, err := rig.deps.registry.SetRole(holder, "shared-listener", role, false); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, holder, err)
 	}
 	// began names the read of movedTo's record the third pass makes, which does not answer.
@@ -657,7 +657,7 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 	rig.deps.delivery.forwardRole = inlineForward(func(subject string, _ contracts.Envelope, _ string, _ time.Duration) error {
 		n := forwards.Add(1)
 		if n == 1 && movedTo != "" {
-			if _, err := rig.deps.registry.SetRole(movedTo, "shared-listener", role, false); err != nil {
+			if _, _, err := rig.deps.registry.SetRole(movedTo, "shared-listener", role, false); err != nil {
 				t.Errorf("move %s to %s: %v", role, movedTo, err)
 			}
 			moved.Store(true)
@@ -679,7 +679,7 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
-		sendToRole(ctx, recorder, scope, record, rig.deps, item, sender, listenerwire.PublishRequest{Keep: &keep}, role, arrived, nil, bus.Keep{})
+		sendToRole(ctx, recorder, scope, nil, record, rig.deps, item, sender, listenerwire.PublishRequest{Keep: &keep}, role, arrived, nil, bus.Keep{})
 	}()
 	if movedTo == "" {
 		testwait.Next(t, "the send's third forward, which its third pass makes", forwarded, func(n int32) bool { return n == 3 })
@@ -777,7 +777,7 @@ func TestAnEdgeReleasesTheRoleClaimsOfOtherProjects(t *testing.T) {
 	const infraRole, privRole = "legion-infra-infra-9-reviewer", "legion-priv-priv-9-tester"
 	rig.placeElsewhere(t, moved)
 	for _, role := range []string{infraRole, privRole} {
-		if _, err := rig.deps.registry.SetRole(moved, "shared-listener", role, false); err != nil {
+		if _, _, err := rig.deps.registry.SetRole(moved, "shared-listener", role, false); err != nil {
 			t.Fatalf("claim %s for %s on the other listener: %v", role, moved, err)
 		}
 	}
@@ -812,7 +812,7 @@ func TestAnEdgeReleasesTheRoleClaimsOfOtherProjects(t *testing.T) {
 	cfg := wireTestRoleForwarder(t, rig.harness.config)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+infraRole, "edge-infra-role-"+id.New())
 	coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
-	if cfg.attemptCache.Seen(item.DedupeKey, moved) || cfg.dedupeCache.Seen(item.DedupeKey, moved) {
+	if cfg.attemptCache.Seen(bus.MsgIDKey(item), moved) || cfg.dedupeCache.Seen(bus.MsgIDKey(item), moved) {
 		t.Fatalf("the role lane forwarded INFRA's %s message to %s, a session whose token lists only PRIV", infraRole, moved)
 	}
 	sentinel, _ := rig.storeEvent(t, "notifications.dispatch.issue.PRIV.PRIV-1.comment.created")
@@ -839,7 +839,7 @@ func TestAnEdgeWithholdsARoleMessageForwardedBeforeItsRegistration(t *testing.T)
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	const sessionID, infraRole = "ses_edge_forwarded_before", "legion-infra-infra-5-tester"
 	rig.placeElsewhere(t, sessionID, "INFRA")
-	if _, err := rig.deps.registry.SetRole(sessionID, "shared-listener", infraRole, false); err != nil {
+	if _, _, err := rig.deps.registry.SetRole(sessionID, "shared-listener", infraRole, false); err != nil {
 		t.Fatalf("claim %s for %s on the other listener: %v", infraRole, sessionID, err)
 	}
 	testwait.Eventually(t, "the role claim copy to name the claim", func() bool {
@@ -851,7 +851,7 @@ func TestAnEdgeWithholdsARoleMessageForwardedBeforeItsRegistration(t *testing.T)
 	cfg := wireTestRoleForwarder(t, rig.harness.config)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+infraRole, "edge-forwarded-before-"+id.New())
 	coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
-	if !cfg.attemptCache.Seen(item.DedupeKey, sessionID) && !cfg.dedupeCache.Seen(item.DedupeKey, sessionID) {
+	if !cfg.attemptCache.Seen(bus.MsgIDKey(item), sessionID) && !cfg.dedupeCache.Seen(bus.MsgIDKey(item), sessionID) {
 		t.Fatalf("UNKNOWN: the role lane forwarded INFRA's %s message to no session, so the row has no frame to see", infraRole)
 	}
 
@@ -882,7 +882,7 @@ func TestAnEdgeReleasesAnotherProjectsClaimWhileTheClaimViewRefills(t *testing.T
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	const moved, infraRole = "ses_edge_role_refill", "legion-infra-infra-7-reviewer"
 	rig.placeElsewhere(t, moved)
-	if _, err := rig.deps.registry.SetRole(moved, "shared-listener", infraRole, false); err != nil {
+	if _, _, err := rig.deps.registry.SetRole(moved, "shared-listener", infraRole, false); err != nil {
 		t.Fatalf("claim %s for %s on the other listener: %v", infraRole, moved, err)
 	}
 	testwait.Eventually(t, "the role claim copy to name the claim", func() bool {

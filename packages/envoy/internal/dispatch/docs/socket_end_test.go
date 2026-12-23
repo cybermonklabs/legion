@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// wireConn is a connection whose writes land on wire, in order.
 type wireConn struct {
 	net.Conn
 	wire *bytes.Buffer
@@ -25,9 +24,6 @@ type wireConn struct {
 
 func (c wireConn) Write(p []byte) (int, error) { return c.wire.Write(p) }
 
-// opaqueContext is a context the standard library cannot see into: it hides every value, so a
-// child of it learns of its end only from a goroutine of its own (context.WithCancelCause), not in
-// its cancel.
 type opaqueContext struct{ context.Context }
 
 func (opaqueContext) Value(any) any { return nil }
@@ -36,14 +32,9 @@ func (opaqueContext) Value(any) any { return nil }
 // a close. A header still split at the end and any later continuation are undecided frames and
 // are dropped whole. Every write is acknowledged in full. Own-context revocation and cancellation
 // through an opaque request context obey the same rule; without an end every byte goes through.
+// If this test fails because it is brittle, delete it.
 func TestAnEndedSocketsConnectionLetsOutOnlyTheFrameGoingOutAndTheClose(t *testing.T) {
 	t.Parallel()
-	// The captured split of gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4's WriteMessage
-	// (go.mod replace) for one room update to a revoked slow page: two connection Writes recorded by
-	// the server socket's own recorder (first 4092 B SHA-256 89991d170590df9b31351f70a749092cb48af712732a306b5b3ef0b70027e4a6,
-	// rest 101239 B SHA-256 a9a46411d3067db596d9b7c09ab5e09653ca0ad6fc80537595013a5d09926a17). The first
-	// holds the whole ten-byte header and the start of the payload, the second the rest. The expected
-	// bytes do not come from this package's own frame code.
 	first, err := os.ReadFile("testdata/socket-end-gorilla-first.bin")
 	if err != nil {
 		t.Fatal(err)
@@ -154,7 +145,6 @@ func TestAnEndedSocketsConnectionLetsOutOnlyTheFrameGoingOutAndTheClose(t *testi
 	}
 }
 
-// describeWire says where got first differs from want.
 func describeWire(got, want []byte) string {
 	at := 0
 	for at < min(len(got), len(want)) && got[at] == want[at] {
@@ -163,9 +153,6 @@ func describeWire(got, want []byte) string {
 	return fmt.Sprintf("they differ from byte %d", at)
 }
 
-// endBetween reads before's bytes and then after's, and calls end once, the first time it is read
-// past before. The filter reads a frame's bytes only as it reaches that frame, so every frame of
-// before is decided before the end, and every frame of after once it has come.
 type endBetween struct {
 	before, after *bytes.Reader
 	end           func()
@@ -183,7 +170,6 @@ func (r *endBetween) Read(p []byte) (int, error) {
 	return r.after.Read(p)
 }
 
-// endedSocket filters before's frames while live and after's frames after the requested end.
 func endedSocket(t *testing.T, before, after [][]byte, ends bool) *awarenessLimitConn {
 	t.Helper()
 	own, endOwn := context.WithCancelCause(context.Background())
@@ -249,9 +235,6 @@ func TestAnEndedSocketsFilterRefusesEveryMessageThePageBeginsAfterTheEnd(t *test
 	}
 }
 
-// gorillaMessages decodes the complete data messages and whether gorilla can read a close frame.
-// Like gorilla, it stops at an incomplete frame, data before FIN, or continuation after FIN;
-// it never restarts a message after a protocol error.
 func gorillaMessages(t *testing.T, stream []byte) (messages [][]byte, closeRead bool) {
 	t.Helper()
 	var open []byte

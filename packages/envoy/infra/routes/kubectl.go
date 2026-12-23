@@ -501,7 +501,9 @@ func (k *kubectlSource) Monitor(ctx context.Context, pod, path string) ([]byte, 
 	if err != nil {
 		return nil, fmt.Errorf("GET %s of %s: %w", path, pod, err)
 	}
-	defer resp.Body.Close()
+	// Monitor returns the body it read, or the read's error, so closing the body only frees the
+	// connection, and an error from that close changes nothing it returns.
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("GET %s of %s: %w", path, pod, err)
@@ -543,7 +545,9 @@ func Exchange(ctx context.Context, address string, send []byte) ([]byte, []byte,
 	if err != nil {
 		return nil, nil, err
 	}
-	defer conn.Close()
+	// close(2) frees the socket even when it reports an error, so no close error leaves the
+	// connection, or a route login sent on it, open.
+	defer func() { _ = conn.Close() }()
 	deadline, _ := ctx.Deadline()
 	if err := conn.SetDeadline(deadline); err != nil {
 		return nil, nil, err

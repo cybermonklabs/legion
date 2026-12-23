@@ -73,11 +73,13 @@ var processDSN string
 // would return from its test, print PASS and exit 0, and the daemon would read every one of its
 // roles as a process that died at once. So the child's run is told apart by that variable and
 // skips the guard, keeping what its launcher handed it, which is what Guard's own doc asks for a
-// helper child ("that child keeps the variables its test hands it"); it runs no git or jj of its
-// own, and goes on into m.Run as any other run of this binary does, where the one test it names
-// serves the rig. That child serves one rig and clones no database and builds nothing, so it
-// takes neither template nor build directory, and it is told of no database either: the rig's
-// launchers run without TestPostgres, so testPGEnv takes LEGION_TEST_PG_DSN out of the child.
+// helper child ("that child keeps the variables its test hands it"); the git and jj it runs on a
+// rig's workspace run under the environment the rig hands it with that workspace
+// (idleRigWorkspaces.env), never under its own, and it goes on into m.Run as any other run of
+// this binary does, where the one test it names serves the rig. That child serves one rig and
+// clones no database and builds nothing, so it takes neither template nor build directory, and
+// it is told of no database either: the rig's launchers run without TestPostgres, so testPGEnv
+// takes LEGION_TEST_PG_DSN out of the child.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(daemonTestParallelism)); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
@@ -90,7 +92,16 @@ func TestMain(m *testing.M) {
 	testtransport.Install()
 	fixtureenv.MustGuard("LEGION_KEPT_PROPERTY_SEED", "LEGION_KEPT_PROPERTY_RUNS", "LEGION_KEPT_PROPERTY_STEPS",
 		"LEGION_NEWS_MODEL_SEED", "LEGION_NEWS_MODEL_RUNS", "LEGION_NEWS_MODEL_STEPS", "LEGION_NEWS_MODEL_TRACE",
-		"LEGION_CLAIMS_MEASURE")
+		"LEGION_CLAIMS_MEASURE", "LEGION_BLOCKER_MERGE_BEFORE_CUTOVER")
+	// rules_go has already selected this process's tests in testsInShard.
+	// A child that re-enters the binary by name must not inherit the parent's shard:
+	// TestIdleRigRoleProcess must run even if its name falls in a different shard.
+	for _, key := range []string{"TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "TEST_SHARD_STATUS_FILE"} {
+		if err := os.Unsetenv(key); err != nil {
+			fmt.Fprintf(os.Stderr, "TestMain: unset %s for child test processes: %v\n", key, err)
+			os.Exit(1)
+		}
+	}
 	processDSN = os.Getenv("LEGION_TEST_PG_DSN")
 	executable, err := os.Executable()
 	if err == nil {

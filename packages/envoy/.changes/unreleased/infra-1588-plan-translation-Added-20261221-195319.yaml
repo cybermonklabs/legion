@@ -1,0 +1,6 @@
+kind: Added
+body: |
+  Command-bar plans can prepare field changes and show what those changes affect, without sending a write.
+time: 2026-12-21T19:53:19Z
+custom:
+  Issue: INFRA-1588

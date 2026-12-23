@@ -8,6 +8,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/going/capability",
 	Auth:        authAny,
+	Sight:       sightDeployment,
 	Description: "Whether this deployment has a text model configured, {model_configured}, and the card's answer apart, {answer: {configured, model}}, which names the model the command bar's model group asks so an operator compares deployments. No endpoint or credential can appear in it. Any caller Dispatch admits reads it, a pod's own agent token included.",
 	Handler:     (*server).getGoingCapability,
 	Successor:   successorIs(http.MethodGet, "/settings/text-model"),

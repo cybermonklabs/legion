@@ -47,14 +47,27 @@ func openReplicatedRegistry(t *testing.T, options ...OpenOption) (*testnats.Clus
 	return cluster, reg
 }
 
+type racedHeaderDeleteKV struct {
+	*testnats.RacedKeyValue
+	base bus.KeyValue
+}
+
+func (kv *racedHeaderDeleteKV) DeleteWithHeader(ctx context.Context, key string, revision uint64, header natsgo.Header) error {
+	if kv.Lost() == 0 {
+		return kv.RacedKeyValue.Delete(key, natsgo.LastRevision(revision))
+	}
+	return kv.base.DeleteWithHeader(ctx, key, revision, header)
+}
+
 // raceRoles has the next conditional write of reg's role claims lose a race to a write of its key
 // still being replicated (testnats.Cluster.RaceKeyValue), through the legacy handle and its
 // jetstream twin alike (withTwin), since a role claim write given its caller's context goes
 // through the jetstream handle.
 func raceRoles(t *testing.T, cluster *testnats.Cluster, hooks *testnats.Hooks, reg *Registry) *testnats.RacedKeyValue {
 	t.Helper()
-	race := cluster.RaceKeyValue(t, hooks, reg.roleKV.Legacy(), 1)
-	reg.roleKV = withTwin(race, reg.roleKV)
+	base := reg.roleKV
+	race := cluster.RaceKeyValue(t, hooks, base.Legacy(), 1)
+	reg.roleKV = withTwin(&racedHeaderDeleteKV{RacedKeyValue: race, base: base}, base)
 	return race
 }
 
@@ -89,7 +102,7 @@ func TestForcedOrderAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) 
 		t.Helper()
 		req := RoleClaimRequest{SessionID: sessionID, MachineID: "m1", Role: role, ClientInstanceID: instance}
 		if err := testnats.AwaitWrite(t, fmt.Sprintf("the claim of %s for %s", role, sessionID), func(ctx context.Context) error {
-			_, err := reg.SetRoleWithPrevious(ctx, req)
+			_, _, err := reg.SetRoleWithPrevious(ctx, req)
 			return err
 		}); err != nil {
 			t.Fatalf("claim %s for %s: %v", role, sessionID, err)
@@ -140,7 +153,7 @@ func TestForcedOrderAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) 
 		claim(t, holder, roleClaimInstance, role)
 		race := raceRoles(t, cluster, hooks, reg)
 
-		renewed, _, err := reg.renewRoleClaim(ctx, role, holder, roleClaimInstance, 0)
+		renewed, _, err := reg.renewRoleClaim(ctx, role, holder, roleClaimInstance, 0, roleEpochStatement{})
 		if err != nil || renewed {
 			t.Fatalf("renewRoleClaim = %t, %v; want the renewal dropped and no error", renewed, err)
 		}
@@ -196,7 +209,7 @@ func TestForcedOrderAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) 
 
 		// The claim this row tests, sent once and under no deadline, as on main: a send again would
 		// not be the claim whose lost race the row reads (race.Lost).
-		if _, err := reg.SetRoleWithPrevious(ctx, RoleClaimRequest{SessionID: claimant, MachineID: "m1", Role: role, ClientInstanceID: roleClaimSecondInstance}); err != nil {
+		if _, _, err := reg.SetRoleWithPrevious(ctx, RoleClaimRequest{SessionID: claimant, MachineID: "m1", Role: role, ClientInstanceID: roleClaimSecondInstance}); err != nil {
 			t.Fatalf("claim %s for %s: %v", role, claimant, err)
 		}
 		cluster.AwaitReplicated(t, "KV_"+bus.RoleClaimBucket)
@@ -215,7 +228,7 @@ func TestForcedOrderAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) 
 		required := storedRoleClaim(t, reg, role).Revision
 		race := raceRoles(t, cluster, hooks, reg)
 
-		_, err := reg.SetRoleWithPrevious(ctx, RoleClaimRequest{SessionID: claimant, MachineID: "m1", Role: role, ClientInstanceID: roleClaimSecondInstance, IfClaimRevision: &required})
+		_, _, err := reg.SetRoleWithPrevious(ctx, RoleClaimRequest{SessionID: claimant, MachineID: "m1", Role: role, ClientInstanceID: roleClaimSecondInstance, IfClaimRevision: &required})
 		var mismatch *ErrRoleClaimRevisionMismatch
 		if !errors.As(err, &mismatch) {
 			t.Fatalf("the conditional claim = %v, want *ErrRoleClaimRevisionMismatch", err)

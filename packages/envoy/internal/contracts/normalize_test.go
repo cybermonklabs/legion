@@ -16,6 +16,27 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
+func TestIsLegionDaemonSession(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		id   string
+		want bool
+	}{
+		{"legion-daemon:LEG", true},
+		{"legion-daemon:A2", true},
+		{"pod/abc", false},
+		{"s-7f3a", false},
+		{"legion-daemon:", false},
+		{"legion-daemon:leg", false},
+		{"legion-daemon:LEG/other", false},
+		{"not-legion-daemon:LEG", false},
+	} {
+		if got := IsLegionDaemonSession(tc.id); got != tc.want {
+			t.Errorf("IsLegionDaemonSession(%q) = %t, want %t", tc.id, got, tc.want)
+		}
+	}
+}
+
 func decodePayload(t *testing.T, raw string) map[string]string {
 	t.Helper()
 	var summary map[string]string
@@ -2088,9 +2109,9 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunMissingAFieldHasNoCopy(t *testin
 	}
 }
 
-// githubBodyEvent is a webhook of event (a review submitted, a comment on a pull request or on a
+// githubBodyFixture is a webhook of event (a review submitted, a comment on a pull request or on a
 // line of its diff, a pull request edited, an issue opened) whose body is text.
-func githubBodyEvent(event, text string) map[string]any {
+func githubBodyFixture(event, text string) map[string]any {
 	user := map[string]any{"login": "author"}
 	pullRequest := map[string]any{"number": float64(42), "title": "A change", "head": map[string]any{"sha": "head-sha"},
 		"html_url": "https://github.com/example-org/example-repo/pull/42"}
@@ -2152,7 +2173,7 @@ func TestGithubPayloadCapsEachBodyAtItsKindsCap(t *testing.T) {
 			t.Parallel()
 			text := runesOf(tt.runes)
 			payload := decodePayload(t, GithubEnvelope(GithubEnvelopeInput{
-				Event: tt.event, Delivery: "d1", EventID: "e1", TraceID: "t1", Body: githubBodyEvent(tt.event, text),
+				Event: tt.event, Delivery: "d1", EventID: "e1", TraceID: "t1", Body: githubBodyFixture(tt.event, text),
 			}).Payload)
 			if got := utf8.RuneCountInString(payload["body"]); got != tt.wantRunes {
 				t.Fatalf("payload body has %d runes, want %d", got, tt.wantRunes)
@@ -3154,11 +3175,8 @@ func TestAWorkflowFileNameIsOneValidSubjectSegment(t *testing.T) {
 	}
 }
 
-// TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes normalizes a captured real GitHub
-// push body (sjawhar/legion PR #966, commit 538bbf1a) and asserts the push payload's exact key set:
-// the ten fields the listener publishes, and none of changed_paths, changed_paths_truncated or
-// forced, which no daemon reads since sjawhar/legion#2354 moved Legion's handoffs onto their
-// Dispatch issues.
+// The push payload includes the repository IDs and whether the branch was forced, not paths
+// from individual commits.
 func TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("testdata", "push_handoff_only.json"))
@@ -3169,6 +3187,7 @@ func TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes(t *testing.T
 	if err := json.Unmarshal(raw, &body); err != nil {
 		t.Fatalf("decode fixture: %v", err)
 	}
+	body["forced"] = true
 	envelope := GithubEnvelope(GithubEnvelopeInput{
 		Event: "push", Delivery: "delivery", EventID: "event", TraceID: "trace", Body: body,
 	})
@@ -3186,10 +3205,24 @@ func TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes(t *testing.T
 		"sender":       "legion-implementer[bot]",
 		"head_subject": "implement: record handoff",
 		"commit_count": "1",
+		"forced":       "true",
 		"compare_url":  "https://github.com/sjawhar/legion/compare/da6d40f735b3...538bbf1ab6b9",
+		// The repository's ids, as GitHub sent them in the capture (INFRA-979 row 76).
+		"repository_id":      "1146927990",
+		"repository_node_id": "R_kgDORFy7dg",
 	}
 	if !maps.Equal(want, payload) {
 		t.Fatalf("push payload keys = %v, want %v; payload = %v", slices.Sorted(maps.Keys(payload)), slices.Sorted(maps.Keys(want)), payload)
+	}
+	for _, tc := range []struct {
+		raw  any
+		want string
+	}{{false, "false"}, {nil, ""}, {"true", ""}} {
+		body["forced"] = tc.raw
+		p := decodePayload(t, GithubEnvelope(GithubEnvelopeInput{Event: "push", Body: body}).Payload)
+		if got, present := p["forced"]; got != tc.want || present != (tc.want != "") {
+			t.Errorf("forced for %v (%T) = %q (present %t); want %q", tc.raw, tc.raw, got, present, tc.want)
+		}
 	}
 }
 
