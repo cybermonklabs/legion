@@ -4,21 +4,24 @@
  *  takes; Tab, Shift-Tab, Undo and Redo move an item there as in a decision, with its no-ops,
  *  Control+M's exit and the other keys a decision keeps; a reload, the Markdown route and the Go
  *  parser give the editor's trees back, and the API, an import, a Markdown replace, a move and an
- *  anchored insert make the same trees; each issue-page mount takes the same keys; and a
- *  paragraph-only block of each type is stored as it always was.
+ *  anchored insert make the same trees; and each body and editor mount a person edits a document
+ *  in takes the same keys in a requirement's list, while each mount that only shows a document
+ *  draws the list read-only.
  *
- *  @stack real the document page and the issue page's editor box on the Dispatch server and its
- *  store */
+ *  @stack real the document page, the issue page's row editor, a priority's description, the
+ *  Inbox pane and a version on the Dispatch server and its store */
 import {
   baseUrl,
   createIssue,
   createIssueArtifact,
+  createPriority,
   createProject,
   documentBase,
   editArtifact,
   getArtifact,
   getArtifactBlocks,
   getArtifactText,
+  getInbox,
   userHeaders,
 } from "./api";
 import { answerAndAddReadings, withoutAskReadings } from "./content-shapes-corpus";
@@ -30,11 +33,13 @@ import {
   type DocumentTransport,
   documentEditor,
   mountedEditorHandle,
-  paste,
+  pickVersion,
   placeCaret,
   placeCaretIn,
 } from "./editor";
-import { blockNode, focusRow, openIssue } from "./issue-page-g";
+import { inboxPane } from "./inbox-pane";
+import { blockNode, expectViewDrawn, nodeRow, openIssue } from "./issue-page-g";
+import { openPreset } from "./issue-page-i";
 import { withIssuePage } from "./issue-page-option";
 import { type Item, listItems, selectionInEditor } from "./list-items";
 import { readTree } from "./process-hooks";
@@ -49,8 +54,6 @@ import {
   requireBlock,
   type Shape,
   shapesOfTree,
-  textOf,
-  widenedIn,
   withoutIds,
 } from "./typed-block-trees";
 import { asUser } from "./users";
@@ -522,20 +525,30 @@ function itemsAt(id: string, nested: boolean): Item[] {
   ];
 }
 
+/** An editor a row presses keys in, and how many updates the page it is on has sent. */
+interface Typing {
+  readonly editor: Locator;
+  readonly sent: () => number;
+}
+
+/** The document page's editor, and the Update frames its document sockets have written. */
+function pageTyping(page: Page, transport: DocumentTransport): Typing {
+  return { editor: documentEditor(page), sent: () => updatesSent(transport) };
+}
+
 /** Presses `key` and waits until the items of `scope` read `want`, the editor keeps the focus and
  *  the caret, and the page sent an update. */
 async function pressAndSend(
-  page: Page,
-  transport: DocumentTransport,
+  typing: Typing,
   scope: Locator,
   key: string,
   want: Item[],
   what: string
 ): Promise<void> {
-  const editor = documentEditor(page);
-  const sent = updatesSent(transport);
+  const { editor } = typing;
+  const sent = typing.sent();
   const caret = await selectionInEditor(editor);
-  await page.keyboard.press(key);
+  await editor.page().keyboard.press(key);
   await expect.poll(() => listItems(scope), { message: `${what}: the items` }).toEqual(want);
   await expect(editor, `${what}: the editor keeps the focus`).toBeFocused();
   const after = await selectionInEditor(editor);
@@ -548,7 +561,7 @@ async function pressAndSend(
     ).toContain(after.anchor?.[0]);
   }
   await expect
-    .poll(() => updatesSent(transport), { message: `${what}: the page sends the update` })
+    .poll(() => typing.sent(), { message: `${what}: the page sends the update` })
     .toBeGreaterThan(sent);
 }
 
@@ -560,6 +573,7 @@ test("Tab on a second item and Shift-Tab on an indented item move it in each pla
   await createProject({ key: PROJECT, name: "Typed block lists" });
   const { key } = await seedSpec(placesSpec(threeItems), "Tab in the typed blocks");
   const { page, transport } = await openRouted(context, key, "Closing paragraph of the lists.");
+  const typing = pageTyping(page, transport);
   for (const place of [...PLACES, DECISION]) {
     await test.step(place.name, async () => {
       const scope = blockOn(page, place.id);
@@ -567,34 +581,13 @@ test("Tab on a second item and Shift-Tab on an indented item move it in each pla
       const nested = itemsAt(place.id, true);
       await expect.poll(() => listItems(scope)).toEqual(flat);
       await placeCaret(page, "after", `Second of ${place.id}`);
-      await pressAndSend(page, transport, scope, "Tab", nested, `Tab in ${place.name}`);
-      await pressAndSend(page, transport, scope, "ControlOrMeta+z", flat, `Undo of the Tab`);
-      await pressAndSend(
-        page,
-        transport,
-        scope,
-        "ControlOrMeta+Shift+z",
-        nested,
-        "Redo of the Tab"
-      );
+      await pressAndSend(typing, scope, "Tab", nested, `Tab in ${place.name}`);
+      await pressAndSend(typing, scope, "ControlOrMeta+z", flat, `Undo of the Tab`);
+      await pressAndSend(typing, scope, "ControlOrMeta+Shift+z", nested, "Redo of the Tab");
       await placeCaret(page, "after", `Second of ${place.id}`);
-      await pressAndSend(page, transport, scope, "Shift+Tab", flat, `Shift-Tab in ${place.name}`);
-      await pressAndSend(
-        page,
-        transport,
-        scope,
-        "ControlOrMeta+z",
-        nested,
-        "Undo of the Shift-Tab"
-      );
-      await pressAndSend(
-        page,
-        transport,
-        scope,
-        "ControlOrMeta+Shift+z",
-        flat,
-        "Redo of the Shift-Tab"
-      );
+      await pressAndSend(typing, scope, "Shift+Tab", flat, `Shift-Tab in ${place.name}`);
+      await pressAndSend(typing, scope, "ControlOrMeta+z", nested, "Undo of the Shift-Tab");
+      await pressAndSend(typing, scope, "ControlOrMeta+Shift+z", flat, "Redo of the Shift-Tab");
     });
   }
 });
@@ -618,19 +611,12 @@ test("in the reading under the answered ask Tab and Shift-Tab move the reading's
   await page.keyboard.press("Tab");
   expect(await options(), "Tab on the ask's second option indents nothing").toEqual(before);
   const reading = blockOn(page, "h-lists");
+  const typing = pageTyping(page, transport);
+  await placeCaret(page, "after", "Second of h-lists");
+  await pressAndSend(typing, reading, "Tab", itemsAt("h-lists", true), "Tab in the reading");
   await placeCaret(page, "after", "Second of h-lists");
   await pressAndSend(
-    page,
-    transport,
-    reading,
-    "Tab",
-    itemsAt("h-lists", true),
-    "Tab in the reading"
-  );
-  await placeCaret(page, "after", "Second of h-lists");
-  await pressAndSend(
-    page,
-    transport,
+    typing,
     reading,
     "Shift+Tab",
     itemsAt("h-lists", false),
@@ -809,12 +795,23 @@ test("each other send and close key keeps its action in each place as in a decis
   }
 });
 
-/** The requirement each mount draws: a list of two items. */
+/** The block the mounts' list stands in. */
+const MOUNT_REQUIREMENT = "r-mount";
+
+/** What each mount draws: a requirement holding a paragraph, a list of two items and a paragraph
+ *  after the list, and a decision of one paragraph, whose Tab and Shift-Tab the requirement's
+ *  paragraph is held to. */
 const MOUNT_SPEC = [
   "The mount's anchor paragraph.",
-  ":::requirement{#r-mount}\nThe mount's requirement words.\n\n- First of the mount\n- Second of the mount\n:::",
+  `:::requirement{#${MOUNT_REQUIREMENT}}\nThe mount's requirement words.\n\n- First of the mount\n- Second of the mount\n\nParagraph after the mount's list.\n:::`,
+  ":::decision{#d-mount}\nThe mount's decision words.\n:::",
   "Closing paragraph of the mount.",
 ].join("\n\n");
+
+/** An open question written in the spec, which the Inbox lists and opens the spec at in its
+ *  pane. */
+const MOUNT_ASK =
+  ':::ask{#q-mount urgency="med" multiple="false" state="open"}\nWhich mount draws the list?\n\n- The pane\n- The version\n:::';
 
 /** The flat and nested items of the mount's list. */
 const MOUNT_FLAT: Item[] = [
@@ -826,141 +823,300 @@ const MOUNT_NESTED: Item[] = [
   ["Second of the mount", "First of the mount"],
 ];
 
-/** Tab and Shift-Tab move the second item, and Tab on the first item and Shift-Tab on an outer
- *  item change nothing, in the mounted editor `editor`, each keeping the focus there. */
-async function mountKeys(page: Page, editor: Locator, mount: string): Promise<void> {
-  const requirement = editor.locator('[data-block-id="r-mount"]');
-  await expect.poll(() => listItems(requirement)).toEqual(MOUNT_FLAT);
-  for (const [words, key, want, what] of [
-    ["Second of the mount", "Tab", MOUNT_NESTED, "Tab on the second item moves it"],
-    ["Second of the mount", "Shift+Tab", MOUNT_FLAT, "Shift-Tab on the indented item moves it"],
-    ["First of the mount", "Tab", MOUNT_FLAT, "Tab on the first item changes nothing"],
-    ["Second of the mount", "Shift+Tab", MOUNT_FLAT, "Shift-Tab on an outer item changes nothing"],
-  ] as const) {
-    await placeCaretIn(editor, "after", words);
-    const caret = await selectionInEditor(editor);
-    await page.keyboard.press(key);
-    await expect.poll(() => listItems(requirement), { message: `${mount}: ${what}` }).toEqual(want);
-    await expect(editor, `${mount}: ${what}, keeping the focus`).toBeFocused();
-    expect(await selectionInEditor(editor), `${mount}: ${what}, keeping the caret`).toEqual(caret);
-  }
+/** A body or editor mount a person edits the mounts' document in: what a row calls it, its editor
+ *  opened on block `block`, which the issue page's row editor holds alone and gives up once the
+ *  focus leaves it, the requirement as that editor draws it, and how many updates it has sent. */
+interface Mount {
+  readonly name: string;
+  readonly open: (block: string) => Promise<Locator>;
+  readonly requirement: Locator;
+  readonly sent: () => number;
 }
 
-// SLOW(>=2s): two mounts, each opened from its own page
-test("each issue-page body and editor mount takes Tab, Shift-Tab and their no-ops in a requirement's list", async ({
-  browser,
-  page,
-}) => {
-  test.setTimeout(180_000);
-  await createProject({ key: PROJECT, name: "Typed block lists" });
-  const issue = await createIssue({ project: PROJECT, spec: MOUNT_SPEC, title: "List mounts" });
+/** The document editor of `page`, a mount whose every block stands open at once, and the Update
+ *  frames its document sockets have written. */
+function documentMount(name: string, page: Page, transport: DocumentTransport): Mount {
+  return {
+    name,
+    open: async () => documentEditor(page),
+    requirement: blockOn(page, MOUNT_REQUIREMENT),
+    sent: () => updatesSent(transport),
+  };
+}
 
-  await test.step("the document page", async () => {
-    await page.goto(`/issues/${issue.key}/spec`);
-    await expect(documentEditor(page)).toContainText("Closing paragraph of the mount.");
-    await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
-    await mountKeys(page, documentEditor(page), "the document page");
-    // Open, its caret would be drawn in the next mount's list as another person's, named alice.
-    await page.close();
+/** Whether `mount`'s editor on `block` holds the focus after `keys`, pressed with the caret after
+ *  `words`. The requirement's items read as before either way, read in the editor opened again
+ *  where the keys took the focus out of it, and the caret stays where the focus does. */
+async function focusAfterKeys(
+  mount: Mount,
+  block: string,
+  words: string,
+  keys: readonly string[],
+  what: string
+): Promise<boolean> {
+  const editor = await mount.open(block);
+  await placeCaretIn(editor, "after", words);
+  const items = await listItems(mount.requirement);
+  const caret = await selectionInEditor(editor);
+  const element = await editor.elementHandle();
+  for (const key of keys) await editor.page().keyboard.press(key);
+  // As `focusAfterKey` reads it: the editor holds the focus only while it is the focused element
+  // itself. The element is the one taken before the keys, since the issue page's row editor is
+  // taken down once the focus leaves it.
+  const focused = await element.evaluate((dom) => dom === document.activeElement);
+  if (!focused) await mount.open(block);
+  await expect
+    .poll(() => listItems(mount.requirement), {
+      message: `${mount.name}: ${what} changes no indent`,
+    })
+    .toEqual(items);
+  if (focused) {
+    const kept = await selectionInEditor(editor);
+    expect(kept, `${mount.name}: ${what} keeps the caret`).toEqual(caret);
+  }
+  return focused;
+}
+
+/** In `mount`: Tab on the second item and Shift-Tab on it indented move it, and Undo and Redo of
+ *  each take the move back and make it again, each keeping the focus and the caret and sending the
+ *  update; Tab on the first item and Shift-Tab on an outer item change nothing and keep both; and
+ *  Control+M then Tab on an item, and Control+M then Shift-Tab on an indented one, take the focus
+ *  out of the editor and change no indent. The list is flat before and after. */
+async function listKeysIn(mount: Mount): Promise<void> {
+  const what = (row: string) => `${mount.name}: ${row}`;
+  const scope = mount.requirement;
+  const editor = await mount.open(MOUNT_REQUIREMENT);
+  const typing: Typing = { editor, sent: mount.sent };
+  const [undo, redo] = ["ControlOrMeta+z", "ControlOrMeta+Shift+z"];
+  await expect.poll(() => listItems(scope), { message: what("the list") }).toEqual(MOUNT_FLAT);
+  await placeCaretIn(editor, "after", "Second of the mount");
+  await pressAndSend(typing, scope, "Tab", MOUNT_NESTED, what("Tab on the second item"));
+  await pressAndSend(typing, scope, undo, MOUNT_FLAT, what("Undo of the Tab"));
+  await pressAndSend(typing, scope, redo, MOUNT_NESTED, what("Redo of the Tab"));
+  await placeCaretIn(editor, "after", "Second of the mount");
+  await pressAndSend(
+    typing,
+    scope,
+    "Shift+Tab",
+    MOUNT_FLAT,
+    what("Shift-Tab on the indented item")
+  );
+  await pressAndSend(typing, scope, undo, MOUNT_NESTED, what("Undo of the Shift-Tab"));
+  await pressAndSend(typing, scope, redo, MOUNT_FLAT, what("Redo of the Shift-Tab"));
+  for (const [words, key, row] of [
+    ["First of the mount", "Tab", "Tab on the first item"],
+    ["Second of the mount", "Shift+Tab", "Shift-Tab on an outer item"],
+  ] as const) {
+    expect(
+      await focusAfterKeys(mount, MOUNT_REQUIREMENT, words, [key], row),
+      what(`${row} keeps the focus`)
+    ).toBe(true);
+  }
+  expect(
+    await focusAfterKeys(
+      mount,
+      MOUNT_REQUIREMENT,
+      "Second of the mount",
+      ["Control+m", "Tab"],
+      "Control+M then Tab"
+    ),
+    what("Control+M then Tab moves the focus out of the editor")
+  ).toBe(false);
+  await mount.open(MOUNT_REQUIREMENT);
+  await placeCaretIn(editor, "after", "Second of the mount");
+  await pressAndSend(typing, scope, "Tab", MOUNT_NESTED, what("Tab on the second item again"));
+  expect(
+    await focusAfterKeys(
+      mount,
+      MOUNT_REQUIREMENT,
+      "Second of the mount",
+      ["Control+m", "Shift+Tab"],
+      "Control+M then Shift-Tab"
+    ),
+    what("Control+M then Shift-Tab moves the focus out of the editor")
+  ).toBe(false);
+  await mount.open(MOUNT_REQUIREMENT);
+  await placeCaretIn(editor, "after", "Second of the mount");
+  await pressAndSend(typing, scope, "Shift+Tab", MOUNT_FLAT, what("Shift-Tab on it again"));
+}
+
+/** Whether `mount`'s editor keeps the focus after Shift-Tab and after Tab pressed at the end of the
+ *  paragraph `words` of block `block`. */
+interface ParagraphFocus {
+  readonly shift: boolean;
+  readonly tab: boolean;
+}
+
+async function paragraphFocus(mount: Mount, block: string, words: string): Promise<ParagraphFocus> {
+  return {
+    shift: await focusAfterKeys(mount, block, words, ["Shift+Tab"], `Shift-Tab in ${block}`),
+    tab: await focusAfterKeys(mount, block, words, ["Tab"], `Tab in ${block}`),
+  };
+}
+
+/** Tab and Shift-Tab in the decision's paragraph take the focus out of `mount`'s editor. */
+async function decisionParagraphFocus(mount: Mount): Promise<ParagraphFocus> {
+  const decision = await paragraphFocus(mount, "d-mount", "The mount's decision words.");
+  expect(
+    decision,
+    `${mount.name}: in a decision, Tab and Shift-Tab in a paragraph move the focus out`
+  ).toEqual({ shift: false, tab: false });
+  return decision;
+}
+
+/** Tab and Shift-Tab in the requirement's paragraph after its list move the focus as `decision`
+ *  says they do in a decision's paragraph in that mount. */
+async function expectRequirementParagraphFocus(
+  mount: Mount,
+  decision: ParagraphFocus
+): Promise<void> {
+  expect(
+    await paragraphFocus(mount, MOUNT_REQUIREMENT, "Paragraph after the mount's list."),
+    `${mount.name}: the requirement's paragraph moves the focus as a decision's`
+  ).toEqual(decision);
+}
+
+/** The requirement's list drawn in `requirement` where no caret goes. */
+async function expectReadOnlyList(requirement: Locator, mount: string): Promise<void> {
+  await expect
+    .poll(() => listItems(requirement), { message: `${mount} draws the requirement's list` })
+    .toEqual(MOUNT_FLAT);
+  expect(
+    await requirement.evaluate((block) =>
+      block instanceof HTMLElement ? block.isContentEditable : null
+    ),
+    `${mount} draws the list where no key reaches it`
+  ).toBe(false);
+}
+
+test.describe("each issue-page body and editor mount takes Tab, Shift-Tab and their no-ops in a requirement's list", () => {
+  // SLOW(>=2s): sixteen keys and their sends on the document page
+  test("the document page", async ({ context }) => {
+    test.setTimeout(120_000);
+    await createProject({ key: PROJECT, name: "Typed block lists" });
+    const { key } = await createIssue({ project: PROJECT, spec: MOUNT_SPEC, title: "List mounts" });
+    const { page, transport } = await openRouted(context, key, "Closing paragraph of the mount.");
+    const mount = documentMount("the document page", page, transport);
+    await listKeysIn(mount);
+    await expectRequirementParagraphFocus(mount, await decisionParagraphFocus(mount));
   });
 
-  await test.step("the issue page's editor box", async () => {
-    const outline = await asUser(browser, "alice");
+  // SLOW(>=2s): the keys in the row editor of two views of the issue page
+  test("the issue page's row editor, in the outline and in the Spec view", async ({ browser }) => {
+    test.setTimeout(300_000);
+    await createProject({ key: PROJECT, name: "Typed block lists" });
+    const issue = await createIssue({ project: PROJECT, spec: MOUNT_SPEC, title: "List mounts" });
+    const { slug } = await getArtifact(issue.primary_artifact_id);
+    const context = await asUser(browser, "alice");
     try {
-      await withIssuePage(outline, "alice");
-      const outlinePage = await outline.newPage();
-      const { slug } = await getArtifact(issue.primary_artifact_id);
-      await openIssue(outlinePage, issue.key);
-      const row = await focusRow(outlinePage, blockNode(slug, "r-mount"));
-      await outlinePage.keyboard.press("Enter");
-      const editor = row.locator('[data-editor-box] [contenteditable="true"]');
-      await expect(editor).toBeFocused();
-      await mountKeys(outlinePage, editor, "the issue page's editor box");
+      await withIssuePage(context, "alice");
+      const { page, transport } = await routedPage(context);
+      const rowEditor = (name: string): Mount => ({
+        name,
+        open: async (block) => {
+          const row = nodeRow(page, blockNode(slug, block)).first();
+          await row.focus();
+          await expect(row, `${name}: ${block}'s row takes the focus`).toBeFocused();
+          await page.keyboard.press("Enter");
+          const editor = row.locator('[data-editor-box] [contenteditable="true"]');
+          await expect(editor, `${name}: Enter puts the caret in ${block}`).toBeFocused();
+          return editor;
+        },
+        requirement: page.locator(`[data-editor-box] [data-block-id="${MOUNT_REQUIREMENT}"]`),
+        sent: () => updatesSent(transport),
+      });
+      const decision = await test.step("the outline", async () => {
+        await openIssue(page, issue.key);
+        const outline = rowEditor("the outline's row editor");
+        await listKeysIn(outline);
+        const inDecision = await decisionParagraphFocus(outline);
+        await expectRequirementParagraphFocus(outline, inDecision);
+        return inDecision;
+      });
+      await test.step("the Spec view", async () => {
+        await openPreset(page, issue.key, "spec");
+        await expectViewDrawn(page, "spec");
+        const spec = rowEditor("the Spec view's row editor");
+        await listKeysIn(spec);
+        // The Spec view draws the spec's requirements alone as rows, so its requirement is held
+        // to the decision of the outline, whose row editor is this one.
+        await expectRequirementParagraphFocus(spec, decision);
+      });
     } finally {
-      await outline.close();
+      await context.close();
     }
   });
-});
 
-/** The paragraph-only block of each type a page makes, pasted as Markdown, and the words then
- *  typed into it. */
-const MADE_BLOCKS = [
-  {
-    markdown: ":::requirement{#r-made}\nRequirement made on the page.\n:::\n",
-    type: "requirement",
-    words: "Requirement made on the page.",
-  },
-  {
-    markdown: ":::check{#c-made}\nCheck made on the page.\n:::\n",
-    type: "check",
-    words: "Check made on the page.",
-  },
-  {
-    markdown: ":::plan_task{#t-made}\nTask made on the page.\n:::\n",
-    type: "plan_task",
-    words: "Task made on the page.",
-  },
-  {
-    markdown:
-      "::::decision{#d-made}\nDecided on the page.\n\n:::reading{#g-made}\nReading made on the page.\n:::\n::::\n",
-    type: "reading",
-    words: "Reading made on the page.",
-  },
-] as const;
-
-/** The Markdown a block of `type` holding the one paragraph `words` is stored as, by this release
- *  and the one before it: its opening line, the paragraph and its closing line. */
-function paragraphOnlyMarkdown(type: string, words: string): RegExp {
-  const escaped = words.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  return new RegExp(`(^|\\n):::${type}\\{#[^}\\n]+\\}\\n${escaped}\\n:::(\\n|$)`, "u");
-}
-
-// SLOW(>=2s): four pastes and edits on the document page, then the store
-test("a paragraph-only block of each type is made, edited and stored as the previous release stores it", async ({
-  context,
-}) => {
-  test.setTimeout(120_000);
-  await createProject({ key: PROJECT, name: "Typed block lists" });
-  const issue = await createIssue({
-    project: PROJECT,
-    spec: "Opening paragraph of the made blocks.\n\nClosing paragraph of the made blocks.",
-    title: "Paragraph-only blocks",
+  // SLOW(>=2s): sixteen keys and the writes they send in a priority's description
+  test("a priority's description, which every person writes in", async ({ page }) => {
+    test.setTimeout(120_000);
+    const priority = await createPriority({
+      description: MOUNT_SPEC,
+      owner: "alice",
+      title: "List mount",
+    });
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() === "PATCH" && path === `/api/v1/priorities/${priority.id}`) {
+        writes.push(path);
+      }
+    });
+    await page.goto(`/priorities/${priority.id}`);
+    const editor = page
+      .getByTestId("main-content")
+      .getByRole("textbox", { exact: true, name: "Description" });
+    await expect(editor, "a person writes in the description").toHaveAttribute(
+      "contenteditable",
+      "true"
+    );
+    const mount: Mount = {
+      name: "a priority's description",
+      open: async () => editor,
+      requirement: editor.locator(`[data-block-id="${MOUNT_REQUIREMENT}"]`),
+      sent: () => writes.length,
+    };
+    await listKeysIn(mount);
+    await expectRequirementParagraphFocus(mount, await decisionParagraphFocus(mount));
   });
-  const id = issue.primary_artifact_id;
-  const { page } = await openRouted(context, issue.key, "Closing paragraph of the made blocks.");
-  for (const block of MADE_BLOCKS) {
-    await placeCaret(page, "after", "Opening paragraph of the made blocks.");
-    await page.keyboard.press("Enter");
-    await paste(page, { html: "", text: block.markdown });
-  }
-  for (const block of MADE_BLOCKS) {
-    await placeCaret(page, "after", block.words);
-    await page.keyboard.type(" Edited.");
-  }
-  for (const block of MADE_BLOCKS) {
-    await expect
-      .poll(async () => (await getArtifactText(id)).markdown, {
-        message: `the ${block.type} is stored with the bytes a paragraph-only ${block.type} always had`,
-        timeout: 30_000,
-      })
-      .toMatch(paragraphOnlyMarkdown(block.type, `${block.words} Edited.`));
-  }
-  // The stored history takes the room's last edit a moment after the Markdown route answers it.
-  for (const block of MADE_BLOCKS) {
-    await expect
-      .poll(
-        async () =>
-          (await storedShapesOf(id))
-            .flatMap(function every(shape): Shape[] {
-              return [shape, ...shape.children.flatMap(every)];
-            })
-            .filter(
-              (shape) => shape.name === block.type && textOf(shape) === `${block.words} Edited.`
-            )
-            .map((shape) => shape.children.map((child) => child.name)),
-        { message: `the store holds the ${block.type} as one paragraph`, timeout: 30_000 }
-      )
-      .toEqual([["paragraph"]]);
-  }
-  expect(widenedIn(await storedShapesOf(id)), "the store holds no widened block").toEqual([]);
+
+  // SLOW(>=2s): the Inbox opens the spec in its pane, and the document page opens a version
+  test("the Inbox pane and a version draw the list read-only, so no key indents it there", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    await createProject({ key: PROJECT, name: "Typed block lists" });
+    const issue = await createIssue({
+      project: PROJECT,
+      spec: `${MOUNT_SPEC}\n\n${MOUNT_ASK}`,
+      title: "List mounts",
+    });
+    await test.step("the Inbox pane", async () => {
+      // A reading column beside a list of questions takes no edit (`ProofDocument`'s
+      // `editorAccess`).
+      await expect
+        .poll(async () => (await getInbox()).some((row) => row.block_id === "q-mount"), {
+          message: "the Inbox lists the spec's question",
+        })
+        .toBe(true);
+      await page.goto("/?assignee=everyone");
+      await expectReadOnlyList(
+        inboxPane(page).locator(`[data-block-id="${MOUNT_REQUIREMENT}"]`),
+        "the Inbox pane"
+      );
+    });
+    await test.step("a version", async () => {
+      // A version is the text that version stored, drawn by an editor that only reads
+      // (`VersionView`).
+      await page.goto(`/issues/${issue.key}/spec`);
+      await expect(documentEditor(page)).toContainText("Closing paragraph of the mount.");
+      await pickVersion(page, 1);
+      await expectReadOnlyList(
+        page
+          .getByRole("region", { name: "Document version 1" })
+          .locator(`[data-block-id="${MOUNT_REQUIREMENT}"]`),
+        "version 1"
+      );
+    });
+  });
 });
