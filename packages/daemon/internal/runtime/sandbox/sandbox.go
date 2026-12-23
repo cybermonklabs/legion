@@ -127,6 +127,7 @@ type Runtime struct {
 	providersSecrets        []string
 	natsUser                string
 	sessionStore            ompsessions.Store
+	captureSessionEvidence  bool
 	agentSecrets            *AgentSecrets
 	controllerSlackChannels []string
 	agent                   []string
@@ -222,6 +223,15 @@ type Runtime struct {
 	// issue pod, with what the read of its workspace found (relaunch, R7 of
 	// #5285), nil for a runtime that tells nobody.
 	launchTook runtime.LaunchTook
+	// pauseStopCovers is Options.PauseStopCovers: the daemon's reading of whether a stop of a
+	// project's pause covers a pod of the issue that a launch would end for a reason of its own,
+	// live or not (relaunch, ensureSandbox, pauseStopRead), nil for a runtime that reads no pod as
+	// covered.
+	pauseStopCovers runtime.PauseStopCovers
+	// pauseStopKept is Options.PauseStopKept: the daemon's record of a launch's keep of a pod a
+	// stop of a project's pause covers over a read of every head that found work or could not be
+	// made (pauseStopRead), nil for a runtime that records nothing.
+	pauseStopKept runtime.PauseStopKept
 	// launchMarkRefused is Options.LaunchMarkRefused: the daemon's word that a launch's pod's
 	// gateway-class mark is due (relaunch, setLaunchRunning), nil for a runtime that tells nobody.
 	launchMarkRefused func(ctx context.Context, target runtime.GatewayClassTarget)
@@ -295,6 +305,14 @@ type Runtime struct {
 	// the process is let go or the claim's next launch begins (forget, forgetIf). Kept under
 	// dispatch_token_broker alone (keepDispatchToken), the one setting it is read under.
 	dispatchTokenClaims map[claim.Token]string
+	// dispatchTokenUnread is, by claim, the incarnation a reconciliation adopted whose generation no
+	// observation has yet read running (adopt, observeDispatchToken): until it is read, its claim's
+	// entry of dispatchTokenClaims is unknown. A launch's join, forget and forgetIf drop it with the
+	// rest of the claim's entries. dispatchTokensReconciled is whether a reconciliation has adopted
+	// every known claim that names a process (ReconcileOrphans). Both say whether LiveLaunches is
+	// complete (DispatchTokens' Complete), under dispatch_token_broker alone.
+	dispatchTokenUnread      map[claim.Token]string
+	dispatchTokensReconciled bool
 	// transitionLaunches counts the launches since this runtime was built whose start carried the
 	// transition token, and lastTransitionLaunch is when the latest was sent, zero before the first
 	// (launchedDispatchToken). Memory only: they count this daemon's own boot.
@@ -490,6 +508,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		return refuse("no runtime class for the pods that run in a microVM: the RuntimeClass they run under")
 	case opts.Sandbox.AnyMicroVM() && opts.Sandbox.MicroVM.DefaultMemory <= 0:
 		return refuse("no guest memory for the pods that run in a microVM: %d MiB is not a positive amount", opts.Sandbox.MicroVM.DefaultMemory)
+	case opts.Sandbox.Virtual != nil && opts.Sandbox.Virtual.DiskSize.Sign() <= 0:
+		return refuse("no disk size for the virtual workspaces' block devices: %s is not a positive quantity", opts.Sandbox.Virtual.DiskSize.String())
 	case opts.IssueVolume.Sign() <= 0:
 		return refuse("no issue volume size: %s is not a positive quantity", opts.IssueVolume.String())
 	// An issue pod's disk is the pod's own ephemeral volume, created with the pod and deleted with
@@ -500,6 +520,9 @@ func configureProber(opts Options) (*Runtime, error) {
 	// built by hand from reaching a launch at all).
 	case !opts.SessionStore.InDatabase():
 		return refuse("no session store that keeps sessions in a database (runtime.kubernetes.session_store): an issue pod's disk is deleted with the pod, so no session can live on it")
+	case opts.CaptureSessionEvidence && (opts.SessionStore.Kind != ompsessions.StorePostgres ||
+		opts.AgentSecrets == nil || opts.AgentSecrets.ExchangeAudience == ""):
+		return refuse("capture_session_evidence requires the PostgreSQL session store and a broker exchange audience")
 	case opts.BootTimeout <= 0 || opts.TerminationGrace <= 0 || opts.ProbeInterval <= 0 || opts.SlowCommandTimeout <= 0:
 		return refuse("the boot timeout, termination grace, probe interval, and slow command timeout must be positive")
 	case opts.RegistrationIntervals <= 0:
@@ -615,14 +638,14 @@ func configureProber(opts Options) (*Runtime, error) {
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
-		sessionStore: opts.SessionStore, controllerSlackChannels: slices.Clone(opts.ControllerSlackChannels),
+		sessionStore: opts.SessionStore, captureSessionEvidence: opts.CaptureSessionEvidence, controllerSlackChannels: slices.Clone(opts.ControllerSlackChannels),
 		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, cacheStartBound: workspace.CacheStartTimeout, renames: opts.RepositoryRenames, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
 		busyBackoff: opts.BusyBackoff, markRowBound: markRowAttemptBound, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
 		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
 		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
-		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, launchMarkRefused: opts.LaunchMarkRefused,
-		launchAfterTemplate: opts.LaunchAfterTemplate, launchBeforeRunning: opts.LaunchBeforeRunning,
+		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, pauseStopCovers: opts.PauseStopCovers, pauseStopKept: opts.PauseStopKept,
+		launchMarkRefused: opts.LaunchMarkRefused, launchAfterTemplate: opts.LaunchAfterTemplate, launchBeforeRunning: opts.LaunchBeforeRunning,
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential, prepushRepositories: ghconfig.RenderPrepushRepositories(opts.PrepushRepositories),
 		gitHubDirs: opts.GitHubDirs,
@@ -630,8 +653,9 @@ func configureProber(opts Options) (*Runtime, error) {
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
-		slotFences:  map[slotKey]*slotFence{},
-		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, paused: opts.Paused, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
+		dispatchTokenUnread: map[claim.Token]string{},
+		slotFences:          map[slotKey]*slotFence{},
+		cacheConfig:         opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, paused: opts.Paused, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
 		originTips: opts.OriginTips,
 		cacheDial:  (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
 	}
@@ -1724,7 +1748,7 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 		}
 		located = append(located, *k.Locator)
 	}
-	r.adopt(located)
+	r.adopt(located, len(errs) == 0)
 	var retirementCandidates []*unstructured.Unstructured
 	for _, obj := range r.sandboxes.GetStore().List() {
 		u := obj.(*unstructured.Unstructured)
