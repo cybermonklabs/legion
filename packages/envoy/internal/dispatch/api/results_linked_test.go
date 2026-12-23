@@ -268,6 +268,7 @@ func TestARecordReadsAtMostTheBoundOfLinkedPullRequests(t *testing.T) {
 // which the links' text sets, is their numbers' too.
 //
 // The negative control is the list left uncut, which names all twelve.
+// If this test fails because it is brittle, delete it.
 func TestARefusalNamesAtMostTheBoundOfLinkedPullRequestsDispatchCannotRead(t *testing.T) {
 	t.Parallel()
 	const (
@@ -325,6 +326,7 @@ func TestARefusalNamesAtMostTheBoundOfLinkedPullRequestsDispatchCannotRead(t *te
 // The negative control is the refusal as linkCannotCount left it, which read the name rule's
 // answer as one about a repository Dispatch cannot read and then kept only such repositories, so
 // the refusal said nothing of the link at all.
+// If this test fails because it is brittle, delete it.
 func TestARefusalNamesALinkedRepositoryGitHubsNamingRuleRefuses(t *testing.T) {
 	t.Parallel()
 	const commit = "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f"

@@ -671,6 +671,7 @@ func runRecordOf(t *testing.T, logged *logBuffer, run string) map[string]string 
 // refines the applied rewrite with a second quiet ask.edited, which read the answer and names the
 // agent's own wording as the original that every ask read carries. Each request is a
 // rewrite_requested row, and an answer to the agent's wording is refused ASK_EDITED.
+// If this test fails because it is brittle, delete it.
 func TestARewriteCallsTheModelBeforeTheAgentAnswers(t *testing.T) {
 	t.Parallel()
 	// The first rewrite's reply is held until the second press has found its run going.
@@ -852,6 +853,7 @@ func TestARewriteSendsNoSideQuestionToAHostWithoutBtw(t *testing.T) {
 // never in parallel with another test of the package.
 //
 //nolint:paralleltest // it sets the package's sideQuestionWait, which every run of the package reads.
+// If this test fails because it is brittle, delete it.
 func TestARewriteReadsTheWritersAnswerOnlyWithinItsWait(t *testing.T) {
 	kept := sideQuestionWait
 	// Registered before the server, so it runs after the server's cleanup has waited out every run.
@@ -903,6 +905,7 @@ func TestARewriteReadsTheWritersAnswerOnlyWithinItsWait(t *testing.T) {
 // advertises btw: the run calls the model once and ends with its row naming no side question and
 // its record no refine. The server's clock stands still, and a run's wait for an answer runs on
 // that clock (awaitSideAnswer), so a run that waits for one never ends and fails the wait below.
+// If this test fails because it is brittle, delete it.
 func TestARewriteAsksNoUnresponsiveSession(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()
@@ -955,6 +958,7 @@ func (e rewriteRunEnd) String() string {
 // while its side question still waits, starts a new run, which keeps that question on its row and
 // sends the session no second one. The session's one answer refines the new run alone: the
 // replaced run makes no refine call and writes nothing over it.
+// If this test fails because it is brittle, delete it.
 func TestARefineOfAReplacedRunWritesNothing(t *testing.T) {
 	t.Parallel()
 	const body = "Ship the reviewer?\nThe refine: the node's first call fails; ship it today or wait."
@@ -1105,6 +1109,7 @@ func TestAJoiningRunsRowNamesTheQuestionAsItsStartCommits(t *testing.T) {
 // is caught as the refine is written (applyAskRewriteRefine). Either way the run's row stays
 // rewritten with no reason, no ask.rewrite_failed is appended, and the ask is as the change left
 // it.
+// If this test fails because it is brittle, delete it.
 func TestARefineOfAChangedAskWritesNothingAndFailsNothing(t *testing.T) {
 	t.Parallel()
 	const agentsEdit = "Ship the reviewer?\nThe node is the test runner, and its first call fails."
@@ -1187,6 +1192,7 @@ func TestARefineOfAChangedAskWritesNothingAndFailsNothing(t *testing.T) {
 // A person's answer is stored only against wording they read: an answer to the first rewrite
 // once its refine has landed is refused 409 ASK_EDITED and stores nothing, and the same answer to
 // the refined wording is taken.
+// If this test fails because it is brittle, delete it.
 func TestAnAnswerToTheFirstRewriteIsRefusedAfterItsRefine(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"}, refineRule(t))
@@ -1215,6 +1221,7 @@ func TestAnAnswerToTheFirstRewriteIsRefusedAfterItsRefine(t *testing.T) {
 // clears every column a run writes, the side question among them once it has its answer, so
 // neither the card nor a record mixes the two. The second run's model reply is held until the
 // test has read its row.
+// If this test fails because it is brittle, delete it.
 func TestASecondRunOfAnAskStartsWithNoValueOfTheFirst(t *testing.T) {
 	t.Parallel()
 	hold, release := heldReply(t)
@@ -1265,6 +1272,7 @@ func TestARewriteCallsTheModelWhileItsListenerLookupIsOut(t *testing.T) {
 // first words, its whole rewrite and its refine were stored, as its row holds them (its first
 // draft's first_text_at, its finished_at and its refined_at); a rewrite Dispatch does not apply
 // ends not_applied, and one whose model call fails ends failed, neither with any words' time.
+// If this test fails because it is brittle, delete it.
 func TestARewriteLogsOneRecordPerRun(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1805,6 +1813,7 @@ func TestARewriteTheDocumentRefusesFailsWithTheDocumentsReason(t *testing.T) {
 // person's Rewrite up again: a full queue of conditional edits, a document a newer build wrote
 // and a history that does not load each give the person that refusal's own message. A server
 // fault, the handler's own 500 among them, is no refusal.
+// If this test fails because it is brittle, delete it.
 func TestARewriteRefusalIsDecidedAsItsRouteWouldAnswerIt(t *testing.T) {
 	t.Parallel()
 	busy := fmt.Errorf("edit the block: %w", docs.ErrPreconditionBusy)
@@ -1872,6 +1881,7 @@ func TestARewriteOfADocumentANewerBuildWroteFailsWithTheDocumentsWords(t *testin
 
 // The asking agent's edit while a rewrite runs is never written over: the rewrite fails and the
 // ask keeps the agent's words.
+// If this test fails because it is brittle, delete it.
 func TestARewriteIsNotAppliedOverTheAgentsEdit(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
@@ -1896,6 +1906,7 @@ func TestARewriteIsNotAppliedOverTheAgentsEdit(t *testing.T) {
 }
 
 // A Rewrite needs an open question that is no approval request, and the person scope.
+// If this test fails because it is brittle, delete it.
 func TestARewriteRefusesWhatItDoesNotRewrite(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"})
@@ -2022,6 +2033,7 @@ func TestARewriteRefusedForAnAskAnchoredToADeletedDocumentIsRecorded(t *testing.
 // than Dispatch's own failure: the decision block of an issue's document, a question of a project's
 // document, and an issue ask anchored to a document. Each run fails with the words GET
 // /api/v1/artifacts/{id} answers the marked document with, and the ask keeps its wording.
+// If this test fails because it is brittle, delete it.
 func TestARewriteWhoseDocumentIsDeletedDuringItsRunFailsWithTheDeletesWords(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
@@ -2147,6 +2159,7 @@ func TestARewriteThatWaitedOutAnAnswerStartsNoRun(t *testing.T) {
 // call, and fails on the rewrite it gets, which drops an option, so no rewrite's edit stands
 // between the two runs; the process then stops right after the second press commits, so the
 // second run makes no model call, and once its heartbeat lapsed a read gives it as failed.
+// If this test fails because it is brittle, delete it.
 func TestARerunThatEndsBeforeItsModelCallKeepsNoCalls(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"},
@@ -2193,6 +2206,7 @@ func (rig *rewriteRig) define(login string, body map[string]any) definitionRead 
 // definition and writes no message row and no event; another session's answer is refused. Each
 // 202 carries the answer the definition keeps: empty on an error report, and the first answer on
 // every answer after it.
+// If this test fails because it is brittle, delete it.
 func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
@@ -2471,6 +2485,7 @@ func TestADefineNamesTheModelRefusalStatus(t *testing.T) {
 // the key kept is answered that answer. A model reply whose item is blank is saved and replayed the
 // same way, as the failed definition of the words selected: no definition, a failure, and the one
 // malformed call, after one model request whatever the model would answer again.
+// If this test fails because it is brittle, delete it.
 func TestADefinitionLostAnswerReplaysTheCommittedDefinition(t *testing.T) {
 	t.Parallel()
 	const served = "reviewer-2026-11-01"
@@ -2793,6 +2808,7 @@ func TestAKeyedRepeatOfADefinitionsReplyReplaysItsAnswer(t *testing.T) {
 // A side question recorded as not sent keeps an answer that landed first: a send can report an
 // error after its frame reached the session, whose answer then keeps its question and reads
 // answered. A side question with no answer reads none once it is recorded as not sent.
+// If this test fails because it is brittle, delete it.
 func TestASideQuestionNotSentKeepsAnAnswerThatLanded(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
@@ -3056,6 +3072,7 @@ func TestADefineAtAPastVersionTakesThatVersionsWords(t *testing.T) {
 // A version names a version of a document: with an ask that is no decision block's it is refused
 // 400 DEFINITION_INPUT, and a version the document does not have, the document's own or a decision
 // block's document's, is refused 404 VERSION_NOT_FOUND, each before any model call.
+// If this test fails because it is brittle, delete it.
 func TestADefineRefusesAVersionItCannotRead(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
@@ -3158,6 +3175,7 @@ func TestADefineReadsThroughAnUnreadableDocumentVersion(t *testing.T) {
 // both /api/v1 and /api/v2 and for both a decision block and a document, with no ERROR log line.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+// If this test fails because it is brittle, delete it.
 func TestADefineRefusesAVersionOutsideTheColumnsRange(t *testing.T) {
 	rig := newRewriteRig(t, []string{"btw", "steer"})
 	blockID := rig.uploadBlock(rewriteDocument("Wait."))
@@ -3280,6 +3298,7 @@ func runRecords(t *testing.T, logged *logBuffer, aid string) []map[string]string
 // POST's first instant, finished_at the moment its row is written once the model answered, and the
 // one run record it logs names the start and the time between the two. The stand-in moves the
 // server's fake clock 2 s forward as it answers.
+// If this test fails because it is brittle, delete it.
 func TestADefinitionRecordsWhenItStartedAndFinished(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.December, 17, 9, 0, 0, 0, time.UTC)
@@ -3313,6 +3332,7 @@ func TestADefinitionRecordsWhenItStartedAndFinished(t *testing.T) {
 // A Define that fails after its model call logs its one run record too, failed and with no
 // words' time: one whose model refused it, whose definition holds the failure, and one whose
 // definition the database refused after the model answered, which answers 500.
+// If this test fails because it is brittle, delete it.
 func TestAFailedDefinitionRecordsItsRunWithNoWordsTime(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

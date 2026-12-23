@@ -257,6 +257,7 @@ const cutReadsBound = 1.5
 // EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON), once to warm the buffers and then several
 // times to count them, and each keyword leg (phraseLegBlocks) is read, in the count whose plan
 // read the fewest, for the shared buffers its subtree hit and read.
+// If this test fails because it is brittle, delete it.
 func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

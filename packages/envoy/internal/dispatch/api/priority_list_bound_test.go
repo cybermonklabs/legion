@@ -323,6 +323,7 @@ func (c listCorpus) indexTables(t *testing.T, indexes []string) map[string]strin
 // the list, a list that returns every issue's search vector, whose TOAST only sending its rows
 // reads, and a read of every issue under a page of 50. Each must fail the arm by the table it
 // reads beyond its shape, or, for TOAST, by what no scan of a table counts.
+// If this test fails because it is brittle, delete it.
 func TestTheListsBufferBoundFailsEachPlantedRead(t *testing.T) {
 	t.Parallel()
 	corpus := seedListCorpus(t)

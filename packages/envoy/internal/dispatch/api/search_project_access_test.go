@@ -480,6 +480,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 // count he reads is the count he reads where VAULT was never written; alice reads VAULT's items,
 // which is what shows each read can see them. alice's personal token, whose list names no
 // project, reads as bob does.
+// If this test fails because it is brittle, delete it.
 func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	t.Parallel()
 	held := seedProjectAccess(t, true)

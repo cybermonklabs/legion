@@ -25,6 +25,7 @@ type uploadRefusal struct {
 // refusal names only a remedy this route then takes. A replacement with content that names no
 // token is taken, as it was before #3000, until every deployed client sends one (INFRA-4980).
 // Each case drives its refusal, and then the remedy the refusal names, to its answer.
+// If this test fails because it is brittle, delete it.
 func TestUploadRefusalsNameOnlyARemedyTheRouteTakes(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

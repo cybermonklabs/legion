@@ -113,6 +113,7 @@ const currentInIndex = "graph_tuples_current_in"
 // the reads and before their plans are read, the document's in read as Edges and as
 // GET /api/v1/references?to= send it reads no tuple through the index under each mode, so the
 // test fails naming those two statements and each mode.
+// If this test fails because it is brittle, delete it.
 func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

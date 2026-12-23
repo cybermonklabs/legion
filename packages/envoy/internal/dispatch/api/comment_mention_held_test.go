@@ -31,6 +31,7 @@ func scrape(t *testing.T, registry *metrics.Registry) string {
 // none and no second WARN comes. The controls are the scrape before the comment and the one after
 // the send landed. Each of the test's waits for the lane ends on what it waits for, bounded only by
 // the test binary's deadline, never by the bound under test.
+// If this test fails because it is brittle, delete it.
 func TestAHeldMentionSendIsCountedAndReportedOnce(t *testing.T) {
 	t.Parallel()
 	logs, logger := serverLog()

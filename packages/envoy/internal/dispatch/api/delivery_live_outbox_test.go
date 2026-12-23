@@ -19,6 +19,7 @@ import (
 // recompute is recorded. A pending row left by a writer killed between its commit and its drain
 // is moved by the next drain of any process, or else by the next process's boot before it serves
 // (delivery.DrainPending states the bound); this test drives the boot's.
+// If this test fails because it is brittle, delete it.
 func TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains(t *testing.T) {
 	t.Parallel()
 	rig := newHubRig(t, nil)

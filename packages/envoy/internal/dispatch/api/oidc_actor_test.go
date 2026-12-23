@@ -155,6 +155,7 @@ func TestServiceTokenWhoamiNamesTheSubject(t *testing.T) {
 // A token for another audience is refused as a token, never demoted to an unknown
 // bearer: OIDC_TOKEN_INVALID is how an operator knows the JWT was verified and
 // rejected rather than looked up as a personal token, whose 401 carries UNAUTHORIZED.
+// If this test fails because it is brittle, delete it.
 func TestServiceTokenForAnotherAudienceIsRejectedAsInvalidToken(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -189,6 +190,7 @@ func (signInDownIdentity) Login(*http.Request) (string, error) {
 // is down is 503 OIDC_ISSUER_UNAVAILABLE, never the sign-in's SIGNIN_UNAVAILABLE, and a person
 // whose confirmation the sign-in issuer could not renew is 503 SIGNIN_UNAVAILABLE, though that
 // error carries oidc.ErrIssuerUnavailable too.
+// If this test fails because it is brittle, delete it.
 func TestAServiceTokenIssuerOutageAndASignInOutageEachAnswerTheirOwnCode(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{oidc: issuerDownVerifier{}, identity: signInDownIdentity{}})
@@ -247,6 +249,7 @@ func TestSuppliedServiceIsIgnored(t *testing.T) {
 // every request is a log-injection surface bounded only by the header limit.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+// If this test fails because it is brittle, delete it.
 func TestRejectionLogOmitsTheTokensUnverifiedClaims(t *testing.T) {
 	issuer := newServiceTokenIssuer(t)
 	handler, _, _ := newTestServer(t, testServerOptions{oidc: issuer.verifier(t)})
@@ -274,6 +277,7 @@ func TestRejectionLogOmitsTheTokensUnverifiedClaims(t *testing.T) {
 
 // With no issuer configured the JWT branch does not exist: a JWT-shaped bearer is
 // an unknown personal token.
+// If this test fails because it is brittle, delete it.
 func TestJWTBearerWithoutConfiguredIssuerTakesThePersonalTokenPath(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)

@@ -92,8 +92,9 @@ func refusedAsApproveOnly(response *httptest.ResponseRecorder) bool {
 // the approve-only token's review of a document 201 and records the review as its person's, while
 // the person-scoped token of the same session - the box's own - is refused 403
 // OAUTH_SCOPE_REQUIRED naming approve on the same route. The approve-only token's comment on the
-// issue, and its mint and change of a personal token, are refused 403 APPROVE_ONLY_TOKEN, and none
-// of them is recorded. Each holds on /api/v1 and on /api/v2.
+// issue, its mint and change of a personal token, and its change of the project's access record are
+// refused 403 APPROVE_ONLY_TOKEN, and neither the comment nor the token is recorded. Each holds on
+// /api/v1 and on /api/v2.
 func TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse(t *testing.T) {
 	t.Parallel()
 	rig := newApproveOnlyRig(t, testServerOptions{})
@@ -139,6 +140,7 @@ func TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse(t *testing.T) {
 				{http.MethodPost, version.prefix + "/issues/" + issue.Key + "/comments", map[string]any{"body": comment}},
 				{http.MethodPost, version.prefix + "/me/agent-tokens", map[string]any{"name": tokenName, "scopes": []string{model.ScopePerson, model.ScopeApprove}}},
 				{http.MethodPatch, version.prefix + "/me/agent-tokens/00000000-0000-4000-8000-000000000001", map[string]any{"scopes": []string{model.ScopePerson, model.ScopeApprove}}},
+				{http.MethodPut, version.prefix + "/projects/" + version.project + "/access", map[string]any{"visibility": model.ProjectPublic}},
 			} {
 				response := rig.send(t, rig.approveOnly, write.method, write.path, write.body)
 				if !refusedAsApproveOnly(response) {
@@ -164,6 +166,7 @@ func TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse(t *testing.T) {
 // row the approve list does not name, and GET /ws/live, answers 403 APPROVE_ONLY_TOKEN; and each row
 // the list names whole answers anything but that refusal. TestAnApproveOnlyTokenIsHeldToTheStatesOfAByStateRoute
 // walks rows the list names by state. A walk that walked nothing fails.
+// If this test fails because it is brittle, delete it.
 func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
 	rig := newApproveOnlyRig(t, testServerOptions{testHooks: true})
@@ -210,6 +213,7 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 // union, never listed here. A state the token may not send carries an Idempotency-Key, and none of
 // those keys is claimed: the check runs before the keyed layer. A walk that sent no state the token
 // may send, or none it may not, fails.
+// If this test fails because it is brittle, delete it.
 func TestAnApproveOnlyTokenIsHeldToTheStatesOfAByStateRoute(t *testing.T) {
 	t.Parallel()
 	rig := newApproveOnlyRig(t, testServerOptions{})

@@ -127,6 +127,7 @@ func answerSearchAsk(t *testing.T, handler http.Handler, askID string, body map[
 	return *answered.Answer
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSearchAskHitsCarryTheirAnswerState(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

@@ -20,6 +20,7 @@ import (
 // statement read. The same search with keywords_only keeps main's keyword statement and its reads.
 // Its documents all hold a common word, so a plan that cannot see the word's frequency probes
 // artifacts once for each match.
+// If this test fails because it is brittle, delete it.
 func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)

@@ -52,6 +52,7 @@ import (
 // after the removal commits, which held at either node row of the cascade holds no lock of the
 // document's row, held at the cascade's state tuples waits at the gone statement's append
 // instead, and held at the event holds no lock of graph_tuples.
+// If this test fails because it is brittle, delete it.
 func TestEveryObjectNodeWriterTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

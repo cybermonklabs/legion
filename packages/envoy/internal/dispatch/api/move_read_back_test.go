@@ -12,6 +12,7 @@ import (
 // read-back names the moved block as moved into the parent, by the parent's type and id, never as
 // removed or emptied, since the document holds it, and shows the parent the block landed in,
 // holding it (INFRA-6228 R3, INFRA-4345 R13).
+// If this test fails because it is brittle, delete it.
 func TestTheReadBackOfAMoveIntoAParentNamesNoBlockRemoved(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

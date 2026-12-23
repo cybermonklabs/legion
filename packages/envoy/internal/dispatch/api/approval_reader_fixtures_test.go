@@ -302,6 +302,7 @@ func approvalStateAndKind(t *testing.T, handler http.Handler, artifactID string)
 // -update, and otherwise holds each fixture to this build's answer, so a change of any of the
 // three shapes fails it until the fixtures are captured again and each replay that reads them is
 // run on the new answers.
+// If this test fails because it is brittle, delete it.
 func TestTheApprovalReaderFixturesAreThisBuildsAnswers(t *testing.T) {
 	t.Parallel()
 	handler := approvalCarryHandler(t)

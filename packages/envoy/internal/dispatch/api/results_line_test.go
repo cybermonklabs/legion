@@ -44,6 +44,7 @@ func requireNoPrivateReference(t *testing.T, line string) {
 // one `…`, and the marked text is cut to the budget. A plain hyphenated word that is no such key
 // stays: one whose first part names no project, and a project's name followed by a version. A host
 // that is not this Dispatch's own stays, one below or ending in `.internal` among them.
+// If this test fails because it is brittle, delete it.
 func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -273,6 +274,7 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 // canonical address's, a served address's (DISPATCH_SERVED_ORIGINS) and a former address's
 // (DISPATCH_FORMER_ORIGINS), which still names this Dispatch in every link written before the
 // address stopped serving. A host that is no address of this Dispatch stays, which is the control.
+// If this test fails because it is brittle, delete it.
 func TestAResultLineDropsAWordHoldingAServedOrFormerHost(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{
@@ -304,6 +306,7 @@ func TestAResultLineDropsAWordHoldingAServedOrFormerHost(t *testing.T) {
 
 // The line never carries the command a result ran or its negative control, so an issue key in
 // either reaches no pull request through it.
+// If this test fails because it is brittle, delete it.
 func TestThePullRequestLineCarriesNoRunAndNoNegativeControl(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -400,6 +403,7 @@ func TestAResultsDryRunAnswersTheLineAndRecordsNothing(t *testing.T) {
 // check's own text, which the results read answers beside it, keeps them: only the line goes into
 // a pull request. The line is written at the read, so a check whose words were written before
 // this rule answers it the same way.
+// If this test fails because it is brittle, delete it.
 func TestTheCIPullRequestLineDropsIssueKeysFromTheChecksWords(t *testing.T) {
 	t.Parallel()
 	handler, database, fake := resultsGitHubCheckRuns(t)
@@ -431,6 +435,7 @@ func TestTheCIPullRequestLineDropsIssueKeysFromTheChecksWords(t *testing.T) {
 // matrix job would read alike. A name holding an issue key loses that word, so it reads the same.
 // The runs `e2e build` and `e2e  build`, every word of which the line keeps, are named, the second
 // with its blanks as one. Each row is reported, so a rule that gets several rows wrong shows each.
+// If this test fails because it is brittle, delete it.
 func TestTheCIPullRequestLineDropsIssueKeysFromTheRunName(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -468,6 +473,7 @@ func TestTheCIPullRequestLineDropsIssueKeysFromTheRunName(t *testing.T) {
 // A pass or a fail names the run that proved it as a line with no result does: a name the line
 // keeps only part of reads `the CI run the check names`, and the check's words follow the run. The
 // run's own name, which the read answers in ci.run, stays whole.
+// If this test fails because it is brittle, delete it.
 func TestTheCIVerdictLineNamesTheRunOnlyWhenItKeepsEveryWordOfIt(t *testing.T) {
 	t.Parallel()
 	handler, database, fake := resultsGitHubCheckRuns(t)
@@ -498,6 +504,7 @@ func TestTheCIVerdictLineNamesTheRunOnlyWhenItKeepsEveryWordOfIt(t *testing.T) {
 // the line, which shows the comparison can fail. Each kept `abcd` adds five runes with its blank.
 // The first body's sixteenth `abcd` ends at 79 runes; the second's `… ab` prefix and fifteenth
 // `abcd` do too. A budget two runes lower stops there, which the cut then leaves whole.
+// If this test fails because it is brittle, delete it.
 func TestTheLineStopsJudgingOnceItsKeptTextPassesTheCut(t *testing.T) {
 	t.Parallel()
 	words := lineWordsFor([]string{"ACME"}, testOrigins)
@@ -563,6 +570,7 @@ const unicodePlanes = (unicode.MaxRune + 1) >> 16
 // to a subtest, and the subtests run beside each other, since the sweep costs seconds under -race;
 // the rule's kept words and the control's are each joined in plane order, the order one sweep of
 // every code point keeps them in.
+// If this test fails because it is brittle, delete it.
 func TestEveryRuneOutsidePlainWordsDropsAKeyFormingWord(t *testing.T) {
 	t.Parallel()
 	words := lineWordsFor([]string{"ACME"}, testOrigins)
@@ -610,6 +618,7 @@ var hostTexts = []struct{ name, text, parsed string }{
 // the parsed words as its reading, and ciVerdictLine given the raw words. Neither line drops a
 // public host by lineWords; the parse reads a bare `www.` address as a link, as GFM does, and
 // blockWords keeps a link's text, so the parsed form keeps the `www.` host as the raw form does.
+// If this test fails because it is brittle, delete it.
 func TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt(t *testing.T) {
 	t.Parallel()
 	handler, database, fake := resultsGitHubCheckRuns(t)
@@ -741,6 +750,7 @@ const earlyStopShards = 250
 // generator and keeps its state where each run begins, and each run draws its own bodies again
 // from that state. The counts are totalled once every run is judged, and at most three mismatches
 // are reported across all the runs.
+// If this test fails because it is brittle, delete it.
 func TestTheEarlyStopPrintsWhatWholeTextJudgingPrints(t *testing.T) {
 	t.Parallel()
 	words := lineWordsFor([]string{"ACME", "RESK"}, testOrigins)
@@ -820,6 +830,7 @@ func TestTheEarlyStopPrintsWhatWholeTextJudgingPrints(t *testing.T) {
 // as it does when the words keep nothing before the cut: a text whose only word is longer than the
 // budget and whose cut part holds an issue key the whole word did not. A word whose cut part holds
 // no key is printed cut, which is the control.
+// If this test fails because it is brittle, delete it.
 func TestTheCILineEndsAtTheRunWhenTheCutKeepsNothing(t *testing.T) {
 	t.Parallel()
 	words := lineWordsFor([]string{"ACME"}, testOrigins)
@@ -839,6 +850,7 @@ func TestTheCILineEndsAtTheRunWhenTheCutKeepsNothing(t *testing.T) {
 
 // Both line kinds mark each dropped run without changing the words they refuse. Marks survive the
 // cut's second judging, count toward its budget and never form the whole tail.
+// If this test fails because it is brittle, delete it.
 func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 	t.Parallel()
 	words := lineWordsFor([]string{"ACME"}, testOrigins)

@@ -85,6 +85,7 @@ type deliveryOracleFixture struct {
 // with_prs_per_day the base head's plus that count over the window's days (takeWithPRs). Those two
 // fields are then left out of the value-for-value comparison, and every other field it reads must
 // be the base head's.
+// If this test fails because it is brittle, delete it.
 func TestTheDeliveryRoutesAnswerWhatTheyAnsweredAtTheBaseHead(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join("testdata", "golden_delivery")

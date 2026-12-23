@@ -824,6 +824,7 @@ func markRows() []markRow {
 // reading the marks its write added above the newest one before it, after the server's own work
 // of the write (a document's block index among it) has settled. A row whose write must mark none
 // names the issues it would have marked as unmarked.
+// If this test fails because it is brittle, delete it.
 func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 	t.Parallel()
 	for _, row := range markRows() {

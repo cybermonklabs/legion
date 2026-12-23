@@ -30,6 +30,7 @@ import (
 // and its document. A second issue, of another project, holds nodes of its own, a lens on that
 // issue among them. A run of the command bar the reader asked is a node the reader reads and one
 // that stands under no issue, so no issue's route finds it.
+// If this test fails because it is brittle, delete it.
 func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 	t.Parallel()
 	fixture := seedPrivateNode(t, true)

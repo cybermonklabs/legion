@@ -245,6 +245,7 @@ func TestCIReconcilePassesIsReadableBySignedInCallersAlone(t *testing.T) {
 
 // A deployment that has run no pass answers an empty list rather than null, so a client that
 // draws the rows need not tell the two apart.
+// If this test fails because it is brittle, delete it.
 func TestCIReconcilePassesAnswersAnEmptyListWhenNoPassHasRun(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

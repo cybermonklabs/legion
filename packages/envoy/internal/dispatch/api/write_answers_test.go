@@ -136,6 +136,7 @@ func (f writeAnswersFixture) requireMessageAnswerListsTheRead(t *testing.T, writ
 // Each write to a comment answers the comment with the mention it carries and the attempt that
 // mention wrote, as a read made right after the write lists them: the author's edit and delete,
 // a thread's resolve and its reopen, and a suggestion's accept and its reject.
+// If this test fails because it is brittle, delete it.
 func TestCommentWriteAnswersListTheMentionsAndDeliveriesAReadLists(t *testing.T) {
 	t.Parallel()
 	f := newWriteAnswersFixture(t)
@@ -191,6 +192,7 @@ func TestCommentWriteAnswersListTheMentionsAndDeliveriesAReadLists(t *testing.T)
 
 // The edit and the delete of an issue message sent to a role answer the message with the attempt
 // that send wrote, as a read made right after each lists it.
+// If this test fails because it is brittle, delete it.
 func TestMessageCorrectionAnswersListTheDeliveriesAReadLists(t *testing.T) {
 	t.Parallel()
 	f := newWriteAnswersFixture(t)

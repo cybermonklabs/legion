@@ -528,6 +528,7 @@ func TestAResumeOfTheWrongShapeIsAnInvalidFrame(t *testing.T) {
 	client.refusal(t, "i", "DELIVERY_NOT_CONFIGURED")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestASubscriptionKnowsWhichScopesItsCallerHolds(t *testing.T) {
 	t.Parallel()
 	events := newFakeLiveKind(0, 0)
@@ -743,6 +744,7 @@ func (s *contextBoundSubscription) stop() { <-s.done }
 // Every way a socket ends, the page's close and the server's 4001 among them, ends the context its
 // subscriptions run on before the socket waits for them, so a subscription that ends on that
 // context alone ends, and the socket's handler returns.
+// If this test fails because it is brittle, delete it.
 func TestASubscriptionsContextEndsWhenItsSocketEnds(t *testing.T) {
 	t.Parallel()
 	for name, end := range map[string]func(t *testing.T, rig *liveSocketRig, client *socketClient){

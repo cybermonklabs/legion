@@ -16,6 +16,7 @@ import (
 // filled 1,000-version document, for a sparse import's document (versions 1 and 3 -> count 2,
 // never 3), and for an artifact whose row of artifact_version_counts is deleted, a count not
 // stored yet.
+// If this test fails because it is brittle, delete it.
 func TestEveryVersionCountReaderAnswersTheLiveCount(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

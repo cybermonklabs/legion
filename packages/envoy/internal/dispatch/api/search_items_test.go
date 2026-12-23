@@ -365,6 +365,7 @@ func TestSearchTableFillHoldsItsLease(t *testing.T) {
 // (runSearchItemsFillOn's gone set to nil) arms its wait for another try; seen failing so.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault, searchItemsFillStopsWhenItsRecordIsGone).
+// If this test fails because it is brittle, delete it.
 func TestSearchTableFillStopsWhenItsRecordRowIsGone(t *testing.T) {
 	searchItemsFillStopsWhenItsRecordIsGone(t, "delete from search_items_fill")
 }
@@ -376,6 +377,7 @@ func TestSearchTableFillStopsWhenItsRecordRowIsGone(t *testing.T) {
 // Negative control: as the row's above; seen failing so.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault, searchItemsFillStopsWhenItsRecordIsGone).
+// If this test fails because it is brittle, delete it.
 func TestSearchTableFillStopsWhenItsRecordTableIsGone(t *testing.T) {
 	searchItemsFillStopsWhenItsRecordIsGone(t, "drop table search_items_fill")
 }

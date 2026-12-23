@@ -424,6 +424,7 @@ func requireSupersededByTheWrite(t *testing.T, handler http.Handler, fixture rea
 // (readingWrite.carryReasons). Four writes still supersede the approval: the decision's own
 // words, prose outside any reading, both at once beside a reading, and a reading retyped into a
 // decision (requireSupersededByTheWrite).
+// If this test fails because it is brittle, delete it.
 func TestAReadingKeepsAPersonsApprovalOfTheCurrentSpec(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)

@@ -17,6 +17,7 @@ import (
 // under those conditions reads them through issues_in_flight_projects; after a change to
 // model.IssueStatusesInFlight that the index's predicate does not follow, it does not, and the test
 // names the plan.
+// If this test fails because it is brittle, delete it.
 func TestTheInFlightIndexHoldsTheStatusesInFlight(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

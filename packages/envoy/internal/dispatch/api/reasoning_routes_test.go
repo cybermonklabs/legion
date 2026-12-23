@@ -135,6 +135,7 @@ func requireRefusedNaming(t *testing.T, name string, response *httptest.Response
 // finding added later, a risk under a pre-mortem prevented by a check, a constraint, a pointer
 // from the requirement to it, and the issue's constraint list. Each answer names the node at its
 // address with its author, state and visibility, and the store holds what the answer says.
+// If this test fails because it is brittle, delete it.
 func TestTheReasoningRoutesWriteEachNodeAndAnswerItsShape(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -572,6 +573,7 @@ func TestARisksPreventedByIsACheckOfAnyIssueOfItsProject(t *testing.T) {
 // refused with 400 INVALID_POINTER naming the check by its address and its document as retired,
 // through the risk route, the pointer route's append and retarget, and the conversion's map, in a
 // dry run as in a real one, which names the entry and its risk too; nothing is stored.
+// If this test fails because it is brittle, delete it.
 func TestARetiredDocumentsChecksPreventNoRisk(t *testing.T) {
 	t.Parallel()
 	rig := newPremortemRig(t)

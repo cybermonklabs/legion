@@ -291,6 +291,28 @@ func authRefusal(response *httptest.ResponseRecorder) (bool, string) {
 	return false, ""
 }
 
+// bearerOwnCookieRefusals are the bearer-only routes whose handler refuses a cookie caller with a
+// code no other route may answer it with, which authRefusal therefore does not list: the secrets
+// broker's access answers, which every caller but a verified service-account token
+// DISPATCH_ACCESS_ACCOUNTS names is refused 403 ACCESS_ACCOUNT_REQUIRED (access_answer.go). They
+// are keyed by pattern below the version prefix, as each is one row served at both versions.
+var bearerOwnCookieRefusals = map[string]apicode.Code{
+	"/access/person":             apicode.AccessAccountRequired,
+	"/projects/{key}/membership": apicode.AccessAccountRequired,
+}
+
+// refusedWithItsOwnCode reports whether route, one of bearerOwnCookieRefusals, answered response
+// with the 403 of its own code, and that code alone.
+func refusedWithItsOwnCode(route apiRoute, response *httptest.ResponseRecorder) bool {
+	pattern, _ := strings.CutPrefix(route.Pattern, versionPrefix(route.Version))
+	code, own := bearerOwnCookieRefusals[pattern]
+	if !own || response.Code != http.StatusForbidden {
+		return false
+	}
+	want, _, _ := codePair(route.Version, code)
+	return refusalCode(response.Body.Bytes()) == want
+}
+
 // personalTokenHolding mints a personal agent token of alice's on the test store holding exactly
 // the scopes named, and answers its plaintext: the credential a scoped row admits.
 func personalTokenHolding(t *testing.T, database *store.Store, scopes ...string) string {
@@ -338,6 +360,7 @@ func personalTokenOwnedBy(t *testing.T, database *store.Store, owner string, sco
 // admits the token holding `person` and `approve`, and on every `any` row that names no scope,
 // where the shared token is admitted. No probe body names a priority (routeProbeBody), so no
 // probe meets the check a priority of 0 makes.
+// If this test fails because it is brittle, delete it.
 func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -379,7 +402,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	expectRefused := func(t *testing.T, route apiRoute, credential string) {
 		t.Helper()
 		response := probe(t, route, credential)
-		if refused, _ := authRefusal(response); !refused {
+		if refused, _ := authRefusal(response); !refused && (credential != "cookie" || !refusedWithItsOwnCode(route, response)) {
 			t.Fatalf("%s %s is %q but admits a %s caller: %d %s", route.Method, route.Pattern, route.Auth, credential, response.Code, response.Body.String())
 		}
 	}

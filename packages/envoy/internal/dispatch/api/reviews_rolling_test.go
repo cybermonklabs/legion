@@ -216,6 +216,7 @@ func TestAReviewThePreviousReleaseWritesDuringARolloutReadsAsTheNewest(t *testin
 // transaction this release's own insert (docs.QueueReview) names carries_version null for an
 // approval whose reason is (a)'s: it reads null, so the default and its trigger reach only an
 // insert that names no carries_version, and no reason's words set the field.
+// If this test fails because it is brittle, delete it.
 func TestACarriedApprovalIsRecordedAsACarryWhenThePreviousReleaseWritesIt(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})

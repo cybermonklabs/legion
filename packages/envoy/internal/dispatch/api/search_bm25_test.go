@@ -288,6 +288,7 @@ func TestSearchReadsADashInsideAPhraseAsThePhrasesOwn(t *testing.T) {
 // its title holds red alone, so a reading that took the dash inside the quotes as an exclusion
 // ranked by red alone, and the title list, which holds a title that holds every word ranked by,
 // gave the issue a place the first query does not (readSearchQuery).
+// If this test fails because it is brittle, delete it.
 func TestSearchAnswersAPhraseWithADashInsideItAsThePhrase(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -319,6 +320,7 @@ func TestSearchAnswersAPhraseWithADashInsideItAsThePhrase(t *testing.T) {
 // words whose lexeme is one of its positive part's. Ranking by the words rather than the lexemes is
 // what `university -spec` holds: the English stemmer reads univers as univ, so a lexeme stemmed
 // again asks for a word no item holds.
+// If this test fails because it is brittle, delete it.
 func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)

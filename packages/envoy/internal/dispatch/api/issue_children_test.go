@@ -149,6 +149,7 @@ func issueChildrenRows(t *testing.T, database *store.Store, statement, key strin
 // because the walk now carries the columns the rollup counts. The needs and the claim this
 // statement adds are the three columns past main's seven, the needs array and the claim's two,
 // which the issue read's own test checks.
+// If this test fails because it is brittle, delete it.
 func TestTheIssueChildrenAnswerWhatMainsStatementDid(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueChildrenFixture(t)
@@ -164,6 +165,7 @@ func TestTheIssueChildrenAnswerWhatMainsStatementDid(t *testing.T) {
 
 // The walk must use the parent index without reading a walked child again by key. The one
 // issues_pkey lookup permitted here is for a blocker named by an issue_links target.
+// If this test fails because it is brittle, delete it.
 func TestTheIssueChildrenReadEveryIssueThroughTheParentIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueChildrenFixture(t)

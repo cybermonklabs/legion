@@ -459,6 +459,7 @@ func requireReplyBlockText(t *testing.T, response *httptest.ResponseRecorder, re
 // count below is the number that says the build is gone. The sight gate's resolve of the
 // caller's viewer, which every request of the route sends before the handler, is left out
 // (withoutViewerResolve), as the sign-in lookup is.
+// If this test fails because it is brittle, delete it.
 func TestAWarmCommentListReadRunsOnlyItsValidatorsStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

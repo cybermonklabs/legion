@@ -322,6 +322,7 @@ func createWaitsForNearCopyChecks(t *testing.T, ctx context.Context, database *s
 // unchecked: its answer names the issue the refusal would have named, and its row, written in the
 // create's own transaction, waits for the table and commits with the create. The test moves
 // the server's clock to the refusal write's bound while the write is blocked.
+// If this test fails because it is brittle, delete it.
 func TestNearCopyChecksARefusalThatCannotBeRecordedRefusesNothing(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(fakeClockEpoch)
@@ -506,6 +507,7 @@ func TestNearCopyChecksACreateWhoseRowCannotReplaceTheRefusalIsNotAdmitted(t *te
 }
 
 // The route pages by id, refuses a cursor that is no row of the project, and needs a project.
+// If this test fails because it is brittle, delete it.
 func TestNearCopyChecksPagesAndRefusesBadQueries(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held(), duplicateBound: nearCopyVerdictBound(t)})

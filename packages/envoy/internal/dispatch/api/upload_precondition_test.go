@@ -505,6 +505,7 @@ func TestRepairingUploadNeedsNoToken(t *testing.T) {
 // A document outside the Proof schema has no token for anybody to name, so an upload naming one
 // on it has named a token the document has never had: it is refused with a sentence of its own,
 // nothing is written, and the repair that names none is taken after it.
+// If this test fails because it is brittle, delete it.
 func TestRepairingUploadNamingABaseIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, test := range outsideSchemaCorruptions {

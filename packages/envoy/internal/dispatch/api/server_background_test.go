@@ -58,6 +58,7 @@ func TestTheBackgroundWaitHoldsForWorkARequestLeftRunning(t *testing.T) {
 // The background wait holds for every live socket's handler, and so every subscription it ran,
 // until the socket ends: production shutdown waits for it before it closes the database pool,
 // which a subscription still reading would otherwise lose under it.
+// If this test fails because it is brittle, delete it.
 func TestTheBackgroundWaitHoldsForAnOpenLiveSocket(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
@@ -72,6 +73,7 @@ func TestTheBackgroundWaitHoldsForAnOpenLiveSocket(t *testing.T) {
 // The background wait holds for the event stream relay while an events subscription reads it, and
 // returns once that subscription leaves: the relay's generation stops with its last subscriber,
 // so nothing of it is left for the lifetime to end.
+// If this test fails because it is brittle, delete it.
 func TestTheBackgroundWaitHoldsForTheEventStreamRelay(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -99,6 +101,7 @@ func TestTheBackgroundWaitHoldsForTheEventStreamRelay(t *testing.T) {
 
 // The background wait holds for the delivery hub while a view reads it, and returns once that
 // view closes: the hub's generation stops with its last view.
+// If this test fails because it is brittle, delete it.
 func TestTheBackgroundWaitHoldsForTheDeliveryHub(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})

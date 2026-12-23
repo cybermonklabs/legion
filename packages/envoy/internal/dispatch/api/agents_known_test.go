@@ -182,6 +182,7 @@ func TestKnownSessionsCountsEachKindOfRecordOnItsOwn(t *testing.T) {
 // The whole batch is one statement, however many ids it names: the identity is read on the
 // untraced pool, and the sight gate's resolve of the caller's viewer is left out
 // (withoutViewerResolve), so what is counted is the route's own work.
+// If this test fails because it is brittle, delete it.
 func TestKnownSessionsReadsTheWholeBatchInOneStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

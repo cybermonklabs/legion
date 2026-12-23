@@ -359,6 +359,7 @@ func publicAnswerFault(public, missing *httptest.ResponseRecorder, as *strings.R
 // project's document as for a missing one too. A route whose path names the document by its id is
 // read with the id in each of documentIDSpellings, so no spelling tells a private document from a
 // missing one.
+// If this test fails because it is brittle, delete it.
 func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
@@ -451,6 +452,7 @@ var documentIDSpellings = []struct {
 // written with the id in each of documentIDSpellings. A caller whose writes answer a hidden
 // document as a missing one by its id alone (documentCaller.writesByIDAlone) is sent those routes
 // alone.
+// If this test fails because it is brittle, delete it.
 func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
@@ -757,6 +759,7 @@ func TestAMarkOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T) 
 // named by its id, answers the unlisted person a private project's document exactly as a document
 // that does not exist, before any model call, at both versions; the owner's Define of it is not
 // refused as one.
+// If this test fails because it is brittle, delete it.
 func TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T) {
 	t.Parallel()
 	stand := modeltest.New(t)

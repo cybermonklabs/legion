@@ -851,6 +851,7 @@ func normalizeMyAnswers(t *testing.T, encoded []byte) []byte {
 // reads each with the merge base's schema of its version, so a property the read renamed or took
 // away, or one /api/v2 does not declare, is named there. Rewrite both with
 // `go test ./internal/dispatch/api -run '^TestTheAnswersReadRecordsTheRowsTheDoneViewDraws$' -update`.
+// If this test fails because it is brittle, delete it.
 func TestTheAnswersReadRecordsTheRowsTheDoneViewDraws(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)

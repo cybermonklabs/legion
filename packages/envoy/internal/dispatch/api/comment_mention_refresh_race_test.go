@@ -608,6 +608,7 @@ func TestAHandOffDuringASendsTryIsTriedAgainUnderItsClaim(t *testing.T) {
 // finds it as a pending attempt under a live claim that no sender holds. The window is held open
 // at reportLate's WARN, which the lane logs inside it; the control row hands off while the try is
 // in flight, which claimedDuring catches.
+// If this test fails because it is brittle, delete it.
 func TestAHandOffAfterTheRetryCheckIsNotDropped(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

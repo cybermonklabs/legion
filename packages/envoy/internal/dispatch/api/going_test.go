@@ -356,6 +356,7 @@ func TestTheGoingSweepEndsARunOverdueByMoreThanADay(t *testing.T) {
 // read on going_events_terminal, each keyed by the run. Neither reads going_events by a scan of the
 // table, and no aggregate runs over the run's frames, so a frame costs the same however many frames
 // its run already holds.
+// If this test fails because it is brittle, delete it.
 func TestTheNextFrameReadsTwoIndexProbes(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)

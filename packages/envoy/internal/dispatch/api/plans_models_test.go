@@ -18,6 +18,7 @@ import (
 // a read that swapped any two counts, or their names, answers it otherwise. The read answers
 // set_model_steps {"on":2,"off":1,"unknown":2} for the first and {"on":3,"off":0,"unknown":1}
 // for the second, read as the bytes the route sent.
+// If this test fails because it is brittle, delete it.
 func TestTheReadOfAProjectCountsStepsOnTheirSetModel(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

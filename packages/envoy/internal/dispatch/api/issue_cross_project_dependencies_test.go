@@ -527,6 +527,7 @@ func TestAnAcceptanceFieldGoesOnlyWithAnAcceptanceStatus(t *testing.T) {
 // TestAnAcceptanceWriteTakesTheDependencyLock: the acceptance check and its write run under the
 // deployment dependency lock that every parent write takes, so no child is filed between the two.
 // A status write without the field takes no dependency lock, as before.
+// If this test fails because it is brittle, delete it.
 func TestAnAcceptanceWriteTakesTheDependencyLock(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})

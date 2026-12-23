@@ -272,6 +272,7 @@ func TestListIssueSubscribersFiltersEnrichesAndSortsByLastSeen(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -422,6 +423,7 @@ func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 // an issue or a document that does not exist, with the listener never asked. So is an issue's
 // document of that project: its owner is told 400 ARTIFACT_LINKED naming the issue, and a
 // credential that does not see the project 404 ARTIFACT_NOT_FOUND, which names nothing.
+// If this test fails because it is brittle, delete it.
 func TestListIssueSubscribersAnswersACredentialThatSeesTheProject(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -727,6 +729,7 @@ func TestUnsubscribeRefusesABroadWildcardSubscriptionAndLeavesItIntact(t *testin
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestUnsubscribeCommitsItsAuditEventBeforeAListenerFailureAndRetriesIdempotently(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -849,6 +852,7 @@ func TestUnsubscribeIssueSessionReportsNotFoundForAnUnknownSession(t *testing.T)
 // project's owner removes a subscription there as before. A personal token holding the person
 // scope that lists no project does not see that project either, so its removal there answers it
 // the same 404 on both versions, with nothing removed.
+// If this test fails because it is brittle, delete it.
 func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

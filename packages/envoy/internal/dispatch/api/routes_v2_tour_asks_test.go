@@ -159,6 +159,7 @@ type questionRow struct{ block, ask, ref string }
 // a block of its own and a copy of its ask in a second block alike - each naming its block, its ask
 // and the ask's address, with the document beside the page, whatever the asks' states; a source on
 // no document is 404 NOT_FOUND in both.
+// If this test fails because it is brittle, delete it.
 func TestTheAskListOfASourceAnswersItsQuestionMap(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)

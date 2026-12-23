@@ -87,6 +87,7 @@ func readChecks(t *testing.T, database *store.Store, issueKey string) checksStat
 // one of them.
 //
 //nolint:paralleltest // it installs pmdoctest.BlockPointerSchema(nil) as pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema) while its subtests run beside each other under it.
+// If this test fails because it is brittle, delete it.
 func TestTheBlockSchemaWhoseClaimServesRequirements(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
 	for _, test := range []struct {

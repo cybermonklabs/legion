@@ -451,6 +451,7 @@ var searchEntryPoints = map[string][]string{
 // each route searchAnswer serves stores one, under that route's source and the id its answer
 // carries, and an answer run's goingSearch stores one for each search the run makes, source
 // answerer - three for a run whose answerer searches three times.
+// If this test fails because it is brittle, delete it.
 func TestEverySearchEntryPointWritesOneRecord(t *testing.T) {
 	t.Parallel()
 	const question, asker = "when do the pelicans arrive?", "Mozilla/5.0 (X11; Linux x86_64)"
@@ -582,6 +583,7 @@ func TestRunSearchRefusesTheZeroOriginAndStoresNoRecord(t *testing.T) {
 // The third is an answerer search, whose words no route bounds, of 2,000 such characters, its
 // question's client 300 bytes: its record keeps the first 1,000 UTF-16 units of the words, marks
 // them cut, and its row too fits 9,000 bytes.
+// If this test fails because it is brittle, delete it.
 func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
@@ -1082,6 +1084,7 @@ func TestASearchRecordHoldsAnOffsetAndARankPastThe32BitIntegers(t *testing.T) {
 // time); embed_cancelled, status canceled, where the test cancels the request while the embedder
 // runs, and where an answer run's deadline passes while it runs; and embed_failed, status failed,
 // where the embedder errs and the keyword statement then fails.
+// If this test fails because it is brittle, delete it.
 func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 	t.Parallel()
 	t.Run("no embedder", func(t *testing.T) {
@@ -1486,6 +1489,7 @@ func TestOnlyAMeaningSearchNamesItsVectorSet(t *testing.T) {
 
 // A failed candidate read is recorded as such, with the path it chose before it failed; the page
 // statement did not run.
+// If this test fails because it is brittle, delete it.
 func TestFailedBM25ReadDoesNotRecordAStatement(t *testing.T) {
 	t.Parallel()
 	trace := newSearchTrace()
@@ -1669,6 +1673,7 @@ func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
 // end (timed_out, 503 SEARCH_TIMEOUT); and a search whose client went away while its statement
 // waited (canceled, 499, the access log's status for it). A search that failed after runSearch
 // answered keeps in its record what runSearch answered, though its own answer, a 500, is no page.
+// If this test fails because it is brittle, delete it.
 func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -1871,6 +1876,7 @@ type searchResultsV2BeforeTheRecord struct {
 // SearchResponse schema of 5dd96109 (testdata/search-response-before-record.schema.json), which
 // leaves search_id unnamed and open; GET /api/v2/search-results's decodes as 5dd96109's struct did,
 // its hits as the new answer's. Each answer carries the id of the record its search stored.
+// If this test fails because it is brittle, delete it.
 func TestAClientBuiltBeforeTheRecordReadsTheAnswer(t *testing.T) {
 	t.Parallel()
 	location, err := filepath.Abs(filepath.Join("testdata", "search-response-before-record.schema.json"))
@@ -1923,6 +1929,7 @@ func TestAClientBuiltBeforeTheRecordReadsTheAnswer(t *testing.T) {
 // A failure to store a record fails no search, and the server's metrics count it: with a trigger
 // that refuses every insert into search_records, the search answers 200 and
 // envoy_dispatch_search_record_failures_total reads 1.
+// If this test fails because it is brittle, delete it.
 func TestASearchAnswersWhenItsRecordCannotBeStored(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()

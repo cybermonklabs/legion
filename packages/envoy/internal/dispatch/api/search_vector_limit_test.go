@@ -67,6 +67,7 @@ func TestADocumentPastTheSearchVectorLimitVersionsAndIsFound(t *testing.T) {
 // later creation in its project read its 800 KB in the duplicate check. The store's
 // TestTextPastTheSearchVectorLimitIsWrittenAndIndexedFromItsOpening writes such a title straight
 // into issues, where the trigger still indexes its opening.
+// If this test fails because it is brittle, delete it.
 func TestAnIssueTitlePastTheSearchVectorLimitIsRefused(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

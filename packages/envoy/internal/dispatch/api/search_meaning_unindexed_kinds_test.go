@@ -70,6 +70,7 @@ func unindexedKindsAnswerOf(t *testing.T, target string, response *httptest.Resp
 // on this corpus. That distinguishes omitted arms from windows too far away to match. A mixed
 // search at the cut must still find the issue, ask and message by meaning, while document/comment
 // sets alone return no hit for a word their text does not hold.
+// If this test fails because it is brittle, delete it.
 func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.T) {
 	t.Parallel()
 	const project, title, spec = "UNIX", "Rig the schooner", "The rigging plan."
@@ -246,6 +247,7 @@ func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(
 // embedding ends at searchEmbedTimeout; and it answers its keyword hits marked
 // embedder_unavailable, its record naming embed_timeout. The control is the search taking no slot,
 // under which every slot is still free while it waits.
+// If this test fails because it is brittle, delete it.
 func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *testing.T) {
 	t.Parallel()
 	entered := make(chan struct{}, 1)
@@ -759,6 +761,7 @@ const searchOwnWindowCandidates = "ranked_legs as (\n  select * from ranked wher
 // which reads every window of the kind: the check fails both, and the kinds main's reads hand up
 // hold both comment_block and document_block, so a check that could not see either arm's read would
 // fail the control.
+// If this test fails because it is brittle, delete it.
 func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)

@@ -304,6 +304,7 @@ func TestTheDocumentSocketRefusesASignInItsCheckCouldNotRead(t *testing.T) {
 // socket's refusal of a private project's room names the unlisted person who asked, as the line of
 // its refusal of a room no document has does, so the log tells neither refusal from the other by
 // its caller (seenDocumentSocket). The owner's socket of the same room, which opens, names the owner.
+// If this test fails because it is brittle, delete it.
 func TestAHiddenRoomsRefusalNamesItsCallerAsAMissingRoomsDoes(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()

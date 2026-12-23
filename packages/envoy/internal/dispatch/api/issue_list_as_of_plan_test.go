@@ -80,6 +80,7 @@ func atMostMains(tb testing.TB, name string, head, main float64) {
 // The control is the unpaged listing of every project with the lateral, the join a page at a cut
 // counts its rows' children by: it reads about a tenth more than main's, and must fail the bound
 // while it answers main's rows.
+// If this test fails because it is brittle, delete it.
 func TestNoListingTextAtACutReadsMoreThanMains(t *testing.T) {
 	t.Parallel()
 	handler, database, settle := newIssueAtCutServer(t)

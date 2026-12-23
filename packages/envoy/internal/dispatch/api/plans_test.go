@@ -476,6 +476,7 @@ func TestARatingIsWrittenOnceInEitherOrder(t *testing.T) {
 // 4) and the reasons ("The review…", "The plan…", "Two tasks…") are each in neither ascending nor
 // descending order as the retros ran, so a sort of the ratings by either, in either direction, is
 // seen; with two retros one direction of each always matches the order they ran in.
+// If this test fails because it is brittle, delete it.
 func TestAnIssueWithThreeRetrosHasThreeRatings(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -638,6 +639,7 @@ func TestAStartAtTheLastEndCountsZeroTime(t *testing.T) {
 
 // A finished issue Legion never ran is listed with no plan, no rating, no time and no failed step,
 // each as null or empty on the wire, which is what Dispatch holds of it.
+// If this test fails because it is brittle, delete it.
 func TestTheReadOfAnIssueLegionNeverRanHoldsNoTime(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -746,6 +748,7 @@ func plannedOrRatedProject(t *testing.T) (http.Handler, []string) {
 // ?limit= the answer counts beside them total, the three issues ?planned_or_rated= keeps, and
 // finished_total, the seven finished issues. The newest finished issue has neither a plan nor a
 // rating, so a read that cut the issues to the limit before it kept them lists it.
+// If this test fails because it is brittle, delete it.
 func TestTheReadOfPlansKeepsTheNewestPlannedOrRatedIssuesUpToItsLimit(t *testing.T) {
 	t.Parallel()
 	handler, issues := plannedOrRatedProject(t)
@@ -836,6 +839,7 @@ func TestTheReadOfPlansRefusesAPlannedOrRatedOtherThanTrueOrFalse(t *testing.T) 
 // at version 2 under the run's one id, the write answers version 2, and the read of the project
 // lists the issue with version 2 and version 2's tasks. Version 1 arriving again after it, as a
 // write that arrives late, is answered 200 with the plan as it stands and changes nothing.
+// If this test fails because it is brittle, delete it.
 func TestALaterVersionOfAnOwnersPlanReplacesThePlanOfItsRun(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -969,6 +973,7 @@ func holdsPlan(t *testing.T, handler http.Handler, issue string) bool {
 // The read of a project's finished issues answers the experiment and the variant the records of
 // each issue's newest run name, as the experiment route wrote them, and null for an issue whose
 // records name none.
+// If this test fails because it is brittle, delete it.
 func TestTheReadOfAProjectNamesEachIssuesVariant(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

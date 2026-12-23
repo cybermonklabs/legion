@@ -439,6 +439,7 @@ func TestIssueComponentsInputValidation(t *testing.T) {
 // through writeIssueComponents, the other through the earlier writer's statements. One
 // transaction's now() stamps both, so the two issues' rows, created_at and updated_at among them,
 // and their members must read the same, byte for byte, after every edit.
+// If this test fails because it is brittle, delete it.
 func TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft(t *testing.T) {
 	t.Parallel()
 	fake := &fakeGitHubApp{
@@ -533,6 +534,7 @@ func TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft(t *testing.T) {
 // Postgres lets a session set track_functions only where its login is a superuser or holds that
 // right, so the test skips without it, except on GitHub Actions, where it fails
 // (testdb.SkipOutsideCI).
+// If this test fails because it is brittle, delete it.
 func TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree(t *testing.T) {
 	t.Parallel()
 	fake := &fakeGitHubApp{

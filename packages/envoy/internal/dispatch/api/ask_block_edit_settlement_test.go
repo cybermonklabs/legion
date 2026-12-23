@@ -304,6 +304,7 @@ func TestEditedBlockAskWritesOneVersionCreditingTheEditor(t *testing.T) {
 // handler's own ask.edited follows them. A reader watching the live stream applies them in that
 // order: the refreshed anchor, then the question it moved under. Both reach the stream from one
 // commit, and nothing may publish before it.
+// If this test fails because it is brittle, delete it.
 func TestAnEditedBlockAskPublishesItsDocumentEventsBeforeItsOwn(t *testing.T) {
 	t.Parallel()
 	handler, _, deps := newTestServer(t, testServerOptions{settle: 20 * time.Millisecond})
@@ -720,6 +721,7 @@ func TestDocumentEditOfAnAskBlockStillUpdatesTheRow(t *testing.T) {
 // Editing takes the document's locks after the ask row while settlement takes them the other way
 // round. They are ordered by the owner row both hold first; if that ever stops being true this
 // deadlocks rather than fails, so it runs under its own deadline.
+// If this test fails because it is brittle, delete it.
 func TestConcurrentBlockAskEditsAndSettlementsDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)

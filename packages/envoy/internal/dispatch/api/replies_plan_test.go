@@ -35,6 +35,7 @@ import (
 // Bitmap scans are off with sequential scans: on a fixture this small a bitmap scan of either index
 // is the cheapest plan, and a bitmap scan answers in heap order, which loses exactly the order
 // these reads are pinned to.
+// If this test fails because it is brittle, delete it.
 func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)

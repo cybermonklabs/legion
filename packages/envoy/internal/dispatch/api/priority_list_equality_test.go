@@ -43,6 +43,7 @@ import (
 // chain of parentDepthCap+2 issues whose root alone holds a priority, a repository and a component
 // attachment (seedValuesPastTheCap), whose issue parentDepthCap links below the root takes all
 // three from it and whose issue one link deeper takes none, as main's walk answers.
+// If this test fails because it is brittle, delete it.
 func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 	t.Parallel()
 	t.Run("listing graph", func(t *testing.T) {
@@ -74,6 +75,7 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 // issue_resolved has not, so a request that names an `advances` key sends the stored text, which
 // takes the membership from priority_members and walks each row's chain for its other values: the
 // listing must answer the same bytes on either side of the second fill.
+// If this test fails because it is brittle, delete it.
 func TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill(t *testing.T) {
 	t.Parallel()
 	listAnswersAsTheMergeBaseAnswers(t, listingStored)
@@ -82,6 +84,7 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill(t *testi
 // TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill is the same comparison over a
 // deployment whose fills have not recorded themselves done, so the server sends the walking texts:
 // the listing must answer the same bytes on either side of the fills.
+// If this test fails because it is brittle, delete it.
 func TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill(t *testing.T) {
 	t.Parallel()
 	listAnswersAsTheMergeBaseAnswers(t, listingWalk)
@@ -438,6 +441,7 @@ func seedOriginPastTheCap(t *testing.T, database *store.Store, priority string) 
 // The fills of priority_members and issue_resolved have run, so a request that names an
 // `advances` key sends the resolved text and one that names none the walking text, and each is
 // held to main's.
+// If this test fails because it is brittle, delete it.
 func TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

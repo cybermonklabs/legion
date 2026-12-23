@@ -280,6 +280,7 @@ func (rig ruleRig) requireIssue(t *testing.T, key, status, parent string) {
 // that actor too, after them, which names the call and lists each change; it has none when the
 // option moved no issue, and none after a call with no option. With the rule on, the same close
 // with no option is refused before anything is written.
+// If this test fails because it is brittle, delete it.
 func TestIncludeChildrenMovesTheOpenIssuesUnderIt(t *testing.T) {
 	t.Parallel()
 	rig := newStatusChangeRig(t, true)
@@ -452,6 +453,7 @@ func TestAStatusChangesCommentIsANodeOfTheStore(t *testing.T) {
 // so no case starts from another's write. Each dry run answers the call's changes and writes
 // nothing - no status or parent moved, no event appended and no comment left on either issue -
 // and each call answers the same changes, and a read of the child answers what the call wrote.
+// If this test fails because it is brittle, delete it.
 func TestAScopedStatusChangeWritesADescendantOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{})
@@ -741,6 +743,7 @@ func iapServer(t *testing.T, on bool) statusChangeServer {
 // scope, a service-account token, a broker token acting as its session, and one scoped to its
 // person. Each close records its caller: the person for a caller that the browser identity names,
 // and a session for a token. Both hold with the setting off too.
+// If this test fails because it is brittle, delete it.
 func TestATokenClosesChildrenWithTheirParent(t *testing.T) {
 	t.Parallel()
 	for _, on := range []bool{true, false} {
@@ -819,6 +822,7 @@ func TestATokenBesideABrowserIdentityIsTheTokens(t *testing.T) {
 // one paragraph that links nowhere, and no bidirectional control or zero-width character of the id
 // gets into it. An id the cleaning empties is "a session". A personal token names the person it
 // belongs to, whatever session its body names.
+// If this test fails because it is brittle, delete it.
 func TestAStatusChangesCommentNamesItsCallerAsItsCredentialProvedIt(t *testing.T) {
 	t.Parallel()
 	rig := newStatusChangeRig(t, true)
@@ -1327,6 +1331,7 @@ func TestAStatusChangeRefusedByItsRequestKeyAnswersChanged(t *testing.T) {
 // status change with the status, the code and every other member it answers PATCH
 // /api/v1/issues/{key} with for the same credential, and with changed [] beside them, which the
 // PATCH's answer does not carry, under a Content-Length that counts it. Nothing is written.
+// If this test fails because it is brittle, delete it.
 func TestARefusalBeforeTheKeyedLayerAnswersChanged(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{parentStatusRuleProjects: []string{brokerTestProject}})
@@ -1400,6 +1405,7 @@ func TestARefusalBeforeTheKeyedLayerAnswersChanged(t *testing.T) {
 // of an attempt that resumed a call whose holder died. Each answers the steps' reads: the named
 // issue's own step moves it into work (one event), and each child's step moves it with a comment
 // (two events), and no label the other writer added is in any issue of the answer.
+// If this test fails because it is brittle, delete it.
 func TestARepeatOfAStatusChangeAnswersTheIssuesItsStepsRead(t *testing.T) {
 	t.Parallel()
 	rig := newRepeatRig(t)
@@ -1652,6 +1658,7 @@ const reopenNotes = "Notes context\n\n:::ask{#reopen-decision urgency=\"med\" mu
 // step wrote, and each status and parent write of the call leaves a state that keeps the rule.
 // Through the step hook, another writer's event on the named issue stops the call at the next
 // step, and an issue that another writer moved first is left as that writer left it.
+// If this test fails because it is brittle, delete it.
 func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 	t.Parallel()
 	const changedSince = "issue changed since the hand-over read"
@@ -2195,6 +2202,7 @@ func movedComment(key, from, to, named string) string {
 // feeds, it holds text, and itemblocks.Check refuses none of its blocks. The list stops close to
 // the bound, not far before it. The paragraph names the option of each move, of a move the list
 // leaves out too. A call whose moves fit lists each of them and counts none.
+// If this test fails because it is brittle, delete it.
 func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *testing.T) {
 	t.Parallel()
 	const named = "ACME-1"
@@ -2265,6 +2273,7 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 // stored; a holder inside its lease is KEY_IN_FLIGHT
 // (TestAStatusChangeRefusedByItsRequestKeyAnswersChanged). A repeat judged once its body arrived
 // (answerDrainedRepeat) is judged the same way.
+// If this test fails because it is brittle, delete it.
 func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 	t.Parallel()
 	const changedSince = "issue changed since the hand-over read"

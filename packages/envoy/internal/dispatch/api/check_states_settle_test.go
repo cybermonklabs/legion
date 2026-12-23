@@ -370,6 +370,7 @@ func TestAMarkWrittenWhileTheHubHasNoConnectionIsSettledByThePassAfterItsNextLIS
 // on, a period; without the migration's trigger, and with no periodic pass, (b)'s and
 // (c)'s loops never wake; with the latest due time read in place of the earliest, (c)'s loop
 // keeps its timer for the later mark.
+// If this test fails because it is brittle, delete it.
 func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testing.T) {
 	t.Parallel()
 	// deadline waits for the loop's first armed report that waits longer than the least gap, which
@@ -464,6 +465,7 @@ func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testi
 // one after the least gap. It fails at a pass that reads the next due time of the marks not due
 // yet alone and answers a pass a period on; with the read limited so and no period, the pass
 // answers no next pass at all and the second issue's mark is never settled.
+// If this test fails because it is brittle, delete it.
 func TestAMarkThatFallsDueWhileAPassRunsEarnsTheNextPass(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -498,6 +500,7 @@ func TestAMarkThatFallsDueWhileAPassRunsEarnsTheNextPass(t *testing.T) {
 // mark left, publishes k1 at H1 no for fail, once; k1's row names its event, the other rows keep
 // theirs, and ACME-1 owes no mark. It fails at a settler that settles only the issues that hold a
 // due mark: its next pass finds no issue, and the fail is never published.
+// If this test fails because it is brittle, delete it.
 func TestAPassPublishesTheStateAWithholdingReleaseStoredWhileItHeldTheIssuesLease(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)

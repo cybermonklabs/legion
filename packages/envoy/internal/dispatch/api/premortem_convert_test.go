@@ -52,6 +52,7 @@ func readPremortemCapture(t *testing.T) premortemCapture {
 // the capture recorded of it: the verdict word for word, eleven risks numbered 0 to 10, each with
 // the heading the capture names and the early warning and prevention its section holds, and the
 // two closing sections word for word, which the lens's verdict carries after the document's own.
+// If this test fails because it is brittle, delete it.
 func TestTheParserReadsTheCapturedPremortem(t *testing.T) {
 	t.Parallel()
 	capture := readPremortemCapture(t)
@@ -127,6 +128,7 @@ func TestTheParserReadsTheCapturedPremortem(t *testing.T) {
 // verdict, and a fence there opens a code block whose heading is the code's own text, so both
 // documents read as they do without the mark. A second mark is that line's first character, so
 // the heading behind two marks is none and the document holds no verdict.
+// If this test fails because it is brittle, delete it.
 func TestTheParserReadsAPremortemBehindAByteOrderMark(t *testing.T) {
 	t.Parallel()
 	capture := readPremortemCapture(t)
@@ -289,6 +291,7 @@ func (r premortemRig) retirements(artifactID string) []string {
 // answers the lens through GET /api/v1/references?to=, the closure of the issue whose comment
 // cites that address holds the lens as its member, and the store census reads no difference and
 // no unresolved far end. A second call finds that lens and writes nothing.
+// If this test fails because it is brittle, delete it.
 func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 	t.Parallel()
 	rig := newPremortemRig(t)

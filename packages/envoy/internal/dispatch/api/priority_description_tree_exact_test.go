@@ -17,6 +17,7 @@ import (
 // a list and stars whole; it refuses a description holding one block of HTML, which the reading
 // draws as inline HTML, and emphasis nested 4,000 deep, which the reading holds as its own
 // characters. A read without `Dispatch-Trees: 1` carries neither field.
+// If this test fails because it is brittle, delete it.
 func TestAPriorityDescriptionTreeSaysWhetherItIsExact(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)

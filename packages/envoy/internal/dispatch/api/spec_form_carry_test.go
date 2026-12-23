@@ -142,6 +142,7 @@ func requireNoCarryOver(t *testing.T, tree specFormTree, artifactID string, faul
 // version the answer writes breaks the form, so it stays unapproved. The control: a statement of
 // two sentences of 25 words each, which no rule refuses, is carried, so the carry runs in this
 // tree and no fixture passes for want of it.
+// If this test fails because it is brittle, delete it.
 func TestTheAnswerCarryApprovesNoVersionThatBreaksTheFormForEachFixture(t *testing.T) {
 	t.Parallel()
 	for _, fault := range formFaults {
@@ -164,6 +165,7 @@ func TestTheAnswerCarryApprovesNoVersionThatBreaksTheFormForEachFixture(t *testi
 // agent writes the fixture's clean text and then the broken text again. The version that holds the
 // approved text again breaks the form, so it stays unapproved. The control: a statement of two
 // sentences of 25 words each is carried, as above.
+// If this test fails because it is brittle, delete it.
 func TestTheRestoreCarryApprovesNoVersionThatBreaksTheFormForEachFixture(t *testing.T) {
 	t.Parallel()
 	restored := func(t *testing.T, fault formFault, approved string) (specFormTree, string) {

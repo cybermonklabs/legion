@@ -107,6 +107,7 @@ func TestEveryApprovalReadNamesTheApprovedBytes(t *testing.T) {
 // before's pages (docs' rollWindowAskAttributes), so the version it settles into differs from the
 // approved one in the block's server-owned attributes alone, and its bytes are not the approved
 // version's.
+// If this test fails because it is brittle, delete it.
 func TestACarriedApprovalPinsTheVersionItCarriesTo(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)

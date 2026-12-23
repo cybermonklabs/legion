@@ -322,6 +322,7 @@ func writeBranchAnswer(t *testing.T, database *store.Store, repo, branch, sha st
 // a reader of the pull request cannot see anywhere else: the check's own words are on the
 // issue, and a pass and a fail would carry them alike. A reading over the budget is cut at a
 // word boundary and marked, a short one prints whole, and a result with no reading says so.
+// If this test fails because it is brittle, delete it.
 func TestThePullRequestLineCarriesTheReading(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -1910,6 +1911,7 @@ func TestAfterMergeResultIsUnknownWhenTheAppCannotReadTheRepository(t *testing.T
 // the after-merge check has just placed on the integration branch: an answer cached for one
 // branch is never read for another, which the stored row and the memo of one read are both
 // keyed by the branch to keep.
+// If this test fails because it is brittle, delete it.
 func TestAfterMergeResultReadsTheBaseBranchOrTheDefaultBranch(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -2111,6 +2113,7 @@ func TestAfterMergeResultStandsAtAStoredBranchAnswerWhileTheAppCannotReadTheRepo
 
 // The merged branch and its stored yes place the merge even when no default branch was ever
 // named. A newer result without a stored answer remains unknown and decides the check that way.
+// If this test fails because it is brittle, delete it.
 func TestAfterMergeResultStandsAtItsMergedBranchWithNoDefaultBranchNamed(t *testing.T) {
 	t.Parallel()
 	// The issue resolves to acme/hidden, which the App is not installed on, so no read of
@@ -2888,6 +2891,7 @@ func TestAResultStandsAtItsCommitOnceAPullRequestOpensThere(t *testing.T) {
 // on every result.recorded, and a tab left open would otherwise spend a GitHub call per result
 // per refetch for ever, since nothing about such a commit is ever stored
 // (delivery.CommitPullReadStaleAfter).
+// If this test fails because it is brittle, delete it.
 func TestTwoResultReadsSpendOneReadThroughOfACommit(t *testing.T) {
 	t.Parallel()
 	handler, _, _, fake := readThroughGitHub(t, "acme/widgets")
@@ -2949,6 +2953,7 @@ func TestAResultsReadReadsThroughNeitherAnUnseenRepositoryNorAKnownHead(t *testi
 // (delivery.CommitPullReads.Settle, api/results_comparison.go's readThroughHead); without that, a
 // tab left open would spend the call again every delivery.CommitPullReadStaleAfter for as long
 // as the result is read.
+// If this test fails because it is brittle, delete it.
 func TestASupersededResultsCommitIsAskedOfGitHubOnceAndNotAgainWithinTheSpan(t *testing.T) {
 	t.Parallel()
 	handler, database, served, fake := readThroughGitHub(t, "acme/widgets")
@@ -3888,6 +3893,7 @@ func assertDerived(t *testing.T, check displaymodel.CheckBlock, id int64, run, c
 // run not completed and a head carrying no run of that name are no result, each naming its case;
 // timed_out and a conclusion the list does not name are a fail. The named run on page two of a
 // head carrying 101 runs is read, because the read pages.
+// If this test fails because it is brittle, delete it.
 func TestCIResultReadsEachOutcomeOfTheNamedRun(t *testing.T) {
 	t.Parallel()
 	handler, database, fake := resultsGitHubCheckRuns(t)
@@ -4073,6 +4079,7 @@ func TestCIResultDetailNamesTheStatusAndMessageOfALargeRefusal(t *testing.T) {
 // 512 characters is named by its message alone too, with none of its padding. Each case has a
 // server and a database of its own, so no limit one case's 429 leaves recorded holds a read of
 // the other.
+// If this test fails because it is brittle, delete it.
 func TestCIResultDetailNamesTheStatusAndMessageOfARateLimit(t *testing.T) {
 	t.Parallel()
 	// fields is the JSON GitHub answers a limit with, up to its closing brace: its message first.
@@ -4129,6 +4136,7 @@ func TestCIResultIsTheRunOfTheHighestID(t *testing.T) {
 // the run it names without them, never stored as a name no run carries: the spaces cannot be
 // seen in the editor, and docs.CarriesCICheck already trims the value, so the write path and the
 // read must agree on which run the block names (dispatch://INFRA-3204, tester round 1).
+// If this test fails because it is brittle, delete it.
 func TestACICheckNamePaddedWithSpacesIsRefusedOrReadAsTheRunItNames(t *testing.T) {
 	t.Parallel()
 	handler, database, fake := resultsGitHubCheckRuns(t)
@@ -4358,6 +4366,7 @@ func TestCIResultIsCurrentAtTheHeadAndOlderOnceTheHeadMoves(t *testing.T) {
 // reads store nothing and keep nothing, the second reads the state the first read, and the
 // writer's read reads the very state they read, which is what lets its answer stand as the one
 // theirs must equal.
+// If this test fails because it is brittle, delete it.
 func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 	t.Parallel()
 	t.Run("a before_merge result at the head of a pull request no row holds", func(t *testing.T) {

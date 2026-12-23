@@ -61,6 +61,7 @@ func pooledDocumentHandlerWith(
 	return handler, service, database
 }
 
+// If this test fails because it is brittle, delete it.
 func TestConditionalEditFloodDoesNotStarveSmallPool(t *testing.T) {
 	t.Parallel()
 	handler, _ := pooledDocumentHandler(t, 2, time.Hour)
@@ -93,6 +94,7 @@ func TestConditionalEditFloodDoesNotStarveSmallPool(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestConcurrentConditionalAndUnconditionalEditsDoNotWedge(t *testing.T) {
 	t.Parallel()
 	// Unconditional edits hold a transaction connection before warm-up and wedge

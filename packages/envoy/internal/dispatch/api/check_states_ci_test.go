@@ -568,6 +568,7 @@ func countProved(want map[string]ciStateWant) int {
 // the head's records being under two keys, of which the first can go while the second stays,
 // leaves one mark due a second after the first key's expiry. It fails at a settler that appends no
 // check.state_changed: the states it waits for never come.
+// If this test fails because it is brittle, delete it.
 func TestCarriesHeadAndSettlerUseLatestCreatedAcrossSpellings(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesWithCI)
@@ -1403,6 +1404,7 @@ func (r *ciRecordRig) settleRecord(owner, repo string, number int, sha string) {
 // In every case the server's stand-in logs no request. Its cases that publish a state fail at a
 // settler that appends no check.state_changed; with handleChecksEnvelope marking nothing, cases 3
 // to 4a fail at their settlement's mark.
+// If this test fails because it is brittle, delete it.
 func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	t.Parallel()
 	t.Run("1 a result the record holds before the first settle", func(t *testing.T) {

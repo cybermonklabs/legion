@@ -83,6 +83,7 @@ func dispatchRequestBearer(t *testing.T, handler http.Handler, target string) *h
 // holds a file of its conversation, and one nothing names), and refuses the same id that is no
 // session id 400 INVALID_QUERY. What each credential reads of both is
 // TestKnownSessionsAnswersEveryCredential's.
+// If this test fails because it is brittle, delete it.
 func TestV2KnownSessionsAnswersWhatTheV1RouteAnswers(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

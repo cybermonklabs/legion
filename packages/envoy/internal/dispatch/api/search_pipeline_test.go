@@ -57,6 +57,7 @@ func TestEqualPipelineInputsGiveOneVersion(t *testing.T) {
 // A search's record names the pipeline version of the server that ran it: on a server stamped
 // with a commit and running fakeEmbedder, the version of that commit, fakeEmbedder's identity and
 // refs.EmbeddedTextVersion.
+// If this test fails because it is brittle, delete it.
 func TestASearchRecordsThePipelineVersionOfItsServer(t *testing.T) {
 	t.Parallel()
 	const commit = "89abcdef0123456789abcdef0123456789abcdef"

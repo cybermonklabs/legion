@@ -35,6 +35,7 @@ func doubleCounts(baseline refs.CountStatement) refs.CountStatement {
 // main's in both live forms and equals it in both forms at a past time, since a read at a past
 // time sends no count at all
 // (readIssueParts and queueAskDetails leave the counts out at a cut).
+// If this test fails because it is brittle, delete it.
 func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -132,6 +133,7 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 // changes, including for comment blocks visible to different credentials. Doubled counts are a
 // negative control for each seeded issue, including the no-count form where the issue's open
 // asks still carry counts.
+// If this test fails because it is brittle, delete it.
 func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

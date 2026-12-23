@@ -54,6 +54,7 @@ func lastAccessLine(t *testing.T, logged *logBuffer, route string) string {
 // referenced_by_count=none alone when it is read without the issue's own backlink count.
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+// If this test fails because it is brittle, delete it.
 func TestTheIssueReadV2NotesItsShape(t *testing.T) {
 	handler, _ := newTestHandlerWithStore(t)
 	createReferenceAPIProject(t, handler, "SHAPE")
@@ -112,6 +113,7 @@ func TestTheIssueReadV2NotesItsShape(t *testing.T) {
 // The one Inbox read names its counts form on its access line as read_shape=shape=counts, and its
 // list, the route's default form, names no read_shape; neither line carries an attribute of its
 // own for the form (dispatch://INFRA-1152, the read's production readings compare by read_shape).
+// If this test fails because it is brittle, delete it.
 func TestTheInboxReadNotesItsShape(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, _ := newTestHandlerWithStore(t)

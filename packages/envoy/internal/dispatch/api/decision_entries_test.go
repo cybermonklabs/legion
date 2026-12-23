@@ -220,6 +220,7 @@ func requireEntriesReadOwnDocuments(t *testing.T, database *store.Store, key str
 // (a1), and a decision of its own under the spec's decision's block id (d9). The agent's
 // choices.md holds the decision that shaped three requirements (d1). A second issue's spec of
 // 2,001 blocks, above docs.deferBlockIndexBlocks, holds one decision whose block index never runs.
+// If this test fails because it is brittle, delete it.
 func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})

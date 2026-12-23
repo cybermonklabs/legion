@@ -40,6 +40,7 @@ const (
 // compares it with the wall clock), so the test reads the deadline the bound armed on the fake. A
 // bound of another length, one on the wall clock, which arms nothing on the fake, and one with no
 // deadline each fail it.
+// If this test fails because it is brittle, delete it.
 func TestCIReadBoundHasDeadline(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
@@ -192,6 +193,7 @@ func ciEachHeadWants(t *testing.T, what string, subjects map[string]ciEachHeadSu
 // before it does makes that head alone not known.
 //
 //nolint:paralleltest // it writes the package variable githubapp.RequestTimeout, which every results read of the test binary reads.
+// If this test fails because it is brittle, delete it.
 func TestACheckCIProvesDerivesAResultAtEachOpenHead(t *testing.T) {
 	github := newCIEachHeadGitHub()
 	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, nil, "main",

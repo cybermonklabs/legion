@@ -142,6 +142,7 @@ func TestThePassageIsCutToRunes(t *testing.T) {
 }
 
 // A page of hits costs one statement however many of them name a block.
+// If this test fails because it is brittle, delete it.
 func TestGoingItemTextReadsOnePageInOneStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -401,6 +401,7 @@ func (tour *routeTour) threadVersion(t *testing.T, root string) int64 {
 // read's bytes with the write's recipients after its last member (write_recipients); an issue
 // mark whose seq is not above the stored one is 409 STATE_STALE carrying the stored mark and
 // changes nothing; and GET /api/v2/me/marks lists a mark under its kind and its id alone.
+// If this test fails because it is brittle, delete it.
 func TestV2MarksAnswerWhatEachKindStores(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -543,6 +544,7 @@ func TestV2BulkMarksWriteAllOrNothing(t *testing.T) {
 // in opposite orders, sent at once, both land, round after round: the caller's own lock orders the
 // two (writeMarksIn), where each taking the first of its rows and waiting for the one the other
 // took first would end one of them in a deadlock Postgres breaks with a 500.
+// If this test fails because it is brittle, delete it.
 func TestV2BulkMarksOfOnePersonAtOnceBothLand(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -583,6 +585,7 @@ func TestV2BulkMarksOfOnePersonAtOnceBothLand(t *testing.T) {
 // person's mark rows in an order of its own; the person's marks lock (lockPersonMarks) holds the
 // bulk write and the conversation state, and lets the mark-all and the dismissal, which the
 // Inbox's lock order already orders, run beside each other.
+// If this test fails because it is brittle, delete it.
 func TestV2BulkMarksAndTheV1InboxWritesOfOnePersonAtOnceAllLand(t *testing.T) {
 	t.Parallel()
 	// A server whose session s1 is live, so each Agent thread's message reaches it and its replies

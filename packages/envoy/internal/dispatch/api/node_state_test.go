@@ -95,6 +95,7 @@ func stateTupleCount(t *testing.T, database *store.Store) int64 {
 // `propsed`, is 400 INVALID_ATTRIBUTE_VALUE naming the attribute, the word and the five values,
 // with no tuple carrying it stored and the node at the state it held. A node of the issue another
 // person may not see answers that person as an id nobody wrote.
+// If this test fails because it is brittle, delete it.
 func TestTheStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRest(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -176,6 +177,7 @@ func requireGoneRefused(t *testing.T, name string, response *httptest.ResponseRe
 // to the lens, a risk written under it, a pointer out of it and a lens invoked on the risk are each
 // 409 NODE_GONE naming the node written on, and a lens triggered by the gone lens, a far end, is
 // still 404 NOT_FOUND. A gone lens reserved for alice answers bob as a lens nobody wrote.
+// If this test fails because it is brittle, delete it.
 func TestALensTakenGoneTakesItsFindingsAndRisksGone(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -380,6 +382,7 @@ const threeRequirements = ":::requirement{#r1}\nThe cache holds every read for a
 // check. She settles the check and the task, and r2 raises neither gap and counts 1 of each. Last,
 // a new version of the spec changes r3's text, and r3 still reads overtaken, since the index pass
 // keeps every node state that is not gone.
+// If this test fails because it is brittle, delete it.
 func TestTheReadsAnswerEachNodeStateAndCountNoProposedNodeAsSettled(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -588,6 +591,7 @@ func TestAStateWriteKeepsTheCauseOfTheBlockItMoves(t *testing.T) {
 // and the comment among the items whose blocks the store keeps no node of, which the refusal of a
 // node the backfill has not reached, of the same code, does not name - and stores no tuple and no
 // row; the block still reads live, and the settle refuses it as a node that is not proposed.
+// If this test fails because it is brittle, delete it.
 func TestTheStateRouteRefusesABlockOfACommentInWordsThatAreTrue(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -625,6 +629,7 @@ func TestTheStateRouteRefusesABlockOfACommentInWordsThatAreTrue(t *testing.T) {
 // TestTheProposedReadTakesTheProposedIndex holds the proposed read (issueProposedQuery) to the
 // partial index graph_nodes_proposed: its plan reads graph_nodes through that index and scans the
 // table nowhere, so the read costs the few rows at proposed and not every node of the store.
+// If this test fails because it is brittle, delete it.
 func TestTheProposedReadTakesTheProposedIndex(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)

@@ -75,6 +75,7 @@ func approvalStateOf(t *testing.T, handler http.Handler, artifactID string) stri
 // retirement reports too; GET /api/v1/artifacts/{id} reads that approval stale and no longer
 // approved; each of its versions still reads; and the issue's document list and its summary leave
 // it out. A second retirement of it is refused.
+// If this test fails because it is brittle, delete it.
 func TestRetireDocument(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -216,6 +217,7 @@ func TestARetiredDocumentsAddressResolvesToItsIssue(t *testing.T) {
 // path of api that reaches one refuses it 409 DOCUMENT_RETIRED: an upload under its name and under
 // its slug, a create of a document under its name, and an edit by its slug and by its id. A
 // document of another name is still taken.
+// If this test fails because it is brittle, delete it.
 func TestAWriteToARetiredDocumentIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)

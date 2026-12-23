@@ -569,6 +569,7 @@ func sameDocumentRow(t *testing.T, v1, v2 map[string]json.RawMessage, members []
 // document the /api/v2 list filtered by that slug answers, as one row, with what include= adds;
 // and a project's slug, which never reached an issue's document of the project, matches none
 // there under issue=none either.
+// If this test fails because it is brittle, delete it.
 func TestEachV2ArtifactListAnswersTheDocumentItsV1SlugReadAnswers(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)

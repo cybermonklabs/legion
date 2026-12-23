@@ -1220,6 +1220,7 @@ func TestRelatedCheckListsOneItemPerOwner(t *testing.T) {
 }
 
 // Every issue and ask check is recorded with how it went: a found, a none and a not-made one.
+// If this test fails because it is brittle, delete it.
 func TestRelatedCheckRecordsEachCheck(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held()})

@@ -19,6 +19,7 @@ import (
 // body naming one makes the write that session's, which the author is not - 403 NOT_AUTHOR.
 // Somebody else's post is refused to that same token, because it carries its owner's
 // authorship and nobody else's.
+// If this test fails because it is brittle, delete it.
 func TestAPersonsOwnTokenCorrectsTheirOwnPostAndNobodyElses(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

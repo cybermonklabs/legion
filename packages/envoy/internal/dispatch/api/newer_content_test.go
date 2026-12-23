@@ -23,6 +23,7 @@ import (
 // not to replace or rebuild the document, and an upload over the document is refused, so the
 // element stays. Each refusal writes one WARN line, which names the elements the document holds
 // and carries nothing of the error (requireNewerContentWarnings).
+// If this test fails because it is brittle, delete it.
 func TestEveryRouteAnswersADocumentHoldingNewerContentAlike(t *testing.T) {
 	t.Parallel()
 	for _, resident := range []bool{true, false} {

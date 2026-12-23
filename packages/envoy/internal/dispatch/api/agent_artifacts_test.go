@@ -193,6 +193,7 @@ func TestConcurrentUploadsOfOneNameToAnAgentsConversationBecomeItsVersions(t *te
 // assertion is that the index can serve the query. Each is explained twice, as the custom plan a
 // statement's first runs get and as the generic plan Postgres may cache for it afterwards, which
 // knows no session id and must still prove the index's `session_id is not null` from the query.
+// If this test fails because it is brittle, delete it.
 func TestAnAgentsArtifactLookupsReadTheSessionIndex(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})

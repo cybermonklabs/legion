@@ -73,6 +73,7 @@ const refusedViewWhy = "a view the kind refused yet started would send from a go
 	"which its writer sends ahead of the stream's, and another view's frames come from a goroutine of their own), " +
 	"and synctest cannot wait for, since the socket's server does real network I/O"
 
+// If this test fails because it is brittle, delete it.
 func TestAgentStreamRelaysTheSessionsOwnReplayThenItsLiveFrames(t *testing.T) {
 	t.Parallel()
 	source := &heldReplaySource{

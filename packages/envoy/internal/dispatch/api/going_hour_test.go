@@ -313,6 +313,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 // in its plan carries an index condition keyed by the run's id. Both plans are built with
 // sequential scans off, under which a read of every node is an index scan and not a sequential
 // one, so that condition is what tells a probe from a scan.
+// If this test fails because it is brittle, delete it.
 func TestTheSweepReadsOfTheRunsPastTheHourAreBounded(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)

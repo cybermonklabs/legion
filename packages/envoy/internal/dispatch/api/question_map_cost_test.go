@@ -329,6 +329,7 @@ func replyChain(t *testing.T, database *store.Store, issueKey, anchor string, de
 // statements. The test reads only the statements the server ran and the route's answers, so a copy
 // of it runs at an earlier commit, where each reply hop costs one more statement (c-map-cost's
 // negative control).
+// If this test fails because it is brittle, delete it.
 func TestAQuestionMapReadForACommentSendsTheSameStatementsAtEveryDepth(t *testing.T) {
 	t.Parallel()
 	server := newSentQuestionMapServer(t)

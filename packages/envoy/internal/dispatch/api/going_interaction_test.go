@@ -153,6 +153,7 @@ func requireFramesHeldAsValues(t *testing.T, database *store.Store, run string, 
 // transaction: the trigger on each table finds what the store holds of the row's run as the row
 // is inserted, and the id of the transaction that inserted it, which is the id that wrote the
 // node, the tuple and the author's node.
+// If this test fails because it is brittle, delete it.
 func TestARunIsAnInteractionNodeWrittenBeforeItsRowInOneTransaction(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)

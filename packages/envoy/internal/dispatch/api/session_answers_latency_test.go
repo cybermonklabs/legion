@@ -25,6 +25,7 @@ import (
 // reads, while the test moves the clock 900 ms, is a slow read while it runs past 800 ms and, once
 // it ended, for the 10 s after its end. Each read's time is the time its access-log line records,
 // and a read of another route is not timed. No time the machine takes decides any of it.
+// If this test fails because it is brittle, delete it.
 func TestTheAnswersReadIsTimedAsTheAccessLogTimesIt(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.November, 22, 12, 0, 0, 0, time.UTC)
@@ -106,6 +107,7 @@ func TestTheAnswersReadIsTimedAsTheAccessLogTimesIt(t *testing.T) {
 // a slow read of it is one the keyword fill pauses on as well: the read is timed, on the server's
 // clock as the /api/v1 read is, at the time its access-log line records, and an /api/v2 read of the
 // session's messages is not timed.
+// If this test fails because it is brittle, delete it.
 func TestTheV2AnswersReadIsTimedToo(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, time.November, 22, 12, 0, 0, 0, time.UTC))

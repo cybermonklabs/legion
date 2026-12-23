@@ -224,6 +224,7 @@ func otherRepositoryRecord(t *testing.T, handler http.Handler, issue, commit str
 // J is taken, and so is one at a commit that acme/infra holds and no head names; a commit neither
 // repository holds is refused, naming both; and a 503 of acme/infra stores the result, since it is
 // no proof. A check CI proves reads #9's run in acme/infra alone, and #9's basis names acme/infra.
+// If this test fails because it is brittle, delete it.
 func TestAResultAtTheHeadOfAPullRequestInAnotherRepository(t *testing.T) {
 	t.Parallel()
 	github := &otherRepositoryGitHub{

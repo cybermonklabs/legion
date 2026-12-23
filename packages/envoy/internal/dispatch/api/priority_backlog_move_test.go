@@ -381,6 +381,7 @@ var backlogMoveSchemas = []struct {
 // (PostgreSQL 18.7, 2026-11-24); the fourth plan is there so that the planner walks the index of
 // a control backwards instead, which only the check's Filter and its rows removed tell from the
 // read through the partial index.
+// If this test fails because it is brittle, delete it.
 func TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex(t *testing.T) {
 	t.Parallel()
 	corpus := seedBacklogMoveCorpus(t)

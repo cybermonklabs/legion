@@ -287,6 +287,7 @@ func TestANewDeliveryAttemptChangesTheCommentListsETagWithNoEventAppended(t *tes
 // matched by this one.
 //
 //nolint:paralleltest // it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest).
+// If this test fails because it is brittle, delete it.
 func TestADeployOfANewDisplayParserVersionChangesBothListETags(t *testing.T) {
 	handler := newTestHandler(t)
 	_, comments, feed := listTargets(t, handler, "PRSRL", 2)
@@ -384,6 +385,7 @@ func TestAnEmptyCommentListAnswersOneETagPerReading(t *testing.T) {
 // before its rows are read at all - the feed from the issue's event sequence, the comment list
 // from its watermark (answerCommentList) - so no statement of either touches the table its answer
 // is built from, and both are written without encoding or compressing anything again.
+// If this test fails because it is brittle, delete it.
 func TestASecondReadOfEachListIsAnsweredFromTheKeptBytes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

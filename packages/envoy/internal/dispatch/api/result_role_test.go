@@ -178,6 +178,7 @@ func TestASessionWithNoRoleRecordsItsResultWithNoRole(t *testing.T) {
 
 // The dry run prints the line the record would answer, so it names the role the session holds,
 // not the one the body names.
+// If this test fails because it is brittle, delete it.
 func TestTheDryRunPrintsTheRoleTheSessionHolds(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})

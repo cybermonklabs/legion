@@ -239,6 +239,7 @@ func walkTheMountedServerWith(t *testing.T, token limitedToken) {
 
 // TestEveryRowTheResultsListDoesNotNameRefusesAResultsTokenBeforeItsHandler: a results token
 // reaches the handler of the results write and of the caller-introspection routes, and no socket.
+// If this test fails because it is brittle, delete it.
 func TestEveryRowTheResultsListDoesNotNameRefusesAResultsTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
 	walkEveryChainWith(t, resultsLimitedToken())

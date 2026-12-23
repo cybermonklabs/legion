@@ -24,6 +24,7 @@ var mintedBlockID = regexp.MustCompile(`#[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 // /api/v1 route does. A text the store takes is answered the markdown the /api/v1 route answers, a
 // minted block id aside. The round trips compute their answer from the text alone, so parallel
 // subtests share one handler.
+// If this test fails because it is brittle, delete it.
 func TestTheV2RoundTripsRefuseEachTextAsTheirV1RoutesDo(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -88,6 +89,7 @@ func TestTheV2RoundTripsRefuseEachTextAsTheirV1RoutesDo(t *testing.T) {
 // body does not declare that holds U+0000. Each reads its body without the JSON routes' refusal of
 // U+0000 (readJSONBodyAllowingNUL, requestBody.TextChecked) and ignores the member, so each answers
 // 200 with the same markdown, and a client that moves to /api/v2 is answered as /api/v1 answers it.
+// If this test fails because it is brittle, delete it.
 func TestEachRoundTripIgnoresAU0000InAMemberItDoesNotDeclare(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

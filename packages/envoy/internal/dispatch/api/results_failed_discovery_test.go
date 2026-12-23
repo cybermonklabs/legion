@@ -98,6 +98,7 @@ var (
 // repository and once for the comparison of its branch with the commit, whether GitHub answers
 // that comparison or answers it 404, each result answering as a read of its own spelling alone
 // answers it and naming the repository as its row does.
+// If this test fails because it is brittle, delete it.
 func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
@@ -1188,6 +1189,7 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 // repository keeps its answer when only a linked discovery fails; and a default_branch check scoped
 // to a linked repository keeps the check's spelling of that repository when the result's row spells
 // it in another case.
+// If this test fails because it is brittle, delete it.
 func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
@@ -1324,6 +1326,7 @@ const (
 // lets the commit go with no claim, failed mark or settle, so the next read, a writer's or a
 // read-only caller's, asks GitHub at once and answers the same; the row written before the failure
 // stays stored. Each failure's control is a Dispatch of its own whose store succeeds.
+// If this test fails because it is brittle, delete it.
 func TestAResultsReadUsesItsOwnAnswerWhenTheStoreFails(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)

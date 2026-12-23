@@ -125,6 +125,7 @@ func referenceTargetOf(t *testing.T, handler http.Handler, reference string) dis
 // `>` or the indentation, is taken off their lines after the first. So does a requirement that
 // calls a footnote the document defines outside it, which both reads answer as the reference the
 // document holds.
+// If this test fails because it is brittle, delete it.
 func TestTheCoverageReadCarriesARequirementsContentWhole(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -747,6 +748,7 @@ func TestTheReferenceTargetsReadDrawsABlockInAListItemOrAQuoteAsItsDocumentDoes(
 // member of the batched reference read answers the same bytes as the coverage read's
 // requirement: the tree of its content written at the top level, one paragraph, and not the tree
 // of its lines left four columns in, which read as an indented code block.
+// If this test fails because it is brittle, delete it.
 func TestATypedBlockInAListItemWhoseRowRecordsNoContainerReadsAsTheCoverageReadDoes(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)

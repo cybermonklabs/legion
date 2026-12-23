@@ -219,6 +219,7 @@ func TestBodyWritesStoreLineFeeds(t *testing.T) {
 // finding added to a lens, a risk's heading and a constraint's standard and measurement; and a
 // question's words. Each is written through /api/v1, and through /api/v2 where both serve it, whose
 // routes hand the text to one handler body.
+// If this test fails because it is brittle, delete it.
 func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)

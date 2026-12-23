@@ -39,6 +39,7 @@ func TestAResultAtASHA256CommitIsRecordedAndRead(t *testing.T) {
 
 // TestEachCommitRouteRefusesEveryOtherLength: a commit of 39, 41, 63 or 65 hex digits, or 64 with
 // an upper-case digit, is refused where a commit is named, as before.
+// If this test fails because it is brittle, delete it.
 func TestEachCommitRouteRefusesEveryOtherLength(t *testing.T) {
 	t.Parallel()
 	rig := newHeadRuleRig(t)

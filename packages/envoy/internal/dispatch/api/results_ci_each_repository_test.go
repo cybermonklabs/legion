@@ -375,6 +375,7 @@ func TestACheckNamingItsRepositoryStandsOnThatRepositorysHeadAlone(t *testing.T)
 // TestACheckNamingItsRepositoryReadsNoOnAFailThere: c1 names acme/widgets, and go-checks failed at
 // the head of #70 of acme/widgets, while #9 of acme/infra is open with no run of that name. c1
 // reads no, and its one subject, #70's head, reads no for fail.
+// If this test fails because it is brittle, delete it.
 func TestACheckNamingItsRepositoryReadsNoOnAFailThere(t *testing.T) {
 	t.Parallel()
 	rig := newCIRepositoryRigOf(t, "acme/widgets")

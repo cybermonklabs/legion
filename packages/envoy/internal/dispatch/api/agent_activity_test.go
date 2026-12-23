@@ -82,6 +82,7 @@ func agentActivityRows(t *testing.T, database *store.Store, statement string) []
 // The lateral read answers exactly what main's grouped read answered: the newest event of each
 // session, no row for a session whose only events carry another actor kind, and no row for a
 // session the events table has never heard of.
+// If this test fails because it is brittle, delete it.
 func TestTheAgentsLastActivityAnswersWhatMainsStatementDid(t *testing.T) {
 	t.Parallel()
 	database := newAgentActivityFixture(t)
@@ -101,6 +102,7 @@ func TestTheAgentsLastActivityAnswersWhatMainsStatementDid(t *testing.T) {
 // every event of every listed session through it. The lateral is what holds the read to one
 // row a session, and the plan says so in the loops and the rows of the one node that reads
 // events.
+// If this test fails because it is brittle, delete it.
 func TestTheAgentsLastActivityReadsEventsThroughTheSessionActorIndex(t *testing.T) {
 	t.Parallel()
 	database := newAgentActivityFixture(t)

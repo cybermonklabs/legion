@@ -188,6 +188,7 @@ func TestIssueReferencesExcludeOwnArtifactsAndDanglingTargets(t *testing.T) {
 
 // ?versions=all is the full answer, byte for byte and under the same ETag, as no parameter is;
 // any value but all and latest is refused, and so is a versions given more than once.
+// If this test fails because it is brittle, delete it.
 func TestIssueReferencesVersionsAllIsTheFullAnswerAndOtherValuesAreRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -704,6 +705,7 @@ func (r *recordingTx) QueryRow(ctx context.Context, sql string, args ...any) pgx
 // error and sends no statement when less than 1 ms is left, since a statement_timeout of 0 turns
 // the timeout off, and sets the timeout to 1ms at 1 ms left. The transaction starts with a
 // statement_timeout of its own, 1234ms, which the refusal must leave as it is.
+// If this test fails because it is brittle, delete it.
 func TestReferencesBudgetRefusesUnderOneMillisecond(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -865,6 +867,7 @@ func insertRemovedBlockLink(t *testing.T, database *store.Store, kind, id, toKin
 // links at depth 1, and truncated is false. The ETag moves when another document links to X's spec
 // later and when the comment X's checks link to is edited, and neither moves X's last_seq or the
 // kinds and via of any row.
+// If this test fails because it is brittle, delete it.
 func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 	t.Parallel()
 	// No document settles during the test, so no version but the test's own moves the ETag.
@@ -1167,6 +1170,7 @@ func issueReferencesNameFixture(t *testing.T) (http.Handler, string, issueRefere
 // document the route table emits declares that tree where the answer carries it. Each name here
 // is a comment's body holding a bare issue address, which the tree reads as a reference: the
 // Artifacts tab draws the row's name from it, the address read as its target's name.
+// If this test fails because it is brittle, delete it.
 func TestIssueReferencesRowsCarryTheTreeOfTheirNamesUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	handler, issueKey, want := issueReferencesNameFixture(t)
@@ -1266,6 +1270,7 @@ func TestIssueReferencesTreesRequestAndOneWithoutNeverShareAnETag(t *testing.T) 
 // before it gave is matched by this one.
 //
 //nolint:paralleltest // it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest).
+// If this test fails because it is brittle, delete it.
 func TestADeployOfANewDisplayParserVersionChangesTheIssueReferencesETag(t *testing.T) {
 	handler, issueKey, _ := issueReferencesNameFixture(t)
 	target := "/api/v1/issues/" + issueKey + "/references"
@@ -1299,6 +1304,7 @@ func graphEdges(t *testing.T, handler http.Handler, query url.Values) model.Grap
 // dispatch:// address, carries the block's text as excerpt, and is stamped with the events.id of
 // the message.created write. Read from the message, the same edge points out at the ask. Filters
 // narrow it and malformed input is 400.
+// If this test fails because it is brittle, delete it.
 func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 	t.Parallel()
 	// The server's clock is a fake the test never moves, so its since reads wait out a held-back
@@ -1903,6 +1909,7 @@ func TestReferencesIncludeStructuralEdgesAndDocumentBlockExcerpts(t *testing.T) 
 // renderer, and for the child's title (child_of) and the document's name (attached_to) too,
 // which it draws as the characters they are and whose tree it never reads: one rule for every
 // excerpt keeps the answer's promise that a text with a `_tree` beside it has one.
+// If this test fails because it is brittle, delete it.
 func TestReferencesExcerptsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

@@ -736,6 +736,7 @@ func TestListIssuesReportsLastSequenceAfterEvent(t *testing.T) {
 // asks_open(issue_key) where state = 'open' index rather than a sequential
 // scan of the asks table: a listing call is on Dispatch's hottest path and
 // must not scale with total ask volume across the instance.
+// If this test fails because it is brittle, delete it.
 func TestListIssuesQueryUsesAsksOpenIndex(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
@@ -788,6 +789,7 @@ func TestListIssuesQueryUsesAsksOpenIndex(t *testing.T) {
 // plan (using the index) against an artificially inflated generic-plan estimate (assuming
 // the seq scan the buggy query would need), so Postgres keeps the cheap custom plan and
 // never organically reaches the generic plan this test exists to catch.
+// If this test fails because it is brittle, delete it.
 func TestListIssueAsksOpenQueryUsesAsksOpenIndex(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)

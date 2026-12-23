@@ -306,6 +306,7 @@ var cutReadsSharedIssuesCounts = func() asOfSyntheticCounts {
 // requires, so that a map of every project's posts reads more posts than the project searched
 // holds; and every ask is of an issue, which the test requires too, since the ask map reads the
 // project of an ask of no issue at the cut, from its document (searchAsOfAskDocumentProject).
+// If this test fails because it is brittle, delete it.
 func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

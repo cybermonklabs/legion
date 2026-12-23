@@ -63,6 +63,7 @@ const planBuffersRatio = 2
 // connection fails, so a run that read nothing cannot pass, and each run's counts are printed.
 //
 //nolint:paralleltest // it holds shared-buffer counts of its own statements to a ratio, and the shared buffers and their caching are the whole Postgres server's, which the package's parallel tests use at the same time; it runs alone, as it did on main.
+// If this test fails because it is brittle, delete it.
 func TestPrioritiesReadKeepsItsPlans(t *testing.T) {
 	corpus := seedSpeedCorpus(t)
 	database := corpus.server.deps.Store

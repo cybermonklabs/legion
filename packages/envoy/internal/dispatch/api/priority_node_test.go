@@ -202,6 +202,7 @@ func TestPriorityNode(t *testing.T) {
 // written, the listing leaves it out and a relation to it is refused, so a rename or a second
 // delete answered as a success writes history nobody can see and tells the caller a deleted
 // priority was changed.
+// If this test fails because it is brittle, delete it.
 func TestPriorityGoneTakesNoWrite(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

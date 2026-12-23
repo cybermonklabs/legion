@@ -60,6 +60,7 @@ func TestPlanReviewApprovesAPlanVersionAndNoPersonIsAsked(t *testing.T) {
 // the artifact.approved it emits both record kind plan_review, so the document's chip still reads
 // "Approved by plan review" and the agent that restored the text is never recorded as a person
 // approving a plan.
+// If this test fails because it is brittle, delete it.
 func TestARestoredPlanVersionCarriesThePlanReviewsOwnKind(t *testing.T) {
 	t.Parallel()
 	handler := approvalCarryHandler(t)

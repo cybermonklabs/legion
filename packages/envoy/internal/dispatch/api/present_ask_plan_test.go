@@ -25,6 +25,7 @@ const askPayloadIndex = "events_ask_payload_id"
 // must use the ask-ID-keyed payload index for its opening ID, edits, and answer history.
 // The control adds the same index with only the type predicate: at least one of the same
 // statements must take it, so a fixture too small to prefer it cannot pass the test.
+// If this test fails because it is brittle, delete it.
 func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

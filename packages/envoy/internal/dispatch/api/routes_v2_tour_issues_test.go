@@ -401,6 +401,7 @@ func (tour *routeTour) subscribeToIssue(t *testing.T, key string) string {
 // TestAProjectsIssuesAreTheIssuesItsProjectFilterLists holds R1.3: GET
 // /api/v2/projects/{key}/issues and GET /api/v2/issues?project={key} answer the same rows for the
 // same filters, the project's own and none of another's.
+// If this test fails because it is brittle, delete it.
 func TestAProjectsIssuesAreTheIssuesItsProjectFilterLists(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -581,6 +582,7 @@ func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 // answers the line POST /api/v1/issues/{key}/results/dry-run answers for the same body, the line
 // the /api/v2 record then answers, and records nothing, no result and no event. The line leaves
 // out the issue's own key, a key of a project this Dispatch holds, under both versions.
+// If this test fails because it is brittle, delete it.
 func TestAResultsDryRunAnswersOneLineUnderBothVersions(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)

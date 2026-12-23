@@ -196,6 +196,7 @@ func TestSearchCoverageWithNoEmbedderNamesNoIdentity(t *testing.T) {
 
 // Coverage admits an agent bearer token and a browser session cookie when each can read every
 // project, and refuses a request with no credential.
+// If this test fails because it is brittle, delete it.
 func TestSearchCoverageAuthentication(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

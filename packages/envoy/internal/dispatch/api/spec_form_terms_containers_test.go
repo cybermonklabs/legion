@@ -176,6 +176,7 @@ func TestAHeadingThatAPersonReadsAsTermsIsTheListOfTermsOnTheRoute(t *testing.T)
 // definition (Kind definition) where its part is Terms, and a term line that is no definition
 // (Kind term_line) elsewhere: either way the request is refused, and each row names which. Each
 // row goes through the approval request route, and only the findings that name lease are compared.
+// If this test fails because it is brittle, delete it.
 func TestASecondDefinitionFollowsThePartOfItsContainer(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -292,6 +293,7 @@ func olderUnreadLine(document string, version int, issue string) string {
 // it, A's definition governs again. The root's terms.md is no way out, since a definition of lease
 // there is a second definition too. The control of each row: before the first version is made
 // unreadable, A keeps lease.
+// If this test fails because it is brittle, delete it.
 func TestAnUnreadableOlderApprovedVersionOnlyOrdersTheList(t *testing.T) {
 	t.Parallel()
 	const second, third = "The hold of one session on one work unit.", "The hold that one session keeps on one work unit."
@@ -432,6 +434,7 @@ func namesUnread(unread []specFormUnread, artifactID string, version int, line s
 // the version that a request names stands in for the approved one, so the request of that
 // document with a definition opens. The control: the read of another document names that version
 // too.
+// If this test fails because it is brittle, delete it.
 func TestEachAnswerThatGivesTheListNamesEachApprovedVersionThatDispatchCannotRead(t *testing.T) {
 	t.Parallel()
 	fault := formFaults[0]

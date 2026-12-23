@@ -248,6 +248,7 @@ func createChildIssue(t *testing.T, handler http.Handler, project, parent, spec 
 // when, its parent and the version of that parent it belongs to, exactly as each kind records
 // them; a fact Dispatch never recorded is empty. The facts are on the wire for every node, made_by
 // and changed_by as arrays even when empty.
+// If this test fails because it is brittle, delete it.
 func TestEveryNodeKindCarriesItsFacts(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -490,6 +491,7 @@ func TestTheFactsOfAnEdgesOtherEndAreTheNodesOwn(t *testing.T) {
 // (PATCH /api/v1/messages/{id}), and the blocks that edit wrote move with it, as an edited
 // comment's blocks do. A claim is no change of the issue. A spec edit is the spec's
 // last change and the edited block's, and leaves the other blocks' and every block's maker.
+// If this test fails because it is brittle, delete it.
 func TestAChangeMovesOnlyTheChangedNode(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)

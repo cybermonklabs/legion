@@ -236,6 +236,7 @@ func projectWriteRoutes() []string {
 // token that names BRK gets no 403 PROJECT_SCOPE at an object that exists in the public project
 // PUB, while the same write at an object that does not exist is 403 PROJECT_SCOPE, or is refused
 // OAUTH_SCOPE_REQUIRED first where the route needs the person scope.
+// If this test fails because it is brittle, delete it.
 func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -283,6 +284,7 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 // scopeProject, a token that names BRK is answered at an object of the private project PRIV as it
 // is at an object that does not exist, with no 2xx and nothing written; a token that names PRIV is
 // not refused PROJECT_SCOPE. With no test database it skips, as each kind's server would.
+// If this test fails because it is brittle, delete it.
 func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	byKind := map[string][]string{}

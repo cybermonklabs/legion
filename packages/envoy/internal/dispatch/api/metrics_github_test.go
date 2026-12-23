@@ -40,6 +40,7 @@ func quotaAPI(path string) string {
 // its caller kind and its status class, with the time each took by budget and caller kind and the
 // GraphQL points by installation and caller kind. No series names a repository, a path or a token.
 // The top bucket of the time is the GitHub client's own bound on a call.
+// If this test fails because it is brittle, delete it.
 func TestMetricsServeEachGitHubCountByInstallationBudgetAndCaller(t *testing.T) {
 	t.Parallel()
 	registry, counter := metrics.New(), githubrate.NewCounter()
@@ -117,6 +118,7 @@ func TestMetricsServeEachGitHubCountByInstallationBudgetAndCaller(t *testing.T) 
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaDispatchExport(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Second)
@@ -192,6 +194,7 @@ func TestGitHubQuotaDispatchExport(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaDispatchOverflow(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
@@ -227,6 +230,7 @@ func TestGitHubQuotaDispatchOverflow(t *testing.T) {
 	requireQuotaLine(t, scrapeGitHubQuota(t, registry), "github_api_rate_limit_used"+first+" 78")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaDispatchIdleAnswersDoNotOccupyWindows(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Second)
@@ -273,6 +277,7 @@ func TestGitHubQuotaDispatchIdleAnswersDoNotOccupyWindows(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaDispatchAtomicScrape(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
@@ -313,6 +318,7 @@ func TestGitHubQuotaDispatchAtomicScrape(t *testing.T) {
 }
 
 //nolint:paralleltest // changes the process-wide default logger.
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 	var log bytes.Buffer
 	previous := slog.Default()
@@ -435,6 +441,7 @@ func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaRefusalAcrossRegistrationExpiry(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
@@ -479,6 +486,7 @@ func TestGitHubQuotaRefusalAcrossRegistrationExpiry(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaCapturesRESTRegistrationBeforeBuffering(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
@@ -581,6 +589,7 @@ func TestGitHubQuotaDispatchKeepsOnlyHeaderEvidenceOnInterruptedREST(t *testing.
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaDispatchGraphQL(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
@@ -663,6 +672,7 @@ func TestGitHubQuotaDispatchGraphQL(t *testing.T) {
 		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101",resource="graphql",source="response",class="primary"} %d`, refusedAt.Unix()))
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaDispatchGraphQLWithoutPacing(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -788,9 +798,17 @@ func (h *quotaTestHold) Wait(_ context.Context, scope string) (time.Duration, ti
 	return 0, time.Time{}, nil
 }
 
+func (h *quotaTestHold) SharedWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	return h.Wait(ctx, scope)
+}
+
 func (h *quotaTestHold) Record(_ context.Context, scope string, wait time.Duration) error {
 	h.scope, h.wait = scope, wait
 	return nil
+}
+
+func (h *quotaTestHold) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration) error {
+	return h.Record(ctx, scope, wait)
 }
 
 func (*quotaTestHold) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {

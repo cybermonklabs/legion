@@ -190,6 +190,7 @@ func answeredAsAReference(t *testing.T, what string, response *httptest.Response
 //   - the words a result's pull-request line drops as this Dispatch's own (lineWordsFor).
 //
 // rebuild-refs is cmd/dispatch's TestRebuildRefsReadsTheServedAndFormerOrigins.
+// If this test fails because it is brittle, delete it.
 func TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

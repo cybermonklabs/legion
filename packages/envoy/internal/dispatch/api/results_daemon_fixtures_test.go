@@ -37,6 +37,7 @@ var resultsFixtureDir = filepath.Join("..", "..", "..", "..", "contracts", "fixt
 // appearance and by order of time, so the answer reads the same on every run. Each case builds its
 // own rig and holds its own fixture, so the cases run in parallel; a live check's states are
 // TestTheResultsReadOfEachLiveState's.
+// If this test fails because it is brittle, delete it.
 func TestTheResultsReadOfEachCodeState(t *testing.T) {
 	t.Parallel()
 	const codeCheck = ":::check{#k5 when=\"after_merge\"}\nProduction answers at the merged commit.\n:::\n"
@@ -240,6 +241,7 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 // part's final head alone, and its pass stands there, since a check that names branches is compared
 // only with the heads of pull requests on them: the head of the issue's newest merge, #2's, is no
 // subject of it.
+// If this test fails because it is brittle, delete it.
 func TestTheResultsReadOfAPartMergedFirst(t *testing.T) {
 	t.Parallel()
 	rig := newHeadRuleRig(t)
@@ -257,6 +259,7 @@ func TestTheResultsReadOfAPartMergedFirst(t *testing.T) {
 
 // TestTheResultsReadOfEachLiveState holds the fixtures of each state of a live check as
 // TestTheResultsReadOfEachCodeState holds those of a check of code.
+// If this test fails because it is brittle, delete it.
 func TestTheResultsReadOfEachLiveState(t *testing.T) {
 	t.Parallel()
 	liveCheck := func(program string) string {

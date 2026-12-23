@@ -193,6 +193,7 @@ func (r mergedOrderRig) read(t *testing.T) map[string]mergedOrderCheck {
 // ones stored with no time of merge, #70 and #71. GitHub says #71 merged first and #70 after it.
 // k1's one subject is #70's final head, the head of the pull request that merged last, and not
 // #71's, whose number is the higher.
+// If this test fails because it is brittle, delete it.
 func TestTheNewestMergedSubjectIsTheLastToMerge(t *testing.T) {
 	t.Parallel()
 	rig := newMergedOrderRig(t, false)
@@ -330,6 +331,7 @@ func TestTwoMergesWithNoTimeAreReadInTheOrderTheyMerged(t *testing.T) {
 // TestAFilledMergeAndAnUnfilledOneAreReadInTheOrderTheyMerged: #6's row holds the time it merged,
 // and #5's, which merged after it, holds none. The read learns #5's, so the merge on main is #5's,
 // and not #6's, which a row with no time ordered last would make it.
+// If this test fails because it is brittle, delete it.
 func TestAFilledMergeAndAnUnfilledOneAreReadInTheOrderTheyMerged(t *testing.T) {
 	t.Parallel()
 	rig, issue := newMergeOrderBranchRig(t)

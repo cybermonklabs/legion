@@ -115,6 +115,7 @@ func TestACutReadsAVersionsBlockIDsInWorkLinearInItsSize(t *testing.T) {
 // once changes the work of that answer and not the answer. Each case is a text and the ids looked
 // up in it, among them an id that only begins the text after a `#`, an `id="` whose value ends at
 // the `"` of the next `id="`, and ids written `id="…"` because they hold a space, a `"` or an `&`.
+// If this test fails because it is brittle, delete it.
 func TestAWrittenIDIsFoundWhereASearchOfTheTextFindsIt(t *testing.T) {
 	t.Parallel()
 	ids := []string{"r1", "r", "r12", "q:1", "décision", "a b", `x"y`, "a&b", "aid=", "b c", "c", "", "zz"}

@@ -151,6 +151,7 @@ func newCountWorld(t *testing.T) *store.Store {
 // form over the fused hits while its GIN index is missing, where no count statement runs. The
 // control binds a count one more than the count statement's and must see the page statement's
 // answer change.
+// If this test fails because it is brittle, delete it.
 func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 	t.Parallel()
 	database := newCountWorld(t)
@@ -395,6 +396,7 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 // Postgres refuses a write in it (SQLSTATE 25006). A search at a cut is read only as the store
 // opens every transaction at a cut. The control is a transaction the pool opens with no options,
 // which the same reads must see as READ COMMITTED and writable.
+// If this test fails because it is brittle, delete it.
 func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})

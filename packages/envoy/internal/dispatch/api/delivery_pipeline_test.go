@@ -347,6 +347,7 @@ func TestGetDeliveryPipelineComputesTheFixture(t *testing.T) {
 
 // TestGetDeliveryPipelineAnswersEmptyListsAsArrays: with no run stored, the lists are [] and the
 // optional cards null, never omitted.
+// If this test fails because it is brittle, delete it.
 func TestGetDeliveryPipelineAnswersEmptyListsAsArrays(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

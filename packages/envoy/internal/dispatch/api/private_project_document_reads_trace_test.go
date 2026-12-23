@@ -18,6 +18,7 @@ import (
 // by-id text read answers 404 ARTIFACT_TEXT_NOT_FOUND in a removed document's words, never the
 // ARTIFACT_NOT_FOUND on which a page of the release before deletes its saved edits, and GET
 // /api/v1/artifacts/{id} keeps its own ARTIFACT_NOT_FOUND.
+// If this test fails because it is brittle, delete it.
 func TestAHiddenDocumentWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	s := &server{}

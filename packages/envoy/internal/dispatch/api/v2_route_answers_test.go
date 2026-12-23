@@ -66,6 +66,7 @@ func TestTheCredentialStateAnswersItsOwnRecordAlone(t *testing.T) {
 // sending the state again is refused 403 OAUTH_SCOPE_REQUIRED naming approve at the state's rule,
 // before the compare reads the record, and nothing is relayed or looked up, as /api/v1 refuses
 // that token its approve.
+// If this test fails because it is brittle, delete it.
 func TestTheCredentialStateNoOpAdmitsWhomTheBrokerLetsDecide(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -235,6 +236,7 @@ func TestAV2PriorityListCarriesEachDescriptionsTree(t *testing.T) {
 // of one phase and a handoff of another, the list with include=body carries on every row the
 // field_trees of that handoff's /api/v1 read, and the phase's latest answers version 2 alone, with
 // version 2's trees.
+// If this test fails because it is brittle, delete it.
 func TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)

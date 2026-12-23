@@ -40,6 +40,7 @@ func keyedSessionRequest(t *testing.T, handler http.Handler, method, target stri
 // hands back for an attempt the session already answered (200, a message's marked duplicate).
 // The comment reply's rows delete the comment the reply answers, whose block text the reply
 // carries (reply_block); every other row deletes the post the answer is.
+// If this test fails because it is brittle, delete it.
 func TestAKeyedRepeatAfterADeleteGivesThePostAsItStandsNow(t *testing.T) {
 	t.Parallel()
 	_, handler, database := browserDocumentService(t)

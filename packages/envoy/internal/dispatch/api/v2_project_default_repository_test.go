@@ -55,6 +55,7 @@ func patchedDefaultRepository(t *testing.T, what string, response *httptest.Resp
 // in another spelling, changes nothing and appends no event, and a change appends one
 // project.updated. null clears it, and a second null appends nothing. A patch that names other
 // members and not default_repository leaves it as it stands.
+// If this test fails because it is brittle, delete it.
 func TestV2PatchSetsAndClearsAProjectsDefaultRepository(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

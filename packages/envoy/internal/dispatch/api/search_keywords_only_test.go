@@ -59,6 +59,7 @@ func TestSearchKeywordsOnlyMakesNoEmbeddingCall(t *testing.T) {
 
 // TestSearchKeywordsOnlyFalseSearchesByMeaning holds the other accepted value to what it says:
 // keywords_only=false is the request a caller makes when it wants everything, and it embeds.
+// If this test fails because it is brittle, delete it.
 func TestSearchKeywordsOnlyFalseSearchesByMeaning(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."

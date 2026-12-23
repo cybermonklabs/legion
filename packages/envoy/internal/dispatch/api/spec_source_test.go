@@ -94,6 +94,7 @@ func specSourceFake(repos ...string) *fakeGitHubApp {
 // appends settings.spec_source.updated naming the source and its writer. A blank branch, a project
 // that does not exist and the removal of a repository that is no source are refused, and none of
 // them writes a row or an event.
+// If this test fails because it is brittle, delete it.
 func TestAProjectNamesItsSpecSources(t *testing.T) {
 	t.Parallel()
 	handler, database := newArchitectureSourceServer(t, specSourceFake("acme/app", "acme/lib", "acme/web"))

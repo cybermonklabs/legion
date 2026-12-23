@@ -39,6 +39,7 @@ import (
 // Each row starts from fresh stacks of its own, on a clock, a caller and stand-in GitHubs of its
 // own, and makes, itself, every step its state names, so no row reads what another row left and the
 // rows run beside each other, as row 20's five states do.
+// If this test fails because it is brittle, delete it.
 func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
@@ -819,6 +820,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 // the stored rows for the rest of its request (plan D30). A read-only read that learned nothing
 // would read the stored rows alone, as the writer's does, and would prove nothing about those two
 // reads.
+// If this test fails because it is brittle, delete it.
 func TestAReadOnlyResultsReadOfALinkedRepositoryAnswersAsAWriter(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)

@@ -751,6 +751,7 @@ func TestDismissedPagesFromItsCursor(t *testing.T) {
 // crossing is made rather than waited for, exactly as TestInboxReadRacingAnotherMarkAll makes it:
 // the two dismisses run on servers whose plans are forced apart (markAllOnPlan), so they reach the
 // caller's rows in two orders, and both queue behind a row the test holds (raceBehindGate).
+// If this test fails because it is brittle, delete it.
 func TestDismissRacingAnotherDismissAndAMarkAll(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})

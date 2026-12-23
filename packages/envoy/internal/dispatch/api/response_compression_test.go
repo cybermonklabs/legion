@@ -104,6 +104,7 @@ func writeAs(tb testing.TB, handler http.Handler, method, target string, body an
 // An answer is gzipped when the request says the caller takes gzip, and the bytes it decodes to
 // are exactly the bytes the same request is answered without the header. Nothing else about the
 // answer changes: same status, same headers but Content-Encoding.
+// If this test fails because it is brittle, delete it.
 func TestAnAnswerIsGzippedForACallerThatTakesGzip(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -304,6 +305,7 @@ func TestAcceptsEncodingReadsEachCoding(t *testing.T) {
 
 // An answer too small to be worth a compressor - a refusal, a 404, the small writes a page makes
 // while a person types - goes out as it is however the caller asks.
+// If this test fails because it is brittle, delete it.
 func TestAnAnswerUnderTheThresholdIsNotCompressed(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

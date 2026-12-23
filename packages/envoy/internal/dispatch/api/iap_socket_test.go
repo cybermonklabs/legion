@@ -509,6 +509,7 @@ const poolMarkSocketPath = "/ws/doc/1d1d1d1d-0000-4000-8000-000000000001"
 //
 // Control: the check's context built with poolguard.WithTransactionTracking, which keeps the
 // request's mark, answers poolguard.ErrNestedAcquire, and the row fails.
+// If this test fails because it is brittle, delete it.
 func TestASocketHeartbeatTakesAPoolMarkOfItsOwn(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())

@@ -449,6 +449,7 @@ func TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing(t *testing.T) {
 // read (R3.1). The faults are a read that leaves out a task's needs or its planned steps, which
 // answers a and b otherwise than /api/v1 does, and a /api/v1 answer that links GET
 // /api/v2/issues/{key}/steps, whose items are runs.
+// If this test fails because it is brittle, delete it.
 func TestV2StepTasksMatchV1AndPage(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)

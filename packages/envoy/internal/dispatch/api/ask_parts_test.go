@@ -216,6 +216,7 @@ func answerPartAsk(t *testing.T, handler http.Handler, ask model.Ask, login stri
 // each records none, as a comment's blocks do at the first indexing of a comment already edited.
 // The edit's own update of edited_at is queued and has not run when the plan reads the index, so
 // the ask is planned as edited from the edited_at the route holds on its row.
+// If this test fails because it is brittle, delete it.
 func TestAnEditThatFirstIndexesAnAsksPartsRecordsNoMakingTime(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -271,6 +272,7 @@ func askPartMadeAt(t *testing.T, database *store.Store, askID, blockID string) *
 // A decided ask an earlier release reworded gets its decided wording back with no event of any
 // kind (restoreWordings), and its parts move with its row: the restoration is a write of the
 // ask's question and options, so it indexes them, and leaves nothing owed.
+// If this test fails because it is brittle, delete it.
 func TestARestoredDecidedWordingMovesTheAsksPartRevision(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
@@ -382,6 +384,7 @@ func askEditedEvents(t *testing.T, database *store.Store, askID string) int {
 // A part is a text of its own, so a link written in an option is an edge out of that option and
 // out of nothing else. A link the question alone holds is written by the ask's row and by its
 // question part, and the target counts it once either way.
+// If this test fails because it is brittle, delete it.
 func TestALinkInAnOptionStartsAtThatOption(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

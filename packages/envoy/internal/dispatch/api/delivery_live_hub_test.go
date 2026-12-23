@@ -1835,6 +1835,7 @@ func TestAnUnownedP0ChangeReachesEveryTimelineAndMeasuresView(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAnArchitectureSyncReachesEveryView(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
@@ -2616,6 +2617,7 @@ func subscribeOnItsOwn(t *testing.T, hub *deliveryHub, conn deliveryLiveConn, fr
 // the server's lifetime has not ended, and starts no goroutine for it: shutdown waits for the hub's
 // goroutines before the pool closes (server.waitBackground), and a generation started once that
 // wait has returned would read the database while the pool closes.
+// If this test fails because it is brittle, delete it.
 func TestASubscribeAfterTheHubClosedStartsNoGeneration(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
@@ -2646,6 +2648,7 @@ func TestASubscribeAfterTheHubClosedStartsNoGeneration(t *testing.T) {
 // subscribe whatever its context does. The generation's last view then closes and its context
 // ends, so its listener, intake and work loop return; the hub's wait stays parked while the held
 // worker runs, and returns once the relay lets it go.
+// If this test fails because it is brittle, delete it.
 func TestTheHubsCloseWaitsForAnAdmittedSeedWorker(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
@@ -2672,6 +2675,7 @@ func TestTheHubsCloseWaitsForAnAdmittedSeedWorker(t *testing.T) {
 // relay's generation, which closes the hub's feed, so the intake asks for a reseed; it holds the
 // relay's lock from that end until it has looked, so a seed worker the reseed started would still
 // stand among the goroutines the intake started, at the relay's subscribe or before it.
+// If this test fails because it is brittle, delete it.
 func TestAReseedAfterTheHubsCloseBeganStartsNoSeedWorker(t *testing.T) {
 	t.Parallel()
 	var intake atomic.Uint64

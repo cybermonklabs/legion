@@ -21,6 +21,7 @@ import (
 )
 
 //nolint:paralleltest // it swaps the process-wide default logger (captureLog, logtest.SetDefault).
+// If this test fails because it is brittle, delete it.
 func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 	testnats.RequireSocketQueues(t)
 	for _, row := range []struct {

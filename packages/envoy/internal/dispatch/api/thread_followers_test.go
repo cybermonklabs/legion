@@ -213,6 +213,7 @@ func TestThreadFollowChangesAppendOneEventEach(t *testing.T) {
 // A session credential leaves or joins a thread for itself alone; a person may move any session,
 // and the write is the person's. An ask's thread is the ask's to follow, so its comments refuse the
 // route, naming the ask.
+// If this test fails because it is brittle, delete it.
 func TestTheThreadFollowRouteActsOnTheCallersOwnSessionAndRefusesAnAsksThread(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)

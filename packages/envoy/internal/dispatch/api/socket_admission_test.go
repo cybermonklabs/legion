@@ -117,6 +117,7 @@ const (
 // rule, whose caller the sight gate behind it reads to refuse a restricted member at the upgrade,
 // and what that caller sees once, since the check behind the gate reads the viewer the gate
 // carried (documentSocketViewer, roomReadBy, viewerAt).
+// If this test fails because it is brittle, delete it.
 func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

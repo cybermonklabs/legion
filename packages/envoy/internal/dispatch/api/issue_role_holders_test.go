@@ -634,7 +634,7 @@ func TestAClosedIssueTakesItsRoleHolders(t *testing.T) {
 	requireHeldRole(t, database, issue, "ses-a", "tester")
 }
 
-// A role the deployment defines holds a role of an issue as Legion's six do (legionclaim.IsRole):
+// A role the issue's plan defines holds a role of an issue as Legion's six do (legionclaim.IsRole):
 // a set naming checker and linter beside the tester is stored whole, and the read the results route
 // makes finds the checker's session. A role is a name of the role grammar, so one of 32 characters
 // is taken too. The set reads back with Legion's six in the order of the default steps, then
@@ -845,7 +845,7 @@ func TestASessionThatIsNoSessionIDIsRefused(t *testing.T) {
 
 // The table's own check on role holds the role grammar the route takes (legionclaim.IsRole), so a
 // row the route writes is never refused by the table, a 500, and a row written past the route is
-// held to the same rule: a role the deployment defines and a name of 32 characters are stored, and
+// held to the same rule: a role the issue's plan defines and a name of 32 characters are stored, and
 // the controller, a name with a capital and a name of 33 characters are refused by the check.
 func TestTheRoleHoldersTableChecksTheRoleGrammar(t *testing.T) {
 	t.Parallel()

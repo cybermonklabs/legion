@@ -40,6 +40,7 @@ func useReadersFirstSchema(t *testing.T) {
 // under that manifest.
 //
 //nolint:paralleltest // it installs the readers-first manifest for the whole process (useReadersFirstSchema), which every test beside it would read and write by.
+// If this test fails because it is brittle, delete it.
 func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
 	useReadersFirstSchema(t)
 	handler, database, documents := settlingCarryDocuments(t, pastTheRun)

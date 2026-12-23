@@ -162,6 +162,7 @@ func TestByIdTextOfAMissingDocumentAnswersTextNotFound(t *testing.T) {
 // getArtifactTextByID applies; the read by owner and slug maps no error, and its 404
 // ARTIFACT_NOT_FOUND is TestByIdTextOfAMissingDocumentAnswersTextNotFound's). An error that is no
 // missing row stays what it was.
+// If this test fails because it is brittle, delete it.
 func TestAByIdTextReadWhoseDocumentGoesMidReadAnswersTextNotFound(t *testing.T) {
 	t.Parallel()
 	gone := fmt.Errorf("read the document's count of deletes: %w", pgx.ErrNoRows)

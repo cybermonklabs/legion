@@ -1065,6 +1065,7 @@ func TestTheReferenceReadsMarkADeletedDocument(t *testing.T) {
 // TestAReadAtACutGivesTheDocumentAsItStood: a read at a cut before a document is marked deleted
 // answers the document live and lists it, and one at a cut after the mark answers 410
 // ARTIFACT_DELETED naming who deleted it and leaves it out, each decided on the mark as of the cut.
+// If this test fails because it is brittle, delete it.
 func TestAReadAtACutGivesTheDocumentAsItStood(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})

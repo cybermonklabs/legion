@@ -38,6 +38,7 @@ import (
 // The answerer's full search is a question's (goingSearch), asked by alice with Go's client, and
 // its keyword-only search is runSearch's under the origin of an answer run whose question names no
 // caller and was sent with Python's client: either is kept by its source alone.
+// If this test fails because it is brittle, delete it.
 func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T) {
 	t.Parallel()
 	const question = "when is the lighthouse lit?"

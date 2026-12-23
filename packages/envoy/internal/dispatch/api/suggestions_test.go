@@ -374,6 +374,7 @@ const spentRelatedAllowance = -time.Nanosecond
 // result. Both cases file the same ask over the same corpus with the same write-advice query
 // failing and differ only in the allowance the check runs under (server.relatedAllowance), so
 // each case's outcome is its own choice rather than its machine's speed.
+// If this test fails because it is brittle, delete it.
 func TestCreateAskOnIssueKeepsSuggestionsWhenWriteAdviceFails(t *testing.T) {
 	t.Parallel()
 	// fileAsk seeds the corpus — an ask with an answer on the same question, plus a separate

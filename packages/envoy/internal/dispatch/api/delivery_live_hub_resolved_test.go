@@ -337,6 +337,7 @@ func olderPayload(key, status string, own *int) map[string]any {
 // holds what the event told the hub; the row first writes by direct SQL what the event says, so a
 // recompute that reads later agrees. The rows of a read make one with a merged pull request, which
 // marks the measures view.
+// If this test fails because it is brittle, delete it.
 func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}

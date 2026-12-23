@@ -31,6 +31,7 @@ type projectResponse struct {
 // three steps — the login the call names, the person creating the project, the person its
 // credential acts for — a caller that reaches the end of them is refused, whichever step answers
 // must name somebody who has signed in, and no write clears a stored default.
+// If this test fails because it is brittle, delete it.
 func TestEveryProjectNamesAPerson(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

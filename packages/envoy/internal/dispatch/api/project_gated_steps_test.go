@@ -64,6 +64,7 @@ func projectUpdates(t *testing.T, database *store.Store, project string) int {
 // person reading that row can tell, step by step, which of the root issue's documents is waiting
 // for them. The daemon is not in this test: the route is called with the credential class a
 // daemon holds and the list is read back off the project list.
+// If this test fails because it is brittle, delete it.
 func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

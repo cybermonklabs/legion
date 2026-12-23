@@ -24,6 +24,7 @@ import (
 // names it; where it names none, the refusal tells the agent to split the file or keep it outside
 // Dispatch. A refused upload leaves no artifact, no version and no object in the file store, and
 // a file of exactly 25 MiB is stored.
+// If this test fails because it is brittle, delete it.
 func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 	t.Parallel()
 	const place = "gs://example-results/<ISSUE-KEY>/"

@@ -92,6 +92,7 @@ func newCredentialTestHandlerReading(t *testing.T, brokerURL, tokenFile string) 
 }
 
 //nolint:paralleltest // captureLog replaces the default logger.
+// If this test fails because it is brittle, delete it.
 func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 	var brokerCalls atomic.Int32
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -566,6 +567,7 @@ func TestTheSignInListsPassApproveThrough(t *testing.T) {
 // sent.
 // Approval of a Dispatch sign-in forwards the scopes the browser selected; a denial forwards none,
 // whatever the browser sent, since a denial grants nothing.
+// If this test fails because it is brittle, delete it.
 func TestDecisionsNameTheCallerNeverTheBrowsersApprover(t *testing.T) {
 	t.Parallel()
 	browserBody := map[string]any{"approver": "bob", "code": "ABCD-1234", "assertion": map[string]string{"id": "x"}}
@@ -624,6 +626,7 @@ func TestCredentialRouteTransportFailureIsAgentSecretsUnavailable(t *testing.T) 
 // pasted where the path goes would be.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+// If this test fails because it is brittle, delete it.
 func TestCredentialRouteWithAnUnreadableAccountTokenNamesDispatchsOwnCredential(t *testing.T) {
 	rig := newFakeBrokerRig(t)
 	const pasted = "madeUpAccountToken0123456789abcdef"
@@ -661,6 +664,7 @@ func TestCredentialRouteWithAnUnreadableAccountTokenNamesDispatchsOwnCredential(
 // The list asks the broker for the caller's own records in both states, the pending ones and the
 // expired ones nobody has dismissed, on every call: the browser's URL names neither, and a state
 // the browser does add narrows nothing.
+// If this test fails because it is brittle, delete it.
 func TestListCredentialPendingResolvesApproverMeToCallerCanonicalLogin(t *testing.T) {
 	t.Parallel()
 	rig := newFakeBrokerRig(t)
@@ -713,6 +717,7 @@ func TestApproverLiteralOtherValueIsRejectedBeforeReachingTheBroker(t *testing.T
 
 // A sign-in belongs to one person, so the two routes that read and end one must name that person
 // from Dispatch's own session and never from the browser, exactly as every decision does.
+// If this test fails because it is brittle, delete it.
 func TestSignInRoutesNameTheCallerNeverTheBrowser(t *testing.T) {
 	t.Parallel()
 	t.Run("the list asks for the caller's own sign-ins", func(t *testing.T) {

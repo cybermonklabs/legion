@@ -17,6 +17,7 @@ import (
 // gives neither. Every layer that carries a refusal today carries the zero actor beside it
 // (brokerTokenActor, optionalActor), so no request through the server can tell the error check
 // from its absence, and this reads the decision on the context directly.
+// If this test fails because it is brittle, delete it.
 func TestARefusedCallerIsNeitherReadOnlyNorApproveOnly(t *testing.T) {
 	t.Parallel()
 	readOnly := &model.Credential{ReadOnly: true}

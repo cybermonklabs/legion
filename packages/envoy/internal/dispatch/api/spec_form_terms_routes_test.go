@@ -226,6 +226,7 @@ func TestBeforeTermsMdIsApprovedTheListIsTheApprovedRequests(t *testing.T) {
 // The repair pass judges a withdrawn request against the list too: a request whose spec defines a
 // term of the root's terms.md again is left resolved, with a reason that names the term and the
 // document that defines it.
+// If this test fails because it is brittle, delete it.
 func TestTheRepairPassDoesNotOpenARequestWithASecondDefinition(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixtureFrom(t, 20*time.Millisecond, "ACME-1")
@@ -445,6 +446,7 @@ func TestALineOutsideTermsOfANameThatNothingDefinesIsApprovedAndRefusedAtItsNext
 // Two requests that define one new term wait on the person at one time, and the person approves
 // both at the same moment. At most one approval passes: the second definition is refused, as it is
 // when the two approvals come one after the other (the control).
+// If this test fails because it is brittle, delete it.
 func TestTwoApprovalsAtOneTimeLeaveOneDefinitionOfANewTerm(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -506,6 +508,7 @@ func TestAMoveUnderTheRootLeavesOneDefinitionOfATerm(t *testing.T) {
 // The other two routes of a person's approval take the same turn: an approval from the Inbox and
 // an approval of a named version at one time, each of a request that defines one new term, leave
 // one definition of it. The second is refused, and so the list holds the term once.
+// If this test fails because it is brittle, delete it.
 func TestTwoApprovalsAtOneTimeOnTheInboxAndAVersionLeaveOneDefinition(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -870,6 +873,7 @@ func TestAMoveUnderTheRootChangesNoDefinitionOfTheList(t *testing.T) {
 // The same with two moves: of two issues approved outside the root that define one new term, the
 // one approved later moves in first, and the list holds its definition; then the one approved
 // first moves in. The second move changes no definition that the list holds.
+// If this test fails because it is brittle, delete it.
 func TestTheSecondMoveUnderTheRootChangesNoDefinitionOfTheList(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -893,6 +897,7 @@ func TestTheSecondMoveUnderTheRootChangesNoDefinitionOfTheList(t *testing.T) {
 // term, moves in at the same moment. The list holds the term once. When the person's approval
 // passed, the list holds the definition that the person approved; when it was refused, the
 // definition that moved in first.
+// If this test fails because it is brittle, delete it.
 func TestAnApprovalAndAMoveAtOneTimeLeaveTheApprovedDefinition(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -1042,6 +1047,7 @@ func TestAMoveByABuildThatNamesNoRootChangesNoDefinitionOfTheList(t *testing.T) 
 // (olderBuild), as the release before this one and a rollback to it do. Each case also names the
 // document that the list keeps its term from, by the order the decision gives: a definition joins
 // the list at the later of its approval and the move that brought it under the root.
+// If this test fails because it is brittle, delete it.
 func TestTheListIsTheSameWhicheverBuildMadeTheMoves(t *testing.T) {
 	t.Parallel()
 	type moves func(tree specFormTree, move func(issue, parent string)) (keeper string, read string)
@@ -1115,6 +1121,7 @@ func TestTheListIsTheSameWhicheverBuildMadeTheMoves(t *testing.T) {
 // so the list of the root lacks lease. The read of X's version 2 answers that list and names X's
 // version 1 in unread, so a client can say that the list can lack terms. The control: the read of
 // another document (Y) names it too.
+// If this test fails because it is brittle, delete it.
 func TestTheReadOfADocumentNamesItsOwnUnreadableApprovedVersion(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})

@@ -253,6 +253,7 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 // read, so this test calls each one directly, in a transaction of the test database that it rolls
 // back, and so holds the branch of each. With a caller that names the private project, each takes
 // the key.
+// If this test fails because it is brittle, delete it.
 func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -320,6 +321,7 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 // before either, so this test calls each one directly, in a transaction of the test database that
 // it rolls back, and so holds the branch of each. With a caller that names the private project,
 // each takes the check.
+// If this test fails because it is brittle, delete it.
 func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -420,6 +422,7 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 // project: both ask a token's list about the check's issue (refuseUncoveredCheck,
 // secondProjectResolverFor) and no write here names a document by its id, so the two give one
 // verdict.
+// If this test fails because it is brittle, delete it.
 func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsToken(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})

@@ -124,6 +124,7 @@ func stepOf(t *testing.T, handler http.Handler, issue, id string) model.StepReco
 // A start and then an end of one run, as the daemon writes them, read back by a person: one task,
 // one record holding the start's fields and the end's, and its attempt. The end's answer is the
 // record as the read lists it.
+// If this test fails because it is brittle, delete it.
 func TestTheDaemonWritesAStepAndAReaderReadsIt(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -165,6 +166,7 @@ func TestTheDaemonWritesAStepAndAReaderReadsIt(t *testing.T) {
 // session with the model, as one pair; a later end that names another session leaves it. The
 // write's answers and the read carry that pair, the report in its canonical spelling and
 // generation 2, beside its attempt 1 and the place it returned to.
+// If this test fails because it is brittle, delete it.
 func TestARunsSessionReportAndGenerationComeBackAsWritten(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -335,6 +337,7 @@ func TestAnUnknownIssueIsIssueNotFound(t *testing.T) {
 // NOT_FOUND, so a mistyped key never reads as an issue Legion never ran; and that answer is the
 // handler's, not the router's "no route" of a Dispatch older than the route. An issue Dispatch
 // holds that no step ran on still reads 200 and no task.
+// If this test fails because it is brittle, delete it.
 func TestAnUnknownIssueReadsAsTheIssueRead(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -768,6 +771,7 @@ func TestAStepMomentAtTheUTCYearBoundsIsReadable(t *testing.T) {
 
 // The start and the end of one new run, sent at once, both land, and the record holds the fields
 // of each: the second write waits for the first and reads what it wrote.
+// If this test fails because it is brittle, delete it.
 func TestTwoPutsOfOneStepAtOneTimeKeepBoth(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1128,6 +1132,7 @@ func expectNoRecordWritten(t *testing.T, database *store.Store, write issueRecor
 // a subtest of its own on an issue of its own, so each answer is seen whatever the others answer,
 // and the read of a plan, which closes the issue it reads (holdsPlan), touches no other write's
 // issue.
+// If this test fails because it is brittle, delete it.
 func TestAnotherProjectsDaemonWritesTheRecordsOfAnIssue(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)

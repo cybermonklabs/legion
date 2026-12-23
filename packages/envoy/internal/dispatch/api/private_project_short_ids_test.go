@@ -105,6 +105,7 @@ func (item shortIDItem) write(t *testing.T, rig *privateDocumentRig, id, text st
 // short id is 409 ID_AMBIGUOUS listing both items. An ask and a comment are written on each
 // project's handbook, whose question map the read answers, and a message on each project's issue,
 // whose text belongs to no document.
+// If this test fails because it is brittle, delete it.
 func TestAShortIDAPrivateItemSharesNamesTheItemTheCallerReads(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})

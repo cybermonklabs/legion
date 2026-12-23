@@ -151,6 +151,7 @@ func termListWalks() []termListWalk {
 // Each walk of the list that reads the record in memory (termListWalks), at its n and at 4n, does
 // work in proportion to what it reads. A row whose walk finds nothing at either size reads
 // nothing, so it fails.
+// If this test fails because it is brittle, delete it.
 func TestTheWalksOfTheListGrowInProportionToWhatTheyRead(t *testing.T) {
 	t.Parallel()
 	var binary string
@@ -215,6 +216,7 @@ func readTwoDocumentList(t *testing.T, db *store.Store, roots []string, root str
 // order in which each definition joined the list (definitionJoins) and the join order of the
 // definitions of each term (orderDefinitions), each read of a root of its own.
 // The parse of each document is specform's, whose own table counts it.
+// If this test fails because it is brittle, delete it.
 func TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms(t *testing.T) {
 	t.Parallel()
 	sizes := []int{250, 4 * 250}

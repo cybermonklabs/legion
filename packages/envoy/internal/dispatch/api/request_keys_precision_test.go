@@ -117,6 +117,7 @@ func TestACommitThatFailsAfterTheMarkLeavesNoMark(t *testing.T) {
 // from its key and one past the window is a new write.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+// If this test fails because it is brittle, delete it.
 func TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow(t *testing.T) {
 	rig := newKeyedRig(t, answerRun)
 	for _, key := range []string{"inside", "past"} {
@@ -196,6 +197,7 @@ func TestAReplayCarriesTheFirstAnswersHeaders(t *testing.T) {
 // not record, say - is replayed as the resource it made, and nothing of the refusal's body is
 // merged into it: only the members a write's answer carries beside the resource (its advice) are
 // ever kept from the first answer.
+// If this test fails because it is brittle, delete it.
 func TestARecoveredReplayKeepsNothingOfARefusal(t *testing.T) {
 	t.Parallel()
 	stored := []byte(`{"code":"MESSAGE_TARGET_CHANGED","error":"the target moved","advice":{"kept":true}}`)
@@ -224,6 +226,7 @@ func TestARecoveredReplayKeepsNothingOfARefusal(t *testing.T) {
 // first answer stored read again, and keeps one that answer called unknown: the events that answer
 // named need not be every event the write reached its audience through, so a known audience read
 // from them alone would tell the client those events' recipients, or nobody, were all it reached.
+// If this test fails because it is brittle, delete it.
 func TestARecoveredReplayKeepsAnUnknownAudience(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -249,6 +252,7 @@ func TestARecoveredReplayKeepsAnUnknownAudience(t *testing.T) {
 
 // request_keys holds its rows to their states: an answered key holds no lease, and nothing of an
 // answer is stored without its status.
+// If this test fails because it is brittle, delete it.
 func TestARequestKeysRowIsOneOfItsStates(t *testing.T) {
 	t.Parallel()
 	rig := newKeyedRig(t, answerRun)

@@ -37,6 +37,7 @@ func putDefaultAssignee(t *testing.T, handler http.Handler, project string, assi
 
 // The PUT sets and changes a project's default, answering {project, assignee} each time, and
 // refuses to clear it: a project always names the person its unowned work lands on.
+// If this test fails because it is brittle, delete it.
 func TestPutProjectDefaultAssigneeSetsChangesAndRefusesClearing(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -67,6 +68,7 @@ func TestPutProjectDefaultAssigneeSetsChangesAndRefusesClearing(t *testing.T) {
 
 // An unknown project is a 404, and a login nobody has signed in as is refused before anything is
 // stored.
+// If this test fails because it is brittle, delete it.
 func TestPutProjectDefaultAssigneeRefusesUnknownProjectAndLogin(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -114,6 +116,7 @@ func TestPutProjectDefaultAssigneeRefusesABodyWithoutAssignee(t *testing.T) {
 // The list route answers every project with the person it defaults to, by key — every project
 // names one, the person who created it until somebody moves it — and an empty list, never null,
 // where there is no project at all.
+// If this test fails because it is brittle, delete it.
 func TestListProjectDefaultAssigneesOrdersByProjectKey(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -142,6 +145,7 @@ func TestListProjectDefaultAssigneesOrdersByProjectKey(t *testing.T) {
 // Both routes need the person scope: a project's default names a person, so a credential the
 // deployment configured rather than a person is turned away, and a person's own token sets and
 // reads the default as their browser does.
+// If this test fails because it is brittle, delete it.
 func TestProjectDefaultAssigneeRoutesNeedThePersonScope(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

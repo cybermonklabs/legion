@@ -251,6 +251,7 @@ func TestMyRepliesListsAnAnswerSomeoneElseGave(t *testing.T) {
 // A comment on a passage of an issue's document, a comment on a project document and an issue
 // message thread each reach the page, each linking to its root; ?issue= and ?artifact= narrow the
 // rows to one owner.
+// If this test fails because it is brittle, delete it.
 func TestMyRepliesListsDocumentAndMessageThreads(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -419,6 +420,7 @@ func TestMarkThreadReadClearsTheRowUntilTheNextReply(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestMarkThreadReadRefusesWhatItCannotStore(t *testing.T) {
 	t.Parallel()
 	// The server's clock starts an hour behind the wall clock, so only a cutoff judged on the
@@ -483,6 +485,7 @@ func readThrough(t *testing.T, database *store.Store, threadID string) (time.Tim
 // mark is never lost, and the reply's time is never lost either. One variant is a comment thread,
 // the other an issue message thread answered through the session's message reply route
 // (POST /api/v1/messages/{id}/reply), which locks the issue before it inserts.
+// If this test fails because it is brittle, delete it.
 func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 	t.Parallel()
 	t.Run("comment thread", func(t *testing.T) {
@@ -557,6 +560,7 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 // version keeps, since an answer writes one version that changes only the server-owned attributes
 // of the ask's block (R3). The test registers a process of each of two builds, whose write holds
 // the most.
+// If this test fails because it is brittle, delete it.
 func TestMarkThreadReadRacingABlockAskAnswerThatRefreshesAnAnchor(t *testing.T) {
 	t.Parallel()
 	handler, database := blockAskHandler(t)

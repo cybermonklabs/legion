@@ -53,6 +53,7 @@ import (
 // x.id = f.node_id)` as the whole of its test, the scan of targets x under each mode's Hash Anti
 // Join filters by no block kind, and the join's Hash holds all 2,042 targets, so the test fails
 // naming that scan and that Hash under each mode.
+// If this test fails because it is brittle, delete it.
 func TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -174,6 +175,7 @@ func ownNonBlockNodes(t *testing.T, ctx context.Context, seed linkedIntoIssue) i
 // against block_links h, and the refs arm's filter runs SubPlan scans of block_refs (through
 // block_refs_to_source) and ask_block_refs under each mode, so the test fails naming those SubPlan
 // scans and the missing anti-join.
+// If this test fails because it is brittle, delete it.
 func TestTheReferencesOutStatementLeavesHeldMentionsOutByAnAntiJoin(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

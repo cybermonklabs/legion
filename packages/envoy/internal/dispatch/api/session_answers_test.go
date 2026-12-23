@@ -546,6 +546,7 @@ func TestSessionAnswersListsACommentOnAnIssueRoutedToTheSession(t *testing.T) {
 
 // The outbox can reach the session after the cut without appending any event. The route then
 // cannot distinguish that delivery from one reached before the cut and settled after it.
+// If this test fails because it is brittle, delete it.
 func TestSessionAnswersAtACutRequiresPublicationByTheCut(t *testing.T) {
 	t.Parallel()
 	rig := newAsOfRig(t)
@@ -1744,6 +1745,7 @@ func normalizeAskReplyFixture(encoded []byte) []byte {
 // id has a uuid's shape.
 // `go test ./internal/dispatch/api -run '^TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers$' -update`
 // rewrites it.
+// If this test fails because it is brittle, delete it.
 func TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)

@@ -134,6 +134,7 @@ func requireEventsReadByPrimaryKey(t *testing.T, planned *store.Pool, sent []eve
 // only where no index can serve (storetest.IndexScan): there, a statement whose comparison an
 // index can take is an index scan, and one whose comparison none can take is still a sequential
 // scan.
+// If this test fails because it is brittle, delete it.
 func TestTheStatementsThatFindTheirEventByItsIDReadEventsByItsPrimaryKey(t *testing.T) {
 	t.Parallel()
 	recorder := &eventIDStatements{}

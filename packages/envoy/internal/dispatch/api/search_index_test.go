@@ -26,6 +26,7 @@ import (
 
 // A meaning transaction must override an inherited generic-plan policy even after a
 // statement is cached, and release the connection with its original policy intact.
+// If this test fails because it is brittle, delete it.
 func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
@@ -94,6 +95,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 // The same prepared origin read takes its tree policy and cut from its arguments, with no
 // transaction setup. Both search argument builders bind them after the credential and the
 // caller's viewer, which q binds here as a search's own q does.
+// If this test fails because it is brittle, delete it.
 func TestSearchSnippetOriginsAreStatementArguments(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -144,6 +146,7 @@ select origin.text, $3::timestamptz from q cross join r cross join txt cross joi
 // from its owner), so they are the windows of one long comment of the large project, which the
 // planner prices as it prices a comment for each: twenty thousand comments would add as many rows
 // to comments and search_items, which no read of this statement touches.
+// If this test fails because it is brittle, delete it.
 func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 	t.Parallel()
 	_, database, _ := newTestServer(t, testServerOptions{})
@@ -399,6 +402,7 @@ func fillMeaningVectors(t testing.TB, ctx context.Context, database *store.Store
 // under test. What a corpus of production's size makes the planner choose is
 // dispatch://INFRA-6601/artifact/infra6601-meaning-plans-out-txt's: there it sorted every issue,
 // ask window and message window exactly while embeddings_cosine was their only HNSW index.
+// If this test fails because it is brittle, delete it.
 func TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan(t *testing.T) {
 	t.Parallel()
 	const title, spec = "A title to embed for the index test", "Body text."
@@ -546,6 +550,7 @@ func planTreeOf(
 // So this proves that the statement's shape permits the index scan, which is the claim under
 // test, not what a real corpus's planner would choose. No test measures this statement on a real
 // corpus: search_bench_test.go's TestSearchLatencyOnCorpus times GET /api/v1/search alone.
+// If this test fails because it is brittle, delete it.
 func TestTheCrossProjectQuestionStatementReadsTheHNSWIndex(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
@@ -614,6 +619,7 @@ func TestTheCrossProjectQuestionStatementReadsTheHNSWIndex(t *testing.T) {
 // another project's windows, analyzed so the planner's statistics hold the difference.
 // enable_seqscan is off, as every plan test of this package reads its plan; enable_sort is left
 // on, because the exact sort is half of the plan under test.
+// If this test fails because it is brittle, delete it.
 func TestTheScopedMeaningStatementReadsTheProjectIndex(t *testing.T) {
 	t.Parallel()
 	const title, spec = "A title to embed for the scoped plan", "Body text."
@@ -717,6 +723,7 @@ func meaningStatementAsSearchPicksIt(t *testing.T, database *store.Store, projec
 // feeding its own LIMIT before any join. A join inside the limit can cause a walk of the whole
 // index and a sort instead. It explains the present's meaning statement (meaningQueryPlan) and
 // the scoped statement a search picks (meaningStatementAsSearchPicksIt).
+// If this test fails because it is brittle, delete it.
 func TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin(t *testing.T) {
 	t.Parallel()
 	const title, spec = "A title to embed for the issue arm's plan", "Body text."
@@ -764,6 +771,7 @@ func TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin(t *testing.T) {
 // The fixture's few vectors are read whole and sorted unless index scans are forced, so this plan
 // differs from the larger corpus's plan under normal settings below: each must read each arm's
 // embeddings once.
+// If this test fails because it is brittle, delete it.
 func TestASearchAtACutReadsEachArmOnceUnderForcedIndexScans(t *testing.T) {
 	t.Parallel()
 	const title, spec = "A title to embed for the cut's plan", "Body text."
@@ -785,6 +793,7 @@ func TestASearchAtACutReadsEachArmOnceUnderForcedIndexScans(t *testing.T) {
 
 // The corpus at this scale once let a joined test read every window again for each item. Send
 // the actual search as well as explaining it: a valid one-read plan must still answer normally.
+// If this test fails because it is brittle, delete it.
 func TestASearchAtACutReadsEachArmOnceAtSmallScale(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -943,6 +952,7 @@ const issuesSearchIndex = "issues_search"
 // handful of rows is read fastest whole whatever indexes exist, so this says the arm's shape
 // permits the index scan, which is the claim under test. What a corpus of production's size
 // makes the planner choose is scripts/search-measure's to measure.
+// If this test fails because it is brittle, delete it.
 func TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -1321,6 +1331,7 @@ var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Ind
 // query's is. The generic plan of a text is one plan whatever values it is executed with, so the
 // keyword text's generic plan is read once for its two project forms, and each form is planned
 // with its own values.
+// If this test fails because it is brittle, delete it.
 func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)

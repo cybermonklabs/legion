@@ -313,6 +313,7 @@ func priorityReadNewestEvents(t *testing.T, database *store.Store, statement str
 // read that the route answers from (readPriorities), which walks the issues on this store since
 // no fill of priority_members has run on it, carries main's time on each priority, and null where
 // main answers none: a priority whose members have no event, or none in the project named.
+// If this test fails because it is brittle, delete it.
 func TestPriorityNewestEventAnswersMainsTime(t *testing.T) {
 	t.Parallel()
 	corpus := seedNewestEventCorpus(t)
@@ -409,6 +410,7 @@ func TestPriorityNewestEventAnswersMainsTime(t *testing.T) {
 // The control of the index condition on every scan, the statement's walk, which reads issues in a
 // Seq Scan, is held on the corpus of production's counts with the walk holds
 // (TestThePrioritiesReadWalksIssuesOnceOnTheCorpus).
+// If this test fails because it is brittle, delete it.
 func TestPriorityNewestEventReadsOneEventOfEachMember(t *testing.T) {
 	t.Parallel()
 	corpus := seedNewestEventCorpus(t)

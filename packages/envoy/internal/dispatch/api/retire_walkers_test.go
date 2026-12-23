@@ -29,6 +29,7 @@ import (
 // reopen is taken; neither the close's ask-state write nor its sweep (docs.WriteIssueAskStates)
 // tries to write into the retired decisions.md, so no write into a retired document is refused and
 // the sweep logs no error; and the retired document gets no version.
+// If this test fails because it is brittle, delete it.
 func TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenAskAndASweepThatLogsNoError(t *testing.T) {
 	t.Parallel()
 	logs, logger := serverLog()

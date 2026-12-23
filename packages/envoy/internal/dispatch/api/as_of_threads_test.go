@@ -747,6 +747,7 @@ func TestADeliveryWhoseStateNoEventDatesIsNamedAbsent(t *testing.T) {
 // exists at it: a since between the cut and now, where the present read lists the message sent
 // after the cut, and a since later than now, which the present read refuses as a time in the
 // future. Under a token that carries a cut, pi-envoy's own poll so gets an empty answer, not 400.
+// If this test fails because it is brittle, delete it.
 func TestAnAnswersPollWithASinceAfterTheCutAnswersNothing(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOP")

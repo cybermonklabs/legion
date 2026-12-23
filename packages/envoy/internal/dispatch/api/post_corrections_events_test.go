@@ -220,6 +220,7 @@ func TestACommentsCorrectionsCarryItsThreadRootAndTheLoginsOnItsThread(t *testin
 // The comment is a suggestion whose body is too long for one event, so while it stands its
 // events carry each thing requireNoBody looks for: a body, the body_truncated a cut body earns,
 // and the suggestion. The test reads that before the delete, so each of those checks can fail.
+// If this test fails because it is brittle, delete it.
 func TestEveryEventOfADeletedCommentGivesNoBodyAndKeepsTheReplysFrozenPreview(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

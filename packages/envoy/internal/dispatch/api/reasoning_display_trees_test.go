@@ -22,6 +22,7 @@ import (
 // behind its commit, whether or not its caller asked for the trees. The tree is the one
 // pmdoc.ReadForDisplay makes of exactly that text, and the emitted document declares each where
 // the lens read carries it.
+// If this test fails because it is brittle, delete it.
 func TestARisksTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -78,6 +79,7 @@ func TestARisksTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 // beside theirs too. Each write stores the tree of each text it wrote behind its commit, whether
 // or not its caller asked for the trees. The tree is the one pmdoc.ReadForDisplay makes of exactly
 // that text, and the emitted document declares each where the lens read carries it.
+// If this test fails because it is brittle, delete it.
 func TestALensesTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -136,6 +138,7 @@ func findingTexts(texts ...string) [][]writtenText {
 // asked for the trees, and a dry run, which writes nothing, stores none. The lens read of the lens
 // a conversion wrote then answers the same trees. Each is the tree pmdoc.ReadForDisplay makes of
 // exactly that text.
+// If this test fails because it is brittle, delete it.
 func TestAConversionsLensAndRisksCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	rig := newPremortemRig(t)
@@ -194,6 +197,7 @@ func TestAConversionsLensAndRisksCarryTheirTreesOnlyUnderTheHeader(t *testing.T)
 // the trees. The tree is the one pmdoc.ReadForDisplay makes of exactly that text, and the emitted
 // document declares each on the constraint the list answers, which is the shape the write answers
 // too (constraintRead).
+// If this test fails because it is brittle, delete it.
 func TestAConstraintsTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)

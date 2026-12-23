@@ -22,6 +22,7 @@ func madeUpRow() routeRow {
 // each path decoded and gated alike (TestABothVersionRowIsDecodedAndGatedAtBothPaths); one that
 // names onlyV2, as a row that answers for /api/v1 routes which keep their own answer does, is served at
 // /api/v2 alone. Each mount carries the row's columns.
+// If this test fails because it is brittle, delete it.
 func TestARowWithNoVersionsIsServedInBothVersions(t *testing.T) {
 	t.Parallel()
 	mounts := func(row routeRow) []string {

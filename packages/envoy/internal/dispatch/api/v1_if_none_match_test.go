@@ -15,6 +15,7 @@ import (
 // body, while a first field line equal to the tag answers 304. On /api/v2 the field is read by
 // RFC 9110 §13.1.2, while /api/v1 keeps the comparison of the first field line so that each
 // /api/v1 status stays as it is.
+// If this test fails because it is brittle, delete it.
 func TestAV1ConditionalReadAnswersIfNoneMatchAsItDidBefore(t *testing.T) {
 	t.Parallel()
 	t.Run("present", func(t *testing.T) {

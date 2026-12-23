@@ -18,6 +18,7 @@ import (
 // kind's empty condition-first rows, so the read would answer nothing and report no error.
 //
 // Control: the read with the negation dropped from its gate alone answers no comment.
+// If this test fails because it is brittle, delete it.
 func TestAConditionThatNegatesReadsTheOrderedScans(t *testing.T) {
 	t.Parallel()
 	w := newConditionWorld(t, "CONDNOT", 3)

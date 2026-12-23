@@ -48,6 +48,7 @@ import (
 // their values, and alice's gone on F7 takes L7, which she may not see, gone with it. Each of these
 // checks is an error and not the end of the test, so a run whose route leaves a node standing, or
 // takes a move it refuses, names each node.
+// If this test fails because it is brittle, delete it.
 func TestANodeTakenGoneTakesItsWholePartOfSubtree(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)

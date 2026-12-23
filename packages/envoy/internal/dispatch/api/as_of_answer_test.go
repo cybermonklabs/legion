@@ -328,6 +328,7 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 // The store binds each statement under a cut and refuses a write (asof.Bind), so a store of the
 // trees under the cut fails each time and logs a warning; the read stores nothing and logs
 // nothing. A tree is keyed by its text alone, so the present read stores it.
+// If this test fails because it is brittle, delete it.
 func TestAPastTimeReadStoresNoDisplayTrees(t *testing.T) {
 	t.Parallel()
 	logs, logger := serverLog()

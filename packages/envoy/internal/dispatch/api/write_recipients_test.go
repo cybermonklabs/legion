@@ -386,6 +386,7 @@ func assertRecipientInboxAbsent(t *testing.T, f *recipientFixture, login, root s
 
 // Each row drives the real v1 or v2 handler and then lets the publisher process the events. Each
 // row builds a fixture of its own, database, server and listener, so the rows run beside each other.
+// If this test fails because it is brittle, delete it.
 func TestWriteAnswersNameEventDestinations(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

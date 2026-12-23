@@ -116,6 +116,7 @@ func requireReadsAsALensNobodyWrote(t *testing.T, failure func(read, status, log
 // author answers a second person, in both directions, byte for byte what an address of the same
 // form nobody wrote answers once that id is read as the hidden one's, and it is absent from the
 // edges of the nodes it stands on. An address of each kind nobody wrote is a 404, never a 500.
+// If this test fails because it is brittle, delete it.
 func TestTheReferencesReadAnswersEachNewKindAtItsAddress(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)

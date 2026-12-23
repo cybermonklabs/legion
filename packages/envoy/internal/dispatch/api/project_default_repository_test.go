@@ -75,6 +75,7 @@ func lastProjectUpdate(t *testing.T, database *store.Store, project string) map[
 // takes. A change appends one project.updated that carries the project row, and a write of the
 // value the row holds appends none. A project with no default carries no default_repo member, in
 // the list and in the event alike.
+// If this test fails because it is brittle, delete it.
 func TestAProjectsDefaultRepositoryIsSetAndCleared(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

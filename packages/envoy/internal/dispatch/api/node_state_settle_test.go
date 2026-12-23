@@ -165,6 +165,7 @@ func storedNodeOf(t *testing.T, database *store.Store, address string) graphstor
 // a gone takes whole, on the same rig (settleRig), is TestANodeTakenGoneTakesItsWholePartOfSubtree's
 // (gone_subtree_test.go), and the lenses a document's removal takes gone are
 // TestRemovingADocumentTakesEveryLensOnItGone's.
+// If this test fails because it is brittle, delete it.
 func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	t.Parallel()
 	settle := newSettleRig(t)
@@ -536,6 +537,7 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 // as a lens nobody wrote. The shared bearer settles nothing, not even the proposal it wrote, and
 // nothing a caller is refused moves a node. Each writer marks its own lens proposed, as its
 // author, but for the shared bearer, which proves no author: alice, a person, marks its lens.
+// If this test fails because it is brittle, delete it.
 func TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

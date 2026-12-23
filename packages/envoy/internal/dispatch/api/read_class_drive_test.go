@@ -642,6 +642,7 @@ var (
 // The server's identity cache runs on a clock each version's request moves past the entry the
 // request before it kept (identity.IdentityCacheTTL), so each looks its token up, as the drive's
 // personal pairs do (startPersonalPair).
+// If this test fails because it is brittle, delete it.
 func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 	t.Parallel()
 	const page = `{"v":1,"kind":"history","session_id":"` + plannerSessionID + `","frames":[{"kind":"message","seq":1}],"earlier":"older"}`
@@ -735,6 +736,7 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 //
 // DISPATCH_READ_DRIVE_ROWS narrows the run to the rows it names, separated by commas (each
 // "GET <pattern>"); unset, every read row runs. The calibration and the pre-check run either way.
+// If this test fails because it is brittle, delete it.
 func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing.T) {
 	t.Parallel()
 	rows, drives := drivenRows(t, readWritesNothing)

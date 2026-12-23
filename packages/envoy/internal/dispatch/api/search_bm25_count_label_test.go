@@ -70,6 +70,7 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 // of several, of every project and of conditions alone, in the count statement and in the page
 // statement's count over the fused hits alone while the GIN index is missing (countLabelAnswer),
 // and in the keyword statement and a meaning statement.
+// If this test fails because it is brittle, delete it.
 func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) {
 	t.Parallel()
 	database := newLabelWorld(t)
@@ -116,6 +117,7 @@ func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) 
 // statements bind the answer of the bm25 read without its label (withoutLabel), which keeps the
 // issue among the fused hits, so the count over them alone, while the GIN index is missing, meets
 // it too, and neither form counts it among the hits no row matches.
+// If this test fails because it is brittle, delete it.
 func TestTheCappedCountComparisonSeesAStaleLabel(t *testing.T) {
 	t.Parallel()
 	database := newLabelWorld(t)

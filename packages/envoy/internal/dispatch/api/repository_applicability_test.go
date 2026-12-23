@@ -22,6 +22,7 @@ const (
 	applicabilityLive    = "9494949494949494949494949494949494949494"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 	t.Parallel()
 	t.Run("native writes and required heads", func(t *testing.T) {

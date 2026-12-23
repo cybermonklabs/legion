@@ -451,6 +451,7 @@ func awaitNoSettlementOwed(t *testing.T, database *store.Store) {
 // TestTheParentStatusRuleWaitsForItsSetting: with the rule in no project, each write
 // that the rule's tests above see refused is taken, on the PATCH, on the create and on the
 // status-change route, whose call with no option writes the status alone and moves no child.
+// If this test fails because it is brittle, delete it.
 func TestTheParentStatusRuleWaitsForItsSetting(t *testing.T) {
 	t.Parallel()
 	rig := newRuleRig(t, false)

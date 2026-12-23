@@ -62,6 +62,7 @@ type identityRow struct {
 //     person's page;
 //   - a delivery to the person's proved session reaches that person's page and count, and
 //     neither the page nor the count of the person one character away.
+// If this test fails because it is brittle, delete it.
 func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

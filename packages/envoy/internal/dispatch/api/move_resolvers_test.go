@@ -104,6 +104,7 @@ func closureRefKeys(t *testing.T, handler http.Handler, key string) []string {
 // ends at an ask node - a section's heading whose answered ask a person removed - ends there: the
 // reference names the ask's node, the block link names the ask, and the closure holds the
 // document the ask's row names, the spec.
+// If this test fails because it is brittle, delete it.
 func TestEachResolverFollowsAMove(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})

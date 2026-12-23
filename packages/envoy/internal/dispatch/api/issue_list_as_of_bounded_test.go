@@ -101,6 +101,7 @@ func vacuumCutTables(t *testing.T, database *store.Store) {
 // own parent_key at the cut decides it, so a child moved away from a page row before the cut is a
 // candidate that must not count, as main's grouped read, which reconstructs every issue to test its
 // parent, does not count it.
+// If this test fails because it is brittle, delete it.
 func TestTheListingAtACutAnswersWhatMainsGroupedJoinAnswered(t *testing.T) {
 	t.Parallel()
 	handler, database, settle := newIssueAtCutServer(t)

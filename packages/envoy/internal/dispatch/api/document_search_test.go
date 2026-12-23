@@ -338,6 +338,7 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 // production runs: the plain pair, and the pair whose kinds CTE filters the owners the check
 // leaves out (excludingStatements), which is what every write runs. The filter wraps the arms
 // in a derived table, so it is the shape whose plan could stop reaching the index.
+// If this test fails because it is brittle, delete it.
 func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
@@ -372,6 +373,7 @@ func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 // the scores of their rows are their own and not main's: each is held to main's answer as far as
 // requirePresentAnswer says a search of the present still answers it, and the row-and-order
 // equality is dropped for those two alone.
+// If this test fails because it is brittle, delete it.
 func TestEveryDocumentArmAnswersWhatMainsStatementDoes(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)

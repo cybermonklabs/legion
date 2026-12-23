@@ -33,6 +33,7 @@ import (
 // prevention, a constraint's standard and reference or measurement, value and where it was taken
 // - is also one value tuple of the node, its whole history, as a finding's text is; and an append
 // of a pointer the node holds already writes nothing, under a run as under none.
+// If this test fails because it is brittle, delete it.
 func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})

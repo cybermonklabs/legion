@@ -54,6 +54,7 @@ func requireStoredTreeIn(t *testing.T, database *store.Store, mode pmdoc.Display
 // and a review's reason. Each is driven through the routes a client calls, so what the row is
 // compared with is what the write stored. A document version's markdown is stored by its first
 // display read instead (TestDocumentWritesLeaveTheirDisplayTreeToTheFirstRead).
+// If this test fails because it is brittle, delete it.
 func TestEveryWriteOfAStoredTextStoresItsDisplayTree(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -250,6 +251,7 @@ func TestABroadcastStoresTheOneTreeOfItsBody(t *testing.T) {
 // It calls the publish path's store rather than a route, because a route's own store writes the
 // same rows: this is the reading of the payload, and the shape it answers for is the shape a read
 // of that event answers.
+// If this test fails because it is brittle, delete it.
 func TestThePublishPathStoresTheTreesOfAnEventsPayloadTexts(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
@@ -316,6 +318,7 @@ func TestAWriteWhoseTreeCannotBeStoredStillSucceeds(t *testing.T) {
 // is read right after its write: the table holds no tree of the answer's text or of the comment's
 // body then. Once the stores are let go and have run, it holds the tree both answers carried, and
 // the same reads answer the same bytes.
+// If this test fails because it is brittle, delete it.
 func TestAWrittenTextReadsTheSameBeforeItsTreeIsStoredAsAfter(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})

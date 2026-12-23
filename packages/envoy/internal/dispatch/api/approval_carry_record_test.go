@@ -144,6 +144,7 @@ func requireRecordedCarry(t *testing.T, handler http.Handler, issueKey, artifact
 // field; (6) her request for changes is no carry, on the artifact.changes_requested payload too;
 // (7) a plan review's approval is no carry; and (8) the approval read at a cut taken after (2)
 // names the carry.
+// If this test fails because it is brittle, delete it.
 func TestACarriedApprovalIsRecordedAsACarry(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)

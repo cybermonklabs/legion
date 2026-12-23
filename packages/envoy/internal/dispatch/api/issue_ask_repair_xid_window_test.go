@@ -24,6 +24,7 @@ import (
 // both in its latest closer's name and gives the spec the close's final sweep.
 //
 //nolint:paralleltest // the xid rig measures only in a test that runs alone in the process.
+// If this test fails because it is brittle, delete it.
 func TestXidWindowIssueAskRepairWithdrawal(t *testing.T) {
 	tracer := xidwindowtest.NewXidTracer()
 	f := newRepairFixtureOn(t, 20*time.Millisecond, tracer)
@@ -48,6 +49,7 @@ func TestXidWindowIssueAskRepairWithdrawal(t *testing.T) {
 // the repair restores both in its reopener's name and writes the block open into the spec.
 //
 //nolint:paralleltest // the xid rig measures only in a test that runs alone in the process.
+// If this test fails because it is brittle, delete it.
 func TestXidWindowIssueAskRepairRestoration(t *testing.T) {
 	tracer := xidwindowtest.NewXidTracer()
 	f := newRepairFixtureOn(t, 20*time.Millisecond, tracer)

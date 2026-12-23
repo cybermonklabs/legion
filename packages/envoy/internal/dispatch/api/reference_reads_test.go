@@ -49,6 +49,7 @@ func compactJSON(t *testing.T, body []byte) string {
 // issue key no issue holds, each the 404 its single read answers. The known text of the two
 // deleted posts is nowhere in the answer. Both versions of the route answer the same members, and
 // a read named twice is answered twice.
+// If this test fails because it is brittle, delete it.
 func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -236,6 +237,7 @@ func TestAMemberCarriesTheRetryAfterItsSingleReadWrote(t *testing.T) {
 // meets the closed request too.
 //
 //nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
+// If this test fails because it is brittle, delete it.
 func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
 	logged := captureDebugLog(t)
 	ctx, closeRequest := context.WithCancel(context.Background())
@@ -289,6 +291,7 @@ func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
 // written again after the cut, so a member answered as of the present differs from its single
 // read; the test holds that at least one of the reads changed after the cut. Both versions of the
 // route are read.
+// If this test fails because it is brittle, delete it.
 func TestAReadOfSeveralRecordsAnswersACutTokenAsItsSingleReadsDo(t *testing.T) {
 	t.Parallel()
 	rig := newAsOfRig(t)
@@ -499,6 +502,7 @@ func TestAMemberPanicNetHTTPLogsIsRaisedOverAHeldAbort(t *testing.T) {
 // routes on the mux the members run through, one of which answers 503.
 //
 //nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
+// If this test fails because it is brittle, delete it.
 func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
 	logged := captureDebugLog(t)
 	s := &server{}

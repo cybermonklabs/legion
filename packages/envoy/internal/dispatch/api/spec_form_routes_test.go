@@ -131,6 +131,7 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree specFormTree, fault for
 // Approve of it is refused. The control of v-form, a statement of two sentences of 25 words each,
 // beside a procedure of one instruction in 20 words, is restored open, and the person's Approve of
 // it is taken.
+// If this test fails because it is brittle, delete it.
 func TestTheRepairPassDoesNotOpenABrokenRequestAgain(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixtureFrom(t, 20*time.Millisecond, "ACME-1")

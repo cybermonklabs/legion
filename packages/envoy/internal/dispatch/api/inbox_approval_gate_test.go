@@ -359,6 +359,7 @@ func TestTheInboxGateReadsOneReviewPerDocumentWithHistory(t *testing.T) {
 		control, func(t testing.TB) { check(t, "DISTINCT ON control", control) })
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}

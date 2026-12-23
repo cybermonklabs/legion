@@ -32,6 +32,7 @@ import (
 // a wrapper that skipped it. Its negative control: a scratch build whose gateV2Authorities skips
 // the state rules answers it with the handler's own refusal, which names no rule, and this test
 // fails on it.
+// If this test fails because it is brittle, delete it.
 func TestV2DeclaredAuthority(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)

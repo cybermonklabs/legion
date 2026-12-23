@@ -74,6 +74,7 @@ func startRun(t *testing.T, handler http.Handler, project, issue, task, role str
 // builds a task of the plan with no list of runs (b's and the default task's runs are null), the
 // handler that reads the needs from the document (its read fails), and a reader that answers [] for
 // a node with none (the default task's needs are not null).
+// If this test fails because it is brittle, delete it.
 func TestTheStepsOfAnIssueListThePlansTasks(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

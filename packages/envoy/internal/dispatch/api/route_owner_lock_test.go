@@ -93,6 +93,7 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 // TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID holds the owner lock
 // of each route of routeOwnerLockTable and requires the route to wait for it having written
 // nothing, then to finish once the lock is given back (holdWriterBehindOwnerLock).
+// If this test fails because it is brittle, delete it.
 func TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID(t *testing.T) {
 	t.Parallel()
 	for _, row := range routeOwnerLockTable {

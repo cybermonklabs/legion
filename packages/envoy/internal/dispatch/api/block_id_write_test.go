@@ -218,6 +218,7 @@ func TestASeededSpecRepeatingABlockIDIsRefused(t *testing.T) {
 // Markdown that names each block id at most once is written as before: a seed and an upload
 // answer 201 and store what pmdoc.Parse renders, whether its typed blocks name no id (minted ids
 // masked) or distinct ids of their own.
+// If this test fails because it is brittle, delete it.
 func TestAWriteNamingEachBlockIDOnceIsStoredAsBefore(t *testing.T) {
 	t.Parallel()
 	minted := regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)

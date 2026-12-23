@@ -3017,6 +3017,7 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 // Each kind's searches run beside the other kinds', each kind on a clone of the corpus of its own
 // (newSearchResultsFixture): main's meaning reads delete the unkept windows in their transactions,
 // and on one database those deletions would wait on each other's row locks.
+// If this test fails because it is brittle, delete it.
 func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -3278,6 +3279,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 // narrow at least one issue row, the issue's version at the cut among them, since the spec's third
 // version replaced it; and this build's answer for each statement, filter and page on the table
 // under the rule must be main's.
+// If this test fails because it is brittle, delete it.
 func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
 	const word, project, otherProject = "wombat", "ORACUT", "ORAOTH"

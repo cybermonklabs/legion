@@ -432,6 +432,7 @@ func TestInboxReadRefusesWhatItCannotMark(t *testing.T) {
 // thread's issue in shared mode before it touches any user_threads row, and the comment writer
 // holds that issue's lock exclusively while its trigger moves those rows, so one of the two
 // waits at the issue holding nothing the other wants.
+// If this test fails because it is brittle, delete it.
 func TestInboxReadRacingASessionReply(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -485,6 +486,7 @@ func TestInboxReadRacingASessionReply(t *testing.T) {
 // A second unread thread in the same project keeps the mark-all on its write path whichever of
 // the two reaches the shared row first: it marks that thread every round, so it takes the
 // project lock every round, which is the lock the pair would cross on.
+// If this test fails because it is brittle, delete it.
 func TestInboxReadRacingOneThreadsOwnMark(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

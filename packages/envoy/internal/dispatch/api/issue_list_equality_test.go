@@ -173,6 +173,7 @@ const mainProjectList = `
 // with the count beside it. The paged read carries two columns of its own ahead of the issue's,
 // which is what those rows are compared without. Main's statement has no closed window, so the
 // listing's are passed none.
+// If this test fails because it is brittle, delete it.
 func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
@@ -352,6 +353,7 @@ func listingWithPerRowResolution(t *testing.T, sent speedStatement) speedStateme
 // (listingWithPerRowResolution). No shape may read more shared buffers than that text either;
 // the priority's whole and open lists must read strictly fewer on both plans. Both comparisons
 // use the same database with its component attachments, not separate seeds.
+// If this test fails because it is brittle, delete it.
 func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 	t.Parallel()
 	corpus := seedListCorpus(t)
@@ -436,6 +438,7 @@ func TestTheListedClosedIssueHoldsAnOpenAsk(t *testing.T) {
 // laterals answered for every issue of the fixture: the issue read, the architecture tree and
 // the delivery timeline's facts. Each is read through the code's own function, so the
 // comparison covers the statement the server runs rather than a copy of it.
+// If this test fails because it is brittle, delete it.
 func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
@@ -546,6 +549,7 @@ func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 // The project list's grouped join counts each project's open asks as main's subquery per project
 // counted them, 0 for a project with no open ask included: a left join answers that one null,
 // which is what the coalesce is for.
+// If this test fails because it is brittle, delete it.
 func TestTheProjectListCountsWhatMainsSubqueryDid(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)

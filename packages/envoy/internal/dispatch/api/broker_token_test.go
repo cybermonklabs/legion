@@ -1951,6 +1951,7 @@ func TestAJobTokenWritesOnlyAsItsOwnSession(t *testing.T) {
 // or carries the word read among its scopes. The control is the machine login's answer with the
 // project scope person and no read: the same identity, holding both scopes and not read-only, so
 // approve is withheld by the narrowing.
+// If this test fails because it is brittle, delete it.
 func TestANarrowedTokenActsAsItsIdentityAndOnlyReads(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)

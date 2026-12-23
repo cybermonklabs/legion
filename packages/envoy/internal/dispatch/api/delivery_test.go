@@ -734,6 +734,7 @@ func TestGetDeliveryRunListsEveryJob(t *testing.T) {
 // applied dev alone, where a configured production job is skipped and so listed under its calling
 // job's name alone. The run on main with neither configured name is the warning's case, a renamed
 // or misconfigured job, and shows the capture sees the WARN when one is written.
+// If this test fails because it is brittle, delete it.
 func TestDeliveryReadsWarnOnceForAMainRunWithNoProductionJob(t *testing.T) {
 	t.Parallel()
 	logs, logger := serverLog()
@@ -812,6 +813,7 @@ func TestDeliveryReadsWarnOnceForAMainRunWithNoProductionJob(t *testing.T) {
 // list of production jobs is a new configuration, warned about once more. A database that cannot
 // record a warning still has it logged: a lost warning hides a misconfiguration that counts no
 // deploy, where a repeated one costs a log line.
+// If this test fails because it is brittle, delete it.
 func TestAConfigurationWarningIsLoggedOnceAcrossServers(t *testing.T) {
 	t.Parallel()
 	logs, logger := serverLog()

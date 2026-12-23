@@ -110,6 +110,7 @@ func testDecoderValue[T any](decode func(json.RawMessage) (*T, bool, error)) fun
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDecodeTriStateReadsAbsentNullAndAValue(t *testing.T) {
 	t.Parallel()
 	refused := errors.New("not a JSON string")

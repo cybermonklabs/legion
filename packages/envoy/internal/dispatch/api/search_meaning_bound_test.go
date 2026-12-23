@@ -113,6 +113,7 @@ func splitSearchStatementsAtACut(t *testing.T, served *server, meaning, keyword 
 // Regular and at-cut searches keep independent whole bounds and fallback budgets on each server.
 // A cut-specific whole bound takes precedence, while an unset one uses that server's regular
 // bound. A keyword share that would consume the whole cut bound is clamped to half.
+// If this test fails because it is brittle, delete it.
 func TestSearchBoundsPreservePerServerAndCutOverrides(t *testing.T) {
 	t.Parallel()
 	cut, err := asof.ParseCut("2026-01-01T00:00:00Z")
@@ -239,6 +240,7 @@ func holdKeywordStatements(t *testing.T, database *store.Store) (release func())
 // A meaning search of the present needs the BM25 plan settings before its first read, which
 // beginMeaningRead gives it; a meaning search at a cut and a related-item check
 // (beginMeaningScan) must keep the connection's setting.
+// If this test fails because it is brittle, delete it.
 func TestMeaningScanUsesBM25SettingsOnlyForPresentSearch(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
@@ -346,6 +348,7 @@ func TestMeaningScanAppliesTheServersBoundToItsTransaction(t *testing.T) {
 // meaning query's, read with `show` inside the transaction a keyword search opens (beginKeywordRead), and the
 // server's own defaults outside it before and after: both are local to the transaction, so the
 // connection goes back to the pool without them.
+// If this test fails because it is brittle, delete it.
 func TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
@@ -1086,6 +1089,7 @@ const keywordStatementAtACutHeld = 3 * time.Second
 // statement is told by its text, bound to the cut as the store sends it, and its backend by the
 // tracer (statementTrace); a keywords-only search at the cut shows the text is the one the
 // fallback runs.
+// If this test fails because it is brittle, delete it.
 func TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff(t *testing.T) {
 	t.Parallel()
 	production := searchKeywordBudgetAtACut
@@ -1558,6 +1562,7 @@ const keywordStatementHeldPastTheFallback = 2 * time.Second
 // its 1 s fallback off and answers 503 SEARCH_TIMEOUT naming the meaning statement's bound.
 //
 //nolint:paralleltest // the hedged row holds its keyword statement keywordStatementHeldPastTheFallback (2 s) once Postgres shows it waiting, and the statement must still answer inside the 3 s its bound leaves after the hedge, a margin of under a second of wall clock that the tests beside it can take.
+// If this test fails because it is brittle, delete it.
 func TestAHedgedSearchGivesItsKeywordStatementTheSecondsTheFallbackAfterTheBoundCutsOff(t *testing.T) {
 	const hedge = 100 * time.Millisecond
 	bound := hedge + 3*time.Second

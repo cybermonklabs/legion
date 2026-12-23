@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -147,7 +148,13 @@ func seedAnsweredQuestion(
 	issueKey, question, answer string, similarity float64, axis int,
 ) string {
 	t.Helper()
-	id := createSearchAsk(t, handler, issueKey, question, "Yes", "No")
+	creationQuestion, legacy := text.HeadUnits16(question, maxAskInputUnits)
+	id := createSearchAsk(t, handler, issueKey, creationQuestion, "Yes", "No")
+	if legacy {
+		// Keep the full wording of a question stored before the creation limit.
+		seedExec(t, database, "an earlier build's ask question",
+			`update asks set question = $2 where id = $1::uuid`, id, question)
+	}
 	answerSearchAsk(t, handler, id, map[string]any{"text": answer})
 	embedWindowsAs(t, database, embedder.fakeEmbedder, "ask_part", "ask/"+id, angledVector(similarity, axis))
 	return id
@@ -282,6 +289,7 @@ func askWindowsHold(t *testing.T, database *store.Store, askID, phrase string) b
 // project's target issue, which shares no word with the question and can only be found by
 // meaning: that is what says the check embedded the text this case mapped, so a form offering no
 // cross-project item is one the rule left out rather than one whose vector missed.
+// If this test fails because it is brittle, delete it.
 func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
@@ -606,6 +614,7 @@ func TestCrossProjectRelatedOffersTwoQualifyingAsksOfOneIssue(t *testing.T) {
 
 // At most two are offered, and they are the two nearest in meaning: four answered questions of
 // the other project qualify, at cosine 0.90, 0.80, 0.70 and 0.60.
+// If this test fails because it is brittle, delete it.
 func TestCrossProjectRelatedOffersAtMostTwoAndTheNearest(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()

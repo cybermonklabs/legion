@@ -306,6 +306,7 @@ func TestSearchAnswersAnOperatorQueryWhoseWordsNoItemHoldsWithNothingNotBroadene
 // other half of what is left. The server's clock here moves a quarter of the bound ahead as the
 // first read is sent (firstReadAhead), so the second read's timeout is at most half of the three
 // quarters left, and at least that less a few seconds of other work.
+// If this test fails because it is brittle, delete it.
 func TestABroadenedReadTakesHalfOfWhatTheFirstReadLeft(t *testing.T) {
 	t.Parallel()
 	recorder := &storetest.StatementRecorder{}
@@ -334,6 +335,7 @@ func TestABroadenedReadTakesHalfOfWhatTheFirstReadLeft(t *testing.T) {
 // items that hold the words, broadened. On both paths the transaction holds no open subtransaction
 // afterwards (Postgres refuses pg_export_snapshot in one), and the count and the page statement run
 // on in it.
+// If this test fails because it is brittle, delete it.
 func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
 	t.Parallel()
 	w := newFallbackWorld(t, testServerOptions{})

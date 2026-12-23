@@ -359,6 +359,7 @@ func TestSearchStaysNonDegradedWhileEmbedqueueIsThrottled(t *testing.T) {
 // the row above's, which every run proves.
 //
 //nolint:paralleltest // it holds each search's time on the machine's clock to a second, which the load of the package's parallel tests could push past.
+// If this test fails because it is brittle, delete it.
 func TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled(t *testing.T) {
 	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), searchWhileEmbedqueueIsThrottled)
 }
@@ -579,6 +580,7 @@ func TestSearchSkipsTheEmbedderForAStopWordOnlyQuery(t *testing.T) {
 // searchMeaningFloor, so it still reaches legs) is second on the meaning list alone and scores 1/62.
 // Summing the lists, rather than taking the better one, is what puts an item both halves found
 // above the same item one half found - asserted here against each of its own terms.
+// If this test fails because it is brittle, delete it.
 func TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning(t *testing.T) {
 	t.Parallel()
 	const bothTitle, bothSpec = "Harbor lantern inspection report", "Body text one."
@@ -1379,6 +1381,7 @@ func searchResultKeys(results []displaymodel.SearchResult) []string {
 // query for its keyword arm to find. The issue's own auto-created spec document is a sixth
 // embeddings row and is in neither page for the same reason, which is why three rather than six
 // is the whole answer.
+// If this test fails because it is brittle, delete it.
 func TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling(t *testing.T) {
 	t.Parallel()
 	const project, title, spec = "UNFL", "An unlabelled subject", "Body text."
@@ -1578,6 +1581,7 @@ func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *te
 // soon the search answers is a service level, which
 // TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound holds in benchtime's
 // timing lane.
+// If this test fails because it is brittle, delete it.
 func TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRow(t *testing.T) {
 	t.Parallel()
 	scopedSearchBehindALockedProgressRow(t, benchtime.EveryRun)
@@ -1590,6 +1594,7 @@ func TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRo
 // this twin holds it; which bound ended the read is the row above's, which every run checks.
 //
 //nolint:paralleltest // it holds the search's time on the machine's clock to 5 s, which the load of the package's parallel tests could push past.
+// If this test fails because it is brittle, delete it.
 func TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound(t *testing.T) {
 	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), scopedSearchBehindALockedProgressRow)
 }

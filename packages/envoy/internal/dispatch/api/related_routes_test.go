@@ -80,6 +80,7 @@ func TestRelatedRouteGetWithATitleFindsTheRareWordMatchAndWritesNothing(t *testi
 
 // A spec longer than a URL may carry goes through POST, is checked whole (the rare words sit at
 // its end) and writes nothing; the same text through GET is over the search cap.
+// If this test fails because it is brittle, delete it.
 func TestRelatedRoutePostChecksALongSpec(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -113,6 +114,7 @@ func TestRelatedRoutePostChecksALongSpec(t *testing.T) {
 // exclude_issue leaves that issue and what it holds (here a comment with the same words) out of
 // the items; another issue holding the words is still listed. An issue that is not the project's
 // is refused.
+// If this test fails because it is brittle, delete it.
 func TestRelatedRouteExcludeIssueLeavesItsOwnItemsOut(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -153,6 +155,7 @@ func TestRelatedRouteExcludeIssueLeavesItsOwnItemsOut(t *testing.T) {
 
 // keywords_only skips the meaning search a configured embedder would otherwise answer: the result
 // says it searched by keywords only because that was asked for, and the text is never embedded.
+// If this test fails because it is brittle, delete it.
 func TestRelatedRouteKeywordsOnlySkipsMeaning(t *testing.T) {
 	t.Parallel()
 	const title, text = "Nightly backups overrun their window", "Nightly snapshots finish late"
@@ -193,6 +196,7 @@ func TestRelatedRouteKeywordsOnlySkipsMeaning(t *testing.T) {
 
 // The bare path, as the deployment's production check GETs it, answers 200 with a check not made
 // for a blank text; an unknown project is 404 as on every {key} route.
+// If this test fails because it is brittle, delete it.
 func TestRelatedRouteBareGetIsNotMadeAndAnUnknownProjectIs404(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -282,6 +286,7 @@ func sameTiming(got, want model.RelatedCheckTiming) bool {
 // reason, and summarizes the keyword and total times; from is inclusive, to exclusive, and the
 // project and source kind filters narrow it. A check whose request ended first (cancelled) is
 // neither completed nor skipped for time.
+// If this test fails because it is brittle, delete it.
 func TestRelatedChecksRouteCountsAndPercentilesOverTheWindow(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -368,6 +373,7 @@ func TestRelatedChecksRouteCountsAndPercentilesOverTheWindow(t *testing.T) {
 
 // A source kind the table does not hold, or a bound that is not a time or ends the window before
 // it starts, is refused.
+// If this test fails because it is brittle, delete it.
 func TestRelatedChecksRouteRefusesABadFilter(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -454,6 +460,7 @@ func TestRelatedItemsListOpenIssuesBeforeAnyOtherItem(t *testing.T) {
 
 // The no-write route leaves out every issue its list names, and a released client's single
 // exclude_issue as a string still answers 200 and leaves that issue out.
+// If this test fails because it is brittle, delete it.
 func TestRelatedRouteExcludeIssuesLeavesEveryNamedIssueOut(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

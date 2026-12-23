@@ -522,6 +522,7 @@ func itemBlockRefs(t *testing.T, database *store.Store, kind, itemID string) []s
 // session's reply to a targeted one, a direct message (blocks, but no mention), the session's
 // reply to it, and a session's delivery callback reply to a comment. (Each copy of a broadcast is
 // covered in TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest.)
+// If this test fails because it is brittle, delete it.
 func TestEveryMessageWriteIndexesItsBlocks(t *testing.T) {
 	t.Parallel()
 	listener, _ := newBroadcastListener(t, broadcastSessions)

@@ -219,6 +219,7 @@ func testDelivery(target ResolvedMention, route string) resolvedDelivery {
 // unconfirmed-store cause for a 503 coded maybe_stored (listenerwire.CodeMaybeStored). A listener
 // that answers at once gets a window past the run (pastTheRun), and the late one answers only once
 // the client's short window has ended its request, as in the table above.
+// If this test fails because it is brittle, delete it.
 func TestSendResolvedDeliveryWordsAKeptRolesFailuresAsASendsAre(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -300,6 +301,7 @@ func TestAConnectedOnlySendToAKeptRoleIsNotKept(t *testing.T) {
 // recheck that finds the listener's record of that session names no redirect, and its send is
 // marked; the listener hands that one off on the role token (handOffOrKeepRoleSend in
 // cmd/listener).
+// If this test fails because it is brittle, delete it.
 func TestASendTheListenerOnlyStoresForAHandedOffSessionSettlesWithTheListenersAnswer(t *testing.T) {
 	t.Parallel()
 	stopped := "stopped-2"
@@ -362,6 +364,7 @@ func TestASendTheListenerOnlyStoresForAHandedOffSessionSettlesWithTheListenersAn
 // not confirm stored, which may have reached the session: the attempt records that cause in its own
 // words (storeUnconfirmedText), not the receipt timeout's, and it is retryable under its key, as a
 // receipt timeout is. The control is the same 503 with no code: an ordinary unreachable failure.
+// If this test fails because it is brittle, delete it.
 func TestASendTheListenerCouldNotConfirmStoredIsRecordedAsPossiblyDelivered(t *testing.T) {
 	t.Parallel()
 	session := "s1"

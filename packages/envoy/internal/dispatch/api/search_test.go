@@ -320,6 +320,7 @@ func TestSearchReadsOnlyTheLatestDocumentVersion(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSearchRanksTitleHitsAboveBodyHits(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

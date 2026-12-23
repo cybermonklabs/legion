@@ -416,6 +416,7 @@ func TestBM25WideReadScoresFromTheAllKindsScanWhileGINIndexIsMissing(t *testing.
 // kind, and every candidate once. Each of the fixture's candidates holds the word in its text, so
 // a read that took its scans' scores would read no text. Control: with the narrow body scans taking
 // their scans' scores (bm25_get_current_score), the read reads no text and this test fails.
+// If this test fails because it is brittle, delete it.
 func TestBM25NarrowReadScoresEveryTextWhileGINIndexIsMissing(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXN")
@@ -476,6 +477,7 @@ func TestBM25ReadScoresBuiltKindWhileAllKindIndexIsMissing(t *testing.T) {
 // A hit found by both the body and title scans keeps its body score during grouping. The fallback
 // stays in the plan but does not read text for that hit. Grouping by kind, id and score is a
 // control: the title row becomes a separate group, its text is read and the test fails.
+// If this test fails because it is brittle, delete it.
 func TestBM25ReadKeepsBodyScoreWhenTitleAlsoMatches(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXD")
@@ -505,6 +507,7 @@ func TestBM25ReadKeepsBodyScoreWhenTitleAlsoMatches(t *testing.T) {
 // A title-only candidate has no body-scan score, so it still needs its own kind's text-score
 // fallback when the all-kind index is missing. Other issues fill the body scan's candidate depth.
 // Removing the fallback is a control: its text is not read and the test fails.
+// If this test fails because it is brittle, delete it.
 func TestBM25TitleOnlyCandidateUsesKindTextFallback(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

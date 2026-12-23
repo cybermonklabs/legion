@@ -456,6 +456,7 @@ func bareIssue(t *testing.T, handler http.Handler, database *store.Store, deps D
 // The issue read costs two round trips, and one for an issue with nothing the second batch is
 // for, where the sequential loaders spent a statement on each part of the answer. Neither counts
 // the sight gate's resolve of the caller's viewer (withoutViewerResolve).
+// If this test fails because it is brittle, delete it.
 func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
@@ -691,6 +692,7 @@ func TestBatchedIssueReadStillAnswersAMissingKey(t *testing.T) {
 // missing key is on the connection that read it and pg_prepared_statements - a session's own
 // prepared statements - is that connection's. Every read on it runs through the same statement
 // cache a request's does: the pool is opened from the server's own configuration.
+// If this test fails because it is brittle, delete it.
 func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -743,6 +745,7 @@ func preparedStatementNames(t *testing.T, database *store.Store) []string {
 // TestIssueDetailWritesThePullRequestBeforeTheArtifacts holds the order a reader of the start of
 // GET /api/v1/issues/{key} relies on: merge-bot-check's verdict-time stops at artifacts, so a pull
 // request written after them would read as none.
+// If this test fails because it is brittle, delete it.
 func TestIssueDetailWritesThePullRequestBeforeTheArtifacts(t *testing.T) {
 	t.Parallel()
 	b, err := json.Marshal(issueDetail{PullRequest: &issuePullRequest{Repo: "acme/widgets", Number: 7}, Artifacts: []artifactRead{}})

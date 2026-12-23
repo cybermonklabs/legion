@@ -39,6 +39,7 @@ import (
 //
 // An issue key is text.IssueKeyShape whole: a number from 1 up with no leading zero, as Dispatch
 // numbers its issues, so CORE-0 and INFRA-007 are no key in any of these readers.
+// If this test fails because it is brittle, delete it.
 func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("../text/testdata/cases/keys.json")

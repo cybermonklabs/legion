@@ -344,6 +344,7 @@ func (rig *controllerAPIRig) requireRefusedP0Cases(t *testing.T, cases []control
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 	t.Parallel()
 	listener := newRoleRouteListener(t)

@@ -96,6 +96,7 @@ func currencyIs(
 // its basis, a commit Dispatch could not place, and every result of a read pinned to a commit,
 // which no such client makes and where `current` would mean "the commit the reader named"
 // rather than the work as it stands.
+// If this test fails because it is brittle, delete it.
 func TestEachResultAnswersTheCurrencyOfTheClientBeforeTheResultsContract(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true},

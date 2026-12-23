@@ -621,6 +621,7 @@ func TestDocumentEditsOfAnItemBesideAnEmptiedTaskKeepItsBox(t *testing.T) {
 // test hook writes one with no editor, takes an edit of a paragraph outside that list: the list is
 // stored as it was, the plain item over the task under it, and the room's live tree keeps both
 // items' boxes, the emptied item's included.
+// If this test fails because it is brittle, delete it.
 func TestDocumentEditsBesideAStoredEmptiedTaskAreTaken(t *testing.T) {
 	t.Parallel()
 	handler, _, deps := newTestServer(t, testServerOptions{testHooks: true, browserPeers: true})

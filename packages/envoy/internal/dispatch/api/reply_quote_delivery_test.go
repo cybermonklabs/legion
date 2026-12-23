@@ -18,6 +18,7 @@ import (
 // naming a block the post does not hold. So does an attempt the session already answered, which
 // hands back the reply it holds. The control: an attempt the route takes answers the quote's own
 // refusal, which is not the block's.
+// If this test fails because it is brittle, delete it.
 func TestADeliveryReplysQuoteRefusalComesWhereItsBlockRefusalComes(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newQuoteHandler(t)

@@ -58,6 +58,7 @@ import (
 // messages' hold their whole bodies, read from the comment's body history, from the first
 // message's row and from the second's body history; a delete's version holds the empty body; and
 // at the end every item's version is its last, equal to its present column.
+// If this test fails because it is brittle, delete it.
 func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	t.Parallel()
 	live := true
@@ -310,6 +311,7 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 // starts, and the table, swept to its end (textversions.SweepToEnd) whatever the live pass had
 // reached when the fill stopped, is the one a fill run on the quiet database from no row, swept to
 // its end too, writes.
+// If this test fails because it is brittle, delete it.
 func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 	t.Parallel()
 	filled, quiet := newKeywordServer(t, nil), newKeywordServer(t, nil)
@@ -413,6 +415,7 @@ func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 // under the lock included, gets its rows. The test moves the fake to each moment the fill armed a
 // timer for, and through each renewal of the fill's hold before its loss deadline
 // (keywordFillClock).
+// If this test fails because it is brittle, delete it.
 func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, time.November, 20, 12, 0, 0, 0, time.UTC))

@@ -684,6 +684,7 @@ func TestAnAnchorInABlockWhoseLiveIDHoldsANulIsUnpinned(t *testing.T) {
 // While a browser's block id holding a U+0000 is live, before settlement mints it again, every read
 // serves it as U+FFFD, as it serves the character in text, and a named version is stored with it
 // so. A typed block writes its id bare, `#` and the id, beside the attributes it writes quoted.
+// If this test fails because it is brittle, delete it.
 func TestABlockIDHoldingANulIsServedAndVersionedAsAReplacementCharacter(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

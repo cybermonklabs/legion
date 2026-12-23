@@ -204,6 +204,7 @@ func TestWriteAdviceOmitsDecisionBlocksWhenMarkdownCannotBeParsed(t *testing.T) 
 // An advised response is the payload's own fields with "advice" after them, each value byte for
 // byte as it encodes alone, with no comma after a payload that has no field; a payload that is no
 // JSON object is refused.
+// If this test fails because it is brittle, delete it.
 func TestAnAdvisedResponseWritesTheAdviceAfterThePayloadsOwnFields(t *testing.T) {
 	t.Parallel()
 	advice := map[string]int{"decision_blocks": 2}
@@ -987,6 +988,7 @@ func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 // above's, which every run checks.
 //
 //nolint:paralleltest // it holds the write's time on the machine's clock to two seconds, which the load of the package's parallel tests could push past.
+// If this test fails because it is brittle, delete it.
 func TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds(t *testing.T) {
 	benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))
 	handler, _, served, issueKey := adviceOnALongIssueHistory(t, nil)

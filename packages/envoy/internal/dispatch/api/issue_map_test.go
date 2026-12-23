@@ -512,6 +512,7 @@ var issueMapWalkPlanSettings = []string{
 	"set local enable_mergejoin = off",
 }
 
+// If this test fails because it is brittle, delete it.
 func TestIssueMapWalksThroughTheParentIndex(t *testing.T) {
 	t.Parallel()
 	f := seedIssueMap(t)
@@ -557,6 +558,7 @@ var issueMapWalkPinnedStatistics = []string{`
 	       'reltuples', 2::real, 'relallvisible', 0::integer)`,
 }
 
+// If this test fails because it is brittle, delete it.
 func TestIssueMapWalkKeepsTheParentIndexWithPinnedStats(t *testing.T) {
 	t.Parallel()
 	f := seedIssueMap(t)

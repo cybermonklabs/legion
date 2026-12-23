@@ -1010,6 +1010,7 @@ func requireOwnerLockOrder(t *testing.T, database *store.Store, keys ...string) 
 
 // A PATCH that resends an issue's blocker set changes no delivery-rank input, so the issue's rank
 // revision stays where it was. Removing a blocker does change one, and advances it.
+// If this test fails because it is brittle, delete it.
 func TestIssuePatchKeepsRankRevisionForAnUnchangedBlockerSet(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})

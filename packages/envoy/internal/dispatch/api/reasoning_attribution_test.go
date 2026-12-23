@@ -27,6 +27,7 @@ import (
 // session too, and answers it as its author, to the pod's read as well, while the one rule reads
 // it as the pod's workload and not as that session. A lens the pod reserves for itself is made by
 // the pod's token, which names only a workload, so it holds no authored_by and answers no author.
+// If this test fails because it is brittle, delete it.
 func TestAReasoningNodeNamesTheSessionItsBodyNamesAsItsWriter(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

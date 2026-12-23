@@ -273,6 +273,7 @@ func requireOrderedBody(tb testing.TB, name string, plan json.RawMessage, kind s
 //
 // Control: the read with the cut-off at 0, where the comments' three matches are more than the
 // cut-off, runs the ordered comment scan and fails the plan's check.
+// If this test fails because it is brittle, delete it.
 func TestAConditionWithFewMatchesReadsThemAllScoredFromTheirText(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "CONDFEW", "Harbour survey", "Readings of the old pump house.")
@@ -321,6 +322,7 @@ func TestAConditionWithFewMatchesReadsThemAllScoredFromTheirText(t *testing.T) {
 //
 // Control: the read at searchBM25ConditionCutoff, which five matches are within, answers the
 // comments from their condition-first rows and fails the plan's check.
+// If this test fails because it is brittle, delete it.
 func TestAConditionWithMoreMatchesThanTheCutoffReadsTheOrderedScan(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "CONDMANY", "Harbour survey", "Readings of the old pump house.")
@@ -367,6 +369,7 @@ func TestAConditionWithMoreMatchesThanTheCutoffReadsTheOrderedScan(t *testing.T)
 // comment too, three past the cut-off of 2, so it runs the ordered scan and fails the plan's check,
 // and it answers VAULT's comment, so the comment is one the condition and the filters but the
 // owner's hold in.
+// If this test fails because it is brittle, delete it.
 func TestAnUnreadableMatchNeitherAppearsNorCountsTowardTheCutoff(t *testing.T) {
 	t.Parallel()
 	f, open, vault, parameters := seedUnreadableConditionMatches(t)
@@ -402,6 +405,7 @@ func TestAnUnreadableMatchNeitherAppearsNorCountsTowardTheCutoff(t *testing.T) {
 // Controls: the read at the limit of 3, whose gate passes, fails the check of the ordered scan the
 // limit of 2 makes; and the read at the limit of 3 without its owner filter
 // (bm25ReadWithoutOwnerFilter) answers VAULT's comment, so the owner filter is what holds it out.
+// If this test fails because it is brittle, delete it.
 func TestAnUnreadableMatchCountsTowardTheGateAndIsNeverAnswered(t *testing.T) {
 	t.Parallel()
 	f, open, vault, parameters := seedUnreadableConditionMatches(t)
@@ -523,6 +527,7 @@ func requireTheReadsBefore(tb testing.TB, name string, plan, before json.RawMess
 // kind, so the check is not vacuous.
 //
 // Control: the same check of the read of the phrase, which runs its condition-first rows, fails.
+// If this test fails because it is brittle, delete it.
 func TestASearchWithNoConditionRunsTheReadBefore(t *testing.T) {
 	t.Parallel()
 	w := newConditionWorld(t, "CONDPLAIN", 3)
@@ -617,6 +622,7 @@ func requireTheConditionReadOnce(tb testing.TB, name string, plan json.RawMessag
 // Control: the read with each kind's ctid test planted as the candidates' own test of the condition,
 // so each kind reads its rows from the table itself as the read first did, reads them once a kind
 // and fails the check.
+// If this test fails because it is brittle, delete it.
 func TestTheKindsReadTheConditionOnce(t *testing.T) {
 	t.Parallel()
 	w := newConditionWorld(t, "CONDONCE", 3)
@@ -654,6 +660,7 @@ func TestTheKindsReadTheConditionOnce(t *testing.T) {
 //
 // Control: the read at searchBM25ConditionCandidateLimit, which 23 candidates are within, answers the
 // comments from their condition-first rows and fails the plan's check.
+// If this test fails because it is brittle, delete it.
 func TestAConditionWithMoreCandidatesThanTheLimitReadsTheOrderedScans(t *testing.T) {
 	t.Parallel()
 	w := newConditionWorld(t, "CONDWIDE", 3)

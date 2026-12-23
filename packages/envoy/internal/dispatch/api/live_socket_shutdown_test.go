@@ -204,6 +204,7 @@ func endsWithServiceRestart(conn *gws.Conn) error {
 const agentSubscriptionExitWarning = "dispatch: stopped waiting for agent-stream subscriptions at exit"
 
 //nolint:paralleltest // it swaps the process-wide default logger (captureLog, logtest.SetDefault).
+// If this test fails because it is brittle, delete it.
 func TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline(t *testing.T) {
 	testnats.RequireSocketQueues(t)
 	_, url := testnats.Start(t)

@@ -311,6 +311,7 @@ type roleRouteCommentReply struct {
 // The rows are those of the check c-dispatch-role-route that the reply routes decide: (1), (3)
 // and (4). Rows (2), (5) and (6) are TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole
 // in cmd/listener, which runs the real listener.
+// If this test fails because it is brittle, delete it.
 func TestAReplyToARoleRouteAttemptComesFromTheRolesHolder(t *testing.T) {
 	t.Parallel()
 	const holderA, holderB, other = "ses_role_a", "ses_role_b", "ses_role_other"
@@ -515,6 +516,7 @@ func TestSuccessorDirectReplyNamesThePersonWhoseInboxReceivesIt(t *testing.T) {
 // REPLY_FORBIDDEN, and so is B while the listener does not name it. A successor read the listener
 // does not answer is a 503 ENVOY_UNAVAILABLE the reply's host can make again, and A's own reply is
 // answered as ever, with no read at all.
+// If this test fails because it is brittle, delete it.
 func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *testing.T) {
 	t.Parallel()
 	const replaced, successor, other = "ses_handover_a", "ses_handover_b", "ses_handover_other"

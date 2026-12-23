@@ -45,6 +45,7 @@ func (item cutItem) owner() string {
 // Both paths need the same mutations: document/comment keyword hits retain historical names and
 // text after renames and versions, while retained meaning hits must reject changed text without
 // confusing a same-text edit's new timestamp with a new body.
+// If this test fails because it is brittle, delete it.
 func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	t.Parallel()
 	const project, title = "ASPT", "Chart the reef passages"

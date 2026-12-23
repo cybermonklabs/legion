@@ -70,6 +70,7 @@ func accessLines(t *testing.T, logged *logBuffer) []string {
 // A person's read writes one line naming the route, the person, the Host it was sent to as the
 // client wrote it and the answer, and no request after it writes a second line for the same
 // request.
+// If this test fails because it is brittle, delete it.
 func TestAPersonsRequestWritesOneAccessLogLineNamingThem(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()
@@ -1416,6 +1417,7 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 // waits on a fetch from a listener that answers 40 ms late, and its roster_wait_ms is at least
 // that. A list with no routed issue reads no roster, and its line carries 0 there. Both lines
 // count the statements their reads ran.
+// If this test fails because it is brittle, delete it.
 func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
 	t.Parallel()
 	const late = 40 * time.Millisecond

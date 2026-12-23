@@ -137,6 +137,7 @@ func (rig durationRig) requireTimedAtItsFirstByte(t *testing.T, route, code, tar
 // timed to the end of its last write, and a file version's bytes stream, timed to their first
 // byte, a file stored as application/json too, since every file version is an attachment. All
 // three are observed under the one route label, GET /api/v1/artifacts/{id}/versions/{number}.
+// If this test fails because it is brittle, delete it.
 func TestAVersionRouteTimesItsJSONAtTheLastWriteAndItsFileAtTheFirstByte(t *testing.T) {
 	t.Parallel()
 	rig := newDurationRig(t)

@@ -202,6 +202,7 @@ func startOutcomeSweep(t *testing.T, project string, settle time.Duration) idleS
 
 // After the hub's initial wake, no event calls for another pass. The loop reports rest,
 // makes no statements, and leaves the suggestion ignored.
+// If this test fails because it is brittle, delete it.
 func TestTheSuggestionSweepMakesNoStatementWithNoEvents(t *testing.T) {
 	t.Parallel()
 	// The pass the hub's LISTEN earned runs after the seed, so it sees the suggestion. Settle 0
@@ -643,6 +644,7 @@ func measureTouchedPass(t *testing.T, pool *store.Pool, safe int64, source, targ
 // reads as many rows of write_suggestions and of events, with them as with none pending (the same
 // thousand rows, resolved), and reads no table sequentially. The pass of the previous release read
 // every pending row on every pass.
+// If this test fails because it is brittle, delete it.
 func TestOldPendingSuggestionsOnOtherIssuesCostAPassNothing(t *testing.T) {
 	t.Parallel()
 	measure := touchedPassFixture(t)

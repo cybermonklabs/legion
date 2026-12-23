@@ -94,6 +94,7 @@ var auditedReads = []auditedRead{
 // sequential scan: a scan can carry an index condition on a column its index does not lead with
 // and still read the whole index, so the scan's condition is held to the index's own first key
 // column too.
+// If this test fails because it is brittle, delete it.
 func TestTheAuditedReadsSearchTheirIndex(t *testing.T) {
 	t.Parallel()
 	database := newAuditedReadFixture(t)

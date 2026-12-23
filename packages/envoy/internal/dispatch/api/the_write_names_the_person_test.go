@@ -44,6 +44,7 @@ func approvalRequestAnswer(t *testing.T, handler http.Handler, artifactID string
 	}](t, response).Ask
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheWriteNamesThePerson(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

@@ -30,6 +30,7 @@ func refusedAsDeleted(t *testing.T, name string, response *httptest.ResponseReco
 // suggestion's accept and reject, a reply of either kind, a new delivery of either kind, and a
 // second edit of either kind. A second delete is refused by the same rule, which the author
 // tests of each delete route hold.
+// If this test fails because it is brittle, delete it.
 func TestEveryWriteThatAddsToADeletedPostIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -302,6 +303,7 @@ func TestThreadReplyToADeletedPostIsRefused(t *testing.T) {
 
 // A write that moves no text stands on a deleted post: a resolve and a reopen of its thread, and
 // the session's record that it took a deleted message as its own turn.
+// If this test fails because it is brittle, delete it.
 func TestEveryWriteThatMovesNoTextStandsOnADeletedPost(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

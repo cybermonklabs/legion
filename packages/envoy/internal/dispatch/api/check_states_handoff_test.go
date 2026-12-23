@@ -329,6 +329,7 @@ func refuseSettlesOf(t *testing.T, rig *checkStatesRig, issue string) {
 // CHECK_STATES_UNSETTLED and records nothing, an answer the keyed layer keeps under the request's
 // Idempotency-Key, so the client of legion-envoy-v37.0.0, which asks again under that key after a
 // 5xx, never records the handoff.
+// If this test fails because it is brittle, delete it.
 func TestATestHandoffDuringTheBackfillDrainAnswersAtOnceWhileItsIssueCannotSettle(t *testing.T) {
 	t.Parallel()
 	const issues = 900

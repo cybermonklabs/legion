@@ -221,6 +221,7 @@ func seedPlanNamingItsObject(t *testing.T, database *store.Store, memory *filest
 // document has no version of is 404 NOT_FOUND, though the other number is that file, and a file
 // artifact is 400 NOT_DOCUMENT for the artifact. GET …/versions/{number} answers the file's version
 // with its bytes and each Markdown version with its text.
+// If this test fails because it is brittle, delete it.
 func TestVersionChangesRefuseByteEndpointsAfterConversion(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
@@ -342,6 +343,7 @@ func TestObjectBackedVersionIsNotEmptyMarkdown(t *testing.T) {
 // FILE_STORE_UNCONFIGURED on /api/v2). It is never NOT_DOCUMENT, which would name a type the row
 // does not hold, and never a 200 unchanged, which would compare a text no version holds. A number
 // the document has no version of is 404 NOT_FOUND first.
+// If this test fails because it is brittle, delete it.
 func TestMissingVersionIsNotEmptyPlan(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

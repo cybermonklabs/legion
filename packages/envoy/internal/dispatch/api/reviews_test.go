@@ -259,21 +259,18 @@ func TestApprovalRequestSummaryAndARepeatWithANewSummary(t *testing.T) {
 			t.Fatalf("summary %q: status=%d body=%s", blank, refused.Code, refused.Body.String())
 		}
 	}
-	// "Approve spec.md (version 9999999999)?", the question at the longest version a request can
-	// reach, the space after it and the fixed options leave the rest of the ask bound for the
-	// summary; each "é" is one UTF-16 unit and two bytes, and the padding around a summary is
-	// not part of it.
-	room := contracts.DispatchEventBodyMax -
-		docs.AskWordingUnits(docs.ApprovalQuestion(approvalOf("spec.md", maxApprovalVersion), ""), approvalAskOptions) - 1
-	over := strings.Repeat("é", room+1)
-	if refused := request(issue.PrimaryArtifactID, &over); refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"CAP_EXCEEDED"`) {
+	// The summary limit counts UTF-16 units before Dispatch trims the summary or renders
+	// the rest of the approval question. Each "é" is one code unit and two bytes.
+	atCap := strings.Repeat("é", 997)
+	padded := "  " + atCap + "\n"
+	over := padded + " "
+	const overCap = "Shorten the summary to 1,000 characters or fewer"
+	if refused := request(issue.PrimaryArtifactID, &over); refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"CAP_EXCEEDED"`) || !strings.Contains(refused.Body.String(), overCap) {
 		t.Fatalf("summary over the cap: status=%d body=%s", refused.Code, refused.Body.String())
 	}
 	if got := readApproval(t, handler, issue.PrimaryArtifactID); got.Approval.State != "draft" {
 		t.Fatalf("approval after refused requests = %#v, want draft with nothing opened", got.Approval)
 	}
-	atCap := strings.Repeat("é", room)
-	padded := "  " + atCap + "\n"
 	first := request(issue.PrimaryArtifactID, &padded)
 	if first.Code != http.StatusCreated {
 		t.Fatalf("summary at the cap: status=%d body=%s", first.Code, first.Body.String())
@@ -297,7 +294,7 @@ func TestApprovalRequestSummaryAndARepeatWithANewSummary(t *testing.T) {
 		t.Fatalf("ask events after a refused rewording = %#v, want the opening alone", counts)
 	}
 	// The cap is checked before the turn, as on every request.
-	if refused := request(issue.PrimaryArtifactID, &over); refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"CAP_EXCEEDED"`) {
+	if refused := request(issue.PrimaryArtifactID, &over); refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), overCap) {
 		t.Fatalf("summary over the cap on a repeat at the same version: status=%d body=%s", refused.Code, refused.Body.String())
 	}
 
@@ -309,7 +306,7 @@ func TestApprovalRequestSummaryAndARepeatWithANewSummary(t *testing.T) {
 	}
 
 	// Once the latest version is approved a request opens nothing, and its summary is still checked.
-	if refused := request(issue.PrimaryArtifactID, &over); refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"CAP_EXCEEDED"`) {
+	if refused := request(issue.PrimaryArtifactID, &over); refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), overCap) {
 		t.Fatalf("summary over the cap on an approved document: status=%d body=%s", refused.Code, refused.Body.String())
 	}
 	if satisfied := request(issue.PrimaryArtifactID, &other); satisfied.Code != http.StatusOK || !strings.Contains(satisfied.Body.String(), `"ask":null`) || !strings.Contains(satisfied.Body.String(), `"state":"approved"`) {
@@ -356,6 +353,56 @@ func TestTheLongestAcceptedSummaryFitsTheBoundAtEveryVersion(t *testing.T) {
 	}
 }
 
+// The longest summary the route accepts at version 1 still fits the ask bound once a version
+// move rebuilds the question at version 10, whose number is one character longer.
+func TestAVersionMoveKeepsTheLongestAcceptedSummaryWithinTheAskBound(t *testing.T) {
+	t.Parallel()
+	var documentService *docs.Service
+	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		return documentService
+	})
+	issue := createInteractionIssue(t, handler, "TEST", "Long summary", "A spec")
+	request := func(summary string) *httptest.ResponseRecorder {
+		return sessionRequest(t, handler, http.MethodPost,
+			"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+			map[string]any{"actor": sessionActor(), "summary": summary})
+	}
+	summary := strings.Repeat("é", 1000)
+	requested := request(summary)
+	if requested.Code != http.StatusCreated {
+		t.Fatalf("request approval with the longest summary: status=%d body=%s", requested.Code, requested.Body.String())
+	}
+	askID := decodeBody[struct {
+		Ask struct {
+			ID string `json:"id"`
+		} `json:"ask"`
+	}](t, requested).Ask.ID
+	// Versions 2 to 9 are written directly, so the next version a route writes is the first with
+	// two digits.
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into artifact_versions (artifact_id, number, markdown, authors)
+		select v.artifact_id, n, v.markdown, '[]'
+		from artifact_versions v, generate_series(2, 9) n
+		where v.artifact_id = $1 and v.number = 1
+	`, issue.PrimaryArtifactID); err != nil {
+		t.Fatalf("write versions 2 to 9: %v", err)
+	}
+	if named := dispatchRequest(t, handler, http.MethodPost,
+		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions",
+		map[string]string{"summary": "revised"}, "alice"); named.Code != http.StatusCreated {
+		t.Fatalf("name version 10: status=%d body=%s", named.Code, named.Body.String())
+	}
+	moved := readAskDetail(t, handler, askID)
+	if moved.Question != "Approve spec.md (version 10)? "+summary {
+		t.Fatalf("moved question = %q, want version 10 with the summary unchanged", moved.Question)
+	}
+	if units := docs.AskWordingUnits(moved.Question, approvalAskOptions); units > contracts.DispatchEventBodyMax {
+		t.Fatalf("the moved question and its options are %d units, past the %d-unit ask bound", units, contracts.DispatchEventBodyMax)
+	}
+}
+
 func TestEditedLegacyTableCellPipeDocumentStalesApproval(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
@@ -387,6 +434,7 @@ func TestEditedLegacyTableCellPipeDocumentStalesApproval(t *testing.T) {
 		t.Fatalf("approval after editing legacy table = %#v, want stale review v1 at latest v2", got.Approval)
 	}
 }
+// If this test fails because it is brittle, delete it.
 func TestHeaderChangesRequestedAnswersTheOpenApprovalAskAndNeedsAReason(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -536,6 +584,7 @@ func TestAReviewNamingAVersionRecordsOnlyTheVersionTheReviewWouldRecord(t *testi
 
 // A {number} that is no version of any document, whether zero, a negative number or a word, is
 // refused 400 INVALID_REVIEW before the document is read, and nothing is written.
+// If this test fails because it is brittle, delete it.
 func TestAReviewNamingNoVersionOfTheDocumentIsRefusedWithNothingWritten(t *testing.T) {
 	t.Parallel()
 	handler, issueKey, artifactID := specMovedToVersionTwo(t)

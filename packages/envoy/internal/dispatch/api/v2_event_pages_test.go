@@ -260,6 +260,7 @@ func TestV2EventPagesReportAMissingIssueAlone(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestV2EventPagesNeedACredential(t *testing.T) {
 	t.Parallel()
 	tour := newEventPagesTestServer(t, testServerOptions{})
@@ -282,6 +283,7 @@ func TestV2EventPagesNeedACredential(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestV2EventPagesAdmitAReadOnlyTokenAsTheIssueRoute(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)

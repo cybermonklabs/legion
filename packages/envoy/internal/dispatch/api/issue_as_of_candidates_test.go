@@ -1036,6 +1036,7 @@ func (r *boundedRig) requireTwoLevels() {
 // row a step adds goes straight into issues, events and issue_links in the shapes the server writes
 // (cutBulk), each payload a copy of one the handler wrote, and each step ends in a vacuum and an
 // analyze of those tables (settleTables).
+// If this test fails because it is brittle, delete it.
 func TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates(t *testing.T) {
 	t.Parallel()
 	requireTheRowAtCutArguments(t)

@@ -69,6 +69,7 @@ func TestParallelResultsFetchesKeepReadOnlyParity(t *testing.T) {
 
 // Fetches complete in the reverse of the document's order. Only the document's first answer
 // may claim and store the newly discovered head; the other fetch is discarded, not applied.
+// If this test fails because it is brittle, delete it.
 func TestSpeculativeCommitAnswersAreAppliedInDocumentOrder(t *testing.T) {
 	t.Parallel()
 	pair := newParityPair(t, fixtureAppPEM(t))

@@ -116,6 +116,7 @@ func TestARoleMessageAndMentionTheListenerHandsToTheRolesStoppedAgentRecordThatA
 // answer, and nothing is published, but for one case: a comment's mention of a
 // Legion role of the comment's own issue and project is kept for the role's first holder
 // (keptForIssueRole) and published once, while the message to that role still keeps the answer.
+// If this test fails because it is brittle, delete it.
 func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedForTheRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -264,6 +265,7 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 // Once the holder has answered, a later live holder of the role may still answer the attempt, as
 // the live holder may answer any attempt sent for its role (roleHolderReply): it is answered with
 // the stored answer, and nothing it sends is stored or moves the attempt off the holder.
+// If this test fails because it is brittle, delete it.
 func TestTheFirstHolderOfARoleMayReplyToWhatWasKeptForIt(t *testing.T) {
 	t.Parallel()
 	const holder, intruder, successor = "first-reviewer", "intruder", "successor-reviewer"

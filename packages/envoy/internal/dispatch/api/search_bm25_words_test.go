@@ -159,6 +159,7 @@ func requireWordsReadByTheFunction(tb testing.TB, name string, plan json.RawMess
 //
 // Control: the function's statement planned under the read's settings alone, as it was planned in
 // the read's text, reads the table sequentially and fails the check.
+// If this test fails because it is brittle, delete it.
 func TestTheConditionWordsAreReadThroughTheGINIndexHoweverManyRowsHoldThem(t *testing.T) {
 	t.Parallel()
 	w := newConditionWorld(t, "CONDWORDS", 3)
@@ -262,6 +263,7 @@ func writeLanternComments(t *testing.T, ctx context.Context, w *searchAtCutWorld
 //
 // Control: the read at searchConditionWordsBudget, which the warm count of 5,023 candidates stays
 // inside, answers the comments from their condition-first rows and fails the plan's check.
+// If this test fails because it is brittle, delete it.
 func TestAWordsCountPastItsBudgetReadsTheOrderedScans(t *testing.T) {
 	t.Parallel()
 	w := newConditionWorld(t, "CONDBUDGET", 3)

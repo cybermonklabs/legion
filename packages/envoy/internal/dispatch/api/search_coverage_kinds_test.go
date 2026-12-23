@@ -203,6 +203,7 @@ func seedNotIndexedKinds(t *testing.T, database *store.Store, corpus searchCorpu
 // moment the service reads off its clock reaches the database in this test: the settlement the
 // issue's creation armed runs between the two reports (awaitSettledOn), so an unchanged count of
 // document versions says that settlement wrote none, rather than that it had not run yet.
+// If this test fails because it is brittle, delete it.
 func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{}
@@ -259,6 +260,7 @@ func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
 
 // Every kind the report names is named once, whether it is covered or not: no kind is in both
 // halves, which would let one reader count it and another not.
+// If this test fails because it is brittle, delete it.
 func TestSearchCoverageNamesNoKindTwice(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

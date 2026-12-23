@@ -944,6 +944,7 @@ func TestTheDeliverySweepSendsTheAttemptItFoundOwed(t *testing.T) {
 // SQL is explained with sequential scans off, since a table this small is cheapest to scan
 // whatever its indexes: the assertion is that the index serves the query, as the custom plan a
 // statement's first runs get and as the generic plan Postgres may cache for it afterwards.
+// If this test fails because it is brittle, delete it.
 func TestTheSweepsKeyedSendReadUsesItsPartialIndex(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})

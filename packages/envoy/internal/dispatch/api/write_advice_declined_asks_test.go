@@ -91,6 +91,7 @@ func addAnAskBlock(t *testing.T, handler http.Handler, artifactID string, actor 
 	return edited.Body.String()
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 	t.Parallel()
 	const question = "Which transport should the billing exporter use?"

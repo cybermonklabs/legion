@@ -348,6 +348,7 @@ func (b *countingBody) Read(p []byte) (int, error) {
 // would answer 500.
 //
 //nolint:paralleltest // it sets the environment variable TMPDIR of the whole process (t.Setenv in unspooled).
+// If this test fails because it is brittle, delete it.
 func TestAnInFlightRepeatIsJudgedWithoutSpoolingItsBody(t *testing.T) {
 	const pattern = "/api/v1/issues/{key}/artifacts"
 	rig := newKeyedRigAt(t, pattern, answerRun)

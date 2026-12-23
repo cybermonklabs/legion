@@ -97,6 +97,7 @@ func TestTheBM25ReadOfAProjectRejectsAnotherProjectsRowsBeforeItsOwnerProbes(t *
 // The project label drops no row the owner tests keep, so the read answers the same lists, in the
 // same order, with it as without it, on each path: for a search of one project, of several, of
 // every project, and of conditions alone, whose newest list tests the label too.
+// If this test fails because it is brittle, delete it.
 func TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) {
 	t.Parallel()
 	database := newLabelWorld(t)
@@ -134,6 +135,7 @@ func TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) {
 // The control of TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout, on each path: a label
 // that disagrees with its owner, planted by relabelling one of SCOPE's issues OTHER, makes the read
 // with the label lose that issue, which the read without it keeps, so the comparison can fail.
+// If this test fails because it is brittle, delete it.
 func TestTheBM25ReadComparisonSeesAStaleLabel(t *testing.T) {
 	t.Parallel()
 	database := newLabelWorld(t)

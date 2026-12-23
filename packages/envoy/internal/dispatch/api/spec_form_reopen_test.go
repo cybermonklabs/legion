@@ -38,6 +38,7 @@ const specFormTreeTemplate = "api spec form tree under ACME-1 (clonedSpecFormTre
 // write moves an open request: the request names that version and waits on its agent, and a
 // person's approval of a version that breaks the form is refused. The control: a clean edit is
 // approved.
+// If this test fails because it is brittle, delete it.
 func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 	t.Parallel()
 	// edited sets the text of the first paragraph of the first requirement or check block to edit.

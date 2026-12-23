@@ -580,6 +580,7 @@ func TestAReplysQuoteOfAnEditedPostCarriesThePostsEdit(t *testing.T) {
 // A7's last sentence: a reply an older build wrote, with no block state, still shows after the
 // reconciliation indexes it: under the comment it answers and under the ask, on the comment read,
 // the ask read and ?to=, each naming no block.
+// If this test fails because it is brittle, delete it.
 func TestRepliesWrittenBeforeThisChangeStillShow(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

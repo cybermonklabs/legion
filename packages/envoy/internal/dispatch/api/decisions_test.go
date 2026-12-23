@@ -208,6 +208,7 @@ const oldMembersSpec = ":::requirement{#r1}\nThe service answers over one transp
 // `decisions_artifact_id` its id, found by its slug when its role is null, and none of its
 // sections reaches `decisions`. Once it is retired, `document` answers null and
 // `decisions_artifact_id` "".
+// If this test fails because it is brittle, delete it.
 func TestTheOldDecisionsMembersAnswerFromTheStore(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -654,6 +655,7 @@ func TestAnAskWhoseNodeHoldsAValueThatDoesNotParseIsLeftOutOfTheDecisionsRead(t 
 // drops it: the read answers 200 with every other open question of the spec, and logs a warning
 // that names the ask it left out, its issue and the value that does not decode, so an operator can
 // find the row. Of two open asks, one row holds an author written by hand that is no actor.
+// If this test fails because it is brittle, delete it.
 func TestASpecAskWhoseRowDoesNotDecodeIsLeftOutOfTheOpenQuestions(t *testing.T) {
 	t.Parallel()
 	logs, logger := serverLog()

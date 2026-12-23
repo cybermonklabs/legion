@@ -216,6 +216,7 @@ func TestSessionWritesSinceHumanAnswersEveryShapeUpToItsCap(t *testing.T) {
 // itself is one more of the session's writes: a session that has written the cap's number of
 // messages since a person last wrote hears the cap after its next message, not one more, and
 // one write below the cap hears the cap.
+// If this test fails because it is brittle, delete it.
 func TestWriteAdviceCountsSessionWritesUpToTheCap(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held(), settle: pastTheRun})

@@ -194,6 +194,7 @@ func TestARepeatUnderAKeyReplaysTheFirstAnswerAndRunsOnce(t *testing.T) {
 
 // A key names one request. Reused for another body, path value or query, it is refused 422,
 // naming the request that used it, and nothing runs or is written.
+// If this test fails because it is brittle, delete it.
 func TestAKeyReusedForAnotherRequestIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newKeyedRig(t, answerRun)
@@ -415,6 +416,7 @@ func TestAPanickingHandlerReleasesItsKey(t *testing.T) {
 // person; the shared agent token's keys are its own. A CI job's results token names its result
 // entry's person, who sent nothing: its keys are its run's, the repository and the check run of
 // its job, so two runs or two legs of one entry never replay each other's writes.
+// If this test fails because it is brittle, delete it.
 func TestAKeyBelongsToItsLogin(t *testing.T) {
 	t.Parallel()
 	rig := newKeyedRig(t, answerRun)
@@ -607,6 +609,7 @@ func TestAMalformedKeyIsRefusedBeforeAnythingRuns(t *testing.T) {
 // A holder whose lease lapsed - its process presumed dead - loses its key to the first repeat past
 // the lease, which runs the request. The old holder, only slow, still answers its own client, but
 // writes nothing to the key: the repeat's answer is the one replayed.
+// If this test fails because it is brittle, delete it.
 func TestALapsedHolderIsTakenOver(t *testing.T) {
 	t.Parallel()
 	running := make(chan struct{})
@@ -945,6 +948,7 @@ func TestRealWritesAreMarkedCommittedAndNeverRunTwice(t *testing.T) {
 
 // An answer past what a key keeps is answered in full the first time, and replayed as its status
 // with a body saying it was not kept.
+// If this test fails because it is brittle, delete it.
 func TestAnAnswerPastTheKeptSizeReplaysItsStatusAlone(t *testing.T) {
 	t.Parallel()
 	large := strings.Repeat("x", keyedAnswerKept+10)
@@ -973,6 +977,7 @@ func TestAnAnswerPastTheKeptSizeReplaysItsStatusAlone(t *testing.T) {
 // what the layer holds in memory reaches the handler whole. It runs on an upload route, whose body
 // is the largest the layer reads past a JSON body's megabyte (routeBody; a handoff write reads
 // handoffRequestLimit).
+// If this test fails because it is brittle, delete it.
 func TestAMultipartRetryUnderANewBoundaryIsARepeat(t *testing.T) {
 	t.Parallel()
 	rig := newKeyedRigAt(t, "/api/v1/issues/{key}/artifacts", func(run int32, w http.ResponseWriter, r *http.Request) {

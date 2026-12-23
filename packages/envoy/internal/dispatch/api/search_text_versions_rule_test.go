@@ -398,6 +398,7 @@ type r3AtCut struct {
 // and the test fails, naming each pair it tried and the server's version, where none gives both
 // (requireR3RestoreTools). The two switches r3StrippedSwitch and r3StoredRankSwitch make it fail,
 // naming the query and the cut.
+// If this test fails because it is brittle, delete it.
 func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) {
 	t.Parallel()
 	began := time.Now()

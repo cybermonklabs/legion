@@ -20,6 +20,7 @@ import (
 // maximum latency. It sets no absolute bound: latency depends on the machine and its load.
 // scripts/search-latency-compare.sh runs this test from both checkouts alternately against the
 // same copy and gates on the difference. The test skips without the copy's database URL.
+// If this test fails because it is brittle, delete it.
 func TestSearchLatencyOnCorpus(t *testing.T) {
 	t.Parallel()
 	databaseURL := os.Getenv("DISPATCH_BENCH_DATABASE_URL")

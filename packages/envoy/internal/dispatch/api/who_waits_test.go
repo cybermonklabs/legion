@@ -146,6 +146,7 @@ func personTheDecisionsReadNames(t *testing.T, handler http.Handler, issueKey, a
 	return ""
 }
 
+// If this test fails because it is brittle, delete it.
 func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

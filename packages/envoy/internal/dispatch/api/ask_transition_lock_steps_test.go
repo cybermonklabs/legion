@@ -47,6 +47,7 @@ import (
 // the answer and the Keep are a person's no write has recorded, whose node is held as a row another
 // transaction inserted and has not committed. Every other write of a step is the path's first of
 // its table, held as that table.
+// If this test fails because it is brittle, delete it.
 func TestEveryAskTransitionAndKeepTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

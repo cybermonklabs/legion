@@ -448,6 +448,7 @@ func TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest(t *testing.T) {
 // walks the same chain one depth at a time, as a walk that loads each lens when it reaches it
 // does: it sends a read of the lens rows for each of the 60 depths, and finds the same chain in
 // the same order.
+// If this test fails because it is brittle, delete it.
 func TestTheWholeChainReadSendsAFixedNumberOfStatements(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)

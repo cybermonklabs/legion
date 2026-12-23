@@ -270,6 +270,7 @@ func TestAPastTimeEventLogPageStopsAtTheCut(t *testing.T) {
 // each statement it sends under a cut. The page's wait for the horizon reads no table as it stood
 // at the cut, so it waits under no cut: the page at a cut is answered, and the observation that it
 // shares with the readers at the present is not refused.
+// If this test fails because it is brittle, delete it.
 func TestAPastTimeEventLogPageUnderTheFallbackHorizonPool(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})

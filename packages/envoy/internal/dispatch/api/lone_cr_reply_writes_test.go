@@ -17,6 +17,7 @@ import (
 // written through /api/v1, and through /api/v2 where both serve it, and read back from the row it
 // is stored in. An identifier's lone carriage return keeps its existing handling and warns instead
 // (TestSessionAndGateIdentifierWritesWarnOfALoneCR, TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR).
+// If this test fails because it is brittle, delete it.
 func TestReplyAndAnchorWritesStoreLineFeeds(t *testing.T) {
 	t.Parallel()
 	listener := newQueueingListener(t, map[string]fakeSession{

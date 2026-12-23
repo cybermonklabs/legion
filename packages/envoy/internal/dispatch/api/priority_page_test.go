@@ -154,6 +154,7 @@ func readPriorityPageAnswer(t *testing.T, handler http.Handler, target string) d
 // Negative control: priorityPageQuery ordering the page by `m.created_at` before the rank, which no
 // row of the corpus ties, answers its pages in another order than the listing's, and the test fails
 // naming the first page whose bytes part.
+// If this test fails because it is brittle, delete it.
 func TestAPriorityPageAnswersAsTheGeneralListing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

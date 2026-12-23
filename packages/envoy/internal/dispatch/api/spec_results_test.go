@@ -727,6 +727,7 @@ func TestSpecFilesTheGraphLogicRefusesAreRefused(t *testing.T) {
 // route counts the problems the same way, so two files over the bound are two problems, and the
 // first is the first file in name order. The one-file row of
 // TestSpecFilesTheGraphLogicRefusesAreRefused is the control.
+// If this test fails because it is brittle, delete it.
 func TestEachFileOverTheBoundIsAProblem(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
@@ -1685,6 +1686,7 @@ func TestTwoRunsAtOneCommitAreTwoRows(t *testing.T) {
 // contracts.SpecCheckObservedEnd runes, that many runes in all, so the stored text says where it
 // was cut; a text of exactly the bound is kept whole. A rune outside the basic plane, two UTF-16
 // units and four bytes, is one rune of the count.
+// If this test fails because it is brittle, delete it.
 func TestAnObservedTextPastTheBoundIsCutAndSaysSo(t *testing.T) {
 	t.Parallel()
 	const start, end, note = contracts.SpecCheckObservedStart, contracts.SpecCheckObservedEnd, contracts.SpecCheckObservedCutNote

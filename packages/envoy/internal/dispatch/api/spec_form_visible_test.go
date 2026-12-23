@@ -236,6 +236,7 @@ func TestTheRequestJudgesTheTextThatThePageShows(t *testing.T) {
 // request, a handle, an email address and a person's name alone are still refused, also with a
 // letter of another script in them, and so is an autolink of a record or of a pull request that a
 // word joins. A bare id names a record, and the refusal says so.
+// If this test fails because it is brittle, delete it.
 func TestTheRequestReadsEachFormOfANameAsAWholeWord(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -318,6 +319,7 @@ func TestTheRequestReadsEachFormOfANameAsAWholeWord(t *testing.T) {
 // where the other lines go: a line that defines no term, such as an example or a note, moves out
 // from under the heading, and a decision block goes above it. The decision block alone is no fix
 // for a line of prose or for an example below a term.
+// If this test fails because it is brittle, delete it.
 func TestALineUnderTermsIsRefused(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -445,6 +447,7 @@ func containsLine(lines []string, prefix string) bool {
 // and the carry's gate of another document go on, and each answer names that document and its
 // version in one line. A request that breaks the form names it too. So a rule that compares the
 // documents cannot see its texts: the names of its components are no nouns of the system.
+// If this test fails because it is brittle, delete it.
 func TestAnApprovedVersionThatDispatchCannotReadStopsNoOtherJudgment(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})

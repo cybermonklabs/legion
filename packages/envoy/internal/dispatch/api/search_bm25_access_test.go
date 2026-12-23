@@ -147,6 +147,7 @@ func requirePublicCommentKept(t *testing.T, ctx context.Context, f projectAccess
 
 // TestBM25NamedKeyChecksAccess exercises the named-key branch without a read candidate. Its
 // control removes that branch's access predicate and must expose the private issue.
+// If this test fails because it is brittle, delete it.
 func TestBM25NamedKeyChecksAccess(t *testing.T) {
 	t.Parallel()
 	f := seedProjectAccess(t, true)

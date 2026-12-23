@@ -213,6 +213,7 @@ func TestSearchKindHoldsInTheMeaningPath(t *testing.T) {
 // A kind the index does not hold is refused by name, as a project that is not a project key is,
 // rather than answering an empty page; a party and a component are read from their own routes. A
 // query under two characters is refused for the query whatever the kind says.
+// If this test fails because it is brittle, delete it.
 func TestSearchRefusesAKindItDoesNotIndex(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

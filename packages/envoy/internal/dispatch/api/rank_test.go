@@ -220,6 +220,7 @@ func TestPatchIssueRankSerializesConcurrentMovesIntoSameGap(t *testing.T) {
 // Creation leaves existing ranks unchanged, including manual board moves.
 // A parent at the end of the board takes its child at the end. A child under another project's
 // parent goes after its own project's last issue, as an issue with no parent does.
+// If this test fails because it is brittle, delete it.
 func TestNewChildRanksBelowItsParent(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

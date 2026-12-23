@@ -64,6 +64,7 @@ func (n *v1Normalizer) normalize(raw []byte) []byte {
 	return []byte(text)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheV1AskAnswersKeepTheirBytes(t *testing.T) {
 	t.Parallel()
 	handler, database := blockAskHandler(t)

@@ -93,6 +93,7 @@ func ciOKWants(t *testing.T, what string, derived displaymodel.CheckBlock, state
 // holds both, the newest run from before the end decides, though a later run of the name has the
 // higher id: the plain ci-ok a pull request's run posts at a head it tested before keeps that pass
 // standing. Another job's run after the end derives as before.
+// If this test fails because it is brittle, delete it.
 func TestACIOKRunFromTheEvidenceEndOnDerivesNoResult(t *testing.T) {
 	t.Parallel()
 	served, github, issue := ciOKServed(t)

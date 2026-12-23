@@ -26,6 +26,7 @@ func TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured(t *testing.T)
 
 // A session id that is no session id, and a label longer than one an issue may carry, refuse
 // startup rather than being carried as configuration no issue can ever take.
+// If this test fails because it is brittle, delete it.
 func TestNewDepsRefusesNewIssueSettingsNoIssueCouldTake(t *testing.T) {
 	t.Parallel()
 	if _, err := NewDeps(DepsInput{NewIssueSession: "two words"}); err == nil ||

@@ -529,6 +529,7 @@ func countAttemptClaims(t *testing.T, database *store.Store) func() int {
 // and the claim is read at four points across three renewals. The server runs the window every
 // deployment runs, on a fake clock: each try's backoff passes when the test moves that clock, so
 // the tries cost no wall clock and no try a loaded machine makes late falls outside the window.
+// If this test fails because it is brittle, delete it.
 func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

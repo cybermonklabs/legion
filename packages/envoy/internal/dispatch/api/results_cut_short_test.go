@@ -160,6 +160,7 @@ func TestAResultsReadAsksGitHubNothingOnceItsCallerHasGone(t *testing.T) {
 // that head too.
 //
 //nolint:paralleltest // the second read measures the daemon's ten-second HTTP client deadline (deadlineResults).
+// If this test fails because it is brittle, delete it.
 func TestAReadCutShortKeepsWhatItFetchedForEveryProcess(t *testing.T) {
 	standIn := newReadThroughStandIn(t, parityRepo)
 	first, database, firstServed := standIn.process(t, nil)

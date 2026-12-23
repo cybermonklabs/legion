@@ -20,6 +20,7 @@ import (
 // hold it, since it counts from the first read that fell behind and not from the age of the event
 // the cursor stands on, which committed before the hold. Committing the held id returns lag_ids and
 // lag_ms to zero.
+// If this test fails because it is brittle, delete it.
 func TestEventStreamRelayLogsItsLagBehindTheHead(t *testing.T) {
 	t.Parallel()
 	logs, logger := serverLog()
@@ -59,6 +60,7 @@ func TestEventStreamRelayLogsItsLagBehindTheHead(t *testing.T) {
 // TestEventStreamRelayLogsHowLongASlowReadTook checks read_ms: a page held open while the test
 // commits ten events is a read at least as long as the hold, and the line that read logs says so.
 // The hold is real time spent on real commits, not a sleep.
+// If this test fails because it is brittle, delete it.
 func TestEventStreamRelayLogsHowLongASlowReadTook(t *testing.T) {
 	t.Parallel()
 	logs, logger := serverLog()

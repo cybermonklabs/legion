@@ -140,6 +140,7 @@ func TestACommentListAfterARestartMakesNoDisplayTree(t *testing.T) {
 // every text on the server is until the backfill reaches it.
 //
 //nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
+// If this test fails because it is brittle, delete it.
 func TestAReadOfAnUnstoredTextBuildsItsTreeAndStoresIt(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	commentBody := unshownText("A body *no* row holds a tree of yet, read the long way.")
@@ -222,6 +223,7 @@ func countedTreesRead(t *testing.T, handler http.Handler, target string) *httpte
 // A comment list reads the stored trees of its whole page in one statement, however many comments
 // it answers, and stores nothing when the table held every one of them: the cost of the trees on
 // a cold list is one round trip, not one per comment and not one markdown parse per comment.
+// If this test fails because it is brittle, delete it.
 func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -324,6 +326,7 @@ func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 // the table for every later read of that text.
 //
 //nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
+// If this test fails because it is brittle, delete it.
 func TestABroadcastReadTakesItsStoredTreeAndStoresAMiss(t *testing.T) {
 	storedBody := unshownText("The **deploy** is held: send status, please.")
 	unstoredBody := unshownText("The *rollback* is rehearsed: carry on, all of you.")
@@ -373,6 +376,7 @@ func TestABroadcastReadTakesItsStoredTreeAndStoresAMiss(t *testing.T) {
 
 // A past version is read in the version mode, which keeps the attributes the server wrote, and
 // no write stores that mode: the first read of a version is where its tree reaches the table.
+// If this test fails because it is brittle, delete it.
 func TestAVersionsDisplayTreeIsStoredOnItsFirstRead(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})

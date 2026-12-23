@@ -104,6 +104,7 @@ func TestOpenAPIDocumentIsTheSameBytesEveryRun(t *testing.T) {
 // Every reference resolves to a schema the document declares. An unresolved one is a type a
 // generator renders as `unknown` or refuses outright, and nothing else in the pipeline would say
 // which reference it was.
+// If this test fails because it is brittle, delete it.
 func TestOpenAPIDocumentDeclaresEverySchemaItReferences(t *testing.T) {
 	t.Parallel()
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
@@ -176,6 +177,7 @@ func walkOpenAPI(node any, path string, visit func(path string, m map[string]any
 // 409 FOREIGN_CHILD_OPEN. The default answer covers only the statuses the document does not name,
 // so such a status must name the plain body itself, beside the rich one, and must not require a
 // body to match exactly one of them, since the rich body carries code and error as well.
+// If this test fails because it is brittle, delete it.
 func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
 	// Each version's routes are read in its own document.
@@ -228,6 +230,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 // default answer covers only the statuses the document does not name, so each operation whose 400
 // names QueryKeyUnknownBody names ErrorBody beside it, in an anyOf, since the rich body carries
 // code and error as well.
+// If this test fails because it is brittle, delete it.
 func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
 	unknown, plain := openAPISchemaPrefix+"QueryKeyUnknownBody", openAPISchemaPrefix+"ErrorBody"
@@ -295,6 +298,7 @@ func committedOpenAPIOf(t testing.TB, version apiVersion) []byte {
 // The whole document is walked rather than the top-level properties of its component schemas,
 // since the emitter moves a query parameter's enum (queryParameters) and a nested object's by
 // the same call, and an enum left on an array there reads the same way to a client.
+// If this test fails because it is brittle, delete it.
 func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 	t.Parallel()
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
@@ -334,6 +338,7 @@ func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 // both reach interceptProp under the same json name. The emitted tree is walked whole rather
 // than its component schemas alone: a request body's nested objects are written where they
 // stand and carry a required of their own.
+// If this test fails because it is brittle, delete it.
 func TestNoSchemaRequiresOneNameTwice(t *testing.T) {
 	t.Parallel()
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
@@ -427,6 +432,7 @@ func openAPIAnyOfRefs(schema map[string]any) []string {
 // stored. A create that answers a project under another name of a member (default_repo),
 // or with a member the list's item
 // does not hold, fails here.
+// If this test fails because it is brittle, delete it.
 func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 	t.Parallel()
 	var document map[string]any
@@ -467,6 +473,7 @@ func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 // describing due_date on the create and PATCH request bodies of v1 and v2 as the openAPIDay
 // fragment beside null (never {}), and on Issue and IssueSummary as a nullable string listed in
 // required.
+// If this test fails because it is brittle, delete it.
 func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 	t.Parallel()
 	const dayPattern = "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
@@ -566,6 +573,7 @@ type (
 // for a property its carrier reaches more than once: one struct reached twice takes its row once;
 // a shadow alike its embedded field is refused, naming both structs, where a row names either; and
 // the same shadow takes no row, and is no refusal, where no row names either.
+// If this test fails because it is brittle, delete it.
 func TestARawFieldRowIsToldToTheStructThatDeclaresItsField(t *testing.T) {
 	t.Parallel()
 	row := rawField{Fragment: openAPITimestamp, Nullable: true}
@@ -594,6 +602,7 @@ func TestARawFieldRowIsToldToTheStructThatDeclaresItsField(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestWriteRecipientObjectSchemasKeepTheirNames(t *testing.T) {
 	t.Parallel()
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {

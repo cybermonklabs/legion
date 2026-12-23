@@ -392,6 +392,7 @@ func TestSearchAnswersAQuestionNoItemHoldsWholeByTheWordsItsItemsHold(t *testing
 // document, and a comment or ask on one - matches no status at all; an author is who wrote the
 // item the row names, a document's being whoever created it; and updated_since is when that item
 // was itself last written, not when anything on its issue moved.
+// If this test fails because it is brittle, delete it.
 func TestSearchNarrowsEveryLegByStatusAuthorAndDate(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

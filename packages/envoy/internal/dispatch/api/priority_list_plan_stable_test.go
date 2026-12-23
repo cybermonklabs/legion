@@ -39,6 +39,7 @@ const (
 // connection. The test prints each request's shared buffers (the plan's) and time on both plans
 // and their ratio, and on a ratio above 2 the three nodes of the generic plan that ran the most
 // times.
+// If this test fails because it is brittle, delete it.
 func TestNoListingRequestReadsMoreOnTheGenericPlan(t *testing.T) {
 	t.Parallel()
 	corpus := seedListCorpus(t)

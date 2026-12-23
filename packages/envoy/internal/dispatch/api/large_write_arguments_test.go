@@ -183,6 +183,7 @@ func largeNoteRepository() *fakeGitHubApp {
 // cheaply (store.CountedArgumentBytesForTest): a value pgx encodes by marshalling it is not
 // counted. So every statement a large write runs, alone or in a batch, must pass its bytes in a
 // kind the release counts, or a connection keeps that write for the half hour it idles.
+// If this test fails because it is brittle, delete it.
 func TestNoLargeStoreWritePassesAnArgumentTheReleaseCannotCount(t *testing.T) {
 	t.Parallel()
 	reader := storetest.NewLargeArguments()

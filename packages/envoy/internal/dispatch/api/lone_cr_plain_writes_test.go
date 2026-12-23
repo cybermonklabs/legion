@@ -30,6 +30,7 @@ import (
 // with a raw CR. Each is read back from the row the write stored, and is written through /api/v1,
 // and through /api/v2 where both serve it. Identifiers keep their existing handling and warn
 // instead (TestIssueIdentifierWritesWarnOfALoneCR).
+// If this test fails because it is brittle, delete it.
 func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)

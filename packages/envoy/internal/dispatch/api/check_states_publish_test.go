@@ -629,6 +629,7 @@ func wantContiguousSerials(t *testing.T, events []checkStatesEvent, least int) {
 // issue's serials run on from 1 across the events of both forms with no gap: the bare issue's set
 // form carries 1, and the issue's four events, H1's two states and its two set forms, carry 1 to 4.
 // It fails at a settler that appends no check.state_changed.
+// If this test fails because it is brittle, delete it.
 func TestTheSetFormNamesAHeadsChecksAndKeepsTheSerialsContiguous(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)

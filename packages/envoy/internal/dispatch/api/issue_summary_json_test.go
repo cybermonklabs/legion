@@ -102,6 +102,7 @@ func TestActorsAreWrittenAsEncodingJSONWritesEveryField(t *testing.T) {
 
 // Every pointer, slice backing array and map must be owned by the clone, including a field added
 // later anywhere under Actor; the reflection walk deliberately includes fields tagged json:"-".
+// If this test fails because it is brittle, delete it.
 func TestClonedActorsOwnEveryNestedReference(t *testing.T) {
 	t.Parallel()
 	var source model.Actor

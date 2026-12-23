@@ -36,6 +36,7 @@ type listedInclude struct {
 // document's read is cold and its stamp is read in the batch: one reads each list first, so the
 // list's cold reads fold the documents, and the other each document first, so they find the read
 // cache's entries.
+// If this test fails because it is brittle, delete it.
 func TestAListOfDocumentsAnswersEachRowAsItsOwnReadDoes(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{}}

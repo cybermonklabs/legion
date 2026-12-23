@@ -459,6 +459,7 @@ func (s *goingStreamSink) text() string {
 // with the deadline's error in the place of the row's ending. So the run's ends_at is staged
 // pastTheRun ahead of the database's now() before the stream opens, and no poll reads the run
 // past it however long the row's steps take.
+// If this test fails because it is brittle, delete it.
 func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	t.Parallel()
 	polls := clocktest.New(time.Now())

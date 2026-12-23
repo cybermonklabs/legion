@@ -93,6 +93,7 @@ func serveClosedClient(t *testing.T, name string, handler http.Handler, request 
 // /api/v2's), so a walk that skipped a row, or walked none, fails.
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+// If this test fails because it is brittle, delete it.
 func TestEveryRouteLogsARequestItsClientClosedWithNoErrorLine(t *testing.T) {
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 	logged := captureLog(t)

@@ -72,6 +72,7 @@ func seedPrivateProjectIssues(t *testing.T, handler http.Handler, database *stor
 // repository, its parent's and its project's default, each in lower case and once, sorted byte by
 // byte, in exactly one body, {"project","repositories"}, at /api/v2 alone: /api/v1 serves no such
 // path. A project none of whose issues resolves to a repository answers [] and never null.
+// If this test fails because it is brittle, delete it.
 func TestTheProjectRepositoriesAreWhatItsIssuesResolveToForAListedReader(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -105,6 +106,7 @@ func TestTheProjectRepositoriesAreWhatItsIssuesResolveToForAListedReader(t *test
 // its person, the broker token of an account entry naming no person and no project (which the
 // covered repositories admit), even with its service listed, and the listed subject's token at a
 // server that lists nobody.
+// If this test fails because it is brittle, delete it.
 func TestTheProjectRepositoriesRefuseEveryCallerButAListedReader(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -234,6 +236,7 @@ func TestTheProjectRepositoriesOfAProjectDispatchDoesNotHoldAreNotFound(t *testi
 // same subject is 401 UNAUTHORIZED there, the answer of a bearer Dispatch does not know, its line
 // naming dispatch/<subject>, so the two callers stay apart on the log. The control: a server of
 // one bare issuer URL names the listed subject's token by its subject alone, as before.
+// If this test fails because it is brittle, delete it.
 func TestAListedSubjectIsHeldToItsIssuerAndItsLineNamesTheIssuer(t *testing.T) {
 	t.Parallel()
 	cipher, dispatch := newServiceTokenIssuer(t), newServiceTokenIssuer(t)

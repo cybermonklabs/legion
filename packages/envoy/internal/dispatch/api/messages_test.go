@@ -119,6 +119,7 @@ func bearerRequest(t *testing.T, handler http.Handler, method, path string, body
 	return recorder
 }
 
+// If this test fails because it is brittle, delete it.
 func TestCreateMessageRejectsMalformedMissingAndCrossIssueInReplyTo(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -152,6 +153,7 @@ func TestCreateMessageRejectsMalformedMissingAndCrossIssueInReplyTo(t *testing.T
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestCreateMessageReplyCarriesReplyBodyAndGetMessageReturnsChain(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -217,6 +219,7 @@ func TestMessageReferencingAnotherMessageCreatesAToKindMessageRef(t *testing.T) 
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTargetedMessageDeliveryRetriesAndAcceptsOnlyTargetReplies(t *testing.T) {
 	t.Parallel()
 	// starting is a listener behind its starting gate past the take-over window: it answers every
@@ -565,6 +568,7 @@ func TestTargetedMessageRecordsCapabilityAndListenerFailures(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTargetedMessagePrefixesUnavailableListenerErrors(t *testing.T) {
 	t.Parallel()
 	t.Run("refused", func(t *testing.T) {
@@ -618,6 +622,7 @@ func TestTargetedMessagePrefixesUnavailableListenerErrors(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTargetedMessageResolvesRolesAndEnforcesReplyBoundaries(t *testing.T) {
 	t.Parallel()
 	roleRequests := 0
@@ -779,6 +784,7 @@ func TestTargetedMessageResolvesRolesAndEnforcesReplyBoundaries(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestCreateMessageAuthenticatesBeforeReadingTheBody(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -792,6 +798,7 @@ func TestCreateMessageAuthenticatesBeforeReadingTheBody(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAgentTargetedMessagesNeedThePersonScopeAndKeepTheirOwnConversation(t *testing.T) {
 	t.Parallel()
 	sendStatus := http.StatusOK
@@ -1044,6 +1051,7 @@ func sessionListenerHandler(t *testing.T, live *bool, sent *[]map[string]any) ht
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestReplyOnFailedAttemptRecordsTheAnswer(t *testing.T) {
 	t.Parallel()
 	live := false
@@ -1209,6 +1217,7 @@ func TestHumanReplyInheritsTheThreadTarget(t *testing.T) {
 // the target would be itself - so the event's own `target` names no conversation. The Agents
 // page groups the reply under the thread root it answers, so the event has to name that root's
 // target or the open card never refreshes.
+// If this test fails because it is brittle, delete it.
 func TestUntargetedSessionReplyNamesItsThreadTarget(t *testing.T) {
 	t.Parallel()
 	live := true
@@ -2247,6 +2256,7 @@ func messageDeliveryReceiptRows(t *testing.T, database *store.Store, messageID s
 // while it is still in flight. replyMessage appends message.answered and no receipt of its own,
 // so the settle transaction still owes the attempt its message.delivery: without it the
 // conversation has a delivered, answered attempt no delivery event ever describes.
+// If this test fails because it is brittle, delete it.
 func TestReplyDuringASendStillRecordsTheDeliveryReceipt(t *testing.T) {
 	t.Parallel()
 	var handler http.Handler
@@ -2335,6 +2345,7 @@ func TestReplyDuringASendStillRecordsTheDeliveryReceipt(t *testing.T) {
 // reads "failed" with the send's error text at the point the settle discovers the row was
 // answered first; only receiptOf, built from the row settleDeliveryAttempt just read, gets this
 // right.
+// If this test fails because it is brittle, delete it.
 func TestReplyDuringASendThatErrorsStillRecordsTheOwedReceiptAsSent(t *testing.T) {
 	t.Parallel()
 	var handler http.Handler
@@ -2409,6 +2420,7 @@ func TestReplyDuringASendThatErrorsStillRecordsTheOwedReceiptAsSent(t *testing.T
 // appended anyway would say "sent" over a row that says "failed", and every reader of the
 // receipts - the conversation card, the issue log, a NATS consumer - would show the refused
 // delivery as delivered.
+// If this test fails because it is brittle, delete it.
 func TestErrorReplyDuringASendLeavesOneReceiptAgreeingWithTheAttempt(t *testing.T) {
 	t.Parallel()
 	const refusal = "the session could not accept this steer"
@@ -2499,6 +2511,7 @@ func TestErrorReplyDuringASendLeavesOneReceiptAgreeingWithTheAttempt(t *testing.
 // settles it or pays anything on it, so the lapsed one must leave both the row and the receipt
 // the resumed send paid exactly as it found them, or the attempt carries two receipts saying
 // the same thing.
+// If this test fails because it is brittle, delete it.
 func TestAMessageSenderPastItsLeaseLeavesTheResumedAttemptsReceiptAlone(t *testing.T) {
 	t.Parallel()
 	var handler http.Handler

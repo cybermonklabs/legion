@@ -937,6 +937,7 @@ func TestAListWithARepeatedIDIsRefused(t *testing.T) {
 // rewrites them.
 //
 //nolint:paralleltest // it sets pmdoc's block ID generator for the whole process (pmdoc.SetBlockIDGenerator in liveFixtureEventFrame).
+// If this test fails because it is brittle, delete it.
 func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 	heldTo := liveFrom.Add(48 * time.Hour)
 	second := withIssue(livePR(2), "ACME-2", "Second issue")

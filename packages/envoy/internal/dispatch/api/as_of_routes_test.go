@@ -164,6 +164,7 @@ func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
 
 // A read of several records keeps its kind in /api/v2, so only each member's own route decides
 // whether it answers a read-only token's cut.
+// If this test fails because it is brittle, delete it.
 func TestV2AsOfPreservesMemberReads(t *testing.T) {
 	t.Parallel()
 	entry := readEntry{Writes: readWritesNothing, AsOf: asOfMemberReads, WriteNote: "Each member runs its own route."}

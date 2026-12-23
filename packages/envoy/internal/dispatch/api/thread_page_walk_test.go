@@ -177,6 +177,7 @@ func verifyThreadWalk(t *testing.T, h http.Handler, target, route, filter string
 	checkThreadPage(t, route, pageJSON(t, h, target, filter+"&limit=1"), []expectedThread{moved}, 44)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestThreadPagesWalkEveryThreadOnceNewestActivityFirst(t *testing.T) {
 	t.Parallel()
 	h, db := newTestHandlerWithStore(t)

@@ -49,6 +49,7 @@ type askChangedAfterTheCut struct {
 // The present is the control: a keyword search finds A and B by their words written after the
 // cut, and the read of each ask and the issue's ask list hold all three words. C's reason is in no
 // search text at the present (askChangedAfterTheCut.searchedNow), which the test logs.
+// If this test fails because it is brittle, delete it.
 func TestAPastTimeReadHoldsNoAskAnswerOrResolutionWrittenAfterTheCut(t *testing.T) {
 	t.Parallel()
 	const project = "ASAN"

@@ -124,6 +124,7 @@ func analyzePlan(t *testing.T, database *store.Store, statement string, argument
 // would show it. The page's components, repository, priority and advances relations read one
 // walk up the page's chains between them (issueSummaryQuery), so the plan holds that one walk and
 // the three of the filters.
+// If this test fails because it is brittle, delete it.
 func TestAPagedListingResolvesItsPageAlone(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
@@ -187,6 +188,7 @@ func TestAPagedListingResolvesItsPageAlone(t *testing.T) {
 // An unpaged listing resolves every issue its filters match, and reads each of the three tables
 // its joins reach once for all of them rather than once per issue: the blockers' issue_links, the
 // components' issue_components, and projects, for each project's default repository.
+// If this test fails because it is brittle, delete it.
 func TestAnUnpagedListingReadsEachResolvedTableOnce(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
@@ -215,6 +217,7 @@ func TestAnUnpagedListingReadsEachResolvedTableOnce(t *testing.T) {
 // index (api/audited_reads_test.go). A condition is not required here: the index's own
 // predicate, `state = 'open'`, is this read's filter, so the whole of it is exactly the rows
 // the grouped read counts, and a condition it does carry is held to its first key column.
+// If this test fails because it is brittle, delete it.
 func TestTheListingReadsOpenAsksThroughTheirIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
@@ -241,6 +244,7 @@ func TestTheListingReadsOpenAsksThroughTheirIndex(t *testing.T) {
 // arguments drops the read, and the generic plan a prepared statement settles on after five runs
 // holds it under a one-time filter that is false. A request with the key runs it once for each
 // of the two parked rows and for no other of the several hundred it lists.
+// If this test fails because it is brittle, delete it.
 func TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
@@ -298,6 +302,7 @@ func (node analyzedNode) scans(cte string) bool {
 // they get. A listing that names no priority never starts the walk. Each of the fixture's two
 // projects holds several hundred issues with no priority of their own, so a walk from every issue
 // of the table, or a test that read the answer once for each issue, would show it.
+// If this test fails because it is brittle, delete it.
 func TestThePriorityFilterClimbsOnceFromItsProjectsIssues(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
@@ -422,6 +427,7 @@ func analyzeGenericListingPlan(t *testing.T, database *store.Store, levels strin
 
 // The project list counts every project's open asks in one grouped read: no node of its plan is
 // a subquery run for each project row, and the asks it counts are read once.
+// If this test fails because it is brittle, delete it.
 func TestTheProjectListRunsNoSubqueryPerProject(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)

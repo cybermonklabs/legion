@@ -243,6 +243,7 @@ func TestRelatedTermsProbeAProjectWithNoStatisticsAndStartItsRefresh(t *testing.
 
 // The pick leaves out a term whose df would take the summed df past relatedMatchBudget, which
 // bounds the rows the keyword query matches.
+// If this test fails because it is brittle, delete it.
 func TestRelatedTermsHoldToTheMatchBudget(t *testing.T) {
 	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
