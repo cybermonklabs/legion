@@ -1,4 +1,5 @@
 diff --git a/packages/daemon/internal/daemon/idle.go b/packages/daemon/internal/daemon/idle.go
+index 79f1d0953df6..77640f6a0194 100644
 --- a/packages/daemon/internal/daemon/idle.go
 +++ b/packages/daemon/internal/daemon/idle.go
 @@ -9,6 +9,7 @@ import (
@@ -12,7 +13,7 @@ diff --git a/packages/daemon/internal/daemon/idle.go b/packages/daemon/internal/
 @@ -97,6 +98,34 @@ func (w *workflowRuntime) tickIdle(ctx context.Context) {
  			return
  		case <-ticker.C:
- 			w.releaseUnownedPods(ctx)
+ 			w.idlePass(ctx)
 +			w.releaseQuietPods()
 +		}
 +	}
@@ -45,20 +46,22 @@ diff --git a/packages/daemon/internal/daemon/idle.go b/packages/daemon/internal/
  	}
  }
 diff --git a/packages/daemon/internal/daemon/workflow.go b/packages/daemon/internal/daemon/workflow.go
+index ceb7738ed26a..0422b0641b0a 100644
 --- a/packages/daemon/internal/daemon/workflow.go
 +++ b/packages/daemon/internal/daemon/workflow.go
-@@ -247,6 +247,7 @@ type workflowRuntime struct {
+@@ -254,6 +254,7 @@ type workflowRuntime struct {
  	idleStore   *store.Store
  	idleRuntime issuePods
  	idleTick    time.Duration
 +	quietPods   *supervisor
- 	// now is the daemon's one clock (overrides.clock, the machines' clock, the wall clock in
- 	// production), which the engine stamps its deadlines with (workflow.Config.Clock) and the
- 	// idle, wake and stuck passes read their now from, so a test clock moves all of them
+ 	// releaseMark is the daemon's project release mark, set by attach: while it holds, the idle and
+ 	// unowned ticks decide no pod (idlePass). Nil, in a test that builds the runtime by hand, holds
+ 	// nothing.
 diff --git a/packages/daemon/internal/daemon/workflow_supervision_attach.go b/packages/daemon/internal/daemon/workflow_supervision_attach.go
+index 9912eb96d3c7..bde644196b27 100644
 --- a/packages/daemon/internal/daemon/workflow_supervision_attach.go
 +++ b/packages/daemon/internal/daemon/workflow_supervision_attach.go
-@@ -157,4 +157,5 @@ func (w *workflowRuntime) attachPodPass(supervision *supervision) {
+@@ -171,4 +171,5 @@ func (w *workflowRuntime) attachPodPass(supervision *supervision) {
  		return
  	}
  	w.idleStore, w.idleRuntime = supervision.supervisor.store, podRuntime
