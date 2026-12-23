@@ -7,7 +7,13 @@ It must fail TestALaneKeyRepeatedWithinRetentionIsDecidedOnce:
 
 --- a/packages/envoy/internal/fanout/fanouttest/fanouttest.go
 +++ b/packages/envoy/internal/fanout/fanouttest/fanouttest.go
-@@ -112 +112,2 @@
+@@ -109,7 +109,8 @@
+ 			Subjects:    nativeaccounts.NotificationsSubjects(),
+ 			Retention:   natsgo.LimitsPolicy,
+ 			MaxAge:      age,
 -			Duplicates:  age,
 +			// Control lane-short-duplicate-window: the duplicate window is a second, shorter than the age.
 +			Duplicates:  time.Second,
+ 			MaxBytes:    options.NotificationsMaxBytes,
+ 			Discard:     natsgo.DiscardNew,
+ 			DenyDelete:  !options.NotificationsAllowDeletes,

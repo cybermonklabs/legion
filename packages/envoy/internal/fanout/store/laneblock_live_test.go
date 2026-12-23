@@ -257,13 +257,27 @@ func TestARebuildAfterAMailboxRestoreDecidesALaneSourceOnItsRawHeaderBlock(t *te
 			}
 		}
 	}()
-	testwait.UntilBeforeAnswer(t, "the rebuild to read w2's block again while its read is refused", "the rebuild", rebuilt, func() (int, bool) {
-		n := refused.Requests()
-		return n, n >= 2
+	var ended bool
+	var rebuildErr error
+	reads := testwait.Until(t, "the rebuild to read w2's block again while its read is refused, or to end", func() (int, bool) {
+		select {
+		case rebuildErr = <-rebuilt:
+			ended = true
+			return refused.Requests(), true
+		default:
+			n := refused.Requests()
+			return n, n >= 2
+		}
 	})
+	if ended {
+		t.Errorf("while the read of w2's block is refused, the rebuild ends after %d reads of it, %v; want it held at w2, reading the block again", reads, rebuildErr)
+	}
 	refused.Release()
-	if err := testwait.Receive(t, "the rebuild to end once the read of w2's block is answered", rebuilt); err != nil {
-		t.Fatalf("the rebuild after the restore: %v", err)
+	if !ended {
+		rebuildErr = testwait.Receive(t, "the rebuild to end once the read of w2's block is answered", rebuilt)
+	}
+	if rebuildErr != nil {
+		t.Fatalf("the rebuild after the restore: %v", rebuildErr)
 	}
 	want := []string{native.MarkerRegistration, copyAt(notifications, w1), "gap " + native.GapKindStreamReplaced, copyAt(notifications, w2), native.MarkerRebuildComplete}
 	if got := r.mailboxLog(t, mailbox); !slices.Equal(got, want) {
