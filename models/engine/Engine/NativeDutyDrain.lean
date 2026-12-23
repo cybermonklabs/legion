@@ -65,10 +65,13 @@ noncomputable def State.fence (s : State) (f : TimedFleet.State) (issue : IssueI
   | .a1 => s
   | .a2 => { s with
       snapshots := fun (id, stamp, duty) =>
-        if id = issue ∧ stamp = epoch then eligible f issue duty else s.snapshots (id, stamp, duty)
+        if id = issue ∧ stamp = epoch then
+          (eligible f issue duty).orElse fun _ => s.snapshots (id, stamp, duty)
+        else s.snapshots (id, stamp, duty)
       readers := fun (id, stamp, duty) =>
         if id = issue ∧ stamp = epoch then
-          (eligible f issue duty).bind fun d => (world f).daemon.architectAuthority d.key
+          ((eligible f issue duty).bind fun d => (world f).daemon.architectAuthority d.key).orElse
+            fun _ => s.readers (id, stamp, duty)
         else s.readers (id, stamp, duty) }
 
 /-- Work arriving during a drain stays in the original durable source table;
@@ -131,9 +134,9 @@ noncomputable def State.conclude (s : State) (issue : IssueId) (old : Mode) (epo
   | .a1 => s
   | .a2 => { s with successors := fun (id, stamp, duty) =>
       if id = issue ∧ stamp = epoch then
-        (s.dispositions (id, stamp, duty)).bind fun d => match d.conclusion with
+        ((s.dispositions (id, stamp, duty)).bind fun d => match d.conclusion with
           | .carry => some ⟨d.debt, target, installed⟩
-          | _ => none
+          | _ => none).orElse fun _ => s.successors (id, stamp, duty)
       else s.successors (id, stamp, duty) }
 
 theorem State.carriedClock {s : State} {f issue old epoch duty record}

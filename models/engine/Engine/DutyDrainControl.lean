@@ -17,7 +17,8 @@ private def before (merge : OpaqueMerge.State) : State := {
   mode := OpaqueModeDrain.initial .a2
   native := { limits := some {} }
   fleet := { now := 9, fleet := { engine := { world := {
-    dispatch := { issues := put (fun _ => none) 0 (some row)
+    dispatch := {
+      issues := put (fun _ => none) 0 (some row)
       obligations := put (fun _ => none) 4 (some owed) }
     daemon := { nudged := put (fun _ => none) 4 (some 6) } } } } } }
 
@@ -34,7 +35,7 @@ private noncomputable def fenced (rules : Rules) (merge : OpaqueMerge.State) : S
 
 private theorem fences (rules : Rules) (merge : OpaqueMerge.State) :
     Step rules (before merge) .dispatch (.drain (.fence 0 .a1)) (fenced rules merge) :=
-  .drain _ rfl (.fence _ _ 0 row Mode.a2 Mode.a1 rfl
+  .drain (before merge) rfl (.fence _ _ 0 row Mode.a2 Mode.a1 rfl
     (show Process.running ≠ .crashed by decide) rfl rfl rfl (by decide))
     (by intro _ no; cases no) (Or.inr (Or.inr (by intro no; cases no)))
 
@@ -49,14 +50,17 @@ private theorem snap (merge : OpaqueMerge.State) :
     (fenced {} merge).native.dutyDrain.snapshots address = some debt := by
   classical
   have opened : NativeDuties.Open (before merge).fleet key duty := ⟨owed, rfl, rfl, rfl⟩
-  change NativeDutyDrain.eligible (before merge).fleet 0 duty = some debt
-  simp [NativeDutyDrain.eligible, NativeDutyDrain.source, duty, before, put, debt, owed, key, opened]
+  have sampled : NativeDutyDrain.eligible (before merge).fleet 0 duty = some debt := by
+    simp [NativeDutyDrain.eligible, NativeDutyDrain.source, duty, before, put, debt, owed, key, opened]
+  change (NativeDutyDrain.eligible (before merge).fleet 0 duty).orElse (fun _ => none) = some debt
+  rw [sampled] <;> rfl
 
 private theorem foundDebt (merge : OpaqueMerge.State) :
     (fenced {} merge).native.dutyDrain.cut (fenced {} merge).fleet 0 .a2 0 duty = some debt := by
-  change ((fenced {} merge).native.dutyDrain.snapshots address).orElse _ = some debt
-  rw [snap]
-  rfl
+  change ((fenced {} merge).native.dutyDrain.snapshots address).orElse
+    (fun _ => (NativeDutyDrain.eligible (fenced {} merge).fleet 0 duty).filter fun current =>
+      !((fenced {} merge).native.dutyDrain.inherited address).any (fun prior => decide (prior.2 = current))) = some debt
+  rw [snap] <;> rfl
 
 private theorem canRecord (merge : OpaqueMerge.State) :
     NativeDutyDrain.CanRecord (fenced {} merge).native.dutyDrain (fenced {} merge).fleet 0 .a2 0 duty decision :=
@@ -74,22 +78,29 @@ private theorem records (merge : OpaqueMerge.State) :
 private theorem onlyCutDuty (merge : OpaqueMerge.State) (picked : NativeDuties.Duty) (obligation : NativeDutyDrain.Debt)
     (found : (recorded merge).native.dutyDrain.cut (recorded merge).fleet 0 .a2 0 picked = some obligation) :
     picked = duty := by
-  classical
-  cases picked with
-  | work id =>
-    by_cases sameId : id = 4
-    · subst id; rfl
-    · simp [NativeDutyDrain.State.cut, NativeDutyDrain.State.record, Rules.afterNativeDutyDrain,
-        Rules.afterDutyDrain, NativeDutyDrain.State.fence, NativeDutyDrain.eligible, NativeDutyDrain.source,
-        recorded, before, fenced, NativeDrain.State.ledger, NativeDrain.reflect, put, sameId] at found
-  | refusal id =>
-    simp [NativeDutyDrain.State.cut, NativeDutyDrain.State.record, Rules.afterNativeDutyDrain,
-      Rules.afterDutyDrain, NativeDutyDrain.State.fence, NativeDutyDrain.eligible, NativeDutyDrain.source,
-      recorded, before, fenced, NativeDrain.State.ledger, NativeDrain.reflect, put] at found
-  | parent id =>
-    simp [NativeDutyDrain.State.cut, NativeDutyDrain.State.record, Rules.afterNativeDutyDrain,
-      Rules.afterDutyDrain, NativeDutyDrain.State.fence, NativeDutyDrain.eligible, NativeDutyDrain.source,
-      recorded, before, fenced, NativeDrain.State.ledger, NativeDrain.reflect, put] at found
+  by_cases isDuty : picked = duty
+  · exact isDuty
+  have noSourceBefore : NativeDutyDrain.source (before merge).fleet picked = none := by
+    cases picked with
+    | work id =>
+      have other : id ≠ 4 := fun same => isDuty (congrArg NativeDuties.Duty.work same)
+      change ((put (fun _ => none) 4 (some owed)) id).map _ = none
+      simp [put, other]
+    | refusal _ => rfl
+    | parent _ => rfl
+  have noSourceAfter : NativeDutyDrain.source (recorded merge).fleet picked = none := by
+    cases picked <;> exact noSourceBefore
+  have noBefore : NativeDutyDrain.eligible (before merge).fleet 0 picked = none := by
+    simp [NativeDutyDrain.eligible, noSourceBefore]
+  have noAfter : NativeDutyDrain.eligible (recorded merge).fleet 0 picked = none := by
+    simp [NativeDutyDrain.eligible, noSourceAfter]
+  have noSnapshot : (recorded merge).native.dutyDrain.snapshots (0, 0, picked) = none := by
+    change (NativeDutyDrain.eligible (before merge).fleet 0 picked).orElse (fun _ => none) = none
+    rw [noBefore]
+    rfl
+  unfold NativeDutyDrain.State.cut at found
+  rw [noSnapshot, noAfter] at found
+  cases found
 
 private theorem covers (merge : OpaqueMerge.State) :
     (recorded merge).native.dutyDrain.covered (recorded merge).fleet 0 .a2 0 := by
@@ -210,12 +221,16 @@ private theorem oldReaderFence (merge : OpaqueMerge.State) :
     (show Process.running ≠ .crashed by decide) rfl rfl rfl (by decide))
     (by intro _ no; cases no) (Or.inr (Or.inr (by intro no; cases no)))
 
-private theorem oldReaderSnapshot (merge : OpaqueMerge.State) :
-    (oldReaderFenced merge).native.dutyDrain.snapshots address = some debt := by
+private theorem oldReaderEligible (merge : OpaqueMerge.State) :
+    NativeDutyDrain.eligible (readerAt (before merge) 8 0).fleet 0 duty = some debt := by
   classical
   have opened : NativeDuties.Open (readerAt (before merge) 8 0).fleet key duty := ⟨owed, rfl, rfl, rfl⟩
-  change NativeDutyDrain.eligible (readerAt (before merge) 8 0).fleet 0 duty = some debt
   simp [NativeDutyDrain.eligible, NativeDutyDrain.source, duty, readerAt, before, put, debt, owed, key, opened]
+
+private theorem oldReaderSnapshot (merge : OpaqueMerge.State) :
+    (oldReaderFenced merge).native.dutyDrain.snapshots address = some debt := by
+  change (NativeDutyDrain.eligible (readerAt (before merge) 8 0).fleet 0 duty).orElse (fun _ => none) = some debt
+  rw [oldReaderEligible] <;> rfl
 
 /-- The addressed old reader can passively take the exact frame during the
 drain. It cannot install the next decider's successor or consume its debt. -/
@@ -227,9 +242,10 @@ theorem passiveOldReaderKeepsDebt (merge : OpaqueMerge.State) :
     (readDuty (oldReaderFenced merge) 8).native.dutyDrain.successors address = none := by
   have oldReader : (oldReaderFenced merge).nativeDutyReader key duty 8 := by
     refine Or.inr ⟨Mode.a1, 0, debt, rfl, rfl, rfl, oldReaderSnapshot merge, rfl, ?_, rfl⟩
-    change ((oldReaderFenced merge).native.dutyDrain.snapshots address).bind _ = some 8
-    rw [oldReaderSnapshot]
-    rfl
+    change ((NativeDutyDrain.eligible (readerAt (before merge) 8 0).fleet 0 duty).bind
+      (fun d => (NativeDuties.world (readerAt (before merge) 8 0).fleet).daemon.architectAuthority d.key)).orElse
+      (fun _ => none) = some 8
+    rw [oldReaderEligible] <;> rfl
   exact ⟨oldReaderFence merge, actualRead _ _ rfl ⟨owed, rfl, rfl, rfl⟩
     ⟨switchedRow, rfl, rfl, Or.inl rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, trivial⟩ oldReader, rfl, rfl, rfl⟩
 

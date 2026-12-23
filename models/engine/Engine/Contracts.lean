@@ -1592,6 +1592,7 @@ theorem fittedEligibility {rules : Rules} (r : Runner rules) (input : InputTrace
   generalize r.event n = event
   cases event <;> simp [nativeInputAt]
   case dutyInput duty _ => cases duty <;> simp
+  case discardDutyInput duty _ => cases duty <;> simp
   case trainInput event => cases event <;> simp
   case request event => cases event <;> simp
 
@@ -1602,6 +1603,7 @@ theorem fittedWorkReplyReplay {rules : Rules} (r : Runner rules) (input : InputT
   generalize r.event n = event
   cases event <;> simp [nativeInputAt]
   case dutyInput duty _ => cases duty <;> simp
+  case discardDutyInput duty _ => cases duty <;> simp
   case trainInput event => cases event <;> simp
   case request event => cases event <;> simp
 

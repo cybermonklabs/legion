@@ -8,17 +8,30 @@ private def drainRunner (merge : OpaqueMerge.State) (drain : NativeDrain.State)
     (fleet : TimedFleet.State) (choice : NativeChoice.State := {}) : State :=
   { fleet, merge, mode := OpaqueModeDrain.initial .a2, native := { limits := some {}, drain, choice } }
 
-private theorem liftDrain (merge : OpaqueMerge.State) (choice : NativeChoice.State)
-    {s next : NativeDrain.State}
-    {f t : TimedFleet.State} {p : Part} {event : NativeDrain.Event} {issue : IssueId}
-    (scope : event.cutoverIssue = some issue) (move : NativeDrain.Step s f p event next t) :
-    Step {} (drainRunner merge s f choice) p (.drain event)
-      (drainRunner merge next t (match event with
-        | .transfer .. => choice.capture f t
-        | _ => choice)) := by
-  cases event <;>
-    exact .drain (drainRunner merge s f choice) scope move (by simp [drainRunner, State.keepsMode])
-      (Or.inr (Or.inr (by intro impossible; cases impossible)))
+private def beforeDrain (merge : OpaqueMerge.State) {s t : NativeDrain.State} {f next : TimedFleet.State}
+    {p : Part} {e : NativeDrain.Event} (_ : NativeDrain.Step s f p e t next) : State :=
+  drainRunner merge s f
+
+private noncomputable def afterDrain (s : State) {next : NativeDrain.State} {t : TimedFleet.State}
+    {p : Part} {event : NativeDrain.Event} (issue : IssueId) (_ : NativeDrain.Step s.native.drain s.fleet p event next t) : State :=
+  { s with
+    fleet := t
+    native := { s.native with
+      drain := next
+      dutyDrain := ({} : Rules).afterNativeDutyDrain s issue t event
+      choice := match event with
+        | .transfer .. => s.native.captureChoice s.fleet t
+        | _ => s.native.choice }
+    gap := s.gap.map fun cursor => { cursor with published := if p = .dispatch then cursor.published + 1 else cursor.published } }
+
+private theorem liftDrain (s : State) {next : NativeDrain.State}
+    {t : TimedFleet.State} {p : Part} {event : NativeDrain.Event} {issue : IssueId}
+    (unattached : s.modeIssue = none) (scope : event.cutoverIssue = some issue)
+    (move : NativeDrain.Step s.native.drain s.fleet p event next t)
+    (duties : ({} : Rules).permitsNativeDutyDrain s issue event) :
+    Step {} s p (.drain event) (afterDrain s issue move) :=
+  .drain s scope move (by simp [State.keepsMode, unattached])
+    (Or.inr (Or.inr (by simp [unattached]))) duties
 
 /-- The first issue is still draining after the second switches. Both use the
 same numeric wait address. The second issue's new obligation keeps deadline 42. -/
@@ -35,8 +48,29 @@ theorem twoIssueRunnerDrain (merge : OpaqueMerge.State) :
         owed.key.issue = 1 ∧ owed.deadline = 42 := by
   obtain ⟨left, right, transfer, finish, phase, _, untouched, moved, obligation⟩ :=
     NativeDrain.twoIssueInterleave
-  exact ⟨_, _, _, _, _, liftDrain merge {} rfl left, liftDrain merge {} rfl right,
-    liftDrain merge {} rfl transfer, liftDrain merge _ rfl finish,
+  let first := beforeDrain merge left
+  let a := afterDrain first 0 left
+  let b := afterDrain a 1 right
+  let c := afterDrain b 1 transfer
+  have dutyCovered : ({} : Rules).permitsNativeDutyDrain c 1 (.finishSwitch 1 1 .a1) := by
+    refine Or.inr (Or.inr ?_)
+    intro duty d present
+    cases duty with
+    | work id =>
+      by_cases same : id = 8
+      · subst id
+        simp [c, b, a, first, afterDrain, Rules.afterNativeDutyDrain, Rules.afterDutyDrain,
+          NativeDutyDrain.State.cut, NativeDutyDrain.State.inherit, NativeDutyDrain.State.fence,
+          NativeDutyDrain.eligible, NativeDutyDrain.source] at present
+      · have noneThere : NativeDutyDrain.source c.fleet (.work id) = none := by
+          change ((put (fun _ => none) 8 (some _)) id).map _ = none
+          simp [put, same]
+        change ((NativeDutyDrain.eligible c.fleet 1 (.work id)).filter _) = some d at present
+        simp [NativeDutyDrain.eligible, noneThere] at present
+    | refusal id => cases present
+    | parent id => cases present
+  exact ⟨_, _, _, _, _, liftDrain first rfl rfl left trivial, liftDrain a rfl rfl right trivial,
+    liftDrain b rfl rfl transfer trivial, liftDrain c rfl rfl finish dutyCovered,
     phase, untouched, moved, _, obligation, rfl, rfl⟩
 
 /-- Authorization alone does not end the attempt. The daemon's actual apply
@@ -51,8 +85,11 @@ theorem pendingRunnerCancellation (merge : OpaqueMerge.State) :
       ended.fleet.fleet.engine.world.daemon.attempts 8 = some ⟨⟨1, 0⟩, .architect, .running⟩ := by
   obtain ⟨fence, authorize, cancel, _, _, _, untouched⟩ := NativeDrain.pendingStartCancellationWitness
   obtain ⟨_, _, _, _, ⟨ticket, pending, issue, _, retired⟩, _, _⟩ := cancel.cancelledStartExactly
-  exact ⟨_, _, _, _, liftDrain merge {} rfl fence, liftDrain merge {} rfl authorize,
-    liftDrain merge {} rfl cancel, ⟨ticket, pending, issue, retired⟩, untouched⟩
+  let first := beforeDrain merge fence
+  let fenced := afterDrain first 0 fence
+  let authorized := afterDrain fenced 0 authorize
+  exact ⟨_, _, _, _, liftDrain first rfl rfl fence trivial, liftDrain fenced rfl rfl authorize trivial,
+    liftDrain authorized rfl rfl cancel trivial, ⟨ticket, pending, issue, retired⟩, untouched⟩
 
 section GrantAddress
 
@@ -418,19 +455,24 @@ private def handoverBefore (merge : OpaqueMerge.State) : State :=
     engine := { f.engine with world := { w with dispatch := d } }
     eligibility := put f.eligibility 1 (some ⟨handoverIssue.row.basis, true⟩) } } }
 
-private def handoverFenced (merge : OpaqueMerge.State) : State :=
+private noncomputable def handoverFenced (merge : OpaqueMerge.State) : State :=
   let s := handoverBefore merge
+  let f := NativeDrain.reflect s.fleet 0 handoverIssue .a2 1
   { s with
-    fleet := NativeDrain.reflect s.fleet 0 handoverIssue .a2 1
+    fleet := f
     native := { s.native with
-      drain := s.native.drain.setControl 0 { phase := .draining .a2 .a1, epoch := 1 } } }
+      drain := s.native.drain.setControl 0 { phase := .draining .a2 .a1, epoch := 1 }
+      dutyDrain := ({} : Rules).afterNativeDutyDrain s 0 f (.fence 0 .a1) } }
 
 private noncomputable def handoverSwitched (merge : OpaqueMerge.State) : State :=
   let s := handoverFenced merge
   let ledger := s.native.drain.handoverGrants s.fleet 0 .a1 1
+  let f := NativeDrain.reflect s.fleet 0 { handoverIssue with modeEpoch := 1 } .a1 1
   { s with
-    fleet := NativeDrain.reflect s.fleet 0 { handoverIssue with modeEpoch := 1 } .a1 1
-    native := { s.native with drain := ledger.setControl 0 { phase := .active .a1, epoch := 1 } } }
+    fleet := f
+    native := { s.native with
+      drain := ledger.setControl 0 { phase := .active .a1, epoch := 1 }
+      dutyDrain := ({} : Rules).afterNativeDutyDrain s 0 f (.finishSwitch 0 1 .a1) } }
 
 private theorem heldGrantExactly (merge : OpaqueMerge.State) (id : Nat)
     (held : NativeDrain.HeldPendingGrant (handoverFenced merge).fleet 0 id) : id = 3 := by
@@ -481,14 +523,16 @@ private theorem handoverCovers (merge : OpaqueMerge.State) :
 
 private theorem handoverFences (merge : OpaqueMerge.State) :
     Step {} (handoverBefore merge) .dispatch (.drain (.fence 0 .a1)) (handoverFenced merge) :=
-  .drain _ rfl (.fence _ _ 0 handoverIssue .a2 .a1 rfl (by intro h; cases h) rfl rfl rfl (by decide))
+  .drain (handoverBefore merge) rfl (.fence _ _ 0 handoverIssue .a2 .a1 rfl
+    (show OpaqueModeDrain.Process.running ≠ .crashed by decide) rfl rfl rfl (by decide))
     (by intro _ h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
 
 private theorem handoverSwitches (merge : OpaqueMerge.State) :
     Step {} (handoverFenced merge) .dispatch (.drain (.finishSwitch 0 1 .a1)) (handoverSwitched merge) :=
-  .drain _ rfl (.finishSwitch _ _ 0 { handoverIssue with modeEpoch := 1 } .a2 .a1 1
+  .drain (handoverFenced merge) rfl (.finishSwitch _ _ 0 { handoverIssue with modeEpoch := 1 } .a2 .a1 1
     rfl (by intro h; cases h) rfl rfl rfl (handoverCovers merge))
     (by intro _ h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
+    (Or.inr (Or.inr (by intro duty _ absent; cases duty <;> cases absent)))
 
 private noncomputable def handoverReplied (merge : OpaqueMerge.State) : State :=
   let s := handoverSwitched merge
@@ -723,7 +767,8 @@ private noncomputable def mirror (s : State) (mode : OpaqueModeDrain.State) (eve
   { s with
     fleet := reflectMode s.fleet 0 mode
     mode
-    native := s.native.afterAttachedMode s.fleet 0 mode event
+    native := { s.native.afterAttachedMode s.fleet 0 mode event with
+      dutyDrain := ({} : Rules).afterAttachedDutyDrain s 0 event }
     gap := s.gap.map fun cursor => { cursor with published := cursor.published + 1 } }
 
 private noncomputable def fenced (merge : OpaqueMerge.State) : State :=
@@ -765,6 +810,7 @@ private theorem finishStep (merge : OpaqueMerge.State) :
   exact .mode (booted merge)
     (.finishSwitch (booted merge).mode .a2 .a1 1 (by intro h; cases h) rfl rfl (Or.inl opaqueCovered)) rfl
     ⟨_, rfl, rfl, rfl⟩ ⟨Or.inl ready, fun _ => ⟨rfl, rfl, rfl⟩⟩
+    (Or.inr (Or.inr (by intro duty _ absent; cases duty <;> cases absent)))
 
 /-- A checked attached issue can fence, crash, recover, and finish coherently.
 The old native-only finish in the middle really can write an active phase:
@@ -870,7 +916,8 @@ private noncomputable def fenced (merge : OpaqueMerge.State) : State :=
   { s with
     fleet := reflectMode s.fleet 0 mode
     mode
-    native := s.native.afterAttachedMode s.fleet 0 mode (.fence .a1) }
+    native := { s.native.afterAttachedMode s.fleet 0 mode (.fence .a1) with
+      dutyDrain := ({} : Rules).afterAttachedDutyDrain s 0 (.fence .a1) } }
 
 private theorem fencesAfterCreation (merge : OpaqueMerge.State) :
     Step {} (created merge) .dispatch (.mode (.fence .a1)) (fenced merge) :=
