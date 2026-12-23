@@ -1966,6 +1966,8 @@ The proof is a `natural` run, a `forced` run and a `forced-retention` run at one
   A `workflow_dispatch` of `.github/workflows/release-envoy-listener.yaml` on a branch whose head is that commit builds it and publishes no release: its `docker` job builds `packages/envoy/docker/Dockerfile` for `linux/amd64` and `linux/arm64` with the one build argument `LEGION_COMMIT=<commit>`.
   Once that run has passed, `.github/workflows/image-candidate.yaml` pushes the image by digest, tagged with the commit, with no attestation.
   When `H` merges another main, `R` is built again from that main's commit, and the exercise runs again on the new image with a new record.
+  With `--role recovery`, the launcher holds an unsigned candidate to `B`: it fetches `main` from `origin` into `origin/main` and, before any Job, refuses a `--recovery-commit` that is not `git merge-base <--head-commit> origin/main`, the main the head incorporates, naming the merge-base it found.
+  A rehearsal image is built from another commit, so `--role rehearsal` has no such tie.
 
 `--recovery-image` names the platform manifest that the pod pulls by digest.
 `--image-evidence` is the record of the selected image: a JSON object whose `image`, `platform_digest`, `index_digest` (`""` without an index), `source_commit` and `role` equal the run's inputs.

@@ -645,6 +645,15 @@ print(kind, hashlib.sha256(raw).hexdigest())
 PY
 )
 recovery_kind=${selection% *} selection_record_sha256=${selection#* }
+# A rehearsal image is built from T's main with the enforcement merge reverted, never from B, so
+# only a recovery run holds its unsigned candidate to B's exact commit.
+if [ "$role" = recovery ] && [ "$recovery_kind" = unsigned-candidate ]; then
+  git -C "$repo_root" fetch --quiet --no-tags origin +refs/heads/main:refs/remotes/origin/main >&2 ||
+    refuse "git fetch origin main failed, so the main that --head-commit $head_commit incorporates is unknown"
+  incorporated=$(git -C "$repo_root" merge-base "$head_commit" refs/remotes/origin/main) ||
+    refuse "git merge-base $head_commit origin/main finds no commit, so the main that --head-commit $head_commit incorporates is unknown"
+  [ "$recovery_commit" = "$incorporated" ] || refuse "--recovery-commit $recovery_commit is not B, the main that --head-commit $head_commit incorporates: git merge-base $head_commit origin/main is $incorporated, and an unsigned candidate R is built from B's exact commit"
+fi
 cp "$image_evidence" "$work/image-evidence.json"
 [ -z "$index_manifest" ] || cp "$index_manifest" "$work/$recovery_kind-index.json"
 python3 - "$work" "$recovery_image" "$recovery_commit" "$recovery_index_digest" "$role" "$recovery_kind" <<'PY'
