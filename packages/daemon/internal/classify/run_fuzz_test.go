@@ -29,6 +29,7 @@ import (
 // count by hand; a value neither empty nor a positive number fails the test rather than running
 // none of it.
 func TestEveryRandomOrderOfThePushesGivesThePushesFirstJudgement(t *testing.T) {
+	t.Parallel()
 	iters, seed := 20000, uint64(1)
 	if s := os.Getenv("LEGION_RUN_FUZZ_ITERS"); s != "" {
 		value, err := strconv.Atoi(s)

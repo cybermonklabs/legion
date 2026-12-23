@@ -45,6 +45,7 @@ const randomSettlementPairs = 1000
 // TestALateSettlementNamingFewerChecksOfAHeadWhoseFenceWasResetChangesNothing and
 // TestALateSettlementOfAHeadWhoseFenceWasResetChangesNothing.
 func TestTheSecondOfTwoSettlementsOfAHeadIsJudgedAfterAResetAsWithNone(t *testing.T) {
+	t.Parallel()
 	pairs := []settlementPair{
 		{name: "an older commit status", sameRecord: true,
 			earlier: SettlementCandidate{Head: "head", CheckRuns: []record.AttemptRun{{Name: "ci", ID: 5}}, Generation: 1, Snapshot: "head-1",

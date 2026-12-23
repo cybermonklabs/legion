@@ -71,6 +71,7 @@ var noSenderNamedDigests = map[string]string{
 // judges every history of both fuzzes as recorded: an arrival that names no sender takes no push
 // by it and names no move late (NameMove), so the sender is what changes the judgement.
 func TestAnArrivalThatNamesNoSenderIsJudgedAsRecorded(t *testing.T) {
+	t.Parallel()
 	got := fuzzDigests(t, 2000, func(f runFact) runFact {
 		f.sender = ""
 		return f
@@ -88,6 +89,7 @@ func TestAnArrivalThatNamesNoSenderIsJudgedAsRecorded(t *testing.T) {
 // leaves the same head runs open: the daemon may deploy before the listener. Its behaviour
 // changes only once a listener that sends before is deployed.
 func TestAnArrivalThatNamesNoMoveIsJudgedAsRecorded(t *testing.T) {
+	t.Parallel()
 	got := noMoveDigests(t, 2000)
 	printDigests(t, got)
 	for kind, want := range noMoveNamedDigests {
