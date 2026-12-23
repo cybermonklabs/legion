@@ -293,16 +293,17 @@ private theorem capturedAuthorIsNative {s t : RuleRunner.State} {p event e key i
   all_goals
     rcases selected with rfl | rfl <;> cases label
 
-/-- Every sent native start retains the same owned mode stamp at its start
-and execution addresses. Admission grant generations are not used. -/
-theorem sentAttemptUsesOwnedMode (r : Runner Original) (input : InputTrace)
-    (boot : Boots r) (causal : CausalInputs r input) (send id : Nat) (ticket : StartClock)
-    (stored : (timed (r.state send)).starts id = some ticket) (sent : StartSent r send id ticket.key) :
-    ∃ old, old = (project r input).attemptMode id ∧
-      ((r.state send).native.drain.rows ticket.key.issue).effects (.start, id) = some ⟨id, .start, .a2, old⟩ ∧
-      ((r.state (send + 1)).native.drain.rows ticket.key.issue).effects (.executionGrant, id) =
-        some ⟨id, .executionGrant, .a2, old⟩ := by
-  obtain ⟨authored, earlier, written⟩ := R9A.startTicketOrigin r boot send id ticket stored
+/-- A stored ticket keeps the stamp of its actual native authoring edge.
+The row at that edge supplies the lower bound on any later mode epoch. -/
+theorem storedTicketHasNativeStamp (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (causal : CausalInputs r input) (sample id : Nat) (ticket : StartClock)
+    (stored : (timed (r.state sample)).starts id = some ticket) :
+    ∃ authored < sample, ∃ row,
+      (world (r.state authored)).dispatch.issues ticket.key.issue = some row ∧
+      row.modeEpoch = (project r input).attemptMode id ∧
+      ((r.state sample).native.drain.rows ticket.key.issue).effects (.start, id) =
+        some ⟨id, .start, .a2, row.modeEpoch⟩ := by
+  obtain ⟨authored, earlier, written⟩ := R9A.startTicketOrigin r boot sample id ticket stored
   have config := configuredFromCausal r input causal authored
   have enabled : (r.state authored).native.limits.isSome = true := by rw [config]; rfl
   have chosen := R9A.startWrittenHasLabel r authored id ticket written
@@ -321,14 +322,28 @@ theorem sentAttemptUsesOwnedMode (r : Runner Original) (input : InputTrace)
   have typed : NativeDrain.issueMode row = .a2 := by simp [NativeDrain.issueMode, mode]
   rw [typed] at stamp
   have saved := R9.queuedEffectPersists r (authored + 1) ticket.key.issue (.start, id)
-    ⟨id, .start, .a2, row.modeEpoch⟩ stamp send (Nat.succ_le_of_lt earlier)
-  have configSend : (r.state send).native.limits.isSome = true := by
-    rw [configuredFromCausal r input causal send]
-    rfl
+    ⟨id, .start, .a2, row.modeEpoch⟩ stamp sample (Nat.succ_le_of_lt earlier)
   have boundaryStamp := Ownership.projectedAuthorStamp r input authored id ticket row written found
     (fun j other recorded => (R9A.startWrittenUnique r authored j id ticket other written recorded).1.symm)
-  exact ⟨row.modeEpoch, boundaryStamp.symm, saved,
-    freshSendQueuesExactExecutionGrant r send id row.modeEpoch ticket configSend stored sent saved⟩
+  exact ⟨authored, earlier, row, found, boundaryStamp.symm, saved⟩
+
+#print axioms storedTicketHasNativeStamp
+
+/-- Native send queues the original start stamp at its own execution
+address. An admission grant generation cannot supply that stamp. -/
+theorem sentAttemptUsesOwnedMode (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (causal : CausalInputs r input) (send id : Nat) (ticket : StartClock)
+    (stored : (timed (r.state send)).starts id = some ticket) (sent : StartSent r send id ticket.key) :
+    ∃ old, old = (project r input).attemptMode id ∧
+      ((r.state send).native.drain.rows ticket.key.issue).effects (.start, id) = some ⟨id, .start, .a2, old⟩ ∧
+      ((r.state (send + 1)).native.drain.rows ticket.key.issue).effects (.executionGrant, id) =
+        some ⟨id, .executionGrant, .a2, old⟩ := by
+  obtain ⟨_, _, row, _, projected, stamped⟩ := storedTicketHasNativeStamp r input boot causal send id ticket stored
+  have config : (r.state send).native.limits.isSome = true := by
+    rw [configuredFromCausal r input causal send]
+    rfl
+  exact ⟨row.modeEpoch, projected, stamped,
+    freshSendQueuesExactExecutionGrant r send id row.modeEpoch ticket config stored sent stamped⟩
 
 #print axioms sentAttemptUsesOwnedMode
 
