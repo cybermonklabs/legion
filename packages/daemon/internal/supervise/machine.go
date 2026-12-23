@@ -1600,6 +1600,7 @@ type Deps struct {
 
 	PrepareEngineLaunch func(context.Context, Claim) (runtime.SessionStart, error)
 	RecordEngineReceipt func(context.Context, Claim) error
+	RecordEngineEnd     func(context.Context, Claim, string, string) error
 	EngineOwnsIssue     func(context.Context, string) (bool, error)
 	// ControllerSessionMaxAge is `controller_session_max_age_hours`: the age, read from its id (a
 	// UUIDv7), past which the project controller's recorded session is forgotten by a relaunch the
@@ -5580,6 +5581,12 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			err = m.reviewRefusal(starting, err)
 		}
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+		if errors.Is(err, runtime.ErrRoleUnavailable) && m.deps.RecordEngineEnd != nil {
+			if endErr := m.deps.RecordEngineEnd(ctx, m.current(), "failed", "role_unavailable"); endErr != nil {
+				return errors.Join(err, endErr)
+			}
+			return m.failLaunch(ctx, err, err.Error())
+		}
 		if errors.Is(err, runtime.ErrPreviousTreeInUse) {
 			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits for the previous tree's Sandbox", err,
 				"generation", m.claim.Generation, "retryAfter", m.deps.Timeouts.Probe)
@@ -7293,6 +7300,15 @@ func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) erro
 		"deaths", m.claim.Budgets.Deaths, "promptFailures", m.claim.Budgets.PromptFailures,
 		"promptRetires", m.claim.Budgets.PromptRetires)
 	m.awaitRecord(after)
+	if m.deps.RecordEngineEnd != nil {
+		engineCause := "process_lost"
+		if cause == CauseNeverRegistered || cause == CauseLaunchRefused {
+			engineCause = "start_timeout"
+		}
+		if err := m.deps.RecordEngineEnd(ctx, m.current(), "failed", engineCause); err != nil {
+			return errors.Join(err, m.durableWrite(ctx, StateFailed, m.persist))
+		}
+	}
 	return m.durableWrite(ctx, StateFailed, m.persist)
 }
 
@@ -7424,6 +7440,15 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool) error
 	m.claim.endSignOffMark()
 	if err := m.writeLeavingRound(ctx, drops); err != nil {
 		return err
+	}
+	if m.deps.RecordEngineEnd != nil {
+		engineCause := "cancelled"
+		if !released {
+			engineCause = "voluntary"
+		}
+		if err := m.deps.RecordEngineEnd(ctx, m.current(), "ended", engineCause); err != nil {
+			return err
+		}
 	}
 	// Every drop of a delivery answers the question a restart armed for it; a retired claim is
 	// answered nothing there (answerAskFirstAfterDrop).

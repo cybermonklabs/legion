@@ -150,6 +150,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	if _, ok := w.dispatch.(engineSessionFactWriter); ok {
 		supervision.supervisor.deps.PrepareEngineLaunch = w.prepareEngineLaunch
 		supervision.supervisor.deps.RecordEngineReceipt = w.recordEngineReceipt
+		supervision.supervisor.deps.RecordEngineEnd = w.recordEngineEnd
 		supervision.supervisor.deps.EngineOwnsIssue = func(ctx context.Context, issue string) (bool, error) {
 			return record.EngineOwnsIssue(ctx, w.pool, issue)
 		}

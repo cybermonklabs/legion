@@ -9,10 +9,8 @@
  * `docs/site/generators/dispatch-api.ts` reads a type of `dispatch-api-core.ts`. Other files name
  * an area module's path without importing it, and a move that takes what they look for elsewhere
  * changes them too: among them, `.github/scripts/check-plugin-names.sh` lists
- * `dispatch-api-search.ts`, and in `packages/envoy`
- * `internal/dispatch/outbox/expects_reply_never_false_test.go` globs `dispatch-api*.ts` for the
- * `DispatchEvent` union and a comment of `internal/dispatch/displaymodel/display_tree.go` names
- * `dispatch-api-core.ts`.
+ * `dispatch-api-search.ts`, and a comment in `internal/dispatch/displaymodel/display_tree.go`
+ * of `packages/envoy` names `dispatch-api-core.ts`.
  *
  * The wire shapes are generated from the Go route table through `schemas/dispatch-openapi.json`:
  * `dispatch-api.generated.ts` is the one definition of every HTTP request and response body of

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -625,6 +626,15 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	response := h.request(http.MethodPost, "/legion/v1/claims/wait", req, nil)
 	if response.Code != http.StatusOK {
 		t.Fatalf("architect declaration: %d: %s", response.Code, response.Body)
+	}
+	var body struct {
+		Wait map[string]any `json:"wait"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if task, exists := body.Wait["task"]; exists {
+		t.Fatalf("an A2 wait must omit the A1 task key, got task=%#v: %s", task, response.Body)
 	}
 	var answer WaitResponse
 	decodeInto(t, response, &answer)

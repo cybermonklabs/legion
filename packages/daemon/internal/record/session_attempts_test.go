@@ -31,10 +31,22 @@ func TestSessionAttemptRecordsIntentBeforeReady(t *testing.T) {
 		if err != nil || !ok || started.State != SessionStarting || started.SessionID != "actual-session" || started.ReceiptAt != nil {
 			t.Fatalf("launch without receipt: %+v, found %v, err %v", started, ok, err)
 		}
-		if _, accepted, err := RunSessionAttempt(ctx, tx, a.ID, 1, "another-session", at); err != nil || accepted {
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		recovered, ok, err := StartSessionAttempt(ctx, tx, a.ID, 2, "actual-session")
+		if err != nil || !ok || recovered.ID != a.ID || recovered.RequestID != a.RequestID || recovered.ReceiptAt != nil {
+			t.Fatalf("recover the unreceipted attempt: %+v, found %v, err %v", recovered, ok, err)
+		}
+		if _, ok, err := StartSessionAttempt(ctx, tx, a.ID, 3, "another-session"); err != nil || ok {
+			t.Fatalf("recovery changed the reserved identity: found %v, err %v", ok, err)
+		}
+		if _, accepted, err := RunSessionAttempt(ctx, tx, a.ID, 1, "actual-session", at); err != nil || accepted {
+			t.Fatalf("receipt from the previous launch: accepted %v, err %v", accepted, err)
+		}
+		if _, accepted, err := RunSessionAttempt(ctx, tx, a.ID, 2, "another-session", at); err != nil || accepted {
 			t.Fatalf("unrelated session receipt: accepted %v, err %v", accepted, err)
 		}
-		running, accepted, err := RunSessionAttempt(ctx, tx, a.ID, 1, "actual-session", at)
+		running, accepted, err := RunSessionAttempt(ctx, tx, a.ID, 2, "actual-session", at)
 		if err != nil || !accepted || running.State != SessionRunning || running.AgentKey != "fresh:"+a.ID || running.ReceiptAt == nil {
 			t.Fatalf("first ready: %+v, accepted %v, err %v", running, accepted, err)
 		}

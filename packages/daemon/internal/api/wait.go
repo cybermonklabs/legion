@@ -28,12 +28,12 @@ type WaitRequest struct {
 	EndsOn     []record.WaitPredicate `json:"ends_on,omitempty"`
 }
 
-// WaitView identifies the stored run as well as its declaration and work stamps.
+// WaitView identifies the declaration and, for a phase wait, the stored run and its work stamps.
 type WaitView struct {
 	ID            string      `json:"id"`
 	Issue         string      `json:"issue"`
 	Generation    uint64      `json:"generation"`
-	Task          string      `json:"task"`
+	Task          string      `json:"task,omitempty"`
 	Kind          string      `json:"kind"`
 	Position      int         `json:"position"`
 	Attempt       int64       `json:"attempt"`
