@@ -754,6 +754,8 @@ case "$1" in
 esac
 EOF
 chmod +x "${temporary_dir}/bin-runtime/docker"
+runtime_run_cases=()
+runtime_run_labels=()
 for runtime_case in none held:first taken:first taken:old start-fails:first start-fails:old; do
   held=none
   taken=none
@@ -777,6 +779,9 @@ for runtime_case in none held:first taken:first taken:old start-fails:first star
   created="$(sort "$runtime_created")"
   created_count="$(grep -c . "$runtime_created" || true)"
   removed="$(sed -n 's/^rm -f -v //p' "$calls" | tr ' ' '\n' | sort)"
+  run_label="$(sed -n 's/^ps -aq --filter label=//p' "$calls")"
+  runtime_run_cases+=("$runtime_case")
+  runtime_run_labels+=("${run_label%%$'\n'*}")
   held_removed="$(printf '%s\n' "$removed" | grep -xFf "$runtime_holders" || true)"
   if [ -n "$held_removed" ]; then
     fail "the runtime harness ($runtime_case) removed ${held_removed//$'\n'/ }, which another run holds"
@@ -812,6 +817,54 @@ for runtime_case in none held:first taken:first taken:old start-fails:first star
     fi
   fi
 done
+
+# A holder above carries only the label built from the id the names share, so the cases pass a
+# harness whose label is anything else, a constant or $$ alone among them. Each run's cleanup asks
+# ps for its label, which the calls file keeps: hold every run's label to the 16 random bytes in
+# hex that the harness's comment states, and the runs' labels to one value each.
+label_faults=()
+for i in "${!runtime_run_labels[@]}"; do
+  if ! [[ "${runtime_run_labels[$i]}" =~ ^dispatch-pg-rt-run=[0-9a-f]{32}$ ]]; then
+    label_faults+=("${runtime_run_cases[$i]}: ${runtime_run_labels[$i]:-asked ps for no label}")
+  fi
+done
+if [ "${#label_faults[@]}" -gt 0 ]; then
+  label_faults_text="$(printf '%s; ' "${label_faults[@]}")"
+  printf 'FAIL: the runtime harness labels a run with something other than dispatch-pg-rt-run=<32 hex digits>: %s\n' "${label_faults_text%; }"
+  failures=$((failures + 1))
+else
+  printf "PASS: each of the runtime harness's %d runs labels its containers dispatch-pg-rt-run=<32 hex digits>\n" "${#runtime_run_labels[@]}"
+fi
+shared_labels="$(printf '%s\n' "${runtime_run_labels[@]}" | grep . | sort | uniq -d || true)"
+if [ -n "$shared_labels" ]; then
+  printf 'FAIL: the runtime harness gives more than one run the same label: %s\n' "${shared_labels//$'\n'/ }"
+  failures=$((failures + 1))
+else
+  printf "PASS: the runtime harness's runs that asked ps for a label carry %d different labels\n" \
+    "$(printf '%s\n' "${runtime_run_labels[@]}" | grep -c . || true)"
+fi
+
+# The label's random bytes come from od, and a harness that cannot read them must stop before any
+# create rather than label its containers with something weaker.
+mkdir -p "${temporary_dir}/bin-od"
+printf '#!/usr/bin/env bash\necho "od: /dev/urandom: Operation not permitted" >&2\nexit 1\n' >"${temporary_dir}/bin-od/od"
+chmod +x "${temporary_dir}/bin-od/od"
+: >"$out"
+: >"$err"
+: >"$calls"
+: >"$runtime_created"
+: >"$runtime_labels"
+: >"$runtime_holders"
+status=0
+env PATH="${temporary_dir}/bin-od:${temporary_dir}/bin-runtime:${PATH}" FAKE_CALLS="$calls" FAKE_CREATED="$runtime_created" \
+  FAKE_LABELS="$runtime_labels" FAKE_HOLDERS="$runtime_holders" FAKE_HELD=none FAKE_TAKEN=none FAKE_START_FAILS=none \
+  DEV_POSTGRES_RUNTIME_IMAGE_TAG="pgvector-textsearch-${pinned_id:7:8}" bash "$runtime" >"$out" 2>"$err" || status=$?
+if [ "$status" -eq 0 ] || [ -s "$runtime_created" ] || grep -qv '^image inspect ' "$calls" \
+  || ! grep -qxF "FAIL: cannot read 16 random bytes from /dev/urandom for this run's container label" "$err"; then
+  fail "the runtime harness that cannot read /dev/urandom: it stops before any create, naming the read"
+else
+  printf 'PASS: the runtime harness that cannot read /dev/urandom stops before any create, naming the read\n'
+fi
 
 if [ "$failures" -ne 0 ]; then
   printf '%d case(s) failed\n' "$failures"
