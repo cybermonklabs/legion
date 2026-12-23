@@ -75,7 +75,8 @@ _FILE_CHECKS = {
 _WALK_CHECKS = {
     # "Check every Bun install reads .bun-version": every workflow and action file, Dockerfile and
     # tool-manager manifest (check-bun-version.sh, the lists its walk() feeds), the pin,
-    # .github/ci-images.yaml, whose rows say which Bun a base image carries, and MODULE.bazel; and
+    # .github/ci-images.yaml, whose rows say which Bun a base image carries, MODULE.bazel and the
+    # *.MODULE.bazel files it may include; and
     # ci_images.py, whose reference grammar it imports.
     "check_bun_version": {
         "data": ["ci_images.py"],
@@ -86,7 +87,10 @@ _WALK_CHECKS = {
                 ".mise",
             ],
             "name_prefixes": ["Dockerfile."],
-            "name_suffixes": [".Dockerfile"],
+            "name_suffixes": [
+                ".Dockerfile",
+                ".MODULE.bazel",
+            ],
             "names": [
                 ".mise.local.toml",
                 ".mise.toml",
@@ -685,5 +689,54 @@ def tree_checks_targets():
             "no-sandbox",
             "requires-network",
             "resources:memory:1300",
+        ],
+    )
+
+    # Job test-arm64: "Check the change adds no time.Sleep to an in-scope Envoy test file"
+    # (check-test-sleeps-since-base.sh says how), through with-legion-base.sh, which sets BASE to
+    # LEGION_BASE_SHA. The host go builds golangci-lint, lists the packages and fetches the modules
+    # the job's module cache lacks, and forced-order.sh -prepare copies the hooked nats-server out of
+    # the module cache: no-sandbox, requires-network. Its data are the files the check reads: every
+    # file of both modules, their test files among them, so a change to an in-scope test file
+    # reaches it.
+    # resources and cpu, as go_vet_linux's: it runs golangci-lint's host go compiles inside its one
+    # slot, and its largest, a compile, held 7,425 MB (run 51197596762's test-arm64 (8), attempt 2,
+    # its leg's `ci-leg: machine` line at 01:22:39Z), with a tenth more (INFRA-6469). Without them
+    # that leg ran it beside go_vet_linux and the runner ran out of memory.
+    harness_test(
+        name = "check_test_sleeps",
+        timeout = "long",
+        src = "with-legion-base.sh",
+        args = [
+            "BASE",
+            ".github/scripts/check-test-sleeps-since-base.sh",
+        ],
+        checkout = True,
+        data = [
+            "check-test-sleeps-since-base.sh",
+            # The workspace and module files the host go and golangci-lint read.
+            "//:go_work",
+            "//packages/envoy:.golangci-test-sleep.yml",
+            # The sources of the packages the envoy module's packages import, which golangci-lint
+            # loads.
+            "//packages/envoy:go_tree",
+            # Every file of the envoy module's packages and of the infra module's, the test files
+            # go list and golangci-lint read among them.
+            "//packages/envoy:tree",
+            # -prepare builds the hooked nats-server the odatrace pass loads, from the patches under
+            # internal/testnats/testdata/hooked.
+            "//packages/envoy/internal/testnats:all_files",
+            "//packages/envoy/scripts:forced-order.sh",
+            # The module the script builds golangci-lint from.
+            "//tools:pinned_golangci_lint",
+            # The pin the script reads golangci-lint's version from (GolangciVersion).
+            "//tools/quality/internal/tools:golangci.go",
+        ],
+        env_inherit = ["LEGION_BASE_SHA"],
+        tags = [
+            "cpu:2",
+            "no-sandbox",
+            "requires-network",
+            "resources:memory:8200",
         ],
     )

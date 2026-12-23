@@ -183,6 +183,9 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 	if err := providers.Require(ctx.Context(), natsServiceType, "aws", opts...); err != nil {
 		return nil, err
 	}
+	if err := requirePatchedAWS(ctx.Context(), opts...); err != nil {
+		return nil, fmt.Errorf("%s %s: %w", natsServiceType, name, err)
+	}
 	checked := *args
 	refuseSeedInputs(&checked, natsServiceType+" "+name)
 	args = &checked
@@ -339,13 +342,8 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 				servicediscovery.ServiceDnsConfigDnsRecordArgs{Type: pulumi.String("A"), Ttl: pulumi.Int(10)},
 			},
 		},
-		HealthCheckCustomConfig: servicediscovery.ServiceHealthCheckCustomConfigArgs{
-			//nolint:staticcheck // AWS always uses 1, but the provider sends the custom health check only
-			// when this field is set: without it ECS health stops reaching Cloud Map, and the change
-			// replaces the Cloud Map service of every existing deployment.
-			FailureThreshold: pulumi.Int(1),
-		},
-		Tags: tags(name),
+		HealthCheckCustomConfig: servicediscovery.ServiceHealthCheckCustomConfigArgs{},
+		Tags:                    tags(name),
 	}, child...)
 	if err != nil {
 		return nil, err

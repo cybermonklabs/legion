@@ -98,7 +98,7 @@ func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf, subject 
 		a.routeURLs = []string{proxy.URL()}
 		return []*hubServer{a}
 	})[0]
-	within(t, 30*time.Second, "A routes to B", func() error {
+	within(t, "A routes to B", func() error {
 		remotes, err := a.routeRemotes()
 		if err != nil {
 			return err
@@ -122,7 +122,7 @@ func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf, subject 
 	pub, err := testnats.ConnectSeed(t, a.url(), r.keys.operatorSeed)
 	require.NoError(t, err)
 	t.Cleanup(pub.Close)
-	within(t, 30*time.Second, "B's subscription reaches A", func() error {
+	within(t, "B's subscription reaches A", func() error {
 		require.NoError(t, pub.Publish("load.probe", nil))
 		require.NoError(t, pub.Flush())
 		if !probed.Load() {
@@ -139,6 +139,8 @@ func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf, subject 
 	}
 	require.NoError(t, pub.FlushTimeout(30*time.Second))
 	d.queued = time.Now()
+	// Real spans: the row's subject is whether the servers' own ping timers close the route as
+	// stale, read routeStaleBound after the burst began and a second past that after A queued it.
 	time.Sleep(time.Until(d.burst.Add(routeStaleBound)))
 	d.crossed = received.Load()
 	time.Sleep(time.Until(d.queued.Add(routeStaleBound + time.Second)))

@@ -47,9 +47,8 @@ on:
       # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       migration-base:
         description: >-
-          The commit main pointed at before the push this run tests. A dispatch of main must name
-          it. With none, a run of another ref measures its change against the ref's merge base with
-          main.
+          The commit a main dispatch compares against; required on main. If omitted for another
+          ref, the run compares against the ref's merge base with main.
         type: string
         required: false
       two-builds-previous:
@@ -66,10 +65,11 @@ on:
 # A pull request's runs group by head (gate cancels older heads' runs), and a newer event of a head
 # cancels its older run; a draft's run, which tests nothing, has a group of its own, so neither it
 # nor a re-run of it cancels the head's ready run (#10405); a newer dispatch of the same ref, job
-# and release cancels the one before; groups, the bot's staging push, schedule and main never cancel.
+# and release cancels the one before; groups, the bot's staging push and schedule never cancel.
+# Main dispatches share a group per job input, so a newer one replaces only a waiting run there.
 # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.draft && format('{0}-draft', github.event.pull_request.head.sha) || github.event.pull_request.head.sha) || github.event_name == 'push' && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  group: ci-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.draft && format('{0}-draft', github.event.pull_request.head.sha) || github.event.pull_request.head.sha) || github.event_name == 'push' && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && 'main' || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
 
 permissions:
@@ -117,7 +117,11 @@ jobs:
   # pull request it selects the reached fast tests and the reached targets that `build` builds.
   targets:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ubuntu-24.04-arm
+    # Selecting targets does not run the tests. Keep main and staging out of the pull-request Arm queue.
+    runs-on: >-
+      ${{ (github.event_name == 'push' ||
+           (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+          && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
     timeout-minutes: 60
     env:
       JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -1021,7 +1025,11 @@ jobs:
     # bot reads ci-ok alone, the verdict fails unless the scan ran and succeeded.
     needs: [gate, targets, pr-title, build, test-arm64, test-x86_64, test-browser, daily-report, private-names]
     if: ${{ (github.event_name == 'merge_group' && always() || !cancelled()) && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))) }}
-    runs-on: ubuntu-24.04-arm
+    # A main dispatch checks browser artifacts and judges results without the staging or
+    # merge-group failure analysis. It does not need an Arm runner.
+    runs-on: >-
+      ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+          && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
