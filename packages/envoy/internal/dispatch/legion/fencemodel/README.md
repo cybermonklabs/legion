@@ -52,10 +52,10 @@ The first two violate `noOlderCommitAfterRaise`, and the four others `fenceCodeA
 
 ## Depths
 
-Run the model's checks from the repository root:
+Run the model's checks from the repository root through its Bazel target, which supplies Quint, its evaluator, Apalache and Java, with a PostgreSQL server that `DISPATCH_TEST_DATABASE_URL` names (the target inherits it):
 
 ```sh
-go -C tools run ./models/cmd/models run dispatch-fence --depth ci
+DISPATCH_TEST_DATABASE_URL=<url> bazel test //packages/envoy/internal/dispatch/legion/fencemodel:formal_model_dispatch_fence
 ```
 
 The `ci` depth runs `typecheck`, `test`, `simulate`, `exhaustive` (TLC over every reachable state, with `MODELS_JAVA=1`), the replay, and each fault, within its 5-minute limit.

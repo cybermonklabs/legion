@@ -20,6 +20,20 @@ type deadlineTB struct {
 
 func (t deadlineTB) Deadline() (time.Time, bool) { return t.end, true }
 
+// outerDeadlineSoon sets bazel/sh/deadline.sh's outer deadline a second or two from now, before
+// the deadline of the test the shared server stands in for (a minute later), so the real deadline
+// is the outer one, as under a Bazel target's budget. It reckons testwait's margin first, from the
+// binary's own deadline, since the margin is reckoned once per binary.
+func outerDeadlineSoon(t *testing.T) (outer time.Time, test deadlineTB) {
+	t.Helper()
+	if testwait.Margin() <= 0 {
+		t.Fatal("the test binary has no cleanup margin")
+	}
+	outer = time.Unix(time.Now().Add(2*time.Second).Unix(), 0)
+	t.Setenv("LEGION_DEADLINE_END", fmt.Sprint(outer.Unix()))
+	return outer, deadlineTB{TB: t, end: outer.Add(time.Minute)}
+}
+
 const deadlineChildEnv = "TESTNATS_DEADLINE_CHILD"
 
 func TestReadinessAndRequestsUseTheAdaptiveMargin(t *testing.T) {
@@ -74,18 +88,8 @@ func TestNATSDeadlineChild(t *testing.T) {
 }
 
 func TestSharedCleanupKeepsTheRealDeadlineAfterTests(t *testing.T) {
-	if testwait.Margin() <= 0 {
-		t.Fatal("the test binary has no cleanup margin")
-	}
-	// The outer deadline must come before the binary's own (go test's alarm, which Bazel sets at a
-	// small target's 60 s), or that is the real deadline; LEGION_DEADLINE_END is whole seconds.
-	outer := time.Now().Add(time.Minute)
-	if own, bounded := testwait.Deadline(t); bounded && own.Add(-2*time.Second).Before(outer) {
-		outer = own.Add(-2 * time.Second)
-	}
-	t.Setenv("LEGION_DEADLINE_END", fmt.Sprint(outer.Unix()))
-	actual := time.Unix(outer.Unix(), 0)
-	held := &sharedTB{TB: deadlineTB{TB: t, end: actual.Add(time.Minute)}}
+	actual, test := outerDeadlineSoon(t)
+	held := &sharedTB{TB: test}
 	if deadline, bounded := held.Deadline(); !bounded || !deadline.Equal(actual) {
 		t.Fatalf("setup deadline = %s (%t), want outer deadline %s", deadline, bounded, actual)
 	}

@@ -4,12 +4,9 @@ package testnats
 
 import (
 	"bytes"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type shutdownLogger struct {
@@ -18,20 +15,6 @@ type shutdownLogger struct {
 }
 
 func (l *shutdownLogger) Noticef(string, ...any) { <-l.released }
-
-// outerDeadlineSoon sets bazel/sh/deadline.sh's outer deadline a second or two from now, before
-// the deadline of the test the shared server stands in for (a minute later), so the real deadline
-// is the outer one, as under a Bazel target's budget. It reckons testwait's margin first, from the
-// binary's own deadline, since the margin is reckoned once per binary.
-func outerDeadlineSoon(t *testing.T) (outer time.Time, test deadlineTB) {
-	t.Helper()
-	if testwait.Margin() <= 0 {
-		t.Fatal("the test binary has no cleanup margin")
-	}
-	outer = time.Unix(time.Now().Add(2*time.Second).Unix(), 0)
-	t.Setenv("LEGION_DEADLINE_END", fmt.Sprint(outer.Unix()))
-	return outer, deadlineTB{TB: t, end: outer.Add(time.Minute)}
-}
 
 func TestSharedServerCleanupCanFinishAfterOrdinaryWaitsGiveUp(t *testing.T) {
 	server, _ := Start(t)

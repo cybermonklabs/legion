@@ -97,11 +97,13 @@ func replayDatabase(t *testing.T) *store.Store {
 	return database
 }
 
-// unavailable marks err, an error of a statement the replay itself sends PostgreSQL (a read of its
-// state, a row of its own tables, a cancel), so that the models command reads the run as no
-// result: no fault of the fence's code makes such a statement fail, and a run it ends compared
-// nothing at that state.
-func unavailable(err error) error { return fmt.Errorf("model replay unavailable: %w", err) }
+// unavailable is the error of a statement the replay itself sends PostgreSQL (a begin, a read of
+// its state, a row of its own tables, a cancel), formatted as fmt.Errorf formats it and marked so
+// that the models command reads the run as no result: no fault of the fence's code makes such a
+// statement fail, and a run it ends compared nothing at that state.
+func unavailable(format string, args ...any) error {
+	return fmt.Errorf("model replay unavailable: "+format, args...)
+}
 
 // modelBounds is the replay's seeds and traces per seed: the depth's that the models command
 // passes, else defaultSeed and defaultTraces.
@@ -363,11 +365,11 @@ func (r *replay) open(epoch int64, w *write) error {
 		})
 	tx, err := r.database.Pool.BeginTx(store.WithFenceStep(r.ctx, step), pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return fmt.Errorf("begin the write at epoch %d: %w", epoch, err)
+		return unavailable("begin the write at epoch %d: %w", epoch, err)
 	}
 	if _, err := tx.Exec(r.ctx, `insert into fence_model_writes (project_key, epoch) values ($1, $2)`, r.project, epoch); err != nil {
 		_ = tx.Rollback(r.ctx)
-		return unavailable(fmt.Errorf("the write at epoch %d writes its row: %w", epoch, err))
+		return unavailable("the write at epoch %d writes its row: %w", epoch, err)
 	}
 	w.tx, w.phase = tx, "open"
 	return nil
@@ -380,11 +382,14 @@ func (r *replay) takeGate(epoch int64, w *write) error {
 	go func() { w.done <- w.tx.Commit(r.ctx) }()
 	passed, err := reachedOrDone(r.t, fmt.Sprintf("the step of the write at epoch %d to pass or refuse it", epoch), w.reached, w.done)
 	if passed {
+		// The write holds the gate at its hook from here, so close releases its commit even when
+		// the read below fails.
+		w.gated, w.passed = true, true
 		fence, err := r.fence()
 		if err != nil {
 			return err
 		}
-		w.gated, w.passed, w.fence = true, true, fence
+		w.fence = fence
 		return nil
 	}
 	if !errors.As(err, &w.stale) {
@@ -583,7 +588,7 @@ func (r *replay) compare(state modelreplay.State) error {
 		var stored bool
 		if err := r.database.Pool.QueryRow(r.ctx,
 			`select exists (select from fence_model_writes where project_key = $1 and epoch = $2)`, r.project, epoch).Scan(&stored); err != nil {
-			return unavailable(fmt.Errorf("read whether the write at epoch %d stored its row: %w", epoch, err))
+			return unavailable("read whether the write at epoch %d stored its row: %w", epoch, err)
 		}
 		if stored != (w.phase == "committed") {
 			return fmt.Errorf("the write at epoch %d is %s, and its row stored is %t", epoch, w.phase, stored)
@@ -682,7 +687,7 @@ func (r *replay) probeRaise(epoch int64, holder string) error {
 		return fmt.Errorf("the probe's RaiseFence to %d behind %s left %+v waiting for the gate, want its one exclusive request", epoch, holder, waiters)
 	}
 	if _, err := r.database.Pool.Exec(r.ctx, `select pg_cancel_backend($1)`, waiters[0].pid); err != nil {
-		return unavailable(fmt.Errorf("cancel the probe's RaiseFence to %d: %w", epoch, err))
+		return unavailable("cancel the probe's RaiseFence to %d: %w", epoch, err)
 	}
 	if err := testwait.Receive(r.t, fmt.Sprintf("the probe's RaiseFence to %d to end once cancelled", epoch), done); err == nil {
 		return fmt.Errorf("the probe's RaiseFence to %d behind %s answered no error once cancelled", epoch, holder)
@@ -750,16 +755,16 @@ func (r *replay) queueWrite(epoch int64) error {
 	tx, err := r.database.Pool.BeginTx(store.WithFenceStep(r.ctx, legion.TransactionStep(r.project, epoch, nil, nil)),
 		pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return fmt.Errorf("begin the probe's write at epoch %d: %w", epoch, err)
+		return unavailable("begin the probe's write at epoch %d: %w", epoch, err)
 	}
 	q := &queuedWrite{epoch: epoch, done: make(chan error, 1)}
 	if err := tx.QueryRow(r.ctx, `select pg_backend_pid()`).Scan(&q.pid); err != nil {
 		_ = tx.Rollback(r.ctx)
-		return unavailable(fmt.Errorf("read the backend of the probe's write at epoch %d: %w", epoch, err))
+		return unavailable("read the backend of the probe's write at epoch %d: %w", epoch, err)
 	}
 	if _, err := tx.Exec(r.ctx, `insert into fence_model_probes (project_key, epoch) values ($1, $2)`, r.project, epoch); err != nil {
 		_ = tx.Rollback(r.ctx)
-		return unavailable(fmt.Errorf("the probe's write at epoch %d writes its row: %w", epoch, err))
+		return unavailable("the probe's write at epoch %d writes its row: %w", epoch, err)
 	}
 	r.queuedWrites = append(r.queuedWrites, q)
 	go func() { q.done <- tx.Commit(r.ctx) }()
@@ -838,14 +843,14 @@ func (r *replay) untilWaiters(what string, holds func([]gateWaiter) bool) []gate
 				and classid::bigint = $1 and objid::bigint = (hashtext($2)::bigint & 4294967295)`,
 			legion.FenceGateNamespace, r.project)
 		if err != nil {
-			r.t.Fatalf("model replay unavailable: %s: read who waits for the gate of %s, for %s: %v", r.at, r.project, what, err)
+			r.t.Fatal(unavailable("%s: read who waits for the gate of %s, for %s: %w", r.at, r.project, what, err))
 		}
 		waiters, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (gateWaiter, error) {
 			var w gateWaiter
 			return w, row.Scan(&w.pid, &w.mode)
 		})
 		if err != nil {
-			r.t.Fatalf("model replay unavailable: %s: read who waits for the gate of %s, for %s: %v", r.at, r.project, what, err)
+			r.t.Fatal(unavailable("%s: read who waits for the gate of %s, for %s: %w", r.at, r.project, what, err))
 		}
 		return waiters, holds(waiters)
 	})
@@ -862,17 +867,20 @@ func (r *replay) gate() (int, bool, error) {
 			and database = (select oid from pg_database where datname = current_database())
 			and classid::bigint = $1 and objid::bigint = (hashtext($2)::bigint & 4294967295)`,
 		legion.FenceGateNamespace, r.project).Scan(&shared, &exclusive); err != nil {
-		return 0, false, unavailable(fmt.Errorf("read the gate of %s: %w", r.project, err))
+		return 0, false, unavailable("read the gate of %s: %w", r.project, err)
 	}
 	return shared, exclusive, nil
 }
 
+// fence is the project's fence as the replay reads it itself, as gate reads the gate, so that a
+// failed read is the replay's own and no fence code stands between: no row is a fence of 0.
 func (r *replay) fence() (int64, error) {
-	fence, err := legion.ReadFence(r.ctx, r.database.Pool, r.project)
-	if err != nil {
-		return 0, unavailable(fmt.Errorf("read the fence of %s: %w", r.project, err))
+	var epoch int64
+	if err := r.database.Pool.QueryRow(r.ctx,
+		`select coalesce(max(epoch), 0) from legion_fences where project_key = $1`, r.project).Scan(&epoch); err != nil {
+		return 0, unavailable("read the fence of %s: %w", r.project, err)
 	}
-	return fence.Epoch, nil
+	return epoch, nil
 }
 
 // pick is the epoch the model's nondeterministic pick name chose for this step.

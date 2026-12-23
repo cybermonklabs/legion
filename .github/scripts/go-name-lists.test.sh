@@ -441,6 +441,12 @@ $step_inner
 run_check checkout_leg_not_run
 check "a checkout step that passes bash an option before the leg, which runs no model, fails by name" "$(contains "$out" "$unnamed_step")"
 extra="$(rule "$pkg:daemon_model_step" sh_test - "deadline:900,requires-network" "$pkg:daemon_model_step_inner,//:bazel_pins" \
+  900 '$(rootpath //bazel/sh:checkout.sh)' --in . -- "'echo'" "'bash'" "'tests/models/matrix-leg.sh'" "'run'" "'model'")
+$step_inner
+"
+run_check checkout_leg_echoed
+check "a checkout step that runs another program before the leg, which runs no model, fails by name" "$(contains "$out" "$unnamed_step")"
+extra="$(rule "$pkg:daemon_model_step" sh_test - "deadline:900,requires-network" "$pkg:daemon_model_step_inner,//:bazel_pins" \
   900 '$(rootpath //bazel/sh:checkout.sh)' --in . -- "'bash'" "'tests/models/matrix-leg.sh'" "'run'" "'other'")
 $step_inner
 "
