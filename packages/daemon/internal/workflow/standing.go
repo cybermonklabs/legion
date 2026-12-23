@@ -869,6 +869,9 @@ func joinToRepair(key, branch, where string, needs []string, told planTold) stri
 	push := func(to string) string {
 		return fmt.Sprintf("then `%s bookmark set %s -r @` and `%s git push --bookmark %s`", jj, to, jj, to)
 	}
+	recovery := func(to string) string {
+		return fmt.Sprintf(" If you can safely use the assigned working copy and update %[1]s, use the commands below. Otherwise do not run those commands. Repair the conflict in a separate copy and save it on a new recovery branch. Do not move any input task's branch. Resume here only when you can safely apply the repair to %[1]s.", to)
+	}
 	var joinRev, joinWord string
 	if told.join != "" {
 		joinRev = jjrevset.OneOrigin(told.join)
@@ -885,28 +888,28 @@ func joinToRepair(key, branch, where string, needs []string, told planTold) stri
 		named := strings.Join(tasks, ", ")
 		joins := fmt.Sprintf("%s: join the work of %s", key, named)
 		if told.join == "" {
-			return fmt.Sprintf(" GitHub could not join the work of %s into this branch: their changes conflict."+
-				" Before your own work, join it in your working copy: `%s git fetch`, then `%s new @- %s -m \"%s\"`, %s, %s."+
-				" That join is the first commit of your step: start your own work after it with `%s new`.",
-				named, jj, jj, strings.Join(heads, " "), joins, resolve, push(branch), jj)
+			return fmt.Sprintf(" GitHub could not join the work of %s into this branch: their changes conflict.", named) + recovery(branch) +
+				fmt.Sprintf(" Before your own work, join it in the assigned copy: `%s git fetch`, then `%s new @- %s -m \"%s\"`, %s, %s."+
+					" That join is the first commit of your step: start your own work after it with `%s new`.",
+					jj, jj, strings.Join(heads, " "), joins, resolve, push(branch), jj)
 		}
 		base, alone := "", ""
 		if told.base == told.join {
 			base, alone = ", the base of this task's pull request", ", so the pull request shows this task's own work alone"
 		}
-		lines = fmt.Sprintf(" GitHub could not join the work of %s into the join branch %s%s: their changes conflict."+
-			" Before your own work, repair that join on %s%s:"+
-			" `%s git fetch`, `%s bookmark track %s@origin`, then `%s new %s %s -m \"%s\"`, %s, %s.",
-			named, told.join, base, told.join, alone, jj, jj, told.join, jj, joinWord, strings.Join(heads, " "), joins, resolve, push(told.join))
+		lines = fmt.Sprintf(" GitHub could not join the work of %s into the join branch %s%s: their changes conflict.", named, told.join, base) + recovery(told.join) +
+			fmt.Sprintf(" Before your own work, repair that join on %s%s:"+
+				" `%s git fetch`, `%s bookmark track %s@origin`, then `%s new %s %s -m \"%s\"`, %s, %s.",
+				told.join, alone, jj, jj, told.join, jj, joinWord, strings.Join(heads, " "), joins, resolve, push(told.join))
 		if !told.unmerged {
 			heads := "heads(" + jjrevset.OneOrigin(branch) + " | " + joinRev + ")"
-			return lines + fmt.Sprintf(" Then start your own work on the branch %s from the repaired join: `%s new %s`,"+
-				" and %s there; your first commit on %s is from that join.", branch, jj, shellprefix.Literal(heads), resolve, branch)
+			return lines + fmt.Sprintf(" After the repaired join is pushed to %s, fetch it. Then start your own work on %s: `%s new %s`,"+
+				" and %s there; your first commit on %s is from that join.", told.join, branch, jj, shellprefix.Literal(heads), resolve, branch)
 		}
-		lines += " Then merge the repaired join into this branch, which GitHub could not do: its changes conflict with this task's own work:"
+		lines += fmt.Sprintf(" After the repaired join is pushed to %s, fetch it. GitHub could not merge that join into this task's branch because their changes conflict.", told.join) + recovery(branch)
 	} else {
-		lines = fmt.Sprintf(" GitHub could not merge the join branch %s into this branch: its changes conflict with this task's own work."+
-			" Before your own work, merge it here: `%s git fetch`, then", told.join, jj)
+		lines = fmt.Sprintf(" GitHub could not merge the join branch %s into this branch: its changes conflict with this task's own work.", told.join) +
+			recovery(branch) + fmt.Sprintf(" Before your own work, merge it here: `%s git fetch`, then", jj)
 	}
 	return lines + fmt.Sprintf(" `%s new %s %s -m \"%s: join the work of tasks %s\"`, %s, %s."+
 		" That merge is the first commit of your step, and the join branch takes none of it: start your own work after it with `%s new`.",

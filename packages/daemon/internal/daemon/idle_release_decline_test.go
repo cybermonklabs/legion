@@ -261,8 +261,10 @@ func TestAnIdleReleaseDeclinesAWorkspaceWithOneUnpushedCommitAndKeepsThePod(t *t
 		t.Fatalf("releases recorded = %+v, want none", records.Releases)
 	}
 	messages := roleMessages(publisher, string(rig.token))
-	if len(messages) != 1 || !strings.Contains(messages[0], idleRigUnpushed.Commits[0]) || !strings.Contains(messages[0], "legion/"+rig.issue.Key) {
-		t.Fatalf("messages to %s = %q, want one naming the commit %s and the issue's branch", rig.token, messages, idleRigUnpushed.Commits[0])
+	if len(messages) != 1 || !strings.Contains(messages[0], idleRigUnpushed.Commits[0]) ||
+		!strings.Contains(messages[0], "assigned branch if safe and permitted") ||
+		!strings.Contains(messages[0], "Otherwise save your own work on a new recovery branch") {
+		t.Fatalf("messages to %s = %q, want one naming commit %s and both safe delivery and recovery options", rig.token, messages, idleRigUnpushed.Commits[0])
 	}
 }
 

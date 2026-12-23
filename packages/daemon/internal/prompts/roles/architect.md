@@ -88,7 +88,7 @@ Do steps 1 to 6 in order. Do step 7 each time that you rely on a document.
 
    For parent acceptance, use this evidence procedure:
    1. Require the parent's own qualifying `before_merge` evidence at its pushed required head. Each check needing child code identifies the tested base SHA in its observation. Verify from history that this base contains every child merge that check needs. A child's pass alone is not parent evidence.
-   2. If evidence is missing or its base lacks a needed child merge, obtain independent evidence in place. Run it yourself or dispatch a capable subagent. Where the check needs the integrated tree, use a private checkout with the needed base. Push that scratch merge nowhere. Record the original parent head and the tested base SHA.
+   2. If evidence is missing or its base lacks a needed child merge, obtain independent evidence in place. Run it yourself or dispatch a capable subagent. Where the check needs the integrated tree, use a private checkout with the needed base. Keep the synthetic evidence commit local. Record the original parent head and the tested base SHA.
    3. Missing evidence alone causes no backward move. If code needs repair, arrange that repair through the responsible step. A base merge by itself restarts no completed phase. The implementer's passes do not replace independent acceptance evidence.
    4. A private evidence merge is not a pushed merge onto the task's branch. It creates no general base-merge trigger. A child's merge alone needs no separate backward move.
    5. Keep the automatic `awaiting_children` return separate. It follows the task's actual order: the first step after implementation, not necessarily testing.

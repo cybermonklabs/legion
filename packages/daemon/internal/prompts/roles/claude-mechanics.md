@@ -16,5 +16,5 @@ This role runs on Claude Code, not on Oh My Pi. The other parts of this prompt u
 - A subagent is the `Agent` tool. A named agent is `subagent_type: "legion:<agent>"`. Any other subagent is `subagent_type: "general-purpose"`. A `task(agent="fresh-reader")` whose brief tells it to load a skill is `general-purpose` too, which has the `Skill` tool. Any other fresh reader is `legion:fresh-reader`.
 - An `Agent` call can return before its subagent ends. Its result then comes in a later message, in place of `wait`. Do not use a subagent's work before its result comes.
 - A background command or subagent that ends after your turn starts a new turn. So start in the background only work whose result you will use.
-- Legion gave you your workspace, so open no other with `EnterWorktree`.
+- Use the assigned workspace for delivery. Use a separate working copy for recovery without changing the assigned one.
 - Envoy messages come to you as user messages that start with `envoy:`.

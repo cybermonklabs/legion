@@ -14,7 +14,7 @@ Report what the change left, and record what it taught. The retro returns no wor
 
 The task's last step starts the merger and the retro together. The retro is a task with no phase, in your own session. In an older run whose `Steps:` line ends `then Legion's retro and merge.`, the retro comes before the merge. Every step below holds there too, and after a close. `<issue>` is your `LEGION_ISSUE`. Run every step, also on a small change.
 
-The retro commits nothing and pushes nothing. The merger merges the head that the last step passed, and a push would put an unreviewed commit above it. Change no file of the workspace, no branch and no bookmark, and write no handoff.
+Keep the retro read-only. Leave the assigned working copy, branch and bookmark unchanged. Write no handoff. The merger uses the head the last step passed. Outside the retro, you can save your existing work on a new recovery branch from a separate copy.
 
 ## Steps
 

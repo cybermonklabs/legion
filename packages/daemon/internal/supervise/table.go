@@ -507,13 +507,13 @@ If every role answers, the round can end before that moment. It then ends once e
 
 This message can arrive while you are in a turn. Do these five steps, in this order:
 
-1. Push every commit that you want to keep to the branch of the working copy that holds it.
-2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[2]s. Then commit and push what it made.
-3. Put code and scripts on your task's branch. Attach every other file that you want to keep to this issue in Dispatch. Put text that someone must find by search in a Markdown document, because search reads no other file. Put a file larger than 25 MiB in the storage that the deployment names, because Dispatch keeps no file of that size. Then link it from Dispatch.
+1. Push deliverable work to the assigned branch if safe and permitted. Otherwise save your own work on a new recovery branch. Record the repository, branch and commit. Fetch the exact recovery ref if your copy does not track it.
+2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[2]s. Save the resulting work the same way.
+3. Attach other files that you want to keep to this issue in Dispatch. Put text that someone must find by search in a Markdown document, because search reads no other file. Put a file larger than 25 MiB in the storage that the deployment names, because Dispatch keeps no file of that size. Then link it from Dispatch.
 4. Call the `+"`legion`"+` tool with op: "ready_for_update" and round: "%[1]s".
 5. End your turn.
 
-If a subagent or a background job finishes after you answer, commit and push what it made. Then call `+"`ready_for_update`"+` again with round: "%[1]s" before you end that turn.
+If a subagent or a background job finishes after you answer, save the resulting work the same way. Then call `+"`ready_for_update`"+` again with round: "%[1]s" before you end that turn.
 
 A service that you started with a name is not in the report. It does not delay the round, and it goes with the pod.
 

@@ -315,13 +315,12 @@ func pwSeedCounts(t *testing.T, pool *pgxpool.Pool, key string, counts record.Re
 // internal/record's TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords reads the
 // three forms of the phase-ended message word for word.
 const (
-	// pwCommitAndPush is what the plain form and the implementer's form tell the worker of the
-	// phase that ended (%s).
-	pwCommitAndPush = "Commit and push what you have to your task's branch, and do no more work on %s."
-	// pwWriteNothing is what a worker other than the implementer is told in place of
-	// pwCommitAndPush when the move dropped a merge forward asked of the implementer that had not
-	// landed; %s is the phase that ended.
-	pwWriteNothing = "Write and push nothing more, because the implementer may be merging in the workspace you share: put what you found on the Dispatch issue, and do no more work on %s."
+	// pwCommitAndPush is what the plain form tells the worker of the phase that ended (%s).
+	pwCommitAndPush = "Stop work on %s. Push deliverable work to your task's branch only if your role permits it. Save the rest of your own work on a new recovery branch."
+	// pwFinishStarted is the branch instruction for the role that was asked for the merge.
+	pwFinishStarted = "Commit and push what you have to your task's branch, and do no more work on %s."
+	// pwWriteNothing protects the shared copy and assigned branch from other roles.
+	pwWriteNothing = "Do not write to the shared working copy or push the assigned branch while the implementer may be merging. You can save your own existing work in a separate recovery copy. Put what you found on the Dispatch issue, and do no more work on %s."
 	// pwDroppedForward names the dropped merge forward to the role it was asked of, %[1]s being
 	// the issue, %[2]s the base and %[3]s the head, and gives it the begun and not-begun rule.
 	pwDroppedForward = "The daemon dropped the merge forward of %[2]s onto head %[3]s that it asked of you for %[1]s: if you have begun that merge, finish it, push it and do nothing more; if you have not begun it, begin none."
@@ -386,7 +385,7 @@ func pwToldR10(t *testing.T, ended []record.PhaseEnded, role claim.Role, from ph
 	case dropped == nil:
 		want, unsaid = append(want, fmt.Sprintf(pwCommitAndPush, from)), "merge forward"
 	case role == claim.RoleImplementer:
-		want = append(append(want, fmt.Sprintf(pwCommitAndPush, from)), pwDropped(spParent, *dropped)...)
+		want = append(append(want, fmt.Sprintf(pwFinishStarted, from)), pwDropped(spParent, *dropped)...)
 	default:
 		want, unsaid = append(want, fmt.Sprintf(pwWriteNothing, from)), "Commit and push"
 	}
@@ -1108,7 +1107,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if len(ended) != 1 || ended[0].Role != claim.RoleTester || ended[0].Reason != wait.Reason || !reflect.DeepEqual(ended[0].MergeForward, &dropped) {
 			t.Fatalf("phase-ended messages = %+v, want one to the tester naming the dropped merge forward %+v", ended, dropped)
 		}
-		writeNothing := "Write and push nothing more, because the merger may be merging in the workspace you share: put what you found on the Dispatch issue, and do no more work on testing."
+		writeNothing := "Do not write to the shared working copy or push the assigned branch while the merger may be merging. You can save your own existing work in a separate recovery copy. Put what you found on the Dispatch issue, and do no more work on testing."
 		if message := ended[0].Message(spParent); !strings.Contains(message, writeNothing) || strings.Contains(message, "Commit and push") {
 			t.Fatalf("the tester was told %q, want %q in it and no %q", message, writeNothing, "Commit and push")
 		}

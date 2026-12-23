@@ -6850,30 +6850,22 @@ The daemon starts each role again, in the same session, on a new pod. %s`,
 		round, roundOpenedFor(reasons), roleStates(lost), disk, pushedWorkMessage(moved))
 }
 
-// pushedWorkMessage is the sentence of a message of a round (podWentMessage, workspaceTakenMessage)
-// that says where each role reads the work that it pushed, which is its task's branch
-// at origin. Where moved is a move (roundMove), every push a role made before the pod went is on
-// its task's branch in the repository the pod was built from, and the new pod's origin is the
-// repository the issue's record holds now, so the sentence names both repositories and sends a
-// role to its task's branch in the old one. Where the record could not be read
-// (repositoryMove.unread), the new pod's origin is unknown, so the sentence sends a role to its
-// task's branch in the pod's repository and says that the daemon could not read the record.
+const pushedWorkBranches = "each task's assigned branch and any recovery branch its worker recorded on the Dispatch task"
+
+// pushedWorkMessage tells the architect where to find the roles' pushed work.
+// A repository change leaves their pushes in the old repository.
 func pushedWorkMessage(moved repositoryMove) string {
 	switch {
 	case moved == (repositoryMove{}):
-		return "Each role must read its task's branch at origin to see the work that it pushed."
+		return "To find pushed work, fetch " + pushedWorkBranches + " at origin."
 	case moved.unread():
-		return fmt.Sprintf("Work that each role pushed before the pod went "+
-			"is on its task's branch in the repository `%[1]s`. "+
-			"The daemon could not read the repository that this issue's record holds now. "+
+		return fmt.Sprintf("The daemon could not read the repository that this issue's record holds now. "+
 			"It does not know which repository is origin in the new pod. "+
-			"To see that work, each role must read its task's branch in the repository `%[1]s`.",
+			"To find pushed work in the repository `%s`, fetch "+pushedWorkBranches+".",
 			moved.from)
 	}
-	return fmt.Sprintf("Work that each role pushed before the pod went "+
-		"is on its task's branch in the repository `%[1]s`. "+
-		"In the new pod, origin is the repository `%[2]s`. "+
-		"To see that work, each role must read its task's branch in the repository `%[1]s`.",
+	return fmt.Sprintf("In the new pod, origin is the repository `%[2]s`. "+
+		"To find pushed work in the repository `%[1]s`, fetch "+pushedWorkBranches+".",
 		moved.from, moved.to)
 }
 
@@ -6905,6 +6897,7 @@ func podOrigin(moved repositoryMove) string {
 // is the one the Sandbox runtime's pod gives the workspace (sandbox.WorkspaceDir), as that
 // runtime is the one that keeps a volume (runtime.IssueVolumeReader).
 func keptDiskMessage(issue, unpushed string, moved repositoryMove) string {
+	const saveOldWork = "Ask each role to save only its own work. If the assigned branch cannot take it, ask the role to use a new recovery branch. Ask it to record the repository, branch and commit."
 	if moved != (repositoryMove{}) {
 		if old, err := sandbox.WorkspaceDir(moved.from, issue); err == nil {
 			if moved.unread() {
@@ -6913,8 +6906,7 @@ func keptDiskMessage(issue, unpushed string, moved repositoryMove) string {
 					"The next pod of this issue mounts the volume. "+
 					"If that pod makes a workspace of a different repository, "+
 					"read that work at `%[2]s` in that pod. "+
-					"Put that work on the branch of the working copy that held it in the new workspace. "+
-					"Then push that branch.",
+					saveOldWork,
 					moved.from, old, unpushed)
 			}
 			return fmt.Sprintf("This issue moved from the repository `%[1]s` "+
@@ -6926,8 +6918,7 @@ func keptDiskMessage(issue, unpushed string, moved repositoryMove) string {
 				"Every role works in that new workspace. "+
 				"No role works in the workspace of `%[1]s` again. "+
 				"To keep that work, read it at `%[3]s` in the next pod. "+
-				"Put that work on the branch of the working copy that held it in the new workspace. "+
-				"Then push that branch.",
+				saveOldWork,
 				moved.from, moved.to, old, unpushed)
 		}
 	}

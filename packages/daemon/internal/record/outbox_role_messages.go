@@ -152,13 +152,13 @@ func (PhaseEnded) OutboxKind() OutboxKind { return OutboxKindPhaseEnded }
 //     the role the merge forward was asked of may be merging in the workspace the roles share,
 //     and puts what it found on the Dispatch issue.
 func (p PhaseEnded) Message(issue string) string {
-	work := fmt.Sprintf("Commit and push what you have to your task's branch, and do no more work on %s.", p.From)
+	work := fmt.Sprintf("Stop work on %s. Push deliverable work to your task's branch only if your role permits it. Save the rest of your own work on a new recovery branch.", p.From)
 	if dropped := p.MergeForward; dropped != nil {
 		if p.Role == dropped.Role {
-			work += " " + dropped.told(issue)
+			work = fmt.Sprintf("Commit and push what you have to your task's branch, and do no more work on %s. %s", p.From, dropped.told(issue))
 		} else {
-			work = fmt.Sprintf("Write and push nothing more, because the %s may be merging in the workspace you share:"+
-				" put what you found on the Dispatch issue, and do no more work on %s.", dropped.Role, p.From)
+			work = fmt.Sprintf("Do not write to the shared working copy or push the assigned branch while the %s may be merging. "+
+				"You can save your own existing work in a separate recovery copy. Put what you found on the Dispatch issue, and do no more work on %s.", dropped.Role, p.From)
 		}
 	}
 	return fmt.Sprintf("%s: the daemon ended your %s phase, and the issue is in %s now: it waits on its open Dispatch children, and no task of yours follows."+

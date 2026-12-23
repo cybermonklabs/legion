@@ -36,7 +36,7 @@ func TestThePodNoticesSendTheArchitectToNoControllerForReplaceConfirmOrResume(t 
 			says: append([]string{"If no such role can start in this pod, ask a person now", "`confirm_pod_release`"}, resumes...),
 			not:  append([]string{"tell the controller", "Do not confirm the release yourself"}, toController...)},
 		{name: "the_steps_where_the_decline_keeps_work", text: noReaderArchitectSteps(issue, pod, noReaderKeptWork),
-			says: append([]string{"to push each commit to the branch of the working copy that holds it"}, resumes...),
+			says: append([]string{"other than the reviewer, save the work. Tell that role: Save only your own work.", "Otherwise save your own work on a new recovery branch."}, resumes...),
 			not:  append([]string{"tell the controller", "`confirm_pod_release`"}, toController...)},
 		{name: "the_keep_of_a_held_pod_a_launch_waits_on", text: waitingLaunchKept(issue, pod, waiting, work, nil),
 			says: []string{"`replace_pod`"},

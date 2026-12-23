@@ -712,15 +712,16 @@ export function legionToolDescription(host: {
     "ready_for_update answers the daemon's update message on this issue's pod: `round` is the round id that message names, and the " +
     "daemon takes your answer for that round alone. " +
     "The merger pushes the merge of the base it made. " +
-    "Push every commit you want kept to your task's branch " +
-    "first. Then let each subagent and each background job that you started finish, or stop it. Commit and push what it made " +
-    "before you answer. The daemon replaces the pod and its disk when the round ends. A kept volume stays with its Sandbox " +
+    "Push deliverable work to the assigned branch if safe and permitted. Otherwise save your own work on a new recovery branch. " +
+    "Record its repository, branch and commit. Fetch the exact ref if your copy does not track it. " +
+    "Let each subagent and background job finish, or stop it, and save the resulting work the same way before you answer. " +
+    "The daemon replaces the pod and its disk when the round ends. A kept volume stays with its Sandbox " +
     "through the round, but a reset or a change of its disk shape still deletes it, so push first there too. If the daemon " +
     "finds work that origin does not hold, it keeps the pod and says so; push that work. A round over a drift that breaks the " +
     "pod replaces the pod anyway. The round ends at the moment the message " +
     "names. It can end earlier, once every role has answered, no role is in a turn and each role's last report names no running " +
     "subagent or background job. No answer delays that moment, and the end of a turn is no answer. If a subagent or a background " +
-    "job finishes after you answer, commit and push what it made. Then call ready_for_update again with the same round. " +
+    "job finishes after you answer, save the resulting work the same way. Then call ready_for_update again with the same round. " +
     "The call ends no phase. The daemon holds your next task until your process comes back on the new pod, in this same session. " +
     (host.after ?? "") +
     `What a later phase needs goes in your report; a question for another live role goes to its role topic with ${host.envoyPublish}.`

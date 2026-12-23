@@ -29,8 +29,9 @@ export const WORKSPACE_AFTER_RELEASE =
   "Before the idle release deletes a pod's disk, it reads the workspace. " +
   "If that read finds a working-copy change or a commit under a working copy, bookmark, local tag " +
   "or side head left with jj new that no branch or tag on origin holds, the pod stays. " +
-  "When the disk goes with the pod, each working copy is made again from what was pushed to its own branch " +
-  "(the repository's default branch if nothing was). " +
+  "When the disk goes with the pod, each assigned working copy starts from its assigned branch " +
+  "(the repository's default branch if nothing was pushed). Fetch any recovery branch separately. " +
+  "Use the repository, branch and commit you recorded before the replacement. " +
   "A commit that an origin fetch left visible after origin rewrote or deleted its branch may not be kept.";
 
 /**
@@ -62,7 +63,7 @@ export function workspaceRecreatedNotice(
   return {
     id: crypto.randomUUID(),
     content:
-      `Your workspace was recreated since your last turn, from what was pushed to legion/${issue}. ` +
+      `Your workspace was recreated since your last turn. The issue branch is legion/${issue}. Your task can name a different assigned branch. ` +
       `${WORKSPACE_AFTER_RELEASE} ` +
       "If anything else ended your pod (an eviction, a pod update, a reset, or an idle release made by a " +
       "Legion release before this one), work you had not pushed is gone. " +

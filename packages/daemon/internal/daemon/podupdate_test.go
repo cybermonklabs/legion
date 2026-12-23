@@ -1569,8 +1569,7 @@ const (
 		"Work that these roles did not push is on that volume. " +
 		"The next pod of this issue mounts the volume."
 	podUpdateDiskLost = "The pod's disk went with the pod. Work that these roles did not push is lost."
-	podUpdateAtOrigin = "Each role must read its task's branch at origin " +
-		"to see the work that it pushed."
+	podUpdateAtOrigin = "To find pushed work, fetch each task's assigned branch and any recovery branch its worker recorded on the Dispatch task at origin."
 )
 
 // implementerLostWith is the message on the issue whose pod went before its round was over, with
@@ -1608,17 +1607,13 @@ func keptWorkMovedTo(unpushed, to string) string {
 		"Every role works in that new workspace. " +
 		"No role works in the workspace of `" + podUpdateRepo + "` again. " +
 		"To keep that work, read it at `" + podUpdateOldWorkspace + "` in the next pod. " +
-		"Put that work on the branch of the working copy that held it in the new workspace. Then push that branch."
+		"Ask each role to save only its own work. If the assigned branch cannot take it, ask the role to use a new recovery branch. Ask it to record the repository, branch and commit."
 }
 
-// pushedMovedTo is the last sentence of that message on such a round, whatever the disk: the
-// pushed work is on the issue branch of podUpdateRepo, and the new pod's origin is to.
+// pushedMovedTo is the message telling the architect where to find pushed work after a repository move.
 func pushedMovedTo(to string) string {
-	return "Work that each role pushed before the pod went " +
-		"is on its task's branch in the repository `" + podUpdateRepo + "`. " +
-		"In the new pod, origin is the repository `" + to + "`. " +
-		"To see that work, each role must read its task's branch in the repository `" +
-		podUpdateRepo + "`."
+	return "In the new pod, origin is the repository `" + to + "`. " +
+		"To find pushed work in the repository `" + podUpdateRepo + "`, fetch each task's assigned branch and any recovery branch its worker recorded on the Dispatch task."
 }
 
 // tickBackIn is one sweep over claims that record pod rather than the one their round was opened

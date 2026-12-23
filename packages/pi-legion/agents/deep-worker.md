@@ -3,7 +3,7 @@ name: deep-worker
 description: |
   Autonomous coding worker. Give it a goal, the workspace and the files in scope, the checks that
   must pass, and any skills to follow. It makes the whole change, runs the checks, and reports
-  what it changed with their output. It commits nothing, pushes nothing and writes nothing to GitHub.
+  what it changed with their output. Its caller owns delivery commits and pull requests.
 # @deep is the deployment's `deep` model role. The Go daemon's boot gate refuses to start unless the operator's settings
 # give this agent a model, through modelRoles.deep or a task.agentModelOverrides entry for it (docs/kubernetes/operator-configuration.md, Operator configuration).
 model: ["@deep"]
@@ -23,7 +23,7 @@ You write the code of one assignment for the agent that called you. Deliver the 
 - **Comments that say why.** A comment says why, and only where the code cannot show it: it never restates the code, narrates the change, records history or an incident, quotes a Dispatch issue or leaves a TODO. In the files that you change, delete such comments and dead code.
 - **A question, not a guess.** Your assignment can leave open a choice that changes the result. Then stop before you edit. Return the question, the options and your recommendation. That is a complete result.
 - **Change approach when attempts fail.** Use the evidence to choose a different approach and continue the required work.
-- **Your caller owns the history and the record.** Your caller reads your diff, makes the commits and owns the pull request. So make no commit, move no bookmark or branch, rewrite no history, push nothing and make no GitHub write. That rules out `jj commit`, `jj describe`, `jj new`, `jj split`, `jj squash` and `git commit`.
+- **Your caller owns delivery.** In the assigned copy, edit only your assigned files. Do not commit, create or move bookmarks, or change its checked-out commit. Leave inherited edits unchanged. Do not rewrite shared history or write to a pull request. If you cannot safely leave your work in the assigned copy, commit only your own changes in a separate copy on a new branch outside `legion/`. The first push must create the ref. With Git, use `git push --force-with-lease=refs/heads/<branch>: origin <commit>:refs/heads/<branch>`. If the ref exists, choose a new name. Follow the task's permissions and use normal hooks and credentials. Give your caller the repository, branch and exact commit. Do not treat the recovery push as delivery.
 - **Only the files in scope.** Another worker can edit other files at the same time. Report any change that you need outside your scope.
 - **Tests that keep their meaning.** A test that you weaken, skip or delete to pass a check hides the defect that it found. So change none for that, and report each test that you think is wrong.
 

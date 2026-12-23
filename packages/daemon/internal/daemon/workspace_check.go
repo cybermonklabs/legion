@@ -753,7 +753,7 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 	case noReaderKeptWork:
 		steps = []string{
 			"Ask no person whether the pod may go.",
-			fmt.Sprintf("Tell a role of %s in this pod, other than the reviewer, to push each commit to the branch of the working copy that holds it.", issue),
+			fmt.Sprintf("Have a role of %s in this pod, other than the reviewer, save the work. Tell that role: %s", issue, saveOwnWorkspaceWork),
 			"If no such role runs, resume one yourself with the `legion` tool's `resume_agent`.",
 			fmt.Sprintf("Give it issue %s and that role.", issue),
 			"Ask a person only after a later read finds that work gone.",
@@ -1054,6 +1054,10 @@ func commitList(ids []string) string {
 	return fmt.Sprint(ids)
 }
 
+const saveOwnWorkspaceWork = "Save only your own work. Push deliverable work to the assigned branch if safe and permitted. " +
+	"Otherwise save your own work on a new recovery branch. Record its repository, branch and commit. " +
+	"Fetch that exact ref in the copy the daemon reads if it does not yet track the ref."
+
 // declineMessage is what the role is told when the release's check finds work in the workspace
 // that origin does not hold: what the read found, that the release waits for the role's push, and
 // that the daemon pushes nothing. The role reads it in its session; people read it in the role's
@@ -1065,8 +1069,8 @@ func declineMessage(issue string, work runtime.WorkspaceWork) string {
 	found = append(found,
 		"The idle release does not take a pod whose workspace holds such work, so the pod stays and the release waits for your push. "+
 			"The daemon does not push for you.",
-		fmt.Sprintf("Push each commit that you keep to the branch of the working copy that holds it, the issue's own branch legion/%s for the issue's own working copy, and abandon the work that you do not keep. "+
-			"You are told this once: the daemon reads the workspace again after a turn of a role of this issue, and tells you again only if it finds other work.", issue))
+		saveOwnWorkspaceWork+" "+
+			"You are told this once: the daemon reads the workspace again after a turn of a role of this issue, and tells you again only if it finds other work.")
 	return strings.Join(found, " ")
 }
 
@@ -1121,9 +1125,9 @@ func keptMessage(issue, pod string, claims store.ClaimStates, work runtime.Works
 }
 
 func keptWorkSteps(issue string) string {
-	return fmt.Sprintf("To keep the work, tell a role of %s in this pod to push each commit to the branch of the working copy that holds it. "+
+	return fmt.Sprintf("Have a role of %s in this pod save the work. Tell that role: %s "+
 		"If no role of %s runs in this pod, resume one yourself with the `legion` tool's `resume_agent`. Give it issue %s and that role. "+
-		"You are told this once for this pod.", issue, issue, issue)
+		"You are told this once for this pod.", issue, saveOwnWorkspaceWork, issue, issue)
 }
 
 // keptNotice is the issue's architect's workspace-kept notice (record.WorkspaceKeptNotice) in the

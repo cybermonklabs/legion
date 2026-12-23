@@ -780,9 +780,9 @@ func podKeptMessage(issue, pod, reasons string, work runtime.WorkspaceWork) stri
 		"The read of the workspace before the replacement found work that no branch or tag on origin holds.", pod)
 	found := append([]string{opening}, workFound(work)...)
 	found = append(found, keptEnded("The pod and its disk stay, and you keep working in this pod on its old image and settings.", reasons),
-		fmt.Sprintf("The daemon does not push for you. Push each commit that you keep to the branch of the working copy that holds it, the issue's own branch legion/%s for the issue's own working copy, and abandon the work that you do not keep. "+
+		"The daemon does not push for you. "+saveOwnWorkspaceWork+" "+
 			"After each turn of a role of this issue, the daemon reads the workspace again before it releases the idle pod. "+
-			"You are told this once.", issue))
+			"You are told this once.")
 	return strings.Join(found, " ")
 }
 
@@ -933,7 +933,7 @@ func launchTakenMessage(taken runtime.TakenPod) string {
 		took,
 		readFound(taken.Work, taken.Err, origin),
 		"Work that is not on a branch " + origin + " is lost.",
-		"To find pushed work, read each task's branch " + origin + ".",
+		"To find pushed work, look on the branches " + origin + ". Fetch " + pushedWorkBranches + ".",
 		"You are told this once for this replacement.",
 	}, " ")
 }
