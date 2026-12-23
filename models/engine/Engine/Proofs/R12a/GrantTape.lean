@@ -39,16 +39,18 @@ private theorem launchFleetGate (profile : LaunchProfile) {s : RuleRunner.State}
   have normal : profile.rules.allowsNormal s.native := by simp [RuleRunner.Rules.allowsNormal, empty]
   have competing : profile.rules.permitsCompetingStart s := by
     cases profile <;> trivial
-  unfold RuleRunner.Rules.permitsNativeFleet at *
-  cases configured : s.native.limits <;> rw [configured] at authority ⊢
-  · trivial
-  cases label
-  · exact ⟨normal, trivial⟩
-  · exact ⟨normal, trivial⟩
-  · exact ⟨normal, trivial⟩
-  · exact ⟨normal, competing, authority.2.2⟩
-  · exact ⟨normal, competing, fun a seen => ⟨launchAuthority profile (authority.2.2 a seen).1,
-      (authority.2.2 a seen).2⟩⟩
+  cases cfg : s.native.limits with
+  | none => simp [RuleRunner.Rules.permitsNativeFleet, cfg]
+  | some limits =>
+    simp only [RuleRunner.Rules.permitsNativeFleet, cfg] at authority ⊢
+    obtain ⟨_, allowed⟩ := authority
+    refine ⟨normal, ?_⟩
+    cases label
+    · trivial
+    · trivial
+    · trivial
+    · exact ⟨competing, allowed.2⟩
+    · exact ⟨competing, fun a seen => ⟨launchAuthority profile (allowed.2 a seen).1, (allowed.2 a seen).2⟩⟩
 
 private theorem launchLift (profile : LaunchProfile) {s t : RuleRunner.State} {p e}
     (step : RuleRunner.Step Original s p e t) (event : OnLaunch e)
@@ -122,7 +124,7 @@ theorem architectTapeStep (merge : OpaqueMerge.State) (profile : LaunchProfile) 
   refine ⟨launchLift profile same.1 label buffer, rfl, ?_⟩
   rcases buffer with handling | empty
   · have index : n = 7 := by
-      rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | (_ | n))))))) <;> first | cases handling | omega
+      rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | (_ | n))))))) <;> first | rfl | cases handling | omega
     subst n
     exact Or.inr (Or.inr ⟨.ready 3, rfl, Or.inl rfl⟩)
   · exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, empty]))

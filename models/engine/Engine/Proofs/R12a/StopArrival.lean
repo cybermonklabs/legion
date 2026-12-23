@@ -77,6 +77,29 @@ theorem originalRetirement (r : Runner Original) {limits : Limits}
     obtain ⟨retired, onTime⟩ := originalRetiresAtBoundedFeed r configured feed found sameIssue older
     exact ⟨arrival + 2, by omega, onTime, retired⟩
 
+theorem staleViewLeavesOldAttempt {s t : RuleRunner.State} {p stop id attempt cursor status epoch}
+    (step : RuleRunner.Step { gap := .losesGapSnapshot } s p (.applyStop stop) t)
+    (tracked : s.gap = some cursor) (disconnected : cursor.connected = false)
+    (seen : cursor.observed.issues stop.stopped.issue = some (status, epoch))
+    (oldView : epoch ≤ attempt.key.epoch)
+    (present : (world s).daemon.attempts id = some attempt) :
+    (world t).daemon.attempts id = some attempt ∧ (timed t).now = (timed s).now := by
+  obtain ⟨_, _, applied, _, _⟩ := step.appliesObservedStop
+  let truncated := { stop with newEpoch := min stop.newEpoch epoch }
+  have read : ({ gap := .losesGapSnapshot } : Rules).stopFromView s stop = truncated := by
+    simp [RuleRunner.Rules.stopFromView, RuleRunner.Rules.stopGap, tracked, disconnected, seen, truncated]
+  rw [read] at applied
+  have notOlder : ¬ NativeTiming.retires truncated attempt := by
+    intro older
+    exact Nat.not_lt_of_le (Nat.le_trans (Nat.min_le_right _ _) oldView) older.2
+  refine ⟨?_, ?_⟩
+  · change t.fleet.fleet.engine.world.daemon.attempts id = some attempt
+    rw [applied, NativeTiming.applyStopExactly _ _ _ _ present, ite_eq_right notOlder]
+  · exact (congrArg (fun f : TimedFleet.State => f.now) applied).trans
+      (NativeTiming.applyStopFramesDispatch _ _).2
+
+#print axioms staleViewLeavesOldAttempt
+
 #print axioms originalRetirement
 
 #print axioms originalStopRetiresAtArrival

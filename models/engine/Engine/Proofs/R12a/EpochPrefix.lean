@@ -8,19 +8,22 @@ abbrev earlyEpochRules : Rules := { gap := .countsActBeforeRetirement }
 
 private theorem relaxedNative {s : RuleRunner.State} {t : TimedFleet.State} {e : TimedFleet.Event}
     (guard : Original.permitsNativeFleet s e t) : earlyEpochRules.permitsNativeFleet s e t := by
-  unfold RuleRunner.Rules.permitsNativeFleet at *
-  cases s.native.limits
-  · trivial
-  cases e <;> try exact guard
-  case start => exact ⟨guard.1, guard.2.1, Or.inr rfl⟩
-  case worker => exact ⟨guard.1, guard.2.1, Or.inr rfl⟩
-  case send => exact ⟨guard.1, guard.2.1, fun a found => ⟨(guard.2.2 a found).1, Or.inr rfl⟩⟩
-  all_goals
-    rename_i action
-    cases action <;> try exact guard
-    case engine action =>
-      cases action <;> try exact guard
-      case engine action => cases action <;> exact guard
+  cases cfg : s.native.limits with
+  | none => simp [RuleRunner.Rules.permitsNativeFleet, cfg]
+  | some limits =>
+    simp only [RuleRunner.Rules.permitsNativeFleet, cfg] at guard ⊢
+    obtain ⟨normal, allowed⟩ := guard
+    refine ⟨normal, ?_⟩
+    cases e <;> try exact allowed
+    case start => exact ⟨allowed.1, Or.inr rfl⟩
+    case worker => exact ⟨allowed.1, Or.inr rfl⟩
+    case send =>
+      exact ⟨allowed.1, fun a found => ⟨(allowed.2 a found).1, Or.inr rfl⟩⟩
+    case base action =>
+      cases action <;> try exact allowed
+      case engine action =>
+        cases action <;> try exact allowed
+        case engine action => cases action <;> exact allowed
 
 private def OnPrefix : RuleRunner.Event → Prop
   | .fleet _ | .eligibility _ | .ingress (.ready _) | .acceptReady _ => True

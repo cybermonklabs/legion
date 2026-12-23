@@ -309,6 +309,27 @@ def closePrefix (merge : OpaqueMerge.State) (bad : Bool) : FairContinuation.Pref
 
 #print axioms closeTapeStep
 
+/-- A handled refusal cannot satisfy R9C by pointing at a later reply
+once the exact request's durable reply slot is already filled. -/
+theorem forcedRefusalViolatesR9C {r : Runner { fleet := .refusesReadyClose }} {n : Nat}
+    (submitted : (fleet (r.state n)).finalRequests 2 = some request)
+    (unanswered : (fleet (r.state n)).finalReplies 2 = none)
+    (ready : request.ready (world (r.state n)))
+    (refused : (fleet (r.state (n + 1))).finalReplies 2 = some .refused)
+    (durable : ∀ m > n, (fleet (r.state m)).finalReplies 2 ≠ none) :
+    ¬ r9C r := by
+  intro cert
+  obtain ⟨m, after, _, _, stillPending, commits, _⟩ := cert.2 n 2 request submitted unanswered
+  have same : m = n := by
+    by_cases later : n < m
+    · exact (durable m later stillPending).elim
+    · omega
+  subst m
+  have conflict := refused.symm.trans (commits ready).1
+  cases conflict
+
+#print axioms forcedRefusalViolatesR9C
+
 theorem originalForcedRefusalProperty : CertifiedOriginal Temporal (fun r _ => r9C r) := by
   intro r input boot causal fair
   exact R9.certifiedR9C r input boot causal ⟨fair.2.1, fair.2.2.1⟩
