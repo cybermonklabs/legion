@@ -428,46 +428,41 @@ func (st *stepping) recordDefect(t Task, place int64, failed, role, head, summar
 		Why: mergedDefectWords(st.s.Issue, t.ID, place, role, failed, summary, record, !ok)}})
 }
 
-// RestoreMergedFailures reconstructs the settle guard from a defect's existing report
-// reference and the evidence of the step that reported it. Only a current attestation
-// can release the review gate; a report attached to an ended run leaves that evidence alone.
-func RestoreMergedFailures(s *State, defects []Defect) {
-	for i := range s.Rows {
-		row := &s.Rows[i]
-		t, ok := taskOf(s.Tasks, row.Task)
-		if !ok || row.Place != t.At || row.Completed == 0 || row.Record == "" ||
-			(t.Wait != WaitAttestation && t.Wait != WaitVerifying) {
-			continue
-		}
-		run, ran := entryRun(s.Runs, t.ID, row.Place, row.Role)
-		matches := func(id string) bool {
-			input, ok := taskOf(s.Tasks, id)
-			if !ok || !onMain(input) {
-				return false
-			}
-			why := mergedDefectWords(s.Issue, t.ID, row.Place, row.Role, id, row.Summary, row.Record, !ran)
-			return slices.ContainsFunc(defects, func(d Defect) bool {
-				return d.Role == row.Role && d.Head == defectHead(row.Commit, input) && d.Why == why
-			})
-		}
-		var current []string
-		for _, id := range failedInputs(*s, t, row.Place, run.Entry) {
-			evidence, _ := evidenceOf(s.Evidence, id, t.ID, row.Place)
-			if evidence.Report == row.Record {
-				current = append(current, id)
-			}
-		}
-		switch {
-		case len(current) != 0 && !slices.ContainsFunc(current, func(id string) bool { return !matches(id) }):
-			row.FailedTasks = current
-		case len(current) == 0 && matches(t.ID):
-			row.FailedTasks = nil
-		default:
-			continue
-		}
-		row.MainFailureRecorded, row.MainFailureNoRun = true, !ran
-		row.MainFailureEntry, row.MainFailureAttempt = run.Entry, t.JoinAttempt
+// RestoreMergedFailure reads the findings committed with the phase row's failed
+// completion, by run entry. A late report did not write a current attestation.
+func RestoreMergedFailure(s *State, row *Row, findings map[int64][]string) {
+	t, ok := taskOf(s.Tasks, row.Task)
+	if !ok || t.At != row.Place || row.Completed == 0 ||
+		(t.Wait != WaitAttestation && t.Wait != WaitVerifying) {
+		return
 	}
+	step, ok := stepAt(t, row.Place)
+	if !ok || step.Role != row.Role {
+		return
+	}
+	if word, writer := handoffOf(step.Phase); word != "" && writer == row.Role && row.Record == "" {
+		return
+	}
+	run, ran := entryRun(s.Runs, t.ID, row.Place, row.Role)
+	failed := findings[run.Entry]
+	matches := func(id string) bool {
+		input, ok := taskOf(s.Tasks, id)
+		return ok && onMain(input) && slices.Contains(failed, id)
+	}
+	current := slices.DeleteFunc(failedInputs(*s, t, row.Place, run.Entry), func(id string) bool {
+		evidence, _ := evidenceOf(s.Evidence, id, t.ID, row.Place)
+		return evidence.Report != row.Record
+	})
+	switch {
+	case len(current) != 0 && !slices.ContainsFunc(current, func(id string) bool { return !matches(id) }):
+		row.FailedTasks = current
+	case len(current) == 0 && matches(t.ID):
+		row.FailedTasks = nil
+	default:
+		return
+	}
+	row.MainFailureRecorded, row.MainFailureNoRun = true, !ran
+	row.MainFailureEntry, row.MainFailureAttempt = run.Entry, t.JoinAttempt
 }
 
 // implementsOnSettledPullRequest says whether the current report r is the completion of t's

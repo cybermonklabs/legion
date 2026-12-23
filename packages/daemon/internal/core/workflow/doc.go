@@ -688,9 +688,10 @@
 // its sole input if unnamed). A failing step that attests nothing names T where the row would send
 // T back. For each named task on main, record_defect records the step's finding. If every named
 // task is on main, the failure holds no task. T moves on as at a pass, but the run ends failed with
-// no return. Otherwise the failure returns the remaining work. On reload, the stored report,
-// defect, run and current attestation evidence distinguish a current failure held at the merge
-// gate from a late report that only attaches to an ended run.
+// no return. Otherwise the failure returns the remaining work. On reload, the committed failed
+// step end and defect effects identify the report without comparing text. The current attestation
+// names that report and run. A plan role that writes no handoff uses the run and completion time
+// instead. A late report writes no such step end or current attestation.
 // To return: where Attests, T implements nothing and its step attests inputs, the work goes back to
 // the inputs instead (below). A task whose work is on main never returns: where the inputs take
 // nothing back, its own defect is recorded and it moves on as above. Otherwise to place

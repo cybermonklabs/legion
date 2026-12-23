@@ -107,7 +107,10 @@ func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 		pr := f.pulls["c"]
 		mustTake(t, "the rejection", applyFactsRaw(t, f.pool, f.engine)("rejection", intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number,
 			State: "changes_requested", CommitID: mergedFailureHead, HeadSHA: mergedFailureHead, Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}))
-		mustTake(t, "C's reviewer's current report", f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report"))
+		fact := completedBy(t, f.issue.Key, claim.RoleReviewer, "rev-c", "c", "")
+		fact.Commit, fact.HandoffRecord, fact.Summary = mergedFailureHead, "review-report", "done "
+		fact.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleReviewer).Entry.Entry
+		mustTake(t, "C's current review with a trailing space", completeRaw(t, f.pool, f.engine, fact.HandoffRecord, fact))
 		wantDefects(t, f.pool, f.issue.Key, mergedDefect{kind: record.DefectKindDefect, role: claim.RoleReviewer, head: mergedFailureHead,
 			text: "Step 1 (reviewer) of task c of LEGION-208 failed task a, whose work is already on main, so no return can take it back. " +
 				"Its report (record review-report): done"})
@@ -125,6 +128,31 @@ func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 		if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.Place == stepPlace(1) ||
 			c.StepWait != record.StepWaitNone || c.Counts.Pass != 0 {
 			t.Fatalf("C after its ancestry read = %+v, want it to leave review without restarting it", c)
+		}
+	})
+	t.Run("plan role without a handoff record reloads before the merge", func(t *testing.T) {
+		t.Parallel()
+		f := newAttestationFixture(t,
+			planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+			planTask{id: "c", steps: []string{"checker"}, agents: []claim.Agent{"check-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+		f.useMergedFailureHead()
+		a := f.pulls["a"]
+		a.State = record.PullRequestMerged
+		seedPR(t, f.pool, a)
+		mustTake(t, "C's failed checker completion without a handoff", f.complete("c", "checker", "check-c", "fail", "", "a"))
+		if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.Place != stepPlace(1) ||
+			c.StepWait != record.StepWaitAttestation || c.Counts.Pass != 0 {
+			t.Fatalf("C after its checker failure = %+v, want it at the merge gate without a rejoin", c)
+		}
+		read, asked := f.queuedRead("c")
+		if !asked {
+			t.Fatal("the merge gate did not ask for an ancestry read")
+		}
+		f.answerRead(read, mergedFailureHead, map[string]string{"a": "head-a"},
+			map[string]string{"a": "head-a", "head:c": mergedFailureHead})
+		if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.Place == stepPlace(1) ||
+			c.StepWait != record.StepWaitNone || c.Counts.Pass != 0 {
+			t.Fatalf("C after its ancestry read = %+v, want it to leave the checker without restarting it", c)
 		}
 	})
 }

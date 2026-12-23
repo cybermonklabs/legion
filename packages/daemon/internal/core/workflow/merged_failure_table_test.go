@@ -182,3 +182,32 @@ func TestMergedFailureTable(t *testing.T) {
 		})
 	}
 }
+
+func TestReloadedMergedFailureDoesNotRejoinItsAttester(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, role, report, summary string
+		phase                       Phase
+	}{
+		{"trailing whitespace", Tester, "rec-test", "tests fail\n", Testing},
+		{"plan role writes no handoff", "critic", "", "tests fail", StepPhase},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := onMainFact(mfHeld(true, false), true, "a")
+			s.Tasks[2].Line = slices.Clone(s.Tasks[2].Line)
+			s.Tasks[2].Line[0].Role, s.Tasks[2].Line[0].Phase = tc.role, tc.phase
+			s.Runs[2].Role = tc.role
+			row := &s.Rows[0]
+			row.Role, row.Record, row.Summary = tc.role, tc.report, tc.summary
+			s.Evidence[0].Report = tc.report
+			row.FailedTasks = nil
+			RestoreMergedFailure(&s, row, map[int64][]string{1: {"a"}})
+			got, effects := Step(s, NewSettle(300))
+			task := taskIn(t, got, "t")
+			if task.At != 2 || task.Wait != "" || task.JoinAttempt != 1 || len(joinsOf(effects, "t")) != 0 {
+				t.Fatalf("reloaded failure left t at %+v with effects %v; want the merge without a rejoin", task, effectKinds(effects))
+			}
+		})
+	}
+}
