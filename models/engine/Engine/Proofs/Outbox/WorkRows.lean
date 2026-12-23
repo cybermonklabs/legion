@@ -7,11 +7,14 @@ open Engine.V6 TimedFleet
 structure KeepsWorkRows (s t : World) : Prop where
   reports : ∀ id report, s.dispatch.recordedReports id = some report → t.dispatch.recordedReports id = some report
   decisions : ∀ id decision, s.dispatch.decided id = some decision → t.dispatch.decided id = some decision
+  authors : ∀ id report, s.agents.reports id = some report → t.agents.reports id = some report
 
 private theorem sameRows {s t : World}
     (reports : t.dispatch.recordedReports = s.dispatch.recordedReports)
-    (decisions : t.dispatch.decided = s.dispatch.decided) : KeepsWorkRows s t :=
-  ⟨fun i _ saved => (congrFun reports i).trans saved, fun i _ saved => (congrFun decisions i).trans saved⟩
+    (decisions : t.dispatch.decided = s.dispatch.decided)
+    (authors : t.agents.reports = s.agents.reports := by rfl) : KeepsWorkRows s t :=
+  ⟨fun i _ saved => (congrFun reports i).trans saved,
+    fun i _ saved => (congrFun decisions i).trans saved, fun i _ saved => (congrFun authors i).trans saved⟩
 
 private theorem insertFresh {α : Type} {table : Table Nat α} {i j : Nat} {old new : α}
     (fresh : table i = none) (saved : table j = some old) :
@@ -23,9 +26,11 @@ private theorem insertFresh {α : Type} {table : Table Nat α} {i j : Nat} {old 
   · simpa only [put, ite_eq_right same] using saved
 
 private theorem worldRows {s t : World} {p e} (move : Move s p e t) : KeepsWorkRows s t := by
-  cases move <;> try exact sameRows rfl rfl
-  case recordReport => exact ⟨fun _ _ saved => insertFresh (by assumption) saved, fun _ _ saved => saved⟩
-  case commitWork => exact ⟨fun _ _ saved => saved, fun _ _ saved => insertFresh (by assumption) saved⟩
+  cases move
+  case authorReport => exact ⟨fun _ _ saved => saved, fun _ _ saved => saved, fun _ _ saved => insertFresh (by assumption) saved⟩
+  case recordReport => exact ⟨fun _ _ saved => insertFresh (by assumption) saved, fun _ _ saved => saved, fun _ _ saved => saved⟩
+  case commitWork => exact ⟨fun _ _ saved => saved, fun _ _ saved => insertFresh (by assumption) saved, fun _ _ saved => saved⟩
+  all_goals exact sameRows rfl rfl
 
 private theorem engineRows {s t : V7.State} {p e} (move : V7.Step s p e t) : KeepsWorkRows s.world t.world := by
   cases move <;> first | exact sameRows rfl rfl | exact worldRows (by assumption)
@@ -127,6 +132,16 @@ theorem keepWorkRowsAt (r : Runner Original) (n : Nat) : KeepsWorkRows (world (r
     rw [tag] at valid
     exact stepKeepsWorkRows (by simpa only [Runner.policy, ite_self] using valid.1)
 
+theorem authoredReportPersists (r : Runner Original) (n id : Nat) (report : AuthoredReport)
+    (stored : (world (r.state n)).agents.reports id = some report) :
+    ∀ m ≥ n, (world (r.state m)).agents.reports id = some report := by
+  intro m later
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  induction k with
+  | zero => exact stored
+  | succ k ih => exact (keepWorkRowsAt r (n+k)).authors id report ih
+
+#print axioms authoredReportPersists
 #print axioms stepKeepsWorkRows
 #print axioms keepWorkRowsAt
 

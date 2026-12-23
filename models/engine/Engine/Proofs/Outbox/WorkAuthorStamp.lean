@@ -11,6 +11,7 @@ structure WorkWindowAt (s : RuleRunner.State) (issue : IssueId) (addr : NativeDr
   queued : (s.native.drain.rows issue).effects addr = some effect
   active : (s.native.drain.ledger s.fleet issue).phase = .active effect.mode
   epoch : (s.native.drain.ledger s.fleet issue).epoch = effect.epoch
+  rowEpoch : row.modeEpoch = effect.epoch
   mode : NativeDrain.issueMode row = effect.mode
   undisposed : (s.native.drain.rows issue).dispositions addr = none
 
@@ -47,7 +48,7 @@ private theorem authorWindow (r : Runner Original) (boot : Boots r) (limits : Li
     (Nat.succ_le_of_lt before) stored current (epoch.trans (nextEpoch.trans oldEpoch).symm) (nativePhase.trans phase)
   exact ⟨R9.queuedEffectPersists r (source+1) issue addr effect written n (Nat.succ_le_of_lt before),
     window.1.trans (nativePhase.trans phase), window.2.1.trans (nativeStamp.trans nativeEpoch),
-    currentMode.trans (modes.trans mode), window.2.2.trans (sameDisposition.trans empty)⟩
+    epoch, currentMode.trans (modes.trans mode), window.2.2.trans (sameDisposition.trans empty)⟩
 
 theorem reportKeepsWorkWindow (r : Runner Original) (boot : Boots r) (limits : Limits)
     (configured : (r.state 0).native.limits = some limits) (n issue id : Nat) (report : AuthoredReport) (row : Issue)
