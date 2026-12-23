@@ -1,7 +1,8 @@
 //go:build e2e
 
 // The parts of the transport recorder (broker_boot_recovery_diagnostics_test.go) that only the
-// broker boot recovery driver calls: its call traces, its dial cancellation and its final account.
+// broker boot recovery driver calls: its call traces, its sidecar dials, its dial cancellation
+// and its final account.
 
 package daemon
 
@@ -68,6 +69,32 @@ func (d *bootDiagnostics) cancelOrphanDials() {
 	d.mu.Unlock()
 	for _, transport := range transports {
 		transport.CloseIdleConnections()
+	}
+}
+
+// admitDial counts a dial callback unless cancelOrphanDials has closed admission. An admitted
+// callback calls endDial once, after its final capture.
+func (d *bootDiagnostics) admitDial() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.canceling {
+		return false
+	}
+	d.activeDials++
+	return true
+}
+
+func (d *bootDiagnostics) endDial() {
+	d.mu.Lock()
+	d.activeDials--
+	d.connectionChangedLocked()
+	d.mu.Unlock()
+}
+
+func (d *bootDiagnostics) connectionChangedLocked() {
+	if d.connectionChanged != nil {
+		close(d.connectionChanged)
+		d.connectionChanged = nil
 	}
 }
 
@@ -185,32 +212,6 @@ type bootDiagnosticCall struct {
 	requestID       int64
 	caller, process string
 	returned        *atomic.Bool
-}
-
-// admitDial counts a dial callback unless cancelOrphanDials has closed admission. An admitted
-// callback calls endDial once, after its final capture.
-func (d *bootDiagnostics) admitDial() bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.canceling {
-		return false
-	}
-	d.activeDials++
-	return true
-}
-
-func (d *bootDiagnostics) endDial() {
-	d.mu.Lock()
-	d.activeDials--
-	d.connectionChangedLocked()
-	d.mu.Unlock()
-}
-
-func (d *bootDiagnostics) connectionChangedLocked() {
-	if d.connectionChanged != nil {
-		close(d.connectionChanged)
-		d.connectionChanged = nil
-	}
 }
 
 // bootTCPPort reads only the numeric TCP port; zero or an unavailable port is not a measurement.
