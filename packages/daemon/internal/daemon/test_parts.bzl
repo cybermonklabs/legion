@@ -65,7 +65,7 @@ def daemon_test_parts(daemon_test_env):
             "-test.run",
             anchored(_PROJECT_MOVE),
         ],
-        deadline = 300,
+        deadline = 120,
         shared = True,
         tools = ["tmux"],
     )
