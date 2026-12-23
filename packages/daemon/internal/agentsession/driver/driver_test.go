@@ -3230,7 +3230,7 @@ func TestTheNotesSurviveASoftCompaction(t *testing.T) {
 		!strings.Contains(opening.String(), "the plan: A then B") {
 		t.Fatalf("the checkpoint covers seq %d with %q, want turn 1's end at %d, the summary and the notes", cp.CoversToSeq, opening.String(), ended.Seq)
 	}
-	state, err := core.Init(cp.CoreState)
+	state, err := core.Init(cp.CoreStateVersion, cp.CoreState)
 	if err != nil || state.Turn != 1 || state.Phase != core.Idle {
 		t.Fatalf("the checkpoint's core state is %+v, %v; want turn 1, idle", state, err)
 	}

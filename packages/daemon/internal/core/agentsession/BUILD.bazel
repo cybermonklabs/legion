@@ -1,5 +1,5 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "agentsession",
@@ -11,6 +11,13 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/core/agentsession",
     visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "agentsession_test",
+    size = "small",
+    srcs = ["codec_test.go"],
+    embed = [":agentsession"],
 )
 
 # TestSimulation's control result-after-cancel (internal/agentsession/sim/controls), applied to a
