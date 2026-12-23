@@ -1,5 +1,5 @@
 kind: Fixed
-body: The /api/v2 document of GET /api/v2/merge-bot/staging names 403 READ_ONLY_TOKEN, which the Legion full-suite publisher's credential gets for another repository or by=ended.
+body: Each /api/v2 operation's x-refusal-codes names 403 READ_ONLY_TOKEN, which the limited-token gate answers the Legion full-suite publisher's credential on any route.
 time: 2026-12-23T22:50:00Z
 custom:
     Issue: INFRA-7350
