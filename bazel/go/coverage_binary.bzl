@@ -19,27 +19,7 @@ go:embed refuses a link), to their workspace paths in a temporary tree, and runs
 SDK's go test -c in the package's directory there: that SDK as GOROOT, the declared module tree
 (bazel/go/module_proxy.bzl) as its one module source, build and module caches of its own, no go env
 file or toolchain switch, without cgo, and with -trimpath, so the binary's bytes depend on its
-declared inputs. Like bazel/go/sdk_command.bzl's action it also runs the host's shell and GNU
-coreutils (mktemp, cp, xargs, rm), which its key does not hold and which copy files and nothing
-the binary is made of.
-"""
-
-_BUILD = """set -euo pipefail
-go=$PWD/$1 goroot=$PWD/$2 proxy=$PWD/$3 out=$PWD/$4 dir=$5 coverpkg=$6 sources=$7 generated=$8
-tmp=$(mktemp -d)
-trap 'chmod -R u+w "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/src" "$tmp/home"
-xargs -r -d '\\n' cp -RL --parents -t "$tmp/src" < "$sources"
-while IFS= read -r pair; do
-  dest=$tmp/src/${pair#*=}
-  mkdir -p "${dest%/*}"
-  cp -RL "${pair%%=*}" "$dest"
-done < "$generated"
-cd "$tmp/src/$dir"
-export HOME="$tmp/home" GOROOT="$goroot" GOCACHE="$tmp/cache" GOMODCACHE="$tmp/modcache" \\
-  GOPATH="$tmp/path" GOENV=off GOFLAGS=-modcacherw GOWORK='' GOTOOLCHAIN=local \\
-  GOPROXY="file://$proxy" GOSUMDB=off GONOSUMDB='' GONOPROXY='' GOPRIVATE='' GOINSECURE=''
-"$go" test -c -o "$out" -p 4 -trimpath -vet=off -covermode=atomic -coverpkg="$coverpkg" .
+declared inputs.
 """
 
 # What the action reserves from Bazel's local resources: the 4 CPUs go compiles packages on at once
@@ -63,10 +43,11 @@ def _go_coverage_test_binary_impl(ctx):
             fail("%s: %s is a file of another repository; the action copies each src to its workspace path in the main repository" % (ctx.label, src.short_path))
     binary = ctx.actions.declare_file(ctx.label.name)
     args = ctx.actions.args()
+    args.add("coverage")
     args.add(sdk.go)
     args.add(sdk.root_file.dirname)
-    args.add(ctx.file._proxy.path)
     args.add(binary)
+    args.add(ctx.file._proxy.path)
     args.add(ctx.label.package)
     args.add(",".join(ctx.attr.coverpkg))
 
@@ -80,19 +61,17 @@ def _go_coverage_test_binary_impl(ctx):
     generated.set_param_file_format("multiline")
     generated.use_param_file("%s", use_always = True)
     generated.add_all([src for src in ctx.files.srcs if not src.is_source], map_each = _generated_pair)
-    ctx.actions.run_shell(
+    ctx.actions.run(
+        executable = ctx.executable._driver,
         outputs = [binary],
         inputs = depset(ctx.files.srcs + [ctx.file._proxy, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]),
         tools = [sdk.go],
-        command = _BUILD,
         arguments = [args, sources, generated],
         env = {
             "CGO_ENABLED": "0",
             "GOARCH": toolchain.default_goarch,
             "GOOS": toolchain.default_goos,
         },
-        # PATH, for mktemp, cp, xargs and rm; env's variables are set over it.
-        use_default_shell_env = True,
         resource_set = _resources,
         mnemonic = "GoCoverageTestBinary",
         progress_message = "Building the coverage test binary %{label}",
@@ -104,6 +83,7 @@ go_coverage_test_binary = rule(
     attrs = {
         "coverpkg": attr.string_list(mandatory = True, doc = "The packages whose statements the binary counts, go test's -coverpkg."),
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The source files the build reads, at their workspace paths: a go_srcs over the package's test (bazel/go/srcs.bzl) and //:go_work."),
+        "_driver": attr.label(default = Label("//bazel/go:go_action_driver"), executable = True, cfg = "exec"),
         "_proxy": attr.label(default = Label("@go_module_proxy//:proxy"), allow_single_file = True, doc = "The declared module tree, go's one module source."),
     },
     executable = True,
