@@ -8,6 +8,8 @@ import {
   CASES,
   type Entry,
   FIXTURE_DIRECTORIES,
+  HISTORY_DIRECTORIES,
+  HISTORY_NAMES,
   judge,
   MESSAGES,
   READ_GO_ROOTS,
@@ -48,6 +50,25 @@ test("a raw read of the server's lines in a script, a document, a README, a Type
       "scripts/e2e/healthz.sh": `grep -c 'path=/healthz' "$log"\n`,
       "scripts/e2e/unmatched.sh": `grep -c 'route=unmatched' "$1"\n`,
       "scripts/e2e/escaped-slash.sh": `grep -c 'route=\\/api\\/v1\\/issues' "$1"\n`,
+      "scripts/e2e/bounded-route.sh": String.raw`grep -c '\broute=/api/' "$1"` + "\n",
+      "scripts/e2e/nonboundary-path.sh": String.raw`grep -E '\Bpath=/api/' "$log"` + "\n",
+      "scripts/e2e/anchored-route.sh": String.raw`grep -E '\Aroute=refused' "$log"` + "\n",
+      "scripts/e2e/bounded-method.sh":
+        String.raw`grep -E 'dispatch: request.*\bmethod=GET' "$log"` + "\n",
+      "scripts/e2e/bounded-status.sh":
+        String.raw`grep -E 'dispatch: request.*\Bstatus=[45]' "$log"` + "\n",
+      "scripts/e2e/status-pattern.sh":
+        String.raw`grep -c -E 'dispatch: request.*status=[45]' "$1"` + "\n",
+      "scripts/e2e/status-wildcard.sh":
+        String.raw`grep -E 'dispatch: request.*status=\d{3}' "$log"` + "\n",
+      "scripts/e2e/status-alternation.sh":
+        String.raw`grep -E 'dispatch: request.*status=(400|500)' "$log"` + "\n",
+      "scripts/e2e/class-escape-msg.sh":
+        String.raw`grep -cP '\smsg="dispatch: listening"' "$1"` + "\n",
+      "scripts/e2e/class-escape-route.sh":
+        String.raw`grep -cP '\sroute=/api/v1/issues' "$1"` + "\n",
+      "scripts/e2e/quantified-route.sh": `grep -cE 'method=GET.+route=/api/v1/issues' "$1"\n`,
+      "scripts/e2e/quantified-status.sh": `grep -cE 'dispatch: request.+status=[0-9]{3}' "$1"\n`,
       "scripts/e2e/stamped.sh": `grep -c -E 'time=2[^ ]* level=INFO msg="dispatch: listening"' "$1"\n`,
       "scripts/e2e/both.sh": `grep -E 'msg="dispatch: listening"|"message":"dispatch: listening"' "$log"\n`,
       "scripts/e2e/cloud-comment.sh": `grep -F 'msg="dispatch: listening"' "$1" # jsonPayload.message\n`,
@@ -81,20 +102,32 @@ test("a raw read of the server's lines in a script, a document, a README, a Type
     "packages/envoy/infra/aws/alarm.go:1",
     "packages/envoy/infra/aws/alarm.go:2",
     "packages/envoy/loadtest/open-docs.json:1",
+    "scripts/e2e/anchored-route.sh:1",
     "scripts/e2e/bare.py:1",
     "scripts/e2e/bin/probe:2",
     "scripts/e2e/both.sh:1",
+    "scripts/e2e/bounded-method.sh:1",
+    "scripts/e2e/bounded-route.sh:1",
+    "scripts/e2e/bounded-status.sh:1",
     "scripts/e2e/bus.sh:1",
+    "scripts/e2e/class-escape-msg.sh:1",
+    "scripts/e2e/class-escape-route.sh:1",
     "scripts/e2e/cloud-comment.sh:1",
     "scripts/e2e/escaped-slash.sh:1",
     "scripts/e2e/escaped.sh:1",
     "scripts/e2e/filter.sh:1",
     "scripts/e2e/healthz.sh:1",
+    "scripts/e2e/nonboundary-path.sh:1",
     "scripts/e2e/probe.sh:1",
+    "scripts/e2e/quantified-route.sh:1",
+    "scripts/e2e/quantified-status.sh:1",
     "scripts/e2e/refused.sh:1",
     "scripts/e2e/routes.sh:1",
     "scripts/e2e/sign-in.sh:1",
     "scripts/e2e/stamped.sh:1",
+    "scripts/e2e/status-alternation.sh:1",
+    "scripts/e2e/status-pattern.sh:1",
+    "scripts/e2e/status-wildcard.sh:1",
     "scripts/e2e/unmatched.sh:1",
   ]);
 });
@@ -143,6 +176,14 @@ test("a level alone, the daemon's own lines and keys, a flag, a metric's labels,
       "docs/queries.md": "Open `https://dispatch.example/api/v1/issues?status=open`.\n",
       "packages/daemon/cmd/legion/gh_reads_test.go":
         't.Fatalf("status=%d", got)\nwant := "GET path=/v1/repos/acme/widgets status=200"\n',
+      "scripts/e2e/request-exclusions.sh":
+        'echo "dispatch: request status=$?"\n' +
+        'printf "dispatch: request status=%d" "$status"\n' +
+        'printf "dispatch: request status=%[1]03d" "$status"\n' +
+        'printf "dispatch: request status=%+5.2f" "$status"\n' +
+        'grep "dispatch: request jsonPayload.status=500" "$log"\n' +
+        'grep "dispatch: request --status=500" "$log"\n' +
+        `grep -F 'dispatch: request' "$log" | wc -l; status=("\${PIPESTATUS[@]}")\n`,
     })
   ).toEqual([]);
 });
@@ -296,7 +337,7 @@ test("each case of the analyzer's testdata/cases.txt is a raw read or none as it
   expect(misjudged).toEqual([]);
 });
 
-test("text_reader_files.bzl, the test's data under Bazel, takes the kinds, the Go roots and the fixture directories the walk takes", () => {
+test("text_reader_files.bzl, the test's data under Bazel, takes the kinds, the Go roots and the fixture directories the walk takes, and passes over the history it passes over", () => {
   const bzl = readFileSync(resolve(REPO_ROOT, "scripts/text_reader_files.bzl"), "utf8");
   const list = (name: string) => {
     const body = bzl.match(new RegExp(`^${name} = \\[([^\\]]*)\\]`, "m"))?.[1];
@@ -306,6 +347,8 @@ test("text_reader_files.bzl, the test's data under Bazel, takes the kinds, the G
   expect(list("READ_KINDS")).toEqual([...READ_KINDS].sort());
   expect(list("READ_GO_ROOTS")).toEqual([...READ_GO_ROOTS].sort());
   expect(list("FIXTURE_DIRECTORIES")).toEqual([...FIXTURE_DIRECTORIES].sort());
+  expect(list("HISTORY_DIRECTORIES")).toEqual([...HISTORY_DIRECTORIES].sort());
+  expect(list("HISTORY_NAMES")).toEqual([...HISTORY_NAMES].sort());
 });
 
 /**

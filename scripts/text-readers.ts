@@ -6,7 +6,7 @@
 // query) and each script without an extension that starts with #!.
 //
 // A raw read is a match on a line of msg= (not as a member of another name, so jsonPayload.msg= is
-// none, though a pattern's \b, \B or \A before it is a boundary), any run of quotes, backslashes and
+// none; a pattern's escape or quantifier before it is no name), any run of quotes, backslashes and
 // question marks, and one of the server's messages, each a line of the analyzer's messages.txt; or
 // of the access line's text attributes (route=, path=, method=, status=, below): slog's text form,
 // which the server writes, read by hand. A CloudWatch filter that splits a text line into words
@@ -84,15 +84,16 @@ function isFixtureDirectory(name: string): boolean {
 
 /**
  * History, which says what was true when it was written and which no role rewrites, so a line of it
- * reads no build's output: the directories AGENTS.md names, and the changelogs and their fragments.
+ * reads no build's output: the directories AGENTS.md names, by their path from the root, and the
+ * changelogs and their fragments' directories, by their name anywhere.
  */
+export const HISTORY_DIRECTORIES = ["docs/plans/", "docs/solutions/", "docs/superpowers/"];
+export const HISTORY_NAMES = ["CHANGELOG.md", ".changes"];
+
 function isHistory(path: string): boolean {
   return (
-    ["docs/plans/", "docs/solutions/", "docs/superpowers/"].some((directory) =>
-      path.startsWith(directory)
-    ) ||
-    path.endsWith("CHANGELOG.md") ||
-    path.split("/").includes(".changes")
+    HISTORY_DIRECTORIES.some((directory) => path.startsWith(directory)) ||
+    path.split("/").some((name) => HISTORY_NAMES.includes(name))
   );
 }
 
@@ -189,6 +190,7 @@ export const TEXT_READERS: Record<string, Record<string, Entry>> = {
     'msg="dispatch: request"': ROLE_HOLDER_FIXTURE,
     'msg="dispatch: requested"': ROLE_HOLDER_FIXTURE,
     "status=200": ROLE_HOLDER_FIXTURE,
+    "status=notastatus": ROLE_HOLDER_FIXTURE,
   },
   "packages/dispatch/e2e/acceptance/ci-reconcile-reads.sh": {
     'msg="ci reconcile pass"': MAIN_CI_RECONCILE_READS,
@@ -221,7 +223,7 @@ export const TEXT_READERS: Record<string, Record<string, Entry>> = {
     },
   },
   "packages/dispatch/e2e/tools/reference/prof.py": {
-    'msg="dispatch: request" method=(\\S+) route=(\\S+)': {
+    'msg="dispatch: request" method=(\\S+) route=(\\S+) .*? status=(\\d+)': {
       class: CLASSES.olderBuilds,
       evidence:
         "it reads the captured request lines of the reference run's build, kept as written so the port can be checked against them; packages/dispatch/e2e/README.md says the reference scripts read the request line in slog's text form alone, as that build wrote it, while lane-cost.ts reads both forms",
@@ -263,6 +265,12 @@ export const TEXT_READERS: Record<string, Record<string, Entry>> = {
       class: CLASSES.olderBuilds,
       evidence:
         "the guide gives the terms of c-server-production-route-p90.py's gcloud logging read over production's container logs, whose older builds wrote text lines: a read command over production's logs that names both forms",
+      reads: 1,
+    },
+    'textPayload:"method=<method> "': {
+      class: CLASSES.olderBuilds,
+      evidence:
+        "the guide gives the method term of c-server-production-route-p90.py's gcloud logging read over production's container logs, whose older builds wrote text lines; each term names both forms",
       reads: 1,
     },
   },
@@ -380,18 +388,32 @@ export function serverMessages(text: string): string[] {
     });
 }
 
-/** The pattern of a raw read of one of `messages`, as the analyzer builds it. */
+/**
+ * What may stand just before a key of the text form, whatever character it ends in: the line's
+ * start, a pattern's escape (of a letter, a code in hex, octal or Unicode, or any other mark: \b,
+ * \s, \x20, \x{20}, \040, \u0020, \.) or a quantifier of a dot, a class or a group (.+, ]*,
+ * ){2,}?). Elsewhere such a character makes the key a member of another name. The analyzer's
+ * keyStarts takes the same.
+ */
+const KEY_AFTER = String.raw`^|\\(?:x\{[\dA-Fa-f]+\}|x[\dA-Fa-f]{2}|u[\dA-Fa-f]{4}|[0-7]{1,3}|[A-Za-z]|[^A-Za-z\d])|[.\])](?:[+*?]|\{\d+(?:,\d*)?\})\??`;
+
+/**
+ * The pattern of a raw read of one of `messages`, as the analyzer builds it: msg= after KEY_AFTER
+ * or after any character but . and a word character.
+ */
 function rawReadOf(messages: readonly string[]): RegExp {
   const quoted = messages.map((message) => message.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  return new RegExp(`(?:^|[^.\\w]|\\\\[bBA])msg=[\\\\"?.]*(?:${quoted.join("|")})`, "g");
+  return new RegExp(`(?<=${KEY_AFTER}|[^.\\w])msg=[\\\\"?.]*(?:${quoted.join("|")})`, "g");
 }
 
 /**
- * The start of an attribute of the access line: not after -, ., a word character, {, a comma, [ or
- * +, where the same key is a flag (--method=), a JSON member (jsonPayload.route=), a metric's label
- * ({method=) or a query parameter, none of them the text line's.
+ * The start of an attribute of the access line: after KEY_AFTER, or after any character but -, ., a
+ * word character, {, a comma, [ or +, where the same key is a flag (--method=), a JSON member
+ * (jsonPayload.route=), a metric's label ({method=) or a query parameter, none of them the text
+ * line's. A lookbehind consumes nothing, so a key right after another key's value starts a match
+ * too.
  */
-const ATTRIBUTE_START = String.raw`(?:^|[^-.\w{,\[+])`;
+const ATTRIBUTE_START = String.raw`(?<=${KEY_AFTER}|[^-.\w{,\[+])`;
 /**
  * The start of a route= or path= value that only the server's access line holds: one under a root
  * of the server's own routes (/api/, /ws/, /auth/, /debug/), one of its probes and its metrics
@@ -410,13 +432,18 @@ const ACCESS_ROUTE = new RegExp(
   "g"
 );
 /**
- * The access line's method= with an HTTP method and status= with a code: the daemon's own lines
- * hold such keys too, so they read the request line only on a line that names it (ACCESS_LINE).
+ * The access line's method= and status= keys, whatever value follows but a shell's expansion ($?,
+ * $code) or a format's verb (%d): the daemon's own lines hold such keys too, so they read the
+ * request line only on a line that names it (ACCESS_LINE).
  */
-const ACCESS_ATTRIBUTE = new RegExp(
-  `${ATTRIBUTE_START}(?:method=(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\\b|status=\\d)`,
-  "g"
-);
+const ACCESS_ATTRIBUTE = new RegExp(`${ATTRIBUTE_START}(?:method|status)=(?![$%])`, "g");
+/**
+ * What comes before a key that a shell statement assigns (status=("${PIPESTATUS[@]}"),
+ * && status=0): the line's start or a command's separator, then a declaration's keyword and flags.
+ * A pipe or || takes a space before the key, which a pattern's alternation (GET|status=) lacks.
+ */
+const SHELL_STATEMENT =
+  /(?:(?:^|;|&&)\s*|\|\|?\s+)(?:(?:readonly|local|export|declare)(?:\s+-\w+)*\s+)?$/;
 /** The access line's message, in any form. */
 const ACCESS_LINE = "dispatch: request";
 
@@ -500,7 +527,12 @@ export function rawTextReads(
       take(rawRead, /msg=/);
       take(CLOUDWATCH_WORDS, /msg=/, (match) => cloudWatchRead(match).search(rawRead) >= 0);
       take(ACCESS_ROUTE, /route|path/, (_, at) => !SHELL_ASSIGNMENT.test(line.slice(0, at)));
-      if (line.includes(ACCESS_LINE)) take(ACCESS_ATTRIBUTE, /method|status/);
+      if (line.includes(ACCESS_LINE))
+        take(
+          ACCESS_ATTRIBUTE,
+          /method|status/,
+          (_, at) => !SHELL_STATEMENT.test(line.slice(0, at))
+        );
       const indent = line.length - line.trimStart().length;
       for (const at of [...keys].sort((a, b) => a - b))
         reads.push({ path, line: index + 1, at: at - indent, text: line.trim() });
