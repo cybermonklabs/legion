@@ -916,8 +916,6 @@ const (
 	// outboxDeliveryWithin bounds the wait for what a row wrote to reach every session it is
 	// addressed to.
 	outboxDeliveryWithin = 60 * time.Second
-	// frozenFor is how long the frozen-publisher row holds the publisher stopped.
-	frozenFor = 10 * time.Second
 	// resumedQuiet is how long the frozen-publisher row watches the sessions once the resumed
 	// process has logged that it lost the hold: anything it sent on resuming arrives in this.
 	resumedQuiet = 3 * time.Second
@@ -2524,12 +2522,11 @@ func (s *outboxScene) handOver(t *testing.T, publisher *dispatchProcess, what st
 	s.requireOnceAndInOrder(t)
 }
 
-// The publisher is stopped (SIGSTOP) for 10 s while comments are written through the other
-// process, which takes the publisher hold and publishes them. Once they are all delivered, the
-// stopped process is continued: its hold's deadline passed while it was stopped, so it logs that it
-// lost the hold and sends nothing - no session receives anything after it resumes, it logs no batch
-// started after it was stopped, and it neither takes the hold again nor releases a hold that is no
-// longer its own.
+// The publisher is stopped (SIGSTOP) while comments are written through the other process.
+// The standby takes the real hold once its database expiry passes. After the standby delivers
+// the comments, the old publisher continues and must report the loss of its hold. It sends
+// nothing, logs no batch started after the stop, neither takes the hold again nor releases
+// a hold that is no longer its own.
 func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -2545,11 +2542,14 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 	// The publisher is idle when it is stopped: everything written so far has reached its sessions.
 	scene.waitDelivered(t)
 
+	written := scene.writtenCount()
 	stopped := publisher.signal(t, syscall.SIGSTOP)
 	stop := scene.writeAtRate(t, 4, standby)
 	defer stop()
 	scene.requireTakeOver(t, standby, stopped, "the publisher was stopped")
-	time.Sleep(time.Until(stopped.Add(frozenFor)))
+	waitUntil(t, outboxDeliveryWithin, "a full cycle of issue writes while the publisher remains stopped", func() bool {
+		return scene.writtenCount() >= written+len(scene.issues)
+	})
 	stop()
 	scene.waitDelivered(t)
 
@@ -8288,11 +8288,12 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 	t.Parallel()
 	t.Run("sent during the take-over", func(t *testing.T) {
 		t.Parallel()
-		dispatchSlots.reserve(t, 2)
 		listener := startFakeListener(t, resumeSession)
 		// No attempt here is back-dated, so the delivery sweep owes none and only each request's
 		// own sender can deliver.
-		pair := startPair(t, listener.processEnv())
+		pair := newPair(t)
+		dispatchSlots.reserve(t, 2)
+		pair.start(t, listener.processEnv())
 		project := uniqueProjectKey(t, "TKO")
 		pair.a.createProject(t, project, "Listener take-over")
 		issue, _ := pair.a.createIssueIn(t, project, "Mentioned during a take-over", "spec")
@@ -8323,7 +8324,6 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 
 	t.Run("sent to a session the listener never knows", func(t *testing.T) {
 		t.Parallel()
-		dispatchSlots.reserve(t, 2)
 		listener := startFakeListener(t, resumeSession)
 		// Since R5 (dispatch://INFRA-3740), Dispatch queues a targeted message to a session no
 		// store of the listener holds on that session's own subject, so a released Legion role
@@ -8336,7 +8336,9 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 		// how long the window is.
 		env := listener.processEnv()
 		env["DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW"] = quickTakeoverWindow.String()
-		pair := startPair(t, env)
+		pair := newPair(t)
+		dispatchSlots.reserve(t, 2)
+		pair.start(t, env)
 		conn := testnats.Connect(t, pair.nats)
 		t.Cleanup(conn.Close)
 		js, err := conn.JetStream()
@@ -8384,9 +8386,10 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 
 	t.Run("killed during the wait", func(t *testing.T) {
 		t.Parallel()
-		dispatchSlots.reserve(t, 2)
 		listener := startFakeListener(t, resumeSession)
-		pair := startPair(t, listener.quickSweepEnv())
+		pair := newPair(t)
+		dispatchSlots.reserve(t, 2)
+		pair.start(t, listener.quickSweepEnv())
 		project := uniqueProjectKey(t, "TKK")
 		pair.a.createProject(t, project, "Killed during a take-over")
 		issue, _ := pair.a.createIssueIn(t, project, "Mentioned, then killed", "spec")

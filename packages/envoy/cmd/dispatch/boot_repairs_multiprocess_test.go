@@ -4,6 +4,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -27,14 +28,17 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 		t.Run(job.name, func(t *testing.T) {
 			// Each repair owns its database and processes; the slot pool bounds concurrency.
 			t.Parallel()
-			// Migrate once before any repair seeds state. Every repair still gets its own copy
-			// of the schema installed by the real release command.
-			db := storetest.OpenFrom(t, "multiprocess boot repairs: release schema", func(dsn string) error {
-				code, out, errOut := runReleaseCommand(t, migrateEnv(t, dsn), "migrate")
-				if code != 0 {
-					return fmt.Errorf("migrate: exit %d:\n%s%s", code, out, errOut)
-				}
-				return nil
+			// The release command records the ready stage on the existing schema once.
+			// Every repair then seeds its own copy of that ready database.
+			db := storetest.OpenBuilt(t, storetest.Built{
+				Key: "multiprocess boot repairs: release ready",
+				Build: func(_ context.Context, dsn string) error {
+					code, out, errOut := runReleaseCommand(t, migrateEnv(t, dsn), "migrate")
+					if code != 0 {
+						return fmt.Errorf("migrate: exit %d:\n%s%s", code, out, errOut)
+					}
+					return nil
+				},
 			})
 			dsn := databaseURLOf(t, db)
 			env := migrateEnv(t, dsn)

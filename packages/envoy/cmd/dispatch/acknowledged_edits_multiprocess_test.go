@@ -159,9 +159,7 @@ type roomStop struct {
 // browser's. The run is returned for what the caller reads after it.
 func runAcknowledgedEdits(t *testing.T, stop roomStop) *acknowledgedEditsRun {
 	t.Helper()
-	// Three Dispatch processes: A, B and the process the stop starts in A's place, which a stop
-	// may start before A has exited.
-	run := newAcknowledgedEditsRun(t, 3)
+	run := newAcknowledgedEditsRun(t)
 	run.sendWhileTheAgentWrites(t)
 	run.pair.a.holdPersistence(t, run.artifactID, stop.hold)
 	for range burstEdits {
@@ -173,12 +171,13 @@ func runAcknowledgedEdits(t *testing.T, stop roomStop) *acknowledgedEditsRun {
 	return run
 }
 
-// newAcknowledgedEditsRun reserves slots process slots, starts the pair, creates a document on A
-// and opens the browser's statusPeer on it there, counted by the run's ledger.
-func newAcknowledgedEditsRun(t *testing.T, slots int) *acknowledgedEditsRun {
+// newAcknowledgedEditsRun opens the fixtures, then reserves slots for the two running
+// processes. Every replacement starts after A exits and gives its slot back.
+func newAcknowledgedEditsRun(t *testing.T) *acknowledgedEditsRun {
 	t.Helper()
-	dispatchSlots.reserve(t, slots)
-	pair := startPair(t, nil)
+	pair := newPair(t)
+	dispatchSlots.reserve(t, 2)
+	pair.start(t, nil)
 	project := uniqueProjectKey(t, "ACK")
 	pair.a.createProject(t, project, "Acknowledged edits")
 	_, artifactID := pair.a.createIssueIn(t, project, "Every acknowledged edit is stored once", "Acknowledged edits.")
@@ -323,8 +322,7 @@ func (run *acknowledgedEditsRun) requireEveryAcknowledgedEditStoredOnce(t *testi
 // and is stored once.
 func killWithAnAppendHeld(t *testing.T) {
 	t.Helper()
-	// A and B: the process that takes A's place starts once A has exited, in A's slot.
-	run := newAcknowledgedEditsRun(t, 2)
+	run := newAcknowledgedEditsRun(t)
 	first := run.browser.send(t, run.ledger.marker(browserWriter))
 	if state := run.browser.answer(t, first); state != editAcknowledged {
 		t.Fatalf("the browser's first edit %s is %s, want acknowledged:\n%s", first.marker, state, run.pair.a.Output.String())
@@ -584,8 +582,9 @@ type droppedEdit struct {
 // settlement, so no settlement writes the document while the row arranges its drop.
 func newDroppedEditRoom(t *testing.T) *droppedEditRoom {
 	t.Helper()
+	pair := newPair(t)
 	dispatchSlots.reserve(t, 2)
-	pair := startPair(t, nil)
+	pair.start(t, nil)
 	project := uniqueProjectKey(t, "DROP")
 	pair.a.createProject(t, project, "Dropped edits")
 	issue, artifactID := pair.a.createIssueIn(t, project, "A dropped edit is never answered as stored", "Dropped edits.")
