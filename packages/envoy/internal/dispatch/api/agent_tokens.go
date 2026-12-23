@@ -512,7 +512,10 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 // expiry and answers the time left to it, so two processes on hosts whose clocks differ refuse a
 // token from the same moment, and a kept answer never outlives it: a live token's entry stands for
 // that time, cut to identity.IdentityCacheTTL. A revoked or expired token's stands
-// IdentityCacheTTL, since neither changes back.
+// IdentityCacheTTL, since neither changes back. The answer's expiry on the cache's clock
+// (KeptToken.ExpiresBy) counts that time from when the statement goes out on the connection the
+// lookup has taken, since the database measures it from the statement's start: counted from read,
+// a wait for a connection would refuse the token that long before its expiry.
 //
 // The statement also says whether the token's use is due: none written yet, or the last more than a
 // minute ago. Only then, and only where this process has not taken the token's use within
@@ -524,10 +527,16 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 // that fails keeps its take, since the bound is on what the process sends: last_used_at, which is
 // never fresher than a minute, then lags by at most one minute more.
 func (s *server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte, read identity.Read) (identity.KeptToken, bool, error) {
+	conn, err := s.deps.Store.Pool.Acquire(ctx)
+	if err != nil {
+		return identity.KeptToken{}, false, fmt.Errorf("take a connection to look up agent token: %w", err)
+	}
+	defer conn.Release()
+	sent := s.deps.IdentityCache.Now()
 	var token identity.KeptToken
 	var left time.Duration
 	var useDue bool
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	err = conn.QueryRow(ctx, `
 		select id::text, name, owner, scopes, revoked_at is not null, expires_at, expires_at - now(),
 		       last_used_at is null or last_used_at < now() - interval '1 minute', false
 		from agent_tokens
@@ -545,7 +554,9 @@ func (s *server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 		return identity.KeptToken{}, false, fmt.Errorf("look up agent token: %w", err)
 	}
 	token.Expired = left <= 0
-	token.ExpiresBy = read.After(left)
+	if !sent.IsZero() {
+		token.ExpiresBy = sent.Add(left)
+	}
 	if token.ReadOnly {
 		token.Scopes = slices.DeleteFunc(token.Scopes, func(scope string) bool { return scope == model.ScopeRead })
 	}
@@ -553,12 +564,14 @@ func (s *server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 	if !token.Revoked && !token.Expired {
 		stands = left
 		if useDue && s.deps.IdentityCache.TakeTokenUse(hash) {
-			// Each statement names its table in its own text (agentTokenUse).
+			// Each statement names its table in its own text (agentTokenUse). It runs on the
+			// lookup's own connection: one more taken from the pool while this one is held could
+			// wait on a pool that such held connections fill.
 			recordUse := `update agent_tokens ` + agentTokenUse
 			if token.ReadOnly {
 				recordUse = `update agent_read_tokens ` + agentTokenUse
 			}
-			if _, err := s.deps.Store.Pool.Exec(ctx, recordUse, hash[:]); err != nil {
+			if _, err := conn.Exec(ctx, recordUse, hash[:]); err != nil {
 				return identity.KeptToken{}, false, fmt.Errorf("record agent token use: %w", err)
 			}
 		}

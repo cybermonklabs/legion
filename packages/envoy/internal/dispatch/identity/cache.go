@@ -46,11 +46,13 @@ const (
 // database read it. A revoked or expired answer is kept too, since neither changes back.
 //
 // ExpiresBy is the moment, on the cache's clock, when the time the database said was left to
-// ExpiresAt runs out, counted from the read's start (Read.After): an answer that reaches a caller
-// after it, a joined one that waited on its lookup's last statement included, is expired whatever
-// Expired says (Cache.Reached), and JoinToken hands it on as the refusal it is, however late it
-// came. It is the zero time from a nil cache, whose every request reads the database's own
-// judgement.
+// ExpiresAt runs out, counted from when the lookup sent the statement that measured it, on a
+// connection it already held (Cache.Now): the database measures that time from its statement's
+// start, so a wait for a connection before it does not bring the expiry forward. An answer that
+// reaches a caller after it, a joined one that waited on its lookup's last statement included, is
+// expired whatever Expired says (Cache.Reached), and JoinToken hands it on as the refusal it is,
+// however late it came. It is the zero time from a nil cache, whose every request reads the
+// database's own judgement.
 type KeptToken struct {
 	ID, Name, Owner string
 	Scopes          []string
@@ -93,14 +95,16 @@ type KeptToken struct {
 // Beside its entries, the cache holds when the process last took each personal token's use
 // (TakeTokenUse), which no drop clears, so the process sends a token's use at most once in
 // TokenUseInterval: lookups of one token that a drop keeps from joining one read, each of which
-// may read the use as due, send it once between them.
+// may read the use as due, send it once between them. A take stands for the whole interval
+// however many tokens take one, since a take dropped sooner would let its token's use be sent
+// again within it; api's lookup takes only the use of a token it found live, so the takes held
+// are those of the live tokens that acted within the interval.
 //
-// At most identityCacheEntries entries are held, the least recently used dropped first, and as
-// many takes of a token's use, the oldest dropped first. Every method takes the cache's lock, so
-// one cache serves every goroutine of a process. A nil *Cache keeps nothing: every lookup misses,
-// every keep and drop does nothing, every take of a token's use is true and every read runs on
-// its own, which is a server built with api.DepsInput.IdentityCacheOff, and an identity built
-// with no Cache.
+// At most identityCacheEntries entries are held, the least recently used dropped first. Every
+// method takes the cache's lock, so one cache serves every goroutine of a process. A nil *Cache
+// keeps nothing: every lookup misses, every keep and drop does nothing, every take of a token's
+// use is true and every read runs on its own, which is a server built with
+// api.DepsInput.IdentityCacheOff, and an identity built with no Cache.
 type Cache struct {
 	clock clock.Clock
 	// log is where join writes a panic it recovers in a read and a read past its bound (logger);
@@ -175,6 +179,14 @@ func (c *Cache) Reached(at time.Time) bool {
 		return false
 	}
 	return !c.clock.Now().Before(at)
+}
+
+// Now is the time on the cache's clock, and the zero time on a nil cache, which runs no clock.
+func (c *Cache) Now() time.Time {
+	if c == nil {
+		return time.Time{}
+	}
+	return c.clock.Now()
 }
 
 // NewCache is an empty cache on c, clock.Real() when c is nil.
@@ -307,9 +319,7 @@ func (c *Cache) tokenAdmits(answer any) bool {
 // is hash, and records the take where it is: true where the process has taken none of the token's
 // use within TokenUseInterval on the cache's clock, and false otherwise. No drop (ForgetToken,
 // ForgetAll) clears a take, so lookups of one token that a drop keeps apart take its use once
-// between them. A take dropped past the bound lets its token's use be taken again, which costs its
-// row one write and refuses nothing. A nil cache answers true, and leaves the minute to the
-// database.
+// between them. A nil cache answers true, and leaves the minute to the database.
 func (c *Cache) TakeTokenUse(hash [sha256.Size]byte) bool {
 	if c == nil {
 		return true
@@ -325,9 +335,6 @@ func (c *Cache) TakeTokenUse(hash [sha256.Size]byte) bool {
 		return false
 	}
 	c.usedAt[hash] = c.uses.PushBack(tokenUse{hash: hash, at: now})
-	for c.uses.Len() > identityCacheEntries {
-		delete(c.usedAt, c.uses.Remove(c.uses.Front()).(tokenUse).hash)
-	}
 	return true
 }
 
