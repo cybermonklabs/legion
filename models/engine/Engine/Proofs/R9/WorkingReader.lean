@@ -25,9 +25,14 @@ theorem workingReaderObligationsOrIdle (r : Runner Original) (b : Boundary) (boo
     | none => exact Or.inr (Or.inl ⟨id, registered, answered⟩)
     | some mark =>
       cases mark
-      have serve := (wake n key id registered answered).imp (fun ended => ended) (fun offer available => by
-        obtain ⟨m, later, selected, _⟩ := offer available
-        exact ⟨m, later, selected⟩)
+      have serve : WakeResponsibilityEnds r n key id ∨
+          (JointWakeAvailability r n key id → ∃ m ≥ n, ExactNativeWake r n m key id) := by
+        rcases wake n key id registered answered with ended | offer
+        · exact Or.inl ended
+        · apply Or.inr
+          intro available
+          obtain ⟨m, later, selected, _⟩ := offer available
+          exact ⟨m, later, selected⟩
       exact Or.inl (Or.inr (Or.inr (Or.inr (Or.inl ⟨id, registered, answered, serve⟩))))
   by_cases pending : ∃ id req, (fleet (r.state n)).finalRequests id = some req ∧ req.key = key ∧
       (fleet (r.state n)).finalReplies id = none
@@ -42,7 +47,10 @@ theorem workingReaderObligationsOrIdle (r : Runner Original) (b : Boundary) (boo
     exact pending ⟨id, req, recorded, belongs, unanswered⟩
   · intro duty opened
     apply openDuty
-    exact ⟨duty, by cases duty <;> exact opened⟩
+    cases duty with
+    | work id => exact ⟨.work id, opened⟩
+    | refusal id => exact ⟨.refusal id, opened⟩
+    | parent id => exact ⟨.parent id, opened⟩
 
 /-- The Working branch uses the current reader and the same open duty
 to which the exact native or typed mode outcome pertains. -/
