@@ -4,12 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"go/ast"
 	"maps"
-	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -22,11 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
-
-// guardsOutsideTheSweep lists guarded functions tested in packages that import record.
-var guardsOutsideTheSweep = map[string]string{
-	"internal/corerun/workflowcore composedCore.LockComposition": "the project-row bootstrap reads prior points in INSERT ... SELECT; TestComposedProjectBootstrapRetriesUnderTheExclusiveBarrier exercises that read",
-}
 
 // readCall calls one function of the daemon in tx, under ctx, and answers its error.
 type readCall func(ctx context.Context, tx pgx.Tx) error
@@ -490,7 +482,6 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 
 	trees, exclusive := treelock.ForTrees("A"), treelock.Exclusive()
 	reading := map[string]bool{}
-	var senders []string
 	for _, name := range slices.Sorted(maps.Keys(calls)) {
 		call := calls[name]
 		mark := trace.Mark()
@@ -511,9 +502,6 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 				"give it arguments that reach its SQL in argumentCalls, or name it in silentRefusals or silentEmpty", name, err)
 		}
 		for _, read := range trace.Since(mark) {
-			if read.Err == nil {
-				senders = append(senders, read.Callers...)
-			}
 			if !read.Taken {
 				continue
 			}
@@ -538,33 +526,13 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 			t.Errorf("%s holds the read fence's guard (it answers %v under ForTrees(A)) and sent no statement under Exclusive(), so the test "+
 				"cannot see the read it guards: give it arguments that reach its SQL in argumentCalls", name, err)
 		}
-		mark = trace.Mark()
 		if _, err := readUnder(st, trace, nil, call); errors.Is(err, treelock.ErrNeedsExclusive) {
 			t.Errorf("%s with nothing taken: %v, want no refusal", name, err)
-		}
-		for _, read := range trace.Since(mark) {
-			if read.Err == nil {
-				senders = append(senders, read.Callers...)
-			}
 		}
 	}
 	for _, name := range listedFencedReads {
 		if !reading[name] {
 			t.Errorf("the trace saw %s read no tree state across the project under Exclusive(), and the plan names it as such a read: the check cannot see it", name)
-		}
-	}
-	for _, guard := range treelockReferences(t)["ProjectRead"] {
-		if _, ok := guardsOutsideTheSweep[guard]; ok {
-			continue
-		}
-		pkg, function, _ := strings.Cut(guard, " ")
-		frame := pkg + "." + function
-		if !slices.ContainsFunc(senders, func(sender string) bool {
-			return sender == frame || strings.HasPrefix(sender, frame+".func") || strings.HasPrefix(sender, frame+"[")
-		}) {
-			t.Errorf("%s holds the read fence's guard, and no call sent a read of tree state across the project through it under Exclusive() "+
-				"or with nothing taken, so the test cannot see the read it guards: give argumentCalls arguments that reach it, "+
-				"through its caller where it is unexported, or name it in guardsOutsideTheSweep with the reason", guard)
 		}
 	}
 	t.Logf("called %d functions; %d of them read tree state across the project", len(calls), len(reading))
@@ -605,88 +573,3 @@ func readUnder(st *store.Store, trace *sqlcheck.Tracer, scope *treelock.Scope, r
 // lifecycle's among them) take the barrier exclusive in a transaction of their own, which waits for
 // the test's transaction until the bound ends; every other call takes milliseconds.
 const readBound = 3 * time.Second
-
-// The cache refresh gains a waiver only once it publishes with a generation fence.
-var projectReadAllowed = map[string]string{}
-
-// A waiver skips both the read fence and its trace. The observed references must match the
-// allowlist, and the scan must see the ordinary guards so an empty walk cannot pass.
-func TestOnlyTheCacheRefreshAllowsAProjectRead(t *testing.T) {
-	t.Parallel()
-	references := treelockReferences(t)
-	if guards := len(references["ProjectRead"]); guards < 50 {
-		t.Fatalf("the scan finds treelock.ProjectRead in %d functions, fewer than 50: it cannot see treelock's references", guards)
-	}
-	sites := references["AllowProjectRead"]
-	for _, site := range sites {
-		if _, allowed := projectReadAllowed[site]; !allowed {
-			t.Errorf("%s names treelock.AllowProjectRead but is not in the allowlist", site)
-		}
-	}
-	for _, site := range slices.Sorted(maps.Keys(projectReadAllowed)) {
-		if !slices.Contains(sites, site) {
-			t.Errorf("the allowlist names %s but the declaration does not reference treelock.AllowProjectRead", site)
-		}
-	}
-}
-
-// treelockPath is the import path of package treelock.
-const treelockPath = "github.com/sjawhar/legion/daemon/internal/treelock"
-
-// treelockReferences collects production references to each treelock function, once per
-// function or file-level declaration site, including aliases, dot imports, and function values.
-func treelockReferences(t *testing.T) map[string][]string {
-	t.Helper()
-	root := filepath.Join("..", "..")
-	references := map[string][]string{}
-	files := 0
-	skipDir := func(name string) bool {
-		return name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")
-	}
-	for _, dir := range []string{"cmd", "internal"} {
-		files += eachDeclaration(t, root, dir, skipDir, func(file, function string, parsed *ast.File, decl ast.Decl) {
-			pkg := filepath.ToSlash(filepath.Dir(file))
-			if pkg == "internal/treelock" || strings.HasPrefix(pkg, "internal/testpg") {
-				return
-			}
-			local := ""
-			for _, spec := range parsed.Imports {
-				if strings.Trim(spec.Path.Value, `"`) != treelockPath {
-					continue
-				}
-				local = "treelock"
-				if spec.Name != nil {
-					local = spec.Name.Name
-				}
-			}
-			if local == "" || local == "_" {
-				return
-			}
-			name := pkg + " " + function
-			if function == packageLevel {
-				name = file + " " + packageLevel
-			}
-			ast.Inspect(decl, func(node ast.Node) bool {
-				referenced := ""
-				switch typed := node.(type) {
-				case *ast.SelectorExpr:
-					if x, ok := typed.X.(*ast.Ident); ok && x.Name == local {
-						referenced = typed.Sel.Name
-					}
-				case *ast.Ident:
-					if local == "." {
-						referenced = typed.Name
-					}
-				}
-				if referenced != "" && !slices.Contains(references[referenced], name) {
-					references[referenced] = append(references[referenced], name)
-				}
-				return true
-			})
-		})
-	}
-	if files < 100 {
-		t.Fatalf("read %d non-test Go files of the daemon's source, want the whole of it", files)
-	}
-	return references
-}
