@@ -95,6 +95,28 @@ func TestTheWindowHoldsAPullRequestUntilDispatchVerificationPasses(t *testing.T)
 			p.SuccessfulChecks = append(p.SuccessfulChecks, verification)
 			requireReadiness(t, s, "approved at h70")
 		})
+		t.Run(mode.name+" with a pinned producer", func(t *testing.T) {
+			s := snapshot()
+			s.BotHeadChecks = mode.botHeadChecks
+			s.Rules = mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{verification: {dispatchApp}}}
+			p := &s.PullRequests[0]
+			const missing = "not ready: the required check Dispatch verification"
+			p.PassedChecks = append(p.PassedChecks, verification)
+			p.SuccessfulChecks = append(p.SuccessfulChecks, verification)
+			p.StatusContexts = []string{verification}
+			assertRefused := func(t *testing.T) {
+				t.Helper()
+				if got := readiness(t, s); !strings.HasPrefix(got, missing) {
+					t.Errorf("#%d readiness = %q, want refusal naming %q", number, got, verification)
+				}
+			}
+			t.Run("status is not a run", assertRefused)
+			p.StatusContexts = nil
+			p.CheckRuns = []mergewindow.CheckRun{{Name: verification, Conclusion: "success", App: dispatchApp + 1}}
+			t.Run("wrong app", assertRefused)
+			p.CheckRuns[0].App = dispatchApp
+			requireReadiness(t, s, "approved at h70")
+		})
 	}
 
 	t.Run("check mode", func(t *testing.T) {

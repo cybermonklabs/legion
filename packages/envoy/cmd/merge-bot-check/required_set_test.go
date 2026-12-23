@@ -149,6 +149,17 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"today", "cutover-base", nil, 0, ""},
 		{"stage-d-a", "cutover", nil, 0, ""},
 		{"stage-d-b", "stage-d-b", nil, 0, ""},
+		{"one-review-verification-only-in-ruleset", "cutover", func(r *requiredSetRecord) {
+			checks := &(*r.MainRules)[0].Parameters.RequiredChecks
+			*checks = slices.DeleteFunc(*checks, func(check requiredCheck) bool { return check.Context == "Dispatch verification" })
+		}, 1, "ruleset requires Dispatch verification but main does not"},
+		{"one-review-verification-only-on-main", "cutover", func(r *requiredSetRecord) {
+			checks := &r.Ruleset.Rules[rulesetRule(r, "required_status_checks")].Parameters.RequiredChecks
+			*checks = slices.DeleteFunc(*checks, func(check requiredCheck) bool { return check.Context == "Dispatch verification" })
+		}, 1, "main requires Dispatch verification but ruleset does not"},
+		{"zero-review-no-effective-code-owner-review", "stage-d-b", func(r *requiredSetRecord) {
+			(*r.MainRules)[1].Parameters.RequireCodeOwnerReview = false
+		}, 1, "main does not require code-owner review"},
 		{"legion-verification-is-extra", "cutover-base", withCheck("Legion verification", 5341305), 1, "ruleset has extra required check Legion verification"},
 		{"no-review-no-check", "no-review-or-verification", nil, 1, noApprovalFailure},
 		{"verification-from-wrong-app", "verification-from-wrong-app", nil, 1, "Dispatch verification from App 5341240, not App 5341305"},
@@ -299,6 +310,10 @@ func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
 		{"unreadable jobs do not imply a split workflow", "on: [push, pull_request]\njobs: []\n", func(r *requiredSetRecord) {
 			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = new(0)
 			withCheck("Dispatch verification", 5341305)(r)
+			rule := branchRule{Type: "pull_request", RulesetID: cutoverRulesetID}
+			rule.Parameters.RequiredApprovingReviewCount = new(0)
+			rule.Parameters.RequireCodeOwnerReview = true
+			*r.MainRules = append(*r.MainRules, rule)
 		}, 3, "UNKNOWN: .github/workflows/ci.yaml: its jobs"},
 		{"merge bot from the wrong App", workflow, checkFrom("merge-bot", new(int64(15368))), 1, "merge-bot from App 15368"},
 		{"merge bot is not optional", workflow, withoutCheck("merge-bot"), 1, "lacks required check merge-bot"},

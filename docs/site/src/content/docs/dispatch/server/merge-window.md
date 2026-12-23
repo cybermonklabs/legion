@@ -391,12 +391,15 @@ A review GitHub dismissed counts for nothing, and a writer's request for changes
 A code owner's approval counts for that owner's paths, those of the files the current head changes, so a path of another owner that a later commit adds needs that owner's approval.
 The pull request's own standing review does not depend on the conflict worker.
 
-With such an approval, the pull request is ready only once every check the repository requires has passed at its current head: a check run concluded `success`, `neutral` or `skipped`, or a commit status in state `success`.
+With such an approval, the pull request is ready only once every required check has passed
+at its current head. A run concluded `success`, `neutral`, or `skipped` passes the window's
+check. A commit status in state `success` may pass an ordinary, unpinned check.
 A check pinned by the rules (`required_check_apps`) needs a passing run from every App they name.
 A same-name commit status or a run from any other App does not count.
 The window reads the newest run of each name per App from the CI record and from the settlement's [`check_runs_by_app`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/README.md#ci-check-settlement).
 It judges each run by its own conclusion.
-When no rule pins the check, the newest run from each App and each same-name commit status must pass.
+When no rule pins an ordinary check, the newest run from each App and each same-name commit
+status must pass. The window ignores commit statuses for the six [reserved check names](/legion/dispatch/merge-bot/).
 An older run from another App that failed still fails an unpinned check beside a newer run that passed.
 Each required check's own result counts, not the end of all the head's checks, so a check the repository does not require holds nothing back, also while it runs.
 A required check that failed, is still running, or has no run from a required App leaves the pull request not ready.

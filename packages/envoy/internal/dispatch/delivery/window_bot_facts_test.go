@@ -196,6 +196,25 @@ func TestWindowCheckResultListsKeepIndependentContracts(t *testing.T) {
 			want:     lists{failed: []string{}, passed: []string{"a", "z"}, strict: []string{"a", "z"}},
 		},
 		{
+			name: "reserved names require check runs",
+			statuses: []cistore.StatusRef{
+				{Context: "Dispatch verification", State: "success"},
+				{Context: "Legion verification", State: "success"},
+				{Context: "legion-verdict", State: "success"},
+				{Context: "Legion merge order", State: "success"},
+				{Context: "merge-window", State: "success"},
+				{Context: "merge-bot", State: "success"},
+				{Context: "lint", State: "success"},
+			},
+			want: lists{failed: []string{}, passed: []string{"lint"}, strict: []string{"lint"}},
+		},
+		{
+			name:     "a reserved check run supplies its own conclusion",
+			runs:     []cistore.CheckRunRef{{Name: "Dispatch verification", Conclusion: "success"}},
+			statuses: []cistore.StatusRef{{Context: "Dispatch verification", State: "pending"}},
+			want:     lists{failed: []string{}, passed: []string{"Dispatch verification"}, strict: []string{"Dispatch verification"}},
+		},
+		{
 			name:     "neutral is a window pass only",
 			runs:     []cistore.CheckRunRef{{Name: "lint", Conclusion: "neutral"}},
 			statuses: []cistore.StatusRef{{Context: "lint", State: "success"}},

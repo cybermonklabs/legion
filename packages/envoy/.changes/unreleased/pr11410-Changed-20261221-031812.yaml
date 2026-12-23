@@ -2,8 +2,10 @@ kind: Changed
 body: |-
   Dispatch validates `DISPATCH_VERIFICATION_REPOS`, rendered from the `verificationRepos` component
   input, and refuses six Dispatch and Legion check names as CI proof. The merge window keeps its
-  configured queue cap and refuses to take approval from its own check under either name.
-  `required-set` names the missing `Dispatch verification` check when no approving review is required.
+  configured queue cap and refuses to take approval from its own check under either name. Commit
+  statuses do not count for the six reserved names. `required-set` refuses a mismatch between the
+  ruleset and effective rules on `main` about `Dispatch verification`. With zero approving reviews,
+  both views must require the check and keep code-owner review.
 time: 2026-12-21T03:18:12.06106359Z
 custom:
     Issue: pr11410

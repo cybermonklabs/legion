@@ -119,9 +119,11 @@ print modes leave the window's policy unchanged. Both exclude the window's check
 every App named by the rules (`integration_id` in `/rules/branches/{branch}`) must report a passing
 run. A same-name commit status or a run from any other App does not count. The CI record and the
 window keep the newest run of each name per App, so a newer run from another App cannot hide it.
-When no rule pins the check, every producer must succeed: the newest run from each App and each
-commit status.
-When the rules require `Dispatch verification`, that check must pass at the current head too.
+When no rule pins a check, every producer must succeed: the newest run from each App and,
+for ordinary checks, each commit status. A commit status cannot satisfy or block a reserved
+check: `Dispatch verification`, `Legion verification`, `legion-verdict`, `Legion merge order`,
+`merge-window`, or `merge-bot`. When the rules require `Dispatch verification`, a check run
+with that name must pass at the current head.
 
 The window's approval rule, which the bot shares, holds the pull_request rules of main's ruleset:
 no writer's request for changes standing, as many standing approvals as
@@ -917,10 +919,11 @@ retains the collected evidence, including an unsuccessful check.
   and allows `private-names` from that App. The split workflow requires `ci-ok` and `pr-title`
   from App 15368 and does not allow `private-names`. Both require `merge-bot` from App 5341240
   and allow `Dispatch verification` from App 5341305. Neither accepts `Legion verification`.
-  At a review count of zero, both the ruleset and the effective rules on `main` must require
-  `Dispatch verification` from App 5341305. A review count of one does not require that check.
-  Neither count waives code-owner review: `require_code_owner_review` must be true.
-  An explicit false fails; a missing setting gives UNKNOWN.
+  The ruleset and the effective rules on `main` must agree on whether they require
+  `Dispatch verification` from App 5341305. Both must require it at a review count of zero.
+  The ruleset must keep code-owner review at either count. With zero reviews, the effective
+  rules on `main` must also require code-owner review.
+  In the ruleset, an explicit false fails and an absent setting gives UNKNOWN.
   The check allows only the repository Admin role to bypass the ruleset, and only through a
   pull request. It checks for linear history and squash-only merges, no strict up-to-date policy,
   no `merge_queue` or `workflows` rule, and no required status checks from classic branch

@@ -159,7 +159,15 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 	}
 	rulesetRequiresVerification := checkCutoverSet(&out, "ruleset", rulesetChecks, want)
 	mainRequiresVerification := checkMainRules(&out, r.MainRules, want)
-	checkRulesetSettings(&out, r.Ruleset, rulesetRequiresVerification && mainRequiresVerification)
+	if r.MainRules != nil && rulesetRequiresVerification != mainRequiresVerification {
+		requiredOn, missingFrom := "ruleset", "main"
+		if mainRequiresVerification {
+			requiredOn, missingFrom = missingFrom, requiredOn
+		}
+		out.fail("%s requires Dispatch verification but %s does not require it from App %d", requiredOn, missingFrom, dispatchAppID)
+	}
+	_, mainRequiresCodeOwnerReview := codeOwnerReview(r.MainRules)
+	checkRulesetSettings(&out, r.Ruleset, rulesetRequiresVerification && mainRequiresVerification, mainRequiresCodeOwnerReview)
 	checkBypassActors(&out, r.Ruleset)
 	checkMainProtection(&out, r.MainProtection)
 	out.summary = append(out.summary, "required checks: "+strings.Join(contexts, ", "))
@@ -200,7 +208,7 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 	return out
 }
 
-func checkRulesetSettings(out *result, rules ruleset, requiresVerification bool) {
+func checkRulesetSettings(out *result, rules ruleset, requiresVerification, mainRequiresCodeOwnerReview bool) {
 	linear, pullRequest := false, false
 	var reviews *int
 	for _, rule := range rules.Rules {
@@ -247,6 +255,8 @@ func checkRulesetSettings(out *result, rules ruleset, requiresVerification bool)
 		out.fail("ruleset %d's pull_request rule requires %d approving reviews; the cutover allows only 0 or 1", rules.ID, *reviews)
 	case *reviews == 0 && !requiresVerification:
 		out.fail("ruleset %d requires no approving review and not Dispatch verification; a pull request would merge on no approval at all", rules.ID)
+	case *reviews == 0 && !mainRequiresCodeOwnerReview:
+		out.fail("main does not require code-owner review with zero approving reviews")
 	}
 }
 

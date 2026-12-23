@@ -53,12 +53,12 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `strict_required_status_checks_policy` to false, keep its
   `required_linear_history` rule, and allow squash alone in its `pull_request`
   rule's `allowed_merge_methods`. The rule must require zero or one approving
-  review. With zero, both the ruleset and the rules GitHub applies to `main`
-  must require `Dispatch verification` from App 5341305.
-  The `pull_request` rule must set `require_code_owner_review` to true even
-  when it requires zero approving reviews. A complete ruleset with no
-  `pull_request` rule, or a rule with `require_code_owner_review` set to
-  false, fails. A record with the rule but no code-owner review setting gives
+  review. The ruleset and the effective rules on `main` must agree on whether they
+  require `Dispatch verification` from App 5341305. With zero reviews, both must
+  require it, and the effective rules on `main` must require code-owner review.
+  The ruleset's `pull_request` rule must set `require_code_owner_review` to true at
+  either count. A complete ruleset with no `pull_request` rule or with code-owner
+  review explicitly disabled fails. A record with the rule but no code-owner review setting gives
   UNKNOWN, as does a record without the strict policy, merge methods or
   review count. `--record` preserves `require_code_owner_review`.
   The ruleset's `bypass_actors` must be empty, or hold only entries of `actor_type`

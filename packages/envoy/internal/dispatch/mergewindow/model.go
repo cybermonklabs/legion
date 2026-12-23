@@ -153,16 +153,12 @@ type StackPlace struct {
 // check is unread (Unread holds UnreadApprovalCheck) and in review mode, where the loader reads
 // none. Each mode reads only its own evidence.
 // IssueBacklog means the linked issue is in Backlog, even if its delivery rank could not be read.
-// FailedChecks are every failed check name at ChecksHead, PassedChecks every name whose every
-// check run and commit status there passed, and RunningChecks every name with a check run or a
-// status there still running and none failed: delivery derives the three from one view of the
-// head's checks (windowCheckResults), so no name is in two. SuccessfulChecks holds the names
-// GitHub concluded success, excluding neutral and skipped runs. The merge bot requires these
-// strict successes. StatusContexts are the sorted contexts of the commit statuses at ChecksHead,
-// whose results the four lists merge with the check runs' of the same name, so a reader of check
-// runs alone can tell a name a status shares. CheckRuns holds the newest run of each name per
-// App. A rule that pins a check to an App reads that App's run (checkRunOfApp). StackKnown
-// says the stack was read at Head and
+// FailedChecks, PassedChecks, and RunningChecks come from one view of the head, so no name is in
+// two of them. SuccessfulChecks excludes neutral and skipped runs for the merge bot's strict
+// comparison. Those lists ignore commit statuses for Dispatch-written names. StatusContexts
+// still records the sorted commit status names at ChecksHead. CheckRuns holds the newest run
+// of each name per App. A rule that pins a check to an App reads that App's run (checkRunOfApp).
+// StackKnown says the stack was read at Head and
 // BaseRef, and Stack nil then means no stack. Unread holds the facts' unread entries, and
 // UnreadCauses, by the name of an entry, the answer of the read that left it unread, where that
 // read recorded one.

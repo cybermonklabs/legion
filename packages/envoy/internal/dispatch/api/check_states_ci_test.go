@@ -427,19 +427,24 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 			},
 			write: func(sha string) { r.webhook(owner, repo, 52, sha, "acme-unit", 520, "completed", "success", at) },
 			want:  map[string]ciStateWant{"k-recorded": {state: model.PassStandsNo, reason: model.PassSubjectReasonFail}, "k-sibling": yes}, settles: true},
-		row{name: "a ci_check naming the merge bot's run or the window's", prs: current(53),
+		row{name: "stored checks cannot use Dispatch or Legion runs as proof", prs: current(53),
 			checks: []displaymodel.CheckBlock{
 				stateCheckBlock("k3", "acme-unit"),
+				stateCheckBlock("k-dispatch", "Dispatch verification"),
 				stateCheckBlock("k-bot", checknames.MergeBotCheck),
 				stateCheckBlock("k-window", checknames.MergeWindowCheck),
 			},
 			write: func(sha string) {
 				r.webhook(owner, repo, 53, sha, "acme-unit", 530, "completed", "success", at)
+				r.webhook(owner, repo, 53, sha, "Dispatch verification", 533, "completed", "success", at)
 				r.webhook(owner, repo, 53, sha, checknames.MergeBotCheck, 531, "completed", "success", at)
 				r.webhook(owner, repo, 53, sha, checknames.MergeWindowCheck, 532, "completed", "failure", at)
 			},
-			want: map[string]ciStateWant{"k3": yes, "k-bot": {state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult},
-				"k-window": {state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult}}, settles: true},
+			want: map[string]ciStateWant{
+				"k3": yes, "k-dispatch": {state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult},
+				"k-bot":    {state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult},
+				"k-window": {state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult},
+			}, settles: true},
 	)
 	down.Close()
 
