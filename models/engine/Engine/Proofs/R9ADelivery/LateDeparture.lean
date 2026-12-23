@@ -777,12 +777,12 @@ private theorem tickNativeStable (s : RuleRunner.State)
     funext id
     unfold NativeTiming.meters
     cases found : (world s).daemon.attempts id with
-    | none => change s.fleet.fleet.engine.world.daemon.attempts id = none at found; simp [found]
+    | none => rfl
     | some a =>
       obtain ⟨key, role, phase⟩ := a
       cases role <;> cases phase <;> first
       | exact (noWorker id key found).elim
-      | change s.fleet.fleet.engine.world.daemon.attempts id = some _ at found; simp [found]
+      | rfl
   simp [tick, RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet,
     tickDrainKeepsRows, NativeDuties.State.captureFleet, NativeChoice.observesFleet, noRelease, meters]
   generalize s.native = native at noRelease ⊢
@@ -844,7 +844,6 @@ theorem staleAbortJoinState (merge : OpaqueMerge.State) :
   generalize nudged merge = s at ticked ⊢
   change {s with fleet := {s.fleet with now := 1}} = s
   rw [← ticked]
-  rfl
 
 def staleAbortRun (merge : OpaqueMerge.State) : Runner Original :=
   (staleAbortPrefix merge).join (staleAbortTail merge) rfl (staleAbortJoinState merge) rfl
@@ -997,7 +996,8 @@ theorem staleAbortRefutesLiveDelivery (merge : OpaqueMerge.State) (input : Input
   · obtain ⟨m, after, _, gone, _⟩ := departed
     exact gone (abortKeepsOpenReader merge (m + 1) (by omega)).2.1
   · exact abortNoDisposition merge 11 disposed
-  · obtain ⟨old, fence, source, settled, res, debt, aborted, _, _, _, _, _, _, _, _, _, _, _, concludes, _, _, _, exit⟩ := late
+  · obtain ⟨old, fence, source, settled, res, debt, aborted, _, _, _, _, _, atCut⟩ := late
+    obtain ⟨_, _, _, _, _, _, _, concludes, _, _, _, exit⟩ := atCut
     obtain ⟨rfl, rfl⟩ := onlyAbortConclusion merge concludes
     exact abortNoResume merge input exit
 
@@ -1099,7 +1099,7 @@ private theorem abortReadyAtSix (merge : OpaqueMerge.State) {n id : Nat}
   by_cases early : n < 20
   · rw [abortLabelBefore merge n early] at label
     rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
-      first | (cases label; exact ⟨rfl, rfl⟩) | omega
+      first | (cases label <;> exact ⟨rfl, rfl⟩) | omega
   · rw [abortEventAfter merge n (by omega)] at label
     cases label
 
@@ -1108,7 +1108,7 @@ private theorem abortConnectAtSeven (merge : OpaqueMerge.State) {n id : Nat}
   by_cases early : n < 20
   · rw [abortLabelBefore merge n early] at label
     rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
-      first | (cases label; exact ⟨rfl, rfl⟩) | omega
+      first | (cases label <;> exact ⟨rfl, rfl⟩) | omega
   · rw [abortEventAfter merge n (by omega)] at label
     cases label
 
@@ -1121,7 +1121,7 @@ private theorem abortArriveAtEighteen (merge : OpaqueMerge.State) {n : Nat} {req
   by_cases early : n < 20
   · rw [((p.joinBefore t rfl agrees rfl).2 n early).2.2] at label
     rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
-      first | (cases label; exact ⟨rfl, rfl⟩) | omega
+      first | (cases label <;> exact ⟨rfl, rfl⟩) | omega
   · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt early)
     rw [p.joinSenderEventAtTail t rfl agrees rfl k] at label
     cases label
