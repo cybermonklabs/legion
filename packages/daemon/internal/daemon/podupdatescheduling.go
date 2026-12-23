@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -102,9 +103,21 @@ func (s *supervision) passClaims(ctx context.Context) ([]supervise.Claim, bool) 
 // operation ends its registration. Each operation takes its connections under a guard mark of its
 // own (pg.Worker): operations run side by side, and under one shared mark the pool would refuse an
 // operation's connection while another held one. It answers how long the walk and the starts took.
+//
+// The walk reads the runtime under runtime.WithStoredReads, and the operations do not: a read of
+// the API server that the walk's drift reads would need is made off its path, and its first
+// answer for a pod's slot asks for a walk at once, as a finish does. Only a slot's first answer
+// asks, never a refresh, so N slots whose reads were pending ask for at most N walks, which
+// coalesce on rewalk and hand no records on.
 func (s *supervision) walkAndStart(ctx context.Context, claims []supervise.Claim, rewalk chan<- struct{}, start func(func()), periodic bool) (walkSeconds, dispatchSeconds float64) {
 	step := time.Now()
-	operations := s.walkPodUpdates(ctx, claims, periodic)
+	landed := func() {
+		select {
+		case rewalk <- struct{}{}:
+		default:
+		}
+	}
+	operations := s.walkPodUpdates(runtime.WithStoredReads(ctx, landed), claims, periodic)
 	walkSeconds = time.Since(step).Seconds()
 	step = time.Now()
 	for _, op := range operations {

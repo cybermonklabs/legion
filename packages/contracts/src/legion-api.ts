@@ -3275,19 +3275,21 @@ export const LegionAgentActionResponse = z.object({
  * being replaced already is `POD_CHANGING`; an opening a limit of the project holds back is
  * `POD_UPDATE_LIMITED`, whose message names the limit; and a round no claim records within the
  * daemon's wait is `POD_UPDATE_NOT_RECORDED` (503), since a 200 is only ever a round a claim
- * records in the daemon's store, which the daemon's sweeps carry across a restart. A request that
- * waits more than the daemon's bound (30 s) for a sweep's walk over the project's issues, or ends
- * before it, opens nothing and is `POD_UPDATE_BUSY` (503, with `Retry-After`, whose wait its
- * sentence names). While the project is paused it is `PROJECT_PAUSED` (409, with the `pause` that
- * stands). A pod a pause holds that a claim of the issue records, by its process or a launch that
- * waits on it, is `POD_HELD_BY_PAUSE` (409) while the hold is still needed: a pause that began
- * after the daemon read the project as running, or, after the resume, more than a launch that
- * waits for that pod's round still needs the pod. Neither opens a round. A held pod that no claim
- * records is `NO_POD` while its hold is still needed. A held pod that nothing needs after the
- * resume, or only such launches, is not refused: its round replaces it only after the launcher's
- * read of every visible jj commit and every Git ref outside jj's own on its disk finds nothing
- * that origin lacks, and otherwise keeps the pod (daemon API entry
- * pod-held-by-pause-after-resume). */
+ * records in the daemon's store, which the daemon's sweeps carry across a restart. A request opens
+ * nothing and is `POD_UPDATE_BUSY` (503, with `Retry-After`, whose wait its sentence names) where
+ * it ends, or where one bound of the daemon's (30 s) passes, before it decides: the bound its wait
+ * for a sweep's walk over the project's issues, its wait for an operation of the issue in flight
+ * and its reads under that walk's turn (a project's pause's holds, the pod's repository) share
+ * (daemon API entry pod-update-busy-past-bound). While the project is paused it is
+ * `PROJECT_PAUSED` (409, with the `pause` that stands). A pod a pause holds that a claim of the
+ * issue records, by its process or a launch that waits on it, is `POD_HELD_BY_PAUSE` (409) while
+ * the hold is still needed: a pause that began after the daemon read the project as running, or,
+ * after the resume, more than a launch that waits for that pod's round still needs the pod.
+ * Neither opens a round. A held pod that no claim records is `NO_POD` while its hold is still
+ * needed. A held pod that nothing needs after the resume, or only such launches, is not refused:
+ * its round replaces it only after the launcher's read of every visible jj commit and every Git
+ * ref outside jj's own on its disk finds nothing that origin lacks, and otherwise keeps the pod
+ * (daemon API entry pod-held-by-pause-after-resume). */
 export const LegionPodUpdateRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,

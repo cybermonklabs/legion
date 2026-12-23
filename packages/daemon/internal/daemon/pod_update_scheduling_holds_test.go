@@ -104,12 +104,12 @@ func (r *schedulingRig) watchHold(h schedulingHold, kind, crossed string) time.T
 	start := time.Now().UTC()
 	r.require("watch-before-bound/"+kind, start.Before(h.bound), fmt.Sprintf("the watch of the %s hold must start before the bound %s; it started %s",
 		kind, h.bound.Format(time.RFC3339Nano), start.Format(time.RFC3339Nano)))
-	for time.Now().Before(h.bound.Add(schedulingLimit + time.Second)) {
+	r.until(h.bound.Add(schedulingLimit+time.Second), func() bool {
 		if len(r.logLines(schedulingDecisionLog, h.round)) > 0 || len(r.calls(schedulingHoldIssue)) > 0 {
 			r.failOnce("hold-crossed/"+kind, crossed)
 		}
-		time.Sleep(time.Second)
-	}
+		return false
+	})
 	return start
 }
 
@@ -286,8 +286,10 @@ func schedulingRestartCase(t *testing.T) {
 	}
 	// Two actual startup scheduler opportunities while publication stays blocked exercise the
 	// queued-row dedup, not just the already-delivered mark.
-	time.Sleep(2 * time.Minute)
-	r.require("restart-queue-dedup", len(r.askRows(issue, h.round, a)) == len(oldA) && len(r.askRows(issue, h.round, b)) == len(oldB), "restart must retain stored asks without another insert")
+	inserted := r.until(time.Now().Add(2*time.Minute), func() bool {
+		return len(r.askRows(issue, h.round, a)) != len(oldA) || len(r.askRows(issue, h.round, b)) != len(oldB)
+	})
+	r.require("restart-queue-dedup", !inserted, "restart must retain stored asks without another insert")
 	r.mu.Lock()
 	r.publicationHeld = false
 	r.mu.Unlock()
@@ -305,9 +307,8 @@ func schedulingNearBoundCase(t *testing.T) {
 	b, c := r.token(issue, schedulingRoles.B), r.token(issue, schedulingRoles.C)
 	r.suspendBy(c, supervise.SuspendedByReleased)
 	h := r.openAsked()
-	if wait := time.Until(h.bound.Add(-time.Minute)); wait > 0 {
-		time.Sleep(wait)
-	}
+	finalMinute := h.bound.Add(-time.Minute)
+	r.until(finalMinute, func() bool { return !time.Now().Before(finalMinute) })
 	r.action(c, "resume")
 	ready := r.ready(c, h.bound)
 	x := r.stored(c)
@@ -408,10 +409,10 @@ func schedulingPauseCase(t *testing.T) {
 	if len(owed) != 2 || !owed[string(b)] || !owed[string(c)] {
 		t.Fatalf("setup: the pause owes held launches to %v, want B's and C's alone so the resume paces the second", owed)
 	}
-	if wait := time.Until(h.bound.Add(time.Second)); wait > 0 {
-		time.Sleep(wait)
-	}
-	r.require("pause-original-bound", len(r.logLines(schedulingDecisionLog, h.round)) == 0 && len(r.calls(issue)) == 0, "pause must prevent decision/replacement across original bound")
+	crossed := r.until(h.bound.Add(time.Second), func() bool {
+		return len(r.logLines(schedulingDecisionLog, h.round)) > 0 || len(r.calls(issue)) > 0
+	})
+	r.require("pause-original-bound", !crossed, "pause must prevent decision/replacement across original bound")
 	moving := r.effectiveBound(issue, h.opened)
 	r.require("pause-moving-bound", moving.After(h.bound), "standing pause must move the effective bound")
 	if status, body = r.d.request(http.MethodPost, "/legion/v1/operator/project/resume", nil, true); status != http.StatusOK {

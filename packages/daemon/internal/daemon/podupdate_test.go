@@ -3090,7 +3090,9 @@ func (r *podUpdateRig) snapshot() []supervise.Claim {
 }
 
 // settleAll waits for every machine of the rig to be deciding nothing, which is what a tick
-// between sweeps leaves.
+// between sweeps leaves: each machine first decides every event posted to it so far
+// (awaitPostedOf), since a sweep's posts, a round's end among them, wait in its queue, which its
+// decisions in flight do not count.
 func (r *podUpdateRig) settleAll() {
 	r.t.Helper()
 	for role, token := range r.tokens {
@@ -3098,6 +3100,7 @@ func (r *podUpdateRig) settleAll() {
 		if !ok {
 			continue
 		}
+		r.awaitPostedOf(token, "the "+string(role)+"'s machine")
 		testwait.Returns(r.t, "the "+string(role)+"'s machine's decisions in flight to end", m.Wait)
 		testwait.Eventually(r.t, string(role)+" to be deciding nothing", func() bool { return m.Deciding() == nil })
 	}

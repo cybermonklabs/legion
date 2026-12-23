@@ -197,6 +197,24 @@ func (m *Machine) settleRefusal(ctx context.Context) {
 	m.reread(ctx, refusal.store)
 }
 
+// deferRefusal is settleRefusal for a section that runs on another component's goroutine, which
+// the read, the rebuild and a stop of a process the row does not record (stopPrevious) must not
+// hold: the told mark, made on the pod-update walk, which decides every issue after it (markRound).
+// It gives back what the refused section held, which is memory alone (giveBackHeld), and owes the
+// read of the claim's row at once (Machine.rereadOwed, TimerReread), so the machine's own feeder
+// makes it. Until that read lands the machine publishes nothing and decides nothing (awaitRead), as
+// after a refused write whose read failed.
+func (m *Machine) deferRefusal() {
+	refusal := m.refusal
+	if refusal == nil {
+		return
+	}
+	m.refusal = nil
+	m.giveBackHeld()
+	m.rereadOwed = refusal.store
+	m.arm(TimerReread, 0, "")
+}
+
 // reread reads the claim and its pending delivery from the store (Store.ReadClaim), once, under
 // the claim-write bound (bounded), after a refused write, and at each retry while the read is owed
 // (awaitRead). store identifies the read in the log.

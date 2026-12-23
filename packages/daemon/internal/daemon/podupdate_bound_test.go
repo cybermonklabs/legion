@@ -1547,8 +1547,8 @@ func TestPodUpdateTellsTheControllerWhenABusyMachineHoldsTheRoundPastItsBound(t 
 	}
 
 	// The sweep a sweep interval later tells the controller. Its mark of the round told on the
-	// implementer's claim finds the machine deciding, so the mark is owed (markUpdateTold), and no
-	// later sweep tells the round again.
+	// implementer's claim finds the machine deciding and marks nothing (markUpdateTold); the
+	// machine is free by the next sweep, whose replacement tells nobody.
 	rig.clockAt(podUpdateBound.Add(orphanSweepInterval))
 	claims, err := snapshotClaims(rig.ctx, rig.st, rig.sup.project)
 	if err != nil {

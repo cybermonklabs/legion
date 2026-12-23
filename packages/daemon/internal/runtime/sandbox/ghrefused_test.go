@@ -7,10 +7,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -19,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // refusedProjectRepos is the repositories the project serves in the tests below: the repository
@@ -427,6 +432,100 @@ func TestANarrowedPodMissingItsReviewAppsOwnerOpensAnUpdateRound(t *testing.T) {
 			again, err := g.r.Spawn(g.ctx, nextGeneration(spec, 2))
 			if err != nil || again.Sandbox == nil || again.Sandbox.PodUID != loc.Sandbox.PodUID {
 				t.Errorf("the complete pod's next launch = %+v, %v; want the same pod %s", again.Sandbox, err, loc.Sandbox.PodUID)
+			}
+		})
+	}
+}
+
+// The pod-update walk's drift read of a narrowed pod (runtime.WithStoredReads) waits on no read of
+// a slot's Secret. The walk's first read answers runtime.ErrReadPending at once, and a second
+// walk's read, made while the tester's Secret read hangs, answers it too. The Secret read's answer
+// calls the walk back (landed), and the walk's read after that answers the tester's missing owner
+// as the synchronous read does. A Secret read that fails is an answer too: the walk's read then
+// answers that failure, not pending again.
+//
+// The negative controls: narrowedOwners reading the Secret whatever the reading (the flag ignored)
+// fails the hanging row on the walk's first read, which does not return; and a failed read whose
+// answer is not held fails the failing row, whose walk reads stay pending.
+func TestTheWalksDriftReadOfANarrowedPodWaitsOnNoSecretRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		hang bool
+	}{
+		{name: "a read that hangs", hang: true},
+		{name: "a read that fails"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, asymmetricOwnerRig(narrowedGitHubContract(t), planOfTheRigsIssue))
+			loc := g.spawn(workerSpec(t))
+			podName := loc.Sandbox.Name
+			tester := roleSecretName(podName, claim.RoleTester)
+			holdContract(t, g, g.r, podName, strconv.Itoa(narrowedGitHubContract(t)))
+			projectGhItems(t, g, g.r, podName, ghItemsFor("sjawhar"))
+			want := slotGhReasons(t, g, loc, claim.RoleTester)
+			if len(want) != 1 || !strings.Contains(want[0].Text, "acme") {
+				t.Fatalf("setup: the synchronous read of the tester's gh drift = %+v, want one reason naming its missing acme directory", want)
+			}
+
+			var reads atomic.Int32
+			release := make(chan struct{})
+			free := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(free)
+			g.kube.PrependReactor("get", "secrets", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+				if a.(k8stesting.GetAction).GetName() != tester {
+					return false, nil, nil
+				}
+				reads.Add(1)
+				if !tc.hang {
+					return true, nil, apierrors.NewInternalError(errors.New("etcdserver: request timed out"))
+				}
+				<-release
+				return false, nil, nil
+			})
+			landed := make(chan struct{}, 8)
+			reading := runtime.WithStoredReads(g.ctx, func() { landed <- struct{}{} })
+			walkRead := func() (runtime.DriftReasons, error) {
+				type answer struct {
+					reasons runtime.DriftReasons
+					err     error
+				}
+				done := make(chan answer, 1)
+				go func() {
+					reasons, err := g.r.PodDrift(reading, runtime.Known{Claim: loc.Claim, Locator: &loc})
+					done <- answer{reasons, err}
+				}()
+				got := testwait.Receive(t, "the walk's drift read of the narrowed pod to answer", done)
+				return got.reasons, got.err
+			}
+
+			if _, err := walkRead(); !errors.Is(err, runtime.ErrReadPending) {
+				t.Fatalf("the walk's first drift read answered %v, want runtime.ErrReadPending while the tester's Secret has not been read", err)
+			}
+			if tc.hang {
+				testwait.Eventually(t, "the tester's Secret read to start off the walk's path", func() bool { return reads.Load() == 1 })
+				if _, err := walkRead(); !errors.Is(err, runtime.ErrReadPending) {
+					t.Fatalf("the walk's second drift read answered %v while the tester's Secret read hangs, want runtime.ErrReadPending", err)
+				}
+				free()
+			}
+			testwait.Receive(t, "the tester's Secret read to call the walk back once it lands", landed)
+			got, err := walkRead()
+			if !tc.hang {
+				if err == nil || errors.Is(err, runtime.ErrReadPending) || !strings.Contains(err.Error(), "read the tester slot's Secret") {
+					t.Fatalf("the walk's drift read after the tester's Secret read failed answered %v, want that failure", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the walk's drift read after the tester's Secret read landed: %v", err)
+			}
+			named := slices.DeleteFunc(got, func(reason runtime.DriftReason) bool {
+				return !strings.Contains(reason.Text, roleVolume(claim.SlotVolumeGH, claim.RoleTester))
+			})
+			if !slices.Equal(named, want) {
+				t.Fatalf("the walk's drift read of the tester's slot = %+v, want the synchronous read's %+v", named, want)
 			}
 		})
 	}

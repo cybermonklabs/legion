@@ -124,6 +124,13 @@ type fleetRig struct {
 
 func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 	t.Helper()
+	return newFleetRigOver(t, nil, issues...)
+}
+
+// newFleetRigOver is newFleetRig whose machines write and read their claims through wrap's store,
+// where wrap is not nil: a test holds or fails a machine's own claim writes there.
+func newFleetRigOver(t *testing.T, wrap func(supervise.Store) supervise.Store, issues ...fleetIssue) *fleetRig {
+	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	dsn := pool.Config().ConnString()
@@ -169,7 +176,7 @@ func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 	conns := fake.NewConns()
 	sup := newSupervisor(ctx, st, podUpdateProject, "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
-		Runtime: rt, Conns: conns, Store: st, Specs: outboxSpecs{}, Clock: clock, Log: quietLogger(),
+		Runtime: rt, Conns: conns, Store: machineStore(st, wrap), Specs: outboxSpecs{}, Clock: clock, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
@@ -213,6 +220,14 @@ func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 		Dispatch: rig.handoffs,
 	}).Handler
 	return rig
+}
+
+// machineStore is st, or wrap's store over it where wrap is not nil (newFleetRigOver).
+func machineStore(st supervise.Store, wrap func(supervise.Store) supervise.Store) supervise.Store {
+	if wrap == nil {
+		return st
+	}
+	return wrap(st)
 }
 
 // drifts scripts the runtime to answer reasons for every claim of issue, which is what one

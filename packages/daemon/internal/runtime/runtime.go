@@ -497,6 +497,12 @@ type ActRead func(ctx context.Context, act RecordedAct) (ActState, error)
 // not come before the roles are relaunched into the pod that replaced this one.
 var ErrPodGone = errors.New("the pod the locator records is not there")
 
+// ErrReadPending answers a reading that waits on no read of the API server (WithStoredReads)
+// where the runtime holds no answer yet: it has started that read off the caller's path, and a
+// later reading takes its answer. It says nothing of the pod: no reason, no gone pod and no failed
+// read.
+var ErrReadPending = errors.New("the runtime holds no answer yet, and reads it off the caller's path")
+
 // IssuePodReader reads which pod an issue's Sandbox holds now, asked by the issue alone: the uid
 // of that pod, "" where the runtime holds no Sandbox of the issue or the Sandbox holds no pod, and
 // read false where the runtime cannot say at all. It exists beside PodDrift because it needs no
@@ -1047,6 +1053,27 @@ func WorkspaceReadBudget(ctx context.Context, defaultBudget time.Duration) time.
 		return max(budget, defaultBudget)
 	}
 	return defaultBudget
+}
+
+type storedReadsKey struct{}
+
+// WithStoredReads marks ctx as a reading that waits on no read of the cluster's API server: the
+// pod-update walk's, which decides every issue after the one it reads. A runtime answers such a
+// reading from what it holds, starts a read it lacks off the caller's path, and answers
+// ErrReadPending until that read has landed. landed, where it is not nil, is called once such a
+// read lands that answers what was pending, so the caller can read again then.
+func WithStoredReads(ctx context.Context, landed func()) context.Context {
+	if landed == nil {
+		landed = func() {}
+	}
+	return context.WithValue(ctx, storedReadsKey{}, landed)
+}
+
+// StoredReads is whether ctx is a reading WithStoredReads marked, and the call it asks for once a
+// pending read lands.
+func StoredReads(ctx context.Context) (landed func(), stored bool) {
+	landed, stored = ctx.Value(storedReadsKey{}).(func())
+	return landed, stored
 }
 
 // WorkspaceWorkReader asks one live claim's process whether the issue workspace every claim of the

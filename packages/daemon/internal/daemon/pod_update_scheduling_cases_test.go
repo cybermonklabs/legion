@@ -153,7 +153,7 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 	var pc, qc map[string]any
 	var pDeadline, qDeadline time.Time
 	end := heldAt.Add(schedulingOrphanHold + 4*time.Minute)
-	for time.Now().Before(end) {
+	r.until(end, func() bool {
 		now := time.Now().UTC()
 		if !pResumed {
 			r.action(r.token(p, c), "resume")
@@ -277,11 +277,8 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 			orphan.letGo()
 			orphanReleased = true
 		}
-		if qDecisionChecked && pReleased && orphanReleased && r.completed(pRow) && r.completed(qRow) {
-			break
-		}
-		time.Sleep(time.Second)
-	}
+		return qDecisionChecked && pReleased && orphanReleased && r.completed(pRow) && r.completed(qRow)
+	})
 	pCall.letGo()
 	orphan.letGo()
 	if !pEligible {
@@ -416,7 +413,7 @@ func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 	var cRow map[string]any
 	var cDeadline time.Time
 	cAskChecked, cLateChecked, qDecisionChecked, qLateChecked, cEnded := false, false, false, false, false
-	for end := held.Add(2 * time.Minute); time.Now().Before(end); time.Sleep(time.Second) {
+	r.until(held.Add(2*time.Minute), func() bool {
 		now := time.Now().UTC()
 		if cRow == nil {
 			if x := r.stored(cToken); supervise.SaidReady(x.State) && x.Locator != nil && x.UpdateRound == qr && x.LastReady.After(holdStart) {
@@ -471,7 +468,8 @@ func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 					qb.Add(schedulingLimit).Format(time.RFC3339Nano), schedulingSeen(at, ok)))
 			qLateChecked = true
 		}
-	}
+		return false
+	})
 	if cRow == nil {
 		r.fail("slowrecovery-C-eligible", "C never became ready and round-bearing after the act reads began to wait")
 	}

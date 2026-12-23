@@ -6,29 +6,35 @@ body: |-
   replacements and the finish of replacement records a call or a daemon left standing run on
   supervised per-issue goroutines, so a slow API server delays no other issue; while an issue's
   records are being finished the walk decides nothing of it, and the controller's request opens no
-  round over it: `issues/pod-update` waits for that finish or replacement without holding the
-  walk's turn, within its 30-second bound, and past it answers 503 POD_UPDATE_BUSY as before.
-  Only the record of an issue's open round, while it stands,
-  holds that round; a launch's record, a record of a round that is over, and a record the walk
-  ends itself keep no round from opening or being decided at its bound. A finish after which no
-  record it left standing holds its issue has the scheduler walk again at once, so a round whose
-  failed call took nothing is retried, and told to the controller past its bound, without waiting
-  a sweep; that walk hands no issue's records on, so a record whose act keeps reading uncertain is
-  read again once a walk interval and two such issues do not keep the scheduler walking. A new
-  ask of a round found open at the boot, made before a walk has read its pod's drift, by the
-  ask-only pass or while a standing record holds the issue, promises no keep and tells the role to
-  push as if the pod goes, since that reading can still mark the drift as one that breaks the pod.
-  A walk that tells the controller of a round held past its bound waits for no claim's machine
-  busy in a decision, such as a relaunch: the round counts as told, no second notice is queued,
-  and a later walk writes the told mark. Where a round is open and no record of its pod needs a
-  read, the walk decides the issue before it hands the records of other targets on, and before
-  the decision a finish reads each act of the round's pod records once and at most one record of
-  another target. Active operations keep their durable records protected from recovery through
-  completion and round-end posts. Existing holds, pause clocks, opening limits and runtime
-  last-word checks remain in force. While a project release holds the project, the scheduler
-  asks, opens, decides and replaces nothing, and the release waits for a pass in flight and for
-  each replacement and finish it started before it records anything; a controller request that
-  meets the release's mark while it waits answers 409 PROJECT_RELEASED, as the route does.
+  round over it. `issues/pod-update` waits for that finish or replacement without holding the
+  walk's turn, and its reads under the turn of a project's pause's holds and of the pod's
+  repository share one 30-second bound with its waits: past it the request answers 503
+  POD_UPDATE_BUSY and has opened no round (daemon API entry pod-update-busy-past-bound). Only the
+  record of an issue's open round, while it stands, holds that round; a launch's record, a record
+  of a round that is over, and a record the walk ends itself keep no round from opening or being
+  decided at its bound. A finish after which no record it left standing holds its issue has the
+  scheduler walk again at once, so a round whose failed call took nothing is retried, and told to
+  the controller past its bound, without waiting a sweep; that walk hands no issue's records on,
+  so a record whose act keeps reading uncertain is read again once a walk interval and two such
+  issues do not keep the scheduler walking. A new ask of a round found open at the boot, made
+  before a walk has read its pod's drift, by the ask-only pass or while a standing record holds
+  the issue, promises no keep and tells the role to push as if the pod goes, since that reading
+  can still mark the drift as one that breaks the pod. A walk that tells the controller of a round
+  held past its bound waits for no claim's machine that is busy in a decision, such as a
+  relaunch, or whose claim writes are held back or owed: that claim takes no told mark, and the
+  round is told again at each walk while no claim of it carries one; a told mark the store
+  refuses is read back and rebuilt on the claim's own machine, not on the walk. The walk reads no
+  Secret of a narrowed-GitHub pod itself: the runtime reads each slot's owners off the walk, the
+  walk takes the last answer, and a pod with no answer yet decides nothing, opens or ends no round
+  and tells nobody until its first answer asks for a walk. Where a round is open and no record of
+  its pod needs a read, the walk decides the issue before it hands the records of other targets
+  on, and before the decision a finish reads each act of the round's pod records once and at most
+  one record of another target. Active operations keep their durable records protected from
+  recovery through completion and round-end posts. Existing holds, pause clocks, opening limits
+  and runtime last-word checks remain in force. While a project release holds the project, the
+  scheduler asks, opens, decides and replaces nothing, and the release waits for a pass in flight
+  and for each replacement and finish it started before it records anything; a controller request
+  that meets the release's mark while it waits answers 409 PROJECT_RELEASED, as the route does.
   Structured enqueue, decision, completed-pass step, replacement-operation and standing-records
   finish logs distinguish the two-minute enqueue and effective-bound decision deadlines from later
   replacement completion; a replacement that ends in a keep logs its duration too.

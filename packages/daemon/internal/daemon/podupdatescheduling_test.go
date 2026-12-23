@@ -12,6 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -377,112 +380,403 @@ func TestPodUpdateSchedulerDoesNotWaitForAnotherRoundsStandingRecord(t *testing.
 	}
 }
 
-// unreadPodRuntime fails every read of the drift of one claim's pod, as an API server that does not
-// answer for that pod fails it.
-type unreadPodRuntime struct {
-	*fake.Runtime
-	unread claim.Token
+// seamStore is the machines' store with the claim writes and reads of one claim failed or changed,
+// as a database that loses its connection, refuses a row, or answers a read of the row with another
+// process than memory holds does. Until token is set it changes nothing.
+type seamStore struct {
+	supervise.Store
+	mu    sync.Mutex
+	token claim.Token
+	// putErr fails each PutClaim of token while it is set, and only the next one where putOnce.
+	putErr  error
+	putOnce bool
+	// otherProcess answers token's next ReadClaim with the row's process under another
+	// incarnation, once.
+	otherProcess bool
+	reads        int
 }
 
-func (r *unreadPodRuntime) PodDrift(ctx context.Context, k runtime.Known) (runtime.DriftReasons, error) {
-	if k.Claim == r.unread {
+func (s *seamStore) PutClaim(ctx context.Context, c supervise.Claim) error {
+	s.mu.Lock()
+	var err error
+	if c.Token == s.token {
+		err = s.putErr
+		if s.putOnce {
+			s.putErr = nil
+		}
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return s.Store.PutClaim(ctx, c)
+}
+
+func (s *seamStore) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	row, found, err := s.Store.ReadClaim(ctx, token)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if token != s.token {
+		return row, found, err
+	}
+	s.reads++
+	if s.otherProcess && found && row.Locator != nil && row.Locator.Sandbox != nil {
+		s.otherProcess = false
+		other, sandbox := *row.Locator, *row.Locator.Sandbox
+		sandbox.Generation++
+		other.Sandbox, other.Incarnation = &sandbox, runtime.SandboxIncarnation(sandbox.PodUID, sandbox.Generation)
+		row.Locator = &other
+	}
+	return row, found, err
+}
+
+func (s *seamStore) set(update func(*seamStore)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	update(s)
+}
+
+func (s *seamStore) readCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reads
+}
+
+// seamRuntime is the rig's runtime with the reads one seam holds. Every drift read of unread's
+// pod fails, as an API server that does not answer for that pod fails it. pending's drift read
+// stands in for a narrowed pod's read of its slots' Secrets: under runtime.StoredReads it answers
+// runtime.ErrReadPending until answer, and outside them it waits for release. The read of
+// repoHeld's pod's repository outside stored reads, a controller request's, waits for its context
+// or release.
+type seamRuntime struct {
+	*fake.Runtime
+	unread, pending, repoHeld claim.Token
+	release, entered          chan struct{}
+	enter                     sync.Once
+	mu                        sync.Mutex
+	answered                  bool
+	landed                    func()
+}
+
+func (r *seamRuntime) PodDrift(ctx context.Context, k runtime.Known) (runtime.DriftReasons, error) {
+	switch k.Claim {
+	case r.unread:
 		return nil, errors.New("the API server did not answer the read of the pod")
+	case r.pending:
+		landed, stored := runtime.StoredReads(ctx)
+		if !stored {
+			select {
+			case <-r.release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			break
+		}
+		r.mu.Lock()
+		answered := r.answered
+		if !answered && r.landed == nil {
+			r.landed = landed
+		}
+		r.mu.Unlock()
+		if !answered {
+			return nil, runtime.ErrReadPending
+		}
 	}
 	return r.Runtime.PodDrift(ctx, k)
 }
 
-// A round the walk tells the controller of, whose one claim's machine is busy in a decision, holds
-// no other issue's decision and no later ask. The told mark takes the machine's lock without
-// waiting (supervise's Machine.PodUpdateTold), and a mark no machine took is owed rather than told
-// again (markUpdateTold). Here no read of A's pod is answered, so the walk past A's bound tells the
-// controller of A's round while A's architect's machine is held in a decision. The rig's clock
-// stands one minute past both rounds' bounds, so the same walk decides B's round within its two
-// minutes, and opens C's round, which the next ask pass asks. Another walk while the machine is
-// held tells nothing more; once it is free, a walk writes the mark, and still nothing more is told.
+func (r *seamRuntime) PodRepository(ctx context.Context, k runtime.Known) (string, error) {
+	if _, stored := runtime.StoredReads(ctx); k.Claim == r.repoHeld && !stored {
+		r.enter.Do(func() { close(r.entered) })
+		select {
+		case <-r.release:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	return r.Runtime.PodRepository(ctx, k)
+}
+
+// answer lands pending's read: later stored reads answer its drift, and the reading that found it
+// pending is called back (landed), as the sandbox runtime calls it once a slot's first read lands.
+func (r *seamRuntime) answer() {
+	r.mu.Lock()
+	r.answered = true
+	landed := r.landed
+	r.mu.Unlock()
+	if landed != nil {
+		landed()
+	}
+}
+
+// seamCase is one row's rig: issues A, B and C, an architect each, A's or C's holding the seam.
+type seamCase struct {
+	t       *testing.T
+	rig     *fleetRig
+	store   *seamStore
+	rt      *seamRuntime
+	a, c    claim.Token
+	rewalk  chan struct{}
+	request chan error
+	reread  chan struct{}
+}
+
+// updateStalledOf is the issue of every update-stalled notice the walks queued, oldest first.
+func (sc *seamCase) updateStalledOf() []string {
+	sc.t.Helper()
+	var issues []string
+	for _, row := range sc.rig.rows(record.OutboxKindControllerNotice) {
+		var notice record.ControllerNotice
+		if err := json.Unmarshal(row.Payload, &notice); err != nil {
+			sc.t.Fatalf("decode controller notice %d: %v", row.ID, err)
+		}
+		if notice.Kind == record.UpdateStalledNotice {
+			issues = append(issues, row.Issue)
+		}
+	}
+	return issues
+}
+
+// toldMarkLands walks until A's architect carries the told mark: each walk past A's bound tells
+// A's round again while no claim of it carries one.
+func (sc *seamCase) toldMarkLands(what string) {
+	sc.t.Helper()
+	testwait.Eventually(sc.t, what, func() bool {
+		sc.rig.tick()
+		return sc.rig.claimOf(fleetIssueA, claim.RoleArchitect).UpdateToldAt != nil
+	})
+}
+
+// The pod-update scheduler waits on no seam of another component's work or lock. While a row holds
+// its seam, issue B's round, a minute past its bound, is decided at the walk (R2), and issue C's
+// round, which that walk opens, is asked at the next ask-only pass (R1). The row then releases its
+// seam and requires what the seam owes to be made on its owner's path. In the rows lock, owedwrite
+// and refusedmark, no read of A's pod is answered, so the walk tells the controller of A's round and
+// tries the told mark on A's architect:
 //
-// The negative control is the mark taking the machine's lock with a wait (markRound's
-// m.mu.Lock()): the walk then waits at A's mark, and B's round is not decided while A's machine is
-// held.
-func TestPodUpdateABusyMachineOfARoundTheWalkTellsHoldsNoOtherIssue(t *testing.T) {
+//   - lock: the architect's machine is held in a decision, and the mark takes its lock without
+//     waiting (supervise's Machine.PodUpdateTold). A walk after release writes the mark.
+//   - owedwrite: the architect's claim write is owed, and its owed report would wait on the
+//     workflow, held here, so the mark settles no owed write. After release, the architect's next
+//     decision lands the owed write, and a walk then writes the mark.
+//   - refusedmark: the store refuses the mark's write, and the read of the claim's row that the
+//     refusal owes answers another process, whose stop the runtime holds: the read and the stop are
+//     the machine's own (supervise's deferRefusal), made at its reread timer. A walk after release
+//     writes the mark.
+//   - pendingsecret: A's drift read waits on a read off the walk (runtime.ErrReadPending), so A's
+//     round is decided nothing, told nothing and stays open. The read's answer asks for a walk
+//     (runtime.WithStoredReads' landed), which replaces A's pod.
+//   - request: a controller request for C holds the walk's turn inside its read of C's pod's
+//     repository, and gives the turn back at its bound (decideRequestedPodUpdate's waits) with a
+//     busy answer and no round opened, so the walk runs.
+//
+// The negative controls take the bound away, one row each: markRound waiting for the lock (lock),
+// markRound without its owed-write check (owedwrite), the refusal settled at the mark's own unlock
+// (refusedmark), the walk read without runtime.WithStoredReads (pendingsecret), and the request
+// deciding under its own context (request). Each fails its row on B's decision. Two more take away
+// what a seam owes: deferRefusal arming no reread timer fails refusedmark on A's machine reading its
+// claim, and a walk whose landed asks for no walk fails pendingsecret on that walk.
+func TestThePodUpdateSchedulerWaitsOnNoSeam(t *testing.T) {
 	t.Parallel()
 	const fleetIssueC = "LEGION-421"
-	rig := newFleetRig(t, limitIssue(1, fleetIssueA), limitIssue(2, fleetIssueB), limitIssue(3, fleetIssueC))
-	rig.drifts(fleetIssueA, limitDrift)
-	rig.drifts(fleetIssueB, limitDrift)
-	rig.tick()
-	rig.awaitRounds("the first walk", fleetIssueA, fleetIssueB)
-	toldOf := func() []string {
-		var issues []string
-		for _, row := range rig.rows(record.OutboxKindControllerNotice) {
-			var notice record.ControllerNotice
-			if err := json.Unmarshal(row.Payload, &notice); err != nil {
-				t.Fatalf("decode controller notice %d: %v", row.ID, err)
+	for _, row := range []struct {
+		name string
+		// seam holds the row's seam and answers its release.
+		seam func(sc *seamCase) func()
+		// tells is whether the walk past the bounds tells the controller of A's round.
+		tells bool
+		// held checks what the row requires while its seam still holds.
+		held func(sc *seamCase)
+		// after checks what the seam owes once released.
+		after func(sc *seamCase)
+	}{
+		{
+			name:  "lock",
+			tells: true,
+			seam: func(sc *seamCase) func() {
+				sc.rt.unread = sc.a
+				return sc.rig.holdInDecision(fleetIssueA, claim.RoleArchitect)
+			},
+			after: func(sc *seamCase) { sc.toldMarkLands("a walk with A's machine free to write the told mark") },
+		},
+		{
+			name:  "owedwrite",
+			tells: true,
+			seam: func(sc *seamCase) func() {
+				sc.rt.unread = sc.a
+				sc.store.set(func(s *seamStore) {
+					s.token, s.putOnce = sc.a, true
+					s.putErr = &pgconn.PgError{Code: "08006", Message: "server closed the connection unexpectedly", Severity: "FATAL"}
+				})
+				m := sc.rig.machineOf(fleetIssueA, claim.RoleArchitect)
+				if err := m.Handle(sc.rig.ctx, supervise.StreamTurnStart{Claim: sc.a}); err == nil {
+					sc.t.Fatal("setup: the turn start whose claim write failed returned no error")
+				}
+				hold := make(chan struct{})
+				m.OnDurableState(func(supervise.Claim, supervise.ClaimState) { <-hold })
+				return sync.OnceFunc(func() { close(hold) })
+			},
+			after: func(sc *seamCase) {
+				sc.rig.handle(fleetIssueA, claim.RoleArchitect, supervise.StreamTurnEnd{Claim: sc.a})
+				sc.toldMarkLands("a walk after A's owed write landed to write the told mark")
+			},
+		},
+		{
+			name:  "refusedmark",
+			tells: true,
+			seam: func(sc *seamCase) func() {
+				sc.rt.unread = sc.a
+				sc.store.set(func(s *seamStore) {
+					s.token, s.otherProcess = sc.a, true
+					s.putErr = &pgconn.PgError{Code: "23514", Message: `new row for relation "claims" violates check constraint "claims_state_check"`,
+						Severity: "ERROR", ConstraintName: "claims_state_check"}
+				})
+				hold, a := make(chan struct{}), sc.a
+				sc.rig.rt.HoldSuspend(func(loc runtime.Locator) {
+					if loc.Claim == a {
+						<-hold
+					}
+				})
+				return sync.OnceFunc(func() {
+					sc.store.set(func(s *seamStore) { s.putErr = nil })
+					close(hold)
+				})
+			},
+			held: func(sc *seamCase) {
+				go func() {
+					defer close(sc.reread)
+					sc.rig.clock.fireKind(supervise.TimerReread)
+				}()
+				testwait.Eventually(sc.t, "A's machine to read its claim again at its reread timer after the refused mark", func() bool {
+					return sc.store.readCount() > 0
+				})
+			},
+			after: func(sc *seamCase) {
+				testwait.Receive(sc.t, "A's machine to end its rebuild once the runtime stopped the process its row does not record", sc.reread)
+				// A read after a refused write holds the claim's writes back for one probe interval
+				// (supervise's writesWaitUntil), which a walk's mark meets as busy.
+				sc.rig.clock.advance(time.Second)
+				sc.toldMarkLands("a walk after A's machine rebuilt over its row to write the told mark")
+			},
+		},
+		{
+			name: "pendingsecret",
+			seam: func(sc *seamCase) func() {
+				sc.rt.pending = sc.a
+				return sync.OnceFunc(func() {
+					close(sc.rt.release)
+					sc.rt.answer()
+				})
+			},
+			held: func(sc *seamCase) {
+				if c := sc.rig.claimOf(fleetIssueA, claim.RoleArchitect); c.UpdateRound == "" {
+					sc.t.Fatal("A's architect records no round while its pod's drift read is pending, want its round open: a read in flight decides nothing")
+				}
+			},
+			after: func(sc *seamCase) {
+				testwait.Receive(sc.t, "the read that landed to ask for a walk", sc.rewalk)
+				claims, err := sc.rig.sup.EveryClaimOfProject(sc.rig.ctx)
+				if err != nil {
+					sc.t.Fatalf("read the claims for the walk the landed read asked for: %v", err)
+				}
+				sc.rig.s.walkAndStart(sc.rig.ctx, claims, sc.rewalk, func(op func()) { op() }, false)
+				if calls := sc.rig.replacementsOf(sc.rig.pods[fleetIssueA]); len(calls) != 1 {
+					sc.t.Fatalf("the walk the landed read asked for replaced A's pod %d times, want once: A's round is past its bound", len(calls))
+				}
+			},
+		},
+		{
+			name:  "request",
+			tells: true,
+			seam: func(sc *seamCase) func() {
+				sc.rt.unread, sc.rt.repoHeld = sc.a, sc.c
+				sc.rig.s.podRoundRecordBound = 2 * time.Second
+				go func() {
+					_, _, err := sc.rig.s.postRequestedPodUpdate(pg.Worker(context.Background(), pg.ClassSupervise), fleetIssueC)
+					sc.request <- err
+				}()
+				testwait.Receive(sc.t, "the request for C to hold the walk's turn in its read of C's pod's repository", sc.rt.entered)
+				return sync.OnceFunc(func() { close(sc.rt.release) })
+			},
+			held: func(sc *seamCase) {
+				err := testwait.Receive(sc.t, "the request for C to answer", sc.request)
+				var refused *api.PodUpdateRefused
+				if !errors.As(err, &refused) || refused.Refusal != api.PodUpdateBusy {
+					sc.t.Fatalf("the request whose read outlasted its bound answered %v, want POD_UPDATE_BUSY", err)
+				}
+				if c := sc.rig.claimOf(fleetIssueC, claim.RoleArchitect); c.UpdateReasons == requestedPodUpdateReasons {
+					sc.t.Fatalf("C's architect records the round the busy request asked for, %q, want the drift's round alone: a busy answer opens nothing", c.UpdateRound)
+				}
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			store := &seamStore{}
+			rig := newFleetRigOver(t, func(st supervise.Store) supervise.Store {
+				store.Store = st
+				return store
+			}, limitIssue(1, fleetIssueA), limitIssue(2, fleetIssueB), limitIssue(3, fleetIssueC))
+			sc := &seamCase{t: t, rig: rig, store: store, a: rig.token(fleetIssueA, claim.RoleArchitect), c: rig.token(fleetIssueC, claim.RoleArchitect),
+				rewalk: make(chan struct{}, 1), request: make(chan error, 1), reread: make(chan struct{})}
+			rig.drifts(fleetIssueA, limitDrift)
+			rig.drifts(fleetIssueB, limitDrift)
+			rig.tick()
+			rig.awaitRounds("the first walk", fleetIssueA, fleetIssueB)
+			sc.rt = &seamRuntime{Runtime: rig.rt, release: make(chan struct{}), entered: make(chan struct{})}
+			rig.s.runtime = sc.rt
+			rig.drifts(fleetIssueC, limitDrift)
+			rig.clock.advance(podUpdateGrace + time.Minute)
+			claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
+			if err != nil {
+				t.Fatalf("read the claims for the walk: %v", err)
 			}
-			if notice.Kind == record.UpdateStalledNotice {
-				issues = append(issues, row.Issue)
+
+			// Cleanups run last first, so the wait for the walk is registered before the release a
+			// failed row's walk may still wait on.
+			walked, started := make(chan struct{}), false
+			t.Cleanup(func() {
+				if started {
+					<-walked
+				}
+			})
+			release := row.seam(sc)
+			t.Cleanup(release)
+			started = true
+			go func() {
+				defer close(walked)
+				rig.s.walkAndStart(pg.Worker(context.Background(), pg.ClassSupervise), claims, sc.rewalk, func(op func()) { op() }, true)
+			}()
+			testwait.Eventually(t, "B's round to be decided at its bound while the seam holds", func() bool {
+				return len(rig.replacementsOf(rig.pods[fleetIssueB])) == 1
+			})
+			testwait.Receive(t, "the walk past the bounds to end while the seam holds", walked)
+
+			rig.awaitRound(fleetIssueC, claim.RoleArchitect)
+			claims, err = rig.sup.EveryClaimOfProject(rig.ctx)
+			if err != nil {
+				t.Fatalf("read the claims for the ask pass: %v", err)
 			}
-		}
-		return issues
-	}
-	wantToldOnce := func(when string) {
-		t.Helper()
-		if told := toldOf(); !slices.Equal(told, []string{fleetIssueA}) {
-			t.Fatalf("%s the controller was told of the rounds of %v, want %s's alone, once", when, told, fleetIssueA)
-		}
-	}
+			rig.s.settlePodUpdateAsks(rig.ctx, claims)
+			if asks := rig.askRowsOf(fleetIssueC, claim.RoleArchitect); len(asks) != 1 {
+				t.Fatalf("the ask pass while the seam holds asked C's architect %d times, want once", len(asks))
+			}
+			switch told := sc.updateStalledOf(); {
+			case row.tells && !slices.Equal(told, []string{fleetIssueA}):
+				t.Fatalf("the walk past the bounds told the controller of the rounds of %v, want A's once", told)
+			case !row.tells && len(told) != 0:
+				t.Fatalf("the walk past the bounds told the controller of the rounds of %v, want none: a read in flight tells nobody", told)
+			}
+			if row.held != nil {
+				row.held(sc)
+			}
 
-	held := rig.token(fleetIssueA, claim.RoleArchitect)
-	rig.s.runtime = &unreadPodRuntime{Runtime: rig.rt, unread: held}
-	rig.drifts(fleetIssueC, limitDrift)
-	rig.clock.advance(podUpdateGrace + time.Minute)
-	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
-	if err != nil {
-		t.Fatalf("read the claims for the walk: %v", err)
+			release()
+			if row.after != nil {
+				row.after(sc)
+			}
+		})
 	}
-	walked, started := make(chan struct{}), false
-	t.Cleanup(func() {
-		if started {
-			<-walked
-		}
-	})
-	release := rig.holdInDecision(fleetIssueA, claim.RoleArchitect)
-	started = true
-	go func() {
-		defer close(walked)
-		rig.s.walkAndStart(pg.Worker(context.Background(), pg.ClassSupervise), claims, make(chan struct{}, 1), func(op func()) { op() }, true)
-	}()
-	testwait.Eventually(t, "B's round to be decided at its bound while A's machine is held", func() bool {
-		return len(rig.replacementsOf(rig.pods[fleetIssueB])) == 1
-	})
-	testwait.Receive(t, "the walk to end while A's machine is held", walked)
-	wantToldOnce("after the walk past the bounds,")
-
-	rig.awaitRound(fleetIssueC, claim.RoleArchitect)
-	if asks := rig.askRowsOf(fleetIssueC, claim.RoleArchitect); len(asks) != 0 {
-		t.Fatalf("C's architect has the asks %v before any pass read its round, want none", asks)
-	}
-	claims, err = rig.sup.EveryClaimOfProject(rig.ctx)
-	if err != nil {
-		t.Fatalf("read the claims for the ask pass: %v", err)
-	}
-	rig.s.settlePodUpdateAsks(rig.ctx, claims)
-	if asks := rig.askRowsOf(fleetIssueC, claim.RoleArchitect); len(asks) != 1 {
-		t.Fatalf("the ask pass while A's machine is held asked C's architect %d times, want once", len(asks))
-	}
-
-	rig.tick()
-	wantToldOnce("after another walk while A's machine is held,")
-	if c := rig.machineOf(fleetIssueA, claim.RoleArchitect).View().Claim; c.UpdateToldAt != nil {
-		t.Fatalf("A's architect records its round told at %v while its machine is held, want no mark yet", c.UpdateToldAt)
-	}
-
-	release()
-	rig.tick()
-	if c := rig.claimOf(fleetIssueA, claim.RoleArchitect); c.UpdateToldAt == nil {
-		t.Fatal("A's architect records no told mark after a walk with its machine free, want the mark the notice owed")
-	}
-	rig.tick()
-	wantToldOnce("after two walks with A's machine free,")
 }
 
 // sideBySideReads holds a connection of the store's pool, under the context the scheduler gave the

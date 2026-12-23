@@ -158,12 +158,13 @@ func (s *supervision) requestPodUpdate(ctx context.Context, issue string) (api.P
 // postRequestedPodUpdate is requestPodUpdate's decision, made holding the walk's turn
 // (podUpdateWalk), and the post of the round it decides on. Where the decision finds an operation
 // in flight on the issue's pod (podOperationInFlight), it gives the turn back, waits for that
-// operation's end, and decides again under the turn. It waits for the turn and for those ends
-// while ctx lives and at most roundRecordBound, all told, and where neither lets it decide refuses
-// the request as busy (api.PodUpdateBusy), naming what it waited for and which ended the wait. It
-// answers the round and the claims whose machines record the round once the post lands
-// (noticeClaims), whose record of it the answer then waits for; none where the claims record the
-// round already.
+// operation's end, and decides again under the turn. It waits for the turn, for those ends and for
+// the decision's own waits on other components (decideRequestedPodUpdate) while ctx lives and at
+// most roundRecordBound, all told, and where those do not let it decide refuses the request as busy
+// (api.PodUpdateBusy), naming what it waited for and which ended the wait: so the request holds the
+// walk's turn at most for that bound, and a busy answer opened no round. It answers the round and
+// the claims whose machines record the round once the post lands (noticeClaims), whose record of it
+// the answer then waits for; none where the claims record the round already.
 func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) (api.PodUpdateResponse, []claim.Token, error) {
 	turn := s.podUpdateWalkTurn()
 	bound := s.roundRecordBound()
@@ -178,8 +179,12 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 		}
 		answer, asked, err := func() (api.PodUpdateResponse, []claim.Token, error) {
 			defer func() { <-turn }()
-			return s.decideRequestedPodUpdate(ctx, issue)
+			return s.decideRequestedPodUpdate(ctx, waiting, issue)
 		}()
+		if err != nil && waiting.Err() != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			return s.refuseBusyPodUpdate(ctx, issue, bound,
+				"a read the decision of the request for %[2]s makes under the walk's turn, of the pod's repository or of a project's pause's holds, did not answer until %[1]s: the request holds the turn while it lives and at most %[3]s, all told, and gave it back. Nothing was opened; ask again in %[4]s")
+		}
 		var inFlight podOperationInFlight
 		if !errors.As(err, &inFlight) {
 			return answer, asked, err
@@ -222,8 +227,12 @@ func (s *supervision) refuseBusyPodUpdate(ctx context.Context, issue string, bou
 }
 
 // decideRequestedPodUpdate is postRequestedPodUpdate's decision on issue, made holding the walk's
-// turn: an answer of requestPodUpdate's list, or podOperationInFlight where the request waits.
-func (s *supervision) decideRequestedPodUpdate(ctx context.Context, issue string) (api.PodUpdateResponse, []claim.Token, error) {
+// turn: an answer of requestPodUpdate's list, or podOperationInFlight where the request waits. Its
+// reads of a project's pause's holds and of the pod's repository run under waits, the request's
+// bound, so the request gives the turn back when either outlasts it. Once it decides to open, the
+// open, its posts and its writes run under no cancel of ctx, so a bound or a request that ends
+// there leaves no round half applied: a round is posted and charged, or nothing is.
+func (s *supervision) decideRequestedPodUpdate(ctx, waits context.Context, issue string) (api.PodUpdateResponse, []claim.Token, error) {
 	// The route refuses the request while the project release holds the project, but the release
 	// can set its mark after that read: while this request waited for the turn, or for an
 	// operation's end. Read under the turn, the mark either refuses it here, or the release waits
@@ -257,7 +266,7 @@ func (s *supervision) decideRequestedPodUpdate(ctx context.Context, issue string
 	if open != "" && (split || pod == "" || open == supervise.PodRound(pod)) {
 		return api.PodUpdateResponse{Round: open, Reasons: s.roundTerms(group, open)}, nil, nil
 	}
-	holds, err := s.podPauseHolds(ctx, issue, group, now)
+	holds, err := s.podPauseHolds(waits, issue, group, now)
 	if err != nil {
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read whether a project's pause holds the pod of %s: %w", issue, err)
 	}
@@ -294,12 +303,12 @@ func (s *supervision) decideRequestedPodUpdate(ctx context.Context, issue string
 	for i, c := range asked {
 		tokens[i] = c.Token
 	}
-	built, err := s.podBuiltFrom(ctx, issue, group)
+	built, err := s.podBuiltFrom(waits, issue, group)
 	if err != nil {
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read the repository the pod of %s was built from: %w", issue, err)
 	}
 	clock := s.roundClockAt(now, holds[issue])
-	step := s.openPodUpdateUnderLimits(ctx, &sweep, issue, told, pod, requestedPodUpdateReasons, built, clock)
+	step := s.openPodUpdateUnderLimits(context.WithoutCancel(ctx), &sweep, issue, told, pod, requestedPodUpdateReasons, built, clock)
 	if step.pauseHeld {
 		return refusePodUpdate(api.PodUpdatePauseHeld,
 			"a project's pause holds pod %s of %s, which a claim of the issue records, and the hold is still needed: a pause began after the request read the project as running, or more than a launch that waits for this pod's round still needs the pod, such as a claim with a process in it. Nothing was opened. Ask again at a later wake: the hold ends once a role of the pod is ready, and a round over a held pod that nothing needs, or only such launches, replaces it only after the launcher reads every visible jj commit and every Git ref outside jj's own on its disk and finds nothing that origin lacks", pod, issue)

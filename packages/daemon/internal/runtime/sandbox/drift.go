@@ -3,14 +3,18 @@ package sandbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
+	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
@@ -488,10 +492,12 @@ func (r *Runtime) IssuePodDrift(ctx context.Context, issue, podUID string, roles
 // claim or an issue, in an error.
 //
 // A pod made under the narrowed-github-credentials window (Contracts.NarrowedGitHub) is also read
-// for each role's own App's owners (narrowedGhOwners), which reads the slot's Secret, the stored
+// for each role's own App's owners (narrowedOwners), which reads the slot's Secret, the stored
 // claims of the pod's issue once, and a plan where the role is one; a slot that lacks one of them
 // gives that kind, which breaks, in place of the owner kind its facets read. Every other pod costs
-// no read beyond the stored objects, as before.
+// no read beyond the stored objects, as before. A reading that waits on no read of the API server
+// (runtime.StoredReads) reads every slot's last answer, and where a slot has none yet it is
+// runtime.ErrReadPending once each slot's read has been started.
 func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.Role, of string) (runtime.DriftReasons, error) {
 	u, err := r.storedObject(name)
 	if err != nil {
@@ -550,26 +556,19 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 	}
 	contract := templateContract(annotations)
 	narrowed := r.contracts.NarrowedGitHub(contract)
-	var holders map[slotKey]slotHolder
-	readHolders := func() (map[slotKey]slotHolder, error) {
-		if holders != nil {
-			return holders, nil
-		}
-		var issues []string
-		if issue, provisioned := provisionedIssue(pod.Spec); provisioned {
-			issues = []string{issue}
-		}
-		read, err := r.slotHolders(ctx, issues)
-		holders = read
-		return read, err
-	}
+	readHolders := r.podSlotHolders(ctx, pod)
+	pending := false
 	// The facets of the pod for each role, lacked where the live pod was built without it
 	// (driftedFacets).
 	for _, role := range roles {
 		lacked := slices.Contains(lacking, role)
 		facets := r.driftedFacets(pod, role, lacked)
 		if narrowed && !lacked {
-			dirs, lacks, err := r.narrowedGhOwners(ctx, pod, u.GetUID(), role, readHolders)
+			dirs, lacks, err := r.narrowedOwners(ctx, pod, u.GetUID(), role, readHolders)
+			if errors.Is(err, runtime.ErrReadPending) {
+				pending = true
+				continue
+			}
 			if err != nil {
 				return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
 			}
@@ -582,10 +581,121 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 			drifted = drifted.Union(runtime.DriftReason{Kind: facet.kind, Text: facet.moved.String()})
 		}
 	}
+	if pending {
+		return nil, fmt.Errorf("sandbox runtime: pod drift %s: the narrowed GitHub owners of its slots: %w", of, runtime.ErrReadPending)
+	}
 	if floor, below := r.contracts.Below(contract); below {
 		drifted = append(drifted, floor)
 	}
 	return drifted, nil
+}
+
+// podSlotHolders reads the stored claims of pod's issue once, at its first call, for every slot of
+// pod that asks (slotHolders).
+func (r *Runtime) podSlotHolders(ctx context.Context, pod *corev1.Pod) func() (map[slotKey]slotHolder, error) {
+	var holders map[slotKey]slotHolder
+	return func() (map[slotKey]slotHolder, error) {
+		if holders != nil {
+			return holders, nil
+		}
+		var issues []string
+		if issue, provisioned := provisionedIssue(pod.Spec); provisioned {
+			issues = []string{issue}
+		}
+		read, err := r.slotHolders(ctx, issues)
+		holders = read
+		return read, err
+	}
+}
+
+// narrowedOwners is narrowedGhOwners for drift. Its read of the slot's Secret is a live read of the
+// API server, which waits up to apiTimeout, so a reading that waits on no such read
+// (runtime.StoredReads), the pod-update walk's, which decides every issue after the one it reads,
+// takes the slot's last answer instead (narrowedReads), and starts the slot's next read where none
+// runs. An answer the walk uses is therefore at most one walk interval and apiTimeout old. A slot
+// with no answer yet is runtime.ErrReadPending, and its first answer calls the reading's landed,
+// so the walk reads it again then rather than a walk later. A read that fails is an answer too,
+// its error, so a slot is pending only until its first read ends.
+func (r *Runtime) narrowedOwners(ctx context.Context, pod *corev1.Pod, uid types.UID, role claim.Role,
+	holders func() (map[slotKey]slotHolder, error)) (movedAddress, bool, error) {
+	landed, stored := runtime.StoredReads(ctx)
+	if !stored {
+		return r.narrowedGhOwners(ctx, pod, uid, role, holders)
+	}
+	answer, held := r.narrowed.take(narrowedSlot{pod: uid, role: role}, r.now(), r.lifetime, landed, func(reading context.Context) narrowedAnswer {
+		moved, lacks, err := r.narrowedGhOwners(reading, pod, uid, role, r.podSlotHolders(reading, pod))
+		return narrowedAnswer{moved: moved, lacks: lacks, err: err}
+	})
+	if !held {
+		return movedAddress{}, false, runtime.ErrReadPending
+	}
+	return answer.moved, answer.lacks, answer.err
+}
+
+// narrowedAnswerLife is how long a slot's answer stays unasked before it goes, so a pod that is
+// gone leaves nothing behind.
+const narrowedAnswerLife = time.Hour
+
+// narrowedReads is the last answer narrowedGhOwners gave each slot of each pod, read off the
+// pod-update walk's path (narrowedOwners), and which slots such a read runs for now: one at a time
+// for each slot.
+type narrowedReads struct {
+	mu      sync.Mutex
+	answers map[narrowedSlot]narrowedAnswer
+	reading map[narrowedSlot]bool
+}
+
+// narrowedSlot is one slot of one pod, by the pod's uid and the slot's role.
+type narrowedSlot struct {
+	pod  types.UID
+	role claim.Role
+}
+
+// narrowedAnswer is one answer of narrowedGhOwners, and when a reading last asked for it.
+type narrowedAnswer struct {
+	moved movedAddress
+	lacks bool
+	err   error
+	asked time.Time
+}
+
+// take answers slot's last answer, and whether there is one, and starts read for slot on a
+// goroutine of its own where none runs, under lifetime, the runtime's, and apiTimeout, so no pass
+// of the walk cuts it off. Where slot had no answer, landed is called once read's answer is held.
+func (n *narrowedReads) take(slot narrowedSlot, now time.Time, lifetime context.Context, landed func(),
+	read func(context.Context) narrowedAnswer) (narrowedAnswer, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.answers == nil {
+		n.answers, n.reading = map[narrowedSlot]narrowedAnswer{}, map[narrowedSlot]bool{}
+	}
+	for kept, answer := range n.answers {
+		if now.Sub(answer.asked) > narrowedAnswerLife {
+			delete(n.answers, kept)
+		}
+	}
+	answer, held := n.answers[slot]
+	if held {
+		answer.asked = now
+		n.answers[slot] = answer
+	}
+	if !n.reading[slot] {
+		n.reading[slot] = true
+		go func() {
+			reading, cancel := context.WithTimeout(lifetime, apiTimeout)
+			defer cancel()
+			got := read(reading)
+			got.asked = now
+			n.mu.Lock()
+			n.answers[slot] = got
+			delete(n.reading, slot)
+			n.mu.Unlock()
+			if !held {
+				landed()
+			}
+		}()
+	}
+	return answer, held
 }
 
 // PodRepository satisfies runtime.Runtime: the repository the pod k's process runs in was built

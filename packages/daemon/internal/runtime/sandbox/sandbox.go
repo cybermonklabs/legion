@@ -154,6 +154,9 @@ type Runtime struct {
 	// launchedMu guards slotFences and the state of each entry.
 	launchedMu sync.Mutex
 	slotFences map[slotKey]*slotFence
+	// narrowed is the last answer of each narrowed-GitHub slot's owner read, which the pod-update
+	// walk's drift reads take instead of reading the slot's Secret (narrowedOwners).
+	narrowed narrowedReads
 	// testPostgresDisk is Options.TestPostgresDisk: the size of the disk of its own an issue pod
 	// that serves the test database keeps the cluster on, nil while the cluster stays in the
 	// testpg emptyDir.
