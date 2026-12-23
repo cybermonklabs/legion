@@ -14,20 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// C reviews A; C's reviewer completed with a verdict, and C's own pull request merged as the
-// issue's work. A's is open. A maintainer requests changes on C's own pull request. The spec's work
-// on main: a fail given after the task's own pull request merged to main returns nothing, and the
-// step's agent is told once that the work is on main (the core's branch, core/workflow's
-// rejectedAttestation and rejectionTell). So A is not returned and no fail of it is written, C
-// neither waits for an attestation nor moves, its reviewer's row keeps its completion and verdict
-// and holds the request for changes, and C's reviewer is told once, under the core's told record,
-// that the failure of its pull request at the decision's head is main's. A second request for
-// changes tells nothing more. With C's own pull request open, the control, A goes back to its
-// implementation, C waits for its attestation, and nothing is told.
-//
-// The faults it catches are the rejoin, which sends A back and moves C to its join; the plain wait,
-// which leaves C waiting for an attestation at the passed head "" that nothing will end; and a tell
-// that names another pull request or head, or comes each time a rejection comes.
 func TestARejectionOfAnAttesterWhoseOwnWorkIsOnMainReturnsNothing(t *testing.T) {
 	t.Parallel()
 	for _, merged := range []bool{true, false} {
@@ -108,17 +94,6 @@ func TestARejectionOfAnAttesterWhoseOwnWorkIsOnMainReturnsNothing(t *testing.T) 
 	}
 }
 
-// C implements, and its reviewer reviews it; C merges, so it works the pull request the issue links
-// (worksLinks). C's own pull request merged as the issue's work. A maintainer requests changes on
-// the linked pull request. The spec's work on main: the fail returns nothing, whatever pull request
-// the review rejected, as the core refuses a rejection of a task on main before it reads anything
-// (core/workflow's rejectedAttestation). So C stays at its reviewer, no pass counted, and its reviewer
-// is told once that the work counts as merged, of the linked pull request at the head the review read.
-// With C's own pull request open, the control, the rejection of the linked pull request is of other
-// work and sends C back to its implementer, its pass counted, and nothing is told.
-//
-// The fault it catches is the rejection of a linked pull request applied to an implementing task
-// whatever its own pull request, which sends merged work back.
 func TestALinkedRejectionReturnsNoImplementingTaskWhoseOwnWorkIsOnMain(t *testing.T) {
 	t.Parallel()
 	for _, merged := range []bool{true, false} {
@@ -137,7 +112,6 @@ func TestALinkedRejectionReturnsNoImplementingTaskWhoseOwnWorkIsOnMain(t *testin
 				pr.State = record.PullRequestMerged
 				seedPR(t, f.pool, pr)
 			}
-			// C's implementer passed at the pull request's head, so its reviewer's report has a recorded input.
 			seedRecord(t, f.pool, func(tx pgx.Tx) error {
 				return f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "c", pr.HeadSHA)
 			})
@@ -167,14 +141,6 @@ func TestALinkedRejectionReturnsNoImplementingTaskWhoseOwnWorkIsOnMain(t *testin
 	}
 }
 
-// On a plan that does not attest, a request for changes on the review of a task whose own pull
-// request merged returns nothing too: the spec's work on main holds for any fail given after the
-// task's own pull request merged, and the core refuses it on any plan (core/workflow's settleRound
-// and rejectedAttestation). So the issue stays in reviewing, no move back is counted, and the
-// reviewer is told once that the work counts as merged. With the own pull request open, the control,
-// the request sends the work back to implementing and tells nothing.
-//
-// The fault it catches is the own-merge refusal read only on a plan that attests.
 func TestARejectionOfATaskWhoseOwnWorkIsOnMainReturnsNothingOnAPlanThatDoesNotAttest(t *testing.T) {
 	t.Parallel()
 	for _, merged := range []bool{true, false} {
@@ -215,18 +181,6 @@ func TestARejectionOfATaskWhoseOwnWorkIsOnMainReturnsNothingOnAPlanThatDoesNotAt
 	}
 }
 
-// The default task, on a plan that does not attest, in reviewing; a maintainer requests changes on
-// its pull request #42, its own and not linked. Where the task's run at its place names no pull
-// request (step_starts pr_repo and pr_number null, as a start that read none leaves it), the
-// task's own read (scopePullRequestRow) answers none, and the round takes #42 as its own
-// (roundPullsAt). settleReview's guard and rejectedAttestation read that one pull request, so with
-// #42 merged the issue stays in reviewing, no implementer pass is counted, and the reviewer is told
-// once that the work counts as merged. The controls: the run naming #42, merged, which ends the same;
-// and the run naming none with #42 open, where the work goes back to implementing and nothing is
-// told.
-//
-// The fault it catches is a check that reads a second row the guard does not: the run's, which
-// names none, so the merged work goes back (the deep reviewer's probe, Job daemon-go-h5pcm).
 func TestARequestForChangesOnMergedWorkWhoseRunNamesNoPullRequestReturnsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -297,8 +251,6 @@ func TestARequestForChangesOnMergedWorkWhoseRunNamesNoPullRequestReturnsNothing(
 	}
 }
 
-// ownOnMainTells is the bodies of the prompts to C's reviewer (agent rev-c) that say the failure is
-// main's.
 func ownOnMainTells(t *testing.T, f *attestationFixture) []string {
 	t.Helper()
 	var bodies []string
@@ -310,7 +262,6 @@ func ownOnMainTells(t *testing.T, f *attestationFixture) []string {
 	return bodies
 }
 
-// failsOf counts the fails of task by attester the record holds on the fixture's issue.
 func failsOf(t *testing.T, f *attestationFixture, task, attester string) int {
 	t.Helper()
 	fails := 0
@@ -326,7 +277,6 @@ func failsOf(t *testing.T, f *attestationFixture, task, attester string) int {
 	return fails
 }
 
-// processedKeys is the event ids of the marks of source under prefix, in order (record.ProcessedUnder).
 func processedKeys(t *testing.T, f *attestationFixture, source, prefix string) []string {
 	t.Helper()
 	var keys []string

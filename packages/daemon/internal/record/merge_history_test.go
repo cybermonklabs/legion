@@ -15,15 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// The class of an issue's merge history is what its rows show, and nothing else. Seven closed
-// issues: one with a merge snapshot, one whose retained pull request row is merged, and one whose
-// closed production check names a pull request derive ANSWERED. One whose pull request row is open,
-// one whose only row is the clock a clear kept of it, and one whose production check names pull
-// request 0 derive PARTIAL. The seventh holds no row that bears on a merge: it stands at
-// generation 1, its repository and GitHub's spelling of it match, and nothing of a rename is
-// configured. It derives NONE, since neither its generation nor its names prove that its work
-// never merged. ANSWERED's known merge is the row's own fields. The reads change no row.
 func TestMergeHistoryOfUsesOnlyEvidence(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -144,19 +137,8 @@ func TestTheMergeHistoryOfAnIssueWithTwoCheckRowsReadsTheNewestMergesCheck(t *te
 	})
 }
 
-// A merge of the issue's own pull request is the issue's merge onto whatever base it went, at each
-// site of the record that takes a merged row as the issue's merge. Each odd issue merges its own
-// pull request into legion/ACME-9, its row marked as the release before marked a merge into another
-// issue's branch (pull_requests.merged_into_issue_base), which this release reads nowhere, and the
-// even issue after it the same merge into main, its control. ACME-1 and ACME-2 keep their merged
-// row, each its merge (ANSWERED). ACME-3 and ACME-4 are cleared to a new generation: the clear saves
-// each one's merge as its snapshot. ACME-5 and ACME-6 open a later pull request of the merged
-// branch onto main, which replaces no row (dispatch://INFRA-5910 D1): each merged row, its task's
-// own merge (PullRequest.MergedAsOwn), stays its merge (ANSWERED) with no snapshot.
-//
-// The fault it catches is a reader that still takes the release before's mark as no merge of the
-// issue (its control: the even issues, whose rows carry no mark and read the same).
 func TestAMergeIntoAnyBaseIsTheIssuesMerge(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -221,21 +203,8 @@ func TestAMergeIntoAnyBaseIsTheIssuesMerge(t *testing.T) {
 	}
 }
 
-// A production check is merge evidence of the issue only where its pull request is not another
-// issue's, as the record's rows say: the pull request row of the check's repository, compared
-// without case, and number, else the clock a clear kept of it. ACME-9 is the base issue, whose pull
-// request #30 merged into main. ACME-1's check opened on #30 (spelled Acme/Widgets), whose row is
-// ACME-9's: PARTIAL, with no known merge, and the check kept as a candidate of a merge read.
-// ACME-2's check names #31, whose row a clear of ACME-9 deleted, leaving the clock that names
-// ACME-9: PARTIAL too, with no clock of its own. ACME-3's check names its own #13, merged into
-// legion/ACME-9 and marked by the release before as a merge into another issue's branch
-// (pull_requests.merged_into_issue_base), which this release reads nowhere: the check and the row
-// are each positive evidence. The controls: ACME-4's check names its own #14, merged into main,
-// and ACME-5's its own #15, which a clear before the merge snapshot was kept deleted, leaving the
-// clock that names ACME-5: each check is positive evidence, and each issue ANSWERED with that
-// merge. A check whose pull request no row and no clock names stays positive
-// (TestMergeHistoryOfUsesOnlyEvidence's ACME-3). Each issue is one row of the read.
 func TestAProductionCheckIsMergeEvidenceOnlyOfTheIssuesOwnMerge(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -316,12 +285,8 @@ func TestAProductionCheckIsMergeEvidenceOnlyOfTheIssuesOwnMerge(t *testing.T) {
 	}
 }
 
-// A clock a clear kept counts for the issue its issue column names at the read, never for the
-// issue whose repository and number match it. LEGION-1 and LEGION-2 each hold a clock of pull
-// request 42, under the old name and the new one, so each derives PARTIAL. The rename of LEGION-1
-// merges its clock into the row the new name holds, which then names LEGION-1: LEGION-1 still
-// derives PARTIAL, and LEGION-2, which holds no other row, derives NONE.
 func TestARenameMovesAClearedClockToAnotherIssue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	const from, to = "sjawhar/legion", "cybermonklabs/legion"
@@ -342,8 +307,6 @@ func TestARenameMovesAClearedClockToAnotherIssue(t *testing.T) {
 				HeadSHA: "head", HeadUpdatedAt: seed.clock, State: PullRequestClosed}))
 			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
 			must(t, err)
-			// The clear stamps its row with its transaction's moment; the seed places each clear
-			// at its own moment, the later of the two being LEGION-2's.
 			_, err = tx.Exec(ctx, `update cleared_pull_requests set cleared_at = $3 where repo = $1 and number = $2`, seed.repo, 42, seed.clearedAt)
 			must(t, err)
 		})
@@ -372,10 +335,8 @@ func TestARenameMovesAClearedClockToAnotherIssue(t *testing.T) {
 	}
 }
 
-// An issue with several pull requests — two on legion/<KEY> in its own repository and a third in
-// another repository — appears once in MergeHistoryRows and picks its own pull request on its
-// default branch.
 func TestMergeHistoryReturnsOneRowPerIssueWithMultiplePullRequests(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

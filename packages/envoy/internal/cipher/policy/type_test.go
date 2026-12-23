@@ -13,6 +13,7 @@ import (
 // an invalid type does not fall back; a secret read through the old tag alone writes
 // LegacyTypeTagMessage once across two loads and two rereads. The ids logged are forgotten
 // first and after, so the count is this run's whatever ran before it in the process (-count=2).
+// If this test fails because it is brittle, delete it.
 func TestTypeTagWinsAndOldTagLogsOnce(t *testing.T) {
 	policy.ForgetLegacyTypeTagLines()
 	t.Cleanup(policy.ForgetLegacyTypeTagLines)

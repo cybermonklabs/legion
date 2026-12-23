@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// seedArchitectClaims seeds the working architect claim of each of keys, in project ACME's tree
-// root.
 func seedArchitectClaims(t *testing.T, pool *pgxpool.Pool, root string, keys ...string) {
 	t.Helper()
 	for _, key := range keys {
@@ -34,17 +32,6 @@ func seedArchitectClaims(t *testing.T, pool *pgxpool.Pool, root string, keys ...
 	}
 }
 
-// The task's own pull request, which its issue also links in Dispatch, merged onto the branch of
-// another issue's open pull request is the task's merge, as it is without the link and onto any
-// base: the merge of the task's own pull request is the task's merge, linked or not, as
-// TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge's "a merge of the task's own pull request the
-// issue links" closes the issue at it. ACME-1 stands in merging at its retro; its own #43, linked,
-// merges onto legion/ACME-0: #43 is recorded as the task's own merge (record.PullRequest.MergedAsOwn),
-// ACME-1's merge snapshot names #43 at merge-43, ACME-1 leaves merging, and no pr-merged-into-base
-// notice is sent.
-//
-// The fault it catches: a merge handler that judges the merge by the base it went into, under which
-// ACME-1 stays in merging with no snapshot and its architect is told the work has not merged.
 func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsTheTasksMerge(t *testing.T) {
 	t.Parallel()
 	const root, child = "ACME-0", "ACME-1"
@@ -91,16 +78,6 @@ func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsTheTasksMerge(
 	}
 }
 
-// The production check of a linked pull request's merge that lands while its issue still runs
-// opens when the issue leaves the workflow, whatever ends it, and its first look starts then: no
-// merge opens a check while the issue is in the workflow, and the leave opens the check of each
-// merge of the issue's run (mergesOfRun). LEGION-209, in reviewing, links acme/deploy#6990, open;
-// #6990 merges into main, and no check opens. Its own #43 is then closed without a merge, and a
-// person ends LEGION-209 with done. The check of #6990's merge stands open, and a start of its
-// first look that the outbox runs is queued by then.
-//
-// The fault it catches: a leave that opens the check of the issue's own merge alone (leave's
-// merged, openChecksIfMerged), under which #6990's merge, the one merge of the set, is never checked.
 func TestTheCheckOfALinkedMergeStartsItsFirstLookWhenTheIssueEndsWithoutItsOwnMerge(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

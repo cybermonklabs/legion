@@ -13,13 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A parent on the line of the retro beside the merge has its own #42 open from its branch onto
-// staging, a branch of no issue. It passes its review while a Dispatch child is open, so it is held
-// from merging, and #42 merges onto staging: the issue's merge, as a merge of its own pull request
-// onto any base is. #43 then opens from the same branch. A pull request of
-// the branch that opens after the merge replaces no row (D1), so the merge of #42 stays the issue's
-// merge, whatever base #43 targets: once Dispatch shows the child done, the release takes it with
-// no merger started.
 func TestAPullRequestOpenedOntoAnotherBaseAfterAHeldParentsMergeLeavesItsMergeStanding(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -42,12 +35,12 @@ func TestAPullRequestOpenedOntoAnotherBaseAfterAHeldParentsMergeLeavesItsMergeSt
 
 			apply := applyFacts(t, pool, engine)
 			mustSpend(t, "the merge of #42 onto staging", apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42,
-				MergeSHA: "merge-42", HeadSHA: "head", Base: "staging", MergedAt: time.Now().UTC().Truncate(time.Second)}))
+				MergeSHA: "merge-42", HeadSHA: "head", Base: "staging", MergedAt: stepClock.Add(time.Minute)}))
 			if pr := storedPullRequest(t, pool, "sjawhar/legion", 42); pr == nil || pr.State != record.PullRequestMerged || !pr.MergedAsOwn {
 				t.Fatalf("premise: after its merge sjawhar/legion#42 is %+v, want it merged as the issue's merge", pr)
 			}
 			mustSpend(t, "the opened of #43 onto "+base, apply("opened-43", intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 43,
-				Branch: claim.IssueBranch(key), Base: base, HeadSHA: "head-43", UpdatedAt: time.Now()}))
+				Branch: claim.IssueBranch(key), Base: base, HeadSHA: "head-43", UpdatedAt: stepClock.Add(2 * time.Minute)}))
 			if pr := storedPullRequest(t, pool, "sjawhar/legion", 43); pr == nil || pr.State != record.PullRequestOpen {
 				t.Fatalf("premise: after its opened sjawhar/legion#43 is %+v, want it recorded open", pr)
 			}

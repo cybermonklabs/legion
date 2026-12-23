@@ -1,33 +1,5 @@
 //go:build e2e
 
-// The live proof of an issue's branch row once the issue's pull request has merged. A run that is
-// no next change makes no branch where the record holds the issue's own merge, so the implementer's
-// completion at the merged head is taken without recreating a deleted branch. If the head branch
-// still exists after a merge into another issue's branch, it stays where it is and the completion
-// at the recorded merged head is also taken. A next change makes a missing branch at its base head.
-// scripts/e2e/issue-branch-after-merge.sh builds this driver with `-tags e2e` and owns the
-// nats-server and the PostgreSQL it runs against.
-//
-// Nothing of the branch's path or of the completion's is stood in for. Dispatch is the real server
-// this checkout builds (startHandoffDispatch), on a database of its own on LEGION_TEST_PG_DSN's
-// server. The daemon is the whole daemon (run, through startDaemonLogging) with dispatch_url at that
-// server, booted on the owner's rig (seededOwnerStepsRig) over four issues of one project. GitHub's
-// acme/widgets is a real bare git repository (githubtest.GitRepo): the daemon's branch rows read and
-// write its refs through GitHub's REST routes, which the GitHub stand-in answers through that
-// repository's own Handler (stepRecordsGitHub.serveRepository). Each implementer's workspace is a
-// colocated clone of that repository, made with the real jj and git. Each completion is one run of
-// scripts/e2e/issue-branch-after-merge.ts under bun as the implementer's session: the plugin's own
-// daemon client and phase op (executePhaseOp), with the implementer's report, whose completion is
-// the real paneHandoffReport and findHandoffReport over that workspace, as
-// packages/pi-legion/extensions/legion.ts composes them.
-//
-// What is stood in for lies outside that path: the rest of GitHub's REST API (stepRecordsGitHub,
-// which serves each pull request merged at its real head and merge commit), the Apps' tokens,
-// Envoy's listener, and the panes, which the package's fake runtime launches and the driver plays
-// (stepClaimant). The history before the run is built before the daemon boots: each merge, the
-// deletion of a merged branch and GitHub's refs/pull/<n>/head with git in the bare repository, as
-// GitHub's squash and merge commit leave them, and the record the daemon keeps of each merge, and
-// of a next change's start, through the store, as every daemon test seeds its fixture.
 package daemon
 
 import (
@@ -56,17 +28,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// afterMergePlan is the plan each arm's issue is given: one task a, the implementer then the
-// tester, so an implementer's completion the daemon takes moves the issue into testing.
 var afterMergePlan = []string{"implementer", "tester"}
 
-// afterMergeRequestEnv names the variable issue-branch-after-merge.ts reads its request from.
 const afterMergeRequestEnv = "ISSUE_BRANCH_AFTER_MERGE_REQUEST"
 
-// issueBranchAfterMergeLive is one run of the proof: the owner's rig over four issues of one
-// project, the checkout the plugin's code runs from, acme/widgets as a real bare repository
-// (origin), the runner of the git and jj commands the driver makes itself, the directory of the
-// implementer's shell, and the merge each issue's history holds, by issue.
 type issueBranchAfterMergeLive struct {
 	*ownerStepsRig
 	root    string
@@ -76,30 +41,16 @@ type issueBranchAfterMergeLive struct {
 	merges  map[string]priorMerge
 }
 
-// priorMerge is a merge of an issue's pull request made before the run: the pull request's head,
-// the commit the merge left on its base, and that base.
 type priorMerge struct {
 	head, mergeSHA, base string
 }
 
-// afterMergeOutcome is what one run of issue-branch-after-merge.ts printed: the report the real
-// reporter built, nil where it threw, with ReportError its message; and the daemon's answer, or
-// the class, status, code and message of what the client threw (clientOutcome, whose methods the
-// script does not print).
 type afterMergeOutcome struct {
 	clientOutcome
 	Report      *completionHeadReport `json:"report"`
 	ReportError string                `json:"reportError"`
 }
 
-// TestIssueBranchAfterMergeLive drives the proof's three arms against one booted daemon and one
-// Dispatch, over four issues of one project: the first's pull request merged into main and its
-// branch was deleted; the second's merged into the fourth's branch and its own branch stays; the
-// third stands at the start of a next change after its pull request merged into main and its
-// branch was deleted. Each arm gives its issue a plan and opens its gate, which starts the issue's
-// task again: the first step's start queues the issue's branch row, and the implementer's start
-// waits for it.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newIssueBranchAfterMergeLive).
 func TestIssueBranchAfterMergeLive(t *testing.T) {
 	l := newIssueBranchAfterMergeLive(t)
@@ -110,10 +61,6 @@ func TestIssueBranchAfterMergeLive(t *testing.T) {
 	l.check("arm-three-next-change-branch-at-base", l.nextChange)
 }
 
-// newIssueBranchAfterMergeLive is the run around the proof's arms: the broker the script names (or
-// a skip naming the script), the checkout its script runs from and bun on PATH (liveCLICheckout),
-// acme/widgets as a real bare repository, and the owner's rig over four issues on a Dispatch this
-// checkout builds, whose seed builds each arm's history before the daemon boots (seedHistory).
 func newIssueBranchAfterMergeLive(t *testing.T) *issueBranchAfterMergeLive {
 	t.Helper()
 	fixtureenv.Live(t)
@@ -130,22 +77,6 @@ func newIssueBranchAfterMergeLive(t *testing.T) *issueBranchAfterMergeLive {
 	return l
 }
 
-// seedHistory builds, once seededOwnerStepsRig has recorded the four issues, what each arm's
-// issue holds before the daemon boots, on origin with git and in the store, and has the GitHub
-// stand-in serve origin as acme/widgets and each of the three pull requests merged at its real head
-// and merge commit:
-//   - the first issue: its pull request squash-merged into main and its branch deleted
-//     (squashMerged), and the record of that pull request merged into main at its head, the issue's
-//     own merge;
-//   - the second: its pull request merged into the fourth issue's branch, its own branch kept at
-//     the pull request's head (mergedInto), and the record of that pull request merged into the
-//     fourth's branch as the second issue's own merge;
-//   - the third: as the first on origin, and in the store as the start of a next change leaves it
-//     (workflow's StartNextChange): generation 2, its next change open at it, the merge its branch
-//     starts from (Issue.NextChangeStart) and the merge snapshot (Issue.Merge) naming its pull
-//     request merged into main at its head, the change following that merge, an open request
-//     carried by the change, and no pull request row. Its status stays the in_progress Dispatch
-//     holds for it.
 func (l *issueBranchAfterMergeLive) seedHistory(r *ownerStepsRig) {
 	t := r.t
 	t.Helper()
@@ -196,12 +127,6 @@ func (l *issueBranchAfterMergeLive) seedHistory(r *ownerStepsRig) {
 	r.github.serveRepository(l.origin)
 }
 
-// squashMerged makes on origin the history of issue's pull request squash-merged into main and its
-// branch deleted, and answers that merge: a commit on the issue's branch, made from main's head;
-// then a commit of the same change on main, whose parent is main's head before it, as GitHub's
-// squash leaves main, so the pull request's head is no ancestor of main; refs/pull/<n>/head at the
-// pull request's head, as GitHub keeps it; and the branch deleted, as GitHub deletes it at the
-// merge.
 func (l *issueBranchAfterMergeLive) squashMerged(t *testing.T, issue walkIssue) priorMerge {
 	t.Helper()
 	branch := claim.IssueBranch(issue.key)
@@ -212,11 +137,6 @@ func (l *issueBranchAfterMergeLive) squashMerged(t *testing.T, issue walkIssue) 
 	return priorMerge{head: head, mergeSHA: squash, base: "main"}
 }
 
-// mergedInto makes on origin the history of issue's pull request merged into carrier's branch, and
-// answers that merge: carrier's branch made from main with a commit of its own; a commit on issue's
-// branch, made from main; a merge commit on carrier's branch whose parents are its head and the
-// pull request's, as GitHub's merge commit leaves a base; refs/pull/<n>/head at the pull request's
-// head; and issue's branch kept where it stands, at that head.
 func (l *issueBranchAfterMergeLive) mergedInto(t *testing.T, issue, carrier walkIssue) priorMerge {
 	t.Helper()
 	branch, base, dir := claim.IssueBranch(issue.key), claim.IssueBranch(carrier.key), l.origin.Dir()
@@ -230,13 +150,10 @@ func (l *issueBranchAfterMergeLive) mergedInto(t *testing.T, issue, carrier walk
 	return priorMerge{head: head, mergeSHA: merge, base: base}
 }
 
-// changeOf is the change the pull request of issue makes: one file of its own.
 func changeOf(issue string) map[string]string {
 	return map[string]string{strings.ToLower(issue) + ".txt": "The change " + issue + " asks for.\n"}
 }
 
-// mergedRow is the record of issue's pull request as the daemon keeps it once GitHub merged it
-// (priorMerge): merged onto its base at its head, as the issue's own merge regardless of base.
 func (l *issueBranchAfterMergeLive) mergedRow(issue walkIssue, at time.Time) record.PullRequest {
 	m := l.merges[issue.key]
 	return record.PullRequest{State: record.PullRequestMerged, Issue: issue.key, Repo: liveRepo, Number: issue.number,
@@ -244,14 +161,6 @@ func (l *issueBranchAfterMergeLive) mergedRow(issue walkIssue, at time.Time) rec
 		MergedAsOwn: true, Failing: []string{}}
 }
 
-// ownMerge is arm one, on the first issue, whose pull request merged into main and whose branch
-// GitHub deleted. Once its task starts again and the branch row has settled (startTask), origin
-// holds no legion/<KEY>. The implementer stands on the merged head as the plugin tells it to
-// (standOnMergedHead), refreshes jj's remote state and completes through the plugin's code with a
-// report naming that head (completeAsPlugin): the completion carries the merged head, and the
-// daemon takes it, which moves the issue into testing. Every observation is noted before the
-// check judges any, so a run whose branch row made the branch again shows both the branch and the
-// reporter's refusal.
 func (l *issueBranchAfterMergeLive) ownMerge() {
 	t := l.t
 	issue := l.issues[0]
@@ -292,9 +201,6 @@ func (l *issueBranchAfterMergeLive) ownMerge() {
 	}
 }
 
-// mergeIntoAnotherIssue is arm two: the issue's own pull request merged into a different issue's
-// branch while keeping its head branch. The implementer completes the recorded merged head and
-// the daemon takes it, as it does for a pull request merged into main.
 func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 	t := l.t
 	issue, carrier := l.issues[1], l.issues[3]
@@ -331,10 +237,6 @@ func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 	}
 }
 
-// nextChange is arm three, on the third issue, at the start of a next change after its pull request
-// merged into main and GitHub deleted its branch. Once the change's task starts and the branch row
-// has settled, origin holds the branch at the head of the base the merge went into, main, read at
-// that moment.
 func (l *issueBranchAfterMergeLive) nextChange() {
 	t := l.t
 	issue := l.issues[2]
@@ -351,10 +253,6 @@ func (l *issueBranchAfterMergeLive) nextChange() {
 	}
 }
 
-// startTask gives the walk's issue its plan (afterMergePlan) and opens its gate, which starts its
-// task: the first step's start queues the issue's branch row, and the implementer's start waits
-// for it. It returns once the branch row has settled: the implementer's task delivered (take) and
-// no issue_branch row of the issue unfinished in the outbox. It answers the implementer.
 func (l *issueBranchAfterMergeLive) startTask() *stepClaimant {
 	l.t.Helper()
 	l.givePlan(afterMergePlan...)
@@ -367,9 +265,6 @@ func (l *issueBranchAfterMergeLive) startTask() *stepClaimant {
 	return implementer
 }
 
-// workspace is the implementer's workspace of issue: a colocated jj clone of origin, made by the
-// real jj under an environment of the test's own (fixturegit.Isolated), at the canonical location
-// workspace.Location gives the issue in its own temporary state directory.
 func (l *issueBranchAfterMergeLive) workspace(issue string) string {
 	l.t.Helper()
 	state := l.t.TempDir()
@@ -384,9 +279,6 @@ func (l *issueBranchAfterMergeLive) workspace(issue string) string {
 	return located.Dir
 }
 
-// standOnMergedHead stands workspace on head, the merged head of issue's pull request, as the
-// plugin tells an implementer whose branch GitHub deleted (findHandoffReport): the head fetched
-// into a local tag, the fetch imported, and a new working copy on it, so `@-` is head.
 func (l *issueBranchAfterMergeLive) standOnMergedHead(workspace, issue, head string) {
 	l.t.Helper()
 	l.fixture.Run(workspace, "git", "-C", workspace, "fetch", "origin", "+"+head+":refs/tags/legion-merged/"+issue)
@@ -394,24 +286,17 @@ func (l *issueBranchAfterMergeLive) standOnMergedHead(workspace, issue, head str
 	l.fixture.Run(workspace, "jj", "-R", workspace, "new", head)
 }
 
-// standing is the commit workspace stands on, `@-`.
 func (l *issueBranchAfterMergeLive) standing(workspace string) string {
 	l.t.Helper()
 	return strings.TrimSpace(l.fixture.Out(workspace, "jj", "-R", workspace, "log", "-r", "@-", "--no-graph", "-T", "commit_id"))
 }
 
-// originBranches is each branch origin holds with its commit, as git reads them in the bare
-// repository.
 func (l *issueBranchAfterMergeLive) originBranches() string {
 	l.t.Helper()
 	refs := l.fixture.Run(l.origin.Dir(), "git", "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/")
 	return strings.ReplaceAll(refs, "\n", ", ")
 }
 
-// completeAsPlugin runs issue-branch-after-merge.ts under bun as c's session, in the shell an omp
-// session runs a program of its pane's in (cliShell), with the issue and the workspace a pane
-// carries (LEGION_ISSUE, LEGION_WORKSPACE): the `legion` tool's handoff_complete with report as
-// the plugin makes it. It answers what the script printed, decoded and as the line it printed.
 func (l *issueBranchAfterMergeLive) completeAsPlugin(c *stepClaimant, workspace, report string) (afterMergeOutcome, string) {
 	t := l.t
 	t.Helper()
@@ -444,8 +329,6 @@ func (l *issueBranchAfterMergeLive) completeAsPlugin(c *stepClaimant, workspace,
 	return outcome, line
 }
 
-// reportsAt is nil when outcome's completion, the one the real reporter built, carries head as its
-// commit beside report.
 func reportsAt(outcome afterMergeOutcome, head, report string) error {
 	built := outcome.Report
 	if built == nil {
@@ -458,8 +341,6 @@ func reportsAt(outcome afterMergeOutcome, head, report string) error {
 	return nil
 }
 
-// phaseAfterWait waits until key stands in want, and answers the phase it stands in at the wait's
-// end: want, or the last other phase it read.
 func (l *issueBranchAfterMergeLive) phaseAfterWait(key string, want phase.Phase) phase.Phase {
 	var stands phase.Phase
 	testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
@@ -469,8 +350,6 @@ func (l *issueBranchAfterMergeLive) phaseAfterWait(key string, want phase.Phase)
 	return stands
 }
 
-// holdsIn watches key for liveSettle, and answers want where it stood in want throughout, or the
-// first other phase it read.
 func (l *issueBranchAfterMergeLive) holdsIn(key string, want phase.Phase) phase.Phase {
 	for deadline := time.Now().Add(liveSettle); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
 		if stands := l.d.state().Issues[key].Phase; stands != want {
@@ -480,8 +359,6 @@ func (l *issueBranchAfterMergeLive) holdsIn(key string, want phase.Phase) phase.
 	return want
 }
 
-// check is ownerStepsLive's check: `== <name>`, the notes of what the arm drove and read back, and
-// `ok <name>` or `FAIL <name>`.
 func (l *issueBranchAfterMergeLive) check(name string, body func()) {
 	(&ownerStepsLive{ownerStepsRig: l.ownerStepsRig}).check(name, body)
 }

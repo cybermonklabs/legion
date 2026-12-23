@@ -14,8 +14,6 @@ import (
 	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// raisedTo is the raise of each step of versions to its version from whatever the row took
-// (Postgres.RaiseTold with no From): what a case seeds a told row with.
 func raisedTo(versions map[DesignStep]int) []NewsItem {
 	items := make([]NewsItem, 0, len(versions))
 	for step, version := range versions {
@@ -24,17 +22,8 @@ func raisedTo(versions map[DesignStep]int) []NewsItem {
 	return items
 }
 
-// A holder's baseline is written once, at the versions its tree root's gate stands approved at in
-// the writing transaction, and a later baseline leaves it as it stands: the work started from those
-// versions, and a second baseline would hide the news of every version approved since. A step
-// whose row holds no approval is left out, a version the record does not know. What a holder took
-// then only rises: a raise takes the greater of each step's two versions, fills a step the row did
-// not know and keeps a step the raise does not name. The owed opening is set apart from the
-// versions, and owing it to an issue with no row writes one that knows no version. What clears it
-// is the opened role message, a close, or a delivery's credit of it: counted while the delivery
-// holds its confirmation, and folded into the row once its turn's result says it ran (the claim
-// store's design_news_told tests).
 func TestToldRowsTakeOneBaselineAndOnlyRise(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -51,8 +40,6 @@ func TestToldRowsTakeOneBaselineAndOnlyRise(t *testing.T) {
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 3, ApprovedVersion: new(3)}))
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepCriteria, ArtifactID: "doc-criteria", LatestVersion: 2}))
 		must(t, records.BaselineAgentTold(ctx, tx, child.Key, ToldAgent{}, root.Key, at))
-		// The gate moves on, and a second baseline of the same holder is no baseline at all: the
-		// row read back below keeps the first one's version and moment.
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 4, ApprovedVersion: new(4)}))
 		must(t, records.BaselineAgentTold(ctx, tx, child.Key, ToldAgent{}, root.Key, at.Add(time.Hour)))
 	})
@@ -101,13 +88,8 @@ func TestToldRowsTakeOneBaselineAndOnlyRise(t *testing.T) {
 	}
 }
 
-// A `decisions` row an earlier release wrote stays in design_gates, whose step column's check still
-// admits the step (`check (step in ('decisions', 'criteria', 'spec'))`,
-// migrations/20261105201323_design_gate_step.up.sql), and neither baseline takes a version of it,
-// the architect's (BaselineTold) nor a fresh holder agent's from the gate (BaselineAgentTold with
-// no record to start from): each told row holds the steps of this release alone, as every read of
-// the gate rows does (Postgres.GatesOf), so no news, credit or raise of the row names that step.
 func TestABaselineTakesNoVersionOfAnEarlierReleasesDecisionsRow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -144,13 +126,8 @@ func TestABaselineTakesNoVersionOfAnEarlierReleasesDecisionsRow(t *testing.T) {
 	}
 }
 
-// Each settlement of the gate's opening on a told row gives the row its next opening number
-// (DesignTold.Opening), through the one SQL function every writer of the owed opening calls: an
-// opening owed to a holder owed news, the opened role message, and the close, which settles every
-// row of the tree and no other tree's. So an opening is named by the number its row held when it
-// became owed, and a close and a reopening owe one under a new number. A role message to an
-// audience with no row writes none, since nothing is owed to it.
 func TestEachSettlementOfTheOpeningMovesItsNumber(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -207,11 +184,8 @@ func TestEachSettlementOfTheOpeningMovesItsNumber(t *testing.T) {
 	want("at an opened message", child.Key+"/holder", false, 4)
 }
 
-// A version the record does not know is resolved into the told row once, and a fill never moves a
-// version the row knows: it writes each step the row does not know, leaves each step it knows as
-// it stands whatever the fill names, and keeps the owed opening and its mark. A fill of an audience
-// with no row writes one.
 func TestAFillWritesOnlyTheVersionsTheToldRowDoesNotKnow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -243,10 +217,8 @@ func TestAFillWritesOnlyTheVersionsTheToldRowDoesNotKnow(t *testing.T) {
 	}
 }
 
-// One reconcile of a tree's news stands queued at a time: a queue beside one that has not begun to
-// run queues nothing, since that one reads the record when it runs, and a queue beside one a lane
-// runs now queues another, since the running one may have read the record before the write.
 func TestOneReconcileOfATreesNewsStandsQueued(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -279,12 +251,8 @@ func TestOneReconcileOfATreesNewsStandsQueued(t *testing.T) {
 	}
 }
 
-// A queue beside a reconcile on the backoff of a failed run queues none and leaves that backoff as
-// it stands. The reconcile reads the record when it runs, so it carries the queue's news at its
-// next attempt. Its backoff is what rides out a moment's fault of Dispatch over its bounded
-// attempts (the daemon's designChangesAttempts), and a queue that made it due at once would spend
-// those attempts on the fault.
 func TestAQueueOfTheNewsLeavesTheWaitingReconcilesBackoff(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -317,11 +285,8 @@ func TestAQueueOfTheNewsLeavesTheWaitingReconcilesBackoff(t *testing.T) {
 	}
 }
 
-// A queue holds the reconcile it finds waiting until its writer's transaction ends, so no lane
-// claims it before the write it stands for commits. A reconcile claimed between the two read the
-// record before the write, found nothing owed and finished, and the write's news waited for the
-// sweep.
 func TestAReconcileAQueueFindsWaitingIsClaimedOnlyOnceItsWriterEnds(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -336,7 +301,6 @@ func TestAReconcileAQueueFindsWaitingIsClaimedOnlyOnceItsWriterEnds(t *testing.T
 	writer, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
 	defer func() { _ = writer.Rollback(ctx) }()
-	// The queue moves no row: only its read can hold the row.
 	must(t, QueueDesignNews(ctx, records, writer, root.Key, now))
 	claimHeldBy(t, st, id, "the writer whose queue found it waiting")
 	must(t, writer.Commit(ctx))
@@ -345,11 +309,8 @@ func TestAReconcileAQueueFindsWaitingIsClaimedOnlyOnceItsWriterEnds(t *testing.T
 	}
 }
 
-// A change set is recorded per pair of versions. A pair Dispatch could not answer is recorded
-// unavailable with its reason, and a later read replaces it; a pair recorded read is final, since
-// two stored versions never change, and a later failure leaves it as it stands. A set whose shape
-// the table refuses is refused before the write, naming the pair.
 func TestChangeSetsAreRecordedPerPairAndAReadOneIsFinal(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -404,13 +365,8 @@ func TestChangeSetsAreRecordedPerPairAndAReadOneIsFinal(t *testing.T) {
 	})
 }
 
-// A change set is read back as Dispatch answered it: an unchanged pair as unchanged, and each run
-// of the text outside every section with the place Dispatch named it at, before the first section
-// or after a named `##` section, kept in the sections column beside the `##` sections, which carry
-// none. A run recorded with no place, as a Dispatch from before the place names it, reads back with
-// none. The control is an ask-only pair, which is not unchanged. An unchanged set that is
-// unavailable, or ask-only too, is refused before the write, naming the pair.
 func TestAChangeSetKeepsWhetherItIsUnchangedAndWhereEachRunStands(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -463,11 +419,8 @@ func TestAChangeSetKeepsWhetherItIsUnchangedAndWhereEachRunStands(t *testing.T) 
 	})
 }
 
-// A review history the reconcile could not read is recorded per question, apart from every
-// version: a later failure of the same question replaces its reason and time, the read that answers
-// clears it, and a clear of a question with nothing recorded deletes nothing. A row whose shape the
-// table refuses, with no reason or of no version, is refused before the write, naming the question.
 func TestAnUnreadReviewHistoryIsRecordedPerQuestionUntilItIsRead(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -528,10 +481,8 @@ func TestAnUnreadReviewHistoryIsRecordedPerQuestionUntilItIsRead(t *testing.T) {
 	})
 }
 
-// A generation's clear takes what its holders took of the gate with the gate itself: an issue's
-// told rows go with the generation, so the next generation's work takes its own baseline. A tree's
-// clear takes every member's rows, and an issue's own clear takes its rows alone.
 func TestClearGenerationTakesTheToldRowsWithTheGate(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -563,8 +514,6 @@ func TestClearGenerationTakesTheToldRowsWithTheGate(t *testing.T) {
 		return len(rows)
 	}
 
-	// The clear runs forget over what it is owed before it deletes the gates; nothing is kept here,
-	// so the forget has nothing to delete.
 	inTx(t, st, func(tx pgx.Tx) {
 		_, err := records.ClearGeneration(ctx, tx, child, forgetNothing)
 		must(t, err)
@@ -584,13 +533,8 @@ func TestClearGenerationTakesTheToldRowsWithTheGate(t *testing.T) {
 	}
 }
 
-// A member's pull request has merged, for its news, onto whatever base it merged. LEGION-331's
-// pull request merged into its root's branch, its row marked as the release before marked a merge
-// into another issue's branch (pull_requests.merged_into_issue_base), which this release reads
-// nowhere: the facts every reader of the tree's news reads (TreeNewsFacts) hold it merged, and it
-// is owed nothing (UntoldMerged), as is LEGION-332, the control, whose pull request merged into the
-// default branch. The root, whose news its holder has not taken, is owed spec version 5.
 func TestTheNewsFactsReadAMergeIntoAnyBaseAsTheMembersMerge(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

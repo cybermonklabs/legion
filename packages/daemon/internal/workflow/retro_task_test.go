@@ -13,25 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// stepsSentence finds a task's sentence that lists its steps (stepsLine), which every task of a
-// run with plan rows carries: the task text tests read it off the task of an earlier phase of the
-// same run, so a retro's task is held to the line the code writes for that run, not to a copy of
-// its words.
 var stepsSentence = regexp.MustCompile(" " + regexp.QuoteMeta(stepsLabel) + `: [^.]*\.`)
 
-// architectTopic is the role topic of issue's architect, which an agent publishes a finding to:
-// the Envoy role topic prefix and the architect's claim token, as the daemon spells a role's
-// topic everywhere it publishes one.
 func architectTopic(t *testing.T, issue string) string {
 	t.Helper()
 	return notify.RoleTopicPrefix + treeRoleToken(t, issue, claim.RoleArchitect)
 }
 
-// taskTree runs the tree these tests read a retro task in: the root LEGION-208, its child
-// LEGION-209 in implementing, and the grandchild LEGION-210 under LEGION-209, with its pull request
-// numbered pr (none for 0), started and in implementing. LEGION-209's architect owns the grandchild,
-// and LEGION-208's is the tree's root architect, so the two topics a task could name differ. It
-// answers the steps sentence of the grandchild's implementer task.
 func taskTree(t *testing.T, r *retroRig, pr int) string {
 	t.Helper()
 	r.root(t, phase.Implementing)
@@ -50,11 +38,6 @@ func taskTree(t *testing.T, r *retroRig, pr int) string {
 	return steps
 }
 
-// The task of a retro after a close (P11) opens as every retro task does, carries the task's steps
-// as every task of its run does, names the pull request only where the issue has one, and sends a
-// finding to the tree's root architect: it names the role topic of LEGION-208's architect, the
-// root's, and never that of LEGION-209's, which owns the grandchild that closed. The start that
-// carries it names no phase.
 func TestTheRetroTaskAfterACloseNamesTheRootArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -92,10 +75,6 @@ func TestTheRetroTaskAfterACloseNamesTheRootArchitect(t *testing.T) {
 	}
 }
 
-// The retro task of an open issue whose pull request merged directs it to report unmet
-// requirements as defects and leaves requirements of other open children pending. It names neither
-// architect's topic. The ordinary retro of an open pull request has none of those clauses or topics.
-// Both tasks retain their opening, steps and pull request number.
 func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesReportDefect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -113,8 +92,6 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesReportDefect(t *tes
 				r.apply("merged-44", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-44"})
 				issueStandsIn(t, r.pool, "LEGION-210", phase.Implementing)
 			}
-			// The retro of this test is the retro phase of a run of today's line, whose tasks
-			// from the mark on name its steps on that line, the tester's first among them.
 			walksTodaysLine(t, r.pool, "LEGION-210", issueRecord(t, r.pool, "LEGION-210").Generation)
 			r.walkTo(t, "LEGION-210", phase.Testing)
 			steps := stepsSentence.FindString(lastStart(t, r.pool, "LEGION-210", claim.RoleTester))
@@ -153,15 +130,6 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesReportDefect(t *tes
 	}
 }
 
-// A pull request that merged into another issue's branch is the issue's merge, as one merged into
-// main is, so the retro phase of a run of today's line, which the sign-off starts (startReport),
-// tells its retro to report an unmet requirement with report_defect (openMergedFindingsClause) and
-// names no root architect's topic, as the control does, the same issue whose pull request merged
-// into main. Each merges in testing and walks on from there to its retro by the moves walkTo makes
-// (retroRig.walkTo, which starts its walk at the issue's current place).
-//
-// The fault it catches is a retro task that judges the merge by its base, under which the retro
-// after a merge into another issue's branch sent its findings to the root architect.
 func TestTheRetroAfterAMergeIntoAnyBaseNamesReportDefect(t *testing.T) {
 	t.Parallel()
 	for _, base := range []string{"legion/LEGION-209", "main"} {
