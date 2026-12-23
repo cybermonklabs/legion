@@ -129,6 +129,12 @@ func excerptEnv() map[string]string {
 
 func (s *excerptSide) start(t *testing.T) {
 	t.Helper()
+	s.launch(t)
+	waitTwoBuildHealthy(t, s.process)
+}
+
+func (s *excerptSide) launch(t *testing.T) {
+	t.Helper()
 	options := dispatchOptions{
 		NATSURL:    s.nats,
 		SigningKey: multiprocessSigningKey,
@@ -136,7 +142,6 @@ func (s *excerptSide) start(t *testing.T) {
 		Env:        excerptEnv(),
 	}
 	s.process = s.binary.start(t, s.databaseURL, options)
-	waitTwoBuildHealthy(t, s.process)
 }
 
 func (s *excerptSide) stop(t *testing.T) {
@@ -151,6 +156,15 @@ func (s *excerptSide) stop(t *testing.T) {
 // When the release has no test wake, its boot pass can drain the work instead. Keep the database
 // and every owed row, clearing only the period marker so startup can take the real leased pass.
 func (s *excerptSide) releaseForIndex(t *testing.T, release func(), sameSource bool) {
+	s.startIndexDrain(t, release, sameSource)
+	if !sameSource {
+		waitTwoBuildHealthy(t, s.process)
+	}
+}
+
+// startIndexDrain starts the drain without waiting for a restarted process to become healthy.
+// Its caller can start a drain on an independent database before waiting for either process.
+func (s *excerptSide) startIndexDrain(t *testing.T, release func(), sameSource bool) {
 	t.Helper()
 	if sameSource {
 		release()
@@ -163,7 +177,7 @@ func (s *excerptSide) releaseForIndex(t *testing.T, release func(), sameSource b
 		t.Fatalf("%s: free the block-index pass for startup: %v", s.name, err)
 	}
 	release()
-	s.start(t)
+	s.launch(t)
 }
 
 // rebuildRefs runs s.binary's `rebuild-refs` subcommand against s.database with referenceServerURL.
@@ -2374,11 +2388,15 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 	// database settles, the rolled-back build answers the latest version's cut of each mention as
 	// the twin does.
 	clearBackoffAndNotify(t, "shared database", builds.database, doc.ID)
-	rolledBack.releaseForIndex(t, func() {
+	rolledBack.startIndexDrain(t, func() {
 		releaseSharedIndex()
 		wakeTwoBuildBlockIndex(t, rolledBack.database)
 	}, sameSource)
-	twin.releaseForIndex(t, releaseTwin, sameSource)
+	twin.startIndexDrain(t, releaseTwin, sameSource)
+	if !sameSource {
+		waitTwoBuildHealthy(t, rolledBack.process)
+		waitTwoBuildHealthy(t, twin.process)
+	}
 	waitForExcerptSettlementAs(t, rolledBack.name, rolledBack.database, prevReadsOwed, []string{doc.ID}, rolledBack.process)
 	waitForExcerptSettlement(t, twin.name, twin.database, []string{twinDoc.ID}, twin.process)
 	compareWithTwin("after the rollback's drains", rolledBack, "block", latestCuts)
