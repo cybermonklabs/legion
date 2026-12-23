@@ -46,6 +46,9 @@ const (
 	// Every statement that counts an issue's links ends so (the script's issue_calls): the live
 	// read's count and the fill's, the sweep's and the mark loop's counts send one text.
 	cshapedCountStatementEnd = ") edge (to_id) group by to_id"
+	// The head's and the base's issue row statements both begin so: a backend that runs one inside a
+	// read's window is a read's connection, and a count statement on any other backend is a loop's.
+	cshapedIssueRowStatementStart = "with recursive subjects as ("
 )
 
 // cshapedAttribSigmaMs is each set's σ, fixed by the rule from the record Job pr95z: the copy's
@@ -208,21 +211,27 @@ var cshapedStepLine = regexp.MustCompile(`^duration: ([0-9]+(?:\.[0-9]+)?) ms  (
 var cshapedLoopWrite = regexp.MustCompile(`\b(insert into|update|delete from) public\.issue_backlink_(count_claims|counts|issue_marks|mark_queue|marks)\b|` +
 	`public\.issue_backlink_mark_issues\(|public\.issue_backlink_queue_take\(|\bset (fill_started_at|fill_ended_at|last_sweep_started_at|last_sweep_ended_at) =`)
 
-// cshapedStep is one logged step whose text is one of the list's.
+// cshapedStep is one logged step on one of the four databases.
 type cshapedStep struct {
 	DB      string
+	Pid     int
 	StartUs int64 // the log line's time less the step's duration
 	DurUs   int64
-	Text    int // its text's place in the list
+	Text    int // its text's place in the list, -1 where it is none of the list's
+	// Exec is whether the step ran a statement, as db_calls counts them: an execute of the extended
+	// protocol or a simple-protocol statement, not a parse or a bind. Row is whether its text is one
+	// of the list's issue row statements.
+	Exec, Row bool
 }
 
-// cshapedLoopStep is one logged step of the fill, the sweep or the mark loop: a step of a
-// transaction that sends the count statement or a loop's write, or such a write outside one.
+// cshapedLoopStep is one logged step that may be the fill's, the sweep's or the mark loop's: a step
+// of a transaction that sends the count statement or a loop's write, or such a statement outside
+// one. cshapedLoopsByPair keeps those that are a loop's.
 type cshapedLoopStep struct {
 	Log     string `json:"log"`
 	Line    int    `json:"line"`
 	DB      string `json:"db"`
-	Pid     string `json:"pid"`
+	Pid     int    `json:"pid"`
 	Kind    string `json:"kind"`
 	StartUs int64  `json:"start_us"`
 	DurUs   int64  `json:"dur_us"`
@@ -230,8 +239,10 @@ type cshapedLoopStep struct {
 	// Pair is the pair whose span holds the step; CountedFor the read it counted for, if any.
 	Pair       int    `json:"pair"`
 	CountedFor string `json:"counted_for,omitempty"`
-	// step is its place among the list's steps, -1 where its text is none of the list's.
-	step int
+	// step is its place among the steps; count and write whether its transaction, or the step alone
+	// outside one, sends the count statement and a loop's write.
+	step         int
+	count, write bool
 }
 
 // cshapedStatementLog is what the Postgres logs of the attribution Job's databases hold.
@@ -242,20 +253,32 @@ type cshapedStatementLog struct {
 }
 
 // cshapedReadStatementLog reads one Postgres log written with log_line_prefix '%m [%p] %d %e ' into
-// the steps of the databases named: each step whose normalized text is one of the list's, and each
-// loop step. A statement's continuation lines carry no prefix and join it.
+// the steps of the databases named, each with its normalized text's place in the list, and the
+// steps that may be a loop's. A statement's continuation lines carry no prefix and join it.
 func (s *cshapedStatementLog) read(r io.Reader, name string, dbs map[string]bool, list cshapedStatementList) error {
 	if s.Parsed == nil {
 		s.Parsed = map[string]int{}
 	}
-	type tx struct {
-		steps []cshapedLoopStep
-		loop  bool
+	// A step keeps its database's name from here, not a slice of its log line, which it would hold.
+	names := make(map[string]string, len(dbs))
+	for db := range dbs {
+		names[db] = db
 	}
-	open := map[string]*tx{}
-	flush := func(key string) {
-		if t := open[key]; t != nil && t.loop {
-			s.Loops = append(s.Loops, t.steps...)
+	type backend struct {
+		db  string
+		pid int
+	}
+	type tx struct {
+		steps        []cshapedLoopStep
+		count, write bool
+	}
+	open := map[backend]*tx{}
+	flush := func(key backend) {
+		if t := open[key]; t != nil && (t.count || t.write) {
+			for _, step := range t.steps {
+				step.count, step.write = t.count, t.write
+				s.Loops = append(s.Loops, step)
+			}
 		}
 		delete(open, key)
 	}
@@ -278,20 +301,26 @@ func (s *cshapedStatementLog) read(r io.Reader, name string, dbs map[string]bool
 		if err != nil {
 			return fmt.Errorf("%s line %d: time %q: %w", name, headLine, head[1], err)
 		}
-		db, pid, kind := head[3], head[2], m[2]
+		pid, err := strconv.Atoi(head[2])
+		if err != nil {
+			return fmt.Errorf("%s line %d: pid %q: %w", name, headLine, head[2], err)
+		}
+		db, kind := names[head[3]], m[2]
 		dur := int64(math.Round(ms * 1000))
-		step := cshapedLoopStep{Log: name, Line: headLine, DB: db, Pid: pid, Kind: kind, StartUs: at.UnixMicro() - dur, DurUs: dur, step: -1}
 		text := cshapedNormalizeSQL(msg.String()[len(m[0]):])
 		s.Parsed[db]++
-		if i, ok := list.index[text]; ok {
-			step.step = len(s.Steps)
-			s.Steps = append(s.Steps, cshapedStep{DB: db, StartUs: step.StartUs, DurUs: dur, Text: i})
+		started := at.UnixMicro() - dur
+		i, listed := list.index[text]
+		if !listed {
+			i = -1
 		}
-		step.Text = text
+		step := cshapedLoopStep{Log: name, Line: headLine, DB: db, Pid: pid, Kind: kind, StartUs: started, DurUs: dur, Text: text, step: len(s.Steps)}
+		s.Steps = append(s.Steps, cshapedStep{DB: db, Pid: pid, StartUs: started, DurUs: dur, Text: i,
+			Exec: kind == "execute" || kind == "statement", Row: listed && strings.HasPrefix(text, cshapedIssueRowStatementStart)})
 		if utf8.RuneCountInString(text) > 120 {
 			step.Text = string([]rune(text)[:120]) + "…"
 		}
-		key := db + "|" + pid
+		key := backend{db, pid}
 		word := strings.Fields(text + " -")[0]
 		count := strings.Contains(text, cshapedCountStatementEnd)
 		write := cshapedLoopWrite.MatchString(text)
@@ -302,12 +331,12 @@ func (s *cshapedStatementLog) read(r io.Reader, name string, dbs map[string]bool
 		case open[key] != nil:
 			t := open[key]
 			t.steps = append(t.steps, step)
-			t.loop = t.loop || count || write
+			t.count, t.write = t.count || count, t.write || write
 			if kind == "statement" && (word == "commit" || word == "end" || word == "abort" || (word == "rollback" && !strings.HasPrefix(text, "rollback to"))) {
 				flush(key)
 			}
-		case write:
-			// A count statement outside a transaction is a read's; a loop counts in one.
+		case count || write:
+			step.count, step.write = count, write
 			s.Loops = append(s.Loops, step)
 		}
 		return nil
@@ -377,16 +406,22 @@ type cshapedAttribRead struct {
 	ToUs      int64  `json:"to_us,omitempty"`
 	JudgedUs  int    `json:"judged_us"`
 	Steps     int    `json:"steps"`
+	Execs     int    `json:"execs"`
+	DbCalls   int    `json:"db_calls"`
+	Unlisted  int    `json:"unlisted_steps"`
 	CurlUs    int64  `json:"curl_us"`
 	ElapsedMs int    `json:"elapsed_ms"`
 	db        string
 	instance  string
 	read      cshapedRead
+	// conns is its own connections: the backends that ran its issue row statement.
+	conns []int
 }
 
-// ok is whether the read counts toward its instance's 10: it answered 200 and has an access line,
-// so a window and a judged time.
-func (r *cshapedAttribRead) ok() bool { return r.Status == 200 && r.Windowed }
+// ok is whether the read counts toward its instance's 10: it answered 200, has an access line, so a
+// window, and its matched execute steps are as many as its access line's db_calls, so its judged
+// time is whole.
+func (r *cshapedAttribRead) ok() bool { return r.Status == 200 && r.Windowed && r.Execs == r.DbCalls }
 
 func cshapedJudged(reads []*cshapedAttribRead) []int {
 	var out []int
@@ -398,52 +433,111 @@ func cshapedJudged(reads []*cshapedAttribRead) []int {
 	return out
 }
 
-// cshapedAssignSteps gives each step to the read it belongs to, and returns that read for each step
-// (nil for none): on the read's database, inside its window widened 1 ms each side; where two such
-// windows hold it, the read whose window holds it unwidened, else the read whose window's edge is
-// nearer, else the earlier read.
-func cshapedAssignSteps(reads []*cshapedAttribRead, steps []cshapedStep) []*cshapedAttribRead {
-	assigned := make([]*cshapedAttribRead, len(steps))
-	byDB := map[string][]*cshapedAttribRead{}
-	longest := map[string]int64{}
-	for _, r := range reads {
-		if r.Windowed {
-			byDB[r.db] = append(byDB[r.db], r)
-			longest[r.db] = max(longest[r.db], r.ToUs-r.FromUs)
+// cshapedWindows is reads by the start of their windows, to find those whose window, widened 1 ms
+// each side, holds a step's start.
+type cshapedWindows struct {
+	reads   []*cshapedAttribRead
+	longest int64
+}
+
+func (w *cshapedWindows) add(r *cshapedAttribRead) {
+	w.reads = append(w.reads, r)
+	w.longest = max(w.longest, r.ToUs-r.FromUs)
+}
+
+func (w *cshapedWindows) sort() {
+	slices.SortStableFunc(w.reads, func(a, b *cshapedAttribRead) int { return cmp.Compare(a.FromUs, b.FromUs) })
+}
+
+// holding visits each read whose widened window holds at, the latest window first.
+func (w *cshapedWindows) holding(at int64, visit func(*cshapedAttribRead)) {
+	// The first read whose widened window begins after at; any read that holds it begins before that
+	// one, and no earlier than the longest window allows.
+	end, _ := slices.BinarySearchFunc(w.reads, at, func(r *cshapedAttribRead, at int64) int {
+		if r.FromUs-cshapedAttribWidenUs > at {
+			return 1
+		}
+		return -1
+	})
+	for i := end - 1; i >= 0 && w.reads[i].FromUs >= at-w.longest-cshapedAttribWidenUs; i-- {
+		if at <= w.reads[i].ToUs+cshapedAttribWidenUs {
+			visit(w.reads[i])
 		}
 	}
-	for db := range byDB {
-		slices.SortStableFunc(byDB[db], func(a, b *cshapedAttribRead) int { return cmp.Compare(a.FromUs, b.FromUs) })
+}
+
+// cshapedAssignSteps gives each step of a listed text to the read it belongs to, and returns that
+// read for each step (nil for none): on the read's database, inside its window widened 1 ms each
+// side; where two such windows hold it, the read whose window holds it unwidened, else the read
+// whose window's edge is nearer, else the earlier read.
+func cshapedAssignSteps(reads []*cshapedAttribRead, steps []cshapedStep) []*cshapedAttribRead {
+	assigned := make([]*cshapedAttribRead, len(steps))
+	byDB := map[string]*cshapedWindows{}
+	for _, r := range reads {
+		if r.Windowed {
+			if byDB[r.db] == nil {
+				byDB[r.db] = &cshapedWindows{}
+			}
+			byDB[r.db].add(r)
+		}
+	}
+	for _, w := range byDB {
+		w.sort()
 	}
 	for n, s := range steps {
-		on := byDB[s.DB]
-		// The first read whose widened window begins after the step's start; any read that holds it
-		// begins before that one, and no earlier than the longest window allows.
-		end, _ := slices.BinarySearchFunc(on, s.StartUs, func(r *cshapedAttribRead, at int64) int {
-			if r.FromUs-cshapedAttribWidenUs > at {
-				return 1
-			}
-			return -1
-		})
+		w := byDB[s.DB]
+		if s.Text < 0 || w == nil {
+			continue
+		}
 		var best *cshapedAttribRead
 		var bestGap int64
-		for i := end - 1; i >= 0 && on[i].FromUs >= s.StartUs-longest[s.DB]-cshapedAttribWidenUs; i-- {
-			r := on[i]
-			if s.StartUs > r.ToUs+cshapedAttribWidenUs {
-				continue
-			}
+		w.holding(s.StartUs, func(r *cshapedAttribRead) {
 			gap := max(r.FromUs-s.StartUs, s.StartUs-r.ToUs, 0)
 			if best == nil || gap < bestGap || (gap == bestGap && r.FromUs <= best.FromUs) {
 				best, bestGap = r, gap
 			}
-		}
+		})
 		if best != nil {
 			best.JudgedUs += int(s.DurUs)
 			best.Steps++
+			if s.Exec {
+				best.Execs++
+			}
+			if s.Row && !slices.Contains(best.conns, s.Pid) {
+				best.conns = append(best.conns, s.Pid)
+			}
 			assigned[n] = best
 		}
 	}
 	return assigned
+}
+
+// cshapedCountUnlisted gives each read the number of logged steps of no listed text that started
+// inside its widened window on one of its connections: a figure that gates nothing, since the
+// identity timer can borrow a read's connection between its statements.
+func cshapedCountUnlisted(reads []*cshapedAttribRead, steps []cshapedStep) {
+	type backend struct {
+		db  string
+		pid int
+	}
+	on := map[backend]*cshapedWindows{}
+	for _, r := range reads {
+		for _, pid := range r.conns {
+			k := backend{r.db, pid}
+			if on[k] == nil {
+				on[k] = &cshapedWindows{}
+			}
+			on[k].add(r)
+		}
+	}
+	for _, w := range on {
+		w.sort()
+	}
+	for _, s := range steps {
+		if w := on[backend{s.DB, s.Pid}]; s.Text < 0 && w != nil {
+			w.holding(s.StartUs, func(r *cshapedAttribRead) { r.Unlisted++ })
+		}
+	}
 }
 
 type cshapedAttribPair struct {
@@ -462,12 +556,13 @@ type cshapedAttribPair struct {
 }
 
 type cshapedAttribBlock struct {
-	Block   int    `json:"block"`
-	DBB     int    `json:"d_bb_us"`
-	DH1     int    `json:"d_h1_us"`
-	DH2     int    `json:"d_h2_us"`
-	O       int    `json:"o_us"`
-	C       int    `json:"c_us"`
+	Block int `json:"block"`
+	DBB   int `json:"d_bb_us"`
+	DH1   int `json:"d_h1_us"`
+	DH2   int `json:"d_h2_us"`
+	// O6 and C6 are o_k and c_k exactly, in sixths of a microsecond.
+	O6      int    `json:"o_sixths_us"`
+	C6      int    `json:"c_sixths_us"`
 	Dropped string `json:"dropped,omitempty"`
 }
 
@@ -499,16 +594,20 @@ type cshapedAttribTolerance struct {
 }
 
 type cshapedAttribCost struct {
-	Blocks    int     `json:"blocks"`
-	Result    bool    `json:"result"`
-	HL        float64 `json:"hl_us"`
-	Low       float64 `json:"ci95_low_us"`
-	High      float64 `json:"ci95_high_us"`
-	POneSided float64 `json:"p_cost_above_0"`
-	Nonzero   int     `json:"nonzero"`
+	Blocks int     `json:"blocks"`
+	Result bool    `json:"result"`
+	HL     float64 `json:"hl_us"`
+	// Low and High are the 95% interval's ends, null on a side where the test refuses no shift.
+	Low       *float64        `json:"ci95_low_us"`
+	High      *float64        `json:"ci95_high_us"`
+	Interval  cshapedInterval `json:"ci95"`
+	POneSided float64         `json:"p_cost_above_0"`
+	Nonzero   int             `json:"nonzero"`
 	// Tolerance is the smaller of the two instances' tolerances.
 	Tolerance  int                      `json:"tolerance_us"`
 	Tolerances []cshapedAttribTolerance `json:"tolerances"`
+	// hl24 is the estimate in 24ths of a microsecond, exact.
+	hl24 int
 }
 
 type cshapedAttribNoise struct {
@@ -546,21 +645,64 @@ type cshapedAttribution struct {
 	Rerun          []string              `json:"rerun"`
 }
 
-// cshapedRoundDiv is n/d in whole units, a half away from zero.
-func cshapedRoundDiv(n, d int) int {
-	if n < 0 {
-		return -((-2*n + d) / (2 * d))
+// cshapedAttribBoundary is what the Job script's BOUNDARY line says of the boundary before a pair:
+// whether autovacuum went quiet before the pair's servers started, and how long it waited.
+type cshapedAttribBoundary struct {
+	Quiet  bool
+	Waited string
+}
+
+// cshapedReadBoundaries reads the BOUNDARY lines the Job script writes, one before each pair.
+func cshapedReadBoundaries(r io.Reader) (map[int]cshapedAttribBoundary, error) {
+	out := map[int]cshapedAttribBoundary{}
+	scanner := bufio.NewScanner(r)
+	for n := 1; scanner.Scan(); n++ {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) == 0 {
+			continue
+		}
+		if fields[0] != "BOUNDARY" {
+			return out, fmt.Errorf("line %d is no BOUNDARY line", n)
+		}
+		pair, quiet := "", ""
+		var b cshapedAttribBoundary
+		for _, f := range fields[1:] {
+			switch k, v, _ := strings.Cut(f, "="); k {
+			case "pair":
+				pair = v
+			case "waited":
+				b.Waited = v
+			case "quiet":
+				quiet = v
+			}
+		}
+		p, err := strconv.Atoi(pair)
+		if err != nil || (quiet != "yes" && quiet != "no") {
+			return out, fmt.Errorf("line %d: pair %q quiet %q", n, pair, quiet)
+		}
+		if _, dup := out[p]; dup {
+			return out, fmt.Errorf("line %d: a second BOUNDARY line for pair %d", n, p)
+		}
+		b.Quiet = quiet == "yes"
+		out[p] = b
 	}
-	return (2*n + d) / (2 * d)
+	return out, scanner.Err()
 }
 
 // cshapedAttribute judges the attribution Job: every read's judged time from the steps, each pair's
 // d, each block's o_k and c_k for each set, the failing set's and the pooled tests of an offset, the
 // head's cost on the failing set, its tolerance, the noise test on each instance, and the loops'
 // statements by pair.
-func cshapedAttribute(plan cshapedPlan, records []cshapedRead, log cshapedStatementLog, list cshapedStatementList, dbs cshapedAttribDBs) (cshapedAttribution, error) {
+func cshapedAttribute(plan cshapedPlan, records []cshapedRead, log cshapedStatementLog, list cshapedStatementList, dbs cshapedAttribDBs,
+	boundaries map[int]cshapedAttribBoundary,
+) (cshapedAttribution, error) {
 	a := cshapedAttribution{Seed: plan.Seed, Blocks: plan.AttributionBlocks, PairsPlanned: plan.Sizes.MinutePairs,
-		Statements: list.Texts, StepsParsed: log.Parsed, StepsListed: len(log.Steps)}
+		Statements: list.Texts, StepsParsed: log.Parsed}
+	for _, s := range log.Steps {
+		if s.Text >= 0 {
+			a.StepsListed++
+		}
+	}
 	if plan.AttributionBlocks == 0 {
 		return a, errors.New("the plan is no attribution plan (cshaped-plan -attribution-blocks)")
 	}
@@ -597,7 +739,7 @@ func cshapedAttribute(plan cshapedPlan, records []cshapedRead, log cshapedStatem
 		if err != nil {
 			return a, fmt.Errorf("read %s: %w", rec.UA, err)
 		}
-		r := &cshapedAttribRead{UA: rec.UA, Status: rec.Status, CurlUs: rec.CurlUs, ElapsedMs: rec.ElapsedMs, db: db, instance: instance, read: rec}
+		r := &cshapedAttribRead{UA: rec.UA, Status: rec.Status, DbCalls: rec.DbCalls, CurlUs: rec.CurlUs, ElapsedMs: rec.ElapsedMs, db: db, instance: instance, read: rec}
 		if rec.Logged {
 			started, err := time.Parse(time.RFC3339Nano, rec.RequestStartedAt)
 			if err != nil {
@@ -614,13 +756,17 @@ func cshapedAttribute(plan cshapedPlan, records []cshapedRead, log cshapedStatem
 		}
 		sides[rec.Pair][rec.Side] = true
 	}
-	for _, s := range sides {
-		if s["head"] && s["base"] {
+	for _, p := range slices.Sorted(maps.Keys(sides)) {
+		if sides[p]["head"] && sides[p]["base"] {
 			a.PairsWithReads++
+		}
+		if _, ok := boundaries[p]; !ok {
+			return a, fmt.Errorf("pair %d has reads but no BOUNDARY line", p)
 		}
 	}
 	a.ScheduleEnded = a.PairsWithReads == a.PairsPlanned
 	assigned := cshapedAssignSteps(reads, log.Steps)
+	cshapedCountUnlisted(reads, log.Steps)
 
 	want := plan.Sizes.MinuteReads
 	sets := map[string]*cshapedAttribSet{}
@@ -639,14 +785,17 @@ func cshapedAttribute(plan cshapedPlan, records []cshapedRead, log cshapedStatem
 				}
 				var short []string
 				if len(first) < want {
-					short = append(short, fmt.Sprintf("the first side (%s) holds %d reads answering 200 with an access line", firstDB, len(first)))
+					short = append(short, fmt.Sprintf("the first side (%s) holds %d reads answering 200 with an access line and as many execute steps as db_calls", firstDB, len(first)))
 				}
 				if len(second) < want {
 					short = append(short, fmt.Sprintf("the second side (%s) holds %d", secondDB, len(second)))
 				}
-				if len(short) > 0 {
+				switch b, ok := boundaries[p]; {
+				case ok && !b.Quiet:
+					pair.Lost = fmt.Sprintf("autovacuum not quiet: its boundary waited %s and the pair started anyway", b.Waited)
+				case len(short) > 0:
 					pair.Lost = strings.Join(short, "; ") + fmt.Sprintf(", fewer than %d", want)
-				} else {
+				default:
 					pair.FirstP90, pair.SecondP90 = cshapedNearestRank(first, 90), cshapedNearestRank(second, 90)
 					pair.D = pair.FirstP90 - pair.SecondP90
 				}
@@ -672,8 +821,8 @@ func cshapedAttribute(plan cshapedPlan, records []cshapedRead, log cshapedStatem
 				if len(lost) > 0 {
 					block.Dropped = strings.Join(lost, "; ")
 				} else {
-					block.O = cshapedRoundDiv(block.DBB+block.DH1-block.DH2, 3)
-					block.C = cshapedRoundDiv(block.DH1+block.DH2, 2)
+					block.O6 = 2 * (block.DBB + block.DH1 - block.DH2)
+					block.C6 = 3 * (block.DH1 + block.DH2)
 					set.Whole++
 				}
 				set.Blocks = append(set.Blocks, block)
@@ -693,8 +842,8 @@ func cshapedAttribute(plan cshapedPlan, records []cshapedRead, log cshapedStatem
 	var failingC []int
 	for _, b := range failing.Blocks {
 		if b.Dropped == "" {
-			failingO = append(failingO, float64(b.O))
-			failingC = append(failingC, b.C)
+			failingO = append(failingO, float64(b.O6))
+			failingC = append(failingC, b.C6)
 		}
 	}
 	a.FailingTest = cshapedAttribTestOf(failingO)
@@ -707,7 +856,7 @@ func cshapedAttribute(plan cshapedPlan, records []cshapedRead, log cshapedStatem
 				break
 			}
 			sigma := cshapedAttribSigmaMs[s.key()]
-			sum += float64(s.Blocks[k].O) / (sigma * sigma)
+			sum += float64(s.Blocks[k].O6) / 6 / (sigma * sigma)
 			weights += 1 / (sigma * sigma)
 		}
 		if whole {
@@ -719,12 +868,20 @@ func cshapedAttribute(plan cshapedPlan, records []cshapedRead, log cshapedStatem
 		pooled[i] = p.O
 	}
 	a.PooledTest = cshapedAttribTestOf(pooled)
-	a.OffsetMeasured = a.FailingTest.Result && (a.FailingTest.Found || (a.PooledTest.Result && a.PooledTest.Found))
 
-	a.Cost = cshapedAttribCost{Blocks: len(failingC), Result: len(failingC) >= cshapedAttribMinBlocks}
+	a.Cost = cshapedAttribCost{Blocks: len(failingC)}
 	if len(failingC) > 0 {
-		a.Cost.HL = cshapedHodgesLehmann(failingC)
-		a.Cost.Low, a.Cost.High = cshapedSignedRankInterval(failingC, cshapedAttribConfidence)
+		a.Cost.hl24 = cshapedAttribHL24(failingC)
+		a.Cost.HL = float64(a.Cost.hl24) / 24
+		a.Cost.Interval = cshapedAttribInterval(failingC, cshapedAttribConfidence)
+		if iv := a.Cost.Interval; iv.Kept && iv.LowOK {
+			low := float64(iv.Low24) / 24
+			a.Cost.Low = &low
+		}
+		if iv := a.Cost.Interval; iv.Kept && iv.HighOK {
+			high := float64(iv.High24) / 24
+			a.Cost.High = &high
+		}
 		values := make([]float64, len(failingC))
 		for i, c := range failingC {
 			values[i] = float64(c)
@@ -789,15 +946,25 @@ func cshapedAttribute(plan cshapedPlan, records []cshapedRead, log cshapedStatem
 			a.Rerun = append(a.Rerun, "too noisy on "+n.Instance)
 		}
 	}
+	// A Job that runs again gives no result: no offset decision and no cost.
+	again := len(a.Rerun) > 0
+	a.OffsetMeasured = !again && a.FailingTest.Result && (a.FailingTest.Found || (a.PooledTest.Result && a.PooledTest.Found))
+	a.Cost.Result = !again && len(failingC) >= cshapedAttribMinBlocks
 	return a, nil
 }
 
 func cshapedAttribTestOf(values []float64) cshapedAttribTest {
 	t := cshapedAttribTest{Blocks: len(values), Result: len(values) >= cshapedAttribMinBlocks}
-	lower, upper, n := cshapedSignedRankTails(values)
-	t.Nonzero, t.P = n, min(1, 2*min(lower, upper))
+	t.P, t.Nonzero = cshapedSignedRankP(values)
 	t.Found = t.Result && t.P <= cshapedAttribAlpha
 	return t
+}
+
+// cshapedSignedRankP is the exact two-sided Wilcoxon signed-rank p of the values, zeros left out and
+// tied magnitudes at their mean rank: twice the smaller tail.
+func cshapedSignedRankP(values []float64) (p float64, nonzero int) {
+	lower, upper, n := cshapedSignedRankTails(values)
+	return min(1, 2*min(lower, upper)), n
 }
 
 // cshapedSignedRankTails is the exact Wilcoxon signed-rank distribution's two tails at the values'
@@ -846,40 +1013,138 @@ func cshapedSignedRankTails(values []float64) (lower, upper float64, nonzero int
 	return min(lower, 1), min(upper, 1), len(abs)
 }
 
-// cshapedSignedRankInterval is the exact confidence interval the signed-rank test gives the
-// Hodges-Lehmann estimate: the Walsh averages from the k-th smallest to the k-th largest, k the
-// smallest count at which the test's null distribution over n untied ranks reaches (1 - conf)/2.
-func cshapedSignedRankInterval(values []int, conf float64) (low, high float64) {
-	n := len(values)
-	walsh := make([]float64, 0, n*(n+1)/2)
-	for i := range values {
-		for j := i; j < n; j++ {
-			walsh = append(walsh, float64(values[i]+values[j])/2)
+// cshapedAttribHL24 is the Hodges-Lehmann estimate of c6, given in sixths of a microsecond: the
+// median of its Walsh averages, exactly, in 24ths of a microsecond.
+func cshapedAttribHL24(c6 []int) int {
+	sums := make([]int, 0, len(c6)*(len(c6)+1)/2)
+	for i := range c6 {
+		for j := i; j < len(c6); j++ {
+			sums = append(sums, c6[i]+c6[j])
 		}
 	}
-	slices.Sort(walsh)
-	m := len(walsh)
-	ways := make([]float64, m+1)
-	ways[0] = 1
-	for r := 1; r <= n; r++ {
-		for s := m; s >= r; s-- {
-			ways[s] += ways[s-r]
-		}
+	slices.Sort(sums)
+	m := len(sums)
+	if m%2 == 1 {
+		return 2 * sums[m/2]
 	}
-	all, below, k := math.Pow(2, float64(n)), 0.0, 0
-	for ; k <= m; k++ {
-		below += ways[k]
-		if below/all >= (1-conf)/2 {
-			break
-		}
-	}
-	k = max(k, 1)
-	return walsh[k-1], walsh[m-k]
+	return sums[m/2-1] + sums[m/2]
 }
 
-// cshapedLoopsByPair gives each loop step its pair, the pair whose span holds its start (from the
-// end of the previous pair's reads to the end of its own), and the read it counted for, if any.
+// cshapedInterval is a confidence interval by inverting a test, its ends in 24ths of a microsecond.
+type cshapedInterval struct {
+	Low24  int `json:"low_24ths_us"`
+	High24 int `json:"high_24ths_us"`
+	// LowOK and HighOK are false where the test refuses no shift on that side; Kept is whether it
+	// keeps any shift; Convex whether it keeps every shift tried between the ends.
+	LowOK  bool `json:"low_bounded"`
+	HighOK bool `json:"high_bounded"`
+	Kept   bool `json:"kept"`
+	Convex bool `json:"convex"`
+}
+
+// cshapedAttribInterval is the cost's interval at conf: every shift δ at which the offset tests'
+// signed-rank test of c_k − δ (two-sided, exact, zeros left out, tied magnitudes at their mean rank)
+// gives p > 1 − conf. The test's p changes only at the Walsh averages, so it is tried at each, between
+// each two and beyond both ends. c6 is in sixths of a microsecond; in 24ths every average and every
+// midpoint between two is whole.
+func cshapedAttribInterval(c6 []int, conf float64) cshapedInterval {
+	x := make([]int, len(c6))
+	for i, c := range c6 {
+		x[i] = 4 * c
+	}
+	var averages []int
+	for i := range x {
+		for j := i; j < len(x); j++ {
+			averages = append(averages, (x[i]+x[j])/2)
+		}
+	}
+	slices.Sort(averages)
+	averages = slices.Compact(averages)
+	// shifts[0] lies below every average and the last above; an odd index is an average, an even
+	// one between it and the next.
+	shifts := []int{averages[0] - 2}
+	for i, v := range averages {
+		shifts = append(shifts, v)
+		if i+1 < len(averages) {
+			shifts = append(shifts, (v+averages[i+1])/2)
+		}
+	}
+	shifts = append(shifts, averages[len(averages)-1]+2)
+	kept := make([]bool, len(shifts))
+	values := make([]float64, len(x))
+	first, last := -1, -1
+	for k, d := range shifts {
+		for i, v := range x {
+			values[i] = float64(v - d)
+		}
+		if p, _ := cshapedSignedRankP(values); p > 1-conf {
+			kept[k] = true
+			if first < 0 {
+				first = k
+			}
+			last = k
+		}
+	}
+	iv := cshapedInterval{Kept: first >= 0, Convex: true}
+	if !iv.Kept {
+		return iv
+	}
+	for k := first; k <= last; k++ {
+		iv.Convex = iv.Convex && kept[k]
+	}
+	switch {
+	case first == 0:
+	case first%2 == 1:
+		iv.Low24, iv.LowOK = shifts[first], true
+	default:
+		iv.Low24, iv.LowOK = shifts[first-1], true
+	}
+	switch {
+	case last == len(shifts)-1:
+	case last%2 == 1:
+		iv.High24, iv.HighOK = shifts[last], true
+	default:
+		iv.High24, iv.HighOK = shifts[last+1], true
+	}
+	return iv
+}
+
+// cshapedFrac is n/d microseconds exactly: the whole part and any fraction, as 233+1/3 or -1-1/6.
+func cshapedFrac(n, d int) string {
+	sign, join := "", "+"
+	if n < 0 {
+		sign, join, n = "-", "-", -n
+	}
+	whole, rest := n/d, n%d
+	if rest == 0 {
+		return sign + strconv.Itoa(whole)
+	}
+	g, b := rest, d
+	for b != 0 {
+		g, b = b, g%b
+	}
+	if whole == 0 {
+		return fmt.Sprintf("%s%d/%d", sign, rest/g, d/g)
+	}
+	return fmt.Sprintf("%s%d%s%d/%d", sign, whole, join, rest/g, d/g)
+}
+
+// cshapedLoopsByPair keeps the steps that are a loop's: those of a transaction, or alone outside
+// one, that send a loop's write, and those that send the count statement on no read's connection (a
+// backend that ran a read's issue row statement inside its window). It gives each its pair, the pair
+// whose span holds its start (from the end of the previous pair's reads to the end of its own), and
+// the read it counted for, if any.
 func cshapedLoopsByPair(loops []cshapedLoopStep, reads, assigned []*cshapedAttribRead) []cshapedLoopStep {
+	type backend struct {
+		db  string
+		pid int
+	}
+	readConn := map[backend]bool{}
+	for _, r := range reads {
+		for _, pid := range r.conns {
+			readConn[backend{r.db, pid}] = true
+		}
+	}
 	ends := map[int]int64{}
 	for _, r := range reads {
 		if r.Windowed {
@@ -895,9 +1160,11 @@ func cshapedLoopsByPair(loops []cshapedLoopStep, reads, assigned []*cshapedAttri
 		order = append(order, pairEnd{p, end})
 	}
 	slices.SortFunc(order, func(a, b pairEnd) int { return cmp.Compare(a.end, b.end) })
-	out := slices.Clone(loops)
-	for i := range out {
-		s := &out[i]
+	var out []cshapedLoopStep
+	for _, s := range loops {
+		if !s.write && readConn[backend{s.DB, s.Pid}] {
+			continue
+		}
 		s.Pair = -1
 		for _, pe := range order {
 			s.Pair = pe.pair
@@ -905,9 +1172,10 @@ func cshapedLoopsByPair(loops []cshapedLoopStep, reads, assigned []*cshapedAttri
 				break
 			}
 		}
-		if s.step >= 0 && assigned[s.step] != nil {
-			s.CountedFor = assigned[s.step].UA
+		if r := assigned[s.step]; r != nil {
+			s.CountedFor = r.UA
 		}
+		out = append(out, s)
 	}
 	return out
 }
@@ -919,9 +1187,35 @@ func cshapedUsFigures(reads []*cshapedAttribRead) string {
 		if r.Windowed {
 			judged = strconv.Itoa(r.JudgedUs)
 		}
-		parts[i] = fmt.Sprintf("%s/%d/%d/%d/%d", judged, r.Steps, r.CurlUs, r.ElapsedMs, r.Status)
+		parts[i] = fmt.Sprintf("%s/%d/%d/%d/%d/%d/%d/%d", judged, r.Steps, r.Execs, r.DbCalls, r.Unlisted, r.CurlUs, r.ElapsedMs, r.Status)
 	}
 	return strings.Join(parts, " ")
+}
+
+// cshapedSixths is values, in sixths of a microsecond, as exact microseconds.
+func cshapedSixths(values []int) string {
+	parts := make([]string, len(values))
+	for i, v := range values {
+		parts[i] = cshapedFrac(v, 6)
+	}
+	return strings.Join(parts, ",")
+}
+
+func (iv cshapedInterval) String() string {
+	if !iv.Kept {
+		return "none"
+	}
+	low, high := "-inf", "+inf"
+	if iv.LowOK {
+		low = cshapedFrac(iv.Low24, 24)
+	}
+	if iv.HighOK {
+		high = cshapedFrac(iv.High24, 24)
+	}
+	if !iv.Convex {
+		return "[" + low + ", " + high + "] (some shifts between refused)"
+	}
+	return "[" + low + ", " + high + "]"
 }
 
 func (a cshapedAttribution) print(w io.Writer) {
@@ -930,11 +1224,40 @@ func (a cshapedAttribution) print(w io.Writer) {
 		fmt.Fprintf(w, " steps_logged[%s]=%d", db, a.StepsParsed[db])
 	}
 	fmt.Fprintln(w)
+	type tally struct{ reads, windowed, matched, fewer, more, withUnlisted, unlisted int }
+	var sides [2]tally
 	for _, s := range a.Sets {
 		for _, p := range s.Pairs {
-			fmt.Fprintf(w, "ATTRIBUTION-PAIR minute|%s pair=%d block=%d assignment=%s first=%s second=%s first_p90_us=%d second_p90_us=%d d_us=%d lost=%q first=[%s] second=[%s] (each read judged_us/steps/curl_us/elapsed_ms/status)\n",
+			fmt.Fprintf(w, "ATTRIBUTION-PAIR minute|%s pair=%d block=%d assignment=%s first=%s second=%s first_p90_us=%d second_p90_us=%d d_us=%d lost=%q first=[%s] second=[%s] (each read judged_us/steps/execs/db_calls/unlisted/curl_us/elapsed_ms/status)\n",
 				s.key(), p.Pair, p.Block, p.Assignment, p.FirstDB, p.SecondDB, p.FirstP90, p.SecondP90, p.D, p.Lost, cshapedUsFigures(p.First), cshapedUsFigures(p.Second))
+			for i, reads := range [][]*cshapedAttribRead{p.First, p.Second} {
+				t := &sides[i]
+				for _, r := range reads {
+					t.reads++
+					if !r.Windowed {
+						continue
+					}
+					t.windowed++
+					switch {
+					case r.Execs < r.DbCalls:
+						t.fewer++
+					case r.Execs > r.DbCalls:
+						t.more++
+					default:
+						t.matched++
+					}
+					if r.Unlisted > 0 {
+						t.withUnlisted++
+					}
+					t.unlisted += r.Unlisted
+				}
+			}
 		}
+	}
+	for i, side := range []string{"first", "second"} {
+		t := sides[i]
+		fmt.Fprintf(w, "ATTRIBUTION-READS side=%s reads=%d with_access_line=%d execs_as_db_calls=%d fewer_execs=%d more_execs=%d with_unlisted_steps=%d unlisted_steps=%d (unlisted: steps of no listed text on a read's own connection inside its window; a figure, gates nothing)\n",
+			side, t.reads, t.windowed, t.matched, t.fewer, t.more, t.withUnlisted, t.unlisted)
 	}
 	for _, s := range a.Sets {
 		for _, b := range s.Blocks {
@@ -942,7 +1265,7 @@ func (a cshapedAttribution) print(w io.Writer) {
 				fmt.Fprintf(w, "ATTRIBUTION-DROPPED minute|%s block=%d %s\n", s.key(), b.Block, b.Dropped)
 				continue
 			}
-			fmt.Fprintf(w, "ATTRIBUTION-BLOCK minute|%s block=%d d_bb_us=%d d_h1_us=%d d_h2_us=%d o_us=%d c_us=%d\n", s.key(), b.Block, b.DBB, b.DH1, b.DH2, b.O, b.C)
+			fmt.Fprintf(w, "ATTRIBUTION-BLOCK minute|%s block=%d d_bb_us=%d d_h1_us=%d d_h2_us=%d o_us=%s c_us=%s\n", s.key(), b.Block, b.DBB, b.DH1, b.DH2, cshapedFrac(b.O6, 6), cshapedFrac(b.C6, 6))
 		}
 		fmt.Fprintf(w, "ATTRIBUTION-SET minute|%s whole_blocks=%d of %d sigma_ms=%g\n", s.key(), s.Whole, len(s.Blocks), cshapedAttribSigmaMs[s.key()])
 	}
@@ -966,8 +1289,8 @@ func (a cshapedAttribution) print(w io.Writer) {
 	for i, t := range c.Tolerances {
 		tols[i] = fmt.Sprintf("%s:p90=%d,p50=%d,reads=%d,tolerance=%d", t.Instance, t.P90, t.P50, t.Reads, t.Tolerance)
 	}
-	fmt.Fprintf(w, "ATTRIBUTION-COST minute|%s|%s blocks=%d result=%t hl_us=%g ci95_us=[%g, %g] p_cost_above_0=%.6g nonzero=%d tolerance_us=%d (%s)\n",
-		cshapedAttribFailingIssue, cshapedAttribFailingForm, c.Blocks, c.Result, c.HL, c.Low, c.High, c.POneSided, c.Nonzero, c.Tolerance, strings.Join(tols, " "))
+	fmt.Fprintf(w, "ATTRIBUTION-COST minute|%s|%s blocks=%d result=%t hl_us=%s ci95_us=%s p_cost_above_0=%.6g nonzero=%d tolerance_us=%d (%s)\n",
+		cshapedAttribFailingIssue, cshapedAttribFailingForm, c.Blocks, c.Result, cshapedFrac(c.hl24, 24), c.Interval, c.POneSided, c.Nonzero, c.Tolerance, strings.Join(tols, " "))
 	for _, s := range a.Sets {
 		if s.key() == cshapedAttribFailingIssue+"|"+cshapedAttribFailingForm {
 			continue
@@ -975,10 +1298,10 @@ func (a cshapedAttribution) print(w io.Writer) {
 		var cs []int
 		for _, b := range s.Blocks {
 			if b.Dropped == "" {
-				cs = append(cs, b.C)
+				cs = append(cs, b.C6)
 			}
 		}
-		fmt.Fprintf(w, "ATTRIBUTION-FIGURE minute|%s c_us=[%s] (a figure; decides nothing)\n", s.key(), cshapedInts(cs))
+		fmt.Fprintf(w, "ATTRIBUTION-FIGURE minute|%s c_us=[%s] (a figure; decides nothing)\n", s.key(), cshapedSixths(cs))
 	}
 	for _, n := range a.Noise {
 		fmt.Fprintf(w, "ATTRIBUTION-NOISE minute|%s|%s instance=%s kept_pairs=%d first_reads=%d second_reads=%d p=%.6g exact=%t alpha=%.6g noisy=%t\n",
@@ -987,7 +1310,7 @@ func (a cshapedAttribution) print(w io.Writer) {
 	perPair := map[int]int{}
 	for _, l := range a.Loops {
 		perPair[l.Pair]++
-		fmt.Fprintf(w, "ATTRIBUTION-LOOP pair=%d %s:%d db=%s pid=%s %s start_us=%d dur_us=%d counted_for=%s text=%q\n",
+		fmt.Fprintf(w, "ATTRIBUTION-LOOP pair=%d %s:%d db=%s pid=%d %s start_us=%d dur_us=%d counted_for=%s text=%q\n",
 			l.Pair, l.Log, l.Line, l.DB, l.Pid, l.Kind, l.StartUs, l.DurUs, cmp.Or(l.CountedFor, "none"), l.Text)
 	}
 	counts := make([]string, 0, a.PairsPlanned)
@@ -997,13 +1320,13 @@ func (a cshapedAttribution) print(w io.Writer) {
 	fmt.Fprintf(w, "ATTRIBUTION-LOOPS statements=%d by pair=[%s] (the fill's, the sweep's and the mark loop's; the head's worker is off)\n", len(a.Loops), strings.Join(counts, " "))
 	offset := "no offset measured: v29 stands"
 	switch {
-	case !a.FailingTest.Result:
-		offset = "no result"
+	case len(a.Rerun) > 0:
+		offset = "no result: runs again in a new Job"
 	case a.OffsetMeasured:
 		offset = "an offset measured: v30"
 	}
-	fmt.Fprintf(w, "ATTRIBUTION-DECISION seed=%d pairs=%d of %d schedule_ended=%t offset=%q cost_hl_us=%g ci95_us=[%g, %g] p_cost_above_0=%.6g tolerance_us=%d rerun=[%s]\n",
-		a.Seed, a.PairsWithReads, a.PairsPlanned, a.ScheduleEnded, offset, c.HL, c.Low, c.High, c.POneSided, c.Tolerance, strings.Join(a.Rerun, "; "))
+	fmt.Fprintf(w, "ATTRIBUTION-DECISION seed=%d pairs=%d of %d schedule_ended=%t offset=%q cost_result=%t cost_hl_us=%s ci95_us=%s p_cost_above_0=%.6g tolerance_us=%d rerun=[%s]\n",
+		a.Seed, a.PairsWithReads, a.PairsPlanned, a.ScheduleEnded, offset, c.Result, cshapedFrac(c.hl24, 24), c.Interval, c.POneSided, c.Tolerance, strings.Join(a.Rerun, "; "))
 }
 
 func runCshapedAttribution(args []string) error {
@@ -1015,6 +1338,7 @@ func runCshapedAttribution(args []string) error {
 	p1Base := fs.String("p1-base", "base_a", "P1's base database")
 	p2Head := fs.String("p2-head", "head_b", "P2's head database")
 	p2Base := fs.String("p2-base", "live_b", "P2's base database")
+	boundariesPath := fs.String("boundaries", "", "the Job script's BOUNDARY lines, one before each pair (required)")
 	out := fs.String("out", "", "where the judgement is written as JSON")
 	var logs []string
 	fs.Func("pg-log", "a Postgres log of either instance with its statements logged (give each)", func(s string) error {
@@ -1024,8 +1348,8 @@ func runCshapedAttribution(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *planPath == "" || *readsPath == "" || *listPath == "" || len(logs) == 0 {
-		return errors.New("-plan, -reads, -statements and -pg-log are required")
+	if *planPath == "" || *readsPath == "" || *listPath == "" || *boundariesPath == "" || len(logs) == 0 {
+		return errors.New("-plan, -reads, -statements, -boundaries and -pg-log are required")
 	}
 	var plan cshapedPlan
 	if err := cshapedReadJSON(*planPath, &plan); err != nil {
@@ -1044,6 +1368,15 @@ func runCshapedAttribution(args []string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", *listPath, err)
 	}
+	f, err = os.Open(*boundariesPath)
+	if err != nil {
+		return err
+	}
+	boundaries, err := cshapedReadBoundaries(f)
+	f.Close()
+	if err != nil {
+		return fmt.Errorf("%s: %w", *boundariesPath, err)
+	}
 	dbs := cshapedAttribDBs{P1Head: *p1Head, P1Base: *p1Base, P2Head: *p2Head, P2Base: *p2Base}
 	names := map[string]bool{dbs.P1Head: true, dbs.P1Base: true, dbs.P2Head: true, dbs.P2Base: true}
 	if len(names) != 4 {
@@ -1061,7 +1394,7 @@ func runCshapedAttribution(args []string) error {
 			return err
 		}
 	}
-	a, err := cshapedAttribute(plan, reads, log, list, dbs)
+	a, err := cshapedAttribute(plan, reads, log, list, dbs, boundaries)
 	if err != nil {
 		return err
 	}

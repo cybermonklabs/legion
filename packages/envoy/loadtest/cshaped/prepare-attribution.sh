@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# prepare-attribution.sh <harness commit> <out dir>: c-shaped's attribution Job, written as
+# prepare-attribution.sh <harness commit> <out dir> [smoke]: c-shaped's attribution Job, written as
 # <out dir>/job-cshaped-h14-attribution.json, and the run script it carries, written as
-# <out dir>/run-cshaped-h14-attribution.sh. It submits nothing; place-attribution.sh does.
+# <out dir>/run-cshaped-h14-attribution.sh. It submits nothing; place-attribution.sh does. With
+# smoke, the short run before it instead (job-cshaped-h14-attribution-smoke.json and its run script):
+# the same Job with one block, three pairs, named not-a-reading, which shows that the real logs
+# parse, that each read's matched steps meet the db_calls test and that the judging runs end to end.
 #
 # The run script is the count Jobs' pieces followed by cshaped-v26.sh at the harness commit, with
 # the stub's source spliced in, as the record's make-run.sh builds it. The Job is the record's
@@ -12,16 +15,20 @@
 # The cluster's admission refuses a required machine type, family, pool or host, so the record's
 # machine type (c4d-highmem-96) and pool (nap-pfz8v6bm) are preferences.
 set -euo pipefail
-commit=${1:?usage: prepare-attribution.sh <harness commit> <out dir>} out=${2:?usage: prepare-attribution.sh <harness commit> <out dir>}
+commit=${1:?usage: prepare-attribution.sh <harness commit> <out dir> [smoke]} out=${2:?usage: prepare-attribution.sh <harness commit> <out dir> [smoke]}
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo "prepare-attribution.sh: '$commit' is no full commit id" >&2; exit 1; }
 [ -d "$out" ] || { echo "prepare-attribution.sh: no directory $out" >&2; exit 1; }
+case ${3:-} in
+  '') name=cshaped-h14-attribution file=cshaped-h14-attribution BLOCKS=18 deadline=86400 ;;
+  smoke) name=cshaped-h14-attribution-smoke-not-a-reading file=cshaped-h14-attribution-smoke BLOCKS=1 deadline=14400 ;;
+  *) echo "prepare-attribution.sh: '$3' is not smoke" >&2; exit 1 ;;
+esac
 : "${DISPATCH_SESSION_ID:?the Job names the session its failures report to}"
 ws=/legion/scratch/tmp/ws-shaped-h9
 jobs=/legion/scratch/tmp/i7290/freeze/shaped/jobs
 H14=f92bfee3e6f798ee412ce83ff5279e60cfc417ab
 BASE=16c114567a3ccfe59a8850ad2d3a5793959e2a5b
 SEED=15993632327669348462
-BLOCKS=18
 DUMP='out/infra/infra-7290/record-copy-h4/infra-7290-record-copy-h4-lnzqp-tcrjg/record-copy.dump 1797801823947221 05c23a270a8948edf49c90509d0a81a4a2ffc423d1383683837bb5f332d7d00d'
 FILLER='out/infra/infra-7290/record-copy-h4/infra-7290-record-copy-h4-lnzqp-tcrjg/filler.json 1797801826493801 7d549f87ff9f579813db131e8b88967f8166c75ae97b8a87a88d226a1189755e'
 pg_copy='PG_EXTRA_OPTS=-c shared_buffers=8GB -c effective_cache_size=24GB -c maintenance_work_mem=2GB -c max_wal_size=16GB -c checkpoint_timeout=30min'
@@ -31,7 +38,7 @@ show attribution-statements.txt > /dev/null || { echo "prepare-attribution.sh: $
 pieces=(lib.sh corpus.sh copy.sh gcs.sh copy-restore.sh copy-tools-h6.sh copy-restore-serial.sh kept-settle.sh copy-templates-h6.sh evidence.sh)
 declare -A from_commit=([kept-settle.sh]=1 [copy-templates-h6.sh]=1)
 piece() { if [ -n "${from_commit[$1]:-}" ]; then show "$1"; else cat "$jobs/$1"; fi; }
-run=$out/run-cshaped-h14-attribution.sh
+run=$out/run-$file.sh
 {
   for p in "${pieces[@]}"; do piece "$p"; done
   printf 'CSHAPED_SCRIPT_COMMIT=%s\n' "$commit"
@@ -43,13 +50,13 @@ for p in "${pieces[@]}"; do echo "piece $p $(piece "$p" | sha256sum | cut -d' ' 
 echo "piece stub-envoy.py $(sha256sum "$jobs/stub-envoy.py" | cut -d' ' -f1)"
 echo "wrote $run $(sha256sum "$run" | cut -d' ' -f1) from cshaped-v26.sh at $commit"
 
-job=$out/job-cshaped-h14-attribution.json
-(cd "$jobs" && python3 make-job.py cshaped-h14-attribution "$run" "$H14" --session "$DISPATCH_SESSION_ID" \
+job=$out/job-$file.json
+(cd "$jobs" && python3 make-job.py "$name" "$run" "$H14" --session "$DISPATCH_SESSION_ID" \
   --env ROLE=rerun --env LIVE_KINDS=minute --env ATTRIBUTION_BLOCKS=$BLOCKS --env SEED=$SEED --env BASE=$BASE \
   --env HARNESS="$commit" --env COMMENT_PER_START=one --exclusive-label infra-7290-freeze=timed --env DRY_RUN=0 --env P=CSHAPED-V26 \
   --env "$pg_copy" --env BASE_NEWEST=20261222051742 --env DUMP_BASE=c2d5629723e750109bab17842fb8af5263079aa8 --env DUMP_SCHEMA=20261220103500 \
   --env READ=census-r7-jsonl@v2 --env "COPY_SHAPES=$(cat copy-r7-shapes.json)" --env "COPY_READ=$(cat copy-r7-read.jsonl)" \
-  --env "COPY_DUMP=$DUMP" --env "COPY_FILLER=$FILLER" --deadline 86400 --cpu 16 --memory 64 --storage 300) > "$job.raw"
+  --env "COPY_DUMP=$DUMP" --env "COPY_FILLER=$FILLER" --deadline "$deadline" --cpu 16 --memory 64 --storage 300) > "$job.raw"
 filter='.spec.template.metadata.annotations["theorem.dev/cluster"] = "dispatch"
   | .spec.template.spec.affinity.nodeAffinity = {
       requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [{matchExpressions: [

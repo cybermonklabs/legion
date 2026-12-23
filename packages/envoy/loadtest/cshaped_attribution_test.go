@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -48,14 +50,17 @@ type cshapedAttribRow struct {
 	pair, minute                    int
 }
 
-// cshapedAttribSynth makes an attribution Job's read records and Postgres log over its plan: each
-// minute's reads 100 ms apart, each read 50 ms long with one logged step of the list's statement
-// whose duration is the read's judged time, ending 40 ms after the read's start.
+// cshapedAttribSynth makes an attribution Job's read records, Postgres log and BOUNDARY lines over
+// its plan: each minute's reads 100 ms apart, each read 50 ms long with one logged execute of the
+// list's statement (db_calls=1) whose duration is the read's judged time, ending 40 ms after the
+// read's start; every boundary quiet but those of the pairs in unquiet, and none for the pairs in
+// missing.
 type cshapedAttribSynth struct {
 	plan   cshapedPlan
 	judged func(cshapedAttribRow) int
 	// change edits a read's record; false leaves the read out of the records.
-	change func(cshapedAttribRow, *cshapedRead) bool
+	change           func(cshapedAttribRow, *cshapedRead) bool
+	unquiet, missing []int
 }
 
 func (s cshapedAttribSynth) judge(t *testing.T) cshapedAttribution {
@@ -95,7 +100,7 @@ func (s cshapedAttribSynth) run(t *testing.T) (cshapedAttribution, error) {
 				fmt.Fprintf(&log, "%s UTC [%d] %s 00000 DETAIL:  Parameters: $1 = '%s'\n", end.Format("2006-01-02 15:04:05.000"), 100+k, db, hp.Issue)
 				r := cshapedRead{Side: side, Kind: cshapedMinute, Pair: round.Pair, Issue: hp.Issue, Form: hp.Form, StartKind: cshapedMinute, StartPair: round.Pair,
 					UA: fmt.Sprintf("cs26-%s-minute-%d-%s-%s-%d", side[:1], round.Pair, hp.Issue, hp.Form, round.Minute), Status: 200, Logged: true,
-					ElapsedMs: 50, RequestStartedAt: start.Format(time.RFC3339Nano), CurlUs: 51234}
+					ElapsedMs: 50, DbCalls: 1, RequestStartedAt: start.Format(time.RFC3339Nano), CurlUs: 51234}
 				if s.change != nil && !s.change(row, &r) {
 					continue
 				}
@@ -108,7 +113,13 @@ func (s cshapedAttribSynth) run(t *testing.T) (cshapedAttribution, error) {
 	if err := steps.read(strings.NewReader(log.String()), "pg.log", cshapedTestDBNames(), list); err != nil {
 		t.Fatal(err)
 	}
-	return cshapedAttribute(s.plan, reads, steps, list, cshapedTestDBs)
+	boundaries := map[int]cshapedAttribBoundary{}
+	for p := range s.plan.Sizes.MinutePairs {
+		if !slices.Contains(s.missing, p) {
+			boundaries[p] = cshapedAttribBoundary{Quiet: !slices.Contains(s.unquiet, p), Waited: "12s"}
+		}
+	}
+	return cshapedAttribute(s.plan, reads, steps, list, cshapedTestDBs, boundaries)
 }
 
 func cshapedAttribSetOf(t *testing.T, a cshapedAttribution, key string) cshapedAttribSet {
@@ -199,37 +210,129 @@ func TestCshapedAttributionSignedRank(t *testing.T) {
 	}
 }
 
+// cshapedSixthsOf is microseconds in sixths, the unit o_k and c_k are kept in.
+func cshapedSixthsOf(us ...int) []int {
+	out := make([]int, len(us))
+	for i, u := range us {
+		out[i] = 6 * u
+	}
+	return out
+}
+
 // TestCshapedAttributionHodgesLehmann holds the head's cost to the Hodges-Lehmann estimate of the
-// c_k, its exact 95% interval from the signed-rank test, and the one-sided p for a cost above 0.
+// c_k, exactly, and the one-sided p for a cost above 0.
 func TestCshapedAttributionHodgesLehmann(t *testing.T) {
 	t.Parallel()
-	if hl := cshapedHodgesLehmann([]int{0, 0, 10}); hl != 2.5 {
-		t.Errorf("estimate of 0 0 10: %g, want 2.5 (the Walsh averages' median, not the median 0 or the mean)", hl)
-	}
-	// n = 8: P(T+ <= 3) = 5/256 < 0.025 <= P(T+ <= 4) = 7/256, so the interval runs from the 4th
-	// smallest of the 36 Walsh averages to the 4th largest. Powers of two make every average distinct:
-	// 4th smallest (1+4)/2, 4th largest (16+128)/2.
-	if lo, hi := cshapedSignedRankInterval([]int{1, 2, 4, 8, 16, 32, 64, 128}, 0.95); lo != 2.5 || hi != 72 {
-		t.Errorf("interval of 1, 2, 4 ... 128: [%g, %g], want [2.5, 72]", lo, hi)
-	}
-	// n = 15: the 26th smallest and the 26th largest of 120.
-	fifteen := []int{-7, 1, 3, 4, 6, 9, 12, 15, 20, 26, 33, 41, 50, 60, 71}
-	var walsh []float64
-	for i := range fifteen {
-		for j := i; j < len(fifteen); j++ {
-			walsh = append(walsh, float64(fifteen[i]+fifteen[j])/2)
+	for _, c := range []struct {
+		c6   []int
+		want string
+	}{
+		// The Walsh averages' median, not the median 0 or the mean.
+		{cshapedSixthsOf(0, 0, 10), "2+1/2"},
+		// 1/3, 1/2 and 7/6 µs: the averages 1/3, 5/12, 1/2, 3/4, 5/6, 7/6, median (1/2 + 3/4)/2 = 5/8.
+		{[]int{2, 3, 7}, "5/8"},
+		{[]int{-7, -7, -7}, "-1-1/6"},
+	} {
+		if got := cshapedFrac(cshapedAttribHL24(c.c6), 24); got != c.want {
+			t.Errorf("estimate of %v sixths: %s µs, want %s", c.c6, got, c.want)
 		}
-	}
-	slices.Sort(walsh)
-	if lo, hi := cshapedSignedRankInterval(fifteen, 0.95); lo != walsh[25] || hi != walsh[120-26] {
-		t.Errorf("15 values: [%g, %g], want the 26th smallest and largest Walsh averages [%g, %g]", lo, hi, walsh[25], walsh[94])
-	}
-	// Too few values for 95%: the interval is every average.
-	if lo, hi := cshapedSignedRankInterval([]int{3, 9, 4}, 0.95); lo != 3 || hi != 9 {
-		t.Errorf("three values: [%g, %g], want [3, 9]", lo, hi)
 	}
 	if _, upper, n := cshapedSignedRankTails([]float64{-1, 1, 1, 2, 3, 4}); math.Abs(upper-4.0/64) > 1e-12 || n != 6 {
 		t.Errorf("one-sided p for a cost above 0 of -1 1 1 2 3 4: %g over %d, want 4/64 over 6", upper, n)
+	}
+}
+
+// TestCshapedAttributionCostInterval holds the cost's 95% interval to the inverse of the offset
+// tests' signed-rank test: every shift δ at which the exact two-sided test of c_k − δ, zeros left out
+// and tied magnitudes at their mean rank, gives p > 0.05. Hand-checked cases, the Walsh averages'
+// order statistics where nothing ties, and every sign assignment on random small sets with zeros and
+// ties.
+func TestCshapedAttributionCostInterval(t *testing.T) {
+	t.Parallel()
+	us := func(iv cshapedInterval) string { return iv.String() }
+	for _, c := range []struct {
+		name string
+		us   []int
+		want string
+	}{
+		// n = 8, untied: from the 4th smallest of the 36 Walsh averages, (1+4)/2, to the 4th largest,
+		// (16+128)/2.
+		{"powers of two", []int{1, 2, 4, 8, 16, 32, 64, 128}, "[2+1/2, 72]"},
+		// Zeros and ties: past δ = 2 the test refuses, where the Walsh averages' order statistics an
+		// untied null would take run to 2+1/2.
+		{"zeros and ties", []int{-1, 0, 0, 0, 0, 1, 1, 1, 2, 5}, "[0, 2]"},
+		// Ties: below 2+1/2 the test refuses, where those order statistics start at 2.
+		{"ties", []int{0, 2, 3, 3, 4, 5, 5, 8, 8}, "[2+1/2, 6+1/2]"},
+		// Every block alike: the test refuses every shift but the one that makes each c_k zero.
+		{"alike", []int{1300, 1300, 1300, 1300, 1300, 1300, 1300}, "[1300, 1300]"},
+		// Too few blocks for the test to refuse any shift.
+		{"three", []int{3, 9, 4}, "[-inf, +inf]"},
+	} {
+		if got := us(cshapedAttribInterval(cshapedSixthsOf(c.us...), 0.95)); got != c.want {
+			t.Errorf("%s %v: %s, want %s", c.name, c.us, got, c.want)
+		}
+	}
+	brute := func(x []int, d int) float64 {
+		diffs := make([]int, len(x))
+		for i, v := range x {
+			diffs[i] = v - d
+		}
+		up := cshapedBruteSignedRank(diffs)
+		for i := range diffs {
+			diffs[i] = -diffs[i]
+		}
+		return min(1, 2*min(up, cshapedBruteSignedRank(diffs)))
+	}
+	r := rand.New(rand.NewPCG(7, 8))
+	for range 60 {
+		c6 := make([]int, 6+r.IntN(5))
+		for i := range c6 {
+			c6[i] = 6 * []int{-1, 0, 0, 1, 1, 2, 3, 5}[r.IntN(8)]
+		}
+		// In 24ths every Walsh average is even, so each whole shift is an average or lies strictly
+		// between two.
+		x := make([]int, len(c6))
+		lo, hi := 4*c6[0], 4*c6[0]
+		for i, c := range c6 {
+			x[i] = 4 * c
+			lo, hi = min(lo, x[i]), max(hi, x[i])
+		}
+		average := func(d int) bool {
+			for i := range x {
+				for j := i; j < len(x); j++ {
+					if x[i]+x[j] == 2*d {
+						return true
+					}
+				}
+			}
+			return false
+		}
+		var kept []int
+		for d := lo - 2; d <= hi+2; d++ {
+			if brute(x, d) > 0.05 {
+				kept = append(kept, d)
+			}
+		}
+		want := cshapedInterval{Kept: len(kept) > 0, Convex: true}
+		if len(kept) > 0 {
+			first, last := kept[0], kept[len(kept)-1]
+			want.Convex = last-first+1 == len(kept)
+			if first > lo-2 {
+				want.Low24, want.LowOK = first, true
+				if !average(first) {
+					want.Low24--
+				}
+			}
+			if last < hi+2 {
+				want.High24, want.HighOK = last, true
+				if !average(last) {
+					want.High24++
+				}
+			}
+		}
+		if got := cshapedAttribInterval(c6, 0.95); got != want {
+			t.Fatalf("%v sixths: %s, every sign assignment gives %s", c6, got, want)
+		}
 	}
 }
 
@@ -258,8 +361,8 @@ func TestCshapedAttributionCancels(t *testing.T) {
 				t.Fatalf("offset %d cost %d: %s has %d whole blocks, want 15", c.offset, c.cost, s.key(), s.Whole)
 			}
 			for _, b := range s.Blocks {
-				if b.DBB != c.offset || b.DH1 != c.cost+c.offset || b.DH2 != c.cost-c.offset || b.O != c.offset || b.C != c.cost {
-					t.Fatalf("offset %d cost %d: %s block %d: d_bb %d d_h1 %d d_h2 %d o %d c %d", c.offset, c.cost, s.key(), b.Block, b.DBB, b.DH1, b.DH2, b.O, b.C)
+				if b.DBB != c.offset || b.DH1 != c.cost+c.offset || b.DH2 != c.cost-c.offset || b.O6 != 6*c.offset || b.C6 != 6*c.cost {
+					t.Fatalf("offset %d cost %d: %s block %d: d_bb %d d_h1 %d d_h2 %d o %d/6 c %d/6", c.offset, c.cost, s.key(), b.Block, b.DBB, b.DH1, b.DH2, b.O6, b.C6)
 				}
 			}
 		}
@@ -269,8 +372,8 @@ func TestCshapedAttributionCancels(t *testing.T) {
 		if found := c.offset != 0; a.FailingTest.Found != found || a.PooledTest.Found != found || a.OffsetMeasured != found {
 			t.Errorf("offset %d: failing found %t (p %g), pooled found %t, measured %t, want %t", c.offset, a.FailingTest.Found, a.FailingTest.P, a.PooledTest.Found, a.OffsetMeasured, found)
 		}
-		if a.Cost.HL != float64(c.cost) || a.Cost.Low != float64(c.cost) || a.Cost.High != float64(c.cost) || !a.Cost.Result {
-			t.Errorf("cost %d: hl %g in [%g, %g] (result %t)", c.cost, a.Cost.HL, a.Cost.Low, a.Cost.High, a.Cost.Result)
+		if iv := a.Cost.Interval.String(); a.Cost.HL != float64(c.cost) || iv != fmt.Sprintf("[%d, %d]", c.cost, c.cost) || !a.Cost.Result {
+			t.Errorf("cost %d: hl %g in %s (result %t)", c.cost, a.Cost.HL, iv, a.Cost.Result)
 		}
 		if p := 1.0 / 32768; c.cost > 0 && math.Abs(a.Cost.POneSided-p) > 1e-15 || c.cost == 0 && a.Cost.POneSided != 1 {
 			t.Errorf("cost %d: one-sided p %g", c.cost, a.Cost.POneSided)
@@ -360,8 +463,126 @@ func TestCshapedAttributionCostEstimate(t *testing.T) {
 		}
 		return us
 	}}.judge(t)
-	if c := a.Cost; !c.Result || c.Blocks != 15 || c.HL != 2500 || c.Low != 1000 || c.High != 2500 || math.Abs(c.POneSided-1.0/32768) > 1e-15 {
-		t.Errorf("cost %+v, want 15 blocks, estimate 2500 µs in [1000, 2500], one-sided p 1/32768", c)
+	if c := a.Cost; !c.Result || c.Blocks != 15 || c.HL != 2500 || c.Interval.String() != "[1000, 2500]" || *c.Low != 1000 || *c.High != 2500 || math.Abs(c.POneSided-1.0/32768) > 1e-15 {
+		t.Errorf("cost %+v (interval %s), want 15 blocks, estimate 2500 µs in [1000, 2500], one-sided p 1/32768", c, c.Interval)
+	}
+}
+
+// TestCshapedAttributionExact holds o_k and c_k exact, with no rounding before the tests or the
+// pooled mean: the first side 1 µs slower in every pair makes d_BB, d_H1 and d_H2 each 1, so o_k is
+// 1/3 µs, which the failing set's test and the pooled test find in all 15 blocks, and c_k 1 µs; the
+// head 1 µs slower in H1 alone makes o_k 1/3 µs and c_k 1/2 µs. The printout gives µs with fractions.
+func TestCshapedAttributionExact(t *testing.T) {
+	t.Parallel()
+	plan := cshapedAttribTestPlan(t, 7290, 15)
+	for _, c := range []struct {
+		name   string
+		slower func(cshapedAttribRow) bool
+		o6, c6 int
+		block  string
+		hl     float64
+	}{
+		{"every first side", func(r cshapedAttribRow) bool { return r.side == "head" }, 2, 6, " o_us=1/3 c_us=1\n", 1},
+		{"H1's head", func(r cshapedAttribRow) bool { return r.side == "head" && r.assignment == cshapedAssignH1 }, 2, 3, " o_us=1/3 c_us=1/2\n", 0.5},
+	} {
+		a := cshapedAttribSynth{plan: plan, judged: func(r cshapedAttribRow) int {
+			us := 25000 + 300*(r.pair/3%2) + 100*r.minute
+			if c.slower(r) {
+				us++
+			}
+			return us
+		}}.judge(t)
+		for _, s := range a.Sets {
+			for _, b := range s.Blocks {
+				if b.O6 != c.o6 || b.C6 != c.c6 {
+					t.Fatalf("%s: %s block %d: o %d/6 c %d/6 µs, want %d/6 and %d/6", c.name, s.key(), b.Block, b.O6, b.C6, c.o6, c.c6)
+				}
+			}
+		}
+		if !a.FailingTest.Found || a.FailingTest.Nonzero != 15 || !a.PooledTest.Found || math.Abs(a.Pooled[0].O-1.0/3) > 1e-12 || a.Cost.HL != c.hl {
+			t.Errorf("%s: failing %+v, pooled %+v (block 0 %g µs), cost %g µs: want both found over 15 blocks, the pooled o 1/3 µs and the cost %g",
+				c.name, a.FailingTest, a.PooledTest, a.Pooled[0].O, a.Cost.HL, c.hl)
+		}
+		var out strings.Builder
+		a.print(&out)
+		if !strings.Contains(out.String(), c.block) {
+			t.Errorf("%s: no block line ending %q in the printout", c.name, c.block)
+		}
+	}
+}
+
+// TestCshapedAttributionRerunNoResult holds a Job that runs again, too noisy or ended before its
+// schedule ended, to no result: no offset measured though both tests find one, no cost, and the
+// decision line's offset "no result: runs again in a new Job".
+func TestCshapedAttributionRerunNoResult(t *testing.T) {
+	t.Parallel()
+	plan := cshapedAttribTestPlan(t, 7290, 16)
+	measured := func(r cshapedAttribRow) int {
+		us := 25000 + 300*(r.pair/3%2) + 100*r.minute
+		if r.instance == "P1" {
+			us += 700
+		}
+		if r.side == "head" && r.assignment != cshapedAssignBB {
+			us += 1300
+		}
+		return us
+	}
+	for _, c := range []struct {
+		name  string
+		synth cshapedAttribSynth
+		rerun string
+	}{
+		// P1's base reads, BB's first side and H2's second, 2 ms slower in the second half.
+		{"too noisy", cshapedAttribSynth{plan: plan, judged: func(r cshapedAttribRow) int {
+			us := measured(r)
+			if p1Base := (r.assignment == cshapedAssignBB && r.side == "head") || (r.assignment == cshapedAssignH2 && r.side == "base"); p1Base && r.pair/3 >= 8 {
+				us += 2000
+			}
+			return us
+		}}, "too noisy on P1"},
+		{"ended early", cshapedAttribSynth{plan: plan, judged: measured, change: func(row cshapedAttribRow, _ *cshapedRead) bool { return row.pair < 47 }},
+			"the schedule did not end: 47 of 48 pairs read"},
+	} {
+		a := c.synth.judge(t)
+		if !a.FailingTest.Found || !a.PooledTest.Found || a.OffsetMeasured || a.Cost.Result || !slices.Equal(a.Rerun, []string{c.rerun}) {
+			t.Errorf("%s: failing found %t, pooled found %t, measured %t, cost result %t, rerun %q: want both found, nothing measured, no cost, rerun %q",
+				c.name, a.FailingTest.Found, a.PooledTest.Found, a.OffsetMeasured, a.Cost.Result, a.Rerun, c.rerun)
+		}
+		var out strings.Builder
+		a.print(&out)
+		if !strings.Contains(out.String(), `offset="no result: runs again in a new Job" cost_result=false`) {
+			t.Errorf("%s: the decision line is not no result:\n%s", c.name, out.String()[strings.LastIndex(out.String(), "ATTRIBUTION-DECISION"):])
+		}
+	}
+}
+
+// TestCshapedAttributionBoundaryQuiet holds a pair whose boundary found autovacuum still running at
+// the end of its wait (quiet=no on its BOUNDARY line) to a lost pair in every set, its block dropped
+// in each with the reason; a pair with reads and no BOUNDARY line stops the judgement; and the
+// BOUNDARY lines to the script's.
+func TestCshapedAttributionBoundaryQuiet(t *testing.T) {
+	t.Parallel()
+	got, err := cshapedReadBoundaries(strings.NewReader("BOUNDARY pair=0 checkpoint=P1,P2 autovacuum_workers_seen=[] waited=10s quiet=yes\n" +
+		"BOUNDARY pair=1 checkpoint=P1,P2 autovacuum_workers_seen=[P1:42:live P2:7:head_b] waited=1801s quiet=no\n"))
+	if want := map[int]cshapedAttribBoundary{0: {true, "10s"}, 1: {false, "1801s"}}; err != nil || fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("BOUNDARY lines read as %v (%v), want %v", got, err, want)
+	}
+	for _, bad := range []string{"BOUNDARY pair=0 quiet=yes\nBOUNDARY pair=0 quiet=no\n", "BOUNDARY pair=0 quiet=maybe\n", "BOUNDARY quiet=yes\n", "SCHEDULE pair=1\n"} {
+		if _, err := cshapedReadBoundaries(strings.NewReader(bad)); err == nil {
+			t.Errorf("%q read without an error", bad)
+		}
+	}
+	plan := cshapedAttribTestPlan(t, 7290, 18)
+	judged := func(r cshapedAttribRow) int { return 30000 + 100*r.minute }
+	a := cshapedAttribSynth{plan: plan, judged: judged, unquiet: []int{4}}.judge(t)
+	for _, s := range a.Sets {
+		if lost := s.Pairs[4].Lost; !strings.Contains(lost, "autovacuum not quiet") || !strings.Contains(lost, "waited 12s") ||
+			!strings.Contains(s.Blocks[1].Dropped, "pair 4") || s.Whole != 17 {
+			t.Errorf("%s: pair 4 lost %q, block 1 dropped %q, %d whole blocks, want pair 4 lost for autovacuum and 17 whole", s.key(), lost, s.Blocks[1].Dropped, s.Whole)
+		}
+	}
+	if _, err := (cshapedAttribSynth{plan: plan, judged: judged, missing: []int{7}}).run(t); err == nil || !strings.Contains(err.Error(), "pair 7 has reads but no BOUNDARY line") {
+		t.Errorf("a pair with reads and no BOUNDARY line: %v, want the judgement stopped", err)
 	}
 }
 
@@ -625,13 +846,119 @@ func TestCshapedAttributionSteps(t *testing.T) {
 	if err := log.read(strings.NewReader(b.String()), "pg.log", cshapedTestDBNames(), list); err != nil {
 		t.Fatal(err)
 	}
-	if log.Parsed["live"] != 10 || log.Parsed["live_b"] != 1 || len(log.Steps) != 10 {
-		t.Fatalf("parsed %v, %d steps of the list, want 10 on live, 1 on live_b, 10 listed", log.Parsed, len(log.Steps))
+	listed := 0
+	for _, s := range log.Steps {
+		if s.Text >= 0 {
+			listed++
+		}
+	}
+	if log.Parsed["live"] != 10 || log.Parsed["live_b"] != 1 || len(log.Steps) != 11 || listed != 10 {
+		t.Fatalf("parsed %v, %d steps, %d of the list, want 10 on live, 1 on live_b, 11 steps, 10 listed", log.Parsed, len(log.Steps), listed)
 	}
 	read := cshapedTestRead("r", "live", ms(10), 20)
 	cshapedAssignSteps([]*cshapedAttribRead{read}, log.Steps)
-	if want := 250 + 125 + 40 + 4 + 12 + 900 + 100; read.JudgedUs != want || read.Steps != 7 {
-		t.Errorf("judged %d µs over %d steps, want %d over 7", read.JudgedUs, read.Steps, want)
+	if want := 250 + 125 + 40 + 4 + 12 + 900 + 100; read.JudgedUs != want || read.Steps != 7 || read.Execs != 5 {
+		t.Errorf("judged %d µs over %d steps, %d of them executes, want %d over 7, 5 executes", read.JudgedUs, read.Steps, read.Execs, want)
+	}
+}
+
+// TestCshapedAttributionDbCalls holds a read to the db_calls rule: it counts only when its matched
+// execute steps, each extended-protocol execute and each simple-protocol statement, are as many as
+// its access line's db_calls, parse and bind steps not counted, though its judged time sums them
+// all; a read with one execute missing, or one more, is lost and its pair with it.
+func TestCshapedAttributionDbCalls(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 22, 21, 0, 0, 0, time.UTC)
+	ms := func(f float64) time.Time { return t0.Add(time.Duration(f * float64(time.Millisecond))) }
+	url := "select url, kind from issue_external_links where issue_key = $1 order by url"
+	list := cshapedTestList(t, url, "select set_config($1, $2, true)")
+	var b strings.Builder
+	// A, [10, 30] ms: a parse, a bind and two executes.
+	b.WriteString(cshapedPgLog(ms(12), 7, "live", "LOG", "duration: 0.200 ms  parse <unnamed>: "+url))
+	b.WriteString(cshapedPgLog(ms(13), 7, "live", "LOG", "duration: 0.100 ms  bind <unnamed>: "+url))
+	b.WriteString(cshapedPgLog(ms(14), 7, "live", "LOG", "duration: 0.050 ms  execute <unnamed>: "+url))
+	b.WriteString(cshapedPgLog(ms(15), 7, "live", "LOG", "duration: 0.010 ms  execute stmtcache_1: select set_config($1, $2, true)"))
+	// B, [100, 120] ms: one execute of the two its db_calls counts.
+	b.WriteString(cshapedPgLog(ms(104), 7, "live", "LOG", "duration: 0.050 ms  execute <unnamed>: "+url))
+	// C, [200, 220] ms: one execute more than its db_calls.
+	b.WriteString(cshapedPgLog(ms(204), 7, "live", "LOG", "duration: 0.050 ms  execute <unnamed>: "+url))
+	b.WriteString(cshapedPgLog(ms(205), 7, "live", "LOG", "duration: 0.010 ms  execute stmtcache_1: select set_config($1, $2, true)"))
+	b.WriteString(cshapedPgLog(ms(206), 7, "live", "LOG", "duration: 0.010 ms  execute stmtcache_1: select set_config($1, $2, true)"))
+	// D, [300, 320] ms: a simple-protocol statement and an execute.
+	b.WriteString(cshapedPgLog(ms(304), 7, "live", "LOG", "duration: 0.070 ms  statement: select url, kind from issue_external_links where issue_key = 'PRJC-1' order by url"))
+	b.WriteString(cshapedPgLog(ms(305), 7, "live", "LOG", "duration: 0.010 ms  execute stmtcache_1: select set_config($1, $2, true)"))
+	var log cshapedStatementLog
+	if err := log.read(strings.NewReader(b.String()), "pg.log", cshapedTestDBNames(), list); err != nil {
+		t.Fatal(err)
+	}
+	reads := []*cshapedAttribRead{cshapedTestRead("A", "live", ms(10), 20), cshapedTestRead("B", "live", ms(100), 20),
+		cshapedTestRead("C", "live", ms(200), 20), cshapedTestRead("D", "live", ms(300), 20)}
+	for _, r := range reads {
+		r.DbCalls = 2
+	}
+	cshapedAssignSteps(reads, log.Steps)
+	for i, c := range []struct {
+		steps, execs, judged int
+		ok                   bool
+	}{{4, 2, 360, true}, {1, 1, 50, false}, {3, 3, 70, false}, {2, 2, 80, true}} {
+		if r := reads[i]; r.Steps != c.steps || r.Execs != c.execs || r.JudgedUs != c.judged || r.ok() != c.ok {
+			t.Errorf("read %s: %d steps, %d executes against db_calls 2, judged %d µs, counts %t; want %d, %d, %d µs, %t",
+				r.UA, r.Steps, r.Execs, r.JudgedUs, r.ok(), c.steps, c.execs, c.judged, c.ok)
+		}
+	}
+
+	plan := cshapedAttribTestPlan(t, 7290, 18)
+	a := cshapedAttribSynth{plan: plan, judged: func(r cshapedAttribRow) int { return 30000 + 100*r.minute }, change: func(row cshapedAttribRow, rec *cshapedRead) bool {
+		if row.set == cshapedTestFailing && row.minute == 3 && row.side == "head" {
+			switch row.pair / 3 {
+			case 0:
+				rec.DbCalls = 2
+			case 1:
+				rec.DbCalls = 0
+			}
+		}
+		return true
+	}}.judge(t)
+	failing := cshapedAttribSetOf(t, a, cshapedTestFailing)
+	for k := range 2 {
+		if d := failing.Blocks[k].Dropped; !strings.Contains(d, "the first side") || !strings.Contains(d, "holds 9") {
+			t.Errorf("block %d with a read whose db_calls is not its executes: dropped %q", k, d)
+		}
+	}
+	if failing.Whole != 16 {
+		t.Errorf("%d whole blocks, want 16", failing.Whole)
+	}
+}
+
+// TestCshapedAttributionUnlisted holds the figure of unlisted steps to the steps of no listed text
+// that start inside a read's widened window on its own connection, the backend that ran its issue
+// row statement, on its database; another backend's, a loop's whose listed statement counted for the
+// read, another database's and a later step are none.
+func TestCshapedAttributionUnlisted(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 22, 21, 0, 0, 0, time.UTC)
+	ms := func(f float64) time.Time { return t0.Add(time.Duration(f * float64(time.Millisecond))) }
+	row := "with recursive subjects as (select $1::text as key) select key from subjects"
+	list := cshapedTestList(t, row, cshapedTestStatement)
+	var b strings.Builder
+	b.WriteString(cshapedPgLog(ms(12), 7, "live", "LOG", "duration: 0.500 ms  execute <unnamed>: "+row))
+	b.WriteString(cshapedPgLog(ms(20), 7, "live", "LOG", "duration: 0.300 ms  execute <unnamed>: "+cshapedTestStatement))
+	b.WriteString(cshapedPgLog(ms(25), 7, "live", "LOG", "duration: 0.100 ms  execute <unnamed>: insert into route_roster (answered) values ($1)"))
+	b.WriteString(cshapedPgLog(ms(22), 9, "live", "LOG", "duration: 0.200 ms  execute <unnamed>: "+cshapedTestStatement))
+	b.WriteString(cshapedPgLog(ms(23), 9, "live", "LOG", "duration: 0.100 ms  execute <unnamed>: insert into public.issue_backlink_counts (count) values ($1)"))
+	b.WriteString(cshapedPgLog(ms(30), 8, "live", "LOG", "duration: 0.100 ms  execute <unnamed>: select now()"))
+	b.WriteString(cshapedPgLog(ms(30), 7, "live_b", "LOG", "duration: 0.100 ms  execute <unnamed>: select now()"))
+	b.WriteString(cshapedPgLog(ms(50), 7, "live", "LOG", "duration: 0.100 ms  execute <unnamed>: select now()"))
+	var log cshapedStatementLog
+	if err := log.read(strings.NewReader(b.String()), "pg.log", cshapedTestDBNames(), list); err != nil {
+		t.Fatal(err)
+	}
+	read := cshapedTestRead("R", "live", ms(10), 30)
+	reads := []*cshapedAttribRead{read}
+	cshapedAssignSteps(reads, log.Steps)
+	cshapedCountUnlisted(reads, log.Steps)
+	if read.Execs != 3 || read.Unlisted != 1 {
+		t.Errorf("%d executes, %d unlisted steps, want 3 and the roster's insert alone", read.Execs, read.Unlisted)
 	}
 }
 
@@ -704,15 +1031,18 @@ func TestCshapedAttributionNormalize(t *testing.T) {
 }
 
 // TestCshapedAttributionLoops holds the list of the count loops' statements: every step of a
-// transaction that sends the count statement or a loop's write, and such a write outside one; a
-// read's count statement outside a transaction, and the reporter's write of the definition, are
-// none; a loop's count statement inside a read's window counts for that read.
+// transaction that sends a loop's write and such a write outside one, and a count statement, alone or
+// in a transaction, on a backend that is no read's connection; a read's connection is a backend that
+// ran a read's issue row statement inside its window, and none of its count statements is listed,
+// outside a transaction or in one; nor is the reporter's write of the definition; a loop's count
+// statement inside a read's window counts for that read.
 func TestCshapedAttributionLoops(t *testing.T) {
 	t.Parallel()
 	t0 := time.Date(2026, 12, 22, 21, 0, 0, 0, time.UTC)
 	ms := func(f float64) time.Time { return t0.Add(time.Duration(f * float64(time.Millisecond))) }
 	count := "select to_id, count(*)::int from (select r.to_id from refs r where r.to_kind = 'issue' and r.to_id = $1 offset 0) edge (to_id) group by to_id"
-	list := cshapedTestList(t, count)
+	row := "with recursive subjects as (select $1::text as key) select key from subjects"
+	list := cshapedTestList(t, count, row)
 	var b strings.Builder
 	// The fill's count, in a read's window [100, 150] ms.
 	b.WriteString(cshapedPgLog(ms(101), 300, "live", "LOG", "duration: 0.010 ms  statement: begin isolation level repeatable read"))
@@ -722,12 +1052,19 @@ func TestCshapedAttributionLoops(t *testing.T) {
 	b.WriteString(cshapedPgLog(ms(132), 300, "live", "LOG", "duration: 0.020 ms  statement: commit"))
 	// The fill's claims, outside a transaction.
 	b.WriteString(cshapedPgLog(ms(400), 301, "live", "LOG", "duration: 0.150 ms  execute <unnamed>: insert into public.issue_backlink_count_claims (issue_key) select k.key from unnest($1::text[]) k (key)"))
-	// The read's own count, outside a transaction.
+	// The read's issue row and its own count outside a transaction; later on its connection, a count
+	// in a transaction.
+	b.WriteString(cshapedPgLog(ms(105), 302, "live", "LOG", "duration: 1.000 ms  execute <unnamed>: "+row))
 	b.WriteString(cshapedPgLog(ms(140), 302, "live", "LOG", "duration: 25.000 ms  execute <unnamed>: "+count))
+	b.WriteString(cshapedPgLog(ms(600), 302, "live", "LOG", "duration: 0.010 ms  statement: begin"))
+	b.WriteString(cshapedPgLog(ms(620), 302, "live", "LOG", "duration: 15.000 ms  execute <unnamed>: "+count))
+	b.WriteString(cshapedPgLog(ms(621), 302, "live", "LOG", "duration: 0.010 ms  statement: commit"))
 	// The reporter's write of the definition and an idle transaction.
 	b.WriteString(cshapedPgLog(ms(500), 303, "live", "LOG", "duration: 0.010 ms  statement: begin isolation level read committed"))
 	b.WriteString(cshapedPgLog(ms(501), 303, "live", "LOG", "duration: 0.100 ms  execute <unnamed>: update public.issue_backlink_count_definitions set seen_at = pg_catalog.now() where id = $1"))
 	b.WriteString(cshapedPgLog(ms(502), 303, "live", "LOG", "duration: 0.010 ms  statement: commit"))
+	// A loop's count outside a transaction, on no read's connection.
+	b.WriteString(cshapedPgLog(ms(720), 304, "live", "LOG", "duration: 12.000 ms  execute <unnamed>: "+count))
 	var log cshapedStatementLog
 	if err := log.read(strings.NewReader(b.String()), "pg.log", cshapedTestDBNames(), list); err != nil {
 		t.Fatal(err)
@@ -740,14 +1077,14 @@ func TestCshapedAttributionLoops(t *testing.T) {
 	loops := cshapedLoopsByPair(log.Loops, reads, cshapedAssignSteps(reads, log.Steps))
 	var got []string
 	for _, l := range loops {
-		got = append(got, fmt.Sprintf("%d %s %s %s", l.Pair, l.Pid, l.Kind, l.CountedFor))
+		got = append(got, fmt.Sprintf("%d %d %s %s", l.Pair, l.Pid, l.Kind, l.CountedFor))
 	}
-	want := []string{"4 300 statement ", "4 300 execute ", "4 300 execute cs26-h-minute-4-PRJC-1-noform-1", "4 300 execute ", "4 300 statement ", "5 301 execute "}
+	want := []string{"4 300 statement ", "4 300 execute ", "4 300 execute cs26-h-minute-4-PRJC-1-noform-1", "4 300 execute ", "4 300 statement ", "5 301 execute ", "5 304 execute "}
 	if !slices.Equal(got, want) {
 		t.Errorf("loop steps %q, want %q", got, want)
 	}
-	if read.JudgedUs != 20000+25000 || read.Steps != 2 {
-		t.Errorf("the read took %d µs over %d steps, want its count and the fill's, 45000 over 2", read.JudgedUs, read.Steps)
+	if read.JudgedUs != 1000+20000+25000 || read.Steps != 3 {
+		t.Errorf("the read took %d µs over %d steps, want its issue row, its count and the fill's, 46000 over 3", read.JudgedUs, read.Steps)
 	}
 }
 
@@ -847,55 +1184,80 @@ func cshapedScriptRun(t *testing.T, body string, env ...string) []string {
 }
 
 // TestCshapedScriptAttributionBoundary runs the Job script's live_boundary: both instances take a
-// CHECKPOINT, the boundary waits while either runs an autovacuum worker, at most
-// ATTRIBUTION_QUIET_SECONDS, and both take one more CHECKPOINT where a worker ran; a worker list it
+// CHECKPOINT, then the boundary waits until neither has run an autovacuum worker for 10 s in a row, a
+// worker starting the 10 s again, and after more than 1,800 s ends unquiet; both take one more
+// CHECKPOINT where a worker ran; its BOUNDARY line goes to the file the judge reads; a worker list it
 // cannot read stops the Job.
 func TestCshapedScriptAttributionBoundary(t *testing.T) {
 	t.Parallel()
 	fn := cshapedScriptFunc(t, "cshaped/cshaped-v26.sh", "live_av_workers") + cshapedScriptFunc(t, "cshaped/cshaped-v26.sh", "live_boundary")
-	// P1 runs a worker in the first BUSY1 polls, P2 in the first BUSY2.
+	// P1 runs a worker at the polls BUSY1 lists, P2 at those BUSY2 lists; each sleep moves the clock
+	// STEP ms; past 200 polls the worker list fails, so a wait that never ends stops.
 	const stubs = `
+busy() { [ "$1" = all ] || [[ " $1 " == *" $2 "* ]]; }
 q() {
   case $2 in
     checkpoint) echo "checkpoint $1" >&2 ;;
     *"'autovacuum worker'"*)
       [ -z "$Q_FAILS" ] || return 1
+      n=$(cat "$POLLS")
       if [ "$1" = postgres ]; then
-        n=$(($(cat "$POLLS") + 1))
+        n=$((n + 1))
         echo "$n" > "$POLLS"
         echo poll >&2
-        [ "$n" -gt "$BUSY1" ] || echo P1:42:live
-      else
-        [ "$(cat "$POLLS")" -gt "$BUSY2" ] || echo P2:7:head_b
+        [ "$n" -le 200 ] || return 1
+        if busy "$BUSY1" "$n"; then echo P1:42:live; fi
+      elif busy "$BUSY2" "$n"; then
+        echo P2:7:head_b
       fi ;;
     *) echo "q $1 $2" >&2; return 1 ;;
   esac
 }
-sleep() { :; }
+CLOCK=5000000
+now_ms() { NOW_MS=$CLOCK; }
+sleep() { CLOCK=$((CLOCK + STEP)); }
 say() { echo "say $*"; }
 fail() { echo "FAILED $*"; exit 1; }
 `
+	polls := func(n int, second bool, line string) []string {
+		out := []string{"checkpoint postgres", "checkpoint admin_b"}
+		for range n {
+			out = append(out, "poll")
+		}
+		if second {
+			out = append(out, "checkpoint postgres", "checkpoint admin_b")
+		}
+		return append(out, "say "+line)
+	}
 	for _, c := range []struct {
-		busy1, busy2, quiet, fails string
-		want                       []string
+		name, busy1, busy2, step, fails string
+		want                            []string
+		line                            string
 	}{
-		{"0", "0", "600", "", []string{"checkpoint postgres", "checkpoint admin_b", "poll",
-			"say BOUNDARY pair=3 checkpoint=P1,P2 autovacuum_workers_seen=[] waited=0s quiet=yes"}},
-		{"2", "1", "600", "", []string{"checkpoint postgres", "checkpoint admin_b", "poll", "poll", "poll", "checkpoint postgres", "checkpoint admin_b",
-			"say BOUNDARY pair=3 checkpoint=P1,P2 autovacuum_workers_seen=[P1:42:live P2:7:head_b] waited=2s quiet=yes"}},
-		{"100", "0", "3", "", []string{"checkpoint postgres", "checkpoint admin_b", "poll", "poll", "poll", "poll", "checkpoint postgres", "checkpoint admin_b",
-			"say BOUNDARY pair=3 checkpoint=P1,P2 autovacuum_workers_seen=[P1:42:live] waited=3s quiet=no"}},
-		{"0", "0", "600", "1", []string{"checkpoint postgres", "checkpoint admin_b",
-			"FAILED read the autovacuum workers before pair 3: FAILED read P1's autovacuum workers"}},
+		{"quiet throughout", "", "", "1000", "", nil, "BOUNDARY pair=3 checkpoint=P1,P2 autovacuum_workers_seen=[] waited=10s quiet=yes"},
+		{"workers at first", "1 2", "1", "1000", "", nil, "BOUNDARY pair=3 checkpoint=P1,P2 autovacuum_workers_seen=[P1:42:live P2:7:head_b] waited=12s quiet=yes"},
+		{"a worker within the 10 s", "1 6", "", "1000", "", nil, "BOUNDARY pair=3 checkpoint=P1,P2 autovacuum_workers_seen=[P1:42:live] waited=16s quiet=yes"},
+		{"never quiet", "all", "", "60000", "", nil, "BOUNDARY pair=3 checkpoint=P1,P2 autovacuum_workers_seen=[P1:42:live] waited=1860s quiet=no"},
+		{"no worker list", "", "", "1000", "1", []string{"checkpoint postgres", "checkpoint admin_b",
+			"FAILED read the autovacuum workers before pair 3: FAILED read P1's autovacuum workers"}, ""},
 	} {
-		polls := t.TempDir() + "/polls"
-		if err := os.WriteFile(polls, []byte("0\n"), 0o644); err != nil {
+		if c.want == nil {
+			// Polls a second apart from 0 s to the end of the wait; a minute apart when never quiet.
+			n := map[string]int{"quiet throughout": 11, "workers at first": 13, "a worker within the 10 s": 17, "never quiet": 32}[c.name]
+			c.want = polls(n, c.busy1 != "", c.line)
+		}
+		dir := t.TempDir()
+		if err := os.WriteFile(dir+"/polls", []byte("0\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		got := cshapedScriptRun(t, stubs+"ATTRIBUTION_QUIET_SECONDS="+c.quiet+"\n"+fn+"live_boundary 3\n",
-			"POLLS="+polls, "BUSY1="+c.busy1, "BUSY2="+c.busy2, "Q_FAILS="+c.fails)
+		got := cshapedScriptRun(t, stubs+strings.ReplaceAll(fn, "/work/", dir+"/")+"live_boundary 3\n",
+			"POLLS="+dir+"/polls", "BUSY1="+c.busy1, "BUSY2="+c.busy2, "STEP="+c.step, "Q_FAILS="+c.fails)
 		if !slices.Equal(got, c.want) {
-			t.Errorf("P1 busy %s polls, P2 %s, bound %s s, q fails %q:\n got %q\nwant %q", c.busy1, c.busy2, c.quiet, c.fails, got, c.want)
+			t.Errorf("%s:\n got %q\nwant %q", c.name, got, c.want)
+		}
+		kept, _ := os.ReadFile(dir + "/attribution-boundaries.log")
+		if want := c.line + "\n"; c.line == "" && len(kept) != 0 || c.line != "" && string(kept) != want {
+			t.Errorf("%s: the judge's BOUNDARY file holds %q, want %q", c.name, kept, c.line)
 		}
 	}
 }
@@ -1061,6 +1423,119 @@ ROLE=rerun
 		f.Close()
 		if err != nil || len(reads) != 1 || reads[0].CurlUs != 61234 || reads[0].Status != 200 || reads[0].Answer != "7" || reads[0].Seq != 9 {
 			t.Errorf("%s: client line read as %+v (%v), want curl 61234 µs, status 200, answer 7, sequence 9", c.name, reads, err)
+		}
+	}
+}
+
+// TestCshapedPlaceAttribution runs place-attribution.sh with stand-ins for kubectl, submit.sh and the
+// follower: six tries in all; each of the first five deleted where it lands on another machine type
+// or has no node after 30 minutes; each delete checked, the Job gone from the manager and its pod
+// from the worker cluster, and made again where the check fails; the runner stopped, exit 2, where
+// three deletes leave one unconfirmed; the sixth try kept where it lands.
+func TestCshapedPlaceAttribution(t *testing.T) {
+	t.Parallel()
+	// A Job of a try in STUCK is never deleted, and a delete of a try in FLAKY fails the first time;
+	// the pod of a try in LINGER outlasts its Job's first delete; a try in NONODE gets no node; from
+	// try TYPE_AT on, tries land on c4d-highmem-96.
+	const kubectl = `#!/usr/bin/env bash
+st=$STUB_DIR
+echo "kubectl $*" >> "$st/calls.log"
+n=$(cat "$st/n" 2> /dev/null || echo 0) args="$*"
+named() { sed -E "s/.*$1 ([^ ]+).*/\1/" <<< "$2"; }
+case "$*" in
+  *"delete job "*)
+    job=$(named 'delete job' "$*") t=${job##*try}
+    d=$(($(cat "$st/deletes-$job" 2> /dev/null || echo 0) + 1))
+    echo "$d" > "$st/deletes-$job"
+    if [[ " $FLAKY " == *" $t "* ]] && [ "$d" = 1 ]; then exit 1; fi
+    [[ " $STUCK " == *" $t "* ]] || touch "$st/gone-$job" ;;
+  *"get job "*) job=$(named 'get job' "$*"); [ -e "$st/gone-$job" ] || echo "job.batch/$job" ;;
+  *spec.nodeName*) [[ " $NONODE " == *" $n "* ]] || printf node-%s "$n" ;;
+  *metadata.name*) printf pod-%s "$n" ;;
+  *"get pods -l"*)
+    job=${args##*job-name=} job=${job%% *}
+    if [ ! -e "$st/gone-$job" ] || { [[ " $LINGER " == *" ${job##*try} "* ]] && [ "$(cat "$st/deletes-$job")" -lt 2 ]; }; then echo "pod/$job-x"; fi ;;
+  *"get nodes -l"*) echo node/zone-b-node ;;
+  *instance-type*) if [ "$n" -ge "$TYPE_AT" ]; then printf c4d-highmem-96; else printf n2d-standard-64; fi ;;
+  *zone*) printf us-west1-a ;;
+  *gke-nodepool*) printf nap-x ;;
+  *"logs pod/"*) echo "CSHAPED-V26-JOB pod=pod-$n node=node-$n cpu='AMD EPYC 9B45'" ;;
+esac
+`
+	const submit = `#!/usr/bin/env bash
+n=$(($(cat "$STUB_DIR/n" 2> /dev/null || echo 0) + 1))
+echo "$n" > "$STUB_DIR/n"
+echo "infra-7290-cshaped-h14-attribution-try$n cpu: run 16 16;"
+`
+	write := func(path, body string, mode os.FileMode) {
+		if err := os.WriteFile(path, []byte(body), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name, typeAt, noNode, stuck, flaky, linger string
+		code                                       int
+		want                                       []string
+		deletes                                    map[int]int
+	}{
+		{"c4d at the third try", "3", "", "", "", "", 0, []string{"1 type deleted", "2 type deleted", "3 kept", "3 job line"}, map[int]int{1: 1, 2: 1}},
+		{"never c4d", "99", "", "", "", "", 0, []string{"1 type deleted", "2 type deleted", "3 type deleted", "4 type deleted", "5 type deleted", "6 kept", "6 job line"},
+			map[int]int{1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 6: 0}},
+		{"no node at the second try", "4", "2", "", "", "", 0, []string{"1 type deleted", "2 no node deleted", "3 type deleted", "4 kept", "4 job line"}, map[int]int{2: 1}},
+		{"a delete never confirmed", "99", "", "2", "", "", 2, []string{"1 type deleted", "2 stopped"}, map[int]int{1: 1, 2: 3}},
+		{"a delete failing once", "2", "", "", "1", "", 0, []string{"1 type deleted", "2 kept", "2 job line"}, map[int]int{1: 2}},
+		{"a pod outlasting its Job", "2", "", "", "", "1", 0, []string{"1 type deleted", "2 kept", "2 job line"}, map[int]int{1: 2}},
+	} {
+		dir := t.TempDir()
+		if err := os.Mkdir(dir+"/bin", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(dir+"/out", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		write(dir+"/bin/kubectl", kubectl, 0o755)
+		write(dir+"/bin/sleep", "#!/bin/sh\n", 0o755)
+		write(dir+"/submit.sh", submit, 0o644)
+		write(dir+"/follow.sh", "echo follow \"$@\"\n", 0o644)
+		write(dir+"/job.json", "{}\n", 0o644)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		cmd := exec.CommandContext(ctx, "bash", "cshaped/place-attribution.sh", dir+"/job.json", dir+"/out")
+		cmd.Env = append(os.Environ(), "PATH="+dir+"/bin:"+os.Getenv("PATH"), "STUB_DIR="+dir, "TMPDIR="+dir,
+			"PLACE_SUBMIT="+dir+"/submit.sh", "PLACE_FOLLOW="+dir+"/follow.sh",
+			"TYPE_AT="+c.typeAt, "NONODE="+c.noNode, "STUCK="+c.stuck, "FLAKY="+c.flaky, "LINGER="+c.linger)
+		out, err := cmd.CombinedOutput()
+		cancel()
+		code := cmd.ProcessState.ExitCode()
+		log, _ := os.ReadFile(dir + "/out/place-attribution.log")
+		var got []string
+		for _, line := range strings.Split(strings.TrimSpace(string(log)), "\n") {
+			f := strings.Fields(line)
+			tag := "?"
+			switch {
+			case len(f) < 2:
+			case strings.HasSuffix(line, " kept"):
+				tag = "kept"
+			case strings.Contains(line, " pod=pod-"):
+				tag = "job line"
+			case strings.HasSuffix(line, "another machine type, before any read; deleted and checked"):
+				tag = "type deleted"
+			case strings.HasSuffix(line, "no node after 30 min; deleted and checked"):
+				tag = "no node deleted"
+			case strings.Contains(line, "; FAILED: three deletes"):
+				tag = "stopped"
+			}
+			if len(f) > 1 {
+				got = append(got, f[1]+" "+tag)
+			}
+		}
+		if !slices.Equal(got, c.want) || code != c.code {
+			t.Errorf("%s: exit %d (%v), log %q, want exit %d and %q\n%s\n%s", c.name, code, err, got, c.code, c.want, log, out)
+		}
+		for try, n := range c.deletes {
+			data, _ := os.ReadFile(fmt.Sprintf("%s/deletes-infra-7290-cshaped-h14-attribution-try%d", dir, try))
+			if got := strings.TrimSpace(string(data)); got != strconv.Itoa(n) && !(n == 0 && got == "") {
+				t.Errorf("%s: try %d deleted %q times, want %d", c.name, try, got, n)
+			}
 		}
 	}
 }

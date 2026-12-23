@@ -72,11 +72,10 @@ esac
 # head_b on P2 against the base over base_a on P1), and BB slot bb (the base over base_a on P1, in
 # the plan's head side, against the base over live_b on P2). After the warm-ups both Postgres
 # servers log every statement on the four databases (log_min_duration_statement = 0), the time
-# loadgen cshaped-attribution judges. Each pair boundary checkpoints both instances and waits for
-# autovacuum to go quiet, at most ATTRIBUTION_QUIET_SECONDS, so that a stuck worker cannot hold the
-# Job past its deadline; the line names any pair that starts unquiet.
+# loadgen cshaped-attribution judges. Each pair boundary checkpoints both instances and waits until
+# neither has run an autovacuum worker for 10 s in a row; a pair that waits more than 1,800 s starts
+# anyway and is lost (its BOUNDARY line says quiet=no, and the judge drops its block in every set).
 ATTRIBUTION_BLOCKS=${ATTRIBUTION_BLOCKS:-0}
-ATTRIBUTION_QUIET_SECONDS=${ATTRIBUTION_QUIET_SECONDS:-600}
 [[ $ATTRIBUTION_BLOCKS =~ ^[0-9]+$ ]] || fail "ATTRIBUTION_BLOCKS $ATTRIBUTION_BLOCKS is no whole number"
 if [ "$ATTRIBUTION_BLOCKS" != 0 ]; then
   [ "$ROLE" = rerun ] && [ "$LIVE_KINDS" = minute ] && [ "$ALTERNATE_SLOTS" = 0 ] ||
@@ -454,25 +453,38 @@ live_av_workers() {
   echo $p1 $p2
 }
 
-# live_boundary <pair>: the attribution Job's boundary before a pair. Both instances take a
-# CHECKPOINT, then the boundary waits until neither runs an autovacuum worker, at most
-# ATTRIBUTION_QUIET_SECONDS; where a worker ran, both take one more CHECKPOINT once it is quiet, so
-# that worker's writes are flushed before the pair too.
+# live_boundary <pair>: the attribution Job's boundary before a pair, after its reset. Both instances
+# take a CHECKPOINT; the pair's servers then start once neither instance has run an autovacuum
+# worker for 10 s in a row, or after more than 1,800 s of waiting, which loses the pair: its BOUNDARY
+# line, which /work/attribution-boundaries.log keeps for the judge, says quiet=no. Where a worker
+# ran, both take one more CHECKPOINT, so that worker's writes are flushed before the pair too.
 live_boundary() {
-  local waited=0 seen='' workers
+  local seen='' workers t0 quiet_since='' quiet=yes line
   q postgres checkpoint > /dev/null && q admin_b checkpoint > /dev/null || fail "the checkpoint before pair $1"
+  now_ms
+  t0=$NOW_MS
   while :; do
     workers=$(live_av_workers) || fail "read the autovacuum workers before pair $1: $workers"
-    [ -n "$workers" ] || break
-    seen="$seen $workers"
-    [ "$waited" -lt "$ATTRIBUTION_QUIET_SECONDS" ] || break
+    now_ms
+    if [ -n "$workers" ]; then
+      seen="$seen $workers"
+      quiet_since=''
+    else
+      [ -n "$quiet_since" ] || quiet_since=$NOW_MS
+      [ $((NOW_MS - quiet_since)) -lt 10000 ] || break
+    fi
+    if [ $((NOW_MS - t0)) -gt 1800000 ]; then
+      quiet=no
+      break
+    fi
     sleep 1
-    waited=$((waited + 1))
   done
   if [ -n "$seen" ]; then
     q postgres checkpoint > /dev/null && q admin_b checkpoint > /dev/null || fail "the second checkpoint before pair $1"
   fi
-  say "BOUNDARY pair=$1 checkpoint=P1,P2 autovacuum_workers_seen=[$(tr ' ' '\n' <<< "$seen" | sed '/^$/d' | sort -u | paste -sd' ')] waited=${waited}s quiet=$([ -z "$workers" ] && echo yes || echo no)"
+  line="BOUNDARY pair=$1 checkpoint=P1,P2 autovacuum_workers_seen=[$(tr ' ' '\n' <<< "$seen" | sed '/^$/d' | sort -u | paste -sd' ')] waited=$(((NOW_MS - t0) / 1000))s quiet=$quiet"
+  printf '%s\n' "$line" >> /work/attribution-boundaries.log
+  say "$line"
 }
 
 # live_log_statements: from here every session on the four databases that does not opt out has
@@ -848,6 +860,7 @@ live_held_start() {
 
 : > /work/live-starts.jsonl
 : > /work/live-reads.jsonl
+[ "$ATTRIBUTION_BLOCKS" = 0 ] || : > /work/attribution-boundaries.log
 live_warmup head
 live_warmup base
 if [ "$ALTERNATE_SLOTS" = 1 ]; then
@@ -873,7 +886,7 @@ if [ "$ATTRIBUTION_BLOCKS" = 0 ]; then
 else
   /work/loadgen cshaped-attribution -plan /work/plan.json -reads /work/live-reads.jsonl -statements "$CSHAPED_DIR/attribution-statements.txt" \
     -pg-log /work/pg.log -pg-log /work/pg-b.log -p1-head live -p1-base "$ALT_BASE_DB" -p2-head "$ALT_HEAD_DB" -p2-base live_b \
-    -out /work/attribution.json | sed "s/^/$P-/"
+    -boundaries /work/attribution-boundaries.log -out /work/attribution.json | sed "s/^/$P-/"
   [ "${PIPESTATUS[0]}" = 0 ] || fail "the attribution judgement"
   say "ATTRIBUTION-LOGS pg.log bytes=$(stat -c %s /work/pg.log) pg-b.log bytes=$(stat -c %s /work/pg-b.log) (both in the evidence)"
 fi

@@ -138,10 +138,12 @@ and `base_a`, P2 (`/work/pg-b`) holds `head_b` and `live_b`. `loadgen cshaped-pl
 -attribution-blocks <n>` orders the three assignments inside each block of three minute pairs from
 the seed: BB, the base over `base_a` against the base over `live_b`; H1, the head over `live`
 against the base over `live_b`; H2, the head over `head_b` against the base over `base_a`. Only a
-pair's two servers run during it, the head's with its worker off. Before each pair both instances
-take a CHECKPOINT and the Job waits, at most `ATTRIBUTION_QUIET_SECONDS` (600), until neither runs
-an autovacuum worker (`BOUNDARY` lines); a boundary that ends after its pair's first read was due
-moves the rest of the schedule later (`SCHEDULE` lines), so each pair's reads stay a minute apart.
+pair's two servers run during it, the head's with its worker off. Before each pair, after its
+reset, both instances take a CHECKPOINT and the pair's servers start once neither has run an
+autovacuum worker for 10 s in a row; a pair that waits more than 1,800 s starts anyway and is lost
+(`BOUNDARY` lines, `quiet=no`; the judge reads them from `attribution-boundaries.log` and drops that
+block in every set). A boundary that ends after its pair's first read was due moves the rest of the
+schedule later (`SCHEDULE` lines), so each pair's reads stay a minute apart.
 
 After the warm-ups, every statement on the four databases is logged with its duration
 (`log_min_duration_statement = 0`, `STATEMENT-LOG` lines); the harness's own sessions opt out
@@ -149,17 +151,24 @@ through `PGOPTIONS`. Each read's client line carries curl's `time_total` in micr
 cshaped-attribution` then reads both Postgres logs (kept in the evidence) and judges the Job: each
 read's time is the sum of the logged parse, bind and execute steps (and simple-protocol
 statements) of its own statements (`attribution-statements.txt`, normalized), on its database,
-starting inside its window widened 1 ms each side; then each pair's d, each block's o_k and c_k
-per set, the exact signed-rank tests of an offset on the failing set and on the pooled o_k, the
-head's cost (Hodges-Lehmann, its 95% interval, the one-sided p) with its tolerance, v29's noise
-test on each instance, and the count loops' statements by pair (`ATTRIBUTION-*` lines).
-`loadgen cshaped-statement-list` writes the list from the read's statements and names the
-record's trace lines that hold each.
+starting inside its window widened 1 ms each side, and a read counts only where its matched
+executes and simple-protocol statements are as many as its access line's `db_calls`; then each
+pair's d, each block's o_k and c_k per set, exactly (in sixths of a microsecond, printed with
+fractions), the exact signed-rank tests of an offset on the failing set and on the pooled o_k, the
+head's cost (Hodges-Lehmann, its 95% interval by inverting the same test, the one-sided p) with its
+tolerance, v29's noise test on each instance, and the count loops' statements by pair: a loop's
+write, and a count statement on a backend that ran no read's issue row statement inside its window
+(`ATTRIBUTION-*` lines). `ATTRIBUTION-READS` gives, per side, the reads whose executes met
+`db_calls` and the steps of no listed text on a read's own connection inside its window, a figure
+that gates nothing. A Job that the noise test or an early end sends to a new Job gives no result and
+no offset decision. `loadgen cshaped-statement-list` writes the list from the read's statements and
+names the record's trace lines that hold each.
 
-`prepare-attribution.sh <harness commit> <out dir>` writes the Job, the record's timed Job with
-preferences for the record's machine type and pool; `place-attribution.sh <job.json> <out dir>`
-submits it and deletes a try that lands on another machine type before its first read, up to six
-tries.
+`prepare-attribution.sh <harness commit> <out dir> [smoke]` writes the Job, the record's timed Job
+with preferences for the record's machine type and pool, or with `smoke` the run before it, one
+block named not-a-reading; `place-attribution.sh <job.json> <out dir>` submits it in six tries at
+most, deleting each of the first five, with the delete checked, where it lands on another machine
+type before its first read or has no node after 30 minutes.
 
 ## Tests
 

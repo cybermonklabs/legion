@@ -163,10 +163,12 @@ go_test(
         "stubembed_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        # cshaped_test.go runs functions of the c-shaped Job script and of its pieces.
+        # cshaped_test.go and cshaped_attribution_test.go run the c-shaped Job script's functions,
+        # its pieces' and the attribution Job's placement runner.
         "cshaped/copy-templates-h6.sh",
         "cshaped/cshaped-v26.sh",
         "cshaped/kept-settle.sh",
+        "cshaped/place-attribution.sh",
         "//packages/envoy/cmd/listener",  # keep
     ],
     embed = [":loadtest_lib"],
