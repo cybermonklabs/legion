@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -346,6 +347,16 @@ func (r *edgeRig) placeElsewhereFollowing(t *testing.T, sessionID string, projec
 	if _, err := r.deps.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "shared-listener"}, topics); err != nil {
 		t.Fatalf("write %s's interest row with %v: %v", sessionID, topics, err)
 	}
+}
+
+// leaderReadUnanswered is the error StoredByWriter returns for a leader read that did not answer,
+// in the shape the registry wraps nats.go's "no responders" in (session.SessionRegistry's
+// StoredByWriter). A test installs it through the registry's leader-read seam
+// (SetStoredByWriterSeamForTest) so one leader read fails while the cache and every other read
+// still answer, which a cancelled request context cannot do: the Legion listing's own bucket read
+// takes the same context, so a cancel fails that read first and the confirmation is never reached.
+func leaderReadUnanswered(sessionID string) error {
+	return fmt.Errorf("read session %s from the bucket's stream leader: %w", sessionID, errors.New("nats: no responders available for request"))
 }
 
 // storeGithubEvent stores a GitHub event of repository, owner/name as GitHub writes it, on the

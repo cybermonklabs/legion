@@ -150,17 +150,16 @@ type DroppedRenewal struct {
 // refuses is not renewed. Freeing such a claim is ReleaseRefusedRoleClaims', which the edge asks
 // before it registers the session.
 //
-// epochs is the holder epoch the registration states for some of the roles it renews, keyed by
-// claim key (HolderEpochs); nil states none. A role epochs names is read from the role bucket
-// stream's leader for every decision of its renewal, and is not renewed where its claim carries
-// a later epoch than the stated one, before the write or in the leader's read made once more
-// after a write that lost its compare-and-swap (writeRoleClaim): such a role is answered in
-// RoleRenewal.Superseded, and is neither a failure nor recorded as one. A role epochs does not
-// name, or maps to 0, is renewed as the paragraphs above say and is never refused as superseded
-// (HolderEpochs.of, renewRoleClaim). shown is whose claims epochs is weighed against
-// (HolderShown): a claim whose holder it does not show gets the renewal's own checks alone. Nil
-// shows every holder.
-func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanceID string, record Interest, registeredAt int64, holds func(role string) bool, epochs HolderEpochs, shown HolderShown) (RoleRenewal, error) {
+// stated is what the registration states of the roles it renews (HolderStatement); the zero
+// statement states nothing. A role it states an epoch for is read from the role bucket stream's
+// leader for every decision of its renewal, and is not renewed where its claim carries a later
+// epoch than the stated one, before the write or in the leader's read made once more after a
+// write that lost its compare-and-swap (writeRoleClaim): such a role is answered in
+// RoleRenewal.Superseded, and is neither a failure nor recorded as one. A role it states no
+// epoch for, or maps to 0, and a claim whose holder its holder test does not show, are renewed
+// as the paragraphs above say and are never refused as superseded (HolderStatement.of,
+// renewRoleClaim).
+func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanceID string, record Interest, registeredAt int64, holds func(role string) bool, stated HolderStatement) (RoleRenewal, error) {
 	// A view that cannot be served leaves the record's roles alone and is no failure of the renewal.
 	set, _ := r.weighedRoles(sessionID, record.Topics)
 	var renewal RoleRenewal
@@ -170,7 +169,7 @@ func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanc
 			continue
 		}
 		renewal.Set = append(renewal.Set, role)
-		renewed, dropped, err := r.renewRoleClaim(ctx, role, sessionID, clientInstanceID, registeredAt, epochs.of(role, shown))
+		renewed, dropped, err := r.renewRoleClaim(ctx, role, sessionID, clientInstanceID, registeredAt, stated.of(role))
 		if errors.Is(err, errRoleEffectSuperseded) {
 			renewal.Superseded = append(renewal.Superseded, role)
 			continue
@@ -434,7 +433,7 @@ func roleOfTopic(topic string) (string, bool) {
 // reads a lost race as a record to weigh again. The drop is answered too, with the role and the
 // revision of the claim it read (DroppedRenewal); every other renewal answers nil there.
 //
-// stated is the holder epoch the registration states for role (HolderEpochs.of). A statement
+// stated is the holder epoch the registration states for role (HolderStatement.of). A statement
 // reads the claim from the role bucket stream's leader, refuses a claim that carries a later
 // epoch before the write, and after a write that lost its compare-and-swap reads the claim once
 // more from the leader rather than only reporting the lost write (writeRoleClaim): either refusal

@@ -4,7 +4,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,16 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
-
-// leaderReadUnanswered is the error StoredByWriter returns for a leader read that did not answer,
-// in the shape the registry wraps nats.go's "no responders" in (session.SessionRegistry's
-// StoredByWriter). A test installs it through the registry's leader-read seam
-// (SetStoredByWriterSeamForTest) so one leader read fails while the cache and every other read
-// still answer, which a cancelled request context cannot do: the Legion listing's own bucket read
-// takes the same context, so a cancel fails that read first and the confirmation is never reached.
-func leaderReadUnanswered(sessionID string) error {
-	return fmt.Errorf("read session %s from the bucket's stream leader: %w", sessionID, errors.New("nats: no responders available for request"))
-}
 
 // requireLegionBusUnavailable fails the test unless recorder is the bus-unavailable 503 the Legion
 // agent routes give a registry read that did not answer (writeLegionAgentError): 503 with

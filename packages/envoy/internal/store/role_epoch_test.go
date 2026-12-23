@@ -745,7 +745,7 @@ func TestARoleClaimsEpochRisesOnlyWhenItsHolderChanges(t *testing.T) {
 		row := registeredRow(t, reg, holderA)
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
 		defer cancel()
-		renewal, err := reg.RenewRoleClaims(ctx, holderA, roleClaimInstance, row, 0, nil, nil, nil)
+		renewal, err := reg.RenewRoleClaims(ctx, holderA, roleClaimInstance, row, 0, nil, HolderStatement{})
 		if err == nil {
 			t.Fatalf("adoption with clock stuck at E succeeded (%+v), want error when wait outlasts context", renewal)
 		}
@@ -2244,4 +2244,62 @@ func TestTwoClaimsAtOnceNeverShareAnEpoch(t *testing.T) {
 				holder, answered, err, answered.HolderEpoch(), stood, stood.HolderEpoch())
 		}
 	})
+}
+
+// TestAStatedEpochAsksItsHolderTestBeforeItWeighsTheEpoch verifies that a stated holder epoch asks
+// its statement's holder test before it compares the epoch with the claim's, so a stated epoch
+// below the claim's and one above it cost the same one test over a claim whose holder the test
+// hides, and neither is superseded: E-1 and E+1, each under a test that hides the holder, ask it
+// exactly once, about the claim's holder. E-1 under a test that shows the holder is superseded. A
+// nil test, which a request under no hold makes, shows every holder: E-1 is superseded and E+1 is
+// not. A claim that names no holder asks nothing.
+func TestAStatedEpochAsksItsHolderTestBeforeItWeighsTheEpoch(t *testing.T) {
+	t.Parallel()
+	const role, holder = "legion-stated-epoch-holder-test", "ses_other"
+	const epoch = uint64(1_766_000_000_000_000)
+	claim := RoleClaim{HolderSessionID: holder, GrantID: formatEpochGrantID(epoch, id.New()), Revision: 1}
+	if claim.HolderEpoch() != epoch {
+		t.Fatalf("UNKNOWN: the claim carries epoch %d, not %d, so the test weighs nothing", claim.HolderEpoch(), epoch)
+	}
+	statement := func(stated uint64, shown HolderShown) roleEpochStatement {
+		return NewHolderStatement(HolderEpochs{role: stated}, shown).of(role)
+	}
+	// counting is a holder test that answers shows, and counts the times it is asked.
+	counting := func(shows bool) (HolderShown, *atomic.Int32) {
+		var asked atomic.Int32
+		return func(_ context.Context, holderSessionID string) bool {
+			asked.Add(1)
+			if holderSessionID != holder {
+				t.Errorf("the holder test was asked about %q, want the claim's holder %q", holderSessionID, holder)
+			}
+			return shows
+		}, &asked
+	}
+
+	for _, row := range []struct {
+		name   string
+		stated uint64
+	}{{"E-1", epoch - 1}, {"E+1", epoch + 1}} {
+		shown, asked := counting(false)
+		if statement(row.stated, shown).supersededBy(t.Context(), claim) {
+			t.Errorf("%s under a holder test that hides %s is superseded, want not: a claim whose holder the test hides supersedes nothing", row.name, holder)
+		}
+		if n := asked.Load(); n != 1 {
+			t.Errorf("%s asked its holder test %d times, want once, before it weighed the epoch", row.name, n)
+		}
+	}
+	shown, asked := counting(true)
+	if superseded := statement(epoch-1, shown).supersededBy(t.Context(), claim); !superseded || asked.Load() != 1 {
+		t.Errorf("E-1 under a holder test that shows %s is superseded %t after %d tests, want superseded after one", holder, superseded, asked.Load())
+	}
+	if !statement(epoch-1, nil).supersededBy(t.Context(), claim) {
+		t.Error("E-1 with no holder test is not superseded, want superseded: no test shows every holder")
+	}
+	if statement(epoch+1, nil).supersededBy(t.Context(), claim) {
+		t.Error("E+1 with no holder test is superseded, want not")
+	}
+	shown, asked = counting(true)
+	if statement(epoch-1, shown).supersededBy(t.Context(), RoleClaim{GrantID: claim.GrantID, Revision: 1}) || asked.Load() != 0 {
+		t.Errorf("E-1 over a claim that names no holder asked its holder test %d times, want none and no supersession", asked.Load())
+	}
 }

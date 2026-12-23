@@ -824,23 +824,41 @@ func (h *edgeTopicHold) holdPlan(ctx context.Context, plan store.InterestPlan) (
 	return plan, refused, nil
 }
 
+// holdOutageCause is what of a registration needed the read whose outage refused it, which the
+// private rule's line names (answerRepositoryOutage).
+type holdOutageCause int
+
+const (
+	// outageOfTopic is a topic the registration names or its stored row holds (refusal,
+	// holdPlan).
+	outageOfTopic holdOutageCause = iota
+	// outageOfStatedEpoch is a holder epoch the registration states for a role of a project its
+	// token does not name (holderStatement).
+	outageOfStatedEpoch
+)
+
 // answerRepositoryOutage answers a registration the hold refused because a read it needs, err,
 // gave no whole answer: the edge's repository read (refusal or holdPlan, errRepositoriesUnknown),
 // or, off the edge, the private projects while the listener has no list it may act on
-// (errPrivateProjectsUnknown). Such a registration renews no role claim, which is recorded as every
-// registration that renewed nothing is (store.Registry.RecordRenewalFailures), and renews the
-// session's entry alone (renewThroughOutage), so the session outlives the outage. The edge's answer
+// (errPrivateProjectsUnknown), which a topic or a stated holder epoch needed (cause). Such a
+// registration renews no role claim, which is recorded as every registration that renewed nothing
+// is (store.Registry.RecordRenewalFailures), and renews the session's entry alone
+// (renewThroughOutage), so the session outlives the outage. The edge's answer
 // is the 503 repositories_unknown: it names no topic, since the edge cannot say which of the GitHub
 // topics to refuse, and its text is the listener's own, since the broker's answer, which err may
 // quote, goes to the log alone. Where the broker's 503 named a wait (serverwait.WaitIn), the answer
 // carries it as Retry-After, rounded up to whole seconds, so the client registers again no sooner
 // than the broker asked; otherwise it carries none. The private rule's answer is the 503
 // private_projects_unknown, with Retry-After: 1 (privateProjectsUnknownRefusal).
-func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.ResponseWriter, registry *store.Registry, sessions *session.SessionRegistry, machineID string, err error) {
-	if h.private != nil {
+func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.ResponseWriter, registry *store.Registry, sessions *session.SessionRegistry, machineID string, cause holdOutageCause, err error) {
+	switch {
+	case h.private != nil && cause == outageOfStatedEpoch:
+		h.logger.Warn("listener could not read which projects are private, and the registration states a holder epoch for a role that needs it; the registration is refused 503",
+			slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
+	case h.private != nil:
 		h.logger.Warn("listener could not read which projects are private, and the registration follows a topic that needs it; the registration is refused 503",
 			slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
-	} else {
+	default:
 		h.logger.Warn("edge listener could not read the repositories of the session's projects; the registration is refused 503",
 			slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
 	}

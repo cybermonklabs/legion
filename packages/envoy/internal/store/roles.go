@@ -948,7 +948,7 @@ func (r *Registry) roleViewEpoch() uint64 {
 // the role's claim key (RoleClaimKeyOf): the epoch of the claim its holder was granted
 // (RoleClaim.HolderEpoch). POST /v1/interests/subscribe states it for the renewal
 // (RenewRoleClaims) and POST /v1/interests/unsubscribe for the release and the hand-back
-// (RoleReleaseAuthority.HolderEpochs). An effect on a role named here is refused where the claim
+// (RoleReleaseAuthority.Stated). An effect on a role named here is refused where the claim
 // its conditional write would be made over carries a later epoch (roleClaimWrite.stated), and a
 // role not named here gets the effect's own checks alone. An epoch of 0 is none, since a holder
 // epoch is never 0: a role mapped to 0 is a role not named here. Nil names none.
@@ -964,18 +964,37 @@ type HolderEpochs map[string]uint64
 // write nothing and fail nothing. Nil shows every holder.
 type HolderShown func(ctx context.Context, holderSessionID string) bool
 
-// of is the statement e makes for role, weighed against the claims whose holder shown shows: the
-// zero statement where e names none for role or maps it to 0, which states no epoch since a holder
-// epoch is never 0.
-func (e HolderEpochs) of(role string, shown HolderShown) roleEpochStatement {
-	epoch := e[role]
-	return roleEpochStatement{epoch: epoch, named: epoch != 0, shown: shown}
+// HolderStatement is a request's stated holder epochs together with the holder test they are
+// weighed under, one value so that no route can state the epochs and leave the test behind. The
+// zero value states nothing.
+type HolderStatement struct {
+	epochs HolderEpochs
+	shown  HolderShown
+}
+
+// NewHolderStatement is the statement of epochs, weighed against the claims whose holder shown
+// shows; a nil shown shows every holder.
+func NewHolderStatement(epochs HolderEpochs, shown HolderShown) HolderStatement {
+	return HolderStatement{epochs: epochs, shown: shown}
+}
+
+// Epoch is the holder epoch s states for the role keyed roleKey, 0 for none.
+func (s HolderStatement) Epoch(roleKey string) uint64 {
+	return s.epochs[roleKey]
+}
+
+// of is the statement s makes for the role keyed roleKey: the zero statement where s names none
+// for it or maps it to 0, which states no epoch since a holder epoch is never 0.
+func (s HolderStatement) of(roleKey string) roleEpochStatement {
+	epoch := s.epochs[roleKey]
+	return roleEpochStatement{epoch: epoch, named: epoch != 0, shown: s.shown}
 }
 
 // roleEpochStatement is the holder epoch one effect states for the one role it acts on
-// (HolderEpochs.of). named is whether it states one at all: an effect that states none decides
-// on a direct read of the claim and is never refused as superseded. shown is whose claims the
-// statement is weighed against (HolderShown).
+// (HolderStatement.of). named is whether it states one at all: an effect that states none decides
+// on a direct read of the claim and is never refused as superseded. shown travels with the epoch
+// because a stated epoch is weighed only where an answer could name the claim's holder, so no
+// refusal tells a session an epoch it may not see.
 type roleEpochStatement struct {
 	epoch uint64
 	named bool
@@ -983,15 +1002,22 @@ type roleEpochStatement struct {
 }
 
 // supersededBy reports whether claim carries a later holder epoch than the one this statement
-// states, which makes the effect a former holder's: only a change of holder raises the epoch. A
-// stated epoch equal to the claim's or above it, one stated over a claim that carries none
-// (RoleClaim.HolderEpoch 0, granted by the build before the holder epoch), and no statement at
-// all are not superseded, and get the effect's own checks. Neither is a claim whose holder the
-// statement's shown does not show: it gets the effect's own checks too, as with no statement, so
-// the answer says nothing of its epoch. shown is asked only of a claim that would otherwise
-// supersede the statement.
+// states, which makes the effect a former holder's. A stated epoch equal to the claim's or above
+// it, one stated over a claim that carries none (RoleClaim.HolderEpoch 0, granted by the build
+// before the holder epoch), and no statement at all are not superseded, and get the effect's own
+// checks. Neither is a claim whose holder the statement's shown does not show: it gets the
+// effect's own checks too, as with no statement, so the answer says nothing of its epoch. shown
+// is asked of every claim that names a holder before the epochs are compared, so a stated epoch
+// below the claim's and one above it cost the same test, and a holder test whose read stalls
+// costs neither of them more than the other.
 func (s roleEpochStatement) supersededBy(ctx context.Context, claim RoleClaim) bool {
-	return s.named && s.epoch < claim.HolderEpoch() && (s.shown == nil || s.shown(ctx, claim.HolderSessionID))
+	if !s.named || claim.HolderSessionID == "" {
+		return false
+	}
+	if s.shown != nil && !s.shown(ctx, claim.HolderSessionID) {
+		return false
+	}
+	return s.epoch < claim.HolderEpoch()
 }
 
 // readClaim reads role's claim as an effect making this statement decides on it: from the role

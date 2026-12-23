@@ -346,7 +346,7 @@ func registeredRow(t *testing.T, reg *Registry, sessionID string) Interest {
 // row a registration's write of that same record returns.
 func renewRoleClaims(t *testing.T, reg *Registry, sessionID, instance string) (RoleRenewal, error) {
 	t.Helper()
-	return reg.RenewRoleClaims(context.Background(), sessionID, instance, registeredRow(t, reg, sessionID), 0, nil, nil, nil)
+	return reg.RenewRoleClaims(context.Background(), sessionID, instance, registeredRow(t, reg, sessionID), 0, nil, HolderStatement{})
 }
 
 // A registration by the very process a claim names moves that claim's renewal to the moment it
@@ -411,7 +411,7 @@ func TestARenewalIsStampedAtTheRegistrationTimeItsEntryWrote(t *testing.T) {
 	row := registeredRow(t, reg, holder)
 	renew := func(registered int64) RoleClaim {
 		t.Helper()
-		renewal, err := reg.RenewRoleClaims(context.Background(), holder, roleClaimInstance, row, registered, nil, nil, nil)
+		renewal, err := reg.RenewRoleClaims(context.Background(), holder, roleClaimInstance, row, registered, nil, HolderStatement{})
 		if err != nil || !slices.Equal(renewal.Renewed, []string{role}) {
 			t.Fatalf("the renewal of registration time %d renewed %v with %v, want [%s] and no error", registered, renewal.Renewed, err, role)
 		}
@@ -501,7 +501,7 @@ func TestARenewalMovesNoClaimTheRegisteringProcessDoesNotHold(t *testing.T) {
 			advance(beat)
 
 			row := Interest{SessionID: tc.session, Topics: []string{contracts.RoleTopicPrefix + role}}
-			renewal, err := reg.RenewRoleClaims(context.Background(), tc.session, tc.instance, row, 0, nil, nil, nil)
+			renewal, err := reg.RenewRoleClaims(context.Background(), tc.session, tc.instance, row, 0, nil, HolderStatement{})
 			if err != nil {
 				t.Fatalf("a renewal by %s of process %q: %v; want it to pass the claim over, not fail", tc.session, tc.instance, err)
 			}
