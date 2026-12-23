@@ -307,6 +307,7 @@ func (d *socketEventDelivery) refresh(ctx context.Context) bool {
 			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not resolve the socket's viewer", err: err})
 			return false
 		}
+		progress.dropped = nil
 		if len(progress.dropped) == 0 {
 			continue
 		}
