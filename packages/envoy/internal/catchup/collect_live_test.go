@@ -3256,8 +3256,11 @@ func TestTwoReplicasStoreAtMostOneFallbackSyncInEachHour(t *testing.T) {
 }
 func case26o(t *testing.T, scale time.Duration) {
 	r, s := newScaledCollectionRig(t, scale)
-	s.start("a", 0, replicaConfig{})
-	s.start("b", 2, replicaConfig{})
+	// Each replica's slot clock never moves, so neither takes or renews a rate slot key q.<i>, which
+	// lives in the bucket: the bucket's writes are the passes' alone.
+	slots := catchuptest.NewRunClock()
+	s.start("a", 0, replicaConfig{slots: newSlotSeam(slots.Clock(1)).hooks()})
+	s.start("b", 2, replicaConfig{slots: newSlotSeam(slots.Clock(1)).hooks()})
 	pauseHeadSource(t, r, 1)
 	defer resumeHeadSource(t, r, 1)
 	var due []string
