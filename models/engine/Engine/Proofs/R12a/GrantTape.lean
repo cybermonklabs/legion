@@ -70,6 +70,8 @@ private theorem launchLift (profile : LaunchProfile) {s t : RuleRunner.State} {p
     have empty := unbuffered.resolve_left (by intro bad; cases bad)
     exact .parent _ (by assumption) (by assumption) (by assumption) (by assumption)
       (launchFleetGate profile event empty (by assumption)) (by assumption)
+  case dropChildFailureDuty =>
+    cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
   case ingress => exact .ingress _ _ (by assumption)
   case acceptReady id ticket next buffered pending sent current timely receives mode drain =>
     exact .acceptReady _ id ticket next buffered pending sent ⟨launchAuthority profile current.1, current.2⟩
