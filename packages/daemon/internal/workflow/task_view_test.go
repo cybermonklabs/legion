@@ -32,9 +32,10 @@ type planTask struct {
 }
 
 // seedTasks writes version 1 of the owner's plan of key at generation, holding tasks: each task's
-// block is "Do <id>.", and each step takes the type its role has among Legion's own roles. A task
-// whose own steps passed keeps their head, "head-<id>". The store writes each task at the case's
-// place, then updates the issue's copy from those rows (standAsRows). The issue must be recorded.
+// block is "Do <id>.", and each step takes the type its role has among Legion's own roles, or, for
+// a role beside them, the type the plan defines it with (planRolesOf). A task whose own steps
+// passed keeps their head, "head-<id>". The store writes each task at the case's place, then
+// updates the issue's copy from those rows (standAsRows). The issue must be recorded.
 func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...planTask) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -48,12 +49,15 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 		for i, word := range task.steps {
 			role, agentKey, joined := stepWord(word)
 			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task.id, Position: i + 1, Role: role, AgentKey: agentKey,
-				Type: roles[role].Type, Agent: task.agents[i], Together: joined})
+				Type: seedTypeOf(roles, role), Agent: task.agents[i], Together: joined})
 		}
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		ctx, records := t.Context(), record.NewStore()
 		if err := records.PutPlan(ctx, tx, v, rows, steps); err != nil {
+			return err
+		}
+		if err := records.PutPlanRoles(ctx, tx, key, generation, 1, planRolesOf(key, generation, 1, steps, nil)); err != nil {
 			return err
 		}
 		for _, task := range tasks {
@@ -79,6 +83,15 @@ func stepWord(word string) (role, key string, together bool) {
 	together = strings.HasPrefix(word, plan.JoinMark)
 	role, key, _ = strings.Cut(strings.TrimPrefix(word, plan.JoinMark), ":")
 	return role, key, together
+}
+
+// seedTypeOf is the type of a step of role: the one Legion's roles give it, else the one these
+// tests' plans define it with (testRoleTypes).
+func seedTypeOf(roles map[string]plan.RoleDef, role string) plan.Type {
+	if def, ok := roles[role]; ok {
+		return def.Type
+	}
+	return testRoleTypes[role]
 }
 
 // onTask runs act in one transaction, as a fact applies it (applyInTx), on the scope of task of key
