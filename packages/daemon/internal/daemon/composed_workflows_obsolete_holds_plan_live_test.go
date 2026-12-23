@@ -64,7 +64,7 @@ func proveObsoleteHoldsPlan(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixt
 			markdown = strings.Replace(markdown, opener, opener+" "+parent, 1)
 		}
 		// textPlan ends its block with a line feed; one more gives the one blank line Dispatch stores.
-		given := v87PlanVersion(t, owner, f, textPlan("default", "", "Keep the planner's work.")+"\n"+markdown, previous.Token)
+		given := v87PlanVersion(t, owner, architect, f, textPlan("default", "", "Keep the planner's work.")+"\n"+markdown, previous.Token)
 		if given.id != f.Document || given.version != 2 {
 			t.Fatal("obsolete-holds owner did not write version 2 of the old planner document")
 		}
@@ -110,13 +110,13 @@ func proveObsoleteHoldsPlan(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixt
 			}
 		}
 		if f.Form == "later-unattested" {
-			r.workerForObsoleteHoldsClaim(f.Architect)
+			architect := r.workerForObsoleteHoldsClaim(f.Architect)
 			previous := owner.live(f.Document)
 			const text, clarified = "Make the change the issue asks for.", "Make the same change, with the clarified text."
 			if strings.Count(previous.Markdown, text) != 1 {
 				t.Fatal("obsolete-holds old unattested document lacks the exact text to replace")
 			}
-			given := v87PlanVersion(t, owner, f, strings.Replace(previous.Markdown, text, clarified, 1), previous.Token)
+			given := v87PlanVersion(t, owner, architect, f, strings.Replace(previous.Markdown, text, clarified, 1), previous.Token)
 			if given.id != f.Document || given.version != 2 {
 				t.Fatal("obsolete-holds owner did not write the text-only later version of the original plan")
 			}
@@ -235,10 +235,11 @@ func lostObsoleteHoldsEntry(t *testing.T, pool *store.Pool, logs *syncBuffer, f 
 }
 
 // v87PlanVersion gives markdown as the next version of f's plan document with the command line
-// client, `dispatch artifact --force` over the version whose token is token, in the person's shell
-// (v87PersonShell), and answers the version the document then holds, read from Dispatch's text
-// route.
-func v87PlanVersion(t *testing.T, owner *ownerStepsRig, f obsoleteHoldsFixture, markdown, token string) stored {
+// client, `dispatch artifact --force` over the version whose token is token, in the shell of the
+// owner's own session (architect's, the issue's architect claim the earlier release recorded),
+// with the scratch Dispatch's agent token as that session's pane runs it, and answers the version
+// the document then holds, read from Dispatch's text route.
+func v87PlanVersion(t *testing.T, owner *ownerStepsRig, architect *stepClaimant, f obsoleteHoldsFixture, markdown, token string) stored {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "plan.md")
 	if err := os.WriteFile(file, []byte(markdown), 0o600); err != nil {
@@ -248,11 +249,11 @@ func v87PlanVersion(t *testing.T, owner *ownerStepsRig, f obsoleteHoldsFixture, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	shell := v87PersonShell(t, owner.dispatch)
+	shell := cliShell{t: t, dir: t.TempDir(), session: architect.session, base: owner.dispatch.base, token: owner.dispatch.token}
 	out, code := shell.bun(nil, dispatchCLI(liveCLICheckout(t)), "artifact", "--issue", f.Issue, "--name", "plan.md",
 		"--content-file", file, "--force", "--precondition-json", string(precondition))
 	if code != 0 {
-		t.Fatalf("`dispatch artifact --issue %s --name plan.md --force` exited %d: %s%s", f.Issue, code, out.stdout, out.stderr)
+		t.Fatalf("`dispatch artifact --issue %s --name plan.md --force` as the owner's session %s exited %d: %s%s", f.Issue, architect.session, code, out.stdout, out.stderr)
 	}
 	now := owner.live(f.Document)
 	if now.Token == token {

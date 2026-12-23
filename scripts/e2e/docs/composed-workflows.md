@@ -160,8 +160,9 @@ For 30 seconds after it serves, the driver reads each claim's recorded process a
 Its schema comparison uses a fresh database migrated by that archive, with `step_starts.sign_off_placeholder` and, in version order, the own SQL of each of the nine migrations after that release that carry no way back (the answer loop's seven, `20261202073000` to `20261202073007`, `20261211045931_issues_lingering_roots` and `20261212194018_claims_without_deduplication`) added only to the reference.
 The way back fails when the migrations it left without a way back are any other set.
 After the migrations, every record the seven tables held before is still there, by its key (an issue, claim, pause, stored plan or plan task) or by its issue (a step start or a phase).
-The person closes the open child with `dispatch issue-update --status done` and reads it with `dispatch read`; the owners give their plan versions with `dispatch artifact --force`.
-Each runs this checkout's command line client against Dispatch's own routes, as a personal token of the person.
+The person closes the open child with `dispatch issue-update --status done` and reads it with `dispatch read`, with a personal token of the person.
+Each owner gives its plan versions with `dispatch artifact --force` in its own session, the architect claim's session the earlier release recorded, with the scratch Dispatch's agent token.
+Both run this checkout's command line client against Dispatch's own routes.
 For each textless entry the migration writes the original open obligation but no empty start.
 After rollback, reapplication and resume, the ordinary repair renders its tester prompt, delivers the same entry once, and closes that obligation.
 The reviewer fixtures require no physical start before the ordinary round judge runs.
