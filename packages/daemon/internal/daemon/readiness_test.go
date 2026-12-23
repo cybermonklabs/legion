@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// fastReadiness overrides readinessRetry for a test's lifetime, restored on cleanup, so a gate
-// that would otherwise wait up to a minute between attempts costs the suite nothing.
 func fastReadiness(t *testing.T, retry bootprobe.Retry) {
 	t.Helper()
 	previous := readinessRetry
@@ -20,11 +18,6 @@ func fastReadiness(t *testing.T, retry bootprobe.Retry) {
 	t.Cleanup(func() { readinessRetry = previous })
 }
 
-// readinessAttempt's three outcomes: passed, retried (bootprobe.Run's retry branch) when its
-// judge recognizes the failure, and refused when it does not.
-// TestRunWaitsThroughADispatch503BeforeServing (daemon_test.go) proves the real wiring end to
-// end, through a real dispatch.HTTPClient and a real daemon.Run(); this proves the adapter's own
-// three-way logic in isolation.
 func TestReadinessAttempt(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
@@ -65,7 +58,6 @@ func TestReadinessAttempt(t *testing.T) {
 	}
 }
 
-// Only catch-up opts into retrying its attempt's own bound; the shared adapter still refuses it.
 func TestReadinessAttemptRefusesItsOwnDeadline(t *testing.T) {
 	t.Parallel()
 	got := readinessAttempt(func(ctx context.Context) error {

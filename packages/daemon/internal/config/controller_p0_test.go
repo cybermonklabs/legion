@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// `controller_p0` lets the project's controller make work P0 with its own credential
-// (dispatch://INFRA-7563 R1). It is off unless the file sets it true; a value that is no boolean is
-// refused naming the key; and on beside the shared Dispatch token it loads with the one warning
-// that says it changes nothing there, since only a daemon under dispatch_token_broker publishes the
-// controller's session.
 func TestControllerP0IsOffUnlessTheFileTurnsItOn(t *testing.T) {
 	broker := kubernetesWith(dispatchTokenLine, brokerOn) + exchangeAudienceBlock
 	for name, tc := range map[string]struct {

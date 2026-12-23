@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// waitsOnItsChild walks LEGION-208, standing at admitted, through the plan of steps words to its
-// first step, then files LEGION-209 under it open, and moves it out of implementing as the
-// implementer's completion does: the move's start of the next step is held, so the root waits in
-// awaiting_children holding it (dispatch://INFRA-3320 R9). It answers the root as the store holds
-// it then.
 func waitsOnItsChild(t *testing.T, pool *pgxpool.Pool, engine *Engine, words ...string) record.Issue {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Admitted)
@@ -32,9 +27,6 @@ func waitsOnItsChild(t *testing.T, pool *pgxpool.Pool, engine *Engine, words ...
 	return waiting
 }
 
-// returnsFromChildren ends the wait of key's open child and takes key back from awaiting_children,
-// as the admission pass does on the pass that finds its last open child gone, and ends the join of
-// any task whose return queued one (joinsEnd).
 func returnsFromChildren(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	mirrorChild(t, pool, cwChild, key, "done", 2)
@@ -48,14 +40,6 @@ func returnsFromChildren(t *testing.T, pool *pgxpool.Pool, engine *Engine, key s
 	joinsEnd(t, pool, engine, key)
 }
 
-// A held start of testing, reviewing or accepting comes back as the first step of the issue's walk
-// after the implementer's (record.ReturnStep, dispatch://INFRA-3320 R12). The plan `implementer
-// reviewer` holds no testing step, so its held reviewing comes back as reviewing, the start it
-// held: the task stays at step 2, where it stood through the wait, the reviewer is started, and
-// nobody else, on the return's own task, which names the step it starts, the held start and its
-// reason. The awaiting-children notice and a refusal over the wait say it goes back to reviewing,
-// the start it holds. A return as testing whatever the walk holds would have no place to move the
-// task to.
 func TestAReturnOnAWalkWithNoTesterStartsTheReviewer(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -93,9 +77,6 @@ func TestAReturnOnAWalkWithNoTesterStartsTheReviewer(t *testing.T) {
 	}
 }
 
-// A return refuses a held start whose phase has no place on the task's line. The plan and its
-// reviewing task are valid; only the wait passed to ReturnFromChildren is inconsistent. Supplying
-// that input directly reaches the defensive guard without asking the seed to certify it.
 func TestAReturnToAStartItsWalkHoldsNoPlaceOfIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -115,15 +96,6 @@ func TestAReturnToAStartItsWalkHoldsNoPlaceOfIsRefused(t *testing.T) {
 	assertOutboxKinds(t, pool, []string{})
 }
 
-// A held reviewing that comes back on an open pull request returns to the first step of the walk
-// after the implementer's (record.ReturnStep), and on the plan `implementer checker reviewer` that
-// step is the checker's, a role the issue's plan defines, which runs as step. The return moves the
-// task from the place of the held reviewing, step 3, to step 2, starts the checker there once, on
-// the return's own task, and clears the handoff the checker reported for its last round, as a
-// transition into its step clears it. Nobody else is started, and the architect is told nothing:
-// the parent waits on no sign_off. The fault is a role read from the phase alone, which
-// names none at step, so nothing would start and the architect would be told the walk holds no
-// step after the implementer's.
 func TestAReturnFromChildrenToAStepOfADeploymentRoleStartsThatRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -159,11 +131,6 @@ func TestAReturnFromChildrenToAStepOfADeploymentRoleStartsThatRole(t *testing.T)
 	}
 }
 
-// The owner's stop_task of a parent waiting in awaiting_children is refused WAITING_ON_CHILDREN,
-// naming its open children and ending with the architect's levers over them, as its sign-off and
-// its move back are (waitingRefusal, dispatch://INFRA-3320 R11), and writes nothing: no hold is
-// from awaiting_children (issues_held_from_check), so the stop's hold could not stand there. The
-// task keeps running at the place of the start the parent holds, and the outbox is as it was.
 func TestAStopOfAWaitingParentsTaskIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -189,13 +156,6 @@ func TestAStopOfAWaitingParentsTaskIsRefused(t *testing.T) {
 	}
 }
 
-// A restart of a stopped task at its first step is a phase start like any other
-// (dispatch://INFRA-3320 R9): a person's todo on a root held for its stopped task, with a Dispatch
-// child of the root open, moves the task to step 1 and the root to awaiting_children holding the
-// start of implementing, step 1's phase, with the task its worker would have been given, and
-// starts nobody. Dispatch is written the status of awaiting_children over the todo, and the
-// architect is told once. When the child is done the return starts the implementer on the task
-// the restart held, which names why.
 func TestARestartUnderAnOpenChildWaitsOnTheChild(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -238,11 +198,6 @@ func TestARestartUnderAnOpenChildWaitsOnTheChild(t *testing.T) {
 	}
 }
 
-// A start of a step of a role the issue's plan defines is work before the retro, so an open child
-// holds it as it holds the starts of planning through accepting (record.OpenChildHolds). The plan
-// `implementer checker` moves on from the implementer's completion to the checker's step, whose
-// start is held: the root waits in awaiting_children holding step at the checker's place, and no
-// checker is started. The return once the child is done starts the checker there.
 func TestAnOpenChildHoldsTheStartOfADeploymentStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -264,10 +219,6 @@ func TestAnOpenChildHoldsTheStartOfADeploymentStep(t *testing.T) {
 	}
 }
 
-// A parent that stands at a step of a role the issue's plan defines waits for an open child as a
-// parent in any other worker phase does: the checker's pass would start the reviewer, and the
-// open child holds that start, so the root waits in awaiting_children holding reviewing. The cause
-// the held start keeps names the checker, the role whose step the move ended (Walk.endingRole).
 func TestAParentAtADeploymentStepWaitsForAnOpenChild(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -292,17 +243,6 @@ func TestAParentAtADeploymentStepWaitsForAnOpenChild(t *testing.T) {
 	}
 }
 
-// Every role the issue's plan defines runs as the one phase step, so the texts of a wait name a
-// start by its place and compare the held start's place with the return's (childrenReturn), not
-// the phases they run as. The plan `implementer checker linter` moves on from the checker's pass
-// to the linter's step 3, whose start an open child holds; the return takes that start back to the
-// checker's step 2, the first step after the implementer's, which runs as step too. So the wait
-// goes back to another place than the start it holds, and each text says so by the steps' roles:
-// the architect's notice carries the return clause naming the checker's step, and a refused
-// stop_task and the checker's return task each name both steps, the checker's, which the return
-// goes back to, before the linter's, the start it holds. The names are the test's own: a text that
-// swapped the two steps names the linter's step first, a comparison of the two phases reads the
-// return as the held start itself, and a name of the phase alone names neither role.
 func TestAWaitAtADeploymentStepNamesTheStepItGoesBackTo(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -337,9 +277,6 @@ func TestAWaitAtADeploymentStepNamesTheStepItGoesBackTo(t *testing.T) {
 	if held, back := returns.Held.named(), returns.Back.named(); held != linterStep || back != checkerStep {
 		t.Fatalf("the held start is named %q and the start gone back to %q, want %q and %q", held, back, linterStep, checkerStep)
 	}
-	// backFirst fails unless text carries part whole, and part, the words goesBack or returnStarts
-	// wrote of the return, names the checker's step, which the return goes back to, before the
-	// linter's, the start it holds.
 	backFirst := func(what, text, part string) {
 		t.Helper()
 		back, held := strings.Index(part, checkerStep), strings.Index(part, linterStep)

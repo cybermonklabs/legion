@@ -34,9 +34,6 @@ func seedSettledDocument(t *testing.T, service *Service, artifactID, markdown st
 	}
 }
 
-// A text read of a document whose room still holds the state its latest version was written from
-// renders the document storedTextReadRenders times, and answers the version's stored markdown.
-//
 //nolint:paralleltest // it records every document render the process makes in the package variable documentRenders (countRenders), which refuses a second recorder and would count the renders of the tests beside it.
 func TestStoredTextReadCountsTheRendersOfAReadOfAVersionedDocument(t *testing.T) {
 	service, artifactID := newTestService(t)
@@ -70,12 +67,6 @@ func TestStoredTextReadCountsTheRendersOfAReadOfAVersionedDocument(t *testing.T)
 	}
 }
 
-// The text routes serve the stored version when it matches the room and has no ask opener
-// (pmdoc.HoldsWaitingOpener). A plan document's `:::plan_task{` opener contains `ask{` but is not
-// an ask opener. For a document with an ask block, the routes use the room's current rendering and
-// read its asks from the room's tree (textAsks). In both cases, both forms return the version's
-// markdown and the live document's token without rendering.
-//
 //nolint:paralleltest // it records every document render the process makes in the package variable documentRenders (countRenders), which refuses a second recorder and would count the renders of the tests beside it.
 func TestStoredTextReadServesAPlanDocumentToTheTextRoutesWithNoRender(t *testing.T) {
 	for _, document := range []struct {
@@ -130,10 +121,6 @@ func TestStoredTextReadServesAPlanDocumentToTheTextRoutesWithNoRender(t *testing
 	}
 }
 
-// A browser update that has not been stored leaves the room holding text no stored version has.
-// The read returns the room's markdown and token without rendering because the room already has
-// a whole rendering of the edited version.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it records every document render the process makes in the package variable documentRenders (countRenders), which refuses a second recorder and would count the renders of the tests beside it.
@@ -161,11 +148,6 @@ func TestStoredTextReadReadsARoomHoldingAnUnstoredUpdate(t *testing.T) {
 	}
 }
 
-// An anchor write appends an update without storing a version, so the room's stamp advances
-// past the stored version's stamp. The read returns the room's markdown and token without
-// rendering: the write changes only the margin, which leaves the fragment's generation, and the
-// room's whole rendering of it, as they were.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it records every document render the process makes in the package variable documentRenders (countRenders), which refuses a second recorder and would count the renders of the tests beside it.
@@ -196,16 +178,6 @@ func TestStoredTextReadReadsTheRoomAfterAnAnchorWriteMovedTheStamp(t *testing.T)
 	}
 }
 
-// A version another renderer version stored holds that renderer's spelling of the document, which
-// need not be this build's: here the loose list with its first two items standing together
-// (respelledLooseList), where this build renders the room's tree with every item apart
-// (looseList). Stamped with this build's renderer version, that version is served as it is stored,
-// since the document still stands where it was written. Stamped with an older renderer version, as
-// every version stored before this renderer shipped is, or with a newer one, as a version can be
-// while a release rolls or after a rollback, its markdown and token are not served (storedText):
-// the read returns this build's rendering of the room and the room's token without rendering,
-// because the room already has a whole rendering of the current version.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it records every document render the process makes in the package variable documentRenders (countRenders), which refuses a second recorder and would count the renders of the tests beside it. Its subtests run one after the other, each with a service of its own and a recorder that its cleanup takes away when the subtest ends.
@@ -250,12 +222,6 @@ func TestStoredTextReadReadsTheRoomForAVersionOfAnotherRendererVersion(t *testin
 
 const rendererOfTheSizeStoredForm = 10
 
-// A plan a build of 16 to 18 last versioned holds its task's size as size="90m", stamped with that
-// build's renderer version. This build writes the same task as size="90", which is a change to what
-// the renderer writes, so its renderer version is another: the read does not serve the stored
-// "90m" text, which a write of this build refuses, and answers this build's rendering of the room,
-// whose size a write built on the read gives again as this build creates it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it records every document render the process makes in the package variable documentRenders (countRenders), which refuses a second recorder and would count the renders of the tests beside it.
@@ -329,16 +295,6 @@ func TestStoredTextReadReadsTheRoomForAVersionWhoseRendererWroteADirectiveLikeLi
 	}
 }
 
-// A browser's commit is in the room's document, and so in every read of the room (Text), before
-// the room counts it among the updates it has not stored (queueUpdateClass): ygo runs the room's
-// update observer once the commit has released the document's lock, and the observer's drain of
-// the room's update log takes the commit out of the log before it hands it to the room's
-// classifier (roomRendering.takeEntries, classifyDrained). A text read in either half of that
-// moment - the commit still in the log, or taken out of it by a drain that has not classified it
-// yet - answers the room's text and the room's token, not the version's: a caller that had read
-// the edit in the room and was then answered the version's token had its guarded write refused
-// as one over a changed document. The observer is held at each half in turn, so no row turns on
-// how fast it ran.
 func TestStoredTextReadReadsARoomWhoseCommitNoDrainHasClassified(t *testing.T) {
 	t.Parallel()
 	for _, moment := range []struct {
@@ -440,9 +396,6 @@ func TestStoredTextReadReadsARoomWhoseCommitNoDrainHasClassified(t *testing.T) {
 	}
 }
 
-// A drain that classifies a browser's edit after a read found every commit classified raises the
-// room's unstored counts before that read checks them. Reading the counts first would miss the
-// edit in both checks and serve the version's text and token instead of the room's.
 func TestStoredTextReadChecksUnstoredCountsAfterClassification(t *testing.T) {
 	t.Parallel()
 	for _, form := range []struct {
