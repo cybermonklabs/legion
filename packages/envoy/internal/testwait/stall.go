@@ -13,10 +13,14 @@ import (
 // its own, less the time this process was held up meanwhile. The agent-secrets CLI's tests and the
 // secret stores' tests share this one copy.
 
-// CleanupShare is how long a cleanup that runs after a wait gave up may wait for what it has just
-// ended (a call it released, a helper it interrupted) before it kills or reports it: a third of
-// Margin, so two such steps and the test's report still fit before go test's alarm. It bounds no
-// verdict of a row that has not failed already.
+// CleanupShare is how long a cleanup may wait for what it has just ended (a call it released, a
+// helper it interrupted, a process it killed) before it kills or reports it: a third of Margin, so
+// two such steps and the test's report still fit before go test's alarm. cmdtest.StartThen waits
+// this long at the end of every test that started a process for the exit of the process it killed
+// to be reported, afterExit included, kills it again if it has not been, and fails the row only if
+// it is still not reported a short wait after that. A stopped NATS server is not one of these:
+// its shutdown is a fact testnats.Server.stop waits for, up to the moment every wait for a fact
+// gives up.
 const CleanupShare = Margin / 3
 
 // UntilGiveUp is how long is left before the moment every wait for a fact gives up: the test

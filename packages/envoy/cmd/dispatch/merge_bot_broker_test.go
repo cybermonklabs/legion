@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -347,6 +349,33 @@ func TestAWritingMergeBotModeRefusesToStartWithoutTheAppKey(t *testing.T) {
 	}
 }
 
+// A step-on process registers in the registry of live server processes before it starts its
+// GitHub loops, so a refusal there, as of a writing merge bot mode with no App key, must take the
+// process's row out before it exits: a row left behind would count as a live server of its build
+// until its heartbeat ages out.
+func TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	_, natsURL := testnats.Start(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	env["DISPATCH_MERGE_WINDOW_REPOS"] = brokerBotRepo
+	env["DISPATCH_MERGE_WINDOW_WORKER_URL"] = "http://merge-window.example:8780"
+	env["DISPATCH_MERGE_BOT_MODES"] = brokerBotRepo + "=" + mergebot.ModeDrain
+	env["DISPATCH_MERGE_BOT_GROUP_SIZES"] = brokerBotRepo + "=4"
+	process := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, WebDist: env["DISPATCH_WEB_DIST"], Env: env})
+	process.WaitExit(t, "its step-on boot in drain mode with no App key")
+	if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.logged(`msg="dispatch: start the merge bot"`, "private key") {
+		t.Fatalf("the step-on process with no App key exited %d; want 1, refusing the merge bot:\n%s", code, process.Output.String())
+	}
+	if !process.logged(registeredLine) {
+		t.Fatalf("the step-on process refused its merge bot before it registered, so this test proves nothing:\n%s", process.Output.String())
+	}
+	if got := migrateRead[int](t, db, `select count(*) from server_processes`); got != 0 {
+		t.Errorf("server processes = %d after the refused boot, want none", got)
+	}
+}
+
 // Each writing repository is probed on its own, and a profile's failure counts against the
 // repository it failed on: a land repository starts though GITHUB_MERGE_BOT_LAND, which it needs,
 // fails on a stage repository, which does not, and each profile's line names the repository it
@@ -566,6 +595,59 @@ func TestMergeBotRefusesAModeWhoseProfilesAreMissing(t *testing.T) {
 			writer, err := openMergeBotWriter(t.Context(), brokerBoot(rig, mode), brokerApp(t), []string{brokerBotRepo}, slog.New(slog.DiscardHandler))
 			if err != nil || writer != (mergeBotWriter{}) || rig.Trades() != 0 {
 				t.Fatalf("%s mode opened %+v, %v after %d trades; want no writer and no trade", mode, writer, err, rig.Trades())
+			}
+		})
+	}
+}
+
+// The land writes go through the broker's transport, and GitHub's API is https, so a stack's
+// merge-async call opens its tunnel with a CONNECT to the airlock proxy. Once the grant has ended
+// the proxy answers that CONNECT 407 GRANT_NOT_LIVE and opens no tunnel, so no request of the call
+// reaches GitHub. The transport reports this as *mergebot.MergeNotSent. The control is a proxy
+// port that refuses the connection, read through the same writer.
+func TestMergeBotStackCallRefusedAtTheConnectIsNeverSent(t *testing.T) {
+	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	var connects atomic.Int64
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodConnect {
+			connects.Add(1)
+		}
+		w.Header().Set("Cipher-Proxy-Code", "GRANT_NOT_LIVE")
+		w.Header().Set("Cipher-Proxy-Forwarded", "false")
+		http.Error(w, "airlock: grant is expired, revoked, or its session ended", http.StatusProxyAuthRequired)
+	}))
+	t.Cleanup(refusing.Close)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedProxy := "http://" + listener.Addr().String()
+	_ = listener.Close()
+	for _, tc := range []struct{ name, proxy string }{
+		{"control: the proxy's port refuses the connection", closedProxy},
+		{"the proxy answers the CONNECT 407 GRANT_NOT_LIVE", refusing.URL},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			broker, err := brokertokens.New(brokertokens.Config{
+				BrokerURL: rig.BrokerURL, ProxyURL: tc.proxy, CAFile: rig.CAFile, IAMCredentialsURL: rig.IAMURL, Log: slog.New(slog.DiscardHandler),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			gitHub, err := githubapp.New(brokerApp(t), "https://"+brokerGitHubHost, githubapp.WithHTTPClient(broker.HTTPClient()))
+			if err != nil || gitHub == nil {
+				t.Fatalf("githubapp.New = %v, %v", gitHub, err)
+			}
+			writes := mergebotgithub.NewLandWrites(gitHub, nil, broker)
+			before := connects.Load()
+			_, err = writes.MergeStack(t.Context(), brokerBotRepo, 8, fmt.Sprintf("%040d", 8), false)
+			var notSent *mergebot.MergeNotSent
+			var refusal *mergebot.MergeRefusal
+			if tc.proxy == refusing.URL && connects.Load() == before {
+				t.Fatalf("%s: the proxy took no CONNECT, so the call never met the refusal", tc.name)
+			}
+			if err == nil || !errors.As(err, &notSent) || errors.As(err, &refusal) {
+				t.Errorf("%s: MergeStack = %v; want a call never sent (*mergebot.MergeNotSent)", tc.name, err)
 			}
 		})
 	}

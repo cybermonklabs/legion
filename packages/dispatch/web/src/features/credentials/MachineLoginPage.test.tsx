@@ -373,7 +373,7 @@ test("an approval still out keeps the scopes its press sent, whatever the boxes 
   const record = machineRecord({ dispatch_scopes: ["person"] });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
   const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
-  // Held, and given inside `act` after the press, as docs/testing.md ("The act rule of a Dispatch
+  // Held, and given inside `act` after the press, as docs/testing/the-act-rule-of-a-dispatch-unit-test.md ("The act rule of a Dispatch
   // unit test") says.
   const decided = Promise.withResolvers<DecisionResponse>();
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockReturnValue(
@@ -718,7 +718,7 @@ const dropped = () => new NetworkError("/api/v1/credential-requests", new TypeEr
 
 /** The page over `queryClient`, on the held clock, with the code looked up when `answerLookup`
  *  is given: it answers the lookup the press of Look up sent, inside `act` once that press is
- *  out, as docs/testing.md ("The act rule of a Dispatch unit test") says. */
+ *  out, as docs/testing/the-act-rule-of-a-dispatch-unit-test.md ("The act rule of a Dispatch unit test") says. */
 async function stoppedPage(
   queryClient: QueryClient,
   answerLookup?: (record: RecordResponse) => void

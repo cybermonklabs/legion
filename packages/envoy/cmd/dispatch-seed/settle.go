@@ -28,11 +28,12 @@ import (
 // document, RunTaskProgressReconciliation would count every issue again,
 // RunReferenceExcerptReconciliation would rewrite every mention's excerpt and
 // RunSearchItemsWorker would write the search table's row of every item. A before-and-after
-// measurement taken across that churn would be two readings of two data sets. And a server whose
-// boot found an asks or ask_followers row naming no node would state every such row on its ask's
-// node before it served (checkNoAsksOwed), and one whose boot found a closed issue holding an open
-// ask, or an open issue holding a withdrawn one, would withdraw or restore those asks, or log the
-// issue and leave it, before it served (checkNoIssueAsksOwed). And a server whose keyword fill
+// measurement taken across that churn would be two readings of two data sets. And a release step
+// (envoy-dispatch migrate, or a step-off boot) that found an asks or ask_followers row naming no
+// node would state every such row on its ask's node before the server served (checkNoAsksOwed),
+// and a server's ask repair (api.RunIssueAskRepair) that found a closed issue holding an open ask,
+// or an open issue holding a withdrawn one, would withdraw or restore those asks, or log the issue
+// and leave it, while the server served (checkNoIssueAsksOwed). And a server whose keyword fill
 // found its cursor before the newest event would write the keyword table over the seeded log from
 // its boot (checkKeywordFillCaughtUp); settleKeywordFill, the step before this one, leaves the
 // cursor at the newest event.
@@ -50,7 +51,9 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	// truncate added here would only duplicate that drain.
 	//
 	// The document_search fill runs before the search table's drain: each row it rewrites queues
-	// its document in search_items_queue, which the drain empties.
+	// its document in search_items_queue, which the drain empties. Both are the server's own store
+	// passes, run over the database's form (seedRun.form): a database seeded with --no-migrate
+	// holds the previous release's schema, which has no version form table.
 	if err := r.settleDocumentSearchFill(ctx); err != nil {
 		return err
 	}
@@ -87,9 +90,11 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 // then read a database the server was still writing. It is a step of its own, after every step
 // that writes an event and before the settle step's checks, so that settleOwedWork's check
 // (checkKeywordFillCaughtUp) refuses a cursor it finds behind rather than fill it again.
+// The fill uses seedRun.form, including when --no-migrate leaves the database without the version
+// form's table.
 func (r *seedRun) settleKeywordFill(ctx context.Context) error {
 	started := time.Now()
-	if err := textversions.FillToHorizonUnpaced(ctx, r.database, events.NewHorizon(r.database.Pool)); err != nil {
+	if err := textversions.FillToHorizonUnpaced(ctx, r.database, events.NewHorizon(r.database.Pool), r.form); err != nil {
 		return fmt.Errorf("run the keyword fill: %w", err)
 	}
 	cursor, newest, err := r.keywordFillStanding(ctx)
@@ -156,18 +161,18 @@ func (r *seedRun) checkNoAsksOwed(ctx context.Context) error {
 // checkNoIssueAsksOwed refuses a data set holding an issue whose asks a server's repair would
 // withdraw or restore, asked with the repair's own probe (api.IssueAsksOwed) rather than with a
 // copy of its predicates: a closed issue holding an open ask, or an open issue holding a withdrawn
-// one. A server's boot runs api.RepairIssueAsks over every such issue before it serves, and the
-// seed writes no issue.closed event, so the boot would log each closed one ("dispatch: leave the
+// one. A serving process's ask repair (api.RunIssueAskRepair) runs over every such issue, and the
+// seed writes no issue.closed event, so the repair would log each closed one ("dispatch: leave the
 // asks of a closed issue with no issue.closed event as they are") and leave it. planAsks writes no
 // ask of the one kind or the other, so a writer of the seed that left one fails here, by the
-// probe's name, rather than in a server's boot.
+// probe's name, rather than in a server's repair.
 func (r *seedRun) checkNoIssueAsksOwed(ctx context.Context) error {
 	closedWithOpen, openWithWithdrawn, err := api.IssueAsksOwed(ctx, r.database)
 	if err != nil {
 		return fmt.Errorf("ask api.IssueAsksOwed whether the seed left an issue whose asks a repair would withdraw or restore: %w", err)
 	}
 	if closedWithOpen > 0 || openWithWithdrawn > 0 {
-		return fmt.Errorf("the seed left asks a server's repair would act on: api.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask, so a server's boot would run api.RepairIssueAsks over them before it served",
+		return fmt.Errorf("the seed left asks a server's repair would act on: api.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask, so a server's ask repair (api.RunIssueAskRepair) would act on them while it served",
 			closedWithOpen, openWithWithdrawn)
 	}
 	return nil
@@ -182,10 +187,11 @@ func (r *seedRun) checkNoIssueAsksOwed(ctx context.Context) error {
 // an equal number. Each of those writes fires 20261201082432's trigger, which queues the document
 // for the search table (settleSearchItems drains it), and 20261101182522's, which queues its
 // terms for the related-terms refresh (buildTermStatistics empties it). A server whose boot found
-// the record not done would make those writes, and fill those queues, itself.
+// the record not done would make those writes, and fill those queues, itself. The fill runs over
+// the database's form (seedRun.form).
 func (r *seedRun) settleDocumentSearchFill(ctx context.Context) error {
 	started := time.Now()
-	written, err := r.database.FillDocumentSearch(ctx)
+	written, err := r.database.FillDocumentSearch(ctx, r.form)
 	if err != nil {
 		return fmt.Errorf("run the document_search fill: %w", err)
 	}
@@ -200,7 +206,7 @@ func (r *seedRun) settleDocumentSearchFill(ctx context.Context) error {
 // row of every searchable item, as the server's batch reads and writes it, and a server started
 // on the seeded database finds the queue empty. Its fill finds nothing either: the migration that
 // made the fill's record ran on the empty database, which holds no searchable item, and recorded
-// the fill done (20261201082431).
+// the fill done (20261201082431). The drain runs over the database's form (seedRun.form).
 func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	var total int
 	if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&total); err != nil {
@@ -208,7 +214,7 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	}
 	started := time.Now()
 	for done := 0; ; {
-		taken, err := r.database.DrainSearchItemsQueue(ctx)
+		taken, err := r.database.DrainSearchItemsQueue(ctx, r.form)
 		if err != nil {
 			return fmt.Errorf("drain the search items queue after %d of its %d rows: %w", done, total, err)
 		}

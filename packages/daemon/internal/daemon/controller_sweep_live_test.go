@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -78,8 +79,9 @@ type controllerSweepLive struct {
 // `kept` for this checkout's, which must keep the launched controller's Sandbox and delete it with
 // its volume once the claim is retired, and `deleted` for a sweep built without the fix (the
 // script's negative control), which must delete it.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestTheControllerOrphanSweepLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	env := map[string]string{}
 	for _, name := range []string{"LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT", "LEGION_E2E_IMAGE", "LEGION_E2E_STREAM_HOST",
@@ -128,7 +130,7 @@ func TestTheControllerOrphanSweepLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +207,7 @@ func (r *controllerSweepLive) check(name string, body func()) {
 // supervisor reads them for a sweep.
 func (r *controllerSweepLive) known() []runtime.Known {
 	r.t.Helper()
-	claims, err := r.st.EveryClaimOfProject(r.ctx, r.project)
+	claims, err := snapshotClaims(r.ctx, r.st, r.project)
 	if err != nil {
 		r.t.Fatalf("read the claims: %v", err)
 	}

@@ -41,6 +41,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/clock",
+        "//packages/daemon/internal/core/jjrevset",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/memoryguard",
@@ -61,6 +62,7 @@ go_library(
 
 go_test(
     name = "workspace_test",
+    size = "large",  # keep
     srcs = [
         "bookmark_test.go",
         "cache_packs_test.go",
@@ -91,9 +93,11 @@ go_test(
         "removals_links_test.go",
         "review_ancestry_test.go",
         "review_object_test.go",
+        "review_prepare_test.go",
         "reviewclone_test.go",
         "sharedclone_test.go",
         "stalelock_test.go",
+        "start_at_branch_lifecycle_test.go",
         "start_at_branch_test.go",
         "steps_test.go",
         "stopsignal_test.go",
@@ -115,6 +119,9 @@ go_test(
     deadline = 900,  # keep
     embed = [":workspace"],
     tags = ["x86_64"],
+    # git: the workspace's reads run the pinned git, as a pod's does; a runner's older host git
+    # refuses their --no-lazy-fetch (exit 129).
+    tools = ["git"],  # keep
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/clock",
@@ -126,7 +133,6 @@ go_test(
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/repocache/fakegcs",
-        "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testfifo",
@@ -135,7 +141,6 @@ go_test(
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/testexec",
-        "//packages/envoy/testparallel",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@org_golang_x_sys//unix",

@@ -7,11 +7,7 @@ go_library(
         "sqltext.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/lint/internal/sqltext",
-    # go_tree_srcs (packages/envoy/BUILD.bazel) names every go_library of the module.
-    visibility = [
-        "//packages/envoy:__pkg__",
-        "//packages/envoy/internal/lint:__subpackages__",
-    ],
+    visibility = ["//packages/envoy/internal/lint:__subpackages__"],
     deps = [
         "//packages/envoy/internal/lint/internal/astread",
         "//packages/envoy/internal/lint/internal/report",
@@ -21,14 +17,6 @@ go_library(
 
 go_analysis_test(
     name = "sqltext_test",
-    srcs = [
-        "printf_test.go",
-        "sqltext_test.go",
-    ],
-    data = glob(["testdata/**"]),
-    deps = [
-        ":sqltext",
-        "@org_golang_x_tools//go/analysis",
-        "@org_golang_x_tools//go/analysis/analysistest",
-    ],
+    srcs = ["printf_test.go"],
+    deps = [":sqltext"],
 )

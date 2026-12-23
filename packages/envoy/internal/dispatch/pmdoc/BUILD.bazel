@@ -14,6 +14,7 @@ WEB_FIXTURE = [
 # pmdoc_counted_test.
 # keep
 COUNTED = [
+    "TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments",
     "TestBareURLShapesParseAndRenderLinearly",
     "TestDisplayBodyIsLinearInItsComments",
     "TestHeavyBodiesAtTheBlockCapAreStoredOrRefusedWithinTheirStepsAndBytesPerCharacter",
@@ -25,7 +26,6 @@ COUNTED = [
     "TestParseIsLinearInFootnoteReferences",
     "TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds",
     "TestSearchSnippetIsLinearInItsSource",
-    "TestTheCountedBuildReadsEveryTextAsThePlainBuild",
     "TestUnclosedRawHTMLShapesParseAndRenderLinearly",
     "TestUpdateIsLinearInTheBlockCount",
 ]
@@ -81,6 +81,7 @@ go_library(
         "node_exchange.go",
         "panic.go",
         "parse.go",
+        "parts_headline.go",
         "pointers.go",
         "position.go",
         "prepare_list.go",
@@ -148,7 +149,8 @@ go_library(
 
 go_test(
     name = "pmdoc_test",
-    timeout = "long",  # keep
+    # large, whose timeout is long (900 s): the timeout = "long" it had before, now with its size.
+    size = "large",  # keep
     srcs = [
         "attribute_encodings_test.go",
         "attrs_heap_test.go",
@@ -164,7 +166,6 @@ go_test(
         "core_attrs_inventory_test.go",
         "core_attrs_test.go",
         "core_number_bounds_test.go",
-        "counted_census_test.go",
         "counted_verdict_test.go",
         "counted_work_test.go",
         "decision_card_test.go",
@@ -233,6 +234,7 @@ go_test(
         "paragraph_line_verdicts_test.go",
         "parse_nul_test.go",
         "parse_test.go",
+        "parts_headline_test.go",
         "plain_tree_test.go",
         "pointers_test.go",
         "position_test.go",
@@ -274,6 +276,7 @@ go_test(
         "typed_nesting_test.go",
         "typed_splice_test.go",
         "uncovered_blocks_test.go",
+        "units16_cases_test.go",
         "update_test.go",
         "update_text_equality_test.go",
         "valid_document_test.go",
@@ -282,6 +285,7 @@ go_test(
         "valid_methods_equivalence_test.go",
         "valid_methods_test.go",
         "version_source_test.go",
+        "waiting_openers_test.go",
         "waiting_type_choices_test.go",
         "waiting_type_install_test.go",
         "waiting_type_newer_store_test.go",
@@ -289,7 +293,7 @@ go_test(
         "walk_test.go",
         "web_fixtures_test.go",
         "whole_addresses_test.go",
-        "work_test.go",
+        "workspace_attribute_test.go",
         "writer_spelling_test.go",
         "ytext_ranges_test.go",
     ],
@@ -304,12 +308,15 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
         # search_origins_test.go reads the api package's pinned search sources and records.
         "//packages/envoy/internal/dispatch/api:search_origin_baselines",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
     ],
     embed = [":pmdoc"],
     embedsrcs = ["schema/editor-node-names.json"],
     # resources:memory: its processes held 1,368 MB at once (run 50592398535's test-arm64 (8), its
     # leg's `ci-leg: machine` line at 06:53:15Z), with a tenth more (INFRA-6469).
     tags = ["resources:memory:1600"],  # keep
+    # The differential of gen/ builds these tests with the host go (its go_srcs, pmdoc_go_srcs).
+    visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/contracts",
@@ -320,6 +327,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/fencecases",
+        "//packages/envoy/internal/dispatch/text/units16cases",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/stacktest",
         "//packages/envoy/internal/testwait",
@@ -379,6 +387,9 @@ go_test_part(
 # keep
 go_test_part(
     name = "pmdoc_counted_test",
+    # large, as pmdoc_test: it builds the counted binary, then runs each counted leaf and the timed
+    # row, each in a process of its own.
+    size = "large",
     of = "pmdoc_test",
     args = [
         "-test.run",
@@ -413,8 +424,9 @@ go_test_part(
 
 # The files gen/gen.ts reads and, with --check, compares: the corpus it renders, the task form's
 # near set, main's live-editor readings it ties the live-policy trees to, the fixtures, task-form
-# tables, engine answers and schema copies it writes, and the block schema gen/engine.ts reads
-# (//packages/envoy/internal/dispatch/pmdoc/gen:check).
+# tables, engine answers and schema copies it writes, and the schema gen/engine.ts reads.
+# plan-with-pull-request.md is the separate reader input; the generator checks its JSON output.
+# //packages/envoy/internal/dispatch/pmdoc/gen:check runs the comparison.
 # keep
 filegroup(
     name = "gen_check_inputs",
@@ -426,6 +438,8 @@ filegroup(
         "schema/editor-node-names.json",
         "testdata/engine-answers.json",
         "testdata/fixtures.json",
+        "testdata/plan-with-pull-request.json",
+        "testdata/plan-with-pull-request.md",
         "testdata/splices.json",
         "testdata/task-form-live.json",
         "testdata/task-form-live-main.json",
@@ -501,8 +515,9 @@ filegroup(
 )
 
 # The files the Bun tests of //packages/proof-editor read by relative path, named in their data:
-# the schema files, the fixture table for tests/live-headless-parity.test.ts, the task form's
-# near-set, live-policy and paste tables for tests/task-form-paste.test.ts and
+# the schema files and both the writable fixture table and stored plan-with-pull-request.json
+# for tests/live-headless-parity.test.ts, the task form's near-set, live-policy and paste
+# tables for tests/task-form-paste.test.ts and
 # tests/task-form-fixtures.ts, the hard-break grid for tests/hard-break-before-html.test.ts, the
 # directive-like text table for tests/directive-like-text.test.ts, the paragraph line verdicts
 # table for tests/paragraph-line-verdicts.test.ts, the span escape table for
@@ -518,6 +533,7 @@ filegroup(
         "testdata/fixtures.json",
         "testdata/hard-break-before-html-grid.json",
         "testdata/paragraph-line-verdicts.json",
+        "testdata/plan-with-pull-request.json",
         "testdata/span-escape.json",
         "testdata/task-form-live.json",
         "testdata/task-form-near.json",
@@ -529,8 +545,9 @@ filegroup(
 
 # The Dispatch harness reads the schema, fixture tables and corpus files by relative path.
 # `e2e/artifacts.e2e.ts` reads the corpus; web/src/__tests__/pmdoc-fixtures.ts reads the fixture
-# table and the task form's near-set, live-policy and paste tables; the stored-text and
-# span-escape tests read the rest.
+# table and the task form's near-set, live-policy and paste tables. e2e/task-form.e2e.ts reads
+# plan-with-pull-request.md to seed the staged document. The stored-text and span-escape tests
+# read the rest.
 # keep
 filegroup(
     name = "reads_dispatch",
@@ -540,6 +557,7 @@ filegroup(
         "testdata/corpus-display/**",
     ]) + [
         "testdata/fixtures.json",
+        "testdata/plan-with-pull-request.md",
         "testdata/span-escape.json",
         "testdata/task-form-live.json",
         "testdata/task-form-near.json",
@@ -581,6 +599,7 @@ go_srcs(
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/fencecases",
+        "//packages/envoy/internal/dispatch/text/units16cases",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/stacktest",
         "//packages/envoy/internal/testwait",

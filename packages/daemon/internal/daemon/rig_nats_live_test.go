@@ -23,7 +23,7 @@
 // commit's.
 //
 // The server listens at a loopback address of its own (testport.LoopbackIP), its client and
-// monitoring ports each the kernel's pick, read back from its log (docs/testing.md). It starts
+// monitoring ports each the kernel's pick, read back from its log (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md). It starts
 // once; the seams one check alone uses, such as an outage of the server, are added by that
 // check's piece.
 package daemon

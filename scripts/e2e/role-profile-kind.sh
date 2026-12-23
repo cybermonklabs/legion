@@ -6,7 +6,7 @@
 # The driver's stand-ins record model requests and serve the scratch repository's Git objects.
 # The driver is
 # packages/daemon/internal/daemon/role_profile_live_test.go (-tags e2e), run in a container on the
-# kind network beside the node; scripts/e2e/README.md lists its checks. Each check prints
+# kind network beside the node; scripts/e2e/docs/role-profile-tmux.md lists the shared checks. Each check prints
 # `== <name>`, what it observed and `ok <name> (<s>s)`, or `FAIL <name>`; the run passes only when
 # the driver exits 0 and prints its test's own `--- PASS` line (lib/go-tests-passed.sh). Its
 # negative controls are role-profile-tmux.sh's. The daemon is on dispatch_token_broker: it trades
@@ -155,7 +155,7 @@ kind_broker_start "$root" "$work" "$image"
 pass
 
 begin store
-docker run -d --name "$pg" --cpus 2 --memory 2g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" >/dev/null
+docker run -d --name "$pg" --cpus 2 --memory 2g --shm-size 1g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" >/dev/null
 for _ in $(seq 1 60); do
   docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1 && break
   sleep 1

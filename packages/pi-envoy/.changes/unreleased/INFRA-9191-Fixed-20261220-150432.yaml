@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Claiming a role under its project-qualified or bare spelling no longer gives back the claim
+  when both spellings name the same role. A session's assigned role stays assigned under either
+  spelling. An explicit claim the listener refuses reports the holder instead of saying the
+  session holds the role.
+time: 2026-12-20T15:04:32Z
+custom:
+  Issue: INFRA-9191

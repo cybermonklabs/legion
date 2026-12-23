@@ -4,8 +4,8 @@ import Cores.Workflow.Faults.SettleLeavesComplete
 /-!
 # What the new statement does reject, each with the unchanged copy accepted at the same input
 
-These are the negative controls of the acceptance witnesses: `AttestationsSettled` (the first pass of the
-registered `settle_passes`) and `settle_moves`' statement can fail, and fail for the clause named.
+These are the negative controls of the acceptance witnesses: `AttestationsSettled` (each pass of the attestations
+settle of the registered `settle_passes`) and `settle_moves`' statement can fail, and fail for the clause named.
 
 - (a) The identity: `identity_does_not_settle` gives `¬ SettleMovesFor id` and `¬ SettlePassesFor (settleWith id)`,
   the registered statements for the identity.
@@ -33,7 +33,9 @@ theorem joinedTask_state (t : Task) : (joinedTask t).state = t.state := by
 
 theorem identity_not_settle_passes : ¬ SettlePassesFor (settleWith id) := by
   intro h
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h completeCase.s 0 (by decide)
+  obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h completeCase.s 0 (by decide)
+  rw [show R = releaseVerifying { s := completeCase.s, effects := [], «at» := 0 } from hR0,
+    releaseVerifying_of_none _ (by decide +kernel)] at hA
   have hK := hA.kept
   have hid := hA.ids
   have hAc := hA.is_the_copy (by decide)
@@ -143,18 +145,49 @@ theorem noJoin_rejected : ¬ AttestationsSettled rejoinCase noJoinOut := by
   have hm' : noJoinOut.effects = m := hm
   subst hm'
   have h2 := ((hr rfl rfl).1 1 (by decide)).2.1 (Or.inl (by decide +kernel)) (by decide +kernel)
-  exact absurd h2.2 (by decide +kernel)
+  -- no task of `rejoinCase` verifies, so the clause asks the rejoin and its join
+  exact absurd (h2.1 (by decide +kernel)).2 (by decide +kernel)
 
-theorem rejoin_copy_accepted : AttestationsSettled rejoinCase (settleAttestations rejoinCase) :=
-  copy_settled rejoinCase (by decide)
+private theorem rejoinCase_ids : (rejoinCase.s.tasks.map (·.id)).Nodup := by
+  change (["i", "a"] : List String).Nodup
+  decide
+
+private theorem rejoinCase_no_move : SettleStill.NoMove rejoinCase := by
+  intro k hk hm
+  change k < 2 at hk
+  have hk' : k = 0 ∨ k = 1 := by omega
+  have hw : (rejoinCase.s.tasks.getD k default).wait = "" := by
+    rcases hk' with rfl | rfl <;> rfl
+  exact False.elim ((by decide : "" ≠ WaitAttestation) (hw.symm.trans hm.1.2.1))
+
+private theorem fixed_rounds {x : Stepping} (h : settlePass x = x) (fuel : Nat) : settleRounds fuel x = x := by
+  cases fuel with
+  | zero => rfl
+  | succ n =>
+    unfold settleRounds
+    dsimp only
+    rw [h]
+    simp
+
+private theorem settle_eq_first_at_fixpoint {x : Stepping} (h : settlePass (settlePass x) = settlePass x) :
+    settleAttestations x = settlePass x := by
+  unfold settleAttestations settleRounds
+  dsimp only
+  rw [fixed_rounds h] <;> split <;> rfl
+
+theorem rejoin_copy_accepted : AttestationsSettled rejoinCase (settleAttestations rejoinCase) := by
+  have hfixed := SettleStill.pass_after_still rejoinCase rejoinCase_ids rfl rfl rejoinCase_no_move
+  rw [settle_eq_first_at_fixpoint hfixed]
+  exact copy_settled rejoinCase rejoinCase_ids
 
 /-! ## Work that stands, and the old guard
 
-doc.go:653: "a step's work stands once its row completed, or on a reviewer's own approval". Before LEGION's
-`81211bb4` the copy's guard (`WorkStands`) held for every row whose role is not the reviewer's, completed or not, so a
-task with no row at its place was moved on. `old_guard_moved_without_row` keeps that record on `noRowCase`, `soloCase`
-without its row: the old guard held, doc.go:653 does not, and the rule now leaves the task waiting. In `soloCase`,
-whose row is completed, the work stands and the task moves on, so a pass that leaves it waiting is rejected. -/
+doc.go "To settle the attestations": "a step's work stands once its row completed, or on a reviewer's own approval".
+Before LEGION's `81211bb4` the copy's guard (`WorkStands`) held for every row whose role is not the reviewer's,
+completed or not, so a task with no row at its place was moved on. `old_guard_moved_without_row` keeps that record on
+`noRowCase`, `soloCase` without its row: the old guard held, doc.go "To settle the attestations" does not, and the rule
+now leaves the task waiting. In `soloCase`, whose row is completed, the work stands and the task moves on, so a pass
+that leaves it waiting is rejected. -/
 
 def noRowCase : Stepping := { soloCase with s.rows := [] }
 

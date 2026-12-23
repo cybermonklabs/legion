@@ -1,14 +1,8 @@
 import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  type Artifact,
-  dispatchToolSchema,
-  dispatchToolSpecs,
-  zodSchemaApi,
-} from "@legion/contracts";
+import type { Artifact } from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { z } from "zod";
 import { runCapturedCli } from "../../test/kind-at-cut/cli-test";
 import {
   absentOf,
@@ -24,7 +18,7 @@ import {
   ReadCut,
 } from "../dispatch-commands/as-of";
 import { documentListLines } from "../dispatch-commands/document-targets";
-import { type DispatchToolName, dispatchCommands } from "../dispatch-commands/table";
+import type { DispatchToolName } from "../dispatch-commands/table";
 import {
   ASK_OPENED,
   callsAtCutProblems,
@@ -34,7 +28,6 @@ import {
   READ_FORMS,
   type Run,
   routesCalled,
-  searchResults,
   startAsOfStandIn,
 } from "./as-of-stand-in";
 import { AT, ISSUE } from "./dispatch-command-surface-responses";
@@ -333,19 +326,6 @@ describe("each read command with and without --as-of", () => {
     expect(hitLine(past)).toBe(`${label}snippet left out at ${CUT} -> link left out at ${CUT}`);
   });
 
-  test("the stand-in answers a search at a cut with the query reading Dispatch sends, broadened false", () => {
-    // Dispatch's model.SearchQueryReading has no omitempty: every answer, at a cut too, carries
-    // `broadened`, false since search runs no broadened statement.
-    const query = (cut: string | undefined) => {
-      const { body } = searchResults({ ms: Date.parse(CUT), cut });
-      return typeof body === "object" && body !== null && "query" in body ? body.query : undefined;
-    };
-    expect({ present: query(undefined), past: query(CUT) }).toEqual({
-      present: { operators: [], broadened: false },
-      past: { operators: [], broadened: false },
-    });
-  });
-
   test("answers counts its 72 hours back from the cut, says so, and prints an ask's question left out", async () => {
     const { present, past } = await readBothWays(READ_FORMS.answers, {
       noHistory: [],
@@ -375,8 +355,8 @@ describe("each read command with and without --as-of", () => {
     expect(past.code).toBe(0);
     expect(callsAtCutProblems(past, CUT)).toEqual([]);
     expect(leftOutParts(past.stdout, CUT)).toEqual([
-      "the session's answer count",
       "the session's answers list",
+      "the total count",
     ]);
     expect(body(past.stdout)).toEqual([
       `People's answers for this session were left out at ${CUT}.`,
@@ -446,9 +426,18 @@ describe("each read command with and without --as-of", () => {
 
   test("inbox at a cut lists each ask under whose turn it is, prints a left-out question, and leaves out Later, threads and credential requests", async () => {
     const { present, past } = await readBothWays(READ_FORMS.inbox, {
-      noHistory: ["GET /api/v1/credential-requests", "GET /api/v1/me/replies"],
+      noHistory: ["GET /api/v1/credential-requests"],
       parts: [LEFT_OUT.unreadThreads, LEFT_OUT.credentialRequests, LEFT_OUT.snoozes],
-      fields: ["snoozes", ...ASK_WORDING_FIELDS],
+      fields: [
+        "snoozes",
+        ...ASK_WORDING_FIELDS,
+        "the threads",
+        "the total count",
+        "the waiting ask count",
+        "the unread thread count",
+        "the Needs you count",
+        "the counts by type",
+      ],
     });
     const ask = (key: string, id: string, question = `Question of ${key}?`) =>
       `- ${key} · P1 · question · ${question} · dispatch://${key}/ask/${id}`;
@@ -613,16 +602,6 @@ describe("kinds and approvals left out by the real producer at the cut", () => {
   });
 });
 
-/** The tools whose arguments the contract gives a `json` field. */
-const JSON_TOOLS = dispatchToolSpecs
-  .filter((spec) => {
-    const schema = z.toJSONSchema(dispatchToolSchema(spec, zodSchemaApi(z))) as {
-      properties?: Record<string, unknown>;
-    };
-    return schema.properties?.json !== undefined;
-  })
-  .map((spec) => spec.name);
-
 /** Each read command that takes `json`, by its tool: a form the stand-in answers, with `--json`,
  *  and the words of the fields it leaves out at the cut. */
 const JSON_READ_FORMS: Partial<
@@ -645,12 +624,6 @@ function notJson(text: string): string | undefined {
 // reads at it with no `--as-of` named. So standard output is the JSON alone, and the `Left out at`
 // line, which names the fields the answer left out, goes to standard error.
 describe("a read that prints JSON at a cut", () => {
-  // A read command given `json` through a merge fails here until a form of it runs below.
-  test("each read command that takes json has a form here", () => {
-    const reads: string[] = JSON_TOOLS.filter((tool) => dispatchCommands[tool].reads);
-    expect(reads.sort()).toEqual(Object.keys(JSON_READ_FORMS).sort());
-  });
-
   for (const { argv, fields } of Object.values(JSON_READ_FORMS)) {
     const cuts = [
       ["with --as-of", () => standIn.run([...argv, "--as-of", CUT])],

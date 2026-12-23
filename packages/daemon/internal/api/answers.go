@@ -510,9 +510,11 @@ var stateEnumeratedFields = []EnumeratedField{
 	// at OwnerPlanContract, after the field, and a row of either word is served as
 	// `unclassified` below that contract (shaping.go's withoutUnadmittedHeldWords);
 	// `awaiting_children` arrived at gateBasisContract, and a row of it is served as
-	// `children_first` below that contract; and `close_waits` arrived at defectCallsContract, and a
-	// row of it is served as `at_work` below that contract. Those are the two words the strip stands
-	// another in for (shaping.go's heldReasonStandIn).
+	// `children_first` below that contract; `close_waits` arrived at defectCallsContract, and a
+	// row of it is served as `at_work` below that contract; and `root_merge_read` arrived at
+	// blockedCycleAndMergeReadContract, and a row of it is served as `tree_closed` below that
+	// contract. Those are the three words the strip stands another in for (shaping.go's
+	// heldReasonStandIn).
 	{Answer: AnswerState, KeyPath: "admission.held.*.reason", Values: heldReasons},
 	// `holdReason` of a held issue, why it is held (api.Issue.HoldReason, record.HoldReason).
 	// Older than the floor, and read with a literal of its one value until OwnerPlanContract,
@@ -670,12 +672,14 @@ var lineKinds = []EnumeratedValue{
 // `task_stopped`, a task its owner stopped, arrived at OwnerPlanContract (version.go's 219). So
 // it is written out value by value, sorted by value, as waitAnswers is. The gate-basis entry adds
 // `awaiting_children`, a parent waiting on its open children (record.HeldAwaitingChildren), in its
-// own file, and the defect-calls entry adds `close_waits`, a merged issue whose close waits in
-// verifying (record.HeldCloseWaits), in its own file. It names each constant rather than
-// reading record.HeldReasons, because a word added to the ladder later arrives at its own
-// contract.
+// own file, the defect-calls entry adds `close_waits`, a merged issue whose close waits in
+// verifying (record.HeldCloseWaits), in its own file, and the blocked-cycle-and-merge-read entry
+// adds `root_merge_read`, an issue of a tree whose root's request for new work waits for its merge
+// read (record.HeldRootMergeRead), in its own file. It names each constant rather than reading
+// record.HeldReasons, because a word added to the ladder later arrives at its own contract.
 var heldReasons = []EnumeratedValue{
-	{Value: string(record.HeldAcceptedAncestor), Since: heldContract},
+	// Older daemon answers can carry this value. Keep it in the reader's domain, not in admission.
+	{Value: "accepted_ancestor", Since: heldContract},
 	{Value: string(record.HeldAncestry), Since: heldContract},
 	{Value: string(record.HeldAtWork), Since: heldContract},
 	{Value: string(record.HeldChildrenBeforeRetro), Since: OwnerPlanContract},
@@ -690,10 +694,11 @@ var heldReasons = []EnumeratedValue{
 	{Value: string(record.HeldUnclassified), Since: heldContract},
 }
 
-// holdReasons is every reason an issue's hold can carry (record.HoldReason). `escalated` is older
-// than the floor; `children`, a parent whose last step is not the owner's acceptance, waiting
-// before its retro for the issues beneath it, and `task-stopped`, a task its owner stopped,
-// arrived at OwnerPlanContract. Written out value by value, sorted by value, as waitAnswers is.
+// holdReasons is every reason an issue's hold carried at the frozen contracts (record.HoldReason).
+// `escalated` is older than the floor; `children`, a parent whose last step is not the owner's
+// acceptance, waiting before its retro for the issues beneath it, and `task-stopped`, a task its
+// owner stopped, arrived at OwnerPlanContract. Each later reason is its entry's (`plan-sinks`,
+// planSinksHoldContract's). Written out value by value, sorted by value, as waitAnswers is.
 var holdReasons = []EnumeratedValue{
 	{Value: string(record.HoldForChildren), Since: OwnerPlanContract},
 	{Value: string(record.HoldEscalated), Since: ServingFloor},

@@ -203,6 +203,8 @@ interface RingEntry extends OrderedHistoryEntry {
   readonly dispatchMessageId: string | undefined;
   /** False for a message the host never writes to its transcript (`record`'s `written`). */
   readonly written: boolean;
+  /** The ids of messages this entry takes the place of (`supersede`), which its frames name. */
+  readonly supersedes?: readonly string[];
 }
 
 export interface AgentStreamPublisherDeps {
@@ -737,10 +739,11 @@ function fillEventParts(parts: EventTextPart[], texts: Iterable<string>, room: n
   return true;
 }
 
-/** The frame a ring entry becomes, which is where a frame reads a message's content. Two other
- *  places read it: `keyFor`, for the text of a card that names no id, and `restore`, which copies
- *  each message its bound kept (`detached`). Every frame carries the entry's place, which the
- *  conversation order can have moved past the message's own stamp (`ConversationOrder`). */
+/** The frame a ring entry's message becomes, which is where a frame reads a message's content. Two
+ *  other places read it: `keyFor`, for the text of a card that names no id, and `restore`, which
+ *  copies each message its bound kept (`detached`). Every frame carries the entry's place, which
+ *  the conversation order can have moved past the message's own stamp (`ConversationOrder`), and
+ *  a message frame the messages it takes the place of (`supersedes`). */
 function frameFor(
   entry: RingEntry,
   cleared?: ConversationCleared,
@@ -748,6 +751,7 @@ function frameFor(
   hasHistory = false
 ): Extract<AgentStreamFrame, { kind: "message" | "tool-result" }> | undefined {
   const conversationSeq = entry.seq === AGENT_STREAM_TRANSCRIPT_SEQ ? undefined : cleared?.seq;
+  const superseding = entry.supersedes === undefined ? {} : { supersedes: entry.supersedes };
   const { dispatchMessageId, message } = entry;
   if (message.role === "toolResult" && message.toolCallId !== undefined) {
     return {
@@ -803,6 +807,7 @@ function frameFor(
       },
       seq: entry.seq,
       ...(conversationSeq !== undefined && { conversationSeq }),
+      ...superseding,
       v: AGENT_STREAM_PROTOCOL,
     } as const satisfies AgentStreamFrame;
     // Live events can use a replay's entire row budget. Replay also reserves its current header,
@@ -848,6 +853,7 @@ function frameFor(
         : {}),
     },
     ...(conversationSeq !== undefined && { conversationSeq }),
+    ...superseding,
     seq: entry.seq,
     v: AGENT_STREAM_PROTOCOL,
   };
@@ -1225,7 +1231,7 @@ export class AgentStreamPublisher {
    * away. The `{tokens: 0, contextWindow, percent: null}` answer reports a window and no figure,
    * so it leaves the slot as it is, neither replacing nor clearing it.
    *
-   * In Oh My Pi 18.18.6-sami.20261219-064046 (`.omp-pin`), `ExtensionRunner` returns undefined
+   * In Oh My Pi 18.18.6-sami.20261221-233719 (`.omp-pin`), `ExtensionRunner` returns undefined
    * before it binds the host's context actions. After binding, `SessionStats.getContextUsage`
    * returns a window of zero when the model has no usable window or there is no model.
    * The `percent: null` guard stays for an older pinned build,
@@ -1367,6 +1373,32 @@ export class AgentStreamPublisher {
     const entry = { ...previous, at: position.at, seq: ++this.#seq };
     this.#history.set(key, entry);
     this.#show(subject, entry);
+  }
+
+  /**
+   * Takes `superseded` out of the ring and names it on `key`'s frames (`supersedes`): a copy a
+   * restore drew under a transcript key before the session knew the message `key` holds was the
+   * same one. A viewer removes the copy in the update that applies `key`'s frame, and no replay
+   * holds it again. Nothing changes unless the ring holds both.
+   */
+  supersede(subject: string, key: string, superseded: string): void {
+    const previous = this.#history.get(key);
+    if (previous === undefined || key === superseded || !this.#history.has(superseded)) return;
+    this.#forget(superseded);
+    const entry: RingEntry = {
+      ...previous,
+      seq: ++this.#seq,
+      supersedes: [...(previous.supersedes ?? []), superseded.slice(2)],
+    };
+    this.#history.set(key, entry);
+    this.#show(subject, entry);
+  }
+
+  /** Takes `key`'s entry out of the ring and out of the records kept beside it. */
+  #forget(key: string): void {
+    this.#history.delete(key);
+    this.#settled.delete(key);
+    this.#publishedAt.delete(key);
   }
 
   /** Publishes `entry`'s frame while a viewer watches, else marks `subject`'s replay stale through
@@ -1585,9 +1617,7 @@ export class AgentStreamPublisher {
     for (const entry of [...this.#history.values()]) {
       if (pagesOnly === undefined || !inTranscript.has(entry.key)) continue;
       if (compareHistory(entry, pagesOnly) > 0) continue;
-      this.#history.delete(entry.key);
-      this.#settled.delete(entry.key);
-      this.#publishedAt.delete(entry.key);
+      this.#forget(entry.key);
       this.#historyEvicted = true;
     }
     this.#order = order;
@@ -1790,6 +1820,7 @@ export class AgentStreamPublisher {
       seq: this.#seq,
       streaming: stillStreaming,
       written,
+      ...(previous?.supersedes !== undefined && { supersedes: previous.supersedes }),
     };
     this.#history.set(key, entry);
     if (!stillStreaming) this.#settled.add(key);
@@ -1807,9 +1838,7 @@ export class AgentStreamPublisher {
           if (compareHistory(entry, oldest) < 0) oldest = entry;
         }
       }
-      this.#history.delete(oldest.key);
-      this.#settled.delete(oldest.key);
-      this.#publishedAt.delete(oldest.key);
+      this.#forget(oldest.key);
       this.#historyEvicted = true;
     }
   }

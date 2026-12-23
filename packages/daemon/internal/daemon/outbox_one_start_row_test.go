@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -153,7 +154,7 @@ func TestOneStartRowDoesTheWholeStart(t *testing.T) {
 		if !found {
 			t.Fatal("the start row created no claim for the implementer")
 		}
-		machine.Wait()
+		testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 		got := machine.Claim()
 		if got.State != supervise.StateLaunching || *rig.provisioned != 1 || len(rig.rt.CallsOf("Spawn")) != 1 {
 			t.Fatalf("the claim after the start row = %+v, with %d workspace provisions and %d spawns, want it launching, provisioned once and spawned once",
@@ -168,7 +169,7 @@ func TestOneStartRowDoesTheWholeStart(t *testing.T) {
 	t.Run("a failed claim that holds the phase's task is retried and prompted once", func(t *testing.T) {
 		const kept = "Continue. Reason: the launch that failed was working this."
 		rig := newOneStartRig(t)
-		machine, _, err := rig.sup.Create(ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
+		machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
 			Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 		if err != nil {
 			t.Fatalf("create the implementer claim: %v", err)
@@ -187,7 +188,7 @@ func TestOneStartRowDoesTheWholeStart(t *testing.T) {
 		if err := rig.runner.execute(ctx, start.row); err != nil {
 			t.Fatalf("run the start row on a failed claim: %v", err)
 		}
-		machine.Wait()
+		testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 		got := machine.Claim()
 		if got.State != supervise.StateLaunching || got.Budgets != (supervise.Budgets{}) {
 			t.Fatalf("the claim after the start row = %+v, want it launching on fresh budgets: the one row that carries the task is the one that retries the claim",
@@ -201,7 +202,7 @@ func TestOneStartRowDoesTheWholeStart(t *testing.T) {
 
 	t.Run("a claim whose session runs is given the task with no spawn", func(t *testing.T) {
 		rig := newOneStartRig(t)
-		machine, _, err := rig.sup.Create(ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
+		machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
 			Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1,
 			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}, "")
 		if err != nil {
@@ -212,7 +213,7 @@ func TestOneStartRowDoesTheWholeStart(t *testing.T) {
 		if err := rig.runner.execute(ctx, start.row); err != nil {
 			t.Fatalf("run the start row on a running claim: %v", err)
 		}
-		machine.Wait()
+		testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 		got := machine.Claim()
 		if spawns, resumes := len(rig.rt.CallsOf("Spawn")), len(rig.rt.CallsOf("Resume")); spawns != 0 || resumes != 0 {
 			t.Fatalf("the start row made %d spawns and %d resumes, want none: the session is already up, so the row has only its task to give",

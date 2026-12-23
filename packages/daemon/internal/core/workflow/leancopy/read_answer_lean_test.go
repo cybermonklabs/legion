@@ -42,7 +42,7 @@ func copyReadAnswer(t *testing.T) workflow.Task {
 	for _, key := range slices.Sorted(maps.Keys(readAnswerFound)) {
 		answer = append(answer, workflow.Input{Key: key, Head: readAnswerFound[key]})
 	}
-	b, err := leancopy.ReadAnswer.RoundTrip(0, leancopy.EncodeReadAnswer(readAnswerState, "b", answer,
+	b, err := leancopy.ReadAnswer.RoundTrip(leancopy.ReadAnswerWrite, leancopy.EncodeReadAnswer(readAnswerState, "b", answer,
 		record.ReadInputsDigest(readAnswerCompared), record.ReadComparedValue(readAnswerCompared)))
 	if err != nil {
 		t.Fatalf("the copy's write of the read's answer: %v", err)
@@ -95,6 +95,48 @@ func TestDigestOnlyReadLoadsAsTheCopyReadsIt(t *testing.T) {
 	if !known || !reflect.DeepEqual(compared, copied.ReadCompared) {
 		t.Fatalf("the digest-only read loads as %v (known %t); the copy's write names %v (known %t)",
 			compared, known, copied.ReadCompared, copied.ReadComparedKnown)
+	}
+}
+
+// The copy's read of a digest-only read (Fact.loadedDigestOnly over Fact.foundInputs) is the loader's
+// (workflowcore.LoadedRead), for a digest of the inputs the answer found, which the loader names known,
+// and for a digest of other inputs, which it leaves unknown. The copy holds the digest test opaque, so
+// each case gives it the loader's answer to that test.
+func TestDigestOnlyReadLoadsAsTheCopyModelsIt(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	for _, c := range []struct {
+		name   string
+		digest map[string]string
+		kind   uint32
+		known  bool
+	}{
+		{"digest of the inputs found", readAnswerCompared, leancopy.ReadDigestOnlyMatch, true},
+		{"digest of other inputs", map[string]string{"a": "h-other"}, leancopy.ReadDigestOnlyNoMatch, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			joined := maps.Clone(readAnswerFound)
+			joined[record.ReadInputsKey("b")] = record.ReadInputsDigest(c.digest)
+			inputs, compared, known := workflowcore.LoadedRead(joined, "b")
+			if known != c.known {
+				t.Fatalf("the loader reads the digest-only read as known %t, want %t: this case proves nothing", known, c.known)
+			}
+			s := readAnswerState
+			s.Tasks = slices.Clone(readAnswerState.Tasks)
+			s.Tasks[1].JoinedInputs = inputs
+			b, err := leancopy.ReadAnswer.RoundTrip(c.kind, leancopy.EncodeDigestOnlyRead(s, "b"))
+			if err != nil {
+				t.Fatalf("the copy's read of the digest-only read: %v", err)
+			}
+			copied, err := leancopy.DecodeTask(b)
+			if err != nil {
+				t.Fatalf("decode the task the copy's read leaves: %v", err)
+			}
+			if copied.ReadComparedKnown != known || !reflect.DeepEqual(copied.ReadCompared, compared) {
+				t.Fatalf("the copy reads the digest-only read as %v (known %t); the loader as %v (known %t)",
+					copied.ReadCompared, copied.ReadComparedKnown, compared, known)
+			}
+		})
 	}
 }
 

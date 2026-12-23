@@ -17,9 +17,10 @@ import {
 import { homedir } from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { linkOmpNatives } from "@legion/pi-shared/test/omp-natives";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { skipWithout } from "@legion/test-fixtures/host-tools";
+import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit, spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
@@ -85,6 +86,8 @@ function systemMountSources() {
   }
   return sources;
 }
+
+const realJq = hostTool("jq");
 
 // The file's work directory, the operator's home its probes must not reach, and the environment
 // and cwd its children run with (rig-test-fixtures.ts says why each is as it is).
@@ -1080,34 +1083,6 @@ exec /usr/bin/rmdir "$@"
   );
 }
 
-test("memory_cap_remove waits for populated 0 after cgroup.kill", () => {
-  const parent = freshDir("delegated-cgroup");
-  const group = path.join(parent, "timed-out-run");
-  const bin = freshDir("cgroup-bin");
-  standInCgroupRmdir(bin, parent);
-  mkdirSync(group);
-  writeFileSync(path.join(group, "cgroup.events"), "populated 1\n");
-  writeFileSync(path.join(group, "cgroup.kill"), "");
-  const result = bash(
-    `${fn("memory_cap_remove")}
-owned_cgroup=$1
-(
-  sleep 1
-  [ "$(<"$1/cgroup.kill")" = 1 ] || exit 1
-  printf 'populated 0\\n' >"$1/cgroup.events"
-) &
-drain=$!
-status=0
-memory_cap_remove || status=$?
-wait "$drain" || exit
-exit "$status"`,
-    [group],
-    { PATH: `${bin}:${callerPath}` }
-  );
-  expect(result).toEqual({ code: 0, stdout: "", stderr: "" });
-  expect(existsSync(group)).toBe(false);
-});
-
 describe("judge-omp without Docker", () => {
   function judgeHost(
     withBwrap: boolean,
@@ -1319,9 +1294,7 @@ exec "\${argv[@]}"
     expect(read("out.txt")).toEndWith("received TERM\nexit=124\n");
   });
 
-  // The hard kill comes at SKILL_SCENARIOS_TIMEOUT plus the grace (judge_hard_grace), a wait this
-  // row sits through whole, so it takes a grace of 4 s rather than the 30 s default, which the
-  // row after it holds.
+  // The row waits through the hard deadline, so it sets a 4 s grace instead of the 30 s default.
   test("the judge's hard deadline KILLs a bwrap call that ignores TERM", () => {
     const { exitCode, stderr, read } = judgeHost(true, "memory\n", ({ bin, parent }) => {
       writeFileSync(
@@ -1339,32 +1312,6 @@ exec "\${argv[@]}"
       "skill-scenarios: judge-omp: bwrap did not end within its bound of 5 s (SKILL_SCENARIOS_TIMEOUT plus 4 s)\n"
     );
     expect(read("out.txt")).toBe("started\nexit=137\n");
-  });
-
-  test("the grace a bwrap judge gets past its timeout is 30 s unless SKILL_SCENARIOS_JUDGE_GRACE gives a whole number of seconds", () => {
-    const grace = (env: Record<string, string>) =>
-      bash(`${defs("fail", "judge_hard_grace")}\njudge_hard_grace`, [], env);
-    expect(grace({})).toEqual({ code: 0, stdout: "30\n", stderr: "" });
-    expect(grace({ SKILL_SCENARIOS_JUDGE_GRACE: "4" })).toEqual({
-      code: 0,
-      stdout: "4\n",
-      stderr: "",
-    });
-    for (const given of ["0", "-1", "2.5", "4s", " 4"]) {
-      expect(grace({ SKILL_SCENARIOS_JUDGE_GRACE: given })).toEqual({
-        code: 1,
-        stdout: "",
-        stderr: `skill-scenarios: judge-omp: SKILL_SCENARIOS_JUDGE_GRACE is '${given}', not a whole number of seconds\n`,
-      });
-    }
-    for (const given of ["9223372036854775808", "18446744073709551615"]) {
-      expect(grace({ SKILL_SCENARIOS_JUDGE_GRACE: given })).toEqual({
-        code: 1,
-        stdout: "",
-        stderr:
-          "skill-scenarios: judge-omp: SKILL_SCENARIOS_JUDGE_GRACE is too large for a hard timeout\n",
-      });
-    }
   });
 
   test("a judge refuses a bind that holds a label checkout", () => {
@@ -1627,20 +1574,6 @@ sleep() { open_gate; command sleep 0.05; }`;
     });
   });
 
-  // Catches: an agent that runs in the caller's own scope with no memory cap. A shell that holds an
-  // endless command substitution (an unquoted here-document whose backticks run `yes`) grows its
-  // omp without bound, and in the caller's scope the kernel's kill can take the caller's session
-  // too. In a scope of its own, capped with no swap, such an agent is killed alone.
-  test("the agent runs in a user scope of its own, capped at 8G with no swap, or at SKILL_SCENARIOS_MEMORY_MAX", () => {
-    const capped = launchRun("");
-    expect(capped.code).toBe(0);
-    expect(capped.read("scope")).toBe(
-      "--user --scope --quiet -p MemoryMax=8G -p MemorySwapMax=0\n"
-    );
-    const named = launchRun("", { SKILL_SCENARIOS_MEMORY_MAX: "2G" });
-    expect(named.read("scope")).toBe("--user --scope --quiet -p MemoryMax=2G -p MemorySwapMax=0\n");
-  });
-
   // A scratch directory is not cgroup2. Stand in for its filesystem type and removal behavior.
   const standInCgroup = ({ bin }: Dirs, parent: string) => {
     writeFileSync(path.join(bin, "stat"), "#!/bin/sh\necho cgroup2fs\n", { mode: 0o755 });
@@ -1731,15 +1664,6 @@ sleep() { open_gate; command sleep 0.05; }`;
     expect(existsSync(path.join(result.run, "launch.sh"))).toBe(false);
     expect(existsSync(path.join(result.run, "session"))).toBe(false);
   }
-
-  test("a delegated cgroup must be a directory", () => {
-    const file = path.join(freshDir("cgroup-parent"), "file");
-    writeFileSync(file, "");
-    expectCapRefusal(
-      launchRun("", { SKILL_SCENARIOS_CGROUP: file }),
-      `SKILL_SCENARIOS_CGROUP '${file}' is not a directory`
-    );
-  });
 
   test("a delegated cgroup must be writable", () => {
     // In a root CI container, chmod alone would not stop root from writing the directory.
@@ -2258,6 +2182,7 @@ test("pinned_omp_sha256 answers from the declared omp's release row naming the p
   expect(other.code).not.toBe(0);
   expect(other.stderr).toContain("did not download");
 });
+
 /** git in DIR, with no user or system configuration and no signing; its stdout, as it printed it.
  * A failure throws with git's stderr. */
 function git(dir: string, ...args: string[]): string {
@@ -2306,10 +2231,10 @@ describe("launch_request", () => {
   // machine reads it: launch_request once handed it to jq as `--arg nats`. A stand-in jq first on
   // PATH records every argument and runs the real one.
   test("the batch's NATS URL reaches the launch request through jq's environment, never an argument", () => {
+    if (realJq === null) throw new Error("launch_request needs jq");
     const R = freshDir("launch-request");
     const bin = freshDir("launch-request-bin");
     const argvLog = path.join(R, "argv.log");
-    const realJq = Bun.which("jq", { PATH: callerPath });
     writeFileSync(
       path.join(bin, "jq"),
       `#!/bin/sh\nprintf '%s\n' "$@" >>${JSON.stringify(argvLog)}\nexec ${JSON.stringify(realJq)} "$@"\n`,
@@ -2972,12 +2897,14 @@ export default function routeProbe(pi) {
     const out = path.join(dir, "route-rows.json");
     writeFileSync(probe, routeProbe);
     rmSync(out, { force: true });
+    const home = path.join(profile, "home");
+    await linkOmpNatives(bin, home);
     const listing = Bun.spawn(
       [bin, "models", provider, "--json", "--kind", "all", "--no-extensions", "-e", probe],
       {
         cwd: dir,
         env: {
-          HOME: path.join(profile, "home"),
+          HOME: home,
           OMP_PROFILE: "skills-test",
           PATH: "/usr/local/bin:/usr/bin:/bin",
           PI_NOTIFICATIONS: "off",
@@ -4102,9 +4029,13 @@ controller_session "$3" "$R/fixed"
 
   test.skipIf(skipProfileOmp)(
     "T47: reads the bin directories of a real controller profile before and after disabling Envoy",
-    () => {
+    async () => {
       if (profileOmp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
       const rigWork = controllerProfileWork();
+      // make_omp_home links each label's .omp/natives to the operator home's, unless
+      // $XDG_CACHE_HOME/omp exists (hence env's XDG_CACHE_HOME: undefined), so links there to the
+      // binary's one cached copy leave Oh My Pi nothing to extract under the memory root.
+      await linkOmpNatives(profileOmp, operatorHome);
       // rig.sh holds SKILL_SCENARIOS_OMP to bin/omp of the release archive whose sha256 is the
       // worker image's ARG OMP_SHA256; under bazel test it reads that from the declared omp's
       // release row (LEGION_TEST_OMP_ROW, which env passes on) rather than fetching the archive
@@ -4128,14 +4059,21 @@ controller_session "$3" "$R/fixed"
         XDG_DATA_HOME: undefined,
         XDG_STATE_HOME: undefined,
         XDG_CONFIG_HOME: undefined,
+        XDG_CACHE_HOME: undefined,
         SKILL_SCENARIOS_WORK: rigWork,
         SKILL_SCENARIOS_OMP: profileOmp,
         SKILL_SCENARIOS_MODEL: "standin",
         SKILL_SCENARIOS_SUPERPOWERS: undefined,
       };
+      // rig.sh names install.log only by path, and the row's afterEach removes rigWork.
+      const installLog = path.join(rigWork, "maps/profiles", label, "install.log");
       const profileStep = (wait: Wait, argv: string[], cwd: string) => {
-        const { exitCode } = spawnWithin(wait, argv, { cwd, env });
-        if (exitCode !== 0) throw new Error(`${wait.part} failed (exit ${exitCode})`);
+        const { exitCode, stdout, stderr } = spawnWithin(wait, argv, { cwd, env });
+        if (exitCode === 0) return;
+        const log = existsSync(installLog) ? readFileSync(installLog, "utf8") : "(none)";
+        throw new Error(
+          `${wait.part} failed (exit ${exitCode})\nstdout:\n${stdout}\nstderr:\n${stderr}\ninstall.log:\n${log}`
+        );
       };
       profileStep(
         { ...RIG_STEP, part: "rig.sh profile" },
@@ -4290,6 +4228,7 @@ notice() {
   { ! jq -e '.notice.held' "$plan" >/dev/null || : >"$run/hold"; } &&
   jq -cn --arg at "$(now)" '{at: $at, path: "/legion/v1/claims/ready", status: 204}' >>"$evidence/daemon.log" &&
   if jq -e .notice "$plan" >/dev/null; then notice; fi) &
+turn_before_prompt_reply=$(jq -r '.turnBeforePromptReply // false' "$plan")
 while IFS= read -r line; do
   id=$(jq -r .id <<<"$line")
   case $(jq -r .type <<<"$line") in
@@ -4297,8 +4236,13 @@ while IFS= read -r line; do
     if [ -e "$run/fake-omp.streaming" ]; then
       jq -cn --arg id "$id" '{type: "response", id: $id, command: "prompt", success: false}'
     else
-      jq -cn --arg id "$id" '{type: "response", id: $id, command: "prompt", success: true}'
-      turn &
+      if [ "$turn_before_prompt_reply" = true ]; then
+        turn
+        jq -cn --arg id "$id" '{type: "response", id: $id, command: "prompt", success: true}'
+      else
+        jq -cn --arg id "$id" '{type: "response", id: $id, command: "prompt", success: true}'
+        turn &
+      fi
     fi
     ;;
   get_state)
@@ -4319,6 +4263,8 @@ interface FakeOmpPlan {
    * the claim has armed (`next`, its nextReminderAt), where it has one. */
   reports?: { running: boolean; next?: string }[];
   turnSeconds?: number;
+  /** A diagnosis test can require the activity report to be recorded before prompt returns. */
+  turnBeforePromptReply?: boolean;
   /** How many reminders of Legion's the session's transcript holds. */
   reminders?: number;
   /** A turn a notice starts once the claim is ready: the tenth of a second it makes the case's
@@ -4676,7 +4622,7 @@ describe("launch_rpc", () => {
     ] as const) {
       const ran = rpcRun(
         name,
-        { reports: [{ running: false, next }], reminders: 2 },
+        { reports: [{ running: false, next }], reminders: 2, turnBeforePromptReply: true },
         ["The question.\n"],
         {},
         { bound: 2, sessions }

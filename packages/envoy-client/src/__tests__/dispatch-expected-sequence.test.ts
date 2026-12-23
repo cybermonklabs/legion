@@ -169,7 +169,15 @@ const server = Bun.serve({
       requests.push({ method: request.method, path: pathname, body });
       if (pathname === "/api/v1/issues/ACME-1" && request.method === "GET") {
         const { key, title, status } = CHILD;
-        const child = { key, title, status, subtree_done: 0, subtree_total: 0, external_links: [] };
+        const child = {
+          key,
+          title,
+          status,
+          subtree_done: 0,
+          subtree_total: 0,
+          external_links: [],
+          blockers: [],
+        };
         const answer = routeAnswer("GET /api/v1/issues/{key}", {
           ...storedIssue,
           children: [{ ...child, active_at: "2026-01-01T00:00:01Z" }],
@@ -521,7 +529,6 @@ describe("issue-update --remove-external-link", () => {
       ["--status", "done", "--reason", "Closing."],
       ["--status", "in_progress", "--include-children"],
       ["--status", "in_progress", "--unlink-children"],
-      ["--status", "in_progress", "--include-parent"],
     ]) {
       const { code, stdout } = await run(["--remove-external-link", REMOVED_URL, ...fields]);
 

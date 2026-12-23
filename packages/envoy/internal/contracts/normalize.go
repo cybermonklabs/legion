@@ -14,14 +14,31 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/checknames"
 )
 
+// LegionDaemonSessionPrefix mirrors oauthwire for packages that cannot import Cipher.
+// TestTheLegionDaemonSessionPrefixIsCiphers holds both values equal.
+const LegionDaemonSessionPrefix = "legion-daemon:"
+
+// IsLegionDaemonSession recognizes a Legion daemon's session for any Dispatch project.
+func IsLegionDaemonSession(id string) bool {
+	project, found := strings.CutPrefix(id, LegionDaemonSessionPrefix)
+	return found && projectKey.MatchString(project)
+}
+
+// GithubEnvelopeInput is one GitHub delivery: its event (X-GitHub-Event), its delivery GUID, its
+// body decoded, and the ids its envelopes take. Raw is the body as GitHub sent it, given where the
+// listener publishes GitHub's body (ENVOY_GITHUB_BODIES): GithubEnvelopes then carries it whole on
+// each envelope of a non-CI kind (githubBodyEvent). Nil, no envelope carries a body.
 type GithubEnvelopeInput struct {
 	Event    string
 	Delivery string
 	Body     map[string]any
 	EventID  string
 	TraceID  string
+	Raw      []byte
 }
 
 func GithubEnvelope(input GithubEnvelopeInput) Envelope {
@@ -81,6 +98,16 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 		// omitempty, and every Legion daemon that hears the repository terminates such an envelope
 		// as poison.
 		return nil
+	}
+	if input.Raw != nil && githubBodyEvent(input.Event) {
+		// Every envelope of the delivery carries the body, each mention copy among them, since each
+		// is a copy of this one: a reader of any of its topics reads the same body. A body that holds
+		// another repository's object goes as its marker on each.
+		if reason := githubBodyOtherRepository(input.Event, input.Body); reason != "" {
+			item = GithubBodyMarker(item, input, len(input.Raw), reason)
+		} else {
+			item.GithubEvent, item.GithubBody = input.Event, string(input.Raw)
+		}
 	}
 	if copied, ok := githubDefaultBranchWorkflowCopy(input, item); ok {
 		// The copy goes first and keeps the envelope's dedupe key, as a mention copy does below: a
@@ -232,18 +259,25 @@ type CIObservation struct {
 	StartedAt string
 }
 
-// GithubCIObservations extracts one CI observation per associated PR. Both
-// check runs and suites are folded into durable per-head state; neither emits a
-// raw webhook envelope.
+// GithubCIObservations extracts one CI observation per associated PR. Both check runs and suites
+// are folded into durable per-head state; neither emits a raw webhook envelope. A delivery that
+// names no pull request maps to none here, and GithubCIUnattributed maps it for the records the
+// listener already holds of its commit.
+//
+// A delivery names a pull request through its pull_requests list, or, for a check suite GitHub
+// runs on a pull request's head, through its head branch, which carries that head's ref even
+// where the list is empty (githubCIHeadBranchPullRequest).
+//
+// The rules both mappings apply, in githubCIObservationOf:
 //
 // A check_suite delivery whose action is requested or rerequested maps to none. GitHub sends it
 // to the App that owns the suite alone, to ask that App to run its checks: it is an instruction,
 // never a CI result, and the suite it carries is queued with no run. An App that never adds a run
 // leaves that suite queued for ever, and the CI store, which settles no head while a suite of its
-// record holds it (cistore's SettlementReady), would hold the head for ever. This mapping is the
-// one place a webhook's CI observations are built (the webhook route's only source of them), so
-// the CI store takes a check suite only once it completes, as Dispatch's CI reconcile records
-// only completed suites.
+// record holds it (cistore's SettlementReady), would hold the head for ever. These two mappings
+// are the one place a webhook's CI observations are built (the webhook route's only source of
+// them), so the CI store takes a check suite only once it completes, as Dispatch's CI reconcile
+// records only completed suites.
 //
 // A check suite the verdict App created (VerdictAppsOwnSuite) maps to nothing, in every action,
 // and the listener logs a line for each one left out, a requested suite's too.
@@ -256,37 +290,15 @@ type CIObservation struct {
 func GithubCIObservations(event string, body map[string]any, verdictAppID string) []CIObservation {
 	numbers := githubCIPullRequests(event, body)
 	if len(numbers) == 0 {
-		// A check suite GitHub runs on a pull request's head carries that head's ref even when it
-		// lists no pull request, so the head branch attributes what pull_requests leaves
-		// unattributed (githubCIHeadBranchPullRequest).
 		number := githubCIHeadBranchPullRequest(event, body)
 		if number == "" {
 			return nil
 		}
 		numbers = []string{number}
 	}
-	owner, repo := githubRepo(body)
-	// The CI event name is also the key of its object in the body.
-	object := mapValue(body[event])
-	obs, ok := GithubCIObservation(event, object, owner, repo, numbers[0])
+	obs, ok := githubCIObservationOf(event, body, verdictAppID, numbers)
 	if !ok {
 		return nil
-	}
-	if VerdictAppsOwnSuite(obs, verdictAppID) {
-		log.Printf("ci: left out the verdict App's own check suite suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
-			obs.SuiteID, obs.AppID, stringValue(body["action"]), owner, repo, obs.SHA, strings.Join(numbers, ","))
-		return nil
-	}
-	if event == "check_suite" {
-		switch stringValue(body["action"]) {
-		case "requested", "rerequested":
-			return nil
-		}
-		if !GithubSuiteCanHold(obs.AppID) {
-			log.Printf("ci: left out a check suite whose App cannot hold a head suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
-				obs.SuiteID, obs.AppID, stringValue(body["action"]), owner, repo, obs.SHA, strings.Join(numbers, ","))
-			return nil
-		}
 	}
 	out := make([]CIObservation, 0, len(numbers))
 	for _, number := range numbers {
@@ -294,6 +306,49 @@ func GithubCIObservations(event string, body map[string]any, verdictAppID string
 		out = append(out, obs)
 	}
 	return out
+}
+
+// GithubCIUnattributed maps a check_run or check_suite delivery that names no pull request
+// (neither its pull_requests list nor a refs/pull/<n>/head head branch) to the observation
+// GithubCIObservations would map it to for a pull request, under the same verdict and suite
+// rules, with Number "": the listener records it onto the records it already holds of that commit
+// (cistore.Store.RecordHeld). ok is false where the delivery names a pull request, which
+// GithubCIObservations takes, and where it carries nothing recordable.
+func GithubCIUnattributed(event string, body map[string]any, verdictAppID string) (CIObservation, bool) {
+	if !githubCIEvent(event) {
+		return CIObservation{}, false
+	}
+	if len(githubCIPullRequests(event, body)) > 0 || githubCIHeadBranchPullRequest(event, body) != "" {
+		return CIObservation{}, false
+	}
+	return githubCIObservationOf(event, body, verdictAppID, nil)
+}
+
+func githubCIObservationOf(event string, body map[string]any, verdictAppID string, numbers []string) (CIObservation, bool) {
+	owner, repo := githubRepo(body)
+	// The CI event name is also the key of its object in the body.
+	object := mapValue(body[event])
+	obs, ok := GithubCIObservation(event, object, owner, repo, "")
+	if !ok {
+		return CIObservation{}, false
+	}
+	if VerdictAppsOwnSuite(obs, verdictAppID) {
+		log.Printf("ci: left out the verdict App's own check suite suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
+			obs.SuiteID, obs.AppID, stringValue(body["action"]), owner, repo, obs.SHA, strings.Join(numbers, ","))
+		return CIObservation{}, false
+	}
+	if event == "check_suite" {
+		switch stringValue(body["action"]) {
+		case "requested", "rerequested":
+			return CIObservation{}, false
+		}
+		if !GithubSuiteCanHold(obs.AppID) {
+			log.Printf("ci: left out a check suite whose App cannot hold a head suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
+				obs.SuiteID, obs.AppID, stringValue(body["action"]), owner, repo, obs.SHA, strings.Join(numbers, ","))
+			return CIObservation{}, false
+		}
+	}
+	return obs, true
 }
 
 // VerdictAppsOwnSuite reports whether an observation is a check suite the verdict App created,
@@ -455,7 +510,8 @@ func TerminalStatusState(state string) bool {
 //
 // Its caller is the CI reconcile's githubRepoStatusObservation, for each status of
 // GET /repos/{owner}/{repo}/commits/{sha}/status. No webhook maps a status: GitHub's status event
-// carries no pull request, and the listener drops it.
+// carries no pull request, and the listener records none; it publishes a status's copy alone
+// (GithubCICopy).
 func NormalizeStatusObservation(obs StatusObservation) (StatusObservation, bool) {
 	obs.Context = checkName(obs.Context)
 	obs.State = strings.ToLower(obs.State)
@@ -468,26 +524,13 @@ func NormalizeStatusObservation(obs StatusObservation) (StatusObservation, bool)
 	return obs, true
 }
 
-// LegionVerdictCheck is the check run the Legion daemon writes on a head from its verdict.
-const LegionVerdictCheck = "legion-verdict"
-
-// MergeWindowCheck is the check run Dispatch's merge window posts on a pull request's head with its
-// verdict (mergewindow.CheckRunName). The listener's CI store (cistore) names it too, to tell the
-// window's own run, posted by the window's App, from the CI runs of the head.
-const MergeWindowCheck = "merge-window"
-
-// MergeBotCheck is the check run Dispatch's merge bot posts on a head (mergewindow.BotCheckRunName).
-// The listener's CI store names it too, to tell the bot's own run, posted by the bot's App, from
-// the CI runs of the head.
-const MergeBotCheck = "merge-bot"
-
-// SelfDependentCheck reports whether name is the merge bot's run (MergeBotCheck) or the merge
-// window's (MergeWindowCheck), which Dispatch posts about a head's CI, never as a part of it. A
-// Verification check cannot take either as its CI proof (docs.CICheckRule): the bot's run passes
+// SelfDependentCheck reports whether name is `merge-bot` or `merge-window`. Dispatch posts these
+// runs about a head's CI, never as a part of it.
+// A Verification check cannot take either as its CI proof (docs.CICheckRule): the bot's run passes
 // only after the head's group passed, and a group takes only approved heads, so a reviewer who
 // waited for it would never approve. Names compare exactly, as GitHub's check runs are named.
 func SelfDependentCheck(name string) bool {
-	return name == MergeBotCheck || name == MergeWindowCheck
+	return name == checknames.MergeBotCheck || name == checknames.MergeWindowCheck
 }
 
 // ReviewerVerdict is what the shared rule says about one check run's name and the App that
@@ -522,7 +565,7 @@ const (
 // the rule.
 func ReviewerVerdictDecision(checkName, appID, verdictAppID string) ReviewerVerdict {
 	switch checkName {
-	case LegionVerdictCheck, "tester", "architect":
+	case checknames.LegionVerdictCheck, "tester", "architect":
 	default:
 		return VerdictNotAVerdict
 	}
@@ -532,7 +575,7 @@ func ReviewerVerdictDecision(checkName, appID, verdictAppID string) ReviewerVerd
 	if appID != verdictAppID {
 		return VerdictUntrusted
 	}
-	if checkName == LegionVerdictCheck {
+	if checkName == checknames.LegionVerdictCheck {
 		return VerdictAppsOwnRun
 	}
 	return VerdictTrusted
@@ -755,8 +798,8 @@ var githubEventKinds = map[string]string{
 	"issues":                        "issue",
 	"sub_issues":                    "sub_issue",
 	"push":                          "push",
-	"check_run":                     "ci",
-	"check_suite":                   "ci",
+	"check_run":                     GithubCIKind,
+	"check_suite":                   GithubCIKind,
 	"workflow_run":                  "workflow",
 	"issue_comment":                 "comment",
 	"pull_request_review":           "review",
@@ -780,14 +823,14 @@ const githubMentionKind = "mention"
 // repository (GithubDefaultBranchWorkflowSubject, githubDefaultBranchWorkflowCopy).
 const githubDefaultBranchKind = "default_branch"
 
-// GithubTopicKinds are the tokens that follow a GitHub topic's owner and name, sorted: every kind
-// and parent kind the two tables name, githubMentionKind, githubJobKind and githubDefaultBranchKind
-// (the push, workflow and checks topics begin `push`, `workflow` and `pr`). A token there that is
-// none of these is not a GitHub topic kind.
+// GithubEventStreamsKind separates cipher's Event Streams from webhook deliveries.
+const GithubEventStreamsKind = "stream"
+
+// GithubTopicKinds lists the kinds after a GitHub topic's owner and repository, in sorted order.
 var GithubTopicKinds = githubTopicKinds()
 
 func githubTopicKinds() []string {
-	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind}
+	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind, GithubEventStreamsKind}
 	for _, kind := range githubEventKinds {
 		kinds = append(kinds, kind)
 	}
@@ -796,6 +839,29 @@ func githubTopicKinds() []string {
 	}
 	slices.Sort(kinds)
 	return slices.Compact(kinds)
+}
+
+// GithubFiltersWithoutCI keeps normal GitHub events, including Event Streams, without the raw CI
+// copies. prefix ends at the repository token, without a trailing dot.
+func GithubFiltersWithoutCI(prefix string) []string {
+	return githubFiltersWithout(prefix, []string{GithubCIKind})
+}
+
+// GithubFiltersWithoutNamedOnly keeps webhook and settlement topics without the CI copies
+// or Event Streams kinds that sessions must name explicitly.
+func GithubFiltersWithoutNamedOnly(prefix string) []string {
+	return githubFiltersWithout(prefix, githubKindsNamedOnly)
+}
+
+func githubFiltersWithout(prefix string, excluded []string) []string {
+	filters := make([]string, 0, 2*(len(GithubTopicKinds)-len(excluded)))
+	for _, kind := range GithubTopicKinds {
+		if !slices.Contains(excluded, kind) {
+			filter := prefix + "." + kind
+			filters = append(filters, filter, filter+".>")
+		}
+	}
+	return filters
 }
 
 // GithubPRNumber returns a non-negative integer encoded as a JSON number or decimal-digit string.
@@ -1077,16 +1143,12 @@ func githubSummary(event string, body map[string]any) string {
 			nestedString(body, "pusher", "name"),
 		)
 	case "workflow_run":
-		status := nestedString(body, "workflow_run", "status")
-		if conclusion := nestedString(body, "workflow_run", "conclusion"); conclusion != "" {
-			status += "/" + conclusion
-		}
 		summary = fmt.Sprintf(
 			"workflow %s %s run %s %s",
 			nestedString(body, "workflow_run", "name"),
 			nestedString(body, "workflow_run", "head_branch"),
 			nestedNumberString(body, "workflow_run", "id"),
-			status,
+			githubCIStatus(body, "workflow_run"),
 		)
 	case "check_run":
 		runID, _, ok := githubActionsJob(event, body)
@@ -1094,11 +1156,7 @@ func githubSummary(event string, body map[string]any) string {
 			summary = fmt.Sprintf("%s %s", event, action)
 			break
 		}
-		status := nestedString(body, "check_run", "status")
-		if conclusion := nestedString(body, "check_run", "conclusion"); conclusion != "" {
-			status += "/" + conclusion
-		}
-		summary = fmt.Sprintf("job %s run %s %s", first(nestedString(body, "check_run", "name"), 90), runID, status)
+		summary = fmt.Sprintf("job %s run %s %s", first(nestedString(body, "check_run", "name"), 90), runID, githubCIStatus(body, "check_run"))
 	case GitHubAuthorityKindRepository, GitHubAuthorityKindInstallation, GitHubAuthorityKindInstallationRepositories, GitHubAuthorityKindAuthorization:
 		summary = githubAuthoritySummary(event, repository, action, body)
 	default:
@@ -1110,7 +1168,9 @@ func githubSummary(event string, body map[string]any) string {
 // githubPayload encodes, as one JSON object, the fields a consumer reads of an event the listener
 // normalizes. Every event githubEventKinds names has a case here but check_suite, and a check run
 // has one only as a finished Actions job: a pull request's CI folds into the CI store instead. An
-// authority event has one only for the actions it is published for (githubAuthorityPayload).
+// authority event has one only for the actions it is published for (githubAuthorityPayload). Each
+// payload of a delivery that names its repository carries the repository's ids beside its name
+// (repository_id and repository_node_id).
 func githubPayload(event string, body map[string]any) string {
 	repo := nestedString(body, "repository", "full_name")
 	if repo == "" {
@@ -1140,7 +1200,7 @@ func githubPayload(event string, body map[string]any) string {
 		if action == "edited" {
 			data["body_changed"] = "true"
 		} else {
-			addCappedBody(data, commentBody)
+			addCappedBody(data, commentBody, maxEnvelopeBodyRunes)
 		}
 	case "pull_request_review_comment":
 		commentBody := nestedString(body, "comment", "body")
@@ -1165,7 +1225,7 @@ func githubPayload(event string, body map[string]any) string {
 		if action == "edited" {
 			data["body_changed"] = "true"
 		} else {
-			addCappedBody(data, commentBody)
+			addCappedBody(data, commentBody, maxEnvelopeBodyRunes)
 		}
 	case "pull_request_review":
 		reviewBody := nestedString(body, "review", "body")
@@ -1188,7 +1248,7 @@ func githubPayload(event string, body map[string]any) string {
 			"head_sha":     nestedString(body, "pull_request", "head", "sha"),
 		}
 		markLegionFooter(data, reviewBody)
-		addCappedBody(data, reviewBody)
+		addCappedBody(data, reviewBody, maxEnvelopeBodyRunes)
 	case "pull_request":
 		data = map[string]string{
 			"kind":     "pr",
@@ -1237,7 +1297,7 @@ func githubPayload(event string, body map[string]any) string {
 			// auto-merge actions; payloadJSON drops it where GitHub sent none.
 			"reason": stringValue(body["reason"]),
 		}
-		addCappedBody(data, nestedString(body, "pull_request", "body"))
+		addCappedBody(data, nestedString(body, "pull_request", "body"), maxEnvelopeTextRunes)
 		// GitHub puts a stack object in the event of a pull request in a stack; with none, the pull
 		// request is in no stack, which stack_read above lets a reader tell from an older listener.
 		if _, ok := nested(body, "pull_request", "stack").(map[string]any); ok {
@@ -1275,7 +1335,7 @@ func githubPayload(event string, body map[string]any) string {
 			"author": nestedString(body, "issue", "user", "login"),
 			"url":    nestedString(body, "issue", "html_url"),
 		}
-		addCappedBody(data, issueBody)
+		addCappedBody(data, issueBody, maxEnvelopeTextRunes)
 	case "sub_issues":
 		// The event is published on the topic of the issue in the webhook's own repository
 		// (githubNumber), so number is that issue's. The two issues can be in two repositories:
@@ -1359,7 +1419,21 @@ func githubPayload(event string, body map[string]any) string {
 	default:
 		return ""
 	}
+	// payloadJSON drops each id that GitHub did not send, as in an installation's event, which names
+	// no single repository.
+	data["repository_id"], data["repository_node_id"] = githubRepositoryIDs(body)
 	return payloadJSON(data)
+}
+
+// githubRepositoryIDs is GitHub's numeric id of the repository a delivery names, in decimal, and
+// its GraphQL node id, each "" where GitHub sent none. A delivery's owner/name names a repository
+// only at the time of the delivery: a renamed repository's deliveries carry its new name, and a
+// repository made later under the old name, after the rename or a delete, carries that name too.
+// The two ids stay with the one repository, so a reader tells the two apart by them (INFRA-979 row
+// 76). Every payload the listener builds of a delivery carries them: githubPayload's and a CI
+// marker's (githubCIMarkerEnvelope); a CI copy carries GitHub's body whole, and so its repository.
+func githubRepositoryIDs(body map[string]any) (id, nodeID string) {
+	return githubAuthorityID(nested(body, "repository", "id")), nestedString(body, "repository", "node_id")
 }
 
 func githubWorkflowPullRequestNumbers(body map[string]any) string {
@@ -1373,16 +1447,18 @@ func githubWorkflowPullRequestNumbers(body map[string]any) string {
 	return strings.Join(numbers, ",")
 }
 
-func addCappedBody(data map[string]string, body string) {
-	capped, truncated := capBody(body)
+// addCappedBody stores body in data["body"], cut to its first maxRunes runes with no ellipsis, and
+// says so in body_truncated where it cut.
+func addCappedBody(data map[string]string, body string, maxRunes int) {
+	capped, truncated := capBody(body, maxRunes)
 	data["body"] = capped
 	if truncated {
 		data["body_truncated"] = "true"
 	}
 }
 
-// markLegionFooter checks the uncapped body, not the capped one stored in "body": the 2048-rune
-// cap can cut off a trailing footer on a long body, and this flag must still reflect its presence.
+// markLegionFooter checks the uncapped body, not the capped one stored in "body": the body's cap
+// can cut off a trailing footer on a long body, and this flag must still reflect its presence.
 func markLegionFooter(data map[string]string, body string) {
 	if strings.Contains(body, "<!-- legion:") {
 		data["legion_footer"] = "true"
@@ -1515,7 +1591,7 @@ func slackPayload(body map[string]any, text string) string {
 		data["root_ts"] = nestedString(event, "root", "ts")
 	}
 	if text != "" {
-		capped, truncated := capBody(text)
+		capped, truncated := capBody(text, maxEnvelopeTextRunes)
 		data["text"] = capped
 		if truncated {
 			data["body_truncated"] = "true"
@@ -1856,14 +1932,18 @@ func slackFilesSuffix(files []any) string {
 
 // payloadJSON encodes a webhook payload without its empty fields. Every value is copied from the
 // webhook and the listener publishes the envelope whole, so each is capped at maxEnvelopeTextRunes
-// (a body, which says it was cut, caps itself first).
+// and a body at maxEnvelopeBodyRunes (a body, which says it was cut, caps itself first).
 func payloadJSON(data map[string]string) string {
 	for key, value := range data {
 		if value == "" {
 			delete(data, key)
 			continue
 		}
-		data[key] = truncateWithEllipsis(value, maxEnvelopeTextRunes)
+		limit := maxEnvelopeTextRunes
+		if key == "body" {
+			limit = maxEnvelopeBodyRunes
+		}
+		data[key] = truncateWithEllipsis(value, limit)
 	}
 	out, _ := json.Marshal(data)
 	return string(out)
@@ -1960,16 +2040,26 @@ func truncateWithEllipsis(s string, maxRunes int) string {
 // by default) fails, so no field may grow with the webhook it came from. The listener checks a
 // delivery's signature, not its fields' lengths, so a field GitHub itself bounds (its interface
 // stops a title at 256 characters) is capped as well as one it does not (a ref, a path, a workflow
-// name, a commit message). A comment or review body, which GitHub allows up to 65,536 characters,
-// is cut without an ellipsis and says so in body_truncated.
+// name, a commit message). A body is cut without an ellipsis and says so in body_truncated: a
+// review's or a comment's at maxEnvelopeBodyRunes, a pull request's or an issue's at this cap.
 const maxEnvelopeTextRunes = 2048
 
-func capBody(s string) (string, bool) {
+// maxEnvelopeBodyRunes caps a review's or a comment's body, which the facts of a pull request's
+// review rounds read whole from the bus. A rune takes at most 7 bytes there: payloadJSON writes
+// "<" as \u003c, and the envelope's own encoding escapes that backslash again. So a body at the cap
+// is at most 344,064 bytes, and a review's envelope holding it with every other text at
+// maxEnvelopeTextRunes stays under half the hub's 1 MiB max payload, the bound
+// TestAGithubEnvelopeStaysUnderNATSMaxPayloadWhateverItsFieldsHold holds every envelope to; 48 Ki
+// is the largest such round size. A pull request's or an issue's body keeps maxEnvelopeTextRunes:
+// every event of the pull request carries it again (each push, label and edit).
+const maxEnvelopeBodyRunes = 48 << 10
+
+func capBody(s string, maxRunes int) (string, bool) {
 	runes := []rune(s)
-	if len(runes) <= maxEnvelopeTextRunes {
+	if len(runes) <= maxRunes {
 		return s, false
 	}
-	return string(runes[:maxEnvelopeTextRunes]), true
+	return string(runes[:maxRunes]), true
 }
 
 func shortSHA(sha string) string {

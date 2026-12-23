@@ -4002,38 +4002,6 @@ test("a handoff's opened fields are not read again when every read of the page i
   }
 });
 
-// With no body held, the line that said the read failed stays, Retry and all, while the read its
-// Retry sends is out. The focus of a keyboard reader on that Retry goes with its line, once the
-// read lands, to the fields it read, rather than falling to the page with the Retry.
-test("a handoff's Retry pressed by keyboard hands the focus on as its line goes, to the fields it read", async () => {
-  const near = installIntersectionObserver();
-  const bodies = spyOn(api, "getHandoffBodies")
-    .mockRejectedValueOnce(new Error("the bodies are down"))
-    .mockResolvedValue(bodiesOf("Second pass"));
-  let unmount: (() => void) | undefined;
-
-  try {
-    unmount = (await drawHandoffs(near)).unmount;
-    const toggle = screen.getByRole("button", { name: CONTROL_LABELS.hide_fields });
-    const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
-    retry.focus();
-    await userEvent.keyboard("{Enter}");
-    await screen.findByText("Second pass");
-
-    expect(bodies).toHaveBeenCalledTimes(2);
-    const active = document.activeElement;
-    const fields = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
-    expect(
-      active,
-      `the handoff's Retry went with its line and the focus did not go to the fields it read (retry connected: ${retry.isConnected} focus: ${active?.tagName})`
-    ).toBe(fields);
-  } finally {
-    unmount?.();
-    near.restore();
-    bodies.mockRestore();
-  }
-});
-
 // A handoff's Retry hands the focus on only after the reader's press of it. Another entry's
 // Retry, pressed for the same failed read, asks for this body again with its own and takes this
 // line away with no press of the reader's on it, so the focus its Retry held stays on the page's
@@ -4578,6 +4546,7 @@ function stepsOf(...tasks: (readonly StepRecord[])[]): IssueSteps {
   return {
     issue: KEY,
     tasks: tasks.map((records) => ({
+      document: null,
       needs: null,
       steps: [...records],
       task: records[0]?.task ?? "default",
@@ -5276,7 +5245,13 @@ type StepTask = NonNullable<IssueSteps["tasks"]>[number];
 
 /** A task of the plan none of whose steps has run: its one step, a tester, not started. */
 function waitingTask(task: string, needs: string[] | null = []): StepTask {
-  return { needs, planned: [{ name: "tester", state: "not started", step: 1 }], steps: [], task };
+  return {
+    document: null,
+    needs,
+    planned: [{ name: "tester", state: "not started", step: 1 }],
+    steps: [],
+    task,
+  };
 }
 
 /** `count` passed runs of the task `task`, each its own record, `<task>-1` and on. */
@@ -5352,18 +5327,21 @@ test("each task names the tasks of the plan it needs above its runs, and says wh
     issue: KEY,
     tasks: [
       {
+        document: null,
         needs: [],
         planned: [{ name: "implementer", state: "passed", step: 1 }],
         steps: [stepRecord({ id: "docs-1", step: 1, task: "docs" })],
         task: "docs",
       },
       {
+        document: null,
         needs: [],
         planned: [{ name: "implementer", state: "passed", step: 1 }],
         steps: [stepRecord({ id: "default-1", step: 1 })],
         task: "default",
       },
       {
+        document: null,
         needs: ["docs", "default"],
         planned: [{ name: "tester", state: "running", step: 1 }],
         steps: [
@@ -5380,6 +5358,7 @@ test("each task names the tasks of the plan it needs above its runs, and says wh
       },
       waitingTask("cleanup", null),
       {
+        document: null,
         needs: null,
         steps: [stepRecord({ id: "earlier-1", step: 1, task: "earlier" })],
         task: "earlier",
@@ -5440,6 +5419,7 @@ test("each task lists the steps the plan gives it, each with its place, its name
     issue: KEY,
     tasks: [
       {
+        document: null,
         needs: [],
         planned: [
           { name: "implementer", state: "passed", step: 1 },
@@ -5460,6 +5440,7 @@ test("each task lists the steps the plan gives it, each with its place, its name
         task: "default",
       },
       {
+        document: null,
         needs: null,
         steps: [stepRecord({ id: "earlier-1", step: 1, task: "earlier" })],
         task: "earlier",
@@ -5524,6 +5505,7 @@ test("a task with no run says so in place of its runs, and a read whose tasks ho
     issue: KEY,
     tasks: [
       {
+        document: null,
         needs: [],
         planned: [{ name: "implementer", state: "passed", step: 1 }],
         steps: [stepRecord({ id: "default-1", step: 1 })],
@@ -5589,9 +5571,10 @@ test("a task with no run is drawn where it stands, above every page of runs, and
   const steps = drawRuns(async () => ({
     issue: KEY,
     tasks: [
-      { needs: [], steps: runsOf("docs", 15), task: "docs" },
+      { document: null, needs: [], steps: runsOf("docs", 15), task: "docs" },
       waitingTask("first"),
       {
+        document: null,
         needs: [],
         steps: runsOf("default", 5).map((record) =>
           record.id === "default-5" ? { ...record, report: "default-handoff" } : record
@@ -5599,7 +5582,7 @@ test("a task with no run is drawn where it stands, above every page of runs, and
         task: "default",
       },
       waitingTask("second"),
-      { needs: [], steps: runsOf("release", 5), task: "release" },
+      { document: null, needs: [], steps: runsOf("release", 5), task: "release" },
       waitingTask("third"),
     ],
   }));

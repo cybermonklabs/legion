@@ -37,7 +37,7 @@ func pullStandIn(t *testing.T, pull string) *httptest.Server {
 
 // pullStandInWith is pullStandIn whose GraphQL endpoint answers with graphQL, given the numbers
 // the query asks for.
-func pullStandInWith(t *testing.T, pull string, graphQL func(asked []int) string) *httptest.Server {
+func pullStandInWith(t *testing.T, pull string, graphQL func(asked []int) string, contexts ...headContextAnswer) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer outbox-token" {
@@ -50,7 +50,10 @@ func pullStandInWith(t *testing.T, pull string, graphQL func(asked []int) string
 		case "/repos/acme/widgets/pulls/86/reviews":
 			_, _ = w.Write([]byte(`[]`))
 		case "/graphql":
-			_, _ = io.WriteString(w, graphQL(readBatchRequest(t, r)))
+			asked, handled := readMergeQueryWithContexts(t, w, r, contexts)
+			if !handled {
+				_, _ = io.WriteString(w, graphQL(asked))
+			}
 		default:
 			http.NotFound(w, r)
 		}
@@ -97,8 +100,11 @@ func readRuntime(pool *store.Pool, api string, log *slog.Logger) *workflowRuntim
 // pull_request event through the runtime's runner, as the daemon builds it (workflowCore) but with
 // the adapter over records, so an opened a read applies moves the held phase on, not only records
 // the pull request.
-func (w *workflowRuntime) engineOver(records record.Store) {
-	w.engine = workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories,
+func (w *workflowRuntime) engineOver(records record.Store) { w.engineUnder(records, ghrepo.Renames{}) }
+
+// engineUnder is engineOver on a deployment that configures renames (workflow.Config.RepositoryRenames).
+func (w *workflowRuntime) engineUnder(records record.Store, renames ghrepo.Renames) {
+	w.engine = workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, RepositoryRenames: renames,
 		ReadMergeState: w.queueMergeStateOf, ReadBaseMergeStates: w.queueBaseMergeStates}, w.log,
 		func(records record.Store, engine *workflow.Engine) workflow.CoreEvents {
 			adapter := workflowcore.New(records, engine)
