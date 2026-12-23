@@ -1,7 +1,3 @@
-// grantlog_test.go drives GET /v1/grant-log, the route a quarterly access review reads the
-// broker's whole audit trail through, over real HTTP against a real Postgres: the review's own
-// caller reads every row of a closed period, Dispatch's server and the Envoy listener read none,
-// and the cost of reading such a period is measured rather than assumed.
 package api_test
 
 import (

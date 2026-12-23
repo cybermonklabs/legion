@@ -190,14 +190,6 @@ func (l *connLife) reportsUp() bool {
 	return l.sure && l.status == nats.CONNECTED
 }
 
-// CurrentLife is the channel closed when conn's current life ends: when nats.go next reports conn
-// reconnecting, disconnected or closed, except the reconnecting of a reconnect attempt whose
-// handshake failed (connLife). A caller that takes it before it subscribes on conn holds a channel
-// that a loss between the two closes too, as StartRequestStoredTo takes it before its inbox's
-// subscribe. It follows conn from now on when nothing follows it yet, and that registration can
-// wait for nats.go's connection lock (lifeOf). A connection nats.go has closed
-// has no life left and is not followed again: CurrentLife returns a closed channel for it, so a
-// caller asking again and again over a connection that is never redialled adds no listener.
 func CurrentLife(conn *nats.Conn) <-chan struct{} {
 	if conn.IsClosed() {
 		return endedLife

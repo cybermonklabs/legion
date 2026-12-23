@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// Text a caller writes reaches the document with line feeds alone: a CR LF and a lone carriage
-// return are each written as a line feed wherever text enters a document - a spec seeding it, an
-// upload making a new document or a new version, an edit's insert (a block, or rows into a table),
-// replace (in text and in code) and retype (its attributes), an accepted suggestion, a block ask's
-// edited text, and an answer written into its ask block. Each stores the document the same text
-// written with line feeds stores, so the browser editor, which reads both line endings as a line
-// feed, reads it the same way.
 func TestWrittenTextReachesTheDocumentWithLineFeeds(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)
@@ -155,13 +148,6 @@ func TestWrittenTextReachesTheDocumentWithLineFeeds(t *testing.T) {
 
 var answeredAt = regexp.MustCompile(`answered_at="[^"]*"`)
 
-// A message's body and a comment's body are stored with line feeds alone too, though neither is a
-// document: a person or an agent writing through a Windows client sends CRLF, and a lone carriage
-// return reaches the store the same way. Each body is markdown a reader is shown, and the display
-// read is held to the line endings a stored text carries
-// (pmdoc's TestReadForDisplayEndsAnUnknownBlocksLinesAtEveryLineEnding), so every write
-// normalises what it stores (pmdoc.LineFeeds in validateCreateMessage, createCommentFor,
-// editComment and editMessage) and every reader of one body is shown one text.
 func TestAMessageAndACommentBodyAreStoredWithLineFeeds(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)

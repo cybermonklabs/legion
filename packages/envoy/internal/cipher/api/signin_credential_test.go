@@ -1,8 +1,3 @@
-// signin_credential_test.go pins the one rule that keeps the two lists Dispatch shows a person
-// apart: a person's sign-in on a machine holds a launcher credential of its own, named for the
-// machine's fleet, and that credential belongs to the sign-ins list and its own revoke route and
-// never to the machine-logins list — where, before this, anyone signed in could end it and the
-// sign-in row behind it would mint it again at the box's next trade, so the revoke did nothing.
 package api_test
 
 import (

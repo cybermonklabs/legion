@@ -1,7 +1,3 @@
-// Package identitytest holds the one contract every caller identity provider runs
-// (identity/boot's TestEachRegisteredProviderRunsTheContract fails a registered provider whose
-// package's tests call no Contract). It is an ordinary package rather than a _test.go file so each
-// provider's own tests import it.
 package identitytest
 
 import (

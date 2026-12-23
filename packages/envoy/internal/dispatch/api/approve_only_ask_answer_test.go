@@ -62,15 +62,6 @@ func readAskAsPerson(t *testing.T, rig *approveOnlyRig, ask string) *httptest.Re
 	return sessionRequest(t, rig.handler, http.MethodGet, "/api/v1/asks/"+ask, nil)
 }
 
-// TestAnApproveOnlyTokenAnswersAnApprovalAskAndNoOtherAsk: the approve use reaches "the answer of
-// an approval ask" (spec R17's "A person's approvals through the airlock", item 3), and Dispatch
-// refuses an approve-only token on any route outside that list (item 4). POST
-// /api/v1/asks/{id}/answer, and PUT /api/v2/asks/{id}/state with state answered, serve every kind
-// of ask, so the approve list naming the route lets the approve-only token answer a plain question
-// as its person, free text and all, which is no approval. Such an answer is refused 403
-// APPROVE_ONLY_TOKEN and nothing is recorded, on both versions; the same token's answer of an
-// approval ask of the same issue is recorded, which is the control that the token and the route
-// work.
 func TestAnApproveOnlyTokenAnswersAnApprovalAskAndNoOtherAsk(t *testing.T) {
 	t.Parallel()
 	rig := newApproveOnlyRig(t, testServerOptions{})
@@ -96,14 +87,6 @@ func TestAnApproveOnlyTokenAnswersAnApprovalAskAndNoOtherAsk(t *testing.T) {
 	}
 }
 
-// TestAnApproveOnlyTokenIsRefusedARepeatOfTheAnswerThePersonGaveOnV2: PUT /api/v2/asks/{id}/state
-// answers a body equal to the ask's present answer, from the caller who gave it, 200 and writes
-// nothing: a genuine no-op. The person-scoped token of the person who answered a question gets
-// that answer, which is the control that the no-op is live; the approve-only token sends the same
-// body and is refused 403 APPROVE_ONLY_TOKEN instead of being told the answer stands, since the
-// token may not answer a question at all. /api/v1 has no such no-op: its second answer of an
-// answered ask is the engine's own conflict, which is no proof of the token's refusal and is not
-// asserted here.
 func TestAnApproveOnlyTokenIsRefusedARepeatOfTheAnswerThePersonGaveOnV2(t *testing.T) {
 	t.Parallel()
 	rig := newApproveOnlyRig(t, testServerOptions{})
@@ -122,10 +105,6 @@ func TestAnApproveOnlyTokenIsRefusedARepeatOfTheAnswerThePersonGaveOnV2(t *testi
 	}
 }
 
-// TestAnApproveOnlyTokenSendsNoStateOfAnAskButAnswered: PUT /api/v2/asks/{id}/state takes the
-// states resolved, retracted and declined as well as answered, and the approve list gives the
-// token the state answered alone. Each of the others, sent to the approval request and to the
-// question, is refused 403 APPROVE_ONLY_TOKEN, and neither ask moves.
 func TestAnApproveOnlyTokenSendsNoStateOfAnAskButAnswered(t *testing.T) {
 	t.Parallel()
 	rig := newApproveOnlyRig(t, testServerOptions{})
@@ -150,16 +129,6 @@ func TestAnApproveOnlyTokenSendsNoStateOfAnAskButAnswered(t *testing.T) {
 	}
 }
 
-// TestAnApproveOnlyTokenIsRefusedAKeyedAnswerOfAnAskThatIsNoApprovalRequest: the keyed layer keeps
-// one answer per login, and the approve-only token acts as its person, so a saved answer is the
-// person's own credential's to replay to the token unless the answer's route judges the ask first.
-// The person-scoped token answers a question under a key, and the same request under the same key
-// is replayed to it, 200 with Idempotency-Replayed: that is the saved answer. The approve-only
-// token sending that very request, key and body, is refused 403 APPROVE_ONLY_TOKEN and is not
-// replayed the saved answer. Its keyed answer of the question under a key nobody used is refused
-// too, and claims no key. Its keyed answer of the approval ask is the control that the token and
-// its keys work: answered 200 under its key, replayed to its repeat. Each holds on /api/v1 and on
-// /api/v2.
 func TestAnApproveOnlyTokenIsRefusedAKeyedAnswerOfAnAskThatIsNoApprovalRequest(t *testing.T) {
 	t.Parallel()
 	rig := newApproveOnlyRig(t, testServerOptions{})

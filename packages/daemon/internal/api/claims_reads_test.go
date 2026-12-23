@@ -61,8 +61,6 @@ func operatorTokens(list OperatorClaims) []claim.Token {
 	return tokens
 }
 
-// A page holds at most limit claims in byte order. Each nonterminal page returns its
-// last token as the cursor. The pages give the same claims as the unpaged list.
 func TestTheOperatorClaimsRouteAnswersAPage(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -112,8 +110,6 @@ func TestTheOperatorClaimsRouteAnswersAPage(t *testing.T) {
 	})
 }
 
-// A token or issue filter still works when reading all claims would hit a poisoned row.
-// A token from another project returns no claim, and an issue filter includes retired claims.
 func TestTheOperatorClaimsRouteAnswersOneTokenOrOneIssue(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -147,8 +143,6 @@ func TestTheOperatorClaimsRouteAnswersOneTokenOrOneIssue(t *testing.T) {
 	}
 }
 
-// A limit outside 1 to 1,000, and a token or an issue beside another parameter, is refused with
-// 400 and its reason.
 func TestTheOperatorClaimsRouteRefusesALimitPastItsBound(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -167,7 +161,6 @@ func TestTheOperatorClaimsRouteRefusesALimitPastItsBound(t *testing.T) {
 	}
 }
 
-// An unfiltered request returns all shown claims and the sweep record, without a cursor.
 func TestTheOperatorClaimsRouteWithNoParameterAnswersShownClaims(t *testing.T) {
 	t.Parallel()
 	for name, seeds := range map[string][]string{"2,500 claims": {pagedListSeed}, "the fixture": {pgplan.ClaimsFixture}} {
@@ -186,8 +179,6 @@ func TestTheOperatorClaimsRouteWithNoParameterAnswersShownClaims(t *testing.T) {
 	}
 }
 
-// Closing a tree retires its live claims. A poisoned fixture prevents reading every
-// claim, and an architect in a different tree stays live.
 func TestTheOperatorsCloseReadsOnlyItsTreesLiveClaims(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

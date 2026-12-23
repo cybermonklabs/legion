@@ -2,9 +2,6 @@
 
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_test")
 
-# Split by the Bun reporter's file times. The heavier feature groups have their own
-# targets so Bazel can schedule them independently. The last target takes every file
-# not assigned by these prefixes, including new directories.
 _WEB_SHARDS = {
     "agent": ["features/agent-view/", "features/conversation/", "features/threads/"],
     "documents": ["features/doc/", "features/margin/", "features/artifacts/", "features/ask-body/", "features/decision-card/", "features/document/", "features/verification/"],
@@ -14,7 +11,6 @@ _WEB_SHARDS = {
     "references": ["features/refs/", "features/priorities/"],
     "shell": ["__tests__/", "api/", "components/", "fonts/", "hooks/", "lib/", "theme/", "features/shell/"],
 }
-
 
 def web_test_shards(name, files, data):
     """Each web test file belongs to exactly one target in the public suite."""

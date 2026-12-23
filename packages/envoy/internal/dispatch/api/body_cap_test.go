@@ -15,11 +15,6 @@ func paragraphBody(count, width int) string {
 	return strings.TrimSuffix(strings.Repeat(strings.Repeat("a", width)+"\n\n", count), "\n\n")
 }
 
-// A body is held to one bound on each of its blocks and a count of its blocks, never to a bound
-// on the whole of it: a comment of six 20,000-unit paragraphs - 120,010 units, far past the
-// single cap of 32,000 that stood before - is accepted, read back byte for byte and listed as
-// its six blocks. A comment whose second paragraph alone passes contracts.DispatchBlockUnits is
-// refused naming that block, and the issue's comments are as they were.
 func TestACommentIsBoundedBlockByBlockRatherThanAsAWhole(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -46,10 +41,6 @@ func TestACommentIsBoundedBlockByBlockRatherThanAsAWhole(t *testing.T) {
 	}
 }
 
-// Every route that stores a body holds it to the same two bounds, by the same wording: a body of
-// two 20,000-unit paragraphs is accepted and written back whole, one paragraph of
-// contracts.DispatchBlockUnits+1 units is refused naming the block, and a body of one block more
-// than contracts.DispatchItemBlocks is refused for how many blocks it holds (INFRA-370).
 func TestBodiesAreBoundedOnEveryWriteRoute(t *testing.T) {
 	t.Parallel()
 	listener, _ := newBroadcastListener(t, broadcastSessions)

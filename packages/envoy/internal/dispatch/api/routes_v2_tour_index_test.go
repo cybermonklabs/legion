@@ -24,9 +24,6 @@ func indexTourSteps() []tourStep {
 	}
 }
 
-// GET /api/v2 answers every route on one page where the request names no limit, limit the whole
-// list, and the page a request names - the same routes, in the same order - where it names a limit
-// and an offset; a limit of 0 and a negative offset are refused, naming the bound (R1.4).
 func TestTheV2RouteIndexReadsItsPageThroughTheDecoder(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -68,8 +65,6 @@ func TestTheV2RouteIndexReadsItsPageThroughTheDecoder(t *testing.T) {
 	}
 }
 
-// A list whose row names no bounds is read at limit 1 to 200, default 50 (decodeLimit), so the
-// route index states those bounds for it: GET /api/v2/asks, which names none, carries 50 and 200.
 func TestTheV2IndexAndDocumentStateTheBoundsOfEveryList(t *testing.T) {
 	t.Parallel()
 	entries := map[string]routeIndexV2Entry{}

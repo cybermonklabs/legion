@@ -200,17 +200,6 @@ func (c census) read(label string) map[string]string {
 	return values
 }
 
-// The census reads the candidates of each PARTIAL and NONE issue, with the merge read's own stages
-// and its pass of eight GET attempts, and resumes from its private progress file. It writes no
-// issue, no outbox row and no fact. An ANSWERED issue contacts no candidate source. Each candidate
-// issue is answering, completed and unread, or unfinished, and the three sum to the candidate
-// cohort. A failed read and an interrupted one stay unfinished, never empty. The report names the
-// GET attempts, the retries, the uncertain attempts, the passes observed and their lower bound,
-// the token requests, and Dispatch's downstream work as UNKNOWN. Each attempt here is one GET,
-// since the stand-in serves the issue row read. A run bounded to one GET, then a run resumed for
-// one GET, observe two passes, where the lower bound for two GETs is one, and the second replays
-// no first read.
-//
 //nolint:paralleltest // it pins the package clock mergeHistoryNow so a retry's due time is the test's to set.
 func TestMergeHistoryCensusResumesWithoutApplyingIt(t *testing.T) {
 	clock := &censusClock{at: time.Now().UTC()}
@@ -342,11 +331,6 @@ func TestMergeHistoryCensusResumesWithoutApplyingIt(t *testing.T) {
 	})
 }
 
-// The results stage adds only the bases and candidates in the issue's own repository: a merged
-// pull-request basis, and its merge commit, that Dispatch names in another repository is dropped by
-// the one rule the links stage drops a cross-repository link by (linkOfIssue). The census asks
-// GitHub for neither that pull request nor that commit's pull requests, and the issue ends unread,
-// the outcome it would have with no such basis.
 func TestMergeHistoryCensusDropsACrossRepositoryResultsBasis(t *testing.T) {
 	t.Parallel()
 	dsn, st := mergeHistoryDatabase(t, false)
@@ -382,16 +366,6 @@ func TestMergeHistoryCensusDropsACrossRepositoryResultsBasis(t *testing.T) {
 	}
 }
 
-// The census judges each merged candidate's base with the daemon merge read's own judge (workflow's
-// Engine.OtherIssueBase), over each issue's default branch. ACME-20's clock names #21, which GitHub
-// answers merged on ACME-20's branch into legion/ACME-0, the branch of ACME-0's pull request #60 in
-// the record: no merge of ACME-20, which ends unread. ACME-21's clock names #22, merged into main,
-// which answers. ACME-22's clock names #23, merged into legion/OTHER-0, the branch of a pull request
-// of OTHER-0, an issue of another project: its name is another issue's Legion branch, so that merge
-// is no merge of ACME-22, which ends unread, though the daemon reads the record through its own
-// project's scope, where OTHER-0 is none.
-// ACME-0's merged row makes it ANSWERED, so it is no candidate issue. The judge reads the record and
-// writes nothing.
 func TestMergeHistoryCensusJudgesEachCandidatesBase(t *testing.T) {
 	t.Parallel()
 	dsn, st := mergeHistoryDatabase(t, false)
@@ -442,9 +416,6 @@ func TestMergeHistoryCensusJudgesEachCandidatesBase(t *testing.T) {
 	}
 }
 
-// A progress file carries a header of what it was read against, and a resume refuses a file of
-// another project, database or selection, naming each field that differs, before it asks Dispatch
-// or GitHub anything.
 func TestMergeHistoryCensusRefusesAProgressFileOfAnotherRun(t *testing.T) {
 	t.Parallel()
 	dsn, st := mergeHistoryDatabase(t, false)
@@ -487,9 +458,6 @@ func TestMergeHistoryCensusRefusesAProgressFileOfAnotherRun(t *testing.T) {
 	}
 }
 
-// `--github-api` is refused a root that is not https, except on a loopback host, so the App's
-// tokens never cross a plain-HTTP hop: the refusal names the flag and the scheme, and the reads
-// never run.
 func TestMergeHistoryCensusRefusesAnInsecureGitHubAPI(t *testing.T) {
 	t.Parallel()
 	dsn, st := mergeHistoryDatabase(t, false)
@@ -511,8 +479,6 @@ func TestMergeHistoryCensusRefusesAnInsecureGitHubAPI(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// The census takes the database's one merge read slot before each GET: while a second pool holds
-// the slot, it sends no GET, and once that holder gives the slot back it runs to the end.
 func TestMergeHistoryCensusWaitsForTheSlot(t *testing.T) {
 	t.Parallel()
 	dsn, st := mergeHistoryDatabase(t, false)

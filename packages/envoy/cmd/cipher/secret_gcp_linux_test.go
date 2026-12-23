@@ -1,12 +1,5 @@
 //go:build linux && (amd64 || arm64)
 
-// packages/envoy/cmd/cipher/secret_gcp_linux_test.go
-//
-// A gcloud sign-in ended by an interrupt, or by a SIGKILL of agent-secrets, kills every process
-// left in gcloud's process group (runChild, procgroup), a child that holds gcloud's output among
-// them. These tests read /proc to see a stub gcloud's child running while the call runs and gone
-// once the call has ended (gcptest.GcloudChild), so they build where it does: Linux on amd64 or
-// arm64.
 package main
 
 import (

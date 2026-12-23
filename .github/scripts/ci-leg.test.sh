@@ -573,10 +573,10 @@ select_leg() {
   jq -n --arg head "$head_sha" --arg job "$job" --arg leg "$leg" --argjson labels "$labels" --argjson daily "$daily" '
     {run_id: "4711", run_attempt: "2", head_sha: $head, route: "pull_request", complete: true,
      legs: {($job): {
-       ($leg): {labels: $labels, bun_checkout: false, playwright: false, dispatch_host: false, docs_chromium: false,
+       ($leg): {labels: $labels, bun_checkout: false, playwright: false, dispatch_host: false,
                 machine_watch: false, dispatch_build_cache: false, docker: false, env_inherit: [], daily: $daily,
                 step_minutes: 30},
-       "9": {labels: [], bun_checkout: false, playwright: false, dispatch_host: false, docs_chromium: false,
+       "9": {labels: [], bun_checkout: false, playwright: false, dispatch_host: false,
              machine_watch: false, dispatch_build_cache: false, docker: false, env_inherit: [], daily: [],
              step_minutes: 30}}}}' |
     jq "$edit" > "$temp/ci-targets/selection.json"
@@ -1204,7 +1204,7 @@ real_validate() {
   mkdir -p "$temp/ci-targets/parts"
   jq -n --arg head "$group_head" '{run_id: "4711", run_attempt: "1", head_sha: $head, route: "group", complete: true,
     legs: {"test-arm64": {"1": {labels: ["//:pass_test"], bun_checkout: false, playwright: false, dispatch_host: false,
-      docs_chromium: false, machine_watch: false, dispatch_build_cache: false, docker: false, env_inherit: [], daily: [],
+      machine_watch: false, dispatch_build_cache: false, docker: false, env_inherit: [], daily: [],
       step_minutes: 30}}}}' \
     > "$temp/ci-targets/selection.json"
   printf '//:pass_test\n' > "$temp/ci-targets/parts/test-arm64-1.txt"
@@ -2309,7 +2309,7 @@ query attr(env_inherit, \"\\bLEGION_ENVOY_STACK_BIN\\b\", set(\"//:pass_test\" \
 query --query_file=$temp/ci-leg-part.query --output=label
 query attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps(set(\"//:pass_test\" \"//:reports_test\"), 1))
 query --query_file=$temp/ci-leg-part.query --output=streamed_jsonproto --noproto:rule_inputs_and_outputs --noproto:locations --proto:output_rule_attrs=data,tags
-query let p = set(\"//:pass_test\" \"//:reports_test\") in kind(\"(go|sh|service|timed_service)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test rule\$\", labels(data, \$p)))")"
+query let p = set(\"//:pass_test\" \"//:reports_test\") in kind(\"(go|sh|service|timed_service)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test(_binary)? rule\$\", labels(data, \$p)))")"
 check "lists no Go test of a part that holds none" "$(is "$(test -f "$temp/leg/go-tests" && wc -c < "$temp/leg/go-tests" | tr -d ' ')" 0)"
 check "builds no test2json, and records none" \
   "$(is "$(count "$calls" //bazel/go:test2json) $(test -e "$temp/leg/test2json" && echo record)" "0 ")"
@@ -2350,11 +2350,11 @@ rule() {
   rule //pkg:harness_test sh_test '[]' '["//pkg:harness.test.sh", "//bazel/sh:harness.sh"]'
   rule //pkg:plain_test go_test '[]' '["//pkg:all_files", "//:bazel_pins"]'
   rule //pkg:wrapped_test sh_test '["deadline:900"]' '["//pkg:wrapped_test_inner", "//pkg:all_files", "//:bazel_pins"]'
-  rule //pkg:wrapped_test_inner go_test '["ci-inner", "manual"]' '["//pkg:all_files", "//:bazel_pins"]'
+  rule //pkg:wrapped_test_inner go_test_binary '["ci-inner"]' '["//pkg:all_files", "//:bazel_pins"]'
   rule //pkg:service_test service_test '[]' '["//pkg:service_test_inner"]'
   rule //pkg:service_test_inner go_test '["ci-inner", "manual"]' '["//pkg:all_files"]'
   rule //pkg:timed_test timed_service_test '["deadline:900"]' '["//pkg:timed_test_inner", "//pkg:timed_test_service"]'
-  rule //pkg:timed_test_inner go_test '["ci-inner", "manual"]' '["//pkg:all_files"]'
+  rule //pkg:timed_test_inner go_test_binary '["ci-inner"]' '["//pkg:all_files"]'
 } > "$temp/graph.jsonl"
 export STUB_GRAPH=$temp/graph.jsonl
 leg prepare test-arm64 1

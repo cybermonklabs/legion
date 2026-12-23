@@ -1,6 +1,3 @@
-// carried_test.go is Service.Carried: which pod enrollments a daemon's own account launched still
-// carry something adopt would hand to the next enrollment of the same session id, the question
-// a Legion daemon asks before it frees a session id it holds (plan E's t-e-54).
 package enroll
 
 import (

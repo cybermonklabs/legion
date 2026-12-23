@@ -61,11 +61,6 @@ func everyArtifactKey(t *testing.T, database *store.Store) []artifactColumn {
 	`)
 }
 
-// A document made by typing a title (POST /api/v1/issues/{key}/artifacts) is removed
-// (DELETE /api/v1/artifacts/{id}) while a second transaction holds user_document_reads in access
-// exclusive mode. The removal fails at its lock_timeout and rolls back while that lock remains
-// held. Its HTTP refusal may arrive later on a loaded machine. The document's row stands, and the
-// removal sent again after release answers 204 and the row is gone.
 func TestEachForeignKeyCheckOfARemovalProbesAnIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

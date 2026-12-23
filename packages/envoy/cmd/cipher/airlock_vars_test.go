@@ -1,15 +1,3 @@
-// packages/envoy/cmd/cipher/airlock_vars_test.go
-//
-// The run form's variables after the release: each name the release hands over goes in the
-// variables its name and its kind give it (releasedVariables), the command inherits no variable
-// the release fills or names, and a release the rule cannot carry out exits 2 before any file is
-// written or any command starts. Most rows run the built agent-secrets against the stand-in Cipher
-// of airlock_run_test.go, which answers with what real brokers answered (testdata/broker-answers),
-// and read the command's environment from `env`, one entry per line. The rows of the trust bundle
-// run in this process, since the system store they change is a variable of this process. Nothing
-// here holds a credential: a placeholder stands for one, and every capture is sanitized. A value
-// the command holds that the release did not set is the test process's own and is never printed
-// (shownChildValue).
 package main
 
 import (

@@ -87,16 +87,6 @@ func recordedRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	return *issue
 }
 
-// An ask's events are mirrored whatever order they arrive in: its kind and whether the root's tree
-// opened it are kept from its opening, the person's act on it from every event that carries one,
-// its state and its newest close are the close's, and its turn is the newest turn any event gave
-// it. The mirror starts nothing by itself: the only part of the root's record it moves is the
-// hand-back its architect made (DeclaredSeq, which admission decides on), and the outbox is as it
-// was. The architect's reply leaving the question with the person at 7 is that hand-back whenever
-// the question's opening, which says the root's tree asked it, arrived before it: its turn is the
-// newest the row holds, though the close at 8 is newer. A reply that arrives before the opening
-// cannot tell its question is the tree's, and the opening, older than the reply's turn, hands
-// nothing back.
 func TestAsksOfARootAreMirroredWhateverTheirOrder(t *testing.T) {
 	t.Parallel()
 	events := []intake.Fact{
@@ -140,9 +130,6 @@ func TestAsksOfARootAreMirroredWhateverTheirOrder(t *testing.T) {
 	}
 }
 
-// A closed ask keeps the turn it last had, and settlement's restore reopens it on that turn, or on
-// the person's when no event named one, keeping the close it reopened from. Nobody acted, so the
-// restore records no person's act.
 func TestAClosedAskKeepsItsTurnAndARestoredAskReopensOnIt(t *testing.T) {
 	t.Parallel()
 	pool, apply := askRig(t)
@@ -172,14 +159,6 @@ func TestAClosedAskKeepsItsTurnAndARestoredAskReopensOnIt(t *testing.T) {
 
 const gateDoc = "artifact-208"
 
-// Every act of a person that would answer a root waiting on them is recorded on the ask's row, by
-// the one rule (personAct): an answer or a resolution, of a question or of an approval request of
-// another document than the gate's, a resolution of a request of the gate's document, and a reply
-// that does not leave the ask with the person, a comment on a closed ask among them. A person's
-// answer of a request of the gate's document is a review, recorded through its own artifact event;
-// a person's reply on their own turn and a session's act are no person's act. The live answer of a
-// root waiting on the person reads the same rule against the gate's document: the act answers the
-// wait exactly when the mirror records it.
 func TestAPersonsActIsRecordedWhereverItWouldAnswer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -217,8 +196,6 @@ func TestAPersonsActIsRecordedWhereverItWouldAnswer(t *testing.T) {
 	}
 }
 
-// An ask event whose kind the daemon does not know is still mirrored, with no kind: a kind the
-// table refuses must never fail the event's transaction.
 func TestAnAskOfUnknownKindIsMirroredWithNoKind(t *testing.T) {
 	t.Parallel()
 	pool, apply := askRig(t)
@@ -231,8 +208,6 @@ func TestAnAskOfUnknownKindIsMirroredWithNoKind(t *testing.T) {
 	}
 }
 
-// Only a root's asks are mirrored: an ask on a child of its tree, and on an issue the daemon does
-// not record, writes no row.
 func TestOnlyARootsAsksAreMirrored(t *testing.T) {
 	t.Parallel()
 	pool, apply := askRig(t)
@@ -248,11 +223,6 @@ func TestOnlyARootsAsksAreMirrored(t *testing.T) {
 	}
 }
 
-// A registration writes the mirror row of the approval request its read found open, as the read
-// found it, at the sequence the read began at: an approval request of the registered document,
-// open, on the turn the read gave. A hand-back at or below that sequence, delivered after, is
-// older than the row and changes nothing, and a later note moves it. The registration binds
-// nothing on the gate: the row is the request's own.
 func TestARegistrationMirrorsTheRequestItReadAtItsSequence(t *testing.T) {
 	t.Parallel()
 	pool, apply := askRig(t)
@@ -281,9 +251,6 @@ func TestARegistrationMirrorsTheRequestItReadAtItsSequence(t *testing.T) {
 	}
 }
 
-// A registration that changes no gate (one older than the gate's newest version, or one whose read
-// predates the review the gate holds) still mirrors the request its read found open: the row is
-// the request's, and the read's write is fenced by the read's own sequence.
 func TestARegistrationThatChangesNoGateStillMirrorsItsRequest(t *testing.T) {
 	t.Parallel()
 	want := record.RootAsk{Issue: "LEGION-208", Ask: "ask-r", Kind: record.AskApproval, Artifact: gateDoc, Open: true, Seq: 10, WaitingOn: "human", WaitingOnSeq: 10}
@@ -303,10 +270,6 @@ func TestARegistrationThatChangesNoGateStillMirrorsItsRequest(t *testing.T) {
 	}
 }
 
-// A version that moves an approval request past the version handed to the person moves the
-// request to its agent's turn through the request's own ask.edited event, whichever request it is:
-// an older move than the turn the row holds changes nothing, and the document's artifact.version
-// event moves no ask at all.
 func TestAVersionMovesTheRequestThroughItsOwnEdit(t *testing.T) {
 	t.Parallel()
 	pool, apply := askRig(t)
@@ -322,10 +285,6 @@ func TestAVersionMovesTheRequestThroughItsOwnEdit(t *testing.T) {
 	}
 }
 
-// After a changes request the architect requests approval again without registering, and
-// Dispatch opens a second request on the same document. Each request is tracked by its own events:
-// a person's edit moves the second request (not the first, which is closed), and a person's
-// answer of either is the same review, a person's act on neither.
 func TestASecondRequestAfterAChangesRequestIsTrackedByItsOwnEvents(t *testing.T) {
 	t.Parallel()
 	pool, apply := askRig(t)
@@ -350,9 +309,6 @@ func TestASecondRequestAfterAChangesRequestIsTrackedByItsOwnEvents(t *testing.T)
 	}
 }
 
-// A version that moves the request after register_gate's read but is applied before the
-// registration leaves the request on its agent's turn: the registration's older read never rolls
-// the move back, whichever order the two arrive in.
 func TestAMoveAppliedBeforeTheRegistrationKeepsTheAgentsTurn(t *testing.T) {
 	t.Parallel()
 	register := intake.GateRegistered{Issue: "LEGION-208", ArtifactID: gateDoc, Version: 2, DispatchVersion: 2, RequestAsk: "ask-1", Since: askSeq(11)}
@@ -369,9 +325,6 @@ func TestAMoveAppliedBeforeTheRegistrationKeepsTheAgentsTurn(t *testing.T) {
 	}
 }
 
-// A move can reach a request the mirror has no row of yet. It records the turn alone and says
-// nothing of whether the request is open: the row is a valid one, the fact applies, and a later
-// opening of the request, older than the move, still opens it and leaves the move's turn.
 func TestAMoveReachingARequestWithNoRowRecordsOnlyItsTurn(t *testing.T) {
 	t.Parallel()
 	move := intake.DispatchApprovalMoved{Key: "LEGION-208", Ask: "ask-approval", Artifact: gateDoc, Mark: askSeq(12)}
@@ -393,8 +346,6 @@ func TestAMoveReachingARequestWithNoRowRecordsOnlyItsTurn(t *testing.T) {
 	}
 }
 
-// Settlement restoring a retracted question moves its mirror row, and nothing else: the root keeps
-// its phase and record, and nothing is queued. The reopened row keeps the close it reopened from.
 func TestARestoredAskIsMirroredButDeclaresNothing(t *testing.T) {
 	t.Parallel()
 	pool, apply := askRig(t)
@@ -413,9 +364,6 @@ func TestARestoredAskIsMirroredButDeclaresNothing(t *testing.T) {
 	}
 }
 
-// A comment on an ask a person has answered, delivered before the answer, says only that the ask
-// is closed: the answer, delivered after it, still records who closed the ask and where, so every
-// order leaves the same row.
 func TestAReplyDeliveredBeforeItsAsksCloseLeavesTheCloseToIt(t *testing.T) {
 	t.Parallel()
 	events := []intake.Fact{
@@ -440,9 +388,6 @@ func TestAReplyDeliveredBeforeItsAsksCloseLeavesTheCloseToIt(t *testing.T) {
 	}
 }
 
-// A restored ask reopens on the newest turn Dispatch gave it, whatever order the turn, the close
-// and the restore arrive in: a reply older than the close but newer than the turn the row holds
-// still sets the turn.
 func TestARestoredAskReopensOnItsNewestTurnWhateverTheOrder(t *testing.T) {
 	t.Parallel()
 	events := []intake.Fact{
@@ -462,9 +407,6 @@ func TestARestoredAskReopensOnItsNewestTurnWhateverTheOrder(t *testing.T) {
 	}
 }
 
-// A reply on a retracted question is its thread's newest reply and records no turn, so Dispatch
-// shows the question waiting on the person once settlement restores it: the mirror reopens it with
-// the person too, whatever order the five events arrive in.
 func TestARestoredAskAfterAReplyOnItsCloseReopensWithThePerson(t *testing.T) {
 	t.Parallel()
 	events := []intake.Fact{
@@ -485,9 +427,6 @@ func TestARestoredAskAfterAReplyOnItsCloseReopensWithThePerson(t *testing.T) {
 	}
 }
 
-// A person's answer of an approval request of the gate's document is a review, never a person's
-// act on the ask, whether the registration is applied before the answer or after: a person may
-// approve before the architect registers, and the row carries its document from the answer itself.
 func TestTheGatesRequestIsNoPersonsActWhateverTheOrder(t *testing.T) {
 	t.Parallel()
 	register := intake.GateRegistered{Issue: "LEGION-208", ArtifactID: gateDoc, Version: 2, DispatchVersion: 2, RequestAsk: "ask-approval", Since: askSeq(10)}
@@ -532,15 +471,6 @@ func parkedDecisionRefs(t *testing.T, pool *pgxpool.Pool) []string {
 		string(record.ParkedDecisionNotice))
 }
 
-// A person's decision on a question of a parked tree is kept under the question's ref, newest
-// first, until an architect of the tree is told it: a decision that reached the daemon late, or
-// was replayed from a message the intake gave up on, however late, takes nothing from a newer one
-// kept under the same ref. Here alice answered the question at sequence 5, it was restored open at
-// 6, and she resolved it at 7; the resolution was relayed, and an architect start claimed it. The
-// answer at 5, delivered after all of that, is no newest close of the question: it is relayed to
-// nobody, and the resolution stays kept, at its own time, and claimed. A reply of hers that names
-// no comment is kept under the question's ref too, at the time Dispatch recorded it: one delivered
-// after the resolution replaces nothing kept.
 func TestALateAskCloseLeavesTheNewerParkedDecision(t *testing.T) {
 	t.Parallel()
 	at := func(seq int64) record.EventMark {
