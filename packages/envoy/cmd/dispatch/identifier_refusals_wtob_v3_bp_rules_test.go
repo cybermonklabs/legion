@@ -128,6 +128,28 @@ func wtobV3TestWB55(t *testing.T) {
 		wtobFxExpect(t, "no rule", false, wtobFxEffects(compareWToB, stamped("", rowExpiry)))
 		wtobV3ExpectNamed(t, "another expiry", "B's agent_tokens row", wtobFxEffects(compareWToB, stamped("", "2027-03-18T12:01:00.5+00:00"), wtobWB55Answer))
 		wtobV3ExpectNamed(t, "the column on W", "W's agent_tokens row holds expires_at", wtobFxEffects(compareWToB, stamped(rowExpiry, rowExpiry), wtobWB55Answer))
+
+		// A use stamps last_used_at alone. Where W's window holds a use of the same token, both rows
+		// compare and the entry judges B's images; where it holds none, the comparison takes B's lone
+		// use out (dropOneSidedTokenUses), and the entry leaves no rule of it unused.
+		use := func(win identifierTimeWindow, expiry string) r4TableRow {
+			at := func(used string) map[string]any {
+				row := image("idref-person", expiry)
+				row["last_used_at"] = used
+				return row
+			}
+			return wtobFxRow("id=t-1", "changed", at("2026-12-17T11:58:00+00:00"), at(win.Start.Add(time.Second).Format(time.RFC3339Nano)))
+		}
+		used := func(w []r4TableRow, bExpiry string) identifierWToBCase {
+			return identifierWToBCase{Mode: compareWToB,
+				W: wtobFxNeutral(wtobFxDelta(wtobFxLWin, map[string][]r4TableRow{"agent_tokens": w}, nil, nil), nil),
+				B: wtobFxNeutral(wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{"agent_tokens": {use(wtobFxRWin, bExpiry)}}, nil, nil), nil)}
+		}
+		both := []r4TableRow{use(wtobFxLWin, "")}
+		wtobFxExpect(t, "a use of the token on both sides", true, wtobFxEffects(compareWToB, used(both, rowExpiry), wtobWB55Answer))
+		wtobFxExpect(t, "a use of the token on both sides, no rule", false, wtobFxEffects(compareWToB, used(both, rowExpiry)))
+		wtobV3ExpectNamed(t, "a use of the token on both sides, another expiry", "B's agent_tokens row", wtobFxEffects(compareWToB, used(both, "2027-03-18T12:01:00.5+00:00"), wtobWB55Answer))
+		wtobFxExpect(t, "a use of the token on B alone", true, wtobFxEffects(compareWToB, used([]r4TableRow{}, rowExpiry), wtobWB55Answer))
 	})
 }
 
