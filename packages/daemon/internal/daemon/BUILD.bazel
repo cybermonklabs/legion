@@ -706,6 +706,15 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
+# The broker-boot-recovery driver and adapter that broker-boot-recovery.test.ts of //scripts copies
+# into a scratch tree through the script's install_driver.
+# keep
+filegroup(
+    name = "reads_scripts_e2e_drivers",
+    srcs = glob(["broker_boot_recovery_*_test.go"]) + ["broker_dispatch_setup_live_test.go"],
+    visibility = ["//scripts:__pkg__"],
+)
+
 # The sources of this package's test binary and of everything it imports, which
 # packages/pi-legion/scripts/skill-scenarios/label-texts.sh compiles with `go test -c` and the
 # host go (bazel/go:srcs.bzl); the go_test is visible to this package alone.

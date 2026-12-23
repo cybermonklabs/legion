@@ -415,8 +415,7 @@ news_base() {
 # seed_at_test.go and daemon_test.go), files the control does not copy. Each seam's Go is a file
 # under scripts/e2e/lib whose name ends .go.txt, which no Go tool reads there, and the control
 # copies it where TREE's package daemon defines no function of that name. seedTransact, the
-# seed's transaction
-# (approved-version-news-control-transact.go.txt), opens a commit scope
+# seed's transaction (approved-version-news-control-transact.go.txt), opens a commit scope
 # (intake.WithCommitHooks), runs the write in one transaction on the base's Pool and runs the hooks
 # once it committed, as the seed did before #4533 moved it onto store.Transact, which the base
 # lacks. recordTaskAt, which keeps a member's plan task where its recorded phase stands
@@ -435,10 +434,12 @@ news_base() {
 # deadline, where the base's own waits give up.
 # The transcript names each file written and each seam TREE already defines.
 #
-# The other seams the copied files call belong to another package (phase, workflow, api) or to a
-# type of the base's own tests (the shim), which no file of package daemon can add to, so where
-# TREE lacks one, control_adapt writes a function of the control's own for it and points the
-# copied files' calls at that function. Each is read from TREE's own source:
+# The other seams the copied files call belong to another package (phase, workflow, api, testpg,
+# Envoy's githubtest) or to a type of the base's own tests (the shim), which no file of package
+# daemon can add to, so where TREE lacks one, control_adapt rewrites the copied files' use of it:
+# for the first five below it writes a function of the control's own and points their calls at
+# it, and for the rest it points them at what the base holds in its place or drops what the base
+# does not take. Each is read from TREE's own source:
 #   - phase.Verifying: approved-version-news-control-verifying.go.txt names the phase
 #     versionNewsVerifying, which no issue of the base's daemon ever stands in;
 #   - workflow.Engine's PromotedScope and its six-argument StartPromotedWorker:
@@ -505,18 +506,18 @@ control_compat() {
       '^([[:space:]]*)rating, reason := ' '\1_, _ = '
   [ -d "$tree/packages/envoy/githubtest" ] ||
     control_adapt "$tree" - "the base has no packages/envoy/githubtest: its fake GitHub is the daemon's internal/githubtest" \
-      '"github\.com.sjawhar.envoy.githubtest"' '"github.com\/sjawhar\/legion\/daemon\/internal\/githubtest"'
+      '"github\.com/sjawhar/envoy/githubtest"' '"github.com/sjawhar/legion/daemon/internal/githubtest"'
   [ -d "$tree/packages/daemon/internal/workflow/workflowtest" ] ||
     control_adapt "$tree" - "the base has no workflow/workflowtest: its workflow.New takes no core" \
-      '^[[:space:]]*"github\.com.sjawhar.legion.daemon.internal.workflow.workflowtest"$' '' \
+      '^[[:space:]]*"github\.com/sjawhar/legion/daemon/internal/workflow/workflowtest"$' '' \
       ', workflowtest\.Core\)' ')'
-  sed -n '/^type HandoffCompleteRequest struct/,/^}/p' "$api_dir"/*.go | grep -E '^[[:space:]]+Report[[:space:]]' >/dev/null ||
+  sed -n '/^type HandoffCompleteRequest struct/,/^}/p' "$api_dir"/*.go 2>/dev/null | grep -E '^[[:space:]]+Report[[:space:]]' >/dev/null ||
     control_adapt "$tree" - "the base lacks api.HandoffCompleteRequest's Report" \
       ', Report: versionNewsReport\([^}]*\)\}' '}'
   grep -q -E '^func OpenStore\(' "$tree"/packages/daemon/internal/testpg/*.go 2>/dev/null ||
     control_adapt "$tree" - "the base lacks testpg.OpenStore: its store opens through store.Open" \
       'testpg\.OpenStore\(' 'store.Open(' \
-      '^[[:space:]]*"github\.com.sjawhar.legion.daemon.internal.testpg"$' ''
+      '^[[:space:]]*"github\.com/sjawhar/legion/daemon/internal/testpg"$' ''
 }
 
 # control_adapt TREE SEAM WHY FROM TO [FROM TO ...] adapts the part-one files the control copied
@@ -524,9 +525,10 @@ control_compat() {
 # seam of another package the base lacks (control_compat). Where SEAM is not -, the seam file
 # scripts/e2e/lib/approved-version-news-control-SEAM.go.txt is written into TREE's package daemon
 # as approved_version_news_control_SEAM_live_test.go. Each FROM, an extended regular expression,
-# is then replaced by its TO wherever it stands in the copied driver, steps and seed files. A FROM
-# that none of them holds fails the run, naming it: the head then calls the seam in a way the
-# control does not adapt, and the driver would not build or run over the base.
+# is then replaced by its TO wherever it stands in the copied driver, steps and seed files; neither
+# holds a #, the delimiter of the sed expression that applies them. A FROM that none of them holds
+# fails the run, naming it: the head then calls the seam in a way the control does not adapt, and
+# the driver would not build or run over the base.
 control_adapt() {
   local tree=$1 seam=$2 why=$3 from to file found
   shift 3
@@ -541,7 +543,7 @@ control_adapt() {
     found=no
     for file in "$driver_file" "$steps_file" "$seed_file"; do
       if grep -q -E "$from" "$tree/$file"; then
-        sed -i -E "s/$from/$to/g" "$tree/$file" || fail "could not adapt $tree/$file, though $why"
+        sed -i -E "s#$from#$to#g" "$tree/$file" || fail "could not adapt $tree/$file, though $why"
         found=yes
       fi
     done

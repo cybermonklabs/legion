@@ -234,6 +234,7 @@ bun_test(
     bun_args = ["--timeout=120000"] + ["scripts/" + test for test in glob(["e2e/*.test.ts"])],
     data = [
         ":e2e_files",
+        "//packages/daemon/internal/daemon:reads_scripts_e2e_drivers",
         "//packages/test-fixtures:srcs",
         "//scripts/e2e/lib:all_files",
     ],

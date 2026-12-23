@@ -49,6 +49,7 @@ gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=br
 One run by hand takes `--case restart|replace|all|upgrade|stall|cancel`, with `--legion-under-test <dir>`, `--nginx-cpu <cores>` and `--nginx-workers <n|auto>` beside it.
 `--legion-under-test` names the checkout whose daemon code the run drives, by default the script's own.
 Another checkout, such as a worktree of the base commit, is copied from its `HEAD` commit into scratch, with the script's driver beside its daemon packages.
+In a copied tree with no `packages/envoy/logtest`, the base's or another checkout's, the driver keeps its process output in that tree's own `syncBuffer` of package daemon in place of `logtest.Buffer`, the one change the script makes to the driver's source, and it names each file it changed; a tree that defines no `syncBuffer` either fails the run at that step.
 `--nginx-cpu` and `--nginx-workers` default to the candidate's `0.2` and `1`.
 `--unpaced` beside `--case all` selects the current-source causal fault; it cannot select another daemon checkout.
 To run either matched arm by hand, pass `--nginx-cpu 0.1 --nginx-workers 1` explicitly, adding `--unpaced` for the fault arm.

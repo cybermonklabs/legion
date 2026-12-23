@@ -153,11 +153,27 @@ if [ -z "$case_name" ]; then
 fi
 
 
+# install_driver TREE copies the driver and its adapter into TREE's package daemon and prints
+# which adapter it wrote. A tree older than Envoy's public logtest holds no packages/envoy/logtest,
+# so there the driver keeps its process output in the syncBuffer that such a tree's package daemon
+# defines.
 install_driver() {
   local tree=$1 file
   for file in "${driver_files[@]}"; do
     cp "$root/$daemon_dir/$file" "$tree/$daemon_dir/$file" || return 1
   done
+  if [ ! -d "$tree/packages/envoy/logtest" ]; then
+    grep -qs -E '^type syncBuffer\b' "$tree/$daemon_dir"/*.go || {
+      echo "the tree holds neither packages/envoy/logtest nor a syncBuffer of package daemon for the driver's output" >&2
+      return 1
+    }
+    for file in "${driver_files[@]}"; do
+      grep -q '"github.com/sjawhar/envoy/logtest"' "$tree/$daemon_dir/$file" || continue
+      sed -i -E -e '/^[[:space:]]*"github\.com\/sjawhar\/envoy\/logtest"$/d' -e 's/\blogtest\.Buffer\b/syncBuffer/g' \
+        "$tree/$daemon_dir/$file" || return 1
+      echo "adapted $file to the tree's syncBuffer: the tree has no packages/envoy/logtest" >&2
+    done
+  fi
   if grep -qs '^func BindingWrite(' "$tree"/packages/daemon/internal/supervise/*.go; then
     cp "$root/$daemon_dir/$adapter_file" "$tree/$daemon_dir/$adapter_file" || return 1
     echo candidate
