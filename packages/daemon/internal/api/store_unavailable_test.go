@@ -86,8 +86,10 @@ func TestARetryWhileTheClaimsWritesAreHeldIsAnsweredStoreUnavailable(t *testing.
 		if got := recorder.Header().Get("Retry-After"); got != "30" {
 			t.Errorf("Retry-After = %q, want %q, the window's 30s probe interval left", got, "30")
 		}
-		if !strings.Contains(sentence, "retry "+string(architectToken)+" made nothing and wrote nothing") || !strings.Contains(sentence, "ask again in 30s") {
-			t.Errorf("the refusal says %q, want it to say the retry made nothing and when to ask again", sentence)
+		if !strings.Contains(sentence, "retry "+string(architectToken)+" did nothing: ") ||
+			!strings.Contains(sentence, "the store refused an earlier write for this claim, so the daemon accepts no change to the claim until ") ||
+			!strings.Contains(sentence, ". Send the same request again in 30 seconds.") {
+			t.Errorf("the refusal says %q, want it to say the retry did nothing, why, and when to send it again", sentence)
 		}
 		if got := len(h.runtime.CallsOf("Resume")); got != resumes {
 			t.Errorf("the runtime was asked %d resumes, want the %d made before the retry", got, resumes)
@@ -154,8 +156,8 @@ func TestAPhaseWorkersRetryWhileItsWritesAreHeldIsAnsweredStoreUnavailable(t *te
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
 
 	sentence := refused(t, recorder, http.StatusServiceUnavailable, "STORE_UNAVAILABLE")
-	if !strings.Contains(sentence, "retry "+string(token)+" made nothing and wrote nothing") {
-		t.Errorf("the refusal says %q, want it to say the retry made nothing", sentence)
+	if !strings.Contains(sentence, "retry "+string(token)+" did nothing: ") {
+		t.Errorf("the refusal says %q, want it to say the retry did nothing", sentence)
 	}
 	if got := m.Claim(); got.State != supervise.StateFailed || len(got.LaunchFailureTimes) != failed || len(h.runtime.CallsOf("Spawn")) != spawns {
 		t.Errorf("after the retry the worker is %s counting the failed launches %v, with %d spawns more; want it failed as it was, counting %d, spawned no more",

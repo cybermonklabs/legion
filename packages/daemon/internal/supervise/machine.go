@@ -3559,7 +3559,7 @@ func (m *Machine) askHeld() error {
 // Retry-After (WritesHeld).
 func (m *Machine) writesHeld(at time.Time) error {
 	return &writesHeldError{
-		error: wait.Until(at, fmt.Sprintf("its claim writes are held after a claim write the store refused, until %s",
+		error: wait.Until(at, fmt.Sprintf("the store refused an earlier write for this claim, so the daemon accepts no change to the claim until %s",
 			at.UTC().Format(time.RFC3339))),
 		left: max(at.Sub(m.deps.Clock.Now()), 0),
 	}

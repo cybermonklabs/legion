@@ -800,7 +800,7 @@ func (s *server) operationFailure(w http.ResponseWriter, r *http.Request, by sup
 		s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
 			"%s refused: the step %s was read on is another claim's now, and nothing of %s changed, so ask again: %v", request, token, token, err))
 		return
-	case s.storeUnavailable(w, r, fmt.Sprintf("%s %s made nothing and wrote nothing", request, token), token, err):
+	case s.storeUnavailable(w, r, fmt.Sprintf("%s %s", request, token), token, err):
 		return
 	}
 	s.logFailure("api: an agent action failed", "by", string(by), "request", request, "claim", token, "error", err)
@@ -821,7 +821,7 @@ func (s *server) storeUnavailable(w http.ResponseWriter, r *http.Request, did st
 	seconds := max(int(math.Ceil(left.Seconds())), 1)
 	w.Header().Set("Retry-After", strconv.Itoa(seconds))
 	s.writeFailure(w, r, http.StatusServiceUnavailable, "STORE_UNAVAILABLE", fmt.Sprintf(
-		"%s: %v; ask again in %ds, once the store takes %s's writes again", did, err, seconds, token))
+		"%s did nothing: %v. Send the same request again in %d seconds.", did, err, seconds))
 	return true
 }
 
