@@ -255,6 +255,9 @@ func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (strin
 	if err != nil {
 		return "", cachedAnswer{}, Caller{}, err
 	}
+	if expiry := expiryOf(entry.answer); !expiry.IsZero() && !expiry.After(v.now()) {
+		return "", cachedAnswer{}, Caller{}, ErrNotActive
+	}
 	caller, err := sessionCaller(entry.answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly, v.servesDelegation)
 	if err != nil {
 		return "", cachedAnswer{}, Caller{}, err

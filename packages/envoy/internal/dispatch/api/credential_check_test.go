@@ -1723,13 +1723,9 @@ func TestABrokerTokensLiveUpgradeIsCheckedAtItsKeptEndWhileItsViewerGateWaits(t 
 
 // A broker token's check that has no answer from the broker by its deadline (the kept end U plus
 // CredentialCheck, brokerTokenStillLive) while the gate's viewer read waits refuses the upgrade
-// 500 INTERNAL, a fault of the server's, never the 401 NO_IDENTITY that the check's error
-// (identity.ErrCredentialExpired) would give: nobody judged the token. The bound on a check
-// (socketCheckBound) is an hour, so only that deadline ends the check, and the broker holds the
-// check's introspection at U (slowIntrospectTransport) while the server's clock moves to the
-// deadline.
-//
-// Control: the check's identity.ErrCredentialExpired answered as it is gives 401 NO_IDENTITY.
+// 500 INTERNAL, a fault of the server's, because no broker answer arrived before the check's
+// own deadline. The bound on a check (socketCheckBound) is an hour, so only that deadline ends
+// the check while the server's clock moves past it.
 func TestALiveUpgradeWhoseBrokerCheckHasNoAnswerWhileItsViewerGateWaitsIsRefused500(t *testing.T) {
 	t.Parallel()
 	const check = time.Second
@@ -1930,12 +1926,14 @@ func TestABrokerSocketWhoseKeptAnswerEndsDuringItsUpgradesSpendIsCheckedAtOnce(t
 // (upgradeAskingAfresh): its rig, the server's and the verifier's clock, the token, the upgrade,
 // the moment the upgrade resolved its caller, and the release of the broker's hold on the ask.
 type pastKeptEndUpgrade struct {
-	rig      *documentSocketTokenRig
-	fake     *clocktest.Fake
-	token    string
-	upgrade  *heldUpgrade
-	resolved time.Time
-	answer   func()
+	rig       *documentSocketTokenRig
+	fake      *clocktest.Fake
+	caller    *brokerCaller
+	transport *slowIntrospectTransport
+	token     string
+	upgrade   *heldUpgrade
+	resolved  time.Time
+	answer    func()
 }
 
 // upgradeAskingAfresh dials a broker token's upgrade of the live socket, or of the document socket
@@ -1990,7 +1988,7 @@ func upgradeAskingAfresh(t *testing.T, check time.Duration, document bool) *past
 		}
 		return ""
 	})
-	return &pastKeptEndUpgrade{rig: rig, fake: fake, token: token, upgrade: upgrade, resolved: resolved, answer: answer}
+	return &pastKeptEndUpgrade{rig: rig, fake: fake, caller: caller, transport: transport, token: token, upgrade: upgrade, resolved: resolved, answer: answer}
 }
 
 // A broker token's upgrade whose kept answer U ended before it resolved its caller, as where its

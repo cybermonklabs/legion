@@ -31,6 +31,8 @@ the server decides a request by its scheme before it reads any token, so such a 
 The server asks the broker what the token is (RFC 7662 introspection on `/v1/oauth/introspect`, presenting the same projected ServiceAccount token `DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE` names as the approval relays do, one affirmative answer reused for five seconds from the broker's answer) and checks the proof against the `jkt` that answer carries.
 A revoked token therefore stops resolving within five seconds of the introspection that last called it live, not of the revocation:
 an introspection already in flight when the token is revoked is remembered from the moment it completes, and it may take up to five seconds to complete.
+The verifier refuses an active answer whose nonzero `exp` is reached when each waiting caller receives it, including callers sharing one introspection.
+Cache capacity alone never refuses a still-live answer.
 The proof's `htu` must name one of the origins Dispatch is reached at, plus the request's path:
 `DISPATCH_SERVER_URL`'s origin, a served address (`DISPATCH_SERVED_ORIGINS` in the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)), or one `DISPATCH_PROOF_ORIGINS` adds, a comma-separated list of origins such as the in-cluster address pods and daemons call, since a client signs the URL it calls.
 A proof may name any of them at any `Host`, so an agent whose Dispatch URL is a served address signs for that address.
@@ -56,6 +58,8 @@ The comment on [`brokerTokenActor`](https://github.com/cybermonklabs/legion/blob
 The live socket (`GET /ws/live`) and the document socket (`GET /ws/doc/{room}`) each ask, while they are open, whether the credential that opened them still resolves (`api.whileCallerResolves`), and for this credential both ask one check, the broker's introspection answer alone (`api.brokerTokenStillLive`):
 the upgrade's proof authenticated it and cannot be presented a second time.
 That check spends nothing of the source address's introspection bucket, so a stranger who empties the bucket of an address that every client behind one load balancer shares closes no socket opened from it.
+Before either socket upgrades, a prompt broker failure is `503 BROKER_UNAVAILABLE`, with the broker's `Retry-After` when present, including a check that ends a pending viewer or page-build read.
+Only the check's own elapsed deadline gives the upgrade a timeout response; an established socket still closes for a reconnect on broker unavailability.
 Without `DISPATCH_AGENT_SECRETS_URL` there is no such credential, and a `DPoP` presentation is the `401 UNAUTHORIZED` `invalid bearer token` any Authorization header that is not a bearer has always been.
 
 The document socket (`GET /ws/doc/{room}`) takes two credentials: a person's sign-in, and an access token the secrets broker issued, presented under DPoP as on the API (`internal/dispatch/api/document_socket.go`).

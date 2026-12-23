@@ -841,8 +841,8 @@ func TestOneTokenCostsOneIntrospectionInsideTheCachesLife(t *testing.T) {
 	}
 
 	rig.clock.advance(3 * time.Second)
-	if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
-		t.Fatalf("the request past the answer's expiry: %v", err)
+	if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); !errors.Is(err, ciphertoken.ErrNotActive) {
+		t.Fatalf("the request past the token's expiry: %v, want ErrNotActive", err)
 	}
 	if rig.broker.Count() != 2 {
 		t.Fatalf("the request past the answer's expiry cost %d introspections in all, want 2", rig.broker.Count())
