@@ -252,7 +252,10 @@ go_test_part(
     ],
     env = {"LEGION_PREPUSH_FIXTURE": "$(rlocationpath //packages/daemon/cmd/legion:legion_prepush_fixture)"},
     tags = ["x86_64"],
-    tools = ["git"],
+    tools = [
+        "git",
+        "jj",
+    ],
 )
 
 # keep
@@ -270,5 +273,8 @@ go_test_part(
     ],
     env = {"LEGION_PREPUSH_FIXTURE": "$(rlocationpath //packages/daemon/cmd/legion:legion_prepush_fixture)"},
     tags = ["x86_64"],
-    tools = ["git"],
+    tools = [
+        "git",
+        "jj",
+    ],
 )
