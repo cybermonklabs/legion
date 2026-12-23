@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Dispatch pins ygo at `cybermonklabs/ygo` `v1.55.1-legion.31` in place of `v1.55.1-legion.26`.
+  A room's update log records no base, so the first commit after a room loads, an agent's edit
+  among them, no longer encodes the document's whole state. The releases between
+  add websocket options Dispatch does not set (`Server.StateAnswerStateless`,
+  `ConnectionConfig.AuthenticatedStateless`), and a refusal message that goes ahead of held
+  messages when `Server.OnPeerSend` is set, which Dispatch does not set either. No other module
+  version changes.
+time: 2026-12-23T04:57:05Z
+custom:
+  Issue: INFRA-7430
