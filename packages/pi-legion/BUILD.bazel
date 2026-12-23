@@ -211,7 +211,7 @@ _RIG_ENV = dict(
 # scripts/skill-scenarios/daemon-pane.ts goInDaemonModule), which the rig's children keep
 # (rig-test-fixtures.ts PREBUILT_PROGRAMS), the tests' Dispatch parser of this checkout
 # (:repository_parsers, read by scripts/skill-scenarios/dispatch-fixtures.ts repositoryParser),
-# which thirteen of bun_test's files open at module load or in a hook, and label-features.go
+# and label-features.go
 # (:label_features, read by scripts/skill-scenarios/label-features.ts labelFeaturesCommand in
 # bun_test's own process; the rig's children, which PREBUILT_PROGRAMS does not give it, keep
 # `go run`), which `go run` loaded and linked again for each read. Linked at test time, each
