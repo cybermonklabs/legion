@@ -2801,7 +2801,7 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 	// it does not refuse answers the zero code.
 	limitedTokenRefusal := func(r *http.Request) (code apicode.Code, message string, refused bool) {
 		if legionPublisherRequest(r) && (readOnlyCredential(r.Context()) == nil ||
-			r.Method != http.MethodGet || r.URL.EscapedPath() != "/api/v2/merge-bot/staging") {
+			r.Method != http.MethodGet || r.URL.EscapedPath() != legionPublisherPath) {
 			return apicode.ReadOnlyToken, legionPublisherReadRefusal, true
 		}
 		if introspection {
@@ -2855,6 +2855,14 @@ func legionPublisherRequest(r *http.Request) bool {
 }
 
 const legionPublisherReadRefusal = "this credential reads only Legion merge-bot staging records"
+
+// The publisher's one route, by GET: the gate (refuseLimitedToken) and the documents
+// (operationCodes) both read it here, so the documents name the gate's refusal everywhere else.
+const legionPublisherPath = "/api/v2/merge-bot/staging"
+
+func (route apiRoute) legionPublisherReads() bool {
+	return route.Version == apiV2 && route.Method == http.MethodGet && "/api/v2"+route.Pattern == legionPublisherPath
+}
 
 // signInApproveRequest reports whether the resolved caller holds a confirmed box sign-in token.
 func signInApproveRequest(r *http.Request) bool {

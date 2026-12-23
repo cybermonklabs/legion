@@ -783,6 +783,11 @@ func (route apiRoute) operationCodes() []apicode.Code {
 			codes = append(codes, apicode.DelegationOnlyToken)
 		}
 	}
+	// The Legion publisher's credential is refused on every route but its own read
+	// (refuseLimitedToken), a caller-introspection route's included.
+	if !route.legionPublisherReads() {
+		codes = append(codes, apicode.ReadOnlyToken)
+	}
 	if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)
 	}
