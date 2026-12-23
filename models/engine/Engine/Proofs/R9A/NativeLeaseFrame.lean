@@ -381,7 +381,8 @@ private theorem reflectedFencePhase (s : NativeDrain.State) (f : TimedFleet.Stat
   have updated : ({ x with stepless := decide (old = .a2), modeEpoch := x.modeEpoch + 1 } : Issue) = next :=
     Option.some.inj (by simpa [NativeDrain.reflect, NativeDrain.world, put] using after)
   subst next
-  have coordinate := ledgerKnownRow _ _ _ _ after
+  have coordinate := ledgerKnownRow (s.setControl i { phase := .draining old target, epoch := x.modeEpoch + 1 })
+    (NativeDrain.reflect f i x old (x.modeEpoch + 1)) i _ after
   simp [NativeDrain.State.setControl, put] at coordinate
   exact Or.inr ⟨old, target, active, congrArg NativeDrain.Control.phase coordinate,
     congrArg NativeDrain.Control.epoch coordinate, rfl⟩
@@ -590,7 +591,6 @@ private theorem nativeOpenPhase {s t : RuleRunner.State} {p e i id limits effect
       have rows := finalizationModeRows recorded
       exact openPhaseHeld rfl rows
   case finalization => exact openPhaseHeld rfl (finalizationModeRows (by assumption))
-  case eligibility => exact phaseOnFleet cfg (by assumption)
   case creditWrongDelivery => simp [RuleRunner.Rules.creditsWrongDelivery] at *
   all_goals cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
 

@@ -46,9 +46,9 @@ private theorem nativeDrainAuth {s t : NativeDrain.State} {f g p e} (move : Nati
   case authorizeStartCancellation =>
     expose_names
     by_cases atIssue : i = i_1
-    · subst i_1
+    · subst i
       by_cases atId : id = id_1
-      · subst id_1
+      · subst id
         exact Or.inr ⟨fresh, by simp [auth, NativeDrain.State.setRows, put], rfl, draining.2,
           ticket, pending, sameIssue, unsent⟩
       · exact Or.inl (by simp [auth, NativeDrain.State.setRows, put, atId])
@@ -57,7 +57,7 @@ private theorem nativeDrainAuth {s t : NativeDrain.State} {f g p e} (move : Nati
     expose_names
     apply Or.inl
     by_cases same : i = i_1 <;>
-      simp [auth, NativeDrain.State.setRows, NativeDrain.Rows.dispose, NativeDrain.State.handoverGrants, same]
+      simp [auth, NativeDrain.State.setRows, NativeDrain.State.setControl, NativeDrain.State.handoverGrants, same]
 
 private def AuthStep (s t : RuleRunner.State) (e : RuleRunner.Event) (i id : Nat) : Prop :=
   auth t.native.drain i id = auth s.native.drain i id ∨
@@ -114,11 +114,11 @@ theorem startCancellationAuthorizationOrigin (r : Runner Original) (boot : Boots
     rw [blank] at known
     cases known
   | succ n prior =>
-    rcases authStepAt r n i id with same | ⟨unused, write, label, phase, ticket, pending, scoped, unsent⟩
+    rcases authStepAt r n i id with same | ⟨unused, write, label, phase, ticket, pending, belongs, unsent⟩
     · obtain ⟨m, before, origin⟩ := prior (same.symm.trans known)
       exact ⟨m, Nat.lt_trans before (Nat.lt_succ_self _), origin⟩
     · exact ⟨n, Nat.lt_succ_self _, label, Option.some.inj (write.symm.trans known), phase,
-        ticket, ⟨pending.1, unsent, pending.2⟩, scoped⟩
+        ticket, ⟨pending.1, unsent, pending.2⟩, belongs⟩
 
 #print axioms startCancellationAuthorizationPersists
 #print axioms startCancellationAuthorizationOrigin

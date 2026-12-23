@@ -31,6 +31,14 @@ private theorem cancelEnabled (s : RuleRunner.State) (id : SessionId) (ticket : 
     ⟨pending.1, pending.2.2⟩ rfl pending.2.1) keepsAfter (Or.inr (Or.inl rfl)), ?_⟩
   exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))
 
+private theorem authorizationWrites {rules : Rules} {s t : RuleRunner.State} {p e i id}
+    (step : RuleRunner.Step rules s p e t) (seen : e = .drain (.authorizeStartCancellation i id)) :
+    (t.native.drain.rows i).startCancellation id = some (s.native.drain.ledger s.fleet i).epoch := by
+  subst e
+  cases step
+  cases ‹NativeDrain.Step _ _ _ _ _ _›
+  simp [NativeDrain.State.setRows, put]
+
 /-- Dispatch authorizes the exact unsent ticket at its fence, and only the
 subsequent daemon application ends it. Live drain samples are derived
 from boot and dispatch service, not an overlap with Envoy. -/
@@ -68,12 +76,8 @@ theorem persistentUnsentFenceSettles (r : Runner Original) (input : InputTrace) 
         (keeps m atLeast) live (openRow m atLeast) notAuthorized
       have original : r.policy m = Original := by simp [Runner.policy]
       exact ⟨m, past, _, t, rfl, original.symm ▸ step, original.symm ▸ urgent⟩)
-    have step := r.nativeStepAt m _ seen (by intro _ impossible; cases impossible)
-    have write : ((r.state (m+1)).native.drain.rows i).startCancellation id =
-        some (((r.state m).native.drain.ledger (timed (r.state m)) i).epoch) := by
-      cases step
-      cases ‹NativeDrain.Step _ _ _ _ _ _›
-      simp [NativeDrain.State.setRows, put]
+    have step := r.nativeStepAt m (r.event m) rfl (by intro _ impossible; rw [impossible] at seen; cases seen)
+    have write := authorizationWrites step seen
     exact absent ⟨m+1, Nat.le_trans after (Nat.le_succ _), write.trans (congrArg some (drain m after).2)⟩
   obtain ⟨begin, after, stored⟩ := someAuth
   obtain ⟨m, served, _, seen⟩ := daemonCancel i id begin (by

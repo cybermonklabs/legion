@@ -38,7 +38,7 @@ private theorem permanentUnsentKeepsCurrent (r : Runner Original) (service : Tem
     subst carried
     have high := persistentPendingCannotLagRunEpoch r service cfg (n+1) id ticket
       (fun j after => ⟨(stays j after).1, (stays j after).2.2⟩) m past new lookup
-    exact Nat.le_antisymm high (keyEpoch ▸ low)
+    exact Nat.le_antisymm high (Nat.le_trans (Nat.le_of_eq keyEpoch) low)
 
 private abbrev drainLedger (r : Runner Original) (ticket : StartClock) (m : Nat) :=
   (r.state m).native.drain.ledger (timed (r.state m)) ticket.key.issue

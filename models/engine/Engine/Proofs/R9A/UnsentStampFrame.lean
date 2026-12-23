@@ -88,13 +88,13 @@ private theorem startAddressCannotUseGenericDispose {s : NativeDrain.State} {f :
     right
     intro atAddress
     subst a
-    rcases coordinate.2 with unused | ⟨ticket, pending, scoped⟩
+    rcases coordinate.2 with unused | ⟨ticket, pending, belongs⟩
     · cases (noEffect unused).symm.trans openRow.1
-    · exact noLive rfl ticket pending scoped
+    · exact noLive rfl ticket pending belongs
   · exact Or.inl atIssue
 
 private theorem drainClean {s t : NativeDrain.State} {f g p e i id}
-    (step : NativeDrain.Step s f p e t g) (from : UnsentCoordinate f i id) (after : UnsentCoordinate g i id)
+    (step : NativeDrain.Step s f p e t g) (prior : UnsentCoordinate f i id) (after : UnsentCoordinate g i id)
     (noEffect : f.starts id = none → (s.rows i).effects (.start, id) = none) (before : Clean s i id) :
     Clean t i id := by
   cases step <;> try exact before
@@ -106,21 +106,19 @@ private theorem drainClean {s t : NativeDrain.State} {f g p e i id}
     expose_names
     apply otherDisposeClean _ before
     by_cases atIssue : i_1 = i
-    · subst i_1
+    · subst i
       right
       intro addr
       have same : id_1 = id := congrArg Prod.snd addr
-      subst id_1
+      subst id
       rcases after.2 with unused | ⟨other, still, _⟩
       · cases unused.symm.trans pending.1
-      · have prior : f.starts id = some other := still.1
-        cases Option.some.inj (pending.1.symm.trans prior)
-        have actual : (put f.results id (some (.obsolete f.now))) id = none := still.2.1
-        simp [put] at actual
+      · have retired : (put f.results id_1 (some (StartResult.obsolete f.now))) id_1 = none := still.2.1
+        simp [put] at retired
     · exact Or.inl atIssue
   case cancel =>
     expose_names
-    exact otherDisposeClean (startAddressCannotUseGenericDispose from noEffect openRow.1 noLiveStart) before
+    exact otherDisposeClean (startAddressCannotUseGenericDispose prior noEffect openRow.1 noLiveStart) before
   case complete =>
     expose_names
     apply otherDisposeClean _ before
@@ -133,14 +131,14 @@ private theorem drainClean {s t : NativeDrain.State} {f g p e i id}
     · exact Or.inl atIssue
   case transfer =>
     expose_names
-    have elsewhere := startAddressCannotUseGenericDispose from noEffect openRow.1 noLiveStart
+    have elsewhere := startAddressCannotUseGenericDispose prior noEffect openRow.1 noLiveStart
     have unchanged := otherDisposeClean (disposition := .transferred effect.kind.deadline) elsewhere before
     exact unchanged
   case finishSwitch => exact grantHandoverClean _ _ _ _ _ _ _ before
   case abortSwitch => exact grantHandoverClean _ _ _ _ _ _ _ before
 
 private theorem stepClean {s t : RuleRunner.State} {p e i id}
-    (move : RuleRunner.Step Original s p e t) (from : UnsentCoordinate s.fleet i id) (after : UnsentCoordinate t.fleet i id)
+    (move : RuleRunner.Step Original s p e t) (prior : UnsentCoordinate s.fleet i id) (after : UnsentCoordinate t.fleet i id)
     (noEffect : s.fleet.starts id = none → (s.native.drain.rows i).effects (.start, id) = none)
     (before : Clean s.native.drain i id) : Clean t.native.drain i id := by
   cases move <;> first
@@ -149,7 +147,7 @@ private theorem stepClean {s t : RuleRunner.State} {p e i id}
   | exact gapCaptureClean _ _ _ _ i id after.1 before
   | skip
   case mode => exact attachedClean _ _ _ i id _ _ before
-  case drain => exact drainClean (by assumption) from after noEffect before
+  case drain => exact drainClean (by assumption) prior after noEffect before
   case ingress => cases ‹RuleRunner.Ingress› <;> exact before
   case releaseEndInput => unfold RuleRunner.NativeState.recordReleaseEnd; split <;> exact before
   all_goals cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
