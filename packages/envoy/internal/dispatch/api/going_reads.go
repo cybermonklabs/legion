@@ -184,7 +184,10 @@ func (s *server) goingRosterTold(ctx context.Context, reader model.Actor, answer
 		result.Sessions = append(result.Sessions, goingRosterRow{agentResponse: agent, Claims: claims[agent.SessionID]})
 	}
 	for _, id := range kept {
-		result.Sessions = append(result.Sessions, goingRosterRow{agentResponse: agentResponse{Session: envoy.Session{SessionID: id, Title: titles[id], State: envoy.StateGone}}, Claims: claims[id]})
+		result.Sessions = append(result.Sessions, goingRosterRow{
+			agentResponse: agentResponse{SessionID: id, Title: titles[id], State: envoy.StateGone},
+			Claims:        claims[id],
+		})
 	}
 	answer.Body, err = json.Marshal(result)
 	if len(answer.Body) > agentwire.CallBodyLimit {
