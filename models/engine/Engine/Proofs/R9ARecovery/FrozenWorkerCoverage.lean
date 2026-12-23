@@ -11,13 +11,13 @@ private theorem frozenSourceFilter {d : NativeDrain.State} {f : TimedFleet.State
     {worker : NativeDrain.CommittedWorker} (fresh : d.workerCuts (issue, generation) = none)
     (member : worker ∈ ((d.freezeWorkers f issue generation).workerCuts (issue, generation)).getD []) :
     worker.decision.key.issue = issue ∧ worker.decision.modeEpoch+1 = generation ∧
-    (∃ row, (NativeDuties.world f).dispatch.issues issue = some row ∧ row.key issue = worker.decision.key) ∧
+    (∃ row, (NativeDrain.world f).dispatch.issues issue = some row ∧ row.key issue = worker.decision.key) ∧
     f.starts worker.decision.work.worker = none ∧ d.workerCancellations worker.decision.work.worker = none := by
   rw [workerCutReadsFrozenList] at member
   split at member
   · rw [fresh] at member
     cases member
-  · simp only [put, ite_eq_left rfl, Option.getD_some] at member
+  · simp only [put] at member
     have matched := (List.mem_filter.mp member).2
     simp only [Bool.and_eq_true, decide_eq_true_eq, and_assoc] at matched
     obtain ⟨scope, epoch, found, unissued, _, absent⟩ := matched
@@ -26,12 +26,13 @@ private theorem frozenSourceFilter {d : NativeDrain.State} {f : TimedFleet.State
     have blankCancel : d.workerCancellations worker.decision.work.worker = none := by
       cases h : d.workerCancellations worker.decision.work.worker <;> simp [h] at absent ⊢
     refine ⟨scope, epoch, ?_, blankStart, blankCancel⟩
-    cases stored : (NativeDuties.world f).dispatch.issues issue with
+    cases stored : (NativeDrain.world f).dispatch.issues issue with
     | none => simp [stored] at found
-    | some row => exact ⟨row, rfl, by simpa [stored] using found⟩
+    | some row => exact ⟨row, rfl, of_decide_eq_true (by simpa only [stored, Option.any_some] using found)⟩
 
 private theorem fenceLeavesStartTable (r : Runner Original) (fence issue : Nat) (target : OpaqueModeDrain.Mode)
-    (label : Outbox.FenceLabel (r.state fence) (r.event fence) issue target) (id : Nat) :
+    (label : r.event fence = .drain (.fence issue target) ∨
+      ((r.state fence).modeIssue = some issue ∧ r.event fence = .mode (.fence target))) (id : Nat) :
     (timed (r.state (fence+1))).starts id = (timed (r.state fence)).starts id := by
   have native {s t : NativeDrain.State} {f g : TimedFleet.State} {p}
       (move : NativeDrain.Step s f p (.fence issue target) t g) : g.starts id = f.starts id := by cases move; rfl
@@ -99,12 +100,13 @@ theorem admittedFenceFrozenWorkersAreCovered (r : Runner Original) (input : Inpu
     cases seen : (r.state m).native.drain.workerCancellations id with
     | none => rfl
     | some record =>
-      obtain ⟨atWrite, earlier, label, writerEpoch, allowed, saved⟩ := workerCancellationHasWrittenSample r boot configured m id record seen
+      obtain ⟨atWrite, earlier, ⟨label, writerEpoch, allowed⟩, saved⟩ :=
+        workerCancellationHasWrittenSample r boot configured m id record seen
       have laterThanFence : fence+1 ≤ atWrite := by
         by_cases old : atWrite < fence
         · have unchanged := R9BSilent.recordedWorkerCancellationPersists r (atWrite+1) id record saved fence (by omega)
           rw [uncancelled] at unchanged
-          cases unchanged
+          exact Option.noConfusion unchanged
         · by_cases exact : atWrite = fence
           · subst atWrite
             rcases fenced.1 with native | ⟨_, attached⟩
@@ -146,7 +148,9 @@ theorem admittedFenceFrozenWorkersAreCovered (r : Runner Original) (input : Inpu
       signed, decided, ?_, ?_, bound, stored, nudge, whenCurrent, distinct, freshId.2, undecided, ?_⟩
     · rw [(stays m inDrain).2]; exact memberNow
     · exact era.trans (stays m inDrain).2.symm
-    · simpa only [scope] using work
+    · change (world (r.state m)).dispatch.work issue d.request = some d.work
+      rw [← scope]
+      exact work
     · simpa only [scope] using receipt
     · exact unusedObligationHasNoNudge r boot configured m successor freshId.2
   exact ⟨m, quietAfter, some successor, offer, keeps m inDrain, quiet⟩
