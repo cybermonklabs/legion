@@ -1,6 +1,6 @@
---- a/packages/daemon/internal/core/lean/entries/step-agentsession.json
-+++ b/packages/daemon/internal/core/lean/entries/step-agentsession.json
-@@ -90,11 +90,6 @@
+--- a/packages/daemon/internal/core/agentsession/lean/entries/step-agentsession.json
++++ b/packages/daemon/internal/core/agentsession/lean/entries/step-agentsession.json
+@@ -86,11 +86,6 @@
        "test": "TestLean_state_get_put"
      },
      {

@@ -15,8 +15,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy"
-	"github.com/sjawhar/legion/daemon/internal/core/leancodec"
-	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
+	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leancodec"
+	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leanlink"
 )
 
 // requireLean stops a comparison where no copy is linked. This file builds only with the tag
@@ -42,30 +42,49 @@ type stepFunc func(agentsession.State, agentsession.Event) (agentsession.State, 
 // each event and effect type of the events both agree on.
 func firstDifference(t testing.TB, step stepFunc, r run, seen map[string]int) (int, string) {
 	t.Helper()
-	h, err := leancopy.AgentSession.Load(agentsession.EncodeState(r.start))
-	if err != nil {
-		t.Fatalf("the copy does not load the start state %+v: %v", r.start, err)
-	}
-	defer h.Close()
-	s := r.start
-	for i, e := range r.events {
-		next, effects := step(s, e)
-		got, err := h.Step(leancopy.EncodeEvent(e))
+	// Keep one trace on the Lean thread instead of handing off every event.
+	// Testing failures must run on the caller, not exit the locked Lean goroutine.
+	at := -1
+	var want, got []byte
+	var err error
+	leanlink.Batch("agent-session comparison", func() {
+		var h *leanlink.Handle
+		h, err = leancopy.AgentSession.Load(agentsession.EncodeState(r.start))
 		if err != nil {
-			t.Fatalf("events[%d] %s: %v", i, leancopy.FormatEvent(e), err)
+			return
 		}
-		if want := leancopy.EncodeStep(next, effects); !bytes.Equal(got, want) {
-			return i, fmt.Sprintf("events[%d] %s: %s", i, leancopy.FormatEvent(e), differ(t, want, got))
-		}
-		if seen != nil {
-			seen[fmt.Sprintf("%T", e)]++
-			for _, effect := range effects {
-				seen[fmt.Sprintf("%T", effect)]++
+		defer h.Close()
+		s := r.start
+		for i, e := range r.events {
+			next, effects := step(s, e)
+			got, err = h.Step(leancopy.EncodeEvent(e))
+			if err != nil {
+				at = i
+				return
 			}
+			if want = leancopy.EncodeStep(next, effects); !bytes.Equal(got, want) {
+				at = i
+				return
+			}
+			if seen != nil {
+				seen[fmt.Sprintf("%T", e)]++
+				for _, effect := range effects {
+					seen[fmt.Sprintf("%T", effect)]++
+				}
+			}
+			s = next
 		}
-		s = next
+	})
+	if at == -1 {
+		if err != nil {
+			t.Fatalf("the copy does not load the start state %+v: %v", r.start, err)
+		}
+		return -1, ""
 	}
-	return -1, ""
+	if err != nil {
+		t.Fatalf("events[%d] %s: %v", at, leancopy.FormatEvent(r.events[at]), err)
+	}
+	return at, fmt.Sprintf("events[%d] %s: %s", at, leancopy.FormatEvent(r.events[at]), differ(t, want, got))
 }
 
 func differ(t testing.TB, goBytes, leanBytes []byte) string {

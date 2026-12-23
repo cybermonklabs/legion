@@ -13,8 +13,8 @@ import (
 
 // The copy's files and its entry, from this package's directory.
 var (
-	copyDir   = filepath.Join("..", "..", "lean", "Cores", "AgentSession")
-	entryFile = filepath.Join("..", "..", "lean", "entries", "step-agentsession.json")
+	copyDir   = filepath.Join("..", "lean", "Cores", "AgentSession")
+	entryFile = filepath.Join("..", "lean", "entries", "step-agentsession.json")
 )
 
 func TestRegistryListsEveryTheorem(t *testing.T) {

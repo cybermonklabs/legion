@@ -5,10 +5,10 @@ package leancopy_test
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
+	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leanlink"
 )
 
-var proofs = leanlink.NewTheorems("../../lean", "Cores.AgentSession.Proofs",
+var proofs = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs",
 	"AgentSession.noSecondRun", "AgentSession.noEffectAfterLeaseLost", "AgentSession.checkpointKeepsPairs",
 	"AgentSession.cancelKillsRunning", "AgentSession.ackAfterCommit", "AgentSession.noStaleWrite",
 	"AgentSession.endsTurnAfterAllResults", "AgentSession.limitKillsRunning", "AgentSession.noLostInput")
@@ -29,7 +29,7 @@ func TestLean_endsTurnAfterAllResults(t *testing.T) {
 func TestLean_limitKillsRunning(t *testing.T) { proofs.Check(t, "AgentSession.limitKillsRunning") }
 func TestLean_noLostInput(t *testing.T)       { proofs.Check(t, "AgentSession.noLostInput") }
 
-var wire = leanlink.NewTheorems("../../lean", "Cores.AgentSession.Wire",
+var wire = leanlink.NewTheorems("../lean", "Cores.AgentSession.Wire",
 	"AgentSession.state_get_put", "AgentSession.event_get_put", "AgentSession.effect_get_put")
 
 func TestLean_state_get_put(t *testing.T)  { wire.Check(t, "AgentSession.state_get_put") }
@@ -40,7 +40,7 @@ func TestLean_effect_get_put(t *testing.T) { wire.Check(t, "AgentSession.effect_
 // properties by a concrete run, and the control that the copy answers otherwise at the same point.
 func fault(module, broken string) *leanlink.Theorems {
 	prefix := "AgentSession.Faults." + module + "."
-	return leanlink.NewTheorems("../../lean", "Cores.AgentSession.Faults."+module, prefix+broken, prefix+"valid")
+	return leanlink.NewTheorems("../lean", "Cores.AgentSession.Faults."+module, prefix+broken, prefix+"valid")
 }
 
 var (

@@ -1,6 +1,6 @@
---- a/packages/daemon/internal/core/lean/entries/step-agentsession.json
-+++ b/packages/daemon/internal/core/lean/entries/step-agentsession.json
-@@ -45,11 +45,6 @@
+--- a/packages/daemon/internal/core/agentsession/lean/entries/step-agentsession.json
++++ b/packages/daemon/internal/core/agentsession/lean/entries/step-agentsession.json
+@@ -41,11 +41,6 @@
        "test": "TestLean_noSecondRun"
      },
      {

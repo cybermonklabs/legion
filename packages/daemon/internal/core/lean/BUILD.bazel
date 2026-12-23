@@ -3,9 +3,8 @@ load("//bazel/sh:defs.bzl", "harness_test")
 load(":cores.bzl", "lean_cores")
 
 # The Lean copies of the daemon's pure cores (README.md). all_files, context_files and go_files
-# (bazel/go/defs.bzl): all_files holds every file of the package but Lake's local build output,
-# which a checkout may hold: a test reads only the builds its lean_module targets make.
-all_files(exclude = [".lake/**"])
+# (bazel/go/defs.bzl): all_files holds every file of the package.
+all_files()
 
 # What a Go package that links Lean takes as cdeps (internal/core/leanlink and each core's
 # leancopy): the archive and the Lean runtime of the entry whose binaries cores.bzl's lean_go_tests
@@ -17,11 +16,6 @@ label_flag(
 )
 
 cc_library(name = "no_link")
-
-exports_files(
-    ["entries/step-agentsession.json"],
-    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
-)
 
 # What leancores reads to write modules.bzl: the Lean files and the entries, and the file, which
 # leancores_test holds to what leancores writes.
@@ -51,7 +45,6 @@ lean_cores(
             "//packages/daemon/internal/core/leancopy:leancopy_test",
             "//packages/daemon/internal/core/leanlink:leanlink_test",
         ],
-        "step-agentsession": ["//packages/daemon/internal/core/agentsession/leancopy:leancopy_test"],
         "step-daemon": [
             "//packages/daemon/internal/core/daemon:daemon_test",
             "//packages/daemon/internal/core/daemon/leancopy:leancopy_test",
@@ -64,7 +57,6 @@ lean_cores(
         "close-wait": "medium",
         "harness": "small",
         "models": "small",
-        "step-agentsession": "medium",
         "step-daemon": "medium",
         "step-workflow": "small",
     },

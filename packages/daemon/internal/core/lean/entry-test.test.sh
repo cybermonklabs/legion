@@ -58,10 +58,6 @@ case ${FUZZ_STUB:-clean} in
         echo "    --- FAIL: FuzzStub (0.00s)"
         echo "        stub_test.go:9: seed 77 (steps): events[0]: Generation is 2 in Go and 1 in the copy"
         exit 1 ;;
-  byte-fail) echo "--- FAIL: FuzzStub (0.00s)"
-             echo "    failure while testing seed corpus entry: FuzzStub/seed#0"
-             printf '%s\n' '        stub_test.go:9: leancopy fuzz input: []byte("\x00\n\"x")'
-             exit 1 ;;
   kept) echo "fuzz: elapsed: 1s, execs: 9 (9/sec), new interesting: 0 (total: 8)"
         echo "--- FAIL: FuzzStub (1.00s)"
         echo "    fuzzing process hung or terminated unexpectedly: exit status 2"
@@ -100,13 +96,6 @@ case ${BINARY_STUB:-seeds} in
     echo "    stub_test.go:4: leancopy seeds: first=$LEANCOPY_SEED count=$count"
     ;;
   silent) echo "PASS" ;;
-  wrong-base)
-    if [ "${LEANCOMPARE_PLANT:-}" = 1 ]; then
-      echo "$LEANCOPY_SEED" >> "$LEANCOPY_FAILURES"
-      exit 1
-    fi
-    echo "    stub_test.go:4: leancopy seeds: first=101 count=5"
-    ;;
 esac
 EOF
 # go tool test2json, which entry-test.sh runs over each binary's output: here it passes it on.
@@ -198,10 +187,6 @@ run seeded-clean seeded LEANCOPY_SEED=100
 exits seeded-clean zero
 line_is seeded-clean ' target=step_stub_seeded_compare seeds=5 differences=0 first_seed=100 last_seed=104 '
 
-run seeded-uint64 seeded LEANCOPY_SEED=18446744073709551614 LEANCOPY_COUNT=2
-exits seeded-uint64 zero
-line_is seeded-uint64 ' seeds=2 differences=0 first_seed=18446744073709551614 last_seed=18446744073709551615 '
-
 run seeded-none seeded LEANCOPY_SEED=100 LEANCOPY_COUNT=0
 exits seeded-none nonzero
 line_is seeded-none ' seeds=0 differences=0 '
@@ -238,15 +223,6 @@ else
   ls -R "$work/run-fuzz-fail/outputs" >&2 || true
 fi
 
-run fuzz-byte-fail fuzz FUZZ_STUB=byte-fail
-exits fuzz-byte-fail nonzero
-line_is fuzz-byte-fail ' seeds=0 differences=1 first_seed=none last_seed=none '
-if [ "$(cat "$work/run-fuzz-byte-fail/outputs/FuzzStub/seed-bytes" 2> /dev/null)" = $'go test fuzz v1\n[]byte("\\x00\\n\\"x")' ]; then
-  pass "a failing byte input added by the Go test is kept as a replayable corpus file"
-else
-  fail "the failing byte input was lost or changed"
-fi
-
 run fuzz-kept fuzz FUZZ_STUB=kept
 exits fuzz-kept nonzero
 line_is fuzz-kept ' seeds=9 differences=1 first_seed=none last_seed=none '
@@ -271,10 +247,6 @@ fixed=(LEANCOMPARE_TARGET= TEST_TARGET=//packages/daemon/internal/core/lean:step
 run fixed-clean 'fixed-seed 100 5 ^TestStub$' "${fixed[@]}"
 exits fixed-clean zero
 line_is fixed-clean ' target=step_stub_fixed_seed_test seeds=5 differences=0 first_seed=100 last_seed=104 '
-
-run fixed-wrong-base 'fixed-seed 100 5 ^TestStub$' "${fixed[@]}" BINARY_STUB=wrong-base
-exits fixed-wrong-base nonzero
-line_is fixed-wrong-base ' seeds=5 differences=0 first_seed=101 last_seed=105 '
 
 run fixed-blind 'fixed-seed 100 5 ^TestStub$' "${fixed[@]}" BINARY_STUB=noplant
 exits fixed-blind nonzero

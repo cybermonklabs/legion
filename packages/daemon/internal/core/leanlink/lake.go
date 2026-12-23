@@ -4,10 +4,7 @@ package leanlink
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -31,9 +28,10 @@ var standardAxioms = []string{"propext", "Classical.choice", "Quot.sound"}
 var axiomsLine = regexp.MustCompile(`(?m)^'(.+?)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)`)
 
 // Theorems are the theorems of one Lean module of a copy, each with a Go test TestLean_<theorem>
-// that Check runs. The first Check builds the module, unless Built holds, and prints the axioms
-// of all its theorems under that Check's bound. Made with NewTheorems, every Theorems of the
-// same project in the test binary shares one build and one Lean process instead.
+// that Check runs. The first Check builds the module with lake build and prints the axioms of every
+// theorem in one Lean process, under that Check's bound; each Check then reads its own. Made with
+// NewTheorems, every Theorems of the same project in the test binary shares one lake build and one
+// Lean process instead.
 type Theorems struct {
 	// Project is the Lake project's directory, relative to the test's package directory.
 	Project string
@@ -73,95 +71,21 @@ func NewTheorems(project, module string, names ...string) *Theorems {
 	return th
 }
 
-// leanSpan covers the first Check's build and axioms query. A native run can build several
-// modules from source; a run with prebuilt modules only needs the Lean query.
+// leanSpan is the span of the first Check's bound, which the lake build and the Lean process that
+// prints the axioms run under: a run outside Bazel builds every module the batch names from source,
+// which takes minutes. Under Bazel the modules are built already, and the run takes seconds.
 const leanSpan = testwait.Span(30 * time.Minute)
 
-// Built says that the Lake project at dir has its modules built and checked already:
-// LEGION_LEAN_BUILT names that project's directory. entry-test.sh sets it to the daemon cores'
-// project in its copy, as each module's lean_module action (internal/core/lean/cores.bzl) built it
-// with lake build, which fails on a proof that does not hold and on a `#guard_msgs in #print
-// axioms` line that prints another axiom; any other project, such as a test's own, is built as
-// before. Lake's start alone reads the thousands of files of its own library: on a loaded runner a
-// lake build that found every module built took about a minute, and `lake env` about two more.
-func Built(dir string) bool {
-	named := os.Getenv("LEGION_LEAN_BUILT")
-	if named == "" {
-		return false
-	}
-	a, errA := filepath.EvalSymlinks(named)
-	b, errB := filepath.EvalSymlinks(dir)
-	return errA == nil && errB == nil && a == b
-}
-
-// unbuilt is the first module, among modules and every module of the project they import, whose
-// .olean the project at dir does not hold, and "" when it holds them all. A module with no source
-// in the project is the toolchain's (Init, Std, Lean), which Lean finds by itself.
-func unbuilt(dir string, modules []string) (string, error) {
-	seen := map[string]bool{}
-	queue := slices.Clone(modules)
-	for len(queue) > 0 {
-		module := queue[0]
-		queue = queue[1:]
-		if seen[module] {
-			continue
-		}
-		seen[module] = true
-		path := filepath.FromSlash(strings.ReplaceAll(module, ".", "/"))
-		src, err := os.ReadFile(filepath.Join(dir, path+".lean"))
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return "", err
-		}
-		if _, err := os.Stat(filepath.Join(dir, ".lake", "build", "lib", "lean", path+".olean")); err != nil {
-			return module, nil
-		}
-		queue = append(queue, headerImports(string(src))...)
-	}
-	return "", nil
-}
-
-// headerImports are the modules a source's header imports: its `import` lines before the first
-// line that is no import, blank line or line comment.
-func headerImports(src string) []string {
-	var imports []string
-	for _, line := range strings.Split(src, "\n") {
-		line = strings.TrimSpace(line)
-		switch {
-		case line == "" || strings.HasPrefix(line, "--"):
-		case strings.HasPrefix(line, "import "):
-			imports = append(imports, strings.Fields(strings.TrimPrefix(line, "import "))...)
-		default:
-			return imports
-		}
-	}
-	return imports
-}
-
-// printAxioms builds modules with lake build in the Lake project at project, unless Built holds
-// and the project holds the build of each module the print imports, and prints the axioms of names
-// in one Lean process that imports them all. A missing build is built, never read as missing.
-// Lean reads the project's builds from its LEAN_PATH, so the print starts no Lake.
+// printAxioms builds modules with lake build in the Lake project at project, and prints the axioms of
+// names in one Lean process that imports them all, each under ctx.
 func printAxioms(ctx context.Context, project string, modules, names []string) printed {
 	dir, err := filepath.Abs(project)
 	if err != nil {
 		return printed{err: err}
 	}
-	build := !Built(dir)
-	if !build {
-		missing, err := unbuilt(dir, modules)
-		if err != nil {
-			return printed{err: err}
-		}
-		build = missing != ""
-	}
-	if build {
-		cmd := leanCommand(ctx, dir, "lake", append([]string{"build"}, modules...)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return printed{err: fmt.Errorf("lake build %s: %w\n%s", strings.Join(modules, " "), err, out)}
-		}
+	build := lake(ctx, dir, append([]string{"build"}, modules...)...)
+	if out, err := build.CombinedOutput(); err != nil {
+		return printed{err: fmt.Errorf("lake build %s: %w\n%s", strings.Join(modules, " "), err, out)}
 	}
 	var src strings.Builder
 	for _, module := range modules {
@@ -170,8 +94,7 @@ func printAxioms(ctx context.Context, project string, modules, names []string) p
 	for _, name := range names {
 		fmt.Fprintf(&src, "#print axioms %s\n", name)
 	}
-	print := leanCommand(ctx, dir, "lean", "--stdin")
-	print.Env = append(os.Environ(), "LEAN_PATH="+filepath.Join(dir, ".lake", "build", "lib", "lean"))
+	print := lake(ctx, dir, "env", "lean", "--stdin")
 	print.Stdin = strings.NewReader(src.String())
 	out, err := print.CombinedOutput()
 	if err != nil {
@@ -190,10 +113,12 @@ func printAxioms(ctx context.Context, project string, modules, names []string) p
 	return found
 }
 
-// leanCommand runs Lake or Lean in its own process group under ctx. On cancellation it kills
-// the group and limits the wait for any remaining output to one second.
-func leanCommand(ctx context.Context, dir, name string, args ...string) *exec.Cmd {
-	command := exec.CommandContext(ctx, name, args...)
+// lake is the lake command args in the Lake project at dir, under ctx. It leads a process group of
+// its own, and when ctx ends the whole group is killed, so no lean process lake started outlives
+// it; one that still holds the output then is cut off a second later (WaitDelay), so the wait ends
+// too.
+func lake(ctx context.Context, dir string, args ...string) *exec.Cmd {
+	command := exec.CommandContext(ctx, "lake", args...)
 	command.Dir = dir
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }

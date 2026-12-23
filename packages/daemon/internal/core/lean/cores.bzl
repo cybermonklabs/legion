@@ -24,16 +24,14 @@ module and what each entry builds; no BUILD line names a module. lean_cores decl
     archive; anywhere else :link is the empty :no_link, and a build without the tag reads no Lean;
   - `<id>_test` (entry-test.sh entry): the binaries' run, with lean and lake first on PATH, in a
     writable copy of their runfiles beside a copy of the project that holds the source and the
-    build of each of the entry's modules and nothing else. LEGION_LEAN_BUILT names that project to
-    the binaries so their TestLean_ tests can print every theorem's axioms from the prebuilt
-    modules in one Lean process. leancores refuses an entry whose lean.modules do not reach a
-    module named by a theorem or fault. The test requires every named test and checked-in fuzz
-    input to pass, checks the binaries' packages against go.packages, and enforces the entry's
-    deadline. It generates no fuzz inputs;
-  - `<id>_fixed_seed_test`: extra fixed seeds, the checked-in fuzz corpus, and a control that
-    must report a planted difference;
+    build of each of the entry's modules and nothing else, where each TestLean_ test's own
+    `lake build` finds every module it names built, so no test builds Lean (leancores refuses an
+    entry whose theorem or fault names a module its lean.modules does not reach);
+    every test the entry names and its checked-in fuzz corpus held to a pass, the binaries'
+    packages to the entry's go.packages, and the run to the entry's limit, its deadline;
+  - `<id>_fixed_seed_test`: extra fixed seeds and a control that must report a planted difference;
   - `<id>_seeded_compare` and `<id>_fuzz_compare`: explicit run targets for fresh inputs, with a
-    result line and saved failures (README.md). CI does not schedule these commands.
+    result line and saved failures (README.md).
 - `harness_archive`, `harness_link`, `harness_go_tests` and `harness_test`, the same for the harness
   every copy links (entries/harness/harness.json).
 - `models_test`: every model entry's modules (entries/models/<id>.json) built, and no model entry
@@ -81,11 +79,15 @@ _FUZZ_TIMEOUT = 2100
 # included, took 65 s on such a pod, so 10000 more seeds stay well inside the deadline even at
 # step-daemon's 4.1 times there.
 #
-# The entry and fixed-seed tests replay both <fuzz package>/testdata/fuzz/<fuzz target>/ and
-# replay/<entry-id>/, with distinct filenames.
+# A run target's finding becomes a fixed seed by a pull request: a failing seed <n> (the run's
+# `difference at seed <n>` lines, failures.txt, or a fuzz run's kept input, which holds the seed)
+# goes in the file <fuzz package>/testdata/fuzz/<fuzz target>/seed-<n> (the entry's go.fuzz),
+# holding the two lines `go test fuzz v1` and `uint64(<n>)`. The fuzz target compares that seed as
+# the fresh-seed comparison does, and a Go test binary runs its fuzz targets' corpus whenever it runs
+# without -test.fuzz, so the fixed-seed test and the entry test run it from then on. Where the package
+# has no testdata directory yet, `bazel run //:gazelle` adds it to its go_test's data.
 _FIXED_SEEDS = {
     "close-wait": struct(base = 26532, count = 10000, test = "^TestCloseWaitAgreesWithLean$/^generated$"),
-    "step-agentsession": struct(base = 9756, count = 600, test = "^TestStepAgreesWithLean$"),
     "step-daemon": struct(base = 6580, count = 900, test = "^TestWorkflowStepAgreesWithLean$"),
     "step-workflow": struct(base = 7556, count = 12000, test = "^TestStepAgreesWithLean$/^seeds$"),
 }

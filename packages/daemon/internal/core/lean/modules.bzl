@@ -220,66 +220,6 @@ MODULES = {
         "Cores.Workflow.C5Starts",
         "Cores.Workflow.SettlePasses",
     ],
-    "Cores.AgentSession.Faults.AcceptIgnoresExpiry": [
-        "Cores.AgentSession.Props",
-    ],
-    "Cores.AgentSession.Faults.AckNextSeq": [
-        "Cores.AgentSession.Props",
-    ],
-    "Cores.AgentSession.Faults.CancelAppliedNeedsCancel": [
-        "Cores.AgentSession.Props",
-    ],
-    "Cores.AgentSession.Faults.CancelKillsNothing": [
-        "Cores.AgentSession.Props",
-    ],
-    "Cores.AgentSession.Faults.CompactFailedEndsAtOnce": [
-        "Cores.AgentSession.Props",
-    ],
-    "Cores.AgentSession.Faults.CompactSplits": [
-        "Cores.AgentSession.Props",
-    ],
-    "Cores.AgentSession.Faults.EndsTurnEarly": [
-        "Cores.AgentSession.Props",
-    ],
-    "Cores.AgentSession.Faults.EndsTurnIgnored": [
-        "Cores.AgentSession.Props",
-    ],
-    "Cores.AgentSession.Faults.LimitKillsNothing": [
-        "Cores.AgentSession.Props",
-    ],
-    "Cores.AgentSession.Faults.ListsUnseenInput": [
-        "Cores.AgentSession.Props",
-    ],
-    "Cores.AgentSession.Faults.ModelCallAfterEnd": [
-        "Cores.AgentSession.Faults.EndsTurnEarly",
-    ],
-    "Cores.AgentSession.Faults.NoLeaseCheck": [
-        "Cores.AgentSession.Props",
-    ],
-    "Cores.AgentSession.Faults.OpenedAtPlanned": [
-        "Cores.AgentSession.Props",
-    ],
-    "Cores.AgentSession.Faults.RunInDoubt": [
-        "Cores.AgentSession.Props",
-    ],
-    "Cores.AgentSession.Link": [
-        "Cores.AgentSession.Step",
-        "Cores.AgentSession.Wire",
-    ],
-    "Cores.AgentSession.Proofs": [
-        "Cores.AgentSession.Props",
-    ],
-    "Cores.AgentSession.Props": [
-        "Cores.AgentSession.Step",
-    ],
-    "Cores.AgentSession.Step": [
-        "Cores.AgentSession.Types",
-    ],
-    "Cores.AgentSession.Types": [],
-    "Cores.AgentSession.Wire": [
-        "Cores.AgentSession.Types",
-        "Cores.Codec",
-    ],
     "Cores.Close": [
         "Cores.Close.Codec",
         "Cores.Close.Doors",
@@ -2095,28 +2035,6 @@ ENTRIES = {
             "Cores.Close.Rules",
             "Cores.Close.RulesGuarantee",
             "Cores.Close.Unmerged",
-        ],
-    },
-    "step-agentsession": {
-        "archive": "Cores.AgentSession.Link",
-        "fuzz_package": "packages/daemon/internal/core/agentsession/leancopy",
-        "modules": [
-            "Cores.AgentSession.Faults.AcceptIgnoresExpiry",
-            "Cores.AgentSession.Faults.AckNextSeq",
-            "Cores.AgentSession.Faults.CancelAppliedNeedsCancel",
-            "Cores.AgentSession.Faults.CancelKillsNothing",
-            "Cores.AgentSession.Faults.CompactFailedEndsAtOnce",
-            "Cores.AgentSession.Faults.CompactSplits",
-            "Cores.AgentSession.Faults.EndsTurnEarly",
-            "Cores.AgentSession.Faults.EndsTurnIgnored",
-            "Cores.AgentSession.Faults.LimitKillsNothing",
-            "Cores.AgentSession.Faults.ListsUnseenInput",
-            "Cores.AgentSession.Faults.ModelCallAfterEnd",
-            "Cores.AgentSession.Faults.NoLeaseCheck",
-            "Cores.AgentSession.Faults.OpenedAtPlanned",
-            "Cores.AgentSession.Faults.RunInDoubt",
-            "Cores.AgentSession.Proofs",
-            "Cores.AgentSession.Wire",
         ],
     },
     "step-daemon": {

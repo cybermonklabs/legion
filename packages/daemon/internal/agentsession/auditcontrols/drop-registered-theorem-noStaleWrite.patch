@@ -1,6 +1,6 @@
---- a/packages/daemon/internal/core/lean/entries/step-agentsession.json
-+++ b/packages/daemon/internal/core/lean/entries/step-agentsession.json
-@@ -65,11 +65,6 @@
+--- a/packages/daemon/internal/core/agentsession/lean/entries/step-agentsession.json
++++ b/packages/daemon/internal/core/agentsession/lean/entries/step-agentsession.json
+@@ -61,11 +61,6 @@
        "test": "TestLean_ackAfterCommit"
      },
      {

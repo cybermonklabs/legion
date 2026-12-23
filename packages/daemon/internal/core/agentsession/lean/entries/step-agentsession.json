@@ -2,13 +2,9 @@
   "id": "step-agentsession",
   "protocol": "the agent-session core's step: the next state and effects of a harness session after each log event or driver event, and the gateway's ack and the log's fenced-write rule (internal/core/agentsession)",
   "owner": "INFRA-9156",
-  "limit": "5m",
+  "limit": "60s",
   "code": [
-    "packages/daemon/internal/core/agentsession/",
-    "packages/daemon/internal/core/lean/Cores/AgentSession/",
-    "packages/daemon/internal/core/lean/Cores/Codec.lean",
-    "packages/daemon/internal/core/leancodec/",
-    "packages/daemon/internal/core/leanlink/"
+    "packages/daemon/internal/core/agentsession/"
   ],
   "lean": {
     "modules": [
@@ -32,7 +28,7 @@
     "archive": "Cores.AgentSession.Link"
   },
   "go": {
-    "packages": ["./internal/core/agentsession/leancopy/..."],
+    "packages": ["./internal/core/agentsession/leancopy"],
     "fuzz": {
       "package": "./internal/core/agentsession/leancopy",
       "target": "FuzzStepAgreesWithLean"
