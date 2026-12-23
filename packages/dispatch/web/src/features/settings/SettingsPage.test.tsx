@@ -20,8 +20,9 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-function renderPage() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderPage(
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+) {
   return render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -34,8 +35,21 @@ function renderPage() {
 /** Every query `SettingsPage` and its child sections issue besides the credential pending and
  *  grants reads each test sets, resolved with empty fixtures so the page settles past its own
  *  loading states. */
-function stubUnrelatedQueries() {
+function stubUnrelatedQueries(admin = false) {
   return {
+    getMe: spyOn(api, "getMe").mockResolvedValue({
+      admin,
+      kind: "user",
+      person: "alice",
+      member_kind: "full",
+      scopes: [],
+      cut: null,
+      project: null,
+      project_scope: null,
+      service: null,
+      session: null,
+      sign_in_required: false,
+    }),
     getCredentialCapabilities: spyOn(api, "getCredentialCapabilities").mockResolvedValue({
       dispatch_sign_in: false,
       machine_code_page: false,
@@ -55,6 +69,32 @@ function stubUnrelatedQueries() {
   };
 }
 
+test("Settings requests members only for an administrator", async () => {
+  const unrelated = stubUnrelatedQueries();
+  const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  let memberReads = 0;
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  answerRequests(
+    http.get("/api/v2/members", () => {
+      memberReads += 1;
+      return Response.json(
+        { code: "ADMIN_REQUIRED", error: "Administrator required" },
+        { status: 403 }
+      );
+    })
+  );
+  try {
+    renderPage(queryClient);
+    await waitFor(() => expect(queryClient.getQueryData(["me"])).toBeDefined());
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(memberReads).toBe(0);
+  } finally {
+    cleanup();
+    credentials.mockRestore();
+    for (const spy of Object.values(unrelated)) spy.mockRestore();
+  }
+});
+
 test.each([
   { start: "full", target: "restricted", refused: true },
   { start: "restricted", target: "full", refused: false },
@@ -62,7 +102,7 @@ test.each([
   "an administrator changes a member from $start to $target",
   async ({ start, target, refused }) => {
     const user = userEvent.setup();
-    const unrelated = stubUnrelatedQueries();
+    const unrelated = stubUnrelatedQueries(true);
     const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
     const email = "member@example.com";
     let member = { email, member_kind: start };
@@ -109,7 +149,7 @@ test.each([
 
 test("the Members pager keeps focus while loading an unread page", async () => {
   const user = userEvent.setup();
-  const unrelated = stubUnrelatedQueries();
+  const unrelated = stubUnrelatedQueries(true);
   const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
   const nextPage = Promise.withResolvers<void>();
   answerRequests(

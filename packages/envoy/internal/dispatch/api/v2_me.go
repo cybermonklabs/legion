@@ -134,6 +134,8 @@ type meV2 struct {
 	// signs in on its machine (403 SIGN_IN_REQUIRED), the decision writeNeedsASignedInPerson acts
 	// on (signInRequired), as GET /api/v1/whoami answers it; false for a person at a browser.
 	SignInRequired bool `json:"sign_in_required"`
+	// Admin is adminReaches(r, viewer, ""), the members route's own permission check.
+	Admin bool `json:"admin"`
 }
 
 // getMeV2 answers GET /api/v2/me: who GET /api/v1/whoami tells the caller it is, in one shape. The
@@ -150,7 +152,7 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	me := meV2{Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: whoamiScopes(actor.Credential),
-		MemberKind: memberKindOf(viewer, resolved)}
+		MemberKind: memberKindOf(viewer, resolved), Admin: s.adminReaches(r, viewer, "")}
 	switch {
 	case human:
 		me.Kind, me.Person, me.Project, me.Service = "user", new(actor.ID), nil, nil

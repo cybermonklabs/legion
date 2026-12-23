@@ -69,6 +69,10 @@ const getRoutes: readonly (readonly string[])[] = Object.entries(
 )
   .filter(([, item]) => plainObject(item)?.get !== undefined)
   .map(([route]) => route.split("/"));
+
+// The shared shot inventory and its Go test exercise this exact v2 read.
+const meRoute = "/api/v2/me";
+
 if (getRoutes.length === 0) {
   throw new Error(
     `${OPENAPI_FILE.pathname} names no GET route: every read would be one of no route`
@@ -83,6 +87,7 @@ const isWildcard = (segment: string): boolean => segment.startsWith("{") && segm
  *  ServeMux gives the route table, where `/api/v1/asks/open` serves that path and
  *  `/api/v1/asks/{id}` every other. */
 export function routeOf(path: string): string | undefined {
+  if (path === meRoute) return meRoute;
   const segments = path.split("/");
   let best: readonly string[] | undefined;
   for (const route of getRoutes) {

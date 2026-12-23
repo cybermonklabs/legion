@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useRef, useState } from "react";
-import { ApiError, api, apiErrorMessage, isNotOfferedYet } from "../../api/client";
-import { membersQuery, meQuery, projectAccessQuery } from "../../api/queries";
+import { ApiError, api, apiErrorMessage } from "../../api/client";
+import { meQuery, projectAccessQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { ProjectAccess } from "../../api/types";
 import { focusNoScroll } from "../../components/focus-place";
@@ -85,17 +85,7 @@ export function ProjectAccessPanel({
   const me = useQuery({ ...meQuery(), enabled: access.isSuccess });
   const full = me.isSuccess && me.data.kind === "user" && me.data.member_kind === "full";
   const owner = full && access.isSuccess && me.data.person === access.data.owner;
-  const admin = useQuery({
-    ...membersQuery(1),
-    enabled: full && access.isSuccess && !owner,
-  });
-  const canEdit = owner || (full && admin.isSuccess);
-  const permission = me.isError ? me : admin;
-  const permissionFailed =
-    me.isError ||
-    (admin.isError &&
-      !isNotOfferedYet(admin.error) &&
-      !(admin.error instanceof ApiError && admin.error.status === 403));
+  const canEdit = owner || (full && me.data.admin === true);
   const accessHeading = useRef<HTMLHeadingElement>(null);
   const transferSection = useRef<HTMLElement>(null);
   const peopleHeading = useRef<HTMLHeadingElement>(null);
@@ -228,11 +218,11 @@ export function ProjectAccessPanel({
           <span>Visibility: {isPrivate ? "Private" : "Public"}</span>
         </div>
       </section>
-      {permissionFailed ? (
+      {me.isError ? (
         <QueryError
           message="Could not check project access permissions."
-          onRetry={() => void permission.refetch()}
-          retrying={permission.isFetching}
+          onRetry={() => void me.refetch()}
+          retrying={me.isFetching}
         />
       ) : null}
       {refusal === null ? null : (

@@ -89,6 +89,7 @@ const shellHandlers: RequestHandler[] = [
       person: "alice",
       scopes: ["person", "approve", "p0", "issue-create"],
       member_kind: "full",
+      admin: false,
       cut: null,
       project: null,
       project_scope: null,
