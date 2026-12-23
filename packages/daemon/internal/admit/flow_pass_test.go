@@ -1,0 +1,148 @@
+package admit
+
+import (
+	"context"
+	"math/big"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+)
+
+// flowFactCommitsStart applies a fact without driving owed passes. It then reads durable state,
+// before a controller tick or any other fact can start the waiter.
+func flowFactCommitsStart(t *testing.T, db *pgxpool.Pool, a *Admission, fact intake.Fact, waiter string) {
+	t.Helper()
+	seedFixtureRank(t, db, a)
+	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(db), "flow-proof", "opportunity", fact,
+		Handlers(record.NewStore(), acmeProject, a.engine, a)...)
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("apply %T: got %v with %v, want a committed fact", fact, result.Refusal, err)
+	}
+	if got := flowStarts(t, db, waiter); len(got) != 1 {
+		t.Fatalf("admission in %T's transaction: got starts %v, want [%s] before any other fact", fact, got, waiter)
+	}
+}
+
+func TestFlowPassAtRunEnd(t *testing.T) {
+	t.Parallel()
+	for _, ceiling := range []bool{false, true} {
+		name, cap, target := "flow limit alone", 3, int64(24)
+		if ceiling {
+			name, cap, target = "ceiling alone", 1, 48
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			db := migratedPool(t)
+			a := ruledAdmission(t, cap, record.MainRule, silent())
+			const holder, waiter = "ACME-199", "ACME-200"
+			seedSlottedInPhase(t, db, acmeProject, holder, "A", phase.Implementing, nil)
+			seedMirrorIn(t, db, acmeProject, holder, "in_progress")
+			if _, err := db.Exec(t.Context(), `insert into flow_runs(project,issue,began_at,began_by,delivered_at,delivery_repo,delivery_pr_repo,delivery_pr_number)
+				values ($1,$2,$3,'admission',$3,$4,$4,99)`, acmeProject, holder, fixedNow.Add(-time.Hour), flowRepoA); err != nil {
+				t.Fatal(err)
+			}
+			flowQueue(t, db, acmeProject, waiter, flowRepoA, "B")
+			flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(target, 1)}, nil)
+			flowPass(t, db, a, "waiting")
+			if got := flowStarts(t, db, waiter); len(got) != 0 {
+				t.Fatalf("%s before the run ends: got starts %v, want none", name, got)
+			}
+			flowFactCommitsStart(t, db, a, intake.DispatchIssue{Key: holder, ResolvedRepo: flowRepoA, Seq: 2, Type: "issue.updated",
+				Status: "backlog", Title: holder, Rank: "A", HandedOver: handed}, waiter)
+		})
+	}
+}
+
+func TestFlowPassAtDelivery(t *testing.T) {
+	t.Parallel()
+	for _, ceiling := range []bool{false, true} {
+		name, cap, target := "flow limit alone", 3, int64(48)
+		if ceiling {
+			name, cap, target = "ceiling alone", 1, 72
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			db := migratedPool(t)
+			a := ruledAdmission(t, cap, record.MainRule, silent())
+			const worker, waiter, slot = "ACME-198", "ACME-200", "ACME-199"
+			acmeRoot(t, db, worker, phase.Merging, "in_progress", "A", nil, nil)
+			at := fixedNow.Add(-time.Hour)
+			inTx(t, db, func(tx pgx.Tx) {
+				ctx := testpg.Held(t, context.Background())
+				records := record.NewStore()
+				if err := records.MarkRunStarted(ctx, tx, worker, 1, worker, at, false); err != nil {
+					t.Fatal(err)
+				}
+				if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: worker, Repo: flowRepoA,
+					Number: 98, Branch: claim.IssueBranch(worker), Base: "main", HeadSHA: "head", State: record.PullRequestOpen}); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if _, err := db.Exec(t.Context(), `insert into flow_runs(project,issue,began_at,began_by)
+				values ($1,$2,$3,'admission')`, acmeProject, worker, at); err != nil {
+				t.Fatal(err)
+			}
+			if ceiling {
+				seedSlottedForProject(t, db, acmeProject, slot, "A")
+				if _, err := db.Exec(t.Context(), `insert into flow_runs(project,issue,began_at,began_by,ended_at,ended_by,delivered_at,delivery_repo,delivery_pr_repo,delivery_pr_number)
+					values ($1,'ACME-197',$2,'admission',$2,'done',$2,$3,$3,97)`, acmeProject, at, flowRepoA); err != nil {
+					t.Fatal(err)
+				}
+			}
+			flowQueue(t, db, acmeProject, waiter, flowRepoA, "B")
+			flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(target, 1)}, nil)
+			flowPass(t, db, a, "waiting")
+			if got := flowStarts(t, db, waiter); len(got) != 0 {
+				t.Fatalf("%s before delivery: got starts %v, want none", name, got)
+			}
+			if ceiling {
+				if _, err := db.Exec(t.Context(), `delete from slots where issue=$1`, slot); err != nil {
+					t.Fatal(err)
+				}
+			}
+			flowFactCommitsStart(t, db, a, intake.PullRequestMerged{Repo: flowRepoA, Number: 98, HeadSHA: "head",
+				Base: "main", MergeSHA: "merge", MergedAt: fixedNow.Add(-time.Minute)}, waiter)
+			var deliveredAt time.Time
+			if err := db.QueryRow(t.Context(), `select delivered_at from flow_runs where project=$1 and issue=$2`,
+				acmeProject, worker).Scan(&deliveredAt); err != nil || !deliveredAt.Equal(fixedNow) {
+				t.Fatalf("recorded delivery: got %s (%v), want %s", deliveredAt, err, fixedNow)
+			}
+		})
+	}
+}
+
+func TestFlowPassAtHoldsSwitch(t *testing.T) {
+	t.Parallel()
+	db := migratedPool(t)
+	a := ruledAdmission(t, 8, record.MainRule, silent())
+	flowSeedRuns(t, db, acmeProject, flowRepoA, 1, 0)
+	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1)}, nil)
+	const first, next = "ACME-200", "ACME-201"
+	flowQueue(t, db, acmeProject, first, flowRepoA, "A")
+	flowPass(t, db, a, "before-switch")
+	if got := flowStarts(t, db, first); len(got) != 0 {
+		t.Fatalf("before disabling the holds: got starts %v, want none", got)
+	}
+	change := intake.FlowHoldsChanged{Holds: false, By: store.PauseActor{Kind: store.PauseByOperator}, At: fixedNow, Reason: "review the flow target"}
+	flowFactCommitsStart(t, db, a, change, first)
+	flowQueue(t, db, acmeProject, next, flowRepoA, "B")
+	seedFixtureRank(t, db, a)
+	change.Holds, change.Reason = true, "apply the flow target again"
+	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(db), "flow-proof", "holds-on", change,
+		Handlers(record.NewStore(), acmeProject, a.engine, a)...)
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("enable holds: got %v, %v; want a committed change", result.Refusal, err)
+	}
+	if got := flowStarts(t, db, next); len(got) != 0 {
+		t.Fatalf("after enabling the holds: got starts %v, want none", got)
+	}
+}
