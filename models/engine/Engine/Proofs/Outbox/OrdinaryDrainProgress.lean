@@ -18,7 +18,9 @@ theorem openDispositionOffered (s : RuleRunner.State) (issue epoch : Nat) (addr 
     (current : (s.native.drain.ledger s.fleet issue).epoch = epoch)
     (opened : NativeDrain.Open s.native.drain issue addr source)
     (stamped : ∀ stamp, (s.native.drain.rows issue).receipts addr = some stamp → stamp < epoch)
-    (noStart : addr.1 = .start → ∀ ticket, s.fleet.pending addr.2 ticket → ticket.key.issue ≠ issue)
+    (settled : ∀ stamp, (s.native.drain.rows issue).receipts addr = some stamp →
+      s.native.drain.mayCompleteStart s.fleet issue source stamp)
+    (noStart : NativeDrain.NoLiveStart s.fleet issue addr)
     (noHeld : ∀ gen, addr.1 = .admissionGrant gen → ¬ NativeDrain.HeldPendingGrant s.fleet issue addr.2)
     (quiet : s.native.pendingInput = none) (mode : s.keepsMode s.fleet) :
     ∃ event next, NativeDispositionSelects issue epoch addr source s event ∧
@@ -26,7 +28,7 @@ theorem openDispositionOffered (s : RuleRunner.State) (issue epoch : Nat) (addr 
   cases receipt : (s.native.drain.rows issue).receipts addr with
   | some stamp =>
     obtain ⟨next, step, urgency, selected, _⟩ := R9.drainReceiptDispositionEnabled s issue epoch stamp addr source
-      live opened receipt (stamped stamp receipt) current quiet mode
+      live opened receipt (stamped stamp receipt) (settled stamp receipt) current quiet mode
     exact ⟨_, next, selected, step, urgency⟩
   | none =>
     obtain ⟨next, step, urgency, selected, _⟩ := R9.drainCancellationEnabled s issue epoch addr source live
@@ -77,8 +79,9 @@ theorem openDispositionRecurs (r : Runner Original) (boot : Boots r) (service : 
       ((r.state m).native.drain.ledger (timed (r.state m)) issue).epoch = epoch)
     (queued : ((r.state entry).native.drain.rows issue).effects addr = some source)
     (undisposed : ∀ m ≥ entry, ((r.state m).native.drain.rows issue).dispositions addr = none)
-    (noStart : ∀ m ≥ entry, addr.1 = .start →
-      ∀ ticket, (timed (r.state m)).pending addr.2 ticket → ticket.key.issue ≠ issue)
+    (settled : ∀ m ≥ entry, ∀ stamp, ((r.state m).native.drain.rows issue).receipts addr = some stamp →
+      (r.state m).native.drain.mayCompleteStart (timed (r.state m)) issue source stamp)
+    (noStart : ∀ m ≥ entry, NativeDrain.NoLiveStart (timed (r.state m)) issue addr)
     (noHeld : ∀ m ≥ entry, ∀ gen, addr.1 = .admissionGrant gen →
       ¬ NativeDrain.HeldPendingGrant (timed (r.state m)) issue addr.2)
     (keeps : ∀ m ≥ entry, (r.state m).keepsMode (r.state m).fleet) :
@@ -104,14 +107,15 @@ theorem openDispositionRecurs (r : Runner Original) (boot : Boots r) (service : 
   refine ⟨m, later, ?_⟩
   rw [policy]
   exact openDispositionOffered (r.state m) issue epoch addr source ⟨live, old, target, (stays m past).1⟩
-    (stays m past).2 ⟨saved, shape.address, undisposed m past, kind⟩ stamped (noStart m past) (noHeld m past)
+    (stays m past).2 ⟨saved, shape.address, undisposed m past, kind⟩ stamped (settled m past)
+    (noStart m past) (noHeld m past)
     quiet (keeps m past)
 
 /-- A row queued in a fixed native drain eventually has a lasting
 disposition when the native live-start and held-grant guards hold for its
 address. Dispatch service selects the actual cancel, complete or transfer
 edge, that edge writes a disposition, and no later edge removes it. A
-non-start, non-grant address meets both guards by constructor disjointness. -/
+non-start, non-execution, non-grant address meets the guards by constructor disjointness. -/
 theorem ordinaryDrainEventuallyDisposes (r : Runner Original) (boot : Boots r) (service : DispatchService r)
     (limits : Limits) (configured : ∀ n, (r.state n).native.limits = some limits)
     (entry issue epoch : Nat) (old target : Mode) (addr : NativeDrain.Addr) (source : OpaqueModeDrain.Effect)
@@ -119,8 +123,9 @@ theorem ordinaryDrainEventuallyDisposes (r : Runner Original) (boot : Boots r) (
     (stays : ∀ m ≥ entry, ((r.state m).native.drain.ledger (timed (r.state m)) issue).phase = .draining old target ∧
       ((r.state m).native.drain.ledger (timed (r.state m)) issue).epoch = epoch)
     (queued : ((r.state entry).native.drain.rows issue).effects addr = some source)
-    (noStart : ∀ m ≥ entry, addr.1 = .start →
-      ∀ ticket, (timed (r.state m)).pending addr.2 ticket → ticket.key.issue ≠ issue)
+    (settled : ∀ m ≥ entry, ∀ stamp, ((r.state m).native.drain.rows issue).receipts addr = some stamp →
+      (r.state m).native.drain.mayCompleteStart (timed (r.state m)) issue source stamp)
+    (noStart : ∀ m ≥ entry, NativeDrain.NoLiveStart (timed (r.state m)) issue addr)
     (noHeld : ∀ m ≥ entry, ∀ gen, addr.1 = .admissionGrant gen →
       ¬ NativeDrain.HeldPendingGrant (timed (r.state m)) issue addr.2)
     (keeps : ∀ m ≥ entry, (r.state m).keepsMode (r.state m).fleet) :
@@ -136,7 +141,7 @@ theorem ordinaryDrainEventuallyDisposes (r : Runner Original) (boot : Boots r) (
     have dispositions : DrainDispositionService r := service.2.2.2.2.2.2.2.2.2.2.2.1
     obtain ⟨n, later, _, selected⟩ := dispositions.1 issue epoch addr source entry
       (openDispositionRecurs r boot service limits configured entry issue epoch old target addr source stale stays
-        queued undisposed noStart noHeld keeps)
+        queued undisposed settled noStart noHeld keeps)
     obtain ⟨outcome, written⟩ := selectedDispositionWritten r n issue epoch addr source selected
     exact (disposed ⟨n + 1, Nat.le_succ_of_le later, outcome, written⟩).elim
 

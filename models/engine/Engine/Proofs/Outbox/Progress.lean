@@ -5,12 +5,14 @@ import Engine.Proofs.Outbox.TodoDrainCoverage
 import Engine.Proofs.Outbox.WorkProgress
 import Engine.Proofs.R9.ParentOutbox
 import Engine.Proofs.Outbox.Witness
+import Engine.Proofs.Outbox.TodoTicketProgress
 
 namespace Engine.V7.Contracts.Proofs.Outbox
 
 open Engine.V6 TimedFleet
 
-private theorem permanentGrantDrainImpossible (r : Runner Original) (boot : Boots r)
+private theorem permanentGrantDrainImpossible (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (causal : CausalInputs r input)
     (dispatch : DispatchService r) (daemon : DaemonService r) (limits : Limits)
     (configured : ∀ n, (r.state n).native.limits = some limits) (res : Admission.Reservation)
     {id fence epoch : Nat} {old target : OpaqueModeDrain.Mode} (drain : PermanentGrantDrain r res id fence epoch old target) : False := by
@@ -20,9 +22,11 @@ private theorem permanentGrantDrainImpossible (r : Runner Original) (boot : Boot
     obtain ⟨kind, attempt⟩ := a
     change kind = .start at start
     subst kind
-    exact permanentDrainSettlesStart r boot dispatch daemon limits configured res drain drain.keepsMode attempt effect saved
+    exact permanentDrainSettlesStart r input boot causal dispatch daemon limits configured res drain drain.keepsMode attempt effect saved
   obtain ⟨covered, after, coverage⟩ := grantDrainCoverageFromStartSettlement r boot dispatch limits configured res
-    drain drain.keepsMode startSettlement
+    drain drain.keepsMode startSettlement (fun attempt _ _ =>
+      todoAddressEventuallyHasNoLiveStart r boot daemon limits configured (fence+1) res.key.issue
+        (.executionGrant, attempt) drain.todo)
   have typed := todoDrainTypedCoverage r boot limits configured res drain
   obtain ⟨n, later, _, selected⟩ := coveredDrainGetsConclusion r boot dispatch limits configured covered res.key.issue epoch old target
     (fun m past => ⟨drain.phase m (Nat.le_trans after past), drain.epochAt m (Nat.le_trans after past)⟩)
@@ -30,7 +34,8 @@ private theorem permanentGrantDrainImpossible (r : Runner Original) (boot : Boot
     (fun m past => typed m (Nat.le_trans after past)) (fun m past => drain.keepsMode m (Nat.le_trans after past))
   exact drain.noExit n (Nat.le_trans after later) selected
 
-theorem grantRepliesProgress (r : Runner Original) (boot : Boots r) (dispatch : DispatchService r) (daemon : DaemonService r)
+theorem grantRepliesProgress (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (causal : CausalInputs r input) (dispatch : DispatchService r) (daemon : DaemonService r)
     (limits : Limits) (configured : ∀ n, (r.state n).native.limits = some limits) (n id : Nat) (res : Admission.Reservation)
     (sent : (fleet (r.state n)).grants id = some res) (route : res.route = .needsGrant)
     (pending : (fleet (r.state n)).grantReplies id = none) :
@@ -44,7 +49,7 @@ theorem grantRepliesProgress (r : Runner Original) (boot : Boots r) (dispatch : 
     have absent : ∀ m ≥ k, ¬ GrantAnswerOffered r m id := fun m after offered => none ⟨m, after, offered⟩
     obtain ⟨fence, epoch, old, target, drain⟩ := grantStarvationTracesToTodoFence r boot dispatch limits configured n id k lower
       res sent route neverReplied absent
-    exact permanentGrantDrainImpossible r boot dispatch daemon limits configured res drain)
+    exact permanentGrantDrainImpossible r input boot causal dispatch daemon limits configured res drain)
   exact ⟨m, later, unanswered, reply⟩
 
 /-- Dispatch writes the exact original reply for a work request or grant;
@@ -54,7 +59,7 @@ theorem outboxProgress (r : Runner Original) (input : InputTrace) (boot : Boots 
     (limits : Limits) (initial : (r.state 0).native.limits = some limits) : OutboxProgress r := by
   have configured (n : Nat) : (r.state n).native.limits = some limits := (r.configurationIsImmutable n).trans initial
   exact ⟨workRepliesProgress r boot dispatch limits configured, R9.parentOutboxProgress r input boot causal dispatch,
-    grantRepliesProgress r boot dispatch daemon limits configured⟩
+    grantRepliesProgress r input boot causal dispatch daemon limits configured⟩
 
 theorem outboxProgressWitness :
     ∃ (r : Runner Original) (input : InputTrace) (limits : Limits) (res : Admission.Reservation),
