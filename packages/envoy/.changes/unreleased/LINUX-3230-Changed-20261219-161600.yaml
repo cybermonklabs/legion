@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The spec-form extraction (`dispatch spec-form` and its route) reads a requirement's statement and a
+  check's claim from every paragraph and heading the block holds, in document order and one to a
+  line: the items of a list at any depth and a quoted paragraph among them. A code block in the block
+  is no word of its text, as a code block elsewhere in the document is not. A typed block that a
+  requirement or check holds is a text of its own, and none of its words is the outer block's.
+time: 2026-12-19T16:16:00Z
+custom:
+  Issue: LINUX-3230
