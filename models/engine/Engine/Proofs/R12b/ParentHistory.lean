@@ -1,6 +1,7 @@
 import Engine.Proofs.R12b.ParentFork
 import Engine.Proofs.R12b.ReplayHistory
 import Engine.Proofs.FairContinuation.Prefix
+import Engine.Proofs.R12b.SettledClock
 
 namespace Engine.V7.Proofs.R12b.ParentTrace
 
@@ -393,6 +394,47 @@ theorem configuredParentCapacityTrigger {rules : Rules} (merge : OpaqueMerge.Sta
     t + b.admissionLimit duty.child.issue ≤ (timed (due merge)).now
   rw [admissionLimit]
   exact ⟨0, rfl, Nat.le_refl 1⟩
+
+private def laterDue (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  Settled.atClock (due merge) (1 + n)
+
+private def laterQueued (merge : OpaqueMerge.State) (n : Nat) : TimedFleet.State :=
+  let s := laterDue merge n
+  { s.fleet with fleet := { (fleet s) with engine := { (fleet s).engine with
+    pending := put (fleet s).engine.pending duty (some ⟨1 + n, 1 + n + 1⟩) } } }
+
+private theorem staysDue (merge : OpaqueMerge.State) (n : Nat) :
+    NativeTiming.parentDue {} (laterDue merge n).fleet duty := by
+  have dueNow := (configuredOneSlotParentWait merge .original).2.2.2.2.2.1
+  exact ⟨dueNow.1, dueNow.2.1, Or.inl rfl, 0, rfl, Nat.le_add_right 1 n⟩
+
+/-- Every later clock sample of the retained one-slot fixture can take the
+mutated enqueue. Its fleet leaves the exact parent current and unowed. -/
+theorem laterMutantEnqueueOmitsDuty (merge : OpaqueMerge.State) (n : Nat) :
+    let s := laterDue merge n
+    let next := parentEnqueueState s duty s.fleet
+    RuleRunner.Step (rules .dropsOverdueChildDuty) s .daemon (.fleet enqueueLabel) next ∧
+      duty.current (world next) ∧ (fleet next).engine.pending duty = none ∧
+      (fleet next).engine.owed duty = none := by
+  let s := laterDue merge n
+  have nowDue := staysDue merge n
+  obtain ⟨_, _, _, _, _, _, _, _, unheld⟩ := nowDue.1
+  have actual : TimedFleet.Step s.fleet .daemon enqueueLabel (laterQueued merge n) :=
+    .base _ _ _ _ (.engine _ _ _ _ (.overdueChild _ duty 0 (1 + n) 1 (1 + n + 1)
+      rfl nowDue.1 rfl (unheld rfl) (Nat.le_add_right 1 n) (Or.inl rfl) rfl) trivial trivial) trivial trivial
+  have envelope : NativeTiming.parentEnvelope s.fleet (laterQueued merge n) duty {} := by
+    intro entry _ found
+    have equal : (⟨1 + n, 1 + n + 1⟩ : ParentDuty) = entry := Option.some.inj found
+    subst entry
+    exact ⟨nowDue, rfl, rfl⟩
+  have drain : Original.permitsDrainFleet s enqueueLabel (laterQueued merge n) := by
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ wrote; cases kind <;> cases wrote
+    · rintro _ ⟨kind, _⟩ wrote; cases kind <;> cases wrote
+  have fork := nativeParentEnqueueExact duty rfl rfl rfl rfl {} rfl actual envelope drain
+  exact ⟨fork.2.1, nowDue.1, rfl, rfl⟩
+
+#print axioms laterMutantEnqueueOmitsDuty
 
 #print axioms configuredParentCapacityTrigger
 
