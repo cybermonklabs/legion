@@ -8,3 +8,4 @@ import Engine.Proofs.R9Wake.WakeReplayScope
 import Engine.Proofs.R9Wake.WakeReplaySender
 import Engine.Proofs.R9Wake.WakeService
 import Engine.Proofs.R9Wake.WakeTrackedPrefix
+import Engine.Proofs.R9Wake.WakeInputs
