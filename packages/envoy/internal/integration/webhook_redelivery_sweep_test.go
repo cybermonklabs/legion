@@ -22,13 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
-// The whole path: GitHub delivers to the listener's GitHub webhook, the delivery fails, the sweep
-// asks GitHub to redeliver it, and GitHub re-sends the original request to the listener.
-//   - A delivery the listener refused while starting (503) is recovered: the stream then holds it.
-//   - A delivery that reached the stream but that GitHub recorded as failed (the reply came too
-//     late) is redelivered, and the stream still holds it once.
-//   - A delivery the listener refused with 400 (a build that could not read it) is asked for
-//     again like any other failure, recovered once the listener reads it, and logged recovered.
 func TestWebhookRedelivery_TheSweepRecoversFailedDeliveriesThroughTheListener(t *testing.T) {
 	t.Parallel()
 	env := setupTestEnv(t)
@@ -119,7 +112,6 @@ func TestWebhookRedelivery_TheSweepRecoversFailedDeliveriesThroughTheListener(t 
 		}
 	}
 
-	// The next sweep finds GitHub's OK attempts and closes every delivery.
 	if _, err := sweeper.Sweep(context.Background(), redeliver.Options{}); err != nil {
 		t.Fatalf("second sweep: %v", err)
 	}

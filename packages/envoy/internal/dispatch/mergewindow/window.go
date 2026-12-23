@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
@@ -225,7 +226,9 @@ type window struct {
 	sources []rankSources
 	// runSources is the effective ranks of the ready layers of each pull request's landing run,
 	// each place once; nil where no layer of the run is ready.
-	runSources [][]int
+	runSources        [][]int
+	unreadLayer       []Readiness
+	strictQueueUnread []bool
 	// atHead is the places of the pull requests at each head.
 	atHead map[string][]int
 	// flying is whether each pull request is a member of a group of the merge bot in flight at
@@ -242,7 +245,8 @@ func newWindow(s Snapshot) *window {
 	slices.SortFunc(prs, func(a, b PullRequest) int { return cmp.Compare(a.Number, b.Number) })
 	w := &window{s: s, checkMode: s.ApprovalCheck.CheckMode(s.RequiredChecks), prs: prs, readiness: make([]Readiness, len(prs)), priority: make([]rankEligibility, len(prs)),
 		trunk: make([]string, len(prs)), trunkKnown: make([]bool, len(prs)), chain: make([][]int, len(prs)), reach: make([]map[int]bool, len(prs)),
-		sources: make([]rankSources, len(prs)), runSources: make([][]int, len(prs)), atHead: map[string][]int{}, flying: make([]bool, len(prs))}
+		unreadLayer: make([]Readiness, len(prs)), atHead: map[string][]int{}, flying: make([]bool, len(prs))}
+	w.strictQueueUnread = make([]bool, len(prs))
 	byHeadRef := layersByHeadRef(prs)
 	required := s.RequiredChecks
 	if s.BotHeadChecks {
@@ -256,21 +260,45 @@ func newWindow(s Snapshot) *window {
 		w.readiness[i] = ReadyWithChecks(p, s.RequiredChecks, required, s.Rules.CheckApps, s.ApprovalCheck)
 		if s.BotHeadChecks && !queuedAndRead(p) && w.readiness[i].Ready {
 			if name, failed := FirstUnsuccessfulCheck(p, required, s.Rules.CheckApps); failed {
+				if QueuePlaceUnread(p) {
+					w.strictQueueUnread[i] = true
+					w.unreadLayer[i] = p.unreadAs(UnreadQueue, fmt.Sprintf("the queue of #%d", p.Number))
+				}
 				w.readiness[i] = Readiness{Failed: name, Reason: "the required check " + name + " has no successful run at " + p.Head[:min(7, len(p.Head))]}
 			}
 		}
 		w.priority[i] = w.approvalRank(p, w.readiness[i])
-		if settledNotReady(p, w.readiness[i], required, s.Rules.CheckApps, approvalCheck, s.BotHeadChecks) {
+		settled := settledNotReady(p, w.readiness[i], required, s.Rules.CheckApps, approvalCheck, s.BotHeadChecks)
+		if settled {
 			w.priority[i] = rankExcluded
+		}
+		layer := w.readiness[i]
+		if p.Draft && p.stateUnread() {
+			undrafted := p
+			undrafted.Draft = false
+			layer = ReadyWithChecks(undrafted, s.RequiredChecks, required, s.Rules.CheckApps, s.ApprovalCheck)
+			settled = settledNotReady(p, layer, required, s.Rules.CheckApps, approvalCheck, s.BotHeadChecks)
+		}
+		if layer.Unread != "" && !settled && !approvalRefused(p, s.ApprovalCheck, w.checkMode) && (p.Queued || w.approvalEvidence(p) || QueuePlaceUnread(p)) {
+			w.unreadLayer[i] = layer
 		}
 		w.trunk[i], w.trunkKnown[i] = trunkOf(p, s.DefaultBranch)
 		w.chain[i], w.reach[i] = w.walk(i, byHeadRef)
-		w.sources[i].judged = []int{i}
 		w.atHead[p.Head] = append(w.atHead[p.Head], i)
 		w.flying[i] = s.Bot != nil && p.Head != "" && slices.Contains(s.Bot.InFlight, HeadRef{Number: p.Number, Head: p.Head})
 	}
+	w.refreshRanks()
+	return w
+}
+
+func (w *window) refreshRanks() {
+	w.sources = make([]rankSources, len(w.prs))
+	w.runSources = make([][]int, len(w.prs))
+	for i := range w.prs {
+		w.sources[i].judged = []int{i}
+	}
 	w.lend()
-	for i := range prs {
+	for i := range w.prs {
 		for _, layer := range w.chain[i] {
 			if !w.readiness[layer].Ready {
 				continue
@@ -282,7 +310,6 @@ func newWindow(s Snapshot) *window {
 			}
 		}
 	}
-	return w
 }
 
 // layersByHeadRef indexes prs by head branch: each pull request that keeps a HeadRef, the layer a
@@ -335,6 +362,37 @@ func (w *window) lend() {
 			})
 		}
 	}
+}
+
+func (w *window) mayLendUnreadRank(i int) bool {
+	p := &w.prs[i]
+	if p.Draft || !w.trunkKnown[i] || w.trunk[i] != w.s.DefaultBranch {
+		return false
+	}
+	if w.unreadLayer[i].Unread == "" {
+		return w.rankReady(i) && w.botUnread(i) != ""
+	}
+	if w.strictQueueUnread[i] || QueuePlaceUnread(*p) {
+		return true
+	}
+	if w.priority[i] == rankExcluded {
+		return false
+	}
+	if w.s.Bot == nil {
+		return true
+	}
+	if w.flying[i] || slices.Contains(w.s.Bot.Excluded, HeadRef{Number: p.Number, Head: p.Head}) {
+		return false
+	}
+	offer, read := w.s.Bot.Takes[p.Number]
+	return !read || offer.Take || offer.Unread != ""
+}
+
+func (w *window) lenderFact(i int) (string, string) {
+	if r := w.unreadLayer[i]; r.Unread != "" {
+		return r.Unread, r.Cause
+	}
+	return w.botUnread(i), ""
 }
 
 // stackLending records every eligible ready upper layer that lends to each open lower pull
@@ -513,7 +571,7 @@ func (w *window) queued(i int) bool {
 }
 
 func (w *window) readyOnDefault(i int) bool {
-	return w.readiness[i].Ready && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.stackUnread(i) && w.botTakes(i)
+	return (!w.prs[i].Draft || w.queued(i)) && w.readiness[i].Ready && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.stackUnread(i) && w.botTakes(i)
 }
 func (w *window) rankReady(i int) bool {
 	return w.readiness[i].Ready && w.priority[i] == rankEligible
@@ -610,9 +668,8 @@ func (w *window) queueEntry(q int) bool {
 	return w.queueHolder(q) || w.queueUnread(q)
 }
 
-// stateUnread is whether a fact that decides whether pull request q holds by rank or by queue
 // place was not read.
-func (w *window) stateUnread(q int) bool {
+func (w *window) holderUnread(q int) bool {
 	return w.unread(q) || w.queueUnread(q)
 }
 
@@ -668,7 +725,7 @@ type question struct {
 // run by delivery rank. A member of a group in flight is asked about at any rank, and a subject
 // that is one is asked only about those and the entries of the merge queue, since it merges
 // first.
-func (w *window) ask(i, x, q int) (byRank, ok bool) {
+func (w *window) ask(i, x, q int, ranks []int) (byRank, ok bool) {
 	p := w.prs[q]
 	switch {
 	case q == i:
@@ -677,13 +734,13 @@ func (w *window) ask(i, x, q int) (byRank, ok bool) {
 	case p.Head != "" && (p.Head == w.prs[i].Head || p.Head == w.prs[x].Head):
 		// Two pull requests at one head share one change and one verdict.
 		return false, false
-	case !w.holder(q) && !w.stateUnread(q) && !w.inFlight(q):
+	case !w.holder(q) && !w.holderUnread(q) && !w.inFlight(q):
 		return false, false
 	case w.sameStack(i, q) || w.joinsStack(i, q):
 		// Layers of one stack, or of another pull request's stack at i's head, do not hold one another.
 		return false, false
 	}
-	byRank = !w.inFlight(i) && w.priority[q] != rankExcluded && w.countsAgainstRun(q, i, x)
+	byRank = !w.inFlight(i) && w.priority[q] != rankExcluded && w.countsAgainstRun(q, ranks)
 	return byRank, byRank || w.queueEntry(q) || w.inFlight(q)
 }
 
@@ -694,10 +751,6 @@ func (w *window) askQueueHead(i, x, q int) bool {
 	return w.queueUnread(q) && p.QueueHead != "" && p.QueueHead != p.Head && p.QueueHead != w.prs[i].Head && p.QueueHead != w.prs[x].Head
 }
 
-// questions reads every layer a merge lands at the effective ranks of the run's ready layers
-// (runRanks), and against every entry of the merge queue, and every pull request whose queue place
-// was not read, that may land on the default branch, at any rank (ask, queueEntry). With no ready
-// layer, each change keeps its own effective rank.
 // A queued or broken landing run asks nothing, and no pull request in the run's stack, or in the
 // stack of another pull request at its head, is asked about. A pull request with no head commit
 // emits a noHead entry instead of a conflict question, so Needed skips it and judge reads its
@@ -711,8 +764,9 @@ func (w *window) questions(i int) []question {
 	var asked []question
 	below := ""
 	for _, x := range w.chain[i] {
+		ranks := w.layerRanks(x, w.runSources[i])
 		for q := range w.prs {
-			byRank, ok := w.ask(i, x, q)
+			byRank, ok := w.ask(i, x, q, ranks)
 			if !ok {
 				continue
 			}
@@ -737,13 +791,11 @@ func (w *window) questions(i int) []question {
 	return asked
 }
 
-// runRanks is the effective ranks layer x of i's run is judged at: those of the run's ready
-// layers, or x's own when none is ready.
-func (w *window) runRanks(i, x int) []int {
-	if len(w.runSources[i]) == 0 {
+func (w *window) layerRanks(x int, runRanks []int) []int {
+	if len(runRanks) == 0 {
 		return w.sources[x].judged
 	}
-	return w.runSources[i]
+	return runRanks
 }
 
 // countsAgainstRun is whether q counts against layer x of i's run: one rank q counts at counts
@@ -752,9 +804,9 @@ func (w *window) runRanks(i, x int) []int {
 // issue it blocks. So that is whether the highest effective rank q counts at is strictly above
 // the highest the run is judged at, where a rank not read on either side may be above any: a q at
 // the run's highest effective rank counts against nothing of it.
-func (w *window) countsAgainstRun(q, i, x int) bool {
-	ranks := w.runRanks(i, x)
-	return slices.ContainsFunc(w.sources[q].judged, func(s int) bool {
+func (w *window) countsAgainstRun(q int, ranks []int) bool {
+	sources := w.sources[q]
+	return slices.ContainsFunc(sources.judged, func(s int) bool {
 		return (s == q || w.priority[s] != rankExcluded) && w.rankCouldHold(s, ranks)
 	})
 }
@@ -793,9 +845,7 @@ func (w *window) addUnreadRanks(f *facts, places []int) {
 	}
 }
 
-// Needed is every conflict question Evaluate reads for s, for holders and unread pull requests
-// alike, each once, at s.BaseSHA, subject by subject in the order the window may admit them
-// (askOrder).
+// Needed is the union of conflict questions of the possible readings of the snapshot.
 func Needed(s Snapshot) []conflicts.Question {
 	return newWindow(s).needed()
 }
@@ -808,32 +858,25 @@ func (w *window) needed() []conflicts.Question {
 	return needed
 }
 
-// subjectQuestions is the conflict questions of one subject, numbered number, and whether it is in
-// the pass's first tier (first): a member of a group in flight, or a ready pull request the merge bot
-// would take (botTakes, every ready one where the repository has no bot).
 type subjectQuestions struct {
 	number    int
 	first     bool
 	questions []conflicts.Question
 }
 
-// neededBySubject is needed by subject, in askOrder: for each subject, each question that no
-// subject before it in askOrder asks, a subject with none of its own left out.
 func (w *window) neededBySubject() []subjectQuestions {
 	return w.bySubject(map[conflicts.Question]bool{})
 }
 
-// subjectSets is each subject of w in askOrder with every conflict question its verdict reads,
-// each once, a subject that reads none left out: unlike neededBySubject, a question two subjects
-// read is in the set of each, since a subject is judged only once its whole set is answered at one
-// base. The evaluator orders a pass's questions by these sets (Evaluator.askSequence).
 func (w *window) subjectSets() []subjectQuestions {
 	return w.bySubject(nil)
 }
 
-// bySubject is each subject's questions in askOrder, each once in its subject, and, where seen is
-// not nil, each in the first subject that asks it alone.
 func (w *window) bySubject(seen map[conflicts.Question]bool) []subjectQuestions {
+	if w.s.Unread != "" {
+		return nil
+	}
+	index := w.completionIndex()
 	var groups []subjectQuestions
 	for _, i := range w.askOrder() {
 		g := subjectQuestions{number: w.prs[i].Number, first: w.inFlight(i) || w.readiness[i].Ready && w.botTakes(i)}
@@ -841,7 +884,7 @@ func (w *window) bySubject(seen map[conflicts.Question]bool) []subjectQuestions 
 		if own == nil {
 			own = map[conflicts.Question]bool{}
 		}
-		for _, q := range w.questions(i) {
+		for _, q := range index.questions[i] {
 			if q.noHead {
 				continue
 			}
@@ -858,13 +901,6 @@ func (w *window) bySubject(seen map[conflicts.Question]bool) []subjectQuestions 
 	return groups
 }
 
-// askOrder is the subjects of w in the order the window may admit them: a member of a group in
-// flight first, since it merges first, then the ready ones, then by delivery rank, a rank read
-// before one not read (postOrder), then as the queue cap orders readiness
-// (CompareAdmissionReadiness): the earliest recorded readiness first, then the lowest number. A pass
-// sends their questions in it, interleaved with the same order rotated to start where the last pass
-// stopped (Evaluator.askSequence). The order moves no verdict, since a verdict reads its answers by
-// key (judge); it decides only which questions a pass sends first.
 func (w *window) askOrder() []int {
 	var order []int
 	for i := range w.prs {
@@ -898,9 +934,6 @@ func (w *window) askOrder() []int {
 
 // judgement is one subject's own verdict before its head is judged, and, where the queue cap
 // makes it wait, what it waits on: a place in the queue (wait, WaitsForCap) or a layer below it in
-// its stack (lowerLayer, WaitsForLayer). unanswered is whether a conflict question of the subject
-// has no answer at this base, the worker's error, the deadline's among them, included: a pass with
-// that answer may judge the subject free, and the queue cap keeps its place (window.pending).
 type judgement struct {
 	kind          VerdictKind
 	holders       []Holder
@@ -911,7 +944,6 @@ type judgement struct {
 	lowerLayer    int
 }
 
-// Preserve discovery order so shared-head aggregation does not reorder displayed facts.
 type facts struct {
 	names  []string
 	causes map[string]string
@@ -965,11 +997,39 @@ func (w *window) unreadFact(q int) (string, string) {
 	return fmt.Sprintf("the queue of #%d", p.Number), p.UnreadCauses[UnreadQueue]
 }
 
-// judge is subject i's verdict before subjects at a shared head are combined. A subject of a
-// repository unread past GitHubReadBound (Snapshot.GiveWay) gives way regardless of any hold,
-// with the repository's unread-since text first so the title remains stable. A repository not
-// read yet is Not judged within the bound; a queued subject stays queued either way.
-func (w *window) judge(i int, a Answers) judgement {
+func compareFacts(a, b string) int {
+	for a != b {
+		ap, an, aHas := strings.Cut(a, "#")
+		bp, bn, bHas := strings.Cut(b, "#")
+		if !aHas || !bHas || ap != bp {
+			break
+		}
+		ai, bi := factNumberEnd(an), factNumberEnd(bn)
+		if ai == 0 || bi == 0 {
+			break
+		}
+		if n := cmp.Compare(ai, bi); n != 0 {
+			return n
+		}
+		if n := cmp.Compare(an[:ai], bn[:bi]); n != 0 {
+			return n
+		}
+		a, b = an[ai:], bn[bi:]
+	}
+	return cmp.Compare(a, b)
+}
+
+func factNumberEnd(s string) int {
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	return i
+}
+
+type landingChange struct{ below, head string }
+
+func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool) judgement {
 	p := w.prs[i]
 	if w.queued(i) {
 		return judgement{kind: Queued}
@@ -1002,7 +1062,19 @@ func (w *window) judge(i int, a Answers) judgement {
 	subjectUnread := len(unread.names) > 0
 	asked := w.questions(i)
 	var holders []Holder
-	baseConflict, unanswered := false, false
+	baseConflict := false
+	unanswered := false
+	if len(baseConflicts) > 0 {
+		below := ""
+		for _, x := range w.chain[i] {
+			head := w.prs[x].Head
+			if baseConflicts[landingChange{below, head}] {
+				baseConflict = true
+				break
+			}
+			below = head
+		}
+	}
 	for _, q := range asked {
 		x, other := w.prs[q.x], w.prs[q.q]
 		if q.noHead {
@@ -1015,13 +1087,13 @@ func (w *window) judge(i int, a Answers) judgement {
 			unanswered = unanswered || !staleStack(answer)
 			if staleStack(answer) {
 				unread.add(fmt.Sprintf("the stack of #%d, not up to date", x.Number), "")
-			} else if w.stateUnread(q.q) {
+			} else if w.holderUnread(q.q) {
 				unread.add(w.unreadFact(q.q))
+				unanswered = true
 			} else {
 				unread.add(fmt.Sprintf("the conflict of #%d with #%d", x.Number, other.Number), "")
+				unanswered = true
 			}
-		case answer.Verdict == conflicts.VerdictChangeConflictsBase:
-			baseConflict = true
 		case answer.Verdict == conflicts.VerdictConflict:
 			// A confirmed merge-queue holder and a member of a group in flight hold at any rank, and a
 			// ready holder whose effective rank is strictly above every effective rank the run is
@@ -1029,7 +1101,7 @@ func (w *window) judge(i int, a Answers) judgement {
 			// queue place was not read); a ready holder at the run's effective rank, another issue's
 			// that shares it, holds nothing. Else a rank not read, or the holder's state not read, is
 			// what is missing.
-			ranks := w.runRanks(i, q.x)
+			ranks := w.layerRanks(q.x, w.runSources[i])
 			if !q.queueHead && (w.queueHolder(q.q) || w.inFlight(q.q) || w.holder(q.q) && q.byRank && w.outranks(q.q, ranks)) {
 				if !w.s.GiveWay {
 					holders = append(holders, Holder{Number: other.Number, Layer: x.Number, Files: slices.Clone(answer.Files)})
@@ -1045,7 +1117,7 @@ func (w *window) judge(i int, a Answers) judgement {
 					}
 				}
 			}
-			if w.stateUnread(q.q) {
+			if w.holderUnread(q.q) {
 				unread.add(w.unreadFact(q.q))
 			}
 		}
@@ -1053,10 +1125,9 @@ func (w *window) judge(i int, a Answers) judgement {
 	switch {
 	case w.s.GiveWay:
 		return judgement{kind: GivesWay, unread: unread, subjectUnread: true}
-	// A hold names every holder: with a conflict question unanswered, the holders found are not
-	// all of them, and a consumer reads a hold's holders as the whole list, so the subject is Not
-	// judged rather than held by fewer.
-	case len(holders) > 0 && !unanswered:
+	case unanswered:
+		return judgement{kind: NotJudged, unread: unread, subjectUnread: true, unanswered: true}
+	case len(holders) > 0:
 		return judgement{kind: Held, holders: holders, unread: unread, subjectUnread: subjectUnread}
 	case len(unread.names) > 0:
 		return judgement{kind: NotJudged, unread: unread, subjectUnread: subjectUnread, unanswered: unanswered}
@@ -1093,6 +1164,10 @@ func Evaluate(s Snapshot, a Answers) Evaluation {
 }
 
 func (w *window) evaluate(a Answers) Evaluation {
+	return w.evaluateCompletions(a)
+}
+
+func (w *window) judgeHeads(a Answers, baseConflicts map[landingChange]bool, reuse func(string, []int) (headJudgement, bool)) []headJudgement {
 	var heads []string
 	at := map[string][]int{}
 	for i, p := range w.prs {
@@ -1106,10 +1181,33 @@ func (w *window) evaluate(a Answers) Evaluation {
 	}
 	judged := make([]headJudgement, len(heads))
 	for k, head := range heads {
-		judged[k] = w.judgeHead(head, at[head], a)
+		members := at[head]
+		if reuse != nil {
+			if h, ok := reuse(head, members); ok {
+				judged[k] = h
+				continue
+			}
+		}
+		judged[k] = w.judgeHead(head, members, a, baseConflicts)
 	}
-	admissions := w.admit(judged)
-	verdicts := make([]HeadVerdict, 0, len(heads)+len(w.s.MergeGroups))
+	return judged
+}
+
+func (w *window) baseConflicts(a Answers) map[landingChange]bool {
+	var baseConflicts map[landingChange]bool
+	for key, answer := range a {
+		if key.Base == w.s.BaseSHA && answer.Verdict == conflicts.VerdictChangeConflictsBase {
+			if baseConflicts == nil {
+				baseConflicts = make(map[landingChange]bool)
+			}
+			baseConflicts[landingChange{key.Below, key.Head}] = true
+		}
+	}
+	return baseConflicts
+}
+
+func (w *window) renderPass(judged []headJudgement, admissions []Admission) Evaluation {
+	verdicts := make([]HeadVerdict, 0, len(judged)+len(w.s.MergeGroups))
 	for _, h := range judged {
 		verdicts = append(verdicts, w.render(h))
 	}
@@ -1134,12 +1232,15 @@ type headJudgement struct {
 }
 
 // judgeHead is the verdict of head, at which the subjects members are, in number order.
-func (w *window) judgeHead(head string, members []int, a Answers) headJudgement {
+func (w *window) judgeHead(head string, members []int, a Answers, baseConflicts map[landingChange]bool) headJudgement {
 	own := make([]judgement, len(members))
 	for k, i := range members {
-		own[k] = w.judge(i, a)
+		own[k] = w.judgeRun(i, a, baseConflicts)
 	}
-	tops := w.tops(members)
+	return w.combineHead(head, members, own, w.tops(members))
+}
+
+func (w *window) combineHead(head string, members []int, own []judgement, tops []int) headJudgement {
 	judged := slices.Clone(own)
 	if len(tops) > 0 {
 		best := 2
@@ -1167,8 +1268,6 @@ func (w *window) judgeHead(head string, members []int, a Answers) headJudgement 
 			switch {
 			// A shared passing check would let the unread member enter the queue, too.
 			case w.queued(i), own[k].subjectUnread:
-			// A member whose own comparison is unanswered takes no verdict from the tops, a hold
-			// included: its own answers decide its verdict, so it is Not judged.
 			case own[k].unanswered:
 			case best == 2:
 				judged[k] = judgement{kind: Held, holders: holders}
@@ -1234,8 +1333,9 @@ func (w *window) tops(members []int) []int {
 		if !w.readiness[i].Ready {
 			continue
 		}
+		ranks := w.sources[i].judged
 		above := slices.ContainsFunc(members, func(j int) bool {
-			return w.readiness[j].Ready && w.ranksAbove(w.sources[j].judged, w.sources[i].judged, compareEffective)
+			return w.readiness[j].Ready && w.ranksAbove(w.sources[j].judged, ranks, compareEffective)
 		})
 		if !above {
 			tops = append(tops, k)

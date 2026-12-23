@@ -169,11 +169,9 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	const (
-		inFlight = 2
-		holders  = 14
-		open     = 1026
-		// passBound is how long the test waits on the wall clock for a pass to end by itself before
-		// it moves the evaluator's clock past the pass's deadline.
+		inFlight  = 2
+		holders   = 14
+		open      = 1026
 		passBound = time.Minute
 	)
 	gaps := []time.Duration{9, 10, 12, 9, 14, 25, 10, 11, 12, 9}
@@ -193,9 +191,6 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	}
 	top := open - inFlight
 	commits := []mergewindowtest.ImportedCommit{{Parent: o.SHA("main"), Message: "churn", Files: map[string]string{"churn.txt": churn(nil)}}}
-	// Base k edits line k of churn.txt and each member in flight a line of its own far below, so a
-	// step-2 merge of a base with a member merges the contents of churn.txt; every head adds a file
-	// of its own.
 	for k := 1; k <= len(gaps)+1; k++ {
 		commits = append(commits, mergewindowtest.ImportedCommit{Parent: fmt.Sprintf("#%d", k-1), Message: fmt.Sprintf("base %d", k),
 			Files: map[string]string{"churn.txt": churn(map[int]string{k: fmt.Sprintf("base %d", k)})}})
@@ -219,8 +214,6 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	if err := conflicts.SetStallBound(worker, time.Second); err != nil {
 		t.Fatal(err)
 	}
-	// answered counts the answers of the evaluator's requests alone: the base mover sends its
-	// requests to a server of its own (mover), which counts nothing.
 	var answered atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := httptest.NewRecorder()
@@ -240,8 +233,6 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	t.Cleanup(server.Close)
 	h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
 
-	// The two members in flight rank highest, the holders next, from #top down, and then the pull
-	// requests that are not ready, by number.
 	bot := &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{}}
 	var prs []mergewindow.PullRequest
 	for n := 1; n <= open; n++ {
@@ -301,7 +292,6 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 			return
 		}
 		mu.Lock()
-		// A mover request can arrive late. Count only a base newer than the one the pass loaded.
 		if passBase != "" && slices.Index(bases, req.Base) > slices.Index(bases, passBase) {
 			receivedNewBaseDuringPass = true
 		}
@@ -311,19 +301,12 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	}))
 	t.Cleanup(moverServer.Close)
 	mover := conflicts.NewClient(moverServer.URL, moverServer.Client())
-	// move sends a question of the base it moves to, about a holder, to the worker, as another of
-	// its callers does, on a goroutine of its own, and does not wait for the answer. It moves the
-	// worker's base and reads no file contents, so it starts no fetch the origin holds, and each
-	// held fetch is one an evaluator pass's question started.
 	move := func(at string) {
 		go func() {
 			_, _ = mover.Conflicts(t.Context(), conflicts.Request{Repo: mergewindowtest.Repo, Base: at,
 				Questions: []conflicts.Question{{Head: heads[0], Protected: heads[top-1]}}})
 		}()
 	}
-	// signals carries a token for each move, and moved closes once the last move's token is sent: a
-	// pass runs once the base has moved since the last one, as a new base makes a pass due, while
-	// the moves after it go on during the pass.
 	signals := make(chan struct{}, len(gaps)+1)
 	move(bases[0])
 	signals <- struct{}{}
@@ -345,11 +328,9 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	}()
 
 	var unjudged [][]int
-	// heldAdmitting counts the passes that admitted while the origin held one of their fetches.
 	heldAdmitting := 0
 passes:
 	for pass := 1; ; pass++ {
-		// A pass waits for a move since the last one, and none comes once the mover is done.
 		select {
 		case <-signals:
 		case <-moved:
@@ -426,7 +407,6 @@ passes:
 	}
 }
 
-// numbers is the numbers of admissions, in order.
 func numbers(admissions []mergewindow.Admission) []int {
 	var out []int
 	for _, a := range admissions {

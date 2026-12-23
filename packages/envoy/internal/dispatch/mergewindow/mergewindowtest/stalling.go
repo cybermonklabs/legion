@@ -24,11 +24,9 @@ import (
 type StallingOrigin struct {
 	URL string
 
-	mu      sync.Mutex
-	stalled map[string]bool
-	// once is each object StallOnce named whose first request the origin has not held yet.
-	once map[string]bool
-	// free is closed by Release, which lets every held request go and holds none after it.
+	mu       sync.Mutex
+	stalled  map[string]bool
+	once     map[string]bool
 	free     chan struct{}
 	freeOnce sync.Once
 	held     atomic.Int64
@@ -76,7 +74,6 @@ func (o *Origin) ServeStalling(t testing.TB) *StallingOrigin {
 	return s
 }
 
-// requestBody is r's whole body, which git sends gzipped where it is large.
 func requestBody(r *http.Request) ([]byte, error) {
 	body := io.Reader(r.Body)
 	if r.Header.Get("Content-Encoding") == "gzip" {
@@ -89,8 +86,6 @@ func requestBody(r *http.Request) ([]byte, error) {
 	return io.ReadAll(body)
 }
 
-// stalls is whether body, an upload-pack request, wants an object Stall named, or one StallOnce
-// named whose first request this is, before Release.
 func (s *StallingOrigin) stalls(body []byte) bool {
 	select {
 	case <-s.free:

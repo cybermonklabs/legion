@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// budgetWindow is the budget tests' window: 32 queued holders, a ready #53 of 96 questions on a
-// stack whose lower layers #51 and #52 are not ready, and a ready #60 of 33.
 func budgetWindow() mergewindow.Snapshot {
 	return window(append(queuedPulls(numbers1To(32)...),
 		pull(51, issueAt("ACME", 60), layerOf(5, "main"), changesRequested),
@@ -28,7 +26,6 @@ func budgetWindow() mergewindow.Snapshot {
 		pull(60, issueAt("ACME", 2)))...)
 }
 
-// warmBudget brings e's pace for s to 128: the worker answers the first 128 questions of a pass.
 func warmBudget(t *testing.T, e *mergewindow.Evaluator, s mergewindow.Snapshot) {
 	t.Helper()
 	for p := range 2 {
@@ -51,8 +48,6 @@ func warmBudget(t *testing.T, e *mergewindow.Evaluator, s mergewindow.Snapshot) 
 	}
 }
 
-// manyWindow is a window of 200 queued holders and two ready pull requests, 401 questions a pass,
-// seven requests, so a fifth request waits for one of the four in flight to end.
 func manyWindow() mergewindow.Snapshot {
 	return window(append(queuedPulls(numbers1To(200)...), pull(1001, issueAt("ACME", 1)), pull(1002, issueAt("ACME", 2)))...)
 }
@@ -76,21 +71,14 @@ func TestTheBudgetFollowsWhyAPassStopped(t *testing.T) {
 	s := budgetWindow()
 	many := manyWindow()
 	for _, c := range []struct {
-		name  string
-		token string
-		// snap is the pass's window: s where it is nil, which the case warms to a budget of 128.
-		snap *mergewindow.Snapshot
-		// answers is which of the pass's requests, by their place in its order, the worker
-		// answers at once; it holds every other one with no reply.
-		answers func(k, requests int) bool
-		// timeout is the HTTP client's own timeout for each request, 0 for none.
-		timeout time.Duration
-		// cancelParent cancels the pass's parent context once every request has arrived.
+		name         string
+		token        string
+		snap         *mergewindow.Snapshot
+		answers      func(k, requests int) bool
+		timeout      time.Duration
 		cancelParent bool
-		// arrive is how many requests reach the worker, -1 for every one the pass plans.
-		arrive int
-		// want is the budget after the pass, where 0 means the usable verdicts it received.
-		want int
+		arrive       int
+		want         int
 	}{
 		{name: "one request ends with the pass's context, no reply", token: "token", answers: func(k, _ int) bool { return k != 1 }, arrive: -1},
 		{name: "every request sent, the pass's clock runs out, 64 clean replies", token: "token", answers: func(k, _ int) bool { return k == 0 }, arrive: -1, want: 64},
@@ -167,8 +155,6 @@ func TestTheBudgetFollowsWhyAPassStopped(t *testing.T) {
 			if c.snap != nil {
 				return
 			}
-			// The next pass, at a fresh base, sends #60's 33 first where the budget fell below
-			// #53's 96, so a worker that answers them judges #60 at that pass; else #53's 96.
 			next := s
 			next.BaseSHA = "next"
 			first := mergewindow.QuestionsOf(s, 60)
@@ -182,10 +168,6 @@ func TestTheBudgetFollowsWhyAPassStopped(t *testing.T) {
 	}
 }
 
-// unwinding is a conflict worker that is the pass's HTTP transport: it answers each request whose
-// first question answer names at once, from whole, and holds every other one, sending its context
-// on held, until release closes. A held request then returns its context's error, once that
-// context has ended, or, with fail503, the worker's 503.
 type unwinding struct {
 	whole   mergewindow.Answers
 	base    string
@@ -237,14 +219,11 @@ func (u *unwinding) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestAParentDeadlineKeepsTheBudgetHoweverLateItsRequestsReturn(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		name string
-		// many is the window of 401 questions, whose worker holds every request it gets.
-		many bool
-		// parentFirst gives the pass a parent whose deadline is 5 ms before by.
+		name        string
+		many        bool
 		parentFirst bool
-		// late holds the ended requests until the clock has crossed by.
-		late    bool
-		fail503 bool
+		late        bool
+		fail503     bool
 	}{
 		{name: "the parent's deadline 5 ms before by, the held requests return at once", parentFirst: true},
 		{name: "the parent's deadline 5 ms before by, the held requests return once the clock crosses by",
@@ -288,9 +267,6 @@ func TestAParentDeadlineKeepsTheBudgetHoweverLateItsRequestsReturn(t *testing.T)
 				defer cancel()
 				parent = ctx
 			}
-			// The driver ends the held requests' context, by the parent's deadline or the pass's
-			// own, waits until each held request's context has ended, so the cause is set before
-			// the clock moves on, then moves the clock past by where the case returns late.
 			driven := make(chan struct{})
 			go func() {
 				defer close(driven)

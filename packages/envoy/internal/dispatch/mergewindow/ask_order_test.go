@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// deadlineError is the answer the conflict worker gives a question it had not answered by its
-// request's deadline (conflicts.Request).
 func deadlineError(q conflicts.Question) conflicts.Answer {
 	return conflicts.Answer{Question: q, Verdict: conflicts.VerdictError, Files: []string{}, Method: conflicts.MethodVersion,
 		Error: "the worker had not answered this question by 2026-12-22T23:18:37Z, 5s before the request's deadline 2026-12-22T23:18:42Z"}
@@ -30,7 +28,6 @@ func TestAPassCutAtItsDeadlineJudgesItsFirstSubjectsAsAWholePassDoes(t *testing.
 	t.Parallel()
 	const ready, notReady = 20, 20
 	var prs []mergewindow.PullRequest
-	// The higher a pull request's number, the higher its rank, so number order is not ask order.
 	for n := 1; n <= ready+notReady; n++ {
 		place := ready + notReady + 1 - n
 		if n <= notReady {
@@ -47,8 +44,6 @@ func TestAPassCutAtItsDeadlineJudgesItsFirstSubjectsAsAWholePassDoes(t *testing.
 	whole := answer(s, edges...)
 	needed := mergewindow.Needed(s)
 
-	// Ask order: every ready subject's questions before any other's, each subject's together, and
-	// subjects by rank, the highest first.
 	var subjects []string
 	for _, q := range needed {
 		if len(subjects) == 0 || subjects[len(subjects)-1] != q.Head {
@@ -80,8 +75,6 @@ func TestAPassCutAtItsDeadlineJudgesItsFirstSubjectsAsAWholePassDoes(t *testing.
 			}
 		}
 	}
-	// The worker's errors fall anywhere, not only past a cut: a stalled fetch or a failed request
-	// leaves questions of a higher-ranked subject unanswered beside answered ones below it.
 	for _, every := range []int{2, 3, 7, 31} {
 		requireCutAgrees(t, fmt.Sprintf("every %dth question unanswered", every), s, whole, func(k int) bool { return k%every != 0 })
 	}
@@ -325,11 +318,9 @@ func TestAPassMissingAnswersNeverChangesAVerdictOverRandomWindows(t *testing.T) 
 			}
 			switch r := rng.IntN(10); {
 			case r < 2 && i > 1:
-				// An upper layer on the pull request below it.
 				stack++
 				change = append(change, layerOf(stack, fmt.Sprintf("b%d", i-1)))
 			case r < 3 && i > 1:
-				// Another pull request at the head of the one below it.
 				change = append(change, atHead(headOf(i-1)))
 			}
 			prs = append(prs, pull(i, issueAt("ACME", 1+rng.IntN(n)), change...))
@@ -352,13 +343,6 @@ func TestAPassMissingAnswersNeverChangesAVerdictOverRandomWindows(t *testing.T) 
 	}
 }
 
-// requireCutAgrees evaluates s with whole's answer to each question of Needed(s) whose place k
-// answered reports, and the deadline's error for each other one, and fails t unless the cut pass
-// judges fewer subjects and never gives another verdict: each subject is not judged or has exactly
-// the whole pass's verdict, a hold with every holder the whole pass names included; a subject one
-// of whose own questions is unanswered (mergewindow.QuestionsOf) is neither free nor a base
-// conflict, a verdict only its own answers can give; and each admission is not judged or the whole
-// pass's. It answers the cut pass's evaluation.
 func requireCutAgrees(t *testing.T, name string, s mergewindow.Snapshot, whole mergewindow.Answers, answered func(k int) bool) mergewindow.Evaluation {
 	t.Helper()
 	wholeEval := mergewindow.Evaluate(s, whole)
@@ -395,11 +379,6 @@ func requireCutAgrees(t *testing.T, name string, s mergewindow.Snapshot, whole m
 	return cutEval
 }
 
-// askCase is one run of passes for TestTheAskOrderServesEverySubject: a snapshot and its conflicts
-// (edges); budget, the questions the worker answers each pass, in the order the pass sends them;
-// cut, how many more the pass sends, each answered with the deadline's error; moveEvery, how often
-// the base moves before a pass (0 never, 1 before every pass); failing, a question the worker answers
-// with fail every pass (fail nil for none); and passes.
 type askCase struct {
 	name      string
 	s         mergewindow.Snapshot
@@ -410,41 +389,16 @@ type askCase struct {
 	failing   conflicts.Question
 	fail      func(conflicts.Question) conflicts.Answer
 	passes    int
-	// every is the subjects the case expects judged at every pass after the first, whatever the
-	// tiers say.
-	every []int
-	// tail is how many of the budget's answers go to the last questions sent rather than the first,
-	// as the worker, answering four requests at once, can answer a later request's question before
-	// an earlier one's.
-	tail int
-	// random makes the worker answer budget questions chosen at random among those sent, as four
-	// requests at once and their sub-batches can finish in any order. The case then checks the
-	// verdicts every pass, and, where the base never moves, that every subject is judged once the
-	// pace has had time to answer every question.
-	random bool
-	// judgedAt is, for a subject, a pass at which the case expects it judged.
-	judgedAt map[int]int
+	every     []int
+	tail      int
+	random    bool
+	judgedAt  map[int]int
 }
 
-// gitError is the worker's answer to a question whose git failed.
 func gitError(q conflicts.Question) conflicts.Answer {
 	return conflicts.Answer{Question: q, Verdict: conflicts.VerdictError, Files: []string{}, Method: conflicts.MethodVersion, Error: "git: fatal: could not read the merge"}
 }
 
-// runAskCase runs c's passes through the evaluator's real order (mergewindow.AskSequence and
-// mergewindow.Served) and fails t, naming c, unless:
-//   - each pass's verdicts are a whole pass's or Not judged (requireCutAgrees);
-//   - in the first tier (mergewindow.FirstTier: members in flight and ready pull requests, in the
-//     order the window may admit them), each subject whose set of questions (mergewindow.QuestionsOf),
-//     with the sets of the first-tier subjects ahead of it, fits the budget, and that holds no failing
-//     question, is judged, every question of its set answered at one base, at every pass;
-//   - where the first tier leaves room in the budget, every other subject whose set fits that room
-//     and holds no failing question is judged within every S passes, S being the number of subjects
-//     with questions, and every larger one without the failing question is judged within
-//     S·(⌈size/room⌉+1) passes where the base never moves, and has each of its questions sent within
-//     that many passes where it moves.
-//
-// A panic fails t too.
 func runAskCase(t *testing.T, c askCase) {
 	t.Helper()
 	defer func() {
@@ -466,9 +420,6 @@ func runAskCase(t *testing.T, c askCase) {
 		return mergewindow.ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}
 	}
 	failsOn := func(qs []conflicts.Question) bool { return c.fail != nil && slices.Contains(qs, c.failing) }
-	// The scheduler's budget is the worker's measured pace, the usable verdicts of a pass the
-	// deadline cut, and a first-tier subject larger than it is served in the second tier. A
-	// question that fails every pass costs the pace its verdict.
 	capacity := c.budget
 	if c.fail != nil {
 		capacity--
@@ -540,11 +491,6 @@ func runAskCase(t *testing.T, c askCase) {
 			}
 			switch {
 			case failsOn(qs), c.random:
-			// The first pass knows no pace, so it sends every subject of the first tier in the
-			// order the window may admit them, one larger than a budget among them.
-			// A question that fails every pass costs its verdict only where the worker reaches it,
-			// so the pace can swing by one between passes, and a first-tier subject at the edge
-			// of the budget is then judged at one of any two passes in a row.
 			case (top[n] || slices.Contains(c.every, n)) && pass > 1 && lastJudged[n] != pass && (c.fail == nil || pass > 2 && lastJudged[n] < pass-1):
 				t.Fatalf("%s: #%d, %d questions in the first tier within the budget of %d, was not judged at pass %d",
 					c.name, n, len(qs), c.budget, pass)
@@ -592,7 +538,6 @@ func runAskCase(t *testing.T, c askCase) {
 	}
 }
 
-// numbers1To is the numbers from 1 to n.
 func numbers1To(n int) []int {
 	out := make([]int, n)
 	for i := range out {
@@ -642,17 +587,14 @@ func TestTheAskOrderServesEverySubject(t *testing.T) {
 	if q := len(mergewindow.QuestionsOf(tail, 1135)); q != 134 {
 		t.Fatalf("the tail seed's first subject asks %d questions, want 134", q)
 	}
-	// #132 ranks above #131, so #132 asks 63 questions and #131 asks 64.
 	lowCapacity := holders(63, 132, 131)
 	if a, b := len(mergewindow.QuestionsOf(lowCapacity, 131)), len(mergewindow.QuestionsOf(lowCapacity, 132)); a != 64 || b != 63 {
 		t.Fatalf("the capacity-63 seed's subjects ask %d and %d questions, want 64 and 63", a, b)
 	}
-	// #141 and #142, neither ready, each ask 64 questions, one about each holder.
 	twoOf64 := window(append(queuedPulls(numbers1To(64)...), pull(141, issueAt("ACME", 1), changesRequested), pull(142, issueAt("ACME", 2), changesRequested))...)
 	if a, b := len(mergewindow.QuestionsOf(twoOf64, 141)), len(mergewindow.QuestionsOf(twoOf64, 142)); a != 64 || b != 64 {
 		t.Fatalf("the two-of-64 seed's subjects ask %d and %d questions, want 64 and 64", a, b)
 	}
-	// 16 ready pull requests and 184 not ready, with 3,064 questions a pass.
 	sixteen := window(func() []mergewindow.PullRequest {
 		var prs []mergewindow.PullRequest
 		for n := 1; n <= 200; n++ {
@@ -667,8 +609,6 @@ func TestTheAskOrderServesEverySubject(t *testing.T) {
 	if n := len(mergewindow.Needed(sixteen)); n != 3064 {
 		t.Fatalf("the 16/184 probe asks %d questions a pass, want 3,064", n)
 	}
-	// #51, ready and first, stacks on #50, which is not ready, so #51 asks 64 questions.
-	// #52, ready and next, asks 33.
 	cliff := window(append(queuedPulls(numbers1To(32)...),
 		pull(50, issueAt("ACME", 60), layerOf(5, "main"), changesRequested),
 		pull(51, issueAt("ACME", 1), layerOf(5, "b50")),
@@ -676,8 +616,6 @@ func TestTheAskOrderServesEverySubject(t *testing.T) {
 	if a, b := len(mergewindow.QuestionsOf(cliff, 51)), len(mergewindow.QuestionsOf(cliff, 52)); a != 64 || b != 33 || !slices.Equal(mergewindow.FirstTier(cliff), []int{51, 52}) {
 		t.Fatalf("the cliff seed asks %d and %d questions with first tier %v, want 64 and 33 with [51 52]", a, b, mergewindow.FirstTier(cliff))
 	}
-	// Ready pull requests the merge bot will not take rank above #1000, which it takes.
-	// Each asks one question, about queued #1.
 	untaken := func(ineligible int) mergewindow.Snapshot {
 		prs := queuedPulls(1)
 		bot := &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1000: {Take: true}}}
@@ -840,8 +778,6 @@ func TestAnOutOfOrderPassSetsThePaceByItsAnswers(t *testing.T) {
 			return !slices.Contains(mergewindow.QuestionsOf(s, 53), q) && !slices.Contains(mergewindow.QuestionsOf(s, 60), q)
 		})
 	}
-	// pass runs one pass at base, reply naming the worker's reply to the kth question sent: "ok", a
-	// verdict; "git", a git error; "late", the deadline's error; or "none", no answer at all.
 	pass := func(e *mergewindow.Evaluator, base string, reply func(k int, sent []conflicts.Question) string) []conflicts.Question {
 		at := s
 		at.BaseSHA = base
@@ -892,7 +828,6 @@ func TestAnOutOfOrderPassSetsThePaceByItsAnswers(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := &mergewindow.Evaluator{}
-			// The pace reaches 128: the worker answers the first 128 questions of a pass.
 			for p := range 2 {
 				pass(e, fmt.Sprintf("warm %d", p), func(k int, _ []conflicts.Question) string {
 					if k < 128 {

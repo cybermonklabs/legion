@@ -85,10 +85,6 @@ func TestAComparisonRequestAnswersByItsDeadline(t *testing.T) {
 	work := o.Clone(t)
 	main := o.SHA("main")
 	base := o.Commit(t, work, main, "edit s9", map[string]string{"s.txt": bodyLines("s", map[int]string{9: "s9 base"})})
-	// The base merges with apart, which adds a file of its own, at the tree alone, and with edits,
-	// which edits s.txt as the base does, by merging the contents of s.txt; each head adds a file of
-	// its own. A step-2 merge is kept by (base, protected) for every question that protects it, so
-	// the held question protects a head no other question protects.
 	apart := o.Commit(t, work, main, "add p", map[string]string{"p.txt": "p\n"})
 	edits := o.Commit(t, work, main, "edit s5", map[string]string{"s.txt": bodyLines("s", map[int]string{5: "s5 protected"})})
 	questions := []conflicts.Question{
@@ -101,13 +97,10 @@ func TestAComparisonRequestAnswersByItsDeadline(t *testing.T) {
 	fake := clocktest.New(workerArrival)
 	puts := make(chan pairPut, len(questions))
 	h := conflicts.NewHandlerOn(t.TempDir(), origin.URL, len(questions), fake, observePuts(puts))
-	// Only the deadline ends the held fetch, however slow the run: its stall bound is an hour.
 	if err := conflicts.SetStallBound(h, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(h)
-	// It runs before the origin's cleanup lets the held fetch go: the requests end, then the work
-	// that outlived its response, whose git the move killed.
 	t.Cleanup(func() {
 		origin.Release()
 		server.Close()

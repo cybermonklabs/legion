@@ -98,8 +98,6 @@ func TestEachLintMarkerHoldsItsPattern(t *testing.T) {
 	dir := PackageDir + "/" + LintPackagesDir
 	marker := func(pattern string) *fstest.MapFile { return &fstest.MapFile{Data: []byte(pattern + "\n")} }
 	t.Run("the patterns that the markers hold, sorted by pattern", func(t *testing.T) {
-		// A marker's name sorts before the names that extend it, and its pattern after them, since
-		// - sorts before /; a misnamed marker still gives the pattern it holds.
 		got, err := ReadLintPackages(fstest.MapFS{
 			dir + "/cmd--dispatch":       marker("./cmd/dispatch/..."),
 			dir + "/cmd--dispatch-grant": marker("./cmd/dispatch-grant/..."),
