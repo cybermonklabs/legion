@@ -45,6 +45,23 @@ bun_test(
     tools = ["tar"],
 )
 
+tool_harness_test(
+    name = "daemon_go_job_bucket_test",
+    size = "small",
+    src = "daemon-go-job-bucket.test.sh",
+    data = [
+        "daemon-go-job-run.sh",
+        "daemon-go-job-shared.sh",
+        "//scripts:e2e/daemon-go-job.sh",
+        "//scripts:e2e/daemon-go-job.yaml",
+    ],
+    tools = [
+        "jq",
+        "pyyaml",
+        "tar",
+    ],
+)
+
 harness_test(
     name = "go_caches_test",
     size = "small",

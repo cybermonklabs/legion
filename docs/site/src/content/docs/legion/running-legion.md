@@ -262,23 +262,8 @@ webhook or a separate read:
   A merged answer ends that reader without a head follow, mergeability fact or review read.
   The merge-queue read and the read of linked pull requests also record merges.
   The task's start and handoff reads apply a close without merging as its webhook would.
-  A merge into another Legion issue's branch closes nothing and tells the architect above a
-  child, or the root's own architect, `pr-merged-into-base`. Such a branch is a non-default
-  branch that the daemon records as the head of another Legion issue's pull request in the same
-  project and repository, or whose name is another issue's Legion branch (`legion/<KEY>`, a
-  task's branch of it, or the join branch of either), whether or not that issue has a pull
-  request yet, and whether or not this daemon's project holds that issue. A merge into any join
-  branch closes nothing and moves no phase in the same way, the issue's own join branch
-  (`legion/<KEY>.join`, or a task's branch of it with `.join`) among them, since its change is not
-  on the issue's base. A change merged into a join branch, directly or through another base, does
-  not reach its task's branch on its own: nothing Legion records merges the join into that branch
-  again unless the task's join row runs again (a retry, a repair or a later join). Legion opens no
-  production check, records no wait and closes no other task's pull request for this path,
-  including when such a run carries the change on. A merge into the join branch made of the pull
-  request's own head is different: the head still holds the change, so a production check waits
-  for a later merge of that head. The notice names the pull request that merged into the join
-  branch. A merge into
-  any other branch moves an issue waiting on it in `merging` to `verifying` once no other pull
+  The merge of the task's own pull request does not depend on its destination branch. It moves
+  an issue waiting on it in `merging` to `verifying` once no other pull
   request of the issue holds its close, where its close waits for its checks and for the issues
   beneath it ([the close](/legion/legion/concepts/#the-close)), and tells the architect
   `pr-merged` if the issue is not yet waiting on the merge, or `pr-holds-close` for each pull
@@ -289,17 +274,10 @@ webhook or a separate read:
   the task's branch on GitHub again, judges the wait of the merge again, and tells
   `pr-closed-unmerged` only where that read finds none open that holds the close and no merge
   moves the issue on.
-  The merge of the pull request of the task that merges, into a branch that is neither another
-  issue's branch nor a join branch, closes each other task's open pull request, with the comment
-  `Merged in #<n>.`. Its merge into another issue's branch closes them, with the same comment,
-  once a later merge carries it to a branch that is neither another issue's branch nor a join
-  branch (the base's merge into the default branch), whether the issue is done by then or not; a
-  path through any join branch closes none. A
-  close of such a pull request after that merge, or after the merge that carried it on, tells the
-  architect nothing and reads no branch, since the work it holds merged.
+  The merge of the pull request of the task that merges closes each other task's open pull
+  request with the comment `Merged in #<n>.`. A close of such a pull request after that merge tells
+  the architect nothing and reads no branch: the work it holds merged.
   The comment is written once: after a lost answer, the retry looks for the comment's hidden key before it writes again.
-  The daemon records whether the base is another issue's branch when it records the merge, so
-  a later run of the base issue does not change that decision.
 - **A head that moved.** These reads, the merge-state ladder, the base's batch and the conflict
   confirm follow a head GitHub shows open but the record does not hold.
   They first apply the unrecorded pushes they can rebuild from GitHub's branch activity, oldest
@@ -1413,8 +1391,9 @@ What each part is for:
 - **`runtime.tmux.pane_user`** (optional, tmux only) names the Unix user every pane runs as,
   instead of the daemon's own.
   Without it a pane can read every key the daemon reads — the database URL, the database
-  password file, the daemon's NATS credential and the operator token — and the daemon logs one
-  warning at every boot saying so.
+  password file, the daemon's NATS credential, the operator token and, under
+  `dispatch_token_broker`, the machine identity's token file, which trades for the daemon's own
+  Dispatch session — and the daemon logs one warning at every boot saying so.
   With it, the daemon runs each pane, and each act on a pane's own state, through a sudo rule you
   write for the daemon's user; the daemon must be a member of the pane user's own group, the
   state a pane reads is given that group, and boot refuses to start while that user can read one
@@ -1524,9 +1503,7 @@ What each part is for:
 - Workflow limits, all optional: `linger_hours` (72), `production_check_hours` (336: how long an
   issue's production check runs, counted from its open, before its last look, 14 days by default,
   decimals allowed. The merge puts the issue in `verifying`, and the issue closes when its checks
-  pass, as [the close](/legion/legion/concepts/#the-close) says), `pod_update_grace_minutes` (30: how many minutes after it opens a pod's
-  update round ends and the pod is replaced, whatever the roles answered and unless the operator's or the controller's
-  suspension holds the round, decimals allowed),
+  pass, as [the close](/legion/legion/concepts/#the-close) says),
   `pod_update_max_open_rounds` (how many issues may hold an open pod-update round at once) and
   `pod_update_rounds_per_minute` (how many rounds one sweep opens), each a positive integer whose
   absent key is no limit at all, `stalled_tree_notice_hours` (6: how long a tree the daemon runs
@@ -1558,6 +1535,11 @@ What each part is for:
   `controller_wake_interval_seconds` also sets the period of the daemon's status repair, which
   puts back the Dispatch status of every issue it works whose status is not the status of the
   phase that issue stands in, so raising it to quiet the controller slows that repair with it.
+
+- **`pod_update_grace_minutes`** (optional, 30 by default) is how many minutes a pod update round
+  waits for its roles; decimals are allowed.
+  A suspension that holds, or a repository cache that is not ready, can keep the pod past that
+  bound.
 - **`fact_scope`** (`tree`) is how the daemon serializes its writes within the project. Under
   `tree`, a write the daemon scopes to its issue trees holds the project barrier shared and its
   trees' keys, so it runs beside the writes of other trees; a write that spans trees holds the
@@ -1887,15 +1869,18 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
   `legion config check` and `legion probe-image` refuse the file, with:
 
   ```text
-  dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the panes' bearer) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes
+  dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the bearer each Claude Code pane presents, where each Oh My Pi pane trades a session of its own) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes
   ```
 
   Under `runtime: kubernetes` the setting replaces `dispatch_token_file`: the daemon trades its own
   pod identity at the secrets broker for a Dispatch token of its own, each role trades its pod's
   identity for one of its own session, and a launch into a pod that carries that identity carries
   no Dispatch token. A tmux daemon needs the setting beside `dispatch_token_file`, never
-  `dispatch_token_file` alone: the file stays the bearer every pane presents, while the daemon's
-  own calls present its traded token
+  `dispatch_token_file` alone. The daemon's own calls present its traded token. Each Oh My Pi
+  pane trades for a token of its own session, with a key the daemon makes for it and registers at
+  the secrets broker before the pane opens, so list the box's machine identity in the broker's
+  `BROKER_PANE_REGISTRARS` first: a pane whose registration the broker refuses does not start. A
+  Claude Code pane presents the file's bearer
   ([The daemon's own Dispatch credential](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
   Under `runtime: kubernetes` with `runtime.kubernetes.agent_secrets.exchange_audience` set, you
   may leave out `envoy_token_file` the same way: the daemon presents the listener a broker token of

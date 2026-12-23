@@ -200,11 +200,13 @@ CONTAINER_PARTS = {
     "telemetry_containers_11_test": [
         "TestIssueCIWaits",
     ],
-    "telemetry_containers_12_test": [
-        "TestIssueCIWaitReconcilesRunAttemptByStart",
-        "TestIssueCIWaitUnknownParentAttemptStaysUnknown",
-        "TestIssueCIWaitUnionsManyJobs",
+    "telemetry_containers_ci_marker_test": [
         "TestIssueCIWaitTreatsLaterMarkerAsUnknown",
+    ],
+    "telemetry_containers_ci_receipts_test": [
+        "TestIssueCIWaitReceipts",
+    ],
+    "telemetry_containers_stage_segments_test": [
         "TestStageVisitSegmentsAddUpToTheVisit",
     ],
     "telemetry_containers_13_test": [
@@ -230,6 +232,7 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_versions_blockers_test": [
         "TestLegionReaderReadsTheVersionsPromptsAndWaitsOfAPublicProjectAlone",
+        "TestTheDocumentVersionsOfAnIssueReadInLinearMemory",
         "TestTheHoursIssuesWaitedOnABlocker",
         "TestThePromptsCountDeliveriesNotSends",
         "TestTheReleaseAResumedSessionLoaded",
@@ -492,3 +495,10 @@ filegroup(
     )
     for name, cases in TWO_REPLICA_PARTS.items()
 ]
+
+# keep
+filegroup(
+    name = "files_schema_all",
+    srcs = glob(["schema/**"]),
+    visibility = ["//packages/envoy:__pkg__"],
+)
