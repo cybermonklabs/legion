@@ -315,7 +315,7 @@ var errOwnerNotAllowed = fmt.Errorf("%w: the new owner is not one", ErrOwnerNotA
 // Who may switch it is the caller's to decide first: the project's owner or an administrator
 // (api's project_access.go). A switch from public to private records the project as one each
 // session whose stored listener list names it reached, at the transaction's commit, through the
-// projects table's trigger (projectMadePrivateFunctionBody), so a switch made by an SQL statement
+// projects table's trigger, so a switch made by an SQL statement
 // alone records them too; it does not withdraw what sessions read while the project was public.
 func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if !slices.Contains(model.ProjectVisibilities, visibility) {
@@ -661,45 +661,6 @@ func RecordListedReach(ctx context.Context, q store.Queryer, session string, pro
 		return fmt.Errorf("record the private projects a session's token lists: %w", err)
 	}
 	return nil
-}
-
-// projectMadePrivateFunctionBody is the body of record_project_made_private(), the function of
-// the projects table's trigger projects_made_private_reached (migration
-// 20261121173500_project_private_reached, its function replaced by
-// 20261121200500_project_private_listed), which runs at the commit of a transaction that switched
-// a project from public to private, by SetVisibility or by an SQL statement alone.
-//
-// A switch to private hides what is written in the project from the switch on; it does not
-// withdraw what sessions read while the project was public, which every full member could read
-// then, as a restricted viewer is relayed only his own sessions. So it records nothing against a
-// session for the people tied to it: every person who sees the project by its owner, its list or a
-// group its list names sees it after the switch as before, and only the full members who saw it
-// because it was public lose it, whose sessions read no more of it than they did. What it records
-// is the project, in session_reached_projects, which the content rule reads as a project the
-// session acted in (SessionContentClause), for every session whose stored listener list names it
-// (route_roster_session_projects), whoever proved it: such a session's credential still reads the
-// project after the switch, so its transcript carries the project's private content from the
-// switch on, as route_roster's trigger keeps a private project a list names.
-//
-// It takes no lock of its own. It names every table by its schema and sets no search_path, as
-// session_content_visible does. The migration holds this text:
-// TestTheMadePrivateTriggerIsTheBodyGoRenders fails while the function a migrated database holds
-// differs from it.
-func projectMadePrivateFunctionBody() string {
-	return `
-begin
-	insert into public.session_reached_projects (session_id, project_key)
-	select distinct held.session, new.key
-	from public.route_roster_session_projects listener
-	cross join lateral jsonb_each(listener.projects) as held (session, projects)
-	where listener.id = true and held.session <> ''
-		and jsonb_typeof(held.projects) = 'array' and held.projects ? new.key
-		and not exists (
-			select 1 from public.session_reached_projects recorded
-			where recorded.session_id = held.session and recorded.project_key = new.key);
-	return null;
-end
-`
 }
 
 // TieSession records, in a statement of its own, that session acts for the person login, the

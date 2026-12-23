@@ -317,7 +317,7 @@ func SessionClause(sessionExpr, viewerParam string) string {
 //     see: a session_projects pair, or a session_reached_projects pair, which a change that took
 //     the project from a person the session is tied to wrote (accessrule.RecordReachedProjects: an
 //     access change; a switch to private writes the same
-//     pairs through its trigger, projectMadePrivateFunctionBody), since the transcript keeps what
+//     pairs through its trigger), since the transcript keeps what
 //     the session read while its person saw the project, and the rules below judge the session's
 //     people by what they see now.
 //   - A viewer that is not open (a restricted member) is relayed only a session that its own

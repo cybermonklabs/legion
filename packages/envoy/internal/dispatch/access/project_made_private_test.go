@@ -1,36 +1,58 @@
 package access
 
 import (
-	"context"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestTheMadePrivateTriggerIsTheBodyGoRenders(t *testing.T) {
+func TestMakingAProjectPrivateRecordsTheListenerAtCommit(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
-	ctx := context.Background()
-	var source string
-	var settings []string
+	ctx := t.Context()
+	if _, err := database.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('PRV', 'Privacy switch', 'alice');
+		insert into route_roster (answered, sessions, sent_at, expires_at)
+			values (true, '[{"session_id":"ses_before","projects":["PRV"]}]', now(), now() + interval '1 hour');
+		create schema shadow;
+		create table shadow.route_roster_session_projects (id boolean, projects jsonb);
+		create table shadow.session_reached_projects (session_id text, project_key text);
+		insert into shadow.route_roster_session_projects values (true, '{"ses_shadow":["PRV"]}');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `
+		set local search_path = shadow, public;
+		update public.projects set visibility = 'private' where key = 'PRV';
+		update public.route_roster_session_projects
+			set projects = '{"ses_at_commit":["PRV"],"ses_other":["OTHER"]}' where id;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	var reached int
+	if err := tx.QueryRow(ctx, `select count(*) from public.session_reached_projects where project_key = 'PRV'`).Scan(&reached); err != nil {
+		t.Fatal(err)
+	}
+	if reached != 0 {
+		t.Fatalf("the project has %d reached sessions before commit, want none", reached)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var sessions []string
+	var shadowRows int
 	if err := database.Pool.QueryRow(ctx, `
-		select prosrc, coalesce(proconfig, '{}') from pg_proc where proname = 'record_project_made_private'`).Scan(&source, &settings); err != nil {
-		t.Fatalf("read record_project_made_private: %v", err)
+		select array(select session_id from public.session_reached_projects where project_key = 'PRV' order by 1),
+		       (select count(*) from shadow.session_reached_projects)
+	`).Scan(&sessions, &shadowRows); err != nil {
+		t.Fatal(err)
 	}
-	words := func(text string) string { return strings.Join(strings.Fields(text), " ") }
-	if held, rendered := words(source), words(projectMadePrivateFunctionBody()); held != rendered {
-		t.Errorf("record_project_made_private's body differs from projectMadePrivateFunctionBody: a migration must replace the function\nheld:     %s\nrendered: %s", held, rendered)
-	}
-	if len(settings) > 0 {
-		t.Errorf("record_project_made_private sets %v on each of its calls, want none", settings)
-	}
-	var deferrable, deferred bool
-	if err := database.Pool.QueryRow(ctx, `
-		select tgdeferrable, tginitdeferred from pg_trigger
-		where tgname = 'projects_made_private_reached' and tgrelid = 'public.projects'::regclass`).Scan(&deferrable, &deferred); err != nil {
-		t.Fatalf("read the trigger projects_made_private_reached: %v", err)
-	}
-	if !deferrable || !deferred {
-		t.Errorf("projects_made_private_reached is deferrable=%t initially deferred=%t, want both: it must read the listener record as the switch's transaction leaves it", deferrable, deferred)
+	if len(sessions) != 1 || sessions[0] != "ses_at_commit" || shadowRows != 0 {
+		t.Fatalf("the switch recorded public sessions %v and %d shadow rows, want [ses_at_commit] and 0", sessions, shadowRows)
 	}
 }
