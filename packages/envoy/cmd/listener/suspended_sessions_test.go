@@ -25,12 +25,14 @@ func TestSessionListShowsStandingMarksAfterPresenceExpires(t *testing.T) {
 	clock.advance(3 * time.Hour)
 	d.sessions.PruneLapsed()
 	register(t, d, "awake", session.SessionEntry{MachineID: "test-machine", Title: "running", Projects: []string{"OUT"}})
+	register(t, d, "no-project-live", session.SessionEntry{MachineID: "test-machine", BrokerToken: true})
 	const markedAt = "2026-12-22T08:09:10.123456789Z"
 	marks := fakeSessionMarks(t, map[string]string{
-		"asleep":    `{"state":{"standing":{}},"marked_at":"` + markedAt + `","host":"example-devpods","title":"waiting","visibility":{"projects":["OUT"]}}`,
-		"unknown":   `{"state":{"standing":{}},"marked_at":"` + markedAt + `","host":"example-devpods","title":"hidden","visibility":{"unknown":{}}}`,
-		"missing":   `{"state":{"standing":{}},"marked_at":"` + markedAt + `","host":"example-devpods","title":"hidden"}`,
-		"oversized": `{"state":{"standing":{}},"marked_at":"` + markedAt + `","host":"example-devpods","title":"` + strings.Repeat("é", 129) + `","visibility":{"projects":[]}}`,
+		"asleep":               `{"state":{"standing":{}},"marked_at":"` + markedAt + `","host":"example-devpods","title":"waiting","visibility":{"projects":["OUT"]}}`,
+		"no-project-suspended": `{"state":{"standing":{}},"marked_at":"` + markedAt + `","title":"waiting without a project","visibility":{"projects":[]}}`,
+		"unknown":              `{"state":{"standing":{}},"marked_at":"` + markedAt + `","host":"example-devpods","title":"hidden","visibility":{"unknown":{}}}`,
+		"missing":              `{"state":{"standing":{}},"marked_at":"` + markedAt + `","host":"example-devpods","title":"hidden"}`,
+		"oversized":            `{"state":{"standing":{}},"marked_at":"` + markedAt + `","host":"example-devpods","title":"` + strings.Repeat("é", 129) + `","visibility":{"projects":[]}}`,
 	})
 	handler := sessionsHandler(d.registry, d.sessions, nil, nil, sessionListingOptions{marks: marks.read})
 	const path = "/v1/sessions?include=suspended"
@@ -60,15 +62,18 @@ func TestSessionListShowsStandingMarksAfterPresenceExpires(t *testing.T) {
 		}
 		return response.Body.String()
 	}
-	check("/v1/sessions", read("/v1/sessions"), "awake")
+	check("/v1/sessions", read("/v1/sessions"), "awake", "no-project-live")
 	body := read(path)
-	check(path, body, "asleep", "awake")
+	check(path, body, "asleep", "awake", "no-project-live", "no-project-suspended")
 	var rows []listenerwire.SessionInfo
 	if err := json.Unmarshal([]byte(body), &rows); err != nil {
 		t.Fatal(err)
 	}
 	if row := rows[0]; row.State != "suspended" || row.MarkedAt != markedAt || row.Title != "waiting" || row.Host != "example-devpods" {
 		t.Fatalf("suspended row = %+v", row)
+	}
+	if rows[2].State != "live" || rows[3].State != listenerwire.SessionSuspended {
+		t.Fatalf("the non-edge roster should show both no-project states: %s", body)
 	}
 	if _, presence := d.sessions.Lookup("asleep"); presence != session.Gone {
 		t.Fatalf("mark changed the presence read to %s, want gone", presence)
@@ -87,9 +92,9 @@ func TestSessionListShowsStandingMarksAfterPresenceExpires(t *testing.T) {
 		check(path, response.Body.String(), tc.ids...)
 	}
 	marks.set("asleep", `{"state":{"ended":{"case":"a","n":1,"applied":{"stream_id":"source","seq":3},"at":"2026-12-22T12:00:00Z","snapshot":{}}},"marked_at":"`+markedAt+`","visibility":{"projects":["OUT"]}}`)
-	check(path, read(path), "awake")
+	check(path, read(path), "awake", "no-project-live", "no-project-suspended")
 	marks.set("asleep", "")
-	check(path, read(path), "awake")
+	check(path, read(path), "awake", "no-project-live", "no-project-suspended")
 }
 
 func TestDispatchRosterOnlyUsesScopeFromBrokerRegistrations(t *testing.T) {
