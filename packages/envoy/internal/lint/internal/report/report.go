@@ -62,11 +62,7 @@ func DispatchProduction(path string) bool {
 // package that holds the file to the pass of a package that imports it: a token.Pos means
 // nothing outside its own pass's file set.
 type Site struct {
-	// Path is the file's path relative to the module directory, packages/envoy, with slashes:
-	// "internal/dispatch/api/server.go".
-	Path string
-	// Line and Column are the place in the file, each counted from 1, the column in bytes, as
-	// token.Position counts them.
+	Path   string
 	Line   int
 	Column int
 }
@@ -132,8 +128,6 @@ func Absence(pass *analysis.Pass, at token.Pos, format string, args ...any) {
 	Reportf(pass, at, format, args...)
 }
 
-// firstPackageClause returns the package clause of the pass's first file by name, preferring
-// non-test files, or token.NoPos for a pass with no file.
 func firstPackageClause(pass *analysis.Pass) token.Pos {
 	type file struct {
 		name   string
@@ -158,10 +152,6 @@ func firstPackageClause(pass *analysis.Pass) token.Pos {
 	return first.clause
 }
 
-// moduleDir returns the module directory of the pass's package: the directory of one of its
-// files less the package's path within the module. An external test package, "<path>_test", has
-// the directory of "<path>". ok is false when the package's path is not in the module or no file
-// of the pass sits in the directory that path names.
 func moduleDir(pass *analysis.Pass) (dir string, ok bool) {
 	within, ok := strings.CutPrefix(pass.Pkg.Path(), ModulePath)
 	if !ok || (within != "" && within[0] != '/') {
@@ -182,8 +172,6 @@ func moduleDir(pass *analysis.Pass) (dir string, ok bool) {
 	return "", false
 }
 
-// place adds to fset a file named name with a line table of line lines, the last of them column
-// bytes long, and returns the position of that line's column.
 func place(fset *token.FileSet, name string, line, column int) token.Pos {
 	size := line - 1 + column
 	file := fset.AddFile(name, -1, size)

@@ -24,8 +24,7 @@ type ownErrorSite struct{ file, function, code string }
 
 // allowedOwnErrors lists the local errors that can retain their detail. It
 // does not exempt logging at these sites or text from an upstream system. An entry that lets no
-// refusal carry error text is reported at its file's package clause (reportStale), and one whose
-// file is gone fails TestEveryAllowedFileIsAFileOfTheModule.
+// refusal carry error text is reported at its file's package clause (reportStale).
 var allowedOwnErrors = map[ownErrorSite]string{
 	{"api/artifact_rebuild.go", "rebuildDocument", "DocumentLive"}:                                 "Dispatch rejected a rebuild while a live editor owns the document",
 	{"api/artifact_rebuild.go", "rebuildDocument", "DocumentLoads"}:                                "Dispatch can load the document without rebuilding it",

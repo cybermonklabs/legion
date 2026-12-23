@@ -39,8 +39,8 @@ var Analyzer = &analysis.Analyzer{
 // name apicode declares and are no refusal of Dispatch's, by file (its slash-separated path under
 // internal/dispatch) and literal, each with its reason. A Dispatch refusal's code is never listed:
 // it is written as the apicode.Code that declares it. An entry whose file holds no such literal
-// where a code is spelled is reported at that file's package clause, and one whose file is gone
-// fails TestEveryAllowedFileIsAFileOfTheModule, so the list holds no word that has left the code.
+// where a code is spelled is reported at that file's package clause, so the list holds no word
+// that has left the code.
 var allowed = map[string]map[string]string{
 	"api/going_grant.go": {
 		"TOKEN_EXPIRED": "a reason a run's grant no longer names its person, one of the reasons a run stops with, and no refusal of Dispatch's",

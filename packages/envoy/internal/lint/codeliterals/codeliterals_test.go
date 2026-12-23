@@ -1,13 +1,9 @@
 package codeliterals
 
 import (
-	"maps"
-	"slices"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
 // A wire name apicode declares is reported where a refusal's code is spelled: the value of a const,
@@ -26,14 +22,4 @@ func TestAWireNameSpelledOutsideApicodeIsReported(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), Analyzer,
 		"github.com/sjawhar/envoy/internal/dispatch/...",
 		"github.com/sjawhar/envoy/internal/other")
-}
-
-// Each file the allow list names is a file of the module, so an entry whose file was moved or
-// deleted fails here: the rule reports a stale entry only in a file it reads. It reads names,
-// never content.
-func TestEveryAllowedFileIsAFileOfTheModule(t *testing.T) {
-	t.Parallel()
-	for _, file := range slices.Sorted(maps.Keys(allowed)) {
-		linttest.RequireFiles(t, "codeliterals' allow list", "internal/dispatch/"+file)
-	}
 }

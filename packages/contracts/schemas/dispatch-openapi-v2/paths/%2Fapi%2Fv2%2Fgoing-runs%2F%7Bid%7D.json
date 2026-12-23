@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read the caller's run. A missing run and another person's run both return 404.",
+    "description": "Read the caller's run, including its latest plan when it has one. A missing run and another person's run both return 404.",
     "operationId": "getApiV2GoingRunsById",
     "parameters": [
       {
@@ -36,7 +36,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/Run"
+              "$ref": "#/components/schemas/GoingRunWithPlan"
             }
           }
         }

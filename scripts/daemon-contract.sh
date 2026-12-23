@@ -41,9 +41,6 @@ die() {
 [[ $# -le 1 ]] || usage
 [[ ${1:-} != -* ]] || usage
 
-# greatest <where>: the greatest number of the released-contracts.json read on standard input,
-# which must be a list of integers in strictly ascending order, so its last, as
-# packages/contracts' daemonContract() reads it.
 greatest() {
   jq -er 'if type == "array" and length > 0 and all(.[]; type == "number" and . == floor)
       and (. as $l | all(range(1; length); $l[.] > $l[. - 1])) then .[-1] else empty end' ||
