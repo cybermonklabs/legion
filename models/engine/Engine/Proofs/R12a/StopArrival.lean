@@ -50,7 +50,7 @@ private theorem originalRetiresAtBoundedFeed (r : Runner Original) {b : Boundary
     ((r.configurationIsImmutable (arrival + 1)).trans configured) present ⟨sameIssue, older⟩
   refine ⟨takes.2.1, ?_⟩
   rw [takes.2.2]
-  exact onTime.trans (Nat.add_le_add_left bounds _)
+  exact Nat.le_trans onTime (Nat.add_le_add_left bounds _)
 
 theorem originalRetirement (r : Runner Original) {limits : Limits}
     (configured : (r.state 0).native.limits = some limits) (b : Boundary) : Retirement r b := by
@@ -63,7 +63,7 @@ theorem originalRetirement (r : Runner Original) {limits : Limits}
       by_cases early : k < arrival + 2
       · exact early
       · exact (still (arrival + 2) (by omega) (by omega) retired).elim
-    have arrivalBound := onTime.trans (Nat.add_le_add_left bounds _)
+    have arrivalBound := Nat.le_trans onTime (Nat.add_le_add_left bounds _)
     by_cases arrivalSample : k = arrival
     · subst k
       exact arrivalBound
