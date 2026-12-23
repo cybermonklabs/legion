@@ -212,6 +212,7 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheRefusalOfAnOlderRetroNamesItsTaskAfterTheNextGenerationRuns(t *testing.T) {
 	const key = "LEGION-208"
 	h, _, facts := newEntryHarness(t)

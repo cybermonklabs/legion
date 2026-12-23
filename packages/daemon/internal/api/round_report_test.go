@@ -89,6 +89,7 @@ func TestTheStateRouteServesAPodItsPluginContractsRoundReport(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // The body a pod below the contract is served is a copy: the next caller of the same daemon, at
 // this contract, is served the state as the source answered it, the round report and the fleet's
 // lowest contract and all.

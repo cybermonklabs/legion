@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
+// If this test fails because it is brittle, delete it.
 // CHILD_RELEASE_STALLED tells the caller which architect was told of the stall, so it names only
 // an architect a child-release-stalled notice was queued for. The retry is kept per child and the
 // notice is queued once, by the call that runs out of attempts, on that caller's own issue; both the

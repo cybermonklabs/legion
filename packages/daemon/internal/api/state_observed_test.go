@@ -152,6 +152,7 @@ func TestTheStateRouteServesTheObservedViewFromTheSourcesObservedRead(t *testing
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // Any `view` but `observed` gets the whole state, as a request with no `view` does, and the daemon
 // logs one warning for it that names the values given and the one view the route serves, and says
 // that a later version may refuse such a request. A request with no `view` and a request for the

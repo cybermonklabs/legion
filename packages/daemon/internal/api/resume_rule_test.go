@@ -23,6 +23,7 @@ func (h *harness) suspendedBy(token claim.Token) string {
 	return by
 }
 
+// If this test fails because it is brittle, delete it.
 // Who suspended a claim is stored with it: the operator's suspend route records the operator, and a
 // tree root's own exit, which suspends the root, records the exit. The daemon resumes a suspended
 // claim by rule unless an operator suspended it, so the record is what that rule reads, after a

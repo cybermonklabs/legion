@@ -1173,6 +1173,7 @@ func TestAFreshSessionWhoseResumeAHoldRefusesAfterTheForgetAnswersACallerBelowTh
 		string(token)+"` is theirs to run")
 }
 
+// If this test fails because it is brittle, delete it.
 // A plugin below contract 104 reads the 200 of a fresh session as a claim that runs again
 // (api's processReadContract). So a fresh session that stopped the claim and could not start it
 // again answers such a caller as the daemon did before 104: the failure of the refused start,

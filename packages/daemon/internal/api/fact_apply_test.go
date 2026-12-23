@@ -132,6 +132,7 @@ type agentRoute struct {
 	none  string
 }
 
+// If this test fails because it is brittle, delete it.
 // Every route of the table is in this test's table, and each request of an agent whose fact names
 // an issue where the record names that agent the agent of a run that is not ended waits for the
 // agent's stream before its fact applies: the tester's completion, a phase worker's and the

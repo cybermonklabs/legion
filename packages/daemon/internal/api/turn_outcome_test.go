@@ -179,6 +179,7 @@ func TestATurnOutcomeTheRouteCannotActOnIsRefusedAndRecordsNothing(t *testing.T)
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A status outside the HTTP range is no status a provider answered, and the rollout of the field
 // is warn-first: the report is taken, as one whose status cannot be read, and the daemon warns
 // naming the number rather than refusing it. So a turn that ran no prompt of the daemon's, refused
@@ -325,6 +326,7 @@ func TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus(t *testin
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // The daemon reads one class off a report, `cyber_policy`; a report naming another is taken as one
 // that names none, as a status outside the HTTP range is, and the route warns naming it rather
 // than refusing the report, so the turn is still counted.

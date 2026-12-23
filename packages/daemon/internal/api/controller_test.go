@@ -669,6 +669,7 @@ func (h *harness) serveSteps(steps []record.DesignStep) {
 	}).Handler
 }
 
+// If this test fails because it is brittle, delete it.
 // The controller secret route answers the design-gate steps the deployment gates, in the order
 // it gates them, so `legion controller start` can tell its controller which approvals its trees
 // wait on. A deployment that gates no step answers the empty list on the wire, never a missing

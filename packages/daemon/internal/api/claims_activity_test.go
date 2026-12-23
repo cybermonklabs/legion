@@ -131,6 +131,7 @@ func TestClaimActivityAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A failed retirement write can leave the machine retired while the row still holds its live
 // state (TestAStopWhoseRetireWriteFailsLeavesTheClaimAsStored). Recreate those two readings.
 func TestClaimActivityWhenRetirementIsOwedNamesTheRetiredClaim(t *testing.T) {

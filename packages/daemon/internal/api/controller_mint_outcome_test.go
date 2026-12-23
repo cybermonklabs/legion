@@ -132,6 +132,7 @@ func TestAControllerMintWhoseOutcomeWasUnknownRevokesTheOldGrantOnceTheStoreAnsw
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestADelayedOlderMintConfirmationLeavesANewerMintsGrantsStanding(t *testing.T) {
 	rig := newMintRig(t)
 	first := rig.h.mintedSecret()

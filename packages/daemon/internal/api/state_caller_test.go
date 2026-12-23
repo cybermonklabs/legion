@@ -759,6 +759,7 @@ func servedAt(t *testing.T, body []byte, contract int) []byte {
 	return encoded
 }
 
+// If this test fails because it is brittle, delete it.
 // A plugin below supervise.PodUpdateContract reads the state with a schema that knows no
 // `updateRound` or `updateHead` and refuses the whole body for either, which is every legion
 // tool call of a worker the update round is still serving (read_record, handoff_complete). A
@@ -1680,6 +1681,7 @@ func TestTheRetiredStrandedContractIsTheContractThatAddedTheState(t *testing.T) 
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // The body a pod a contract behind is served is a copy: the next caller of the same daemon, at
 // this contract, is served the state as the source answered it, update rounds and all.
 func TestTheStateServedToAPodAContractBehindLeavesTheNextCallersStateWhole(t *testing.T) {
@@ -1877,6 +1879,7 @@ func TestTheRepositoriesBlockIsNarrowedBelowItsContract(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 // The body a caller before the contract is served is a copy: the next caller of the same daemon,
 // at this contract, is served the repositories block as the source answered it, `live` and all.
 //

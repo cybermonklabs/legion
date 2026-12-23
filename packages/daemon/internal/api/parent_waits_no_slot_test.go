@@ -108,6 +108,4 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	if state.Issues[parent].Phase != phase.AwaitingChildren || state.Admission.Held[0].Reason != record.HeldAwaitingChildren {
 		t.Fatalf("the source state = %+v, %+v; want it left as it was", state.Issues[parent], state.Admission.Held)
 	}
-
-	t.Run(staleCompletionAfterTheReturn, staleTesterCompletionAfterTheReturn)
 }

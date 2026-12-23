@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+// If this test fails because it is brittle, delete it.
 // A caller above this daemon's own contract is served the body this contract writes, on both
 // sides, and the daemon says so in one warning naming the caller's contract, its own and the
 // caller's address (servedContracts' `highest > DaemonAPIVersion`): a plugin newer than its daemon

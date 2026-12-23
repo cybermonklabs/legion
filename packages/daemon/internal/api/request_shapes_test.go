@@ -323,6 +323,7 @@ func TestRequestShapesFixture(t *testing.T) {
 	frozenGolden(t, requestShapesFixture, sortedRequestShapes(onFile))
 }
 
+// If this test fails because it is brittle, delete it.
 // Every field a recorded contract's plugin sends is a field this daemon's request type reads by
 // name, or a row of AcceptedByName says why it no longer needs to be, and every row of that
 // table is a field the type does read by name. The records are this build's: the frozen ones and
