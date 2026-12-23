@@ -1265,6 +1265,14 @@ A rollback to the earlier release runs migration
 `20261207062052_project_rank_orders_one_board_order`'s rollback script first, which puts every
 project on `board_rank_alone` and narrows the check ([Migrations](#migrations)).
 
+### Lists in typed blocks
+
+A requirement, a check, a plan task and a reading hold lists and every other block a decision holds, read and created from block schema version 23.
+The release before reads a document that holds such a block as outside its schema: its routes answer `409 DOC_SCHEMA` for that document, its document socket closes with `4409`, and it refuses a write that puts a list in one of the four types.
+While both releases serve, every document page of either release is read-only, as the page admission over the live servers decides ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once), "Content shapes").
+Pages are writable again once every server runs this release, and a page of the release before once it reloads.
+[Rolling back lists in typed blocks](https://github.com/cybermonklabs/legion/blob/main/docs/rollbacks/sections/rolling-back-lists-in-typed-blocks.md) says what a rollback to the release before does to a document that holds a list.
+
 ## HNSW heap freezing
 
 Dispatch freezes HNSW-indexed heaps before wraparound autovacuum is due, with index cleanup disabled.
