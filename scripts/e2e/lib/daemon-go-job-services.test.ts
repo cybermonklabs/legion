@@ -32,12 +32,12 @@ function route(label: string, tests: string[], services: string[], missing: stri
   };
 }
 
-function select(routes: Record<string, Route[]>, names: string[]) {
+function select(routes: Record<string, Route[] | null>, names: string[]) {
   if (python === null) throw new Error("python3 is not on this host");
   const file = join(scratch(), "routes.json");
   writeFileSync(file, JSON.stringify(routes));
   const program = join(import.meta.dir, "daemon-go-job-fixtures.py");
-  const result = Bun.spawnSync([python, program, "--select", file], {
+  const result = Bun.spawnSync([python, program, "--select", file, ...Object.keys(routes)], {
     stdin: Buffer.from(JSON.stringify(names)),
     env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
   });
@@ -59,7 +59,7 @@ gate.test("selected tests start only their own services and keep ordinary altern
     [replicas]
   );
   const pure = route("//store:pure", ["TestAlsoPure"], []);
-  const result = select({ "./store": [service, unsupported, pure], "./other": [] }, [
+  const result = select({ "./store": [service, unsupported, pure], "./other": null }, [
     "TestReal",
     "TestReplica",
     "TestAlsoPure",

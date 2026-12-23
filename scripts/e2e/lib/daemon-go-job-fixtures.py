@@ -28,8 +28,6 @@ SERVICE_INPUTS = {
     CLICKHOUSE: ("//bazel/clickhouse:clickhouse",),
     CLICKHOUSE_VOLUME: ("//bazel/clickhouse:clickhouse",),
     EVENT_NATS: ("//bazel/tools:nats_server_2_15_4", "//bazel/redpanda:connect"),
-    "//bazel/postgres:server_bun": ("//bazel/postgres:bin_postgres", "//bazel/postgres:bin_pg_isready",
-                                    "//bazel/postgres:locale_ctype"),
     "//bazel/seaweedfs:server": ("//bazel/seaweedfs:weed", "//packages/envoy/internal/tests3/cmd/masterget"),
 }
 CLICKHOUSE_CONFIG_KEYS = ("CLICKHOUSE_CONFIG", "CLICKHOUSE_BASE_USERS", "CLICKHOUSE_FIXTURE_CONFIG",
@@ -38,7 +36,6 @@ VERSION_FLAGS = {
     "//bazel/clickhouse:clickhouse": "--version",
     "//bazel/tools:nats_server_2_15_4": "--version",
     "//bazel/redpanda:connect": "--version",
-    "//bazel/postgres:bin_postgres": "--version",
     "//bazel/seaweedfs:weed": "version",
 }
 
@@ -160,10 +157,8 @@ def service_inputs(cache, services):
                 target = match[1]
                 configs[service][key] = f"//bazel/clickhouse{target}" if target.startswith(":") else target
     files = {key: Path(value) for service in inputs.values() for key, value in service["files"].items()}
-    executable = {target for service in missing for target in SERVICE_INPUTS[service]
-                  if target != "//bazel/postgres:locale_ctype"}
-    targets = {target for service in missing for target in SERVICE_INPUTS[service]}
-    targets.update(target for config in configs.values() for target in config.values())
+    executable = {target for service in missing for target in SERVICE_INPUTS[service]}
+    targets = executable | {target for config in configs.values() for target in config.values()}
     needed = sorted(targets - files.keys())
     if needed:
         bazel = [os.environ.get("BAZEL", "bazel")]
@@ -186,7 +181,7 @@ def service_inputs(cache, services):
         service_targets = (*SERVICE_INPUTS[service], *configs[service].values())
         inputs[service] = {
             "root": str(root), "files": {target: str(files[target]) for target in service_targets},
-            "env": envs[service], "configs": configs[service], "args": graph.values(service, "args"),
+            "env": envs[service], "configs": configs[service],
             "prepare_started": started,
         }
     cache.write_text(json.dumps(inputs))

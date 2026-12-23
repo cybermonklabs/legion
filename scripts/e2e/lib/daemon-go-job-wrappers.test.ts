@@ -532,6 +532,7 @@ async function runJobSteps({
   requestedBase,
   fixtureFailure = false,
   withService = false,
+  partitionDatabases = false,
 }: {
   routeDamage?: string;
   fixtureFault?: FixtureFault;
@@ -541,6 +542,7 @@ async function runJobSteps({
   requestedBase?: string;
   fixtureFailure?: boolean;
   withService?: boolean;
+  partitionDatabases?: boolean;
 }) {
   if (bash === null || python === null || jq === null) throw new Error("fixture tool missing");
   const root = stepsScratch();
@@ -578,7 +580,7 @@ else:
   );
   const multipleSteps = routeDamage !== undefined || fixtureFault !== undefined;
   const graph = [];
-  for (const n of multipleSteps ? [1, 2, 3] : [1]) {
+  for (const n of partitionDatabases ? [1, 2] : multipleSteps ? [1, 2, 3] : [1]) {
     const pkg = `packages/envoy/step${n}`;
     mkdirSync(join(root, pkg));
     writeFileSync(join(root, pkg, "BUILD.bazel"), "");
@@ -707,11 +709,23 @@ print(json.dumps({'observed': Path(sys.argv[1]).name, 'tests': []}))
     config,
     JSON.stringify({
       ref,
-      steps: (multipleSteps ? [1, 2, 3] : [1]).map((n) => ({
-        dir: "packages/envoy",
-        packages: [`./step${n}`],
-        tests: n === 3 ? ["TestStep3", "TestUnprovided"] : [`TestStep${n}`],
-      })),
+      steps: partitionDatabases
+        ? [
+            {
+              dir: "packages/envoy",
+              packages: ["./step1", "./step2"],
+              tests: ["TestStep1", "TestStep2"],
+              runs: [
+                { packages: ["./step1"], tests: ["TestStep1"], database: "postgres" },
+                { packages: ["./step2"], tests: ["TestStep2"], database: "postgres_bun" },
+              ],
+            },
+          ]
+        : (multipleSteps ? [1, 2, 3] : [1]).map((n) => ({
+            dir: "packages/envoy",
+            packages: [`./step${n}`],
+            tests: n === 3 ? ["TestStep3", "TestUnprovided"] : [`TestStep${n}`],
+          })),
       nats: false,
       timeout: "30s",
     })
@@ -726,6 +740,8 @@ case "$3" in
     package=\${!#}
     n=\${package#./step}
     printf '%s\\t%s\\t%s\\n' "$n" "\${LEGION_BASE_SHA-unset}" "\${CI_COMPARISON_KIND-unset}" >>"$TEST_ROOT/go-env"
+    login=\${LEGION_TEST_PG_DSN#postgres://}
+    printf '%s\\t%s\\n' "$n" "\${login%%:*}" >>"$TEST_ROOT/go-databases"
     printf 'output from step %s\\n' "$n" >"$LEGION_GO_JOB_ARTIFACTS/step-$n.txt"
     if [[ $n == 1 ]]; then
       fixtures="$TEST_ROOT/scratch/fixtures"
@@ -756,6 +772,7 @@ esac
       "-c",
       `source "$1"
       daemon_go_postgres() { server='{}'; }
+      psql() { :; }
       gcloud() {
         [[ $1 == storage && $2 == cp ]] || return 1
         shift 2
@@ -866,6 +883,15 @@ for (const [kind, mergeBase, requestedBase, expectedBase, expectedKind] of [
     }
   );
 }
+
+stepGate.test(
+  "routes only the Bun package to the Bun PostgreSQL login in a mixed step",
+  async () => {
+    const { exitCode, root } = await runJobSteps({ partitionDatabases: true });
+    expect(exitCode).toBe(0);
+    expect(readFileSync(join(root, "go-databases"), "utf8")).toBe("1\tpostgres\n2\tpostgres_bun\n");
+  }
+);
 
 stepGate.test(
   "uses no comparison base and reports why even if fixture preparation fails",

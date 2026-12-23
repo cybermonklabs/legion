@@ -101,9 +101,9 @@ Without a caller-supplied base, the Job passes `CI_COMPARISON_KIND=none` when th
 Fixture commands, service-input commands, and the Envoy database-skip query share these settings, but the Go tests do not receive them.
 The Job does not run a test if every selected Bazel target has a requirement the Job cannot meet.
 It checks the `requires-docker` and `requires-userns` tags and each target's Bazel service labels.
-The Job provides `postgres` and `postgres_pg_stat` in its PostgreSQL sidecars.
+The Job provides `postgres`, `postgres_pg_stat`, and `postgres_bun` through its PostgreSQL sidecars.
 `--no-nats` disables `nats`, `nats_jetstream`, `nats_jetstream_pool`, and `nats_event_store`.
-When a test needs `clickhouse`, `clickhouse_volume`, `nats_event_store`, `postgres_bun`, or `seaweedfs`, the Job starts those services before the test and stops them afterward.
+When a test needs `clickhouse`, `clickhouse_volume`, `nats_event_store`, or `seaweedfs`, the Job starts those services before the test and stops them afterward.
 It builds the executables from Bazel targets in the code under test.
 It runs the service launch scripts from that checkout on the pod's local network address, `127.0.0.1`, with fresh data for each Go test invocation.
 The Job does not start the service configurations `clickhouse_claims` or `clickhouse_replicas`.
@@ -178,7 +178,7 @@ A server that does not build stops the client with exit 2 before it uploads the 
 `--patch <file>` applies a patch to the selected commit's working tree and index before the tests.
 `git ls-files` then omits the files the patch deletes.
 `--env LEGION_NAME=value` exports a value to each step and records it in `run.json`.
-The exception is `LEGION_BASE_SHA`, which the Job passes to the Bazel fixture commands and the Envoy database-skip query, not to Go tests.
+The exception is `LEGION_BASE_SHA`, which goes only to the Bazel fixture commands, service-input commands, and Envoy database-skip query.
 Do not pass credentials through `--env`.
 The values are stored in the Job specification, the bucket's input `config.json` and `run.json`, and the output directory's `job.yaml`, `config.json` and `run.json`.
 The runner owns `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL`, `LEGION_TEST_NATS_IMAGE_HELPER` and `LEGION_PREPUSH_STRACE`; `--env` refuses those names.

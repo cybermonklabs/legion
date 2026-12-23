@@ -332,30 +332,23 @@ daemon_go_report_setup_errors() {
 }
 
 daemon_go_selected_runs() {
-  jq -c --argjson selection "$2" '
-    (.runs // [.])[] as $run |
-    $selection.groups[] |
-    {database: ($run.database // "postgres"),
-     packages: [.packages[] | select(. as $p | $run.packages | index($p) != null)],
-     tests: [.tests[] | select(. as $t | $run.tests | index($t) != null)]} |
-    select((.packages | length) > 0 and (.tests | length) > 0)
-  ' <<<"$1"
-}
-
-daemon_go_group_databases() {
-  local step=$1
-  jq -c --slurpfile step <(printf '%s\n' "$step") '
-    $step[0] as $step |
-    .groups[] |
-    (if $step.whole_package then
-      .tests |= map(. as $name | {name: ., database:
-        (if ($step.pg_stat_tests | index($name)) == null then "postgres" else "pg_stat" end)}) |
-      .tests | group_by(.database == "pg_stat")[]
+  jq -c --slurpfile selection <(printf '%s\n' "$2") '
+    if .whole_package then
+      . as $step |
+      ($step.pg_stat_tests // []) as $pg_stat |
+      $selection[0].groups[] |
+      (.tests | group_by(IN($pg_stat[]))[] | select(length > 0)) as $tests |
+      .tests = $tests |
+      .database = (if ($tests[0] | IN($pg_stat[])) then "pg_stat" else ($step.database // "postgres") end)
     else
-      .tests | map({name: ., database: ($step.database // "postgres")})
-    end) as $tests |
-    select($tests | length > 0) |
-    .database = $tests[0].database | .tests = ($tests | map(.name))'
+      (.runs // [.])[] as $run |
+      $selection[0].groups[] |
+      .database = ($run.database // "postgres") |
+      .packages |= map(select(IN($run.packages[]))) |
+      .tests |= map(select(IN($run.tests[]))) |
+      select((.packages | length) > 0 and (.tests | length) > 0)
+    end
+  ' <<<"$1"
 }
 
 daemon_go_service_tests() {
@@ -510,7 +503,9 @@ daemon_go_main() {
       runfiles+=("LEGION_TEST_NATS_IMAGE_HELPER=$go_helper")
     fi
     names=$(jq -c '.tests' <<<"$step")
-    daemon_go_database_env "$(jq -r '.database // "postgres"' <<<"$step")" "$bun_dsn" database || return 3
+    local step_database invocation_database
+    step_database=$(jq -r '.database // "postgres"' <<<"$step")
+    daemon_go_database_env "$step_database" "$bun_dsn" database || return 3
     whole=$(jq -r '.whole_package // false' <<<"$step")
     step_status=0
     if [ "$whole" = true ]; then
@@ -545,19 +540,15 @@ daemon_go_main() {
     ci_only=$(jq -c '.ci_only' <<<"$selection")
     printf '%s\n' "$ci_only" >>"$actual_ci_only"
     runnable_names=$(jq -c '[.groups[].tests[]] | unique' <<<"$selection")
-    groups=$(daemon_go_group_databases "$step" <<<"$selection") || return 3
+    groups=$(daemon_go_selected_runs "$step" "$selection") || return 3
     while IFS= read -r group; do
       [ -n "$group" ] || continue
       group_number=$((group_number + 1))
-      database=()
-      case $(jq -r '.database' <<<"$group") in
-        postgres) ;;
-        pg_stat) database=(DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL) ;;
-        *) echo "Step $n names a database the Job does not run." >&2; return 3 ;;
-      esac
+      invocation_database=$(jq -r '.database' <<<"$group")
+      daemon_go_database_env "$invocation_database" "$bun_dsn" database || return 3
       services=$(jq -c '.declared_services' <<<"$group")
       filter=()
-      if [ "$whole" = true ] && [ "$services" = '[]' ] && [ "${#database[@]}" -eq 0 ]; then
+      if [ "$whole" = true ] && [ "$services" = '[]' ] && [ "$invocation_database" = "$step_database" ]; then
         # A package's full inventory may not fit in one Linux argument.
         pattern=$(jq -r --slurpfile all <(printf '%s\n' "$names") '$all[0] - .tests | join("|")' <<<"$group")
         [ -z "$pattern" ] || filter=(-skip "^($pattern)\$")

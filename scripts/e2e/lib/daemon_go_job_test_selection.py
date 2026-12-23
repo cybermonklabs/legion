@@ -20,7 +20,6 @@ CLICKHOUSE_VOLUME = "//bazel/clickhouse:server_volume"
 JOB_SERVICES = {
     CLICKHOUSE,
     CLICKHOUSE_VOLUME,
-    "//bazel/postgres:server_bun",
     "//bazel/seaweedfs:server",
     EVENT_NATS,
 }

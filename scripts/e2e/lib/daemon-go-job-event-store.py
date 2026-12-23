@@ -20,7 +20,6 @@ HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 CLICKHOUSE = "//bazel/clickhouse:server"
 CLICKHOUSE_VOLUME = "//bazel/clickhouse:server_volume"
 EVENT_NATS = "//bazel/nats:server_event_store"
-POSTGRES_BUN = "//bazel/postgres:server_bun"
 SEAWEEDFS = "//bazel/seaweedfs:server"
 SETUP_ERROR = 125
 PROCESS_MEMORY_FIELDS = ("VmHWM", "VmRSS")
@@ -177,14 +176,14 @@ class Run:
         if self.signal is not None:
             raise InterruptedError(f"received signal {self.signal}")
 
-    def stop(self, process, grace, stop_signal=signal.SIGTERM):
+    def stop(self, process, grace):
         def send(signum):
             try:
                 os.killpg(process.pid, signum)
             except ProcessLookupError:
                 pass
 
-        send(stop_signal)
+        send(signal.SIGTERM)
         deadline = time.monotonic() + grace
         while process.poll() is None or any(group == process.pid for _, _, group in pgrp_members()):
             if time.monotonic() >= deadline:
@@ -207,7 +206,7 @@ class Run:
     def files(self, label):
         return {target: Path(path) for target, path in self.inputs[label]["files"].items()}
 
-    def launch(self, label, script, env, args=(), grace=10, cwd=None, stop_signal=signal.SIGTERM):
+    def launch(self, label, script, env, args=(), grace=10, cwd=None):
         log = self.logs / (label.split("/")[-1].replace(":", "-") + ".log")
         elapsed = time.monotonic() - self.inputs[label]["prepare_started"]
         print(f"Starting {label} {elapsed:.3f} seconds after input preparation began. Log: {log}",
@@ -221,7 +220,7 @@ class Run:
                                             "TEST_UNDECLARED_OUTPUTS_DIR": ""})
         self.processes[process.pid] = label
         self.services[label] = process
-        self.cleanup.callback(self.stop, process, grace, stop_signal)
+        self.cleanup.callback(self.stop, process, grace)
         return process, start, log
 
     def ready(self, label, launched, probe, timeout):
@@ -274,31 +273,6 @@ class Run:
         self.environment.pop("TELEMETRY_READER_RUNFILE", None)
         return {"TELEMETRY_NATS_URL": f"nats://{HOST}:{port}",
                 "TELEMETRY_READER_BIN": str(files["//bazel/redpanda:connect"])}
-
-    def postgres_bun(self):
-        files = self.files(POSTGRES_BUN)
-        root = Path(self.inputs[POSTGRES_BUN]["root"])
-        port = str(self.reserve("postgres")["postgres"])
-        env = {"RUNFILES_DIR": str(root), "PORT": port,
-               "POSTGRES": str(files["//bazel/postgres:bin_postgres"].relative_to(root)),
-               "LOCALE_CTYPE": str(files["//bazel/postgres:locale_ctype"].relative_to(root)),
-               "SCRAM_ITERATIONS": self.inputs[POSTGRES_BUN]["env"]["SCRAM_ITERATIONS"]}
-        # Fast shutdown lets the postmaster stop its backends, which have sessions of their own.
-        launched = self.launch(POSTGRES_BUN, "bazel/postgres/pg_server.sh", env,
-                               self.inputs[POSTGRES_BUN]["args"], stop_signal=signal.SIGINT)
-        checker = files["//bazel/postgres:bin_pg_isready"].relative_to(root)
-
-        def probe():
-            try:
-                return subprocess.run(["bash", "bazel/postgres/pg_ready.sh", port, str(checker)],
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=2,
-                                      env={**os.environ, **env, "TEST_UNDECLARED_OUTPUTS_DIR": ""}).returncode == 0
-            except subprocess.TimeoutExpired:
-                return False
-
-        self.ready(POSTGRES_BUN, launched, probe, 60)
-        url = f"postgres://postgres:ci@{HOST}:{port}/postgres?sslmode=disable"
-        return {"DISPATCH_TEST_DATABASE_URL": url, "BROKER_TEST_DATABASE_URL": url, "LEGION_TEST_PG_DSN": url}
 
     def seaweedfs(self):
         bound = self.reserve("master", "master.grpc", "volume", "volume.grpc", "filer", "filer.grpc", "s3", "s3.grpc")
@@ -356,7 +330,7 @@ def main(cache, labels, scratch, logs, command):
             stack.enter_context(Measurements(scratch, run.processes))
             starters = {CLICKHOUSE: lambda: run.clickhouse(CLICKHOUSE),
                         CLICKHOUSE_VOLUME: lambda: run.clickhouse(CLICKHOUSE_VOLUME), EVENT_NATS: run.nats,
-                        POSTGRES_BUN: run.postgres_bun, SEAWEEDFS: run.seaweedfs}
+                        SEAWEEDFS: run.seaweedfs}
             if set(labels) - starters.keys():
                 raise ValueError(f"no service launcher for {', '.join(sorted(set(labels) - starters.keys()))}")
             for label, start in starters.items():
