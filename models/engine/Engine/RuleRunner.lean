@@ -109,6 +109,21 @@ def Rules.allowsNormal (rules : Rules) (native : NativeState) : Prop :=
   | some (.ready _) => rules.fleet = .ignoresReadyPriority
   | some (.stopFeed _) => rules.fleet = .delaysStopIntake
 
+def Rules.permitsEpoch (rules : Rules) (s : TimedFleet.State) (key : EscalationKey) : Prop :=
+  (∀ id attempt, s.fleet.engine.world.daemon.attempts id = some attempt →
+    attempt.key.issue = key.issue → attempt.key.epoch < key.epoch → attempt.phase = .ended) ∨
+    rules.gap = .countsActBeforeRetirement
+
+theorem Rules.permitsEpochZero (rules : Rules) (s : TimedFleet.State) (key : EscalationKey)
+    (zero : key.epoch = 0) : rules.permitsEpoch s key := by
+  refine Or.inl fun _ _ _ _ earlier => ?_
+  omega
+
+def Rules.authorizesStartAction (rules : Rules) (s : TimedFleet.State) (key : EscalationKey)
+    (role : Role) : Prop :=
+  s.current key ∨ (rules.fleet = .startsBeforeGrant ∧ role = .architect ∧ s.grantInFlight key ∧
+    ∃ row, s.fleet.engine.world.dispatch.issues key.issue = some row ∧ row.row.status = .todo)
+
 def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) (t : TimedFleet.State) : Prop :=
   match s.native.limits with
   | none => True
@@ -116,6 +131,10 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
     rules.allowsNormal s.native ∧
     match e with
     | .connected _ => False
+    | .start key _ | .worker key _ => rules.permitsEpoch s.fleet key
+    | .send id =>
+      ∀ attempt, s.fleet.fleet.engine.world.daemon.attempts id = some attempt →
+        rules.authorizesStartAction s.fleet attempt.key attempt.role ∧ rules.permitsEpoch s.fleet attempt.key
     | .timeout id => s.fleet.sent id = some ()
     | .base (.engine (.enqueue key)) => NativeTiming.parentEnvelope s.fleet t key limits
     | .base (.engine (.engine (.answerAsk _))) | .parentDelivered .. => False
@@ -339,6 +358,7 @@ inductive Event where
   | trainInput (input : NativeFinalization.Event)
   | duties (event : NativeDuties.Event)
   | finalization (event : NativeFinalization.Event)
+  | retireOlder (attempt : SessionId)
 
 def Event.capturedFleet : Event → Option TimedFleet.Event
   | .fleet event | .gap (.fleet event) => some event
@@ -403,8 +423,8 @@ private theorem keepsReflectedMode (s : State) (i : IssueId) (next : OpaqueModeD
   exact reflectModeObserves ⟨row, found⟩ _
 
 def Rules.authorizesReady (rules : Rules) (s : State) (ticket : StartClock) : Prop :=
-  s.fleet.current ticket.key ∨
-    (rules.fleet = .startsBeforeGrant ∧ ticket.role = .architect ∧ s.fleet.grantInFlight ticket.key)
+  rules.authorizesStartAction s.fleet ticket.key ticket.role ∧
+    (s.native.limits = none ∨ rules.permitsEpoch s.fleet ticket.key)
 
 /-- A ready frame can be acknowledged only while its actual stamped
 execution grant is still consumable. Discard uses the complement of these
@@ -551,6 +571,20 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (move : NativeFinalization.Step s.native.finalization s.fleet p event next fleet)
       (keepsMode : s.keepsMode fleet) :
       Step rules s p (.finalization event) { s with fleet, native := { s.native with finalization := next } }
+  | retireOlder (s : State) (id : SessionId) (attempt : Attempt) (row : Issue)
+      (found : s.fleet.fleet.engine.world.daemon.attempts id = some attempt)
+      (current : s.fleet.fleet.engine.world.dispatch.issues attempt.key.issue = some row)
+      (older : attempt.key.epoch < row.row.basis.epoch) (live : attempt.phase ≠ .ended) :
+      Step rules s .daemon (.retireOlder id) { s with fleet := NativeTiming.retireOlder s.fleet id attempt }
+
+theorem Step.retireOlderEffect {rules : Rules} {s t : State} {p id}
+    (step : Step rules s p (.retireOlder id) t) :
+    p = .daemon ∧ ∃ attempt row, s.fleet.fleet.engine.world.daemon.attempts id = some attempt ∧
+      s.fleet.fleet.engine.world.dispatch.issues attempt.key.issue = some row ∧
+      attempt.key.epoch < row.row.basis.epoch ∧ attempt.phase ≠ .ended ∧
+      t.fleet = NativeTiming.retireOlder s.fleet id attempt := by
+  cases step
+  exact ⟨rfl, _, _, by assumption, by assumption, by assumption, by assumption, rfl⟩
 
 theorem Step.dutyInputEffect {rules : Rules} {s t : State} {p duty attempt}
     (step : Step rules s p (.dutyInput duty attempt) t) :
@@ -731,7 +765,7 @@ theorem Step.preservesModeAttachment {rules : Rules} {s t : State} {p : Part} {e
   · exact ⟨rfl, fun _ => by assumption⟩
   · exact ⟨rfl, id⟩
   · exact ⟨rfl, fun _ => by assumption⟩
-  all_goals exact ⟨rfl, fun _ => by assumption⟩
+  all_goals exact ⟨rfl, fun kept => by first | exact kept | assumption⟩
 
 abbrev Path (rules : Rules) := Fleet.Path (Step rules)
 

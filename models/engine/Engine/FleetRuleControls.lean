@@ -276,7 +276,10 @@ theorem uncommittedGrantSendControl :
       sent.fleet.engine.world.daemon.runtimeOutbox 8 = some root ∧
       sent.grantInFlight root ∧ sent.fleet.grantReplies 3 = none ∧
       Move sent.fleet.engine.world .daemon (.receiveRunning 8) next ∧
-      next.daemon.attempts 8 = some ⟨root, .architect, .running⟩ := by
+      next.daemon.attempts 8 = some ⟨root, .architect, .running⟩ ∧
+      pending.grantInFlight ticket.key ∧
+      (∃ x, pending.fleet.engine.world.dispatch.issues ticket.key.issue = some x ∧ x.row.status = .todo) ∧
+      (∃ x, sent.fleet.engine.world.dispatch.issues ticket.key.issue = some x ∧ x.row.status = .todo) := by
   let fork := start reserved
   let w := reserved.engine.world
   let pendingWorld := { w with daemon := { w.daemon with
@@ -305,7 +308,8 @@ theorem uncommittedGrantSendControl :
     rfl rfl rfl exactRow epoch.symm
   exact ⟨fork, pending, sent, ticket, _, reachedReserved, reservedGrantInFlight, launch, launchSend,
     ⟨rfl, rfl, rfl⟩, rfl, by decide, rfl, rfl, rfl,
-    ⟨reservation, held, key, route, found, unanswered, row, exactRow, epoch⟩, rfl, receives, rfl⟩
+    ⟨reservation, held, key, route, found, unanswered, row, exactRow, epoch⟩, rfl, receives, rfl,
+    ⟨reservation, held, key, route, found, unanswered, row, exactRow, epoch⟩, ⟨_, rfl, rfl⟩, ⟨_, rfl, rfl⟩⟩
 
 theorem uncommittedGrantCannotReceiveWithoutSend :
     ∀ t, ¬ MoveWith .original (start reserved) .daemon (.connected 8) t := by
@@ -383,10 +387,10 @@ theorem sentReceiptFixture :
     ∃ before after : TimedFleet.State, ∃ ticket : StartClock, ∃ next : World,
       Reachable before ∧ TimedFleet.Step before .daemon (.send 8) after ∧
       after.pending 8 ticket ∧ after.sent 8 = some () ∧ after.current ticket.key ∧
-      after.now + 1 = ticket.dueAt ∧ ticket.role = .architect ∧
+      after.now + 1 = ticket.dueAt ∧ ticket.role = .architect ∧ ticket.key.epoch = 0 ∧
       Move after.fleet.engine.world .daemon (.receiveRunning 8) next := by
   exact ⟨pending, sent, clock, runningFleet.engine.world, .next reachedGranted nativeStart,
-    nativeSend, ⟨rfl, rfl, rfl⟩, rfl, ⟨active, rfl, rfl, Or.inl rfl⟩, rfl, rfl,
+    nativeSend, ⟨rfl, rfl, rfl⟩, rfl, ⟨active, rfl, rfl, Or.inl rfl⟩, rfl, rfl, rfl,
     .receiveRunning _ 8 ⟨root, .architect, .pending⟩ active rfl rfl rfl rfl rfl⟩
 
 private theorem reachedRunning : Reachable running := by

@@ -26,6 +26,27 @@ def mapDaemon (s : TimedFleet.State) (update : Daemon → Daemon) : TimedFleet.S
       engine := { s.fleet.engine with
         world := { s.fleet.engine.world with daemon := update s.fleet.engine.world.daemon } } } }
 
+/-- Unlike a stop-feed handler, this path reads the durable issue row when
+the daemon reconciles a particular older attempt. -/
+def retireOlder (s : TimedFleet.State) (id : SessionId) (attempt : Attempt) : TimedFleet.State :=
+  { mapDaemon s (fun d => { d with attempts := put d.attempts id (some { attempt with phase := .ended }) }) with
+    results := if attempt.phase = .pending then put s.results id (some (.obsolete s.now)) else s.results }
+
+theorem retireOlderExactly (s : TimedFleet.State) (id : SessionId) (attempt : Attempt) :
+    (retireOlder s id attempt).fleet.engine.world.daemon.attempts id = some { attempt with phase := .ended } ∧
+    ((retireOlder s id attempt).results id =
+      if attempt.phase = .pending then some (.obsolete s.now) else s.results id) ∧
+    (retireOlder s id attempt).fleet.engine.world.dispatch = s.fleet.engine.world.dispatch ∧
+    (retireOlder s id attempt).fleet.occupied = s.fleet.occupied ∧
+    (retireOlder s id attempt).fleet.grants = s.fleet.grants ∧
+    (retireOlder s id attempt).fleet.engine.world.daemon.runtimeOutbox = s.fleet.engine.world.daemon.runtimeOutbox ∧
+    ∀ other, other ≠ id →
+      (retireOlder s id attempt).fleet.engine.world.daemon.attempts other = s.fleet.engine.world.daemon.attempts other := by
+  refine ⟨by simp [retireOlder, mapDaemon, put], ?_, rfl, rfl, rfl, rfl, ?_⟩
+  · by_cases pending : attempt.phase = .pending <;> simp [retireOlder, pending, put]
+  · intro other different
+    simp [retireOlder, mapDaemon, put, different]
+
 def applyStop (s : TimedFleet.State) (stop : StopReceipt) : TimedFleet.State :=
   let retired := mapDaemon s fun d =>
     { d with attempts := fun id =>

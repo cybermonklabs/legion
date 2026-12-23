@@ -222,12 +222,40 @@ theorem State.permitsUntracked {s : State} {f t : TimedFleet.State} {event : Tim
     rw [noRows i a] at found
     cases found
 
+/-- A first intent on an empty drain adds a fresh start row under the
+current Dispatch mode. No address already represents a receipt. -/
+theorem permitsBlankIntent {f t : TimedFleet.State} {k : EscalationKey} {id : SessionId}
+    {v : OpaqueModeDrain.Variant}
+    (modes : ∀ i x, (world f).dispatch.issues i = some x →
+      ∃ y, (world t).dispatch.issues i = some y ∧ y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless) :
+    ({} : State).permitsFleet f (.start k id) t v := by
+  refine ⟨modes, ?_, ?_⟩
+  · rintro i ⟨kind, addr⟩ effect captured
+    cases kind <;> try cases captured
+    change (if authors f t (.start k id) i (.start, addr) then
+        ((world f).dispatch.issues i).map (fun x => ⟨addr, .start, issueMode x, x.modeEpoch⟩)
+      else none) = some effect at captured
+    by_cases wrote : authors f t (.start k id) i (.start, addr) = true
+    · rw [ite_eq_left wrote] at captured
+      cases found : (world f).dispatch.issues i with
+      | none => rw [found] at captured; cases captured
+      | some x =>
+        rw [found] at captured
+        have same := Option.some.inj captured
+        subst effect
+        exact ⟨rfl, rfl, x, by first | exact found | rfl, by simp [Ledger.activeAt, State.ledger, found]⟩
+    · rw [ite_eq_right wrote] at captured
+      cases captured
+  · rintro i ⟨kind, addr⟩ committed
+    cases kind <;> cases committed
+
 inductive NoAuthoring : TimedFleet.Event → Prop where
   | tick : NoAuthoring .tick
   | send (id : SessionId) : NoAuthoring (.send id)
   | connected (id : SessionId) : NoAuthoring (.connected id)
   | terminalAnswer (id : Nat) : NoAuthoring (.base (.terminal (.answer id)))
   | timeout (id : SessionId) : NoAuthoring (.timeout id)
+  | retire (id : SessionId) : NoAuthoring (.retire id)
 
 theorem blankCaptureQueue {f t : TimedFleet.State} {e : TimedFleet.Event} (quiet : NoAuthoring e)
     (i : IssueId) (addr : Addr) : captureQueue {} f t e i addr = none := by

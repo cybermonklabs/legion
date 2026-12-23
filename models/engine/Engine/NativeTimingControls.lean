@@ -94,6 +94,33 @@ private theorem noTickWhileReady {s t : State} {id : SessionId} {limits : Native
         simpa only [Rules.permitsNativeFleet, configured] using guard).1
     simp [Rules.allowsNormal, buffered] at normal
 
+private theorem pendingBeforeSend {s t : TimedFleet.State} {id : SessionId}
+    {ticket : TimedFleet.StartClock} (send : TimedFleet.Step s .daemon (.send id) t)
+    (pending : t.pending id ticket) : s.pending id ticket := by
+  cases send
+  rename_i written _ prior _
+  have same := Option.some.inj (prior.1.symm.trans pending.1)
+  subst ticket
+  exact prior
+
+private theorem sendAtEpochZero {rules : Rules} {s t : TimedFleet.State} {id : SessionId}
+    {ticket : TimedFleet.StartClock} (send : TimedFleet.Step s .daemon (.send id) t)
+    (pending : t.pending id ticket) (zero : ticket.key.epoch = 0)
+    (authorized : rules.authorizesStartAction s ticket.key ticket.role) :
+    ∀ attempt, s.fleet.engine.world.daemon.attempts id = some attempt →
+      rules.authorizesStartAction s attempt.key attempt.role ∧ rules.permitsEpoch s attempt.key := by
+  intro attempt found
+  have prior := pendingBeforeSend send pending
+  have exactAttempt := Option.some.inj (prior.2.2.symm.trans found)
+  subst attempt
+  exact ⟨authorized, rules.permitsEpochZero s _ zero⟩
+
+private theorem currentBeforeSend {s t : TimedFleet.State} {id : SessionId} {key : EscalationKey}
+    (send : TimedFleet.Step s .daemon (.send id) t) (active : t.current key) : s.current key := by
+  have frame := TimedFleet.writesOnlyOwnedFacts send (.core .issue) (by decide)
+  obtain ⟨row, found, epoch, live⟩ := active
+  exact ⟨row, (congrFun frame key.issue).symm.trans found, epoch, live⟩
+
 /-- A ready frame one unit before the deadline wins in the original. Removing
 priority permits the same input to be followed by a clock tick and timeout. -/
 theorem readyBeforeDeadlineControl (merge : OpaqueMerge.State) :
@@ -108,13 +135,14 @@ theorem readyBeforeDeadlineControl (merge : OpaqueMerge.State) :
       Step { fleet := .ignoresReadyPriority } ready .daemon (.fleet .tick) bumped ∧
       Step { fleet := .ignoresReadyPriority } bumped .daemon (.fleet (.timeout 8)) timedOut ∧
       timedOut.fleet.results 8 = some (.timedOut ticket.dueAt) := by
-  obtain ⟨before, after, ticket, next, _, send, pending, sent, current, due, role, receive⟩ :=
+  obtain ⟨before, after, ticket, next, _, send, pending, sent, current, due, role, zero, receive⟩ :=
     TimedFleet.Audit.sentReceiptFixture
   let begin := wrap merge before
   let live := { begin with fleet := after, native := begin.native.afterFleet before after }
   let ready := ingest live (.ready 8)
   have sendEdge : Step {} begin .daemon (.fleet (.send 8)) live :=
-    quietFleetStep (.native send) rfl rfl (Or.inl rfl) (Or.inl rfl) ⟨trivial, trivial⟩
+    quietFleetStep (.native send) rfl rfl (Or.inl rfl) (Or.inl rfl)
+      ⟨trivial, sendAtEpochZero send pending zero (Or.inl (currentBeforeSend send current))⟩
       rfl (.send _) (daemonKeepsModes send)
   have onTime : ready.fleet.now < ticket.dueAt := by
     change after.now < ticket.dueAt
@@ -123,7 +151,8 @@ theorem readyBeforeDeadlineControl (merge : OpaqueMerge.State) :
   have connect : Step {} ready .daemon (.acceptReady 8) { ready with
     fleet := recorded
     native := { ready.native.captureFleet ready.fleet (.connected 8) recorded with pendingInput := none } } :=
-    .acceptReady _ _ _ _ rfl pending sent (Or.inl current) onTime receive
+    .acceptReady _ _ _ _ rfl pending sent
+      ⟨Or.inl current, Or.inr (Rules.permitsEpochZero {} _ _ zero)⟩ onTime receive
       (by simp [ready, ingest, live, begin, wrap, State.keepsMode])
       (permitOnBlank rfl (.connected _) (readyKeepsModes receive))
   have received : recorded.results 8 = some (TimedFleet.StartResult.running after.now) := by
@@ -158,7 +187,7 @@ theorem lateReadyIntake (merge : OpaqueMerge.State) :
       Step {} buffered .daemon (.discardReady 8) discarded ∧
       discarded.fleet.results 8 = none ∧
       Step {} discarded .daemon (.fleet .tick) advanced := by
-  obtain ⟨before, after, ticket, _, _, send, pending, _, _, due, _, _⟩ := TimedFleet.Audit.sentReceiptFixture
+  obtain ⟨before, after, ticket, _, _, send, pending, _, current, due, _, zero, _⟩ := TimedFleet.Audit.sentReceiptFixture
   let begin := wrap merge before
   let sent := { begin with fleet := after, native := begin.native.afterFleet before after }
   let late := ticked sent
@@ -168,7 +197,8 @@ theorem lateReadyIntake (merge : OpaqueMerge.State) :
     change ticket.dueAt ≤ after.now + 1
     omega
   exact ⟨begin, sent, late, buffered, discarded, _, ticket,
-    quietFleetStep (.native send) rfl rfl (Or.inl rfl) (Or.inl rfl) ⟨trivial, trivial⟩
+    quietFleetStep (.native send) rfl rfl (Or.inl rfl) (Or.inl rfl)
+      ⟨trivial, sendAtEpochZero send pending zero (Or.inl (currentBeforeSend send current))⟩
       rfl (.send _) (daemonKeepsModes send),
     tickStep _ rfl rfl ⟨trivial, trivial⟩ rfl, expired, .ingress _ _,
     .discardReady _ _ rfl (by
@@ -190,18 +220,18 @@ theorem uncommittedGrantReadyControl (merge : OpaqueMerge.State) :
       running.fleet.fleet.engine.world.daemon.attempts 8 = some ⟨ticket.key, .architect, .running⟩ ∧
       (∀ s ∈ [before, sent, buffered], s.fleet.fleet.grantReplies 3 = none) := by
   obtain ⟨fork, pending, wire, ticket, next, _, _, _launch, send, waiting, sent, due, key, role,
-    actualOutbox, inFlight, noReply, receive, ran⟩ := TimedFleet.Audit.uncommittedGrantSendControl
+    actualOutbox, inFlight, noReply, receive, ran, pendingGrant, todoBefore, todoAfter⟩ :=
+    TimedFleet.Audit.uncommittedGrantSendControl
   let before := wrap merge pending
   let sentState := { before with fleet := wire, native := before.native.afterFleet pending wire }
   let buffered := ingest sentState (.ready 8)
   let accepted := NativeTiming.acceptReady buffered.fleet 8 ticket next
+  have zero : ticket.key.epoch = 0 := congrArg EscalationKey.epoch key
   have current : ({ fleet := .startsBeforeGrant } : Rules).authorizesReady buffered ticket :=
-    Or.inr ⟨rfl, role, by
-      change wire.grantInFlight ticket.key
-      rw [key]
-      exact inFlight⟩
+    ⟨Or.inr ⟨rfl, role, key.symm ▸ inFlight, todoAfter⟩, Or.inr (Rules.permitsEpochZero _ _ _ zero)⟩
   have sendEdge : Step { fleet := .startsBeforeGrant } before .daemon (.fleet (.send 8)) sentState :=
-    quietFleetStep (.native send) rfl rfl (Or.inl rfl) (Or.inl rfl) ⟨trivial, trivial⟩
+    quietFleetStep (.native send) rfl rfl (Or.inl rfl) (Or.inl rfl)
+      ⟨trivial, sendAtEpochZero send waiting zero (Or.inr ⟨rfl, role, pendingGrant, todoBefore⟩)⟩
       rfl (.send _) (daemonKeepsModes send)
   have handles : Step { fleet := .startsBeforeGrant } buffered .daemon (.acceptReady 8) { buffered with
     fleet := accepted
@@ -222,6 +252,42 @@ theorem uncommittedGrantReadyControl (merge : OpaqueMerge.State) :
   · exact beforeReply
   · exact noReply
   · exact noReply
+
+/-- A pre-grant ticket is not an original send, and its ordinary obsolete
+handler can end the pending attempt without a ready frame. -/
+theorem nonActiveSendRetires (merge : OpaqueMerge.State) :
+    ∃ before retired : State, ∃ ticket : TimedFleet.StartClock,
+      before.fleet.pending 8 ticket ∧
+      (∀ t, ¬ Step {} before .daemon (.fleet (.send 8)) t) ∧
+      Step {} before .daemon (.fleet (.retire 8)) retired ∧
+      retired.fleet.results 8 = some (.obsolete before.fleet.now) := by
+  obtain ⟨_, f, _, ticket, _, _, _, _, send, pending, _, _, _, _, _, _, _, _, _, _, todo, _⟩ :=
+    TimedFleet.Audit.uncommittedGrantSendControl
+  have before := pendingBeforeSend send pending
+  have inactive : ¬ f.current ticket.key := by
+    obtain ⟨row, found, status⟩ := todo
+    rintro ⟨other, otherAt, _, active⟩
+    cases Option.some.inj (otherAt.symm.trans found)
+    rw [Issue.active, status] at active
+    rcases active with bad | bad | bad | bad <;> cases bad
+  let initial := wrap merge f
+  have noSend : ∀ t, ¬ Step {} initial .daemon (.fleet (.send 8)) t := by
+    intro t edge
+    have readGuard {s u : State} (step : Step {} s .daemon (.fleet (.send 8)) u) :
+        ∃ next, ({} : Rules).permitsNativeFleet s (.send 8) next := by
+      cases step <;> exact ⟨_, by assumption⟩
+    obtain ⟨_, guard⟩ := readGuard edge
+    have status := (guard.2 _ before.2.2).1
+    exact inactive (status.resolve_right (by intro h; cases h.1))
+  let a : Attempt := ⟨ticket.key, ticket.role, .pending⟩
+  have endAttempt := Move.endAttempt f.fleet.engine.world 8 a before.2.2 (by decide : AttemptPhase.pending ≠ .ended)
+  have retirement : TimedFleet.Step f .daemon (.retire 8) _ :=
+    .retire _ _ ticket _ before inactive (.engine _ _ _ _ (.engine _ _ _ _ endAttempt rfl) trivial trivial)
+  have edge := quietFleetStep (s := initial) (rules := {}) (.native retirement) rfl rfl trivial
+    (Or.inl rfl) ⟨trivial, trivial⟩ rfl (.retire _) (daemonKeepsModes retirement)
+  exact ⟨_, _, ticket, before, noSend, edge, rfl⟩
+
+#print axioms nonActiveSendRetires
 
 /-- Dispatch commits the exact stop. A zero-time local handler records the
 retirement at the arrival sample in both runs: inside the feed allowance
@@ -274,5 +340,71 @@ theorem stopFeedTimingControl (merge : OpaqueMerge.State) :
   · exact ⟨once, finish once rfl (.next .initial one) rfl present⟩
   · exact ⟨thrice, finish thrice rfl (.next (.next (.next .initial one) two) three)
       (by change ((after.now + 1) + 1) + 1 = after.now + 3; omega) present⟩
+
+private theorem startAfterReadingEpoch (merge : OpaqueMerge.State) {rules : Rules} {f t : TimedFleet.State}
+    {key : EscalationKey} {id : SessionId} (launch : TimedFleet.Step f .daemon (.start key id) t)
+    (fence : rules.permitsEpoch f key) :
+    Step rules (wrap merge f) .daemon (.fleet (.start key id))
+      { wrap merge f with fleet := t, native := (wrap merge f).native.captureFleet f (.start key id) t } :=
+  .fleet _ (.native launch) (by simp [wrap, State.keepsMode]) rfl trivial
+    (Or.inr (by simp [TimedFleet.ParentCapacityControls.removedRule]))
+    ⟨trivial, fence⟩ (NativeDrain.permitsBlankIntent (daemonKeepsModes launch))
+
+private theorem startUsesEpochGuard {s t : State} {rules : Rules} {key : EscalationKey} {id : SessionId}
+    (configured : s.native.limits = some config)
+    (step : Step rules s .daemon (.fleet (.start key id)) t) : rules.permitsEpoch s.fleet key := by
+  cases step <;>
+    (obtain ⟨next, allowed⟩ : ∃ next, rules.permitsNativeFleet s (.start key id) next := ⟨_, by assumption⟩
+     exact (show rules.allowsNormal s.native ∧ rules.permitsEpoch s.fleet key from
+       by simpa only [Rules.permitsNativeFleet, configured] using allowed).2)
+
+/-- The native fork has no replay cursor or stop-feed input. Original
+execution ends the old attempt before starting; the selected fault starts
+the same next epoch while the old attempt still runs. -/
+theorem configuredReadmissionRejectsLiveOldAttempt (merge : OpaqueMerge.State) :
+    ∃ seed : TimedFleet.State, ∃ fork retired good bad : State,
+      Fleet.Path TimedFleet.Step seed fork.fleet ∧
+      fork.native.limits = some config ∧ fork.native.pendingInput = none ∧ fork.gap = none ∧
+      fork.fleet.fleet.engine.world.daemon.attempts 5 = some ⟨⟨0, 0⟩, .architect, .running⟩ ∧
+      (∀ t, ¬ Step {} fork .daemon (.fleet (.start ⟨0, 1⟩ 8)) t) ∧
+      Step {} fork .daemon (.retireOlder 5) retired ∧
+      retired.fleet.fleet.engine.world.daemon.attempts 5 = some ⟨⟨0, 0⟩, .architect, .ended⟩ ∧
+      Step {} retired .daemon (.fleet (.start ⟨0, 1⟩ 8)) good ∧
+      Step { gap := .countsActBeforeRetirement } fork .daemon (.fleet (.start ⟨0, 1⟩ 8)) bad ∧
+      bad.fleet.fleet.engine.world.daemon.attempts 5 = some ⟨⟨0, 0⟩, .architect, .running⟩ := by
+  obtain ⟨seed, fleet, premature, advanced, trace, older, onlyOld, ⟨row, rowAt, epoch⟩, early, later⟩ :=
+    TimedFleet.GapControls.nativeReadmissionWithoutFeed
+  let attempt : Attempt := ⟨⟨0, 0⟩, .architect, .running⟩
+  let retired := NativeTiming.retireOlder fleet 5 attempt
+  have retiredExact := NativeTiming.retireOlderExactly fleet 5 attempt
+  have endOld : Step {} (wrap merge fleet) .daemon (.retireOlder 5) (wrap merge retired) :=
+    .retireOlder _ _ attempt row older rowAt (by rw [epoch]; decide) (by decide)
+  have clear : ({} : Rules).permitsEpoch retired ⟨0, 1⟩ := by
+    refine Or.inl ?_
+    intro id a known _ _
+    by_cases exactId : id = 5
+    · subst id
+      cases Option.some.inj (known.symm.trans retiredExact.1)
+      rfl
+    · have frame := retiredExact.2.2.2.2.2.2 id exactId
+      change (NativeTiming.retireOlder fleet 5 attempt).fleet.engine.world.daemon.attempts id = some a at known
+      rw [frame] at known
+      exact (exactId (onlyOld id a known).1).elim
+  have normal := startAfterReadingEpoch merge later clear
+  have fault := startAfterReadingEpoch (rules := { gap := .countsActBeforeRetirement }) merge early (Or.inr rfl)
+  have sameOld : premature.fleet.engine.world.daemon.attempts 5 = some attempt := by
+    cases early
+    cases ‹Fleet.Step _ _ _ _›
+    cases ‹V7.Step _ _ _ _›
+    change put fleet.fleet.engine.world.daemon.attempts 8 (some ⟨⟨0, 1⟩, .architect, .pending⟩) 5 = some attempt
+    simpa [put] using older
+  refine ⟨seed, wrap merge fleet, wrap merge retired, _, _, trace, rfl, rfl, rfl, older, ?_, endOld,
+    retiredExact.1, normal, fault, sameOld⟩
+  intro t edge
+  rcases startUsesEpochGuard rfl edge with clear | mutant
+  · exact (by decide : AttemptPhase.running ≠ .ended) (clear 5 _ older rfl (by decide))
+  · cases mutant
+
+#print axioms configuredReadmissionRejectsLiveOldAttempt
 
 end Engine.V7.RuleRunner.TimingControls

@@ -1,4 +1,5 @@
 import Engine.FleetAuthority
+import Engine.NativeTiming
 
 namespace Engine.V7.TimedFleet.GapControls
 
@@ -400,6 +401,59 @@ theorem nextEpochActBeforeRetirementControl :
   obtain ⟨retired, endMove, _, attemptEnd, phase⟩ := runningOldEpochCanRetire newViewed 0 5 rfl older
   exact ⟨readmission _, ⟨retired, endMove, by rw [attemptEnd, Option.map_some, phase]⟩,
     _, .next (readmission _) bad, bad, rfl, fun correct => correct.2 ⟨5, older⟩⟩
+
+private theorem nativeOnFleet {v s t p e} (move : Step v s p (.fleet e) t) :
+    TimedFleet.Step s.fleet p e t.fleet := by
+  cases move
+  assumption
+
+private theorem withoutCursor {v s t} (path : Path v s t) : Fleet.Path TimedFleet.Step s.fleet t.fleet := by
+  induction path with
+  | initial => exact .initial
+  | next _ step ih =>
+    cases step <;> first | exact ih | exact .next ih (by assumption)
+
+/-- Erase the replay-only edges of the real stop, resume and readmission
+prefix. There is no native stop feed in this sequence. -/
+theorem nativeReadmissionWithoutFeed :
+    ∃ before fork next nextAfterRetirement : TimedFleet.State,
+      Fleet.Path TimedFleet.Step before fork ∧
+      fork.fleet.engine.world.daemon.attempts 5 = some ⟨⟨0, 0⟩, .architect, .running⟩ ∧
+      (∀ id a, fork.fleet.engine.world.daemon.attempts id = some a →
+        id = 5 ∧ a = ⟨⟨0, 0⟩, .architect, .running⟩) ∧
+      (∃ row, fork.fleet.engine.world.dispatch.issues 0 = some row ∧ row.row.basis.epoch = 1) ∧
+      TimedFleet.Step fork .daemon (.start ⟨0, 1⟩ 8) next ∧
+      TimedFleet.Step (NativeTiming.retireOlder fork 5 ⟨⟨0, 0⟩, .architect, .running⟩)
+        .daemon (.start ⟨0, 1⟩ 8) nextAfterRetirement := by
+  obtain ⟨trace, _, _, _, startNext, _, _⟩ := nextEpochActBeforeRetirementControl
+  have allOld (id : SessionId) (a : Attempt) (found : admittedFleet.fleet.engine.world.daemon.attempts id = some a) :
+      id = 5 ∧ a = running := by
+    change (if id = 5 then some running else none) = some a at found
+    by_cases equal : id = 5
+    · subst id
+      exact ⟨rfl, (Option.some.inj found).symm⟩
+    · simp [equal] at found
+  let retired := NativeTiming.retireOlder admittedFleet 5 running
+  have noLive : ¬ LiveOrReplacing retired.fleet.engine.world nextKey := by
+    rintro ⟨id, attempt, found, sameKey, _⟩
+    by_cases target : id = 5
+    · subst id
+      have same : { running with phase := .ended } = attempt := Option.some.inj found
+      subst attempt
+      cases sameKey
+    · have frame := (NativeTiming.retireOlderExactly admittedFleet 5 running).2.2.2.2.2.2 id target
+      change (NativeTiming.retireOlder admittedFleet 5 running).fleet.engine.world.daemon.attempts id = some attempt at found
+      rw [frame] at found
+      exact (target (allOld id attempt found).1).elim
+  have noWait : ¬ retired.fleet.engine.world.openPersonWait nextKey := by
+    rintro ⟨_, _, impossible, _⟩
+    cases impossible
+  have slot : retired.fleet.hasAdmittedSlot nextKey := ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩
+  have launch : TimedFleet.Step retired .daemon (.start nextKey 8) _ :=
+    .start _ _ _ _ (.engine _ _ _ _ (.retryArchitect _ nextKey 8 againRow 0 rfl rfl (Or.inl rfl)
+      (List.mem_cons_self ..) rfl noWait (Nat.le_refl _)) trivial ⟨⟨0, rfl⟩, slot⟩)
+      (Nat.le_refl _) noLive rfl rfl
+  exact ⟨_, _, _, _, withoutCursor trace, rfl, allOld, ⟨againRow, rfl, rfl⟩, nativeOnFleet startNext, launch⟩
 
 structure Cursor where
   observed : Snapshot
