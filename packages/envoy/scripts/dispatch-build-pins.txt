@@ -1,20 +1,16 @@
 # The earlier Dispatch builds the two-build tests pin by commit, one NAME=value a line. Three readers
 # take them from here, so all name the same build:
-# - packages/envoy/scripts/dispatch-build-prepare.sh, which the two-build targets that build from
-#   git history run (//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test, the
-#   cross-build target of //packages/dispatch and the two builders of this package);
+# - packages/envoy/scripts/dispatch-build-prepare.sh, which builds from git history for the
+#   cross-build target of //packages/dispatch and the two standalone builders of this package;
 # - the steps with id `builds` of .github/workflows/ci.yaml and of .github/workflows/ci-caches.yaml's
 #   dispatch-builds job, which run `dispatch-build-prepare.sh resolve` to key each build's cache entry;
 # - @dispatch_build_pins (bazel/dispatch_pins.bzl), through which this package's BUILD file fetches
 #   and builds each release a cacheable two-build target holds (dispatch_release_source and
 #   dispatch_release_build, defs.bzl).
 #
-# PREVIOUS_RELEASE_COMMIT: the previous release the cacheable two-build targets run beside this tree
-# (//packages/envoy/scripts:dispatch_previous_release). release-envoy-listener.yaml's
-# release_publish moves it to each release it tags, on the branch release-pin
-# (.github/scripts/release-push.sh push-pin). The newest release in main's history, which may be
-# newer than this pin, is resolved from git history instead (dispatch-build-prepare.sh's `previous`),
-# and the scheduled run compares this tree with it (dispatch_twobuild_newest_release_test).
+# PREVIOUS_RELEASE_COMMIT: the previous release for //packages/envoy/scripts:dispatch_previous_release.
+# release-envoy-listener.yaml moves the pin to each release it tags, on the branch release-pin.
+# A release comparison can set TWO_BUILDS_PREVIOUS to the exact earlier commit.
 PREVIOUS_RELEASE_COMMIT=854c264ee3aa8477c7c4077acd9e76796c06094d
 # FIRST_ROLLOUT_COMMIT: the first-rollout build, the release tagged FIRST_ROLLOUT_TAG, at owner lock
 # protocol 0, which the owner lock refusal rows run (twobuild_owner_lock_test.go). That tag is

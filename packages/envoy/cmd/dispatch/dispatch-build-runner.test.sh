@@ -1,46 +1,13 @@
 #!/usr/bin/env bash
-# Exercise the public runner: a prepared build with a runfiles pin that points to a real checkout,
-# not a runfiles copy; and builds and tools the target holds, which read no pin and no checkout.
+# Exercise the public runner using only the declared builds and tools. Checkout build options
+# must be refused before the runner reads any inputs.
 set -euo pipefail
 runner=$PWD/packages/envoy/scripts/dispatch-build-test.sh
 work=$(mktemp -d "${TEST_TMPDIR:-/tmp}/dispatch-runner.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-unset "${!GIT_@}"
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-mkdir -p "$work/repo/packages/envoy/scripts" "$work/runfiles/_main" "$work/tmp"
-git -C "$work/repo" init -q
-git -C "$work/repo" -c user.name=fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m fixture
-printf 'fixture\n' > "$work/repo/.bazelversion"
-cat > "$work/repo/packages/envoy/scripts/dispatch-build-prepare.sh" <<'SCRIPT'
-#!/usr/bin/env bash
-set -euo pipefail
-[ "$1" = prepare ] && [ "$2" = previous ]
-git -C "$(dirname "$0")/../../.." rev-parse --verify HEAD >/dev/null
-mkdir -p "$3"
-git -C "$(dirname "$0")/../../.." rev-parse HEAD > "$3/COMMIT"
-SCRIPT
-cat > "$work/wrapper" <<'SCRIPT'
-#!/usr/bin/env bash
-set -euo pipefail
-[ "$1" = inner ] && [ "$2" = -test.run ] && [ "$3" = '^TestExample$' ]
-[ "$(cat "$DISPATCH_PREVIOUS_BUILD/COMMIT")" = "$EXPECTED_HEAD" ]
-SCRIPT
-chmod +x "$work/repo/packages/envoy/scripts/dispatch-build-prepare.sh" "$work/wrapper"
+mkdir -p "$work/runfiles" "$work/tmp"
 export TEST_SRCDIR="$work/runfiles" TEST_TMPDIR="$work/tmp"
-export EXPECTED_HEAD
-EXPECTED_HEAD=$(git -C "$work/repo" rev-parse HEAD)
-run() { bash "$runner" --build DISPATCH_PREVIOUS_BUILD=previous --wrapper "$work/wrapper" --test TestExample inner; }
-# No pin and a copied pin must both fail instead of treating the runfiles tree as a checkout.
-if run >"$work/missing.out" 2>&1; then echo 'missing pin accepted' >&2; exit 1; fi
-cp "$work/repo/.bazelversion" "$work/runfiles/_main/.bazelversion"
-grep -qF 'missing .bazelversion runfile' "$work/missing.out"
-if run >"$work/copy.out" 2>&1; then echo 'runfiles copy accepted as a checkout' >&2; exit 1; fi
-rm "$work/runfiles/_main/.bazelversion"
-grep -qF 'not a git checkout' "$work/copy.out"
-ln -s "$work/repo/.bazelversion" "$work/runfiles/_main/.bazelversion"
-run
-# The builds no target prepares any more (base, retry-rollback, same) are a usage error.
-for gone in base retry-rollback same; do
+for gone in previous first-rollout base retry-rollback same; do
   if bash "$runner" --build "DISPATCH_PREVIOUS_BUILD=$gone" --wrapper "$work/wrapper" --test TestExample inner >"$work/gone.out" 2>&1; then
     echo "--build of $gone accepted" >&2
     exit 1
@@ -87,3 +54,42 @@ based --base-build _main/base
 # A base release with no server fails, naming it, before the inner runs.
 if based --base-build _main/build >"$work/no-server.out" 2>&1; then echo 'a base build with no server accepted' >&2; exit 1; fi
 grep -qF 'the base build _main/build holds no executable envoy-dispatch' "$work/no-server.out"
+
+# The wall-clock case owns the first shard. The other shards keep the Go partition
+# but cannot run that case. Without the option the runner passes Bazel's shard through.
+export clock_test=TestClockExample
+export TEST_SHARD_STATUS_FILE="$work/shard-status"
+cat > "$work/list-inner" <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $GO_TEST_WRAP = 0 && $1 = -test.list && $2 = "^$clock_test\$" ]]
+printf '%s\n' "$clock_test"
+SCRIPT
+cat > "$work/shard-wrapper" <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+shift
+case $clock_case in
+  dedicated)
+    [[ ! -v TEST_TOTAL_SHARDS && ! -v TEST_SHARD_INDEX && $* = "-test.run ^$clock_test\$" ]] ;;
+  regular)
+    [[ $TEST_TOTAL_SHARDS = 4 && $TEST_SHARD_INDEX = 3 && $* = "-test.skip ^$clock_test\$" ]] ;;
+  default)
+    [[ $TEST_TOTAL_SHARDS = 5 && $TEST_SHARD_INDEX = 4 && $# = 0 ]] ;;
+  unsharded)
+    [[ $TEST_TOTAL_SHARDS = 0 && $# = 0 ]] ;;
+esac
+SCRIPT
+chmod +x "$work/list-inner" "$work/shard-wrapper"
+sharded() { bash "$runner" --wrapper "$work/shard-wrapper" "$1"; }
+clock_case=default TEST_SHARD_INDEX=4 TEST_TOTAL_SHARDS=5 DISPATCH_TWOBUILD_CLOCK_TEST= sharded "$work/list-inner"
+clock_case=unsharded TEST_SHARD_INDEX=0 TEST_TOTAL_SHARDS=0 DISPATCH_TWOBUILD_CLOCK_TEST=$clock_test sharded "$work/list-inner"
+clock_case=dedicated TEST_SHARD_INDEX=0 TEST_TOTAL_SHARDS=5 DISPATCH_TWOBUILD_CLOCK_TEST=$clock_test sharded "$work/list-inner"
+[[ -f $TEST_SHARD_STATUS_FILE ]]
+clock_case=regular TEST_SHARD_INDEX=4 TEST_TOTAL_SHARDS=5 DISPATCH_TWOBUILD_CLOCK_TEST=$clock_test sharded "$work/list-inner"
+if clock_case=dedicated TEST_SHARD_INDEX=0 TEST_TOTAL_SHARDS=5 \
+   DISPATCH_TWOBUILD_CLOCK_TEST=TestDoesNotExist sharded /bin/true > "$work/no-clock-test" 2>&1; then
+  echo 'a clock shard without its test was accepted' >&2
+  exit 1
+fi
+grep -qF 'the inner declares no clock test named TestDoesNotExist' "$work/no-clock-test"

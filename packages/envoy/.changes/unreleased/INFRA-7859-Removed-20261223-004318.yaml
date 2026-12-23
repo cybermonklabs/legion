@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+    Delete the duplicate `dispatch_twobuild_newest_release_test`. The previous-release test
+    performs the release comparison with declared builds. Release runs can set `TWO_BUILDS_PREVIOUS`
+    to the full commit of the release they replace.
+time: 2026-12-23T00:43:18Z
+custom:
+    Issue: INFRA-7859

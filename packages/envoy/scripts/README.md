@@ -2342,9 +2342,8 @@ packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 
 ## dispatch-build-prepare.sh and the two-build scenarios
 
-A two-build target reads each earlier Dispatch build either as a Bazel output it holds or as a
-build it prepares itself from git history, in a directory of its own, so no test has to run before
-another and none shares a directory with another. The prepared builds come from
+The Dispatch server's two-build tests take all releases from Bazel. Checkout-based callers,
+including the cross-build browser test, prepare builds in their own directories with
 `dispatch-build-prepare.sh`:
 
 ```bash
@@ -2412,30 +2411,25 @@ tags, on the branch `release-pin` (`release-push.sh push-pin`, with the deploy k
 pushes the tag); INFRA's controller opens or updates the one pull request from that branch.
 
 `dispatch_build_test` (`defs.bzl`) makes one scenario a test of its own: an `sh_test` that runs
-`dispatch-build-test.sh`, which names each held build by its runfiles path and prepares each other
-build into `$TEST_TMPDIR`, then runs the scenario's inner test binary (the package's `go_test`
-compiled with the scenario's build tag) through `bazel/go/wrapper.sh`: over the tag's tests, or over
-one named test, which `require-one-go-test-pass.sh` (the target `:require_one_go_test_pass`, which
-holds the Go SDK's `test2json`, `//bazel/go:test2json`) then requires to have passed alone, from the
-test2json events it writes to `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. With `services`,
-the target starts its own servers first (`bazel/go/services.bzl`).
+`dispatch-build-test.sh`, which names each declared build by its runfiles path, then runs
+the scenario's inner test binary (the package's `go_test` compiled with the scenario's build tag)
+through `bazel/go/wrapper.sh`. For a single named test, `require-one-go-test-pass.sh`
+(the target `:require_one_go_test_pass`, which
+holds the Go SDK's `test2json`, `//bazel/go:test2json`) requires that only that test passed, using
+the events in `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. Each test
+starts its own servers first (`bazel/go/services.bzl`).
 
-`//packages/envoy/cmd/dispatch` holds four. `dispatch_twobuild_previous_test` pairs this tree with
-the pinned previous release and includes the protocol-0 refusal rows against the pinned
-first-rollout build and the step rows against the pinned rollback floor. It,
+`//packages/envoy/cmd/dispatch` holds three. `dispatch_twobuild_previous_test` pairs this tree with
+the pinned previous release unless the release workflow sets `TWO_BUILDS_PREVIOUS` to the full
+commit it replaces. `@dispatch_build_pins` passes that commit to the release build. The target
+also includes the protocol-0 refusal rows against the pinned first-rollout build and the step
+rows against the pinned rollback floor. It,
 `dispatch_twobuild_same_test` (this tree beside its own build) and `dispatch_basebuild_test`
 (`TestNoReadReachesTheDecisionsDocument` beside the pinned base release, which `--base-build` links
 as `$TMPDIR/base-dispatch`) hold every build, run in the sandbox with a Postgres server of their
 own, and are cacheable.
-`dispatch_twobuild_newest_release_test` pairs this tree with the newest release in its history (or
-the one a release dispatch names) and runs in the schedule and the release route. The two builders
-(`dispatch_previous_build`, `dispatch_first_rollout_build`) prepare a build no merge-group target
-reads, so they run there too.
-
-A target that prepares a build reads the checkout: the runner resolves the declared `.bazelversion`
-runfile to the checkout and verifies that it is the git root, so such a target runs outside the
-sandbox and is external. A copied runfile without a checkout is an error, not a substitute for that
-history.
+The standalone builders (`dispatch_previous_build`, `dispatch_first_rollout_build`) prepare
+checkout-based builds that no merge-group target reads.
 
 ## capture-stored-formats.sh
 
