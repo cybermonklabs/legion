@@ -3330,7 +3330,7 @@ func (s *Service) recheckRemovedRooms(ctx context.Context) {
 // (an update the room took before then is stored, observedBeforeClose), or a commit's parked
 // bytes, which carry no observed time (storeParkedEntry). It starts the close of the room for its
 // issue, as the notification would close it (setRoomIssueOpen), once per instance
-// (issueCloseStarted), on a goroutine of its own: the caller can be ygo's persistence worker,
+// (refusedAppendClose), on a goroutine of its own: the caller can be ygo's persistence worker,
 // which the close waits for. The close runs whatever the room's record holds: that flag is no proof
 // that a close was ever made, for the reason setRoomIssueOpen gives (notified).
 //
@@ -3349,7 +3349,7 @@ func (s *Service) recheckRemovedRooms(ctx context.Context) {
 // outright unless the record still reads closed at the credit sequence that source was read at
 // (persistLastActor). The room stores one update per keystroke, so a burst of refused keystrokes
 // reaches this once each: the first refusal of instance takes the instance's mark
-// (roomInstance.issueCloseStarted) and alone starts the close, and every later refusal of that
+// (roomInstance.refusedAppendClose) and alone starts the close, and every later refusal of that
 // instance starts nothing and logs nothing. An update the room's observer recorded no class for
 // carries no instance (unrecordedClass): it takes no mark, and its close writes the record and
 // closes whatever room holds the name, as every close of the notification path does
@@ -3375,43 +3375,13 @@ func (s *Service) recheckRemovedRooms(ctx context.Context) {
 // code before it closes the room (awaitCloseFrames); a socket that joins it meanwhile is closed
 // as it joins.
 func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {
-	instance.failDelivery(fmt.Errorf("%w: the document's issue is closed", errStoreDropped))
-	if instance != nil && !instance.issueCloseStarted.CompareAndSwap(false, true) {
-		return
-	}
-	state := s.lockExistingState(room)
-	if state == nil {
-		return
-	}
-	closed := state.closed
-	s.unlockState(room, state)
-	if !closed {
-		s.log().Info("dispatch: closing a document room whose issue closed before this process heard of it", "room", room)
-	}
-	// Shutdown joins the close, as it does a failed room's eviction (failRoomLocked); one that
-	// begins after Shutdown stopped accepting work runs unjoined, since the room still must close.
-	tracked := s.admit(&s.evictions)
-	go func() {
-		if tracked {
-			defer s.evictions.Done()
-		}
-		if s.beforeRefusedAppendClose != nil {
-			s.beforeRefusedAppendClose(room)
-		}
-		ctx := poolguard.WithTransactionTracking(context.Background())
-		if instance == nil {
-			s.setRoomIssueOpen(ctx, room, false, true)
-			return
-		}
-		s.awaitCloseFrames(room, instance)
-		s.closeRefusedAppendRoom(ctx, room, instance)
-	}()
+	s.closeRefusedAppend(room, instance, appendCloseIssue, fmt.Errorf("%w: the document's issue is closed", errStoreDropped))
 }
 
 // refuseDeletedDocumentAppend answers an append the gate refused because the document is deleted
 // (ErrDocumentDeleted): a room of this process a person held open when the delete committed, which
 // the delete's announcement has not closed yet. It starts the room's close once per instance
-// (roomInstance.deleteCloseStarted), on a goroutine of its own: the caller can be ygo's
+// (roomInstance.refusedAppendClose), on a goroutine of its own: the caller can be ygo's
 // persistence worker, which the close waits for.
 //
 // ygo applied the refused update to the room in memory before the append was tried
@@ -3447,42 +3417,65 @@ func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {
 // fresh copy. A socket that joins the instance once it has failed is closed as it joins, with the
 // delete's code too (bindSocketLocked).
 func (s *Service) refuseDeletedDocumentAppend(room string, instance *roomInstance) {
-	instance.failDeliveryForDelete(fmt.Errorf("%w: the document is deleted", errStoreDropped), s.safeDeleteHooks.EarlierPageClosedWith4410())
-	if instance != nil && !instance.deleteCloseStarted.CompareAndSwap(false, true) {
+	s.closeRefusedAppend(room, instance, appendCloseDelete, fmt.Errorf("%w: the document is deleted", errStoreDropped))
+}
+
+const (
+	appendCloseNone uint32 = iota
+	appendCloseIssue
+	appendCloseDelete
+	appendCloseAccess
+)
+
+// closeRefusedAppend fails delivery before starting the instance's one close. Shutdown joins
+// the close unless it has already stopped accepting work. The goroutine lets the append worker
+// return before the close waits for it.
+func (s *Service) closeRefusedAppend(room string, instance *roomInstance, refusal uint32, cause error) {
+	if instance == nil && refusal == appendCloseAccess {
 		return
 	}
-	// Shutdown joins the close, as it does refuseClosedIssueAppend's.
+	if refusal == appendCloseDelete {
+		instance.failDeliveryForDelete(cause, s.safeDeleteHooks.EarlierPageClosedWith4410())
+	} else {
+		instance.failDelivery(cause)
+	}
+	if instance != nil && !instance.refusedAppendClose.CompareAndSwap(appendCloseNone, refusal) {
+		return
+	}
+	if refusal == appendCloseIssue {
+		state := s.lockExistingState(room)
+		if state == nil {
+			return
+		}
+		closed := state.closed
+		s.unlockState(room, state)
+		if !closed {
+			s.log().Info("dispatch: closing a document room whose issue closed before this process heard of it", "room", room)
+		}
+	}
 	tracked := s.admit(&s.evictions)
 	go func() {
 		if tracked {
 			defer s.evictions.Done()
 		}
-		if s.beforeRefusedAppendClose != nil {
+		if refusal != appendCloseAccess && s.beforeRefusedAppendClose != nil {
 			s.beforeRefusedAppendClose(room)
 		}
 		if instance == nil {
-			s.documentRemoved(poolguard.WithTransactionTracking(context.Background()), room)
+			ctx := poolguard.WithTransactionTracking(context.Background())
+			if refusal == appendCloseIssue {
+				s.setRoomIssueOpen(ctx, room, false, true)
+			} else {
+				s.documentRemoved(ctx, room)
+			}
 			return
 		}
 		s.awaitCloseFrames(room, instance)
-		s.evictRefusedInstance(room, instance)
-	}()
-}
-
-// retireAccessRefusal discards the exact instance that took a refused edit. This is not a
-// deletion: every peer gets the store-hold close so it can reload and resend its saved rows.
-func (s *Service) retireAccessRefusal(room string, instance *roomInstance, cause error) {
-	if instance == nil || !instance.accessCloseStarted.CompareAndSwap(false, true) {
-		return
-	}
-	instance.failDelivery(cause)
-	tracked := s.admit(&s.evictions)
-	go func() {
-		if tracked {
-			defer s.evictions.Done()
+		if refusal == appendCloseIssue {
+			s.closeRefusedAppendRoom(poolguard.WithTransactionTracking(context.Background()), room, instance)
+		} else {
+			s.evictRefusedInstance(room, instance)
 		}
-		s.awaitCloseFrames(room, instance)
-		s.evictRefusedInstance(room, instance)
 	}()
 }
 

@@ -557,7 +557,7 @@ func requireOneRefusalEnding(t *testing.T, logs *storetest.LockedLog) {
 
 // requireOneRefusalClose waits for the room's close the refusal started and fails unless it was
 // the one close any refusal started: the settlement and the room's persistence worker take the one
-// mark of the room instance (roomInstance.issueCloseStarted), whichever meets the refusal first.
+// mark of the room instance (roomInstance.refusedAppendClose), whichever meets the refusal first.
 func (f closedSettlementFixture) requireOneRefusalClose(t *testing.T, watch *refusalWatch, alice *docstest.Peer) {
 	t.Helper()
 	watch.let()

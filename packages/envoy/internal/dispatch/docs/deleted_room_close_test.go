@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -348,9 +347,7 @@ type stateRefusal struct {
 	// refuse commits what makes the gate refuse the room's next browser update, and lift what
 	// makes it admit one again.
 	refuse, lift func(t *testing.T, database *store.Store, artifactID string)
-	// started is the mark the first refusal of an instance's update takes, the one that alone
-	// starts the room's close (deleteCloseStarted, issueCloseStarted).
-	started func(*roomInstance) *atomic.Bool
+	closeKind    uint32
 }
 
 var (
@@ -365,7 +362,7 @@ var (
 				t.Fatal(err)
 			}
 		},
-		started: func(instance *roomInstance) *atomic.Bool { return &instance.deleteCloseStarted },
+		closeKind: appendCloseDelete,
 	}
 	// The issue closes far enough back that the gate judges the keystroke by its age alone:
 	// inside the margin it stores a browser's update whatever its age (observedBeforeClose).
@@ -377,7 +374,7 @@ var (
 		lift: func(t *testing.T, database *store.Store, _ string) {
 			writeIssueClosed(t, database, "DOC-1", false)
 		},
-		started: func(instance *roomInstance) *atomic.Bool { return &instance.issueCloseStarted },
+		closeKind: appendCloseIssue,
 	}
 )
 
@@ -434,7 +431,7 @@ func parkRefusal(t *testing.T, refusal stateRefusal) parkedRefusal {
 	refusal.refuse(t, database, artifactID)
 	typeOver(t, alice, "before", refusedKeystrokeText)
 	awaitRefusedAppendCloseParked(t, parked)
-	if !refusal.started(refused).Load() {
+	if refused.refusedAppendClose.Load() != refusal.closeKind {
 		t.Fatalf("the close that parked is not the refusal's of %s: the instance alice typed into took no mark of it", refusal.name)
 	}
 	return parkedRefusal{refusal: refusal, database: database, service: service, serverURL: server.URL,
@@ -605,7 +602,7 @@ func (r outlivedRoom) requireNothingStored(t *testing.T) {
 	if strings.Contains(stored, refusedKeystrokeText) {
 		t.Fatalf("the store renders %q, which holds the keystroke alice typed into a room that was open when the document was deleted", stored)
 	}
-	if !r.instance.deleteCloseStarted.Load() {
+	if r.instance.refusedAppendClose.Load() != appendCloseDelete {
 		t.Fatalf("the room instance that outlived the delete took no mark of the delete's refusal, so it started no close")
 	}
 	if r.service.instanceOf(r.service.srv.GetDoc(r.artifactID)) == r.instance {

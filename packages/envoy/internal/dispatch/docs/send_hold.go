@@ -392,7 +392,7 @@ func (s *Service) failInstance(room string, instance *roomInstance, cause error)
 		return
 	}
 	instance.failDelivery(cause)
-	if instance.issueCloseStarted.Load() || instance.deleteCloseStarted.Load() || instance.cursor.droppedRefusal() {
+	if instance.refusedAppendClose.Load() != appendCloseNone || instance.cursor.droppedRefusal() {
 		return
 	}
 	state := s.lockExistingState(room)

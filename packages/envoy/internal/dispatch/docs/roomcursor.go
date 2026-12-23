@@ -59,35 +59,9 @@ type roomInstance struct {
 	refusedMu sync.Mutex
 	refused   map[crdt.ClientID]uint64
 
-	// issueCloseStarted is taken by the first refusal of this instance's updates the gate made
-	// because the document's issue is closed - the room's own append of one, an append of a
-	// commit's parked bytes (storeParkedEntry), or a settlement's store write of the room's updates
-	// (settlement.endOnRefusedUpdate) - and that refusal alone closes the room
-	// (Service.refuseClosedIssueAppend); every later refusal of this instance
-	// takes nothing and closes nothing. A settlement that finds the mark taken saves nothing of
-	// this instance (settlement.roomRefusedUpdate). It is kept here rather than on the room's
-	// record because the record outlives the room: a room that loads again is a new instance
-	// with its own mark, so nothing of a closed room's is left standing and no document load
-	// writes it.
-	//
-	// The mark saves a goroutine and a close pass per refused keystroke, not a close of the
-	// wrong room. A room stores one update per keystroke, so a burst of refused keystrokes
-	// would otherwise start one close each, every one of them waiting for the room's close gate
-	// in turn; one that reaches the room while the room still holds this instance - the close in
-	// front of it waiting for a caller inside the room, say - takes the room's record under the
-	// gate and writes the record's latest edit source to the document's pending-settlement row
-	// in a transaction of its own (Service.closeRefusedAppendRoom, persistLastActor). None of
-	// them would close a room this instance's close did not: a close that names an instance
-	// closes the room only while the room still holds that instance (roomServer.closeOwned), so
-	// a close behind the first finds the room gone, or a room a browser loaded in the gap, and
-	// leaves it standing.
-	issueCloseStarted atomic.Bool
-	// deleteCloseStarted is taken by the first refusal of this instance's updates the gate made
-	// because the document is deleted (ErrDocumentDeleted), and that refusal alone starts the
-	// room's close (Service.refuseDeletedDocumentAppend), for the reason issueCloseStarted saves
-	// one: a goroutine and a close pass per refused keystroke.
-	deleteCloseStarted atomic.Bool
-	accessCloseStarted atomic.Bool
+	// refusedAppendClose holds which refusal started this instance's close. The first
+	// refusal retires the instance; later refusals need not start another close.
+	refusedAppendClose atomic.Uint32
 
 	unstoredMu sync.Mutex
 	unstored   []*queuedClass
@@ -358,8 +332,8 @@ type roomCursor struct {
 	// refusals drop nothing of the room's tree: a settlement's own flush that the gate refused
 	// rolls back and leaves the update queued, and a commit's parked bytes are in no tree
 	// (storeParkedEntry). After either the room's persistence still stores what the room took
-	// inside the close margin, as the close's own flush does (issueCloseStarted, which they take,
-	// says only that the close has started).
+	// inside the close margin, as the close's own flush does (refusedAppendClose says only
+	// that the close has started).
 	// The append that drops the update sets it, under the document's advisory lock and before it
 	// gives that lock back (appendRoomTx), and the update leaves the room's queue only when that
 	// append's call returns (finishUpdateClass). A writer that reads the queue holds the same lock,

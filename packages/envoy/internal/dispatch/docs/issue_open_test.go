@@ -1075,7 +1075,7 @@ func awaitConnectedBrowser(t *testing.T, dialed <-chan dialedBrowser, login stri
 // keystrokes are in the room and queued for its persistence before any of them reaches the
 // store; opening that gate sends the four to the append gate, which refuses them one after
 // another. The first refusal takes the mark of the instance whose append it was and starts the
-// close alone (roomInstance.issueCloseStarted, refuseClosedIssueAppend); the three after it
+// close alone (roomInstance.refusedAppendClose, refuseClosedIssueAppend); the three after it
 // start nothing.
 //
 // The mark saves a goroutine and a close pass per refused keystroke, not a close of the wrong

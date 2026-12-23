@@ -324,7 +324,7 @@ func (s *Service) flushThrough(ctx context.Context, tx pgx.Tx, flush *RoomFlush,
 	first, stored, err := s.persistence.AppendRoomUpdatesTx(ctx, tx, flush.room, flush, updates)
 	if err != nil {
 		if errors.Is(err, errSocketProjectAccess) {
-			s.retireAccessRefusal(flush.room, taking[0].instance, err)
+			s.closeRefusedAppend(flush.room, taking[0].instance, appendCloseAccess, err)
 		}
 		return err
 	}

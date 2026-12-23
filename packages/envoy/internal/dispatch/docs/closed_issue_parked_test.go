@@ -121,7 +121,7 @@ func TestParkedBytesTheClosedIssuesGateRefusesCloseTheirRoomForItsIssue(t *testi
 	if failed.Load() {
 		t.Error("the gate's refusal of the parked bytes on the closed issue failed the room rather than closing it for its issue")
 	}
-	if !instance.issueCloseStarted.Load() {
+	if instance.refusedAppendClose.Load() != appendCloseIssue {
 		t.Error("the gate's refusal of the parked bytes did not close the room for its issue: refuseClosedIssueAppend never ran for the instance that parked them")
 	}
 	if !strings.Contains(stored, "typed while open") {
@@ -164,7 +164,7 @@ func (s *failingParkedStore) AppendGuardedUpdate(ctx context.Context, room strin
 // must fail on that error (beforeFailedEviction, for the store's error) and its eviction must end
 // alice's socket; refuseClosedIssueAppend must not run for it, so the room begins no close for
 // its issue (beforeRefusedAppendClose) and the instance that parked the bytes keeps its mark
-// untaken (issueCloseStarted). A storeParkedEntry that answered every error as the closed issue's
+// untaken (refusedAppendClose). A storeParkedEntry that answered every error as the closed issue's
 // refusal would close a room whose store had broken as though its issue had closed.
 func TestParkedBytesAStoreErrorOtherThanTheCloseFailsTheRoom(t *testing.T) {
 	t.Parallel()
@@ -262,7 +262,7 @@ func TestParkedBytesAStoreErrorOtherThanTheCloseFailsTheRoom(t *testing.T) {
 	if refused.Load() {
 		t.Error("the store's error on the parked bytes' append began a close of the room for its issue (beforeRefusedAppendClose), although the issue is open and the error is not ErrIssueClosed")
 	}
-	if instance.issueCloseStarted.Load() {
-		t.Error("refuseClosedIssueAppend ran for the instance that parked the bytes: its issueCloseStarted mark is taken on a store error that is not ErrIssueClosed")
+	if instance.refusedAppendClose.Load() != appendCloseNone {
+		t.Error("a refused-append close started for the instance that parked the bytes on a generic store error")
 	}
 }

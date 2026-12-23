@@ -502,7 +502,7 @@ func (s *Service) appendFailed(room string, instance *roomInstance, err error) e
 		s.refuseClosedIssueAppend(room, instance)
 		return nil
 	case errors.Is(err, errSocketProjectAccess):
-		s.retireAccessRefusal(room, instance, err)
+		s.closeRefusedAppend(room, instance, appendCloseAccess, err)
 		return nil
 	case errors.Is(err, ErrDocumentDeleted):
 		s.refuseDeletedDocumentAppend(room, instance)
