@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:prefix github.com/cybermonklabs/legion/packages/daemon/stockgit
+
 go_library(
     name = "stockgit",
     srcs = ["stockgit.go"],
@@ -14,8 +16,6 @@ go_test(
     tags = ["x86_64"],
 )
 
-# The module's go.mod, which a host go reads, for //:go_work (bazel/go/srcs.bzl). The module
-# requires nothing, so it has no go.sum.
 # keep
 exports_files(
     ["go.mod"],

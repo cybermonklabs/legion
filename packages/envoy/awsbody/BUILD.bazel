@@ -10,6 +10,7 @@ go_library(
 
 go_test(
     name = "awsbody_test",
+    size = "small",
     srcs = ["awsbody_test.go"],
     embed = [":awsbody"],
     deps = ["//packages/envoy/internal/testwait"],

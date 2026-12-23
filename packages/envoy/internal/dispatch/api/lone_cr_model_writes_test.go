@@ -15,16 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
-// A Define stores its free text with each lone carriage return written as a line feed: a
-// person's selection, in the definition's words and in the person's word question, and what the
-// model wrote, the words, the meaning and each link of its definition, in the definition's
-// definitions. The model's reply carries each carriage return as its JSON's escape, so the
-// strings are read back decoded from the row the Define stored, never as its bytes. Each Define is
-// sent through /api/v1 and through /api/v2, which one route serves.
 func TestADefineStoresItsSelectionsAndTheModelsDefinitionsWithLineFeeds(t *testing.T) {
 	t.Parallel()
 	const (
-		// modelSelection is the selection the stand-in defines with lone carriage returns.
 		modelSelection = "lone-carriage-return"
 		selected       = "the node.\rThe store"
 		words          = "the\rstore"
@@ -88,13 +81,6 @@ func TestADefineStoresItsSelectionsAndTheModelsDefinitionsWithLineFeeds(t *testi
 	}
 }
 
-// The model a provider says served a call is the provider's text, and each write that keeps it
-// stores it with each lone carriage return written as a line feed: the calls an ask's rewrite
-// keeps, and the calls a definition keeps and its Define use's word question. The deployment each
-// call names is the configured one, kept as it is. The stand-in answers through a proxy that
-// names a served model holding a lone carriage return (servedAs), carried as its JSON's escape,
-// so each calls record is read back decoded from the row the write stored, and the word
-// question's model is read from its text column.
 func TestTheServedModelIsStoredWithLineFeeds(t *testing.T) {
 	t.Parallel()
 	const served = "reviewer-2026-11\rserved"
@@ -128,12 +114,6 @@ func TestTheServedModelIsStoredWithLineFeeds(t *testing.T) {
 		select coalesce(model, '') from word_questions where source = 'define' and text_key = 'define:' || $1`, defined.ID), served)
 }
 
-// A Define whose call got no reply names the configured deployment in its word question.
-// This reporting copy uses line feeds; the definition's calls keep the deployment as configured.
-// The model group's deployment holds a lone carriage return, and its pacer fails before any
-// provider request: the group's share holds one call's tokens a minute, the test spends them
-// first, and the pacer's clock stands still, so the call must wait and the wait fails.
-// No provider names a served model, and no request carries the deployment.
 func TestADefineUseWithNoReplyNamesTheDeploymentWithLineFeeds(t *testing.T) {
 	t.Parallel()
 	const deployment = "reviewer\rcanary"
@@ -149,7 +129,6 @@ func TestADefineUseWithNoReplyNamesTheDeploymentWithLineFeeds(t *testing.T) {
 	if _, err := share.Reserve(t.Context(), 0, 2*reviewer.DefaultOutputTokens); err != nil {
 		t.Fatalf("spend the share's minute of tokens: %v", err)
 	}
-	// The call's bound outlasts the pacer's wait, so the pacer sleeps rather than refusing the call.
 	rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{deployment: deployment, pace: share, timeout: 10 * time.Minute})
 	defined := rig.define("alice", map[string]any{"ask_id": rig.ask(rewriteQuestion), "words": []string{"store"}})
 	if defined.Failure == "" {

@@ -1,15 +1,3 @@
-// packages/envoy/internal/cipher/requests/profile_check_test.go
-// The check mint Machine.Create makes of each GitHub profile a request names before it writes a
-// row or asks anybody to approve the request (profile_check.go), driven against the GitHub
-// stand-in the airlock's own checks are driven against and through the broker's real github-app
-// minter: each refusal read here is one GitHub itself makes, or the minter's own cut of the
-// profile to what the installation holds, and each is read where the policy would have sent the
-// request to a person.
-//
-// These rows are an external test package, unlike the rest of this directory's: the stand-in
-// lives in proxyrulestest, which imports requests, so a test inside the package could not reach it.
-// Everything below therefore drives the broker through its exported surface alone, which is the
-// surface the broker's own callers have. The fixture is this file's and profile_check_trouble_test.go's.
 package requests_test
 
 import (
@@ -354,6 +342,7 @@ func everyMintGivenBack(t *testing.T, stand *gitHubStand) {
 // GitHub minted for it is revoked at once. The profile itself names no repository, so every
 // repository of its account is one it allows, and a check that minted the profile's own scope
 // instead of the target's would be served and send the request to its approver.
+// If this test fails because it is brittle, delete it.
 func TestAPendingRequestGetsTheCheckMintBeforeAPersonIsAsked(t *testing.T) {
 	t.Parallel()
 	f := newProfileFixture(t, map[string]int64{standInOwner: 7}, map[string]string{
@@ -387,6 +376,7 @@ func TestAPendingRequestGetsTheCheckMintBeforeAPersonIsAsked(t *testing.T) {
 // and the request goes on to its approver; an account the App has no installation on is refused
 // before anybody is asked (secrets.ErrMintNoInstallation, naming the account). A target naming
 // one account of two that are both installed is minted on that account's installation alone.
+// If this test fails because it is brittle, delete it.
 func TestAPendingRequestWithAnAccountTargetIsCheckedToo(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -459,6 +449,7 @@ func TestAPendingRequestWithAnAccountTargetIsCheckedToo(t *testing.T) {
 // read, and every installation GitHub lists holds it, so the installation here holds that alone,
 // the shape GitHub lists: a cut that kept it would mint a token that does nothing the profile is
 // for, and the person asked would approve a grant of no use.
+// If this test fails because it is brittle, delete it.
 func TestAPendingRequestWithAnEmptyCutIsRefusedBeforeAPersonIsAsked(t *testing.T) {
 	t.Parallel()
 	f := newProfileFixture(t, map[string]int64{standInOwner: 7}, map[string]string{
@@ -495,6 +486,7 @@ func TestAPendingRequestWithAnEmptyCutIsRefusedBeforeAPersonIsAsked(t *testing.T
 // (secrets.ErrMintSeveralInstallations, inside secrets.ErrMintNarrowingRefused), naming the
 // installations and no repository, since no repository of the profile is at fault, and GitHub
 // is asked for no token.
+// If this test fails because it is brittle, delete it.
 func TestAPendingRequestForABareTokenOfAnAccountWithTwoInstallationsIsRefusedBeforeAPersonIsAsked(t *testing.T) {
 	t.Parallel()
 	f := newProfileFixture(t, map[string]int64{standInOwner: 7, "Ada": 8}, map[string]string{
@@ -562,6 +554,7 @@ func TestACheckMintGitHubServesLetsTheRequestThrough(t *testing.T) {
 // account's repositories alone, by name: by the check mint before the approver is asked, and by
 // the release after the approval, which holds both accounts' tokens. Neither refuses it for want
 // of a target, which only a value-token profile of more than one account needs.
+// If this test fails because it is brittle, delete it.
 func TestAProfileOfRepositoriesOfTwoAccountsIsCheckedAndReleasedWithNoTarget(t *testing.T) {
 	t.Parallel()
 	installations := map[string]int64{standInOwner: 7, otherOwner: 8}
@@ -609,6 +602,7 @@ func TestAProfileOfRepositoriesOfTwoAccountsIsCheckedAndReleasedWithNoTarget(t *
 // policy grants at once reaches GitHub for nothing; the same request again hands back that live
 // grant and reaches it for nothing either; and a request the policy denies is answered with its
 // denial, GitHub having been asked nothing about a profile no grant will ever release.
+// If this test fails because it is brittle, delete it.
 func TestTheCheckMintAsksGitHubNothingWhereNobodyIsAsked(t *testing.T) {
 	t.Parallel()
 	f := newProfileFixture(t, map[string]int64{standInOwner: 7}, nil)

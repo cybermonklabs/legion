@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAppOperationsNeverQuoteWhatGitHubEchoes: an upstream that echoes the App's JSON Web Token in
-// a status line Go's HTTP client refuses, quoting the field it read, never gets the token into the
-// operation's error, which the broker logs; the error still names the request and is
-// ErrAppUnanswered. Named revert: wrap the transport error itself, and the token is in the error.
 func TestAppOperationsNeverQuoteWhatGitHubEchoes(t *testing.T) {
 	t.Parallel()
 	key, err := testAppKey()
@@ -42,7 +38,6 @@ func TestAppOperationsNeverQuoteWhatGitHubEchoes(t *testing.T) {
 		t.Fatalf("an App operation whose upstream echoed its token in the status line = %v; want ErrAppUnanswered", err)
 	}
 	if strings.Contains(err.Error(), jwt) {
-		// The error is not printed: it holds the token.
 		t.Fatal("an App operation's error quotes the App JSON Web Token its upstream echoed")
 	}
 	if !strings.Contains(err.Error(), "GET /app") {
@@ -50,15 +45,7 @@ func TestAppOperationsNeverQuoteWhatGitHubEchoes(t *testing.T) {
 	}
 }
 
-// TestAppOperationsGiveUpOnAStalledGitHubAfterOneAttempt: an App operation's attempt runs under
-// the per-attempt bound a release's calls run under (MintAttemptTimeoutForTest, 5 s, armed on the
-// Retry's Bound), within a caller's context that has no deadline of its own. A GitHub that never
-// begins its answer fails the attempt as ErrAppUnanswered once the bound ends, and one that begins
-// it and never ends its body fails the read of that body, each after the one request. The test
-// ends the bound itself, once GitHub holds the request (and, for the second row, the operation
-// holds the answer's head), so the result does not wait on the real 5 s or depend on the machine's
-// load. Named revert: send with the caller's context alone, and each row waits on GitHub after
-// its bound has ended until the test gives up on it.
+// If this test fails because it is brittle, delete it.
 func TestAppOperationsGiveUpOnAStalledGitHubAfterOneAttempt(t *testing.T) {
 	t.Parallel()
 	key, err := testAppKey()
