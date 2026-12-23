@@ -1,47 +1,4 @@
 #!/usr/bin/env bash
-# Captures the artifact_versions rows that one Dispatch release stores, for the stored-format
-# fixtures (internal/dispatch/api/testdata/stored-formats/<fixture>/rows.jsonl, its README). It
-# builds that release's server alone, `go build ./cmd/dispatch` in packages/envoy of `git archive
-# <tag>`, with the tag's own go.mod and `GOTOOLCHAIN=auto`, as build-dispatch-build.sh builds the
-# server: no web app, `dispatch` command, corpus or block manifest, which the releases before
-# legion-envoy-v1.6.0 do not all hold. It boots the server on an empty Postgres database, which
-# the server migrates itself, signs in as that release's own local harness does
-# (packages/dispatch/e2e/run-server.sh at the tag: its dev sign-in, or a trusted identity header
-# in a release before dev sign-in), and drives it with curl over the routes every release
-# registers: POST /api/v1/projects, POST /api/v1/issues, POST /api/v1/issues/{key}/artifacts
-# twice (a document, then its replacement) and POST /api/v1/artifacts/{id}/versions (a named
-# version). The issue's spec is the same document, so every row the release writes holds it.
-# Once the server has stopped it writes
-#   select to_jsonb(v) - 'search' from artifact_versions v order by number
-# to <out-dir>/rows.jsonl, one JSON object per line.
-#
-#   packages/envoy/scripts/capture-stored-formats.sh <tag> <out-dir>
-#
-# The document is synthetic, built from the release's own tree:
-#   - every release with pmdoc: headings, a paragraph of marks (strong, emphasis, inline code,
-#     strike-through) and a link, bullet, nested and ordered lists, a table, a fenced code block
-#     and a quote;
-#   - a release whose pmdoc/schema/blocks.json lists nodes: also each listed node the markdown can
-#     write (frontmatter, hr, hardbreak, image, inline html, a footnote reference and definition);
-#     its marks proofSuggestion, proofComment, proofFlagged, proofApproved, proofAuthored and
-#     dispatchAsk are written by the server and no upload, so none is in the document;
-#   - a release with a block manifest: one block of each typed block it creates and reads, as
-#     typedBlocksMarkdown (cmd/dispatch/twobuild_documents_test.go) builds them from one manifest,
-#     with an empty default written name="" where the release's parser refuses a name alone;
-#   - a release with no pmdoc: the document of a release with pmdoc and no manifest, stored as
-#     sent.
-#
-# It needs git, tar, go, curl, jq, psql and python3 on PATH, and runs in a clone of this
-# repository that holds <tag> (fetch the tags first). CAPTURE_DATABASE_URL names the empty
-# database the server migrates and writes; its host must be loopback or a unix socket, which dev
-# sign-in requires.
-# Create it first, for one capture, and drop it after: the script refuses a database that holds a
-# table. <out-dir> must be absent or empty. The archive, the build and the server's home are in a
-# work directory under ${TMPDIR:-/tmp}, removed on exit. GOCACHE, GOMODCACHE, GOFLAGS and GOMAXPROCS
-# pass through to the build. A server that loses its port before binding starts again on another
-# port on the same database, up to five starts in all. Any failure (the build, the boot, a refused
-# request, fewer than three rows, a row whose markdown does not hold the document) exits 1, naming
-# the step, with the last lines of the server's log.
 set -euo pipefail
 
 usage() {
@@ -129,8 +86,6 @@ git -C "$root" archive "$sha" | tar -x -C "$src" || fail "the archive of $sha di
   GOTOOLCHAIN=auto go build -ldflags "-X main.buildCommit=$sha" -o "$work/envoy-dispatch" ./cmd/dispatch) ||
   fail "go build ./cmd/dispatch of $tag ($sha) failed."
 
-# The document. base_document is what every release with pmdoc creates, and what the release
-# before pmdoc stores as sent.
 base_document() {
   cat <<'EOF'
 # Stored formats
@@ -169,8 +124,6 @@ func stored() string { return "format" }
 EOF
 }
 
-# listed_nodes prints the extra nodes' markdown for the nodes list of the block manifest $1, in one
-# section.
 listed_nodes() {
   local blocks=$1 section=
   local -A listed=()
@@ -188,14 +141,6 @@ listed_nodes() {
   [[ -z "$section" ]] || printf '## More elements\n\n%s' "$section"
 }
 
-# typed_blocks is typedBlocksMarkdown(t, m, m) for the manifest m ($1): one block of each typed
-# block a build of m creates (creatable_since, 1 where unnamed, at most m's version) and reads
-# (since at most m's version), each with its id tb-<name> and every attribute of a default that is
-# not the server's, in manifest order; a type that names parents stands at the end of the first of
-# them the document writes. A default or a content the Go helper refuses fails here too. An empty
-# default is the name alone, as the helper and the browser editor write it, where the release's
-# directive parser reads a name alone ($2 true); an older parser (legion-envoy-v1.44.0's) refuses
-# it, so there it is name="", which every release reads and which renders the same.
 typed_blocks() {
   jq -r --argjson bare "$2" '
     def ok($v): (.since // 1) <= $v and (.creatable_since // 1) <= $v;
@@ -246,7 +191,6 @@ if [[ -f "$manifest" ]]; then
     frontmatter=$'---\ntitle: Stored formats\n---\n\n'
   fi
   extra=$(listed_nodes "$manifest") || fail "could not read the nodes of $tag's block manifest."
-  # The parser's reading of a name alone as an empty value (pmdoc/directive.go).
   bare=false
   if grep -qsF 'attrs[name] = ""' -- "$pmdoc/directive.go"; then bare=true; fi
   typed=$(typed_blocks "$manifest" "$bare") || fail "could not build the typed blocks of $tag's block manifest."
@@ -263,12 +207,10 @@ else
 fi
 replacement="$document"$'\nThe replacement adds this paragraph.\n'
 
-# server_has reports whether the release's server code (cmd/dispatch, tests aside) names $1.
 server_has() {
   grep -rqs --include='*.go' --exclude='*_test.go' -e "$1" -- "$envoy/cmd/dispatch"
 }
 
-# free_port prints a loopback port that answers no connection and is none of its arguments.
 free_port() {
   local port taken
   for _ in $(seq 200); do
@@ -285,7 +227,6 @@ free_port() {
 }
 port=$(free_port) || fail "found no free loopback port."
 envoy_port=$(free_port "$port") || fail "found no free loopback port."
-# The fresh agent token identifies this capture's server in the read-only readiness check.
 agent_token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 
 environment=(
@@ -298,13 +239,9 @@ environment=(
   DISPATCH_LISTEN_HOST=127.0.0.1
   DISPATCH_NATS_DISABLED=1
   DISPATCH_WEB_DIST="$work/web"
-  # No listener answers there, so a delivery reaches no real Envoy listener of this machine.
   ENVOY_URL="http://127.0.0.1:$envoy_port"
-  # The default embedder's AWS SDK, which finds no region and so searches by keyword alone, asks
-  # no instance metadata service.
   AWS_EC2_METADATA_DISABLED=true
 )
-# The sign-in of the release's own local harness (packages/dispatch/e2e/run-server.sh).
 dev_signin=
 if server_has DISPATCH_DEV_SIGNIN; then
   dev_signin=1
@@ -322,16 +259,12 @@ else
     DISPATCH_IDENTITY=header:X-Dispatch-User
     DISPATCH_ALLOWED_LOGINS="$login"
   )
-  # The releases that refuse to boot without a project for unmapped repositories, which an empty
-  # database holds none of: their harness maps one repository instead.
   if server_has 'DISPATCH_DEFAULT_PROJECT required'; then
     environment+=(DISPATCH_REPO_PROJECTS=capture/stored-formats=CAP)
   fi
   note "signing in with the trusted identity header as $login: $tag has no dev sign-in"
 fi
 
-# The server binds after migration, so another socket can take its port first. Limit retries
-# so a capture fails instead of restarting forever when every start loses its port.
 readonly server_starts=5
 note "booting $tag on 127.0.0.1:$port"
 for ((attempt = 1; attempt <= server_starts; attempt++)); do
@@ -342,10 +275,6 @@ for ((attempt = 1; attempt <= server_starts; attempt++)); do
     identity=(-b "$work/cookies" -H "Origin: $base")
   fi
   server_log=$work/server-$attempt.log
-  # python3 gives the server that environment and PATH alone, as card-questions.sh does: env -i
-  # would put DATABASE_URL, which can hold a password, on a command line any local user reads.
-  # The interpreter runs by its own path (python, above): a version manager's python3 shim would
-  # look for it under the server's empty HOME.
   (
     names=PATH
     for assignment in "${environment[@]}" "${port_environment[@]}"; do
@@ -366,9 +295,6 @@ for ((attempt = 1; attempt <= server_starts; attempt++)); do
     fi
     remaining=$((deadline - SECONDS))
     ((remaining > 0)) || break
-    # Every supported release authenticates GET /api/v1/projects with the agent token.
-    # Reject a different bearer first, so a server that answers every request 200 cannot pass.
-    # Each request stays within the deadline even if the socket accepts without answering.
     if [[ "$(printf 'Authorization: Bearer %s' "$agent_token-invalid" |
       curl -s --max-time "$((remaining < 2 ? remaining : 2))" -H @- \
       -o /dev/null -w '%{http_code}' "$base/api/v1/projects" || true)" == 401 ]]; then
@@ -396,8 +322,6 @@ for ((attempt = 1; attempt <= server_starts; attempt++)); do
   note "start $attempt of $server_starts lost port $lost before the server bound it; starting it again on port $port"
 done
 
-# call <method> <path> <body file or ""> <status>...: one request as the signed-in person; any
-# other status fails the capture, quoting the answer.
 call() {
   local method=$1 path=$2 body=$3 status
   shift 3
@@ -435,7 +359,6 @@ jq -n '{summary: "Captured stored format"}' >"$work/version.json"
 call POST "/api/v1/artifacts/$artifact/versions" "$work/version.json" 201
 note "wrote the spec of $issue, and document $artifact, replaced and named"
 
-# Stopped first, so no pass of the server writes a row after the read.
 stop_server
 pg_url_run "$database_url" psql -X -q -A -t -v ON_ERROR_STOP=1 \
   -c "select to_jsonb(v) - 'search' from artifact_versions v order by number" >"$out/rows.jsonl" ||

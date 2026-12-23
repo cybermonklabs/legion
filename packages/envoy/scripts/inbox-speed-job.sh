@@ -1,27 +1,4 @@
 #!/usr/bin/env bash
-# The server benchmark of the Inbox's one read (TestMeInboxNoSlowerOnSeededCorpus, INFRA-1152's
-# plan, task A5), from the repository root: seed once, clone the seed per run, run the test on the
-# clone, drop the clone.
-#
-#   inbox-speed-job.sh <scale> [runs]
-#
-# <scale> is 0.001 (a minute, for iterating) or 1 (hours: run it in a builds Job, on the
-# PostgreSQL sidecar of legion-remote-test.sh). INBOX_SPEED_ADMIN_URL names a superuser login on
-# a PostgreSQL that listens on 127.0.0.1, the address TestMeInboxNoSlowerOnSeededCorpus admits
-# alone (openInboxSpeedClone), and the script makes the role legion_test there with the password
-# in PGPASSWORD (the clone's URL names no password). The seed database, inbox_seed, is kept as the
-# template of later runs; a run that finds it seeds nothing. Each run prints the seed's, each
-# clone's and the test's time.
-#
-# A scale-1 seed takes hours, so a seed can be kept as a pg_dump and restored in its place:
-#   INBOX_SEED_DUMP_OUT=<file>  after seeding, write the seed there (pg_dump, custom format)
-#   INBOX_SEED_DUMP=<file>      with no inbox_seed yet, restore it from that dump (pg_restore -j 6,
-#                               then ANALYZE, then this build's migrations) instead of seeding
-# The caller moves the file to and from storage (legion-remote-test.sh's rt-store, under the build
-# bucket). Measured at scale 1 on 2026-12-19, in builds Jobs with a 6-CPU PostgreSQL sidecar: the
-# seed took 11,547 s and made a 52 GB database; pg_dump wrote a 13 GB dump in 214 s and the upload
-# took 76 s; a later Job fetched the dump in 56 s, pg_restore took 515 s, ANALYZE 31 s, and the
-# migrations main had added since the seed's build 31 s, the build of envoy-dispatch included.
 set -euo pipefail
 
 scale=${1:?usage: inbox-speed-job.sh <0.001|1> [runs]}
@@ -42,7 +19,6 @@ sql() { pg_url_run "$admin" psql -v ON_ERROR_STOP=1 -qAtc "$1"; }
 port=$(sql "select inet_server_port()")
 
 if [ -z "$(sql "select 1 from pg_roles where rolname = 'legion_test'")" ]; then
-  # The password reaches psql on its standard input, never in its arguments.
   printf "create role legion_test login superuser password '%s'\n" "$PGPASSWORD" |
     pg_url_run "$admin" psql -v ON_ERROR_STOP=1 -qAt
 fi
@@ -54,10 +30,6 @@ if [ -z "$(sql "select 1 from pg_database where datname = 'inbox_seed'")" ]; the
     pg_restore --jobs=6 --no-owner --role=legion_test --dbname="$seed_url" "$INBOX_SEED_DUMP"
     psql "$seed_url" -v ON_ERROR_STOP=1 -qc "analyze"
     echo "inbox-speed-job: restored the seed from $INBOX_SEED_DUMP and analyzed it in $(($(date +%s) - started)) s"
-    # The dump holds the schema of the build that seeded it, and the benchmark takes only a clone
-    # migrated for this build. `envoy-dispatch project-owner` migrates its database before it reads
-    # the project (openMigrated); given a key no project holds and an email no member has, it then
-    # refuses with exit 2 and writes nothing else.
     started=$(date +%s)
     status=0
     (cd "$root/packages/envoy" && DATABASE_URL="$seed_url" go run ./cmd/dispatch project-owner \
