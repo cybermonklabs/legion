@@ -42,6 +42,13 @@ theorem growingLateReceiptPrefix (merge : OpaqueMerge.State) :
       p.state 11 = (growingLateTail merge sender).state 0 ∧ p.sender 11 = sender ∧
       p.state 0 = RuleRunner.grantLaunchState merge 0 ∧ p.sender 0 = {} ∧
       (∀ n ≤ 8, p.state n = (growingLatePrefix merge).state n) ∧
+      (∀ n, p.owner n = if n < 8 then (growingLatePrefix merge).owner n else if n = 8 then .dispatch else .daemon) ∧
+      (∀ n, p.event n = if n < 8 then (growingLatePrefix merge).event n else
+        if n = 8 then .sender (.offer (.grant 3)) else
+        if n = 9 then .sender (.arrive (.grant 3)) else .sender (.receive (.grant 3))) ∧
+      (∀ n, p.senderEvent n = if n < 8 then none else
+        if n = 8 then some (.offer (.grant 3)) else
+        if n = 9 then some (.arrive (.grant 3)) else some (.receive (.grant 3))) ∧
       p.senderEvent 9 = some (.arrive (.grant 3)) ∧ RuleRunner.DurableReply (p.state 9) (.grant 3) ≠ none ∧
       sender.reply (.grant 3) ≠ none ∧
       ∀ req, sender.offered req = none ∧ sender.arrived req = none ∧ sender.expired req = none := by
@@ -53,10 +60,13 @@ theorem growingLateReceiptPrefix (merge : OpaqueMerge.State) :
   obtain ⟨offered, arrived, received, offer, arrival, accept, stored, wires⟩ :=
     receiveCommittedGrant (p.state 8) 3 (.committed ⟨0, 2⟩) recorded durable rfl
   let boot := appendGrantSender p offered arrived received offer arrival accept
-  refine ⟨boot, received, rfl, rfl, rfl, rfl, ?_, rfl, ?_, ?_, wires⟩
+  refine ⟨boot, received, rfl, rfl, rfl, rfl, ?_, (fun _ => rfl), (fun _ => rfl), ?_, rfl, ?_, ?_, wires⟩
   · intro n before
     change p.state (min n 8) = p.state n
     rw [min_eq_left before]
+  · intro n
+    change (if n < 8 then (growingLatePrefix merge).senderEvent n else _) = _
+    by_cases earlier : n < 8 <;> simp [earlier, growingLatePrefix]
   · change RuleRunner.DurableReply (p.state 8) (.grant 3) ≠ none
     rw [durable]
     intro absent

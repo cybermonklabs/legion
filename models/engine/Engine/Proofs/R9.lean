@@ -47,3 +47,4 @@ import Engine.Proofs.R9.WorkerNudgeFrame
 import Engine.Proofs.R9.WakeLedgerFrame
 import Engine.Proofs.R9.WakeAnswerSource
 import Engine.Proofs.R9.LateDrainGrantPrefix
+import Engine.Proofs.R9.LateDrainCausal

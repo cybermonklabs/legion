@@ -530,10 +530,10 @@ private def growingPrefixState (merge : OpaqueMerge.State) (n : Nat) : RuleRunne
   | 7 => rebasedCheckBasis merge
   | _ => lateChecked merge
 
-private def growingPrefixOwner (n : Nat) : Part :=
+def growingPrefixOwner (n : Nat) : Part :=
   if n < 4 then RuleRunner.grantLaunchOwner n else .dispatch
 
-private def growingPrefixEvent (n : Nat) : RuleRunner.Event :=
+def growingPrefixEvent (n : Nat) : RuleRunner.Event :=
   if n < 4 then RuleRunner.grantLaunchEvent n else
   match n with
   | 4 => .drain (.fence 0 .a1)
