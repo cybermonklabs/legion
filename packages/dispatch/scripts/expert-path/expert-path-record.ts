@@ -42,8 +42,6 @@ import {
   UNATTRIBUTED_BUILD,
 } from "./expert-path-schema";
 
-// The cell of a figure at a rank a run over the bound holds, the cell of a median at least a
-// number of milliseconds, and the phrase that counts runs over the bound.
 const OVER_BOUND_CELL = `over ${BOUND}`;
 const NUMBER = String.raw`(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?`;
 const NUMBER_CELL = new RegExp(`^${NUMBER}$`);
@@ -200,13 +198,11 @@ interface StepRule {
   diagnosticParts: readonly string[];
 }
 
-/** The steps a record of one format holds, and whether it splits delivery by its request log. */
 interface RecordFormat {
   steps: Readonly<Record<string, StepRule>>;
   deliverySplit: boolean;
 }
 
-/** A row as a record holds it, which can name a step of an earlier format. */
 type CheckedRow = Omit<ReportRow, "step"> & { step: string };
 
 function currentRule(step: Step): StepRule {
@@ -244,7 +240,6 @@ const CURRENT: RecordFormat = {
   deliverySplit: true,
 };
 
-// Formats 3–5 were published before Inbox started timing the focused comment read.
 const previousInboxOpen = inboxOpenWithout([ROUTES.comment, ...INBOX_R1_ROUTES]);
 const BEFORE_FOCUSED_COMMENT: RecordFormat = {
   ...CURRENT,
@@ -273,9 +268,6 @@ const SHARED_STEPS = Object.fromEntries(
   Object.entries(CURRENT.steps).filter(([, { kind }]) => kind !== "press")
 );
 
-// Records published before the current format still check, each against the steps it held.
-// Format 3 gave one answer row and one comment row for both issues. The first record, which
-// carried no format line, timed presses whose result waits for no read, and no delivery split.
 const FORMATS = new Map<string | undefined, RecordFormat>([
   [
     undefined,
@@ -355,9 +347,6 @@ function partAllowed(
   }
 }
 
-// A median at least a value is the mean of a measured lower middle run and the bound, read so only
-// while that mean stays below the bound, so it lies from half the bound to below the bound. No
-// other figure is one.
 function validFigure(figure: Figure, median: boolean): boolean {
   if (figure === OVER_BOUND) return true;
   if (typeof figure === "number") return Number.isFinite(figure);
@@ -368,7 +357,6 @@ function isBuildShare(build: string): boolean {
   return build === UNATTRIBUTED_BUILD || PER_BUILD_LABEL.test(build);
 }
 
-// Dispatch's Markdown can escape characters of an asset name; compare the text it stands for.
 function unescaped(text: string): string {
   return text.replaceAll(/\\(.)/g, "$1");
 }
@@ -492,8 +480,6 @@ export function validateRows(
     if (!any && row.count >= MINIMUM)
       throw new TimingError(`${name}: figures are missing for ${row.count} events.`);
     if (any) {
-      // A figure over the bound ranks above every number, and a median at least a value ranks
-      // with that value.
       if (
         median === undefined ||
         p90 === undefined ||
@@ -506,10 +492,6 @@ export function validateRows(
         figureRank(max) < figureRank(p90)
       )
         throw new TimingError(`${name}: invalid timing figures.`);
-      // Sorted ascending with the runs over the bound on top, the run at index `i` is over the
-      // bound exactly when `i >= count - overBound`. Only the upper middle run over the bound
-      // allows either median kind: its measured lower middle run, or that run's mean with the
-      // bound, can also reach the bound.
       const over = (i: number) => i >= row.count - overBound;
       for (const [label, figure, kind] of [
         [
@@ -532,7 +514,6 @@ export function validateRows(
           );
       }
     }
-    // A per-build row splits a row that names the step's cause, so it names none of its own.
     if (
       p90 !== undefined &&
       !row.inboxR1 &&
@@ -717,8 +698,6 @@ export function renderReport(
   return lines.join("\n");
 }
 
-// Read the same table that renderReport writes, or one of an earlier format that a published
-// record holds. The CLI uses this to check a published record.
 export function checkRecord(markdown: string): void {
   const lines = markdown.split(/\r?\n/);
   const inbox = readInboxRecord(markdown, validEvidence);
@@ -782,8 +761,6 @@ export function checkRecord(markdown: string): void {
       if (atLeast !== undefined) return { atLeast: Number(atLeast) };
       return NUMBER_CELL.test(cell ?? "") ? Number(cell) : NaN;
     };
-    // Only a row that can hold runs over the bound counts them, as a whole number at the end of
-    // its source. A row without the phrase counts none.
     const runs = BOUND_RUNS_PATTERN.exec(source)?.[1];
     if (source.includes(BOUND_RUNS)) {
       if (runs === undefined)
