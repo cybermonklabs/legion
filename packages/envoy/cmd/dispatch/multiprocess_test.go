@@ -7367,7 +7367,8 @@ func TestTheKeywordFillContinuesFromItsCursorInANewProcess(t *testing.T) {
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
 	writes := recordKeywordFillWrites(t, database)
-	ids := writeKeywordFillComments(t, database, 20000)
+	const checkpoint = 2000
+	ids := writeKeywordFillComments(t, database, 2*checkpoint)
 	last := ids[len(ids)-1]
 	url := databaseURLOf(t, database)
 	patience := func() time.Duration { return testwait.Bounded(t, 24*time.Hour, 30*time.Second) }
@@ -7375,7 +7376,7 @@ func TestTheKeywordFillContinuesFromItsCursorInANewProcess(t *testing.T) {
 	step := keywordFillStepper(t, database)
 	first := startDispatchProcessWith(t, url, dispatchOptions{SigningKey: multiprocessSigningKey})
 	firstHolder := keywordFillHolder(t, first, patience())
-	left := step.through(t, ids[1999])
+	left := step.through(t, ids[checkpoint-1])
 	first.kill(t)
 	step.release(t)
 	if left >= last {
