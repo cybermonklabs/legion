@@ -27,7 +27,9 @@ import { isRandomId, RANDOM_ID_HEX_LENGTH, wholeNumberText } from "./envoy-nativ
  *   the library handled since its last report, for at most the predecessors of the answer before
  *   it (`progressReportWithin`);
  * - the tail check's answer says in its PREDECESSOR_MAIL_FIELD whether any predecessor holds a copy
- *   that can reach N, and the library then sends an inherited read;
+ *   that can reach N, or, above N's progress through it, a copy not for N before which a retention
+ *   gap was told, which an inherited read tells with a gap item in that copy's place; the library
+ *   then sends an inherited read;
  * - an inherited read sends the predecessors' copies in catch-up frames of its request, each frame
  *   naming the predecessor's context mailbox in `Nats-Subject` (`NativeFrame.mailbox_session` and
  *   `mailbox_context`), and its answer lists the predecessors the read covered, each with the last
@@ -59,7 +61,8 @@ export const CATCHUP_FORM_VERSION = 1;
  *  progress report (`encodeProgressReport`). */
 export const PROGRESS_REPORT_FIELD = "progress" as const;
 /** The field of a heartbeat tail check's answer that says whether any predecessor holds a copy that
- *  can reach N (`encodePredecessorMail`). */
+ *  can reach N, or a copy not for N above N's progress before which a retention gap was told, whose
+ *  gap item the inherited read sends (`encodePredecessorMail`). */
 export const PREDECESSOR_MAIL_FIELD = "predecessor_mail" as const;
 /** The kinds of a context's pending catch-up request: a read of its own session's mailboxes
  *  through its merged view, an inherited read of its predecessors' mailboxes, and an ordered role

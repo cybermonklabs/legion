@@ -489,14 +489,14 @@ export const CATCHUP_SHAPES = {
   },
   CatchupTailResult: {
     kind: "body",
-    doc: "What a tail check answers for a registered context: the identity, tail and time captured together, whether a predecessor holds a copy that can reach the context, the restored_through of the restore that made the identity, and the registration it answers for.",
+    doc: "What a tail check answers for a registered context: the identity, tail and time captured together, whether a predecessor holds a copy that can reach the context or a retention gap item the context is owed, the restored_through of the restore that made the identity, and the registration it answers for.",
     fields: [
       ...tailFields,
       {
         name: PREDECESSOR_MAIL_FIELD,
         go: "PredecessorMail",
         type: { of: "object", shape: "CatchupPredecessorMail" },
-        doc: "Whether a predecessor in the session's chain holds a copy that can reach the context, after which the library sends an inherited read.",
+        doc: "Whether a predecessor in the session's chain holds a copy that can reach the context, or, above the context's progress through it, a copy not for the context before which a retention gap was told, whose gap item the inherited read sends; after either the library sends an inherited read.",
       },
       {
         name: RESTORED_THROUGH_FIELD,
@@ -563,7 +563,7 @@ export const CATCHUP_SHAPES = {
   CatchupPredecessorMail: {
     kind: "native",
     native: "predecessor_mail",
-    doc: "The tail check's predecessor answer (PredecessorMail of the native catch-up codec): true where a predecessor holds a copy that can reach the context.",
+    doc: "The tail check's predecessor answer (PredecessorMail of the native catch-up codec): true where a predecessor holds a copy that can reach the context, or a copy not for the context, above its progress, before which a retention gap was told, whose gap item the inherited read sends.",
     fields: [],
   },
   CatchupInheritedRequest: {

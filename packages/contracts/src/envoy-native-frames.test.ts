@@ -87,6 +87,7 @@ type BuildVector = {
     last_sequence?: string;
     retention_gap?: boolean;
     withheld?: boolean;
+    retention_gap_item?: boolean;
     holder?: string;
     holder_generation?: string;
     holder_epoch?: string;
@@ -175,6 +176,7 @@ const frames = read<{
   }[];
   withheld_gap_builds: BuildVector[];
   withheld_gap_decodes: DecodeVector[];
+  retention_gap_item_builds: BuildVector[];
   mailbox_predecessors: {
     name: string;
     value: string;
@@ -273,6 +275,7 @@ function serviceFrameInput(vector: BuildVector): ServiceFrameInput {
       lastSequence: BigInt(input.last_sequence as string),
       retentionGap: input.retention_gap === true,
       withheld: input.withheld === true,
+      retentionGapItem: input.retention_gap_item === true,
     };
   }
   return {
@@ -386,6 +389,7 @@ const least = {
   fanout_marker_frame_refusals: 3,
   withheld_gap_builds: 4,
   withheld_gap_decodes: 15,
+  retention_gap_item_builds: 5,
 } as const;
 
 for (const [section, count] of Object.entries(least)) {
@@ -1008,6 +1012,64 @@ describe("TestWithheldGapItemVectors", () => {
       requestId: "b".repeat(32),
       lastSequence: SEQUENCE_MAX - 1n,
       withheld: true,
+    });
+    if (!frame.ok) throw new Error(`refused: ${JSON.stringify(frame.refusal)}`);
+    expect(headerBlockBytes(frame.value)).toBeLessThanOrEqual(serviceFrameHeaderMaxBytes(1));
+  });
+});
+
+// The retention gap item an inherited read's catch-up frame stands as, in the place of a
+// predecessor's copy not for the successor before which the predecessor check told a retention
+// gap, which the Go twin runs in TestRetentionGapItemVectors (frames_vectors_test.go): it is built
+// byte for byte as Envoy-Marker: gap with Envoy-Gap-Kind: retention and none of the copy's own
+// Envoy- headers, decodes as a retention gap with nothing a reader could take for a handled
+// message, and keeps the service-frame header bound; one in the place of a marker or a role copy,
+// or beside the read's retention gap or a withheld gap, is refused.
+describe("TestRetentionGapItemVectors", () => {
+  for (const vector of frames.retention_gap_item_builds) {
+    test(`${vector.name}: ${vector.refused ? "refused" : "built byte for byte"}`, () => {
+      const result = buildServiceFrame(serviceFrameInput(vector));
+      if (vector.refused !== undefined) {
+        expect(result).toEqual({ ok: false, refusal: vector.refused });
+        return;
+      }
+      expect(result).toEqual({ ok: true, value: vector.headers ?? [] });
+      const headers = vector.headers as Pair[];
+      expect(headers.map(([name]) => name).filter((name) => name.startsWith("Envoy-"))).toEqual([
+        "Envoy-Mailbox-Stream-Id",
+        "Envoy-Frame",
+        "Envoy-Frame-Request",
+        "Envoy-Marker",
+        "Envoy-Gap-Kind",
+      ]);
+      expect(headers.slice(-2)).toEqual([
+        ["Envoy-Marker", "gap"],
+        ["Envoy-Gap-Kind", "retention"],
+      ]);
+      expect(headerBlockBytes(headers)).toBeLessThanOrEqual(serviceFrameHeaderMaxBytes(1));
+      const decoded = decodeFrame(headers, NO_BODY);
+      if (!decoded.ok) throw new Error(`refused: ${JSON.stringify(decoded.refusal)}`);
+      expect(decoded.value.item).toEqual({ type: "gap", gap: { kind: "retention" } });
+      expect(decoded.value).not.toHaveProperty("gap_before");
+    });
+  }
+
+  test("the largest retention gap item keeps the service-frame header bound", () => {
+    const frame = buildServiceFrame({
+      kind: "catchup",
+      stored: {
+        subject: sessionMailboxSubject(
+          "s".repeat(ENVOY_NATIVE_SESSION_ID_MAX_BYTES),
+          "f".repeat(64)
+        ),
+        sequence: SEQUENCE_MAX,
+        storedAtNs: 2n ** 63n - 1n,
+        headers: [],
+      },
+      readStreamId: "s".repeat(64),
+      requestId: "b".repeat(32),
+      lastSequence: SEQUENCE_MAX - 1n,
+      retentionGapItem: true,
     });
     if (!frame.ok) throw new Error(`refused: ${JSON.stringify(frame.refusal)}`);
     expect(headerBlockBytes(frame.value)).toBeLessThanOrEqual(serviceFrameHeaderMaxBytes(1));

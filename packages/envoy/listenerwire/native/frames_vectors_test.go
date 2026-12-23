@@ -43,6 +43,7 @@ type buildVector struct {
 		LastSequence     uint64 `json:"last_sequence,string"`
 		RetentionGap     bool   `json:"retention_gap"`
 		Withheld         bool   `json:"withheld"`
+		RetentionGapItem bool   `json:"retention_gap_item"`
 		Holder           string `json:"holder"`
 		HolderGeneration uint64 `json:"holder_generation,string"`
 		HolderEpoch      uint64 `json:"holder_epoch,string"`
@@ -67,6 +68,7 @@ func (v buildVector) serviceFrame() native.ServiceFrame {
 		LastSequence:     in.LastSequence,
 		RetentionGap:     in.RetentionGap,
 		Withheld:         in.Withheld,
+		RetentionGapItem: in.RetentionGapItem,
 		Holder:           in.Holder,
 		HolderGeneration: in.HolderGeneration,
 		HolderEpoch:      in.HolderEpoch,
@@ -84,14 +86,15 @@ type decodeVector struct {
 }
 
 type frameVectors struct {
-	Builds             []buildVector  `json:"builds"`
-	Decodes            []decodeVector `json:"decodes"`
-	WithheldGapBuilds  []buildVector  `json:"withheld_gap_builds"`
-	WithheldGapDecodes []decodeVector `json:"withheld_gap_decodes"`
-	GapMarkerDecodes   []decodeVector `json:"gap_marker_decodes"`
-	SameGapDigest      [][]string     `json:"same_gap_digest"`
-	DistinctGapDigests [][]string     `json:"distinct_gap_digests"`
-	GapDigests         []struct {
+	Builds                 []buildVector  `json:"builds"`
+	Decodes                []decodeVector `json:"decodes"`
+	WithheldGapBuilds      []buildVector  `json:"withheld_gap_builds"`
+	WithheldGapDecodes     []decodeVector `json:"withheld_gap_decodes"`
+	RetentionGapItemBuilds []buildVector  `json:"retention_gap_item_builds"`
+	GapMarkerDecodes       []decodeVector `json:"gap_marker_decodes"`
+	SameGapDigest          [][]string     `json:"same_gap_digest"`
+	DistinctGapDigests     [][]string     `json:"distinct_gap_digests"`
+	GapDigests             []struct {
 		gapVector
 		CoveredSeq uint64 `json:"covered_seq,string"`
 		Digest     string `json:"digest"`
@@ -607,5 +610,73 @@ func TestWithheldGapItemVectors(t *testing.T) {
 	}
 	if size := encodedSize(t, largest); size > bound {
 		t.Errorf("the largest withheld gap's header block is %d bytes, past the service frame bound %d", size, bound)
+	}
+}
+
+// TestRetentionGapItemVectors runs the committed vectors of the retention gap item an inherited
+// read's catch-up frame stands as, in the place of a predecessor's copy not for the successor
+// before which the predecessor check told a retention gap. BuildServiceFrame writes it byte for
+// byte as Envoy-Marker: gap with Envoy-Gap-Kind: retention and none of the copy's own Envoy-
+// headers, within ServiceFrameHeaderMaxBytes, and DecodeFrame gives it as a retention gap with no
+// data copy; one in the place of a marker or a role copy, or beside the read's retention gap or a
+// withheld gap, is refused. Each output is byte-equal to the TypeScript twin's, and the largest
+// item keeps the service frame bound.
+func TestRetentionGapItemVectors(t *testing.T) {
+	var vectors frameVectors
+	readVectors(t, "frames", &vectors)
+	atLeast(t, "retention gap item builds", len(vectors.RetentionGapItemBuilds), 5)
+	bound, err := native.ServiceFrameHeaderMaxBytes(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, vector := range vectors.RetentionGapItemBuilds {
+		t.Run(vector.Name, func(t *testing.T) {
+			headers, err := native.BuildServiceFrame(vector.serviceFrame())
+			if vector.Refused != nil {
+				checkRefusal(t, err, vector.Refused)
+				return
+			}
+			if err != nil {
+				t.Fatalf("BuildServiceFrame: %v", err)
+			}
+			if got := pairsOf(headers); !slices.Equal(got, vector.Headers) {
+				t.Fatalf("headers = %q,\nwant %q", got, vector.Headers)
+			}
+			var envoy []string
+			for _, field := range headers {
+				if strings.HasPrefix(field.Name, "Envoy-") {
+					envoy = append(envoy, field.Name)
+				}
+			}
+			if want := []string{native.HeaderMailboxStreamID, native.HeaderFrame, native.HeaderFrameRequest, native.HeaderMarker, native.HeaderGapKind}; !slices.Equal(envoy, want) {
+				t.Fatalf("the retention gap item carries the Envoy- headers %q, want %q", envoy, want)
+			}
+			if size := encodedSize(t, headers); size > bound {
+				t.Fatalf("the retention gap item's header block is %d bytes, past the service frame bound %d", size, bound)
+			}
+			frame, err := native.DecodeFrame(headers.Map(), nil)
+			if gap := frame.Item.Gap; err != nil || frame.GapBefore != nil || frame.Item.Type != native.ItemTypeGap || frame.Item.Copy != nil || gap == nil || gap.Kind != native.GapKindRetention || gap.FirstSeq != nil {
+				t.Fatalf("the built retention gap item decodes to %+v after %+v (%v), want a retention gap", frame.Item, frame.GapBefore, err)
+			}
+		})
+	}
+
+	mailbox, err := native.SessionMailboxSubject(strings.Repeat("s", native.NativeSessionIDMaxBytes), strings.Repeat("f", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	largest, err := native.BuildServiceFrame(native.ServiceFrame{
+		Kind:             native.FrameKindCatchup,
+		Stored:           native.StoredCopy{Subject: mailbox, Sequence: math.MaxUint64, StoredAt: time.Unix(0, math.MaxInt64)},
+		ReadStreamID:     strings.Repeat("s", native.StreamIDMaxBytes),
+		RequestID:        strings.Repeat("b", 32),
+		LastSequence:     math.MaxUint64 - 1,
+		RetentionGapItem: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildServiceFrame(the largest retention gap item): %v", err)
+	}
+	if size := encodedSize(t, largest); size > bound {
+		t.Errorf("the largest retention gap item's header block is %d bytes, past the service frame bound %d", size, bound)
 	}
 }

@@ -907,44 +907,239 @@ func TestARolePredecessorIsExplainedByTheSweepWatermark(t *testing.T) {
 	}
 }
 
-// A gap that a predecessor P's chain tells in an inherited read rides on the frame of the next copy
-// of P the read sends. Where the read sends no later copy of P, the answer's last sequence for P
-// stays below the copy that the gap precedes, and the next inherited read that sends a later copy
-// of P carries the gap: P's mailbox holds an inherited copy A, a copy C not addressed to P, which
-// no successor inherits, naming a removed predecessor B at a time past its expiry, and, written
-// after the first read, an inherited copy D.
-func TestAnInheritedGapWithNoLaterCopyIsToldByTheNextReadThatSendsOne(t *testing.T) {
-	const (
-		successor   = "ses_link_gap_successor"
-		predecessor = "ses_link_gap_predecessor"
-	)
+// A retention gap that a predecessor P's chain tells in an inherited read before a copy C, for its
+// missing copy B, is the successor N's when P is not live, B is above the floor of C's context and
+// B's time is 0 or before the link's effective end plus J and S: it is judged by B, never by C.
+// Where C is for N, an N's gap rides on C's own frame. Where C is not for N, wherever it is stored,
+// the read sends a gap item at C's own subject and sequence, Envoy-Marker: gap with
+// Envoy-Gap-Kind: retention, none of C's Envoy- headers and an empty body, and counts it sent: its
+// answer names C as P's last sequence, while N's progress passes it only once a report names it.
+// Until then a tail check answers predecessor_mail and the next read sends the item again; after
+// it the tail check answers no and the next read sends P's next copy D alone. A D already stored
+// goes in the same read with no gap on its frame. A gap whose B is at or below its context's
+// floor, or whose time is past the end plus J and S, and a live P's gap, give no item. The servers'
+// clock answers 80 hours ahead, so each time a copy names, near its predecessor's storing, is past
+// its expiry at the read and R1's chain rule tells its gap.
+func TestAnInheritedGapBeforeACopyNotForTheSuccessorIsToldByAGapItem(t *testing.T) {
+	runs := []string{"for", "not_for", "then_for", "not_ours", "past_end", "past_end_zero", "past_end_acked", "live", "below_progress", "at_floor", "between", "between_for"}
+	successors := make([]string, len(runs))
+	for i, run := range runs {
+		successors[i] = "ses_gap_" + run + "_successor"
+	}
 	chains := catchuptest.NewChains()
-	lr := newLinkRig(t, replicaConfig{chain: chains}, successor)
-	chains.Set(successor, chainRows(successor, catchup.PredecessorGone, time.Now().Add(time.Hour), predecessor)...)
-	lc := lr.scopedContext(successor)
-	mailbox := newContext()
-	first := lr.linkCopy(predecessor, mailbox, nil)
-	removed := lr.linkCopy(predecessor, mailbox, lr.r.named(first))
-	told := lr.r.writer.SessionCopy(catchuptest.SessionCopy{
-		SessionID: predecessor, ContextID: mailbox, OriginSubject: contracts.AgentSubject(catchuptest.CopyProject, "ses_link_gap_other"),
-		Predecessor: &native.MailboxPredecessor{Seq: removed, UnixMs: expiredMs()},
+	ahead := func(_ context.Context, _ string, status bus.StreamStatus) (bus.StreamStatus, error) {
+		status.ServerTime = time.Now().Add(80 * time.Hour)
+		return status, nil
+	}
+	base := newLinkRig(t, replicaConfig{chain: chains, hooks: catchup.Hooks{EvidenceStatus: ahead}}, successors...)
+	other := contracts.AgentSubject(catchuptest.CopyProject, "ses_gap_other")
+	// register links run's successor to its predecessor P in state until end, registers the
+	// successor's context and answers it and P.
+	register := func(lr *linkRig, run string, state catchup.PredecessorState, end time.Time) (*linkContext, string) {
+		successor, p := "ses_gap_"+run+"_successor", "ses_gap_"+run+"_predecessor"
+		chains.Set(successor, chainRows(successor, state, end, p)...)
+		return lr.scopedContext(successor), p
+	}
+	// naming stores in P's context mailbox a copy whose origin is origin (P's direct subject where
+	// empty) and that names the removed copy at the time unixMs.
+	naming := func(lr *linkRig, p, mailbox, origin string, removed uint64, unixMs int64) uint64 {
+		return lr.r.writer.SessionCopy(catchuptest.SessionCopy{
+			SessionID: p, ContextID: mailbox, OriginSubject: origin,
+			Predecessor: &native.MailboxPredecessor{Seq: removed, UnixMs: unixMs},
+		})
+	}
+	// link makes run's predecessor P gone for an hour more and stores A, B, which names A, and C,
+	// whose origin is origin, which names B at its stored time, in a context of P, then removes B.
+	// It answers the successor's context, P, P's context, A and C.
+	link := func(lr *linkRig, run, origin string) (lc *linkContext, p, mailbox string, first, told uint64) {
+		lc, p = register(lr, run, catchup.PredecessorGone, time.Now().Add(time.Hour))
+		mailbox = newContext()
+		first = lr.linkCopy(p, mailbox, nil)
+		removed := lr.linkCopy(p, mailbox, lr.r.named(first))
+		told = naming(lr, p, mailbox, origin, removed, lr.r.named(removed).UnixMs)
+		lr.remove(removed)
+		return lc, p, mailbox, first, told
+	}
+	// requireItem fails t unless d is a retention gap item at sequence told of P's context
+	// mailbox, with no copy and no body.
+	requireItem := func(t *testing.T, d delivery, p, mailbox string, told uint64) {
+		t.Helper()
+		subject, err := native.SessionMailboxSubject(p, mailbox)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := d.frame
+		if gap := f.Item.Gap; f.Sequence != told || f.Subject != subject || f.Item.Type != native.ItemTypeGap || f.Item.Copy != nil || gap == nil || gap.Kind != native.GapKindRetention || f.GapBefore != nil || len(d.msg.Data) != 0 {
+			t.Errorf("the inherited read sent at %d of %s the item %+v, gap before %+v, with a body of %d bytes, want a retention gap item at %d of %s with an empty body in the place of the copy not for the successor", f.Sequence, f.Subject, f.Item, f.GapBefore, len(d.msg.Data), told, subject)
+		}
+	}
+	t.Run("a_copy_for_the_successor", func(t *testing.T) {
+		lr := base.on(t)
+		lc, _, _, first, told := link(lr, "for", "")
+		answer, frames := lc.c.inherit("", nil)
+		requireInherited(t, answer, frames, first, told)
+		if carried := gapFrames(framesOfDeliveries(frames)); !slices.Equal(carried, []uint64{told}) {
+			t.Errorf("the inherited read told a retention gap on the frames %v, want it on %d, the copy for the successor it comes before", carried, told)
+		}
 	})
-	lr.remove(removed)
-
-	answer, frames := lc.c.inherit("", nil)
-	result := requireInherited(t, answer, frames, first)
-	if carried := gapFrames(framesOfDeliveries(frames)); len(carried) != 0 {
-		t.Errorf("the first inherited read told a retention gap on the frames %v, want none: it sends no copy of %s after %d", carried, predecessor, told)
+	t.Run("a_copy_not_for_the_successor", func(t *testing.T) {
+		lr := base.on(t)
+		lc, predecessor, mailbox, first, told := link(lr, "not_for", other)
+		answer, frames := lc.c.inherit("", nil)
+		result := requireInherited(t, answer, frames, first, told)
+		requireItem(t, frames[1], predecessor, mailbox, told)
+		if covered := coveredThrough(result, predecessor); covered != told {
+			t.Errorf("the inherited read answered %s's last sequence %d, want %d, the gap item's", predecessor, covered, told)
+		}
+		if sent := lr.r.predecessorProgress(lc.sid, lc.n, predecessor).SentThrough; sent != told {
+			t.Errorf("the inherited read raised sent_through of %s to %d, want %d, the gap item's", predecessor, sent, told)
+		}
+		requirePredecessorMail(t, lc.c.tailProgress(native.ProgressReport{{Session: predecessor, LastSeq: first}}), true)
+		answer, frames = lc.c.inherit("", nil)
+		requireInherited(t, answer, frames, told)
+		requireItem(t, frames[0], predecessor, mailbox, told)
+		requirePredecessorMail(t, lc.c.tailProgress(native.ProgressReport{{Session: predecessor, LastSeq: told}}), false)
+		later := lr.linkCopy(predecessor, mailbox, lr.r.named(told))
+		answer, frames = lc.c.inherit("", nil)
+		requireInherited(t, answer, frames, later)
+		if carried := gapFrames(framesOfDeliveries(frames)); len(carried) != 0 {
+			t.Errorf("the read after progress through the gap item told a retention gap on the frames %v, want none", carried)
+		}
+	})
+	t.Run("a_copy_not_for_the_successor_then_one_for_it", func(t *testing.T) {
+		lr := base.on(t)
+		lc, predecessor, mailbox, first, told := link(lr, "then_for", other)
+		later := lr.linkCopy(predecessor, mailbox, lr.r.named(told))
+		answer, frames := lc.c.inherit("", nil)
+		requireInherited(t, answer, frames, first, told, later)
+		requireItem(t, frames[1], predecessor, mailbox, told)
+		if carried := gapFrames(framesOfDeliveries(frames)); len(carried) != 0 {
+			t.Errorf("the inherited read told a retention gap on the frames %v beside the gap item at %d, want none: the copy %d after it goes with no gap", carried, told, later)
+		}
+	})
+	// js is J plus S, the most after a copy's stored time that fan-out's clock may name it.
+	js := contracts.PublishAckWindow + contracts.ClockSkewBound
+	// Run 1: the link ended 10 minutes ago, so no copy is for N. The missing copies of C1 and C2,
+	// in a context whose floor is 0, are N's: each is above that floor, though at or below the floor
+	// of G's context, H, and is named a minute after the end, within J and S. C1 is judged before G
+	// and C2 after it, so judging every context by the lowest or the highest floor read so far tells
+	// G's gap or loses C2's. E names no predecessor; G's missing copy is at or below its own
+	// context's floor; F's missing copy is named at exactly the end plus J and S. C1 and C2 alone
+	// get items.
+	t.Run("gaps_that_are_not_the_successors", func(t *testing.T) {
+		lr := base.on(t)
+		end := time.Now().Add(-10 * time.Minute).Truncate(time.Millisecond)
+		lc, p := register(lr, "not_ours", catchup.PredecessorGone, end)
+		low, high := newContext(), newContext()
+		within := end.Add(time.Minute).UnixMilli()
+		lr.linkCopy(p, low, nil)
+		c1Missing := lr.linkCopy(p, low, nil)
+		gMissing := lr.linkCopy(p, high, nil)
+		c1 := naming(lr, p, low, other, c1Missing, within)
+		naming(lr, p, high, other, gMissing, within)
+		c2Missing := lr.linkCopy(p, low, nil)
+		floor := lr.linkCopy(p, high, nil)
+		c2 := naming(lr, p, low, other, c2Missing, within)
+		fMissing := lr.linkCopy(p, low, nil)
+		naming(lr, p, low, other, fMissing, end.Add(js).UnixMilli())
+		lr.remove(c1Missing, gMissing, c2Missing, fMissing)
+		lr.r.writer.Position(p, high, native.NativePosition{MailboxStreamID: lr.r.writer.MailboxIdentity(), MailboxSeq: floor})
+		requirePredecessorMail(t, lc.c.tailProgress(native.ProgressReport{}), true)
+		answer, frames := lc.c.inherit("", nil)
+		requireInherited(t, answer, frames, c1, c2)
+		requireItem(t, frames[0], p, low, c1)
+		requireItem(t, frames[1], p, low, c2)
+	})
+	// Run 3: the link ended 10 minutes ago. F′, a copy of P's stored past the end, names its removed
+	// predecessor B′ at a time before the end, as fan-out names a copy stored before it; at time 0;
+	// or 1 millisecond before the end plus J and S, as it may name a copy stored just before the
+	// end and acknowledged after it. The item goes in F′'s place.
+	for _, c := range []struct {
+		name, run string
+		named     func(end time.Time) int64
+	}{
+		{"a_copy_past_the_end_naming_a_copy_before_it", "past_end", func(end time.Time) int64 { return end.Add(-time.Minute).UnixMilli() }},
+		{"a_copy_past_the_end_naming_a_copy_at_time_0", "past_end_zero", func(time.Time) int64 { return 0 }},
+		{"a_copy_past_the_end_naming_a_copy_acknowledged_just_after_it", "past_end_acked", func(end time.Time) int64 { return end.Add(js - time.Millisecond).UnixMilli() }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			lr := base.on(t)
+			end := time.Now().Add(-10 * time.Minute).Truncate(time.Millisecond)
+			lc, p := register(lr, c.run, catchup.PredecessorGone, end)
+			mailbox := newContext()
+			removed := lr.linkCopy(p, mailbox, nil)
+			told := naming(lr, p, mailbox, "", removed, c.named(end))
+			lr.remove(removed)
+			answer, frames := lc.c.inherit("", nil)
+			requireInherited(t, answer, frames, told)
+			requireItem(t, frames[0], p, mailbox, told)
+		})
 	}
-	if covered := coveredThrough(result, predecessor); covered != first {
-		t.Errorf("the first inherited read answered %s's last sequence %d, want %d, its last copy sent, below %d, the copy the gap precedes", predecessor, covered, first, told)
-	}
-
-	later := lr.linkCopy(predecessor, mailbox, lr.r.named(told))
-	answer, frames = lc.c.inherit("", native.ProgressReport{{Session: predecessor, LastSeq: first}})
-	requireInherited(t, answer, frames, later)
-	if carried := gapFrames(framesOfDeliveries(frames)); !slices.Equal(carried, []uint64{later}) {
-		t.Errorf("the next inherited read told a retention gap on the frames %v, want it on %d, the first later copy of %s it sends", carried, later, predecessor)
+	// Run 4: a live P's gap is not N's.
+	t.Run("a_live_predecessor", func(t *testing.T) {
+		lr := base.on(t)
+		lc, p := register(lr, "live", catchup.PredecessorLive, time.Now().Add(time.Hour))
+		mailbox := newContext()
+		removed := lr.linkCopy(p, mailbox, nil)
+		naming(lr, p, mailbox, other, removed, lr.r.named(removed).UnixMs)
+		lr.remove(removed)
+		requirePredecessorMail(t, lc.c.tailProgress(native.ProgressReport{}), false)
+	})
+	// Run 5: N's progress through P is at C's missing copy, below C: the gap is not N's.
+	t.Run("a_missing_copy_at_the_successors_progress", func(t *testing.T) {
+		lr := base.on(t)
+		lc, p := register(lr, "below_progress", catchup.PredecessorGone, time.Now().Add(time.Hour))
+		mailbox := newContext()
+		removed := lr.linkCopy(p, mailbox, nil)
+		naming(lr, p, mailbox, other, removed, lr.r.named(removed).UnixMs)
+		lr.remove(removed)
+		lr.r.putPredecessorProgress(lc.sid, lc.n, p, listenerwire.CatchupPredecessorProgress{MailboxStreamID: lr.r.writer.MailboxIdentity(), Progress: removed, SentThrough: removed})
+		requirePredecessorMail(t, lc.c.tailProgress(native.ProgressReport{}), false)
+		answer, frames := lc.c.inherit("", nil)
+		requireInherited(t, answer, frames)
+	})
+	// The gap on a copy C for N follows the same rule: where C's missing copy is at the floor of
+	// C's context, which C is above, C goes with no gap on its frame.
+	t.Run("a_copy_for_the_successor_whose_missing_copy_is_at_its_floor", func(t *testing.T) {
+		lr := base.on(t)
+		lc, p := register(lr, "at_floor", catchup.PredecessorGone, time.Now().Add(time.Hour))
+		mailbox := newContext()
+		removed := lr.linkCopy(p, mailbox, nil)
+		told := naming(lr, p, mailbox, "", removed, lr.r.named(removed).UnixMs)
+		lr.remove(removed)
+		lr.r.writer.Position(p, mailbox, native.NativePosition{MailboxStreamID: lr.r.writer.MailboxIdentity(), MailboxSeq: removed})
+		answer, frames := lc.c.inherit("", nil)
+		requireInherited(t, answer, frames, told)
+		if carried := gapFrames(framesOfDeliveries(frames)); len(carried) != 0 {
+			t.Errorf("the inherited read told a retention gap on the frames %v, want none: the missing copy %d is at the floor of its context", carried, removed)
+		}
+	})
+	// A copy D for N, of another context of P, lies between C's missing copy and C, and the read
+	// sends it first: the missing copy is judged against N's stored progress, below it, never
+	// against D, the last copy the read sent. Where C is not for N the item goes in its place; where
+	// it is for N the gap rides on its frame.
+	for _, c := range []struct {
+		name, run, origin string
+	}{
+		{"a_copy_not_for_the_successor_after_another_contexts_copy_for_it", "between", other},
+		{"a_copy_for_the_successor_after_another_contexts_copy_for_it", "between_for", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			lr := base.on(t)
+			lc, p := register(lr, c.run, catchup.PredecessorGone, time.Now().Add(time.Hour))
+			mailbox, another := newContext(), newContext()
+			removed := lr.linkCopy(p, mailbox, nil)
+			between := lr.linkCopy(p, another, nil)
+			told := naming(lr, p, mailbox, c.origin, removed, lr.r.named(removed).UnixMs)
+			lr.remove(removed)
+			answer, frames := lc.c.inherit("", nil)
+			requireInherited(t, answer, frames, between, told)
+			if c.origin != "" {
+				requireItem(t, frames[1], p, mailbox, told)
+			} else if carried := gapFrames(framesOfDeliveries(frames)); !slices.Equal(carried, []uint64{told}) {
+				t.Errorf("the inherited read told a retention gap on the frames %v, want it on %d alone", carried, told)
+			}
+		})
 	}
 }
 

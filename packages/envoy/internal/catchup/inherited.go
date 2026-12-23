@@ -46,13 +46,15 @@ func (s *Service) serveInherited(ctx context.Context, req *bus.ServiceRequest, r
 }
 
 // inheritedEntry is what an inherited read selected of one predecessor's mailboxes: the copies it
-// sends, the last of them, and the copies whose frames carry a retention gap that the predecessor
-// check told before them.
+// sends, the last of them, the copies whose frames carry a retention gap that the predecessor
+// check told before them, and the copies not for the successor in whose place a retention gap item
+// goes, which tells such a gap.
 type inheritedEntry struct {
 	session string
 	last    uint64
 	copies  []bus.SubjectMessage
 	gaps    map[uint64]bool
+	items   map[uint64]bool
 }
 
 func (s *Service) inherited(ctx context.Context, readBound time.Time, queued listenerwire.CatchupQueuedRequest) (native.InheritedReadAnswer, error) {
@@ -126,13 +128,16 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 			total += len(entry.copies)
 		}
 		copies := make([]*bus.SubjectMessage, 0, total)
-		gaps := map[uint64]bool{}
+		gaps, items := map[uint64]bool{}, map[uint64]bool{}
 		for i := range entries[:covered] {
 			for j := range entries[i].copies {
 				copies = append(copies, &entries[i].copies[j])
 			}
 			for seq := range entries[i].gaps {
 				gaps[seq] = true
+			}
+			for seq := range entries[i].items {
+				items[seq] = true
 			}
 		}
 		// Native frames require LastSequence < Sequence, even across predecessor mailboxes.
@@ -142,7 +147,8 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 			headers, err := native.BuildServiceFrame(native.ServiceFrame{
 				Kind:         native.FrameKindCatchup,
 				Stored:       native.StoredCopy{Subject: msg.Subject, Sequence: msg.Sequence, StoredAt: msg.Time, Headers: msg.Header},
-				ReadStreamID: taken.identity, RequestID: request.Request, LastSequence: last, RetentionGap: gaps[msg.Sequence],
+				ReadStreamID: taken.identity, RequestID: request.Request, LastSequence: last,
+				RetentionGap: gaps[msg.Sequence], RetentionGapItem: items[msg.Sequence],
 			})
 			if err != nil {
 				return native.InheritedReadAnswer{}, err
@@ -161,9 +167,12 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 }
 
 // selectInherited selects the copies of rows' predecessors an inherited read sends, within the
-// page's byte budget and the read's bound. An item the frame builder refuses ends the selection
-// before it: the copies selected before it are sent, and refused, which refusedItem gave, is the
-// read's answer.
+// page's byte budget and the read's bound. A retention gap the predecessor check tells goes on the
+// frame of the copy it comes before where that copy is for the successor, and as a retention gap
+// item with no body in the place of a copy that is not, which the read's answer passes; before a
+// marker it waits for the next copy. An item the frame builder refuses ends the selection before
+// it: the copies selected before it are sent, and refused, which refusedItem gave, is the read's
+// answer.
 func (s *Service) selectInherited(ctx context.Context, in *inheritance, rows []ChainRow) (entries []inheritedEntry, refused error, err error) {
 	s.mu.Lock()
 	pageBytes := s.pageBytes
@@ -199,10 +208,14 @@ func (s *Service) selectInherited(ctx context.Context, in *inheritance, rows []C
 						refused, ended = s.refusedItem(record.msg, record.refused), true
 						break
 					}
-					if !record.eligible {
+					msg := record.msg
+					item := owed && !record.eligible && copyRecord(in, msg)
+					if !record.eligible && !item {
 						continue
 					}
-					msg := record.msg
+					if item {
+						msg.Data = nil
+					}
 					headers, err := native.BuildServiceFrame(native.ServiceFrame{
 						Kind:         native.FrameKindCatchup,
 						Stored:       native.StoredCopy{Subject: msg.Subject, Sequence: msg.Sequence, StoredAt: msg.Time, Headers: msg.Header},
@@ -211,8 +224,9 @@ func (s *Service) selectInherited(ctx context.Context, in *inheritance, rows []C
 						// The page's frames are chained in stream order only after selection; the
 						// sequence just below this copy's is the longest Nats-Last-Sequence its frame
 						// can carry.
-						LastSequence: msg.Sequence - 1,
-						RetentionGap: owed,
+						LastSequence:     msg.Sequence - 1,
+						RetentionGap:     owed && !item,
+						RetentionGapItem: item,
 					})
 					if err != nil {
 						return nil, nil, fmt.Errorf("build the frame of %d: %w", msg.Sequence, err)
@@ -223,12 +237,19 @@ func (s *Service) selectInherited(ctx context.Context, in *inheritance, rows []C
 						break
 					}
 					entry.copies = append(entry.copies, msg)
-					if owed {
+					switch {
+					case item:
+						if entry.items == nil {
+							entry.items = map[uint64]bool{}
+						}
+						entry.items[msg.Sequence] = true
+					case owed:
 						if entry.gaps == nil {
 							entry.gaps = map[uint64]bool{}
 						}
-						entry.gaps[msg.Sequence], owed = true, false
+						entry.gaps[msg.Sequence] = true
 					}
+					owed = false
 					entry.last, selected = msg.Sequence, true
 					bytes += size
 				}

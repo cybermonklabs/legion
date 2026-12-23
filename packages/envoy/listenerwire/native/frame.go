@@ -711,6 +711,10 @@ type ServiceFrame struct {
 	// context's own mailbox that catch-up withholds because the context's token no longer lists the
 	// copy's project.
 	Withheld bool
+	// RetentionGapItem says a catch-up frame stands as a retention gap item in the place of Stored,
+	// a copy of a predecessor's mailbox in an inherited read that is not for the successor, before
+	// which the predecessor check told a retention gap.
+	RetentionGapItem bool
 	// Holder, HolderGeneration and HolderEpoch are a role frame's lease holder and epoch pair.
 	Holder           string
 	HolderGeneration uint64
@@ -725,15 +729,18 @@ type ServiceFrame struct {
 // retention gap (RetentionGap), Envoy-Gap-Kind: retention and Envoy-Gap-First-Seq, the copy's own
 // sequence. A catch-up frame that stands as a withheld gap (Withheld) carries none of the stored
 // copy's Envoy- headers and ends with Envoy-Gap-Kind: withheld and Envoy-Gap-First-Seq, the
-// withheld copy's sequence; its message has an empty body. A catch-up frame's Nats-Last-Sequence
-// is the request chain's previous frame; a role frame's is the copy's stored
-// Envoy-Role-Predecessor, so a role frame of a copy without one is refused. The stored copy's
-// Nats- headers and its own Envoy-Mailbox-Stream-Id are not carried, nor an Envoy- header the
-// contract does not name, so the block keeps ServiceFrameHeaderMaxBytes of the cap the copy was
-// written under. A stored copy the frame's decoder would refuse is refused here with the same
-// *FrameError, and so is a retention gap or a withheld gap on any frame but a catch-up frame of a
-// session mailbox's data copy: a withheld gap in the place of a role mailbox's copy is refused for
-// its Nats-Subject, and one in the place of a marker for its Envoy-Marker.
+// withheld copy's sequence; its message has an empty body. A catch-up frame that stands as a
+// retention gap item (RetentionGapItem) carries none of the stored copy's Envoy- headers and ends
+// with Envoy-Marker: gap and Envoy-Gap-Kind: retention, at the copy's own Nats-Subject and
+// Nats-Sequence; its message has an empty body too. A catch-up frame's Nats-Last-Sequence is the
+// request chain's previous frame; a role frame's is the copy's stored Envoy-Role-Predecessor, so a
+// role frame of a copy without one is refused. The stored copy's Nats- headers and its own
+// Envoy-Mailbox-Stream-Id are not carried, nor an Envoy- header the contract does not name, so the
+// block keeps ServiceFrameHeaderMaxBytes of the cap the copy was written under. A stored copy the
+// frame's decoder would refuse is refused here with the same *FrameError, and so is a retention
+// gap, a withheld gap or a retention gap item on any frame but a catch-up frame of a session
+// mailbox's data copy: one in the place of a role mailbox's copy is refused for its Nats-Subject,
+// and one in the place of a marker for its Envoy-Marker.
 func BuildServiceFrame(in ServiceFrame) (Headers, error) {
 	stored, err := newFrameReader(in.Stored.Headers)
 	if err != nil {
@@ -748,8 +755,8 @@ func BuildServiceFrame(in ServiceFrame) (Headers, error) {
 		}
 		lastSequence, request = in.LastSequence, in.RequestID
 	case FrameKindRole:
-		if in.RequestID != "" || in.LastSequence != 0 || in.RetentionGap || in.Withheld {
-			return nil, errors.New("native: a role frame's last sequence is its copy's stored predecessor, and it names no catch-up request, retention gap or withheld copy")
+		if in.RequestID != "" || in.LastSequence != 0 || in.RetentionGap || in.Withheld || in.RetentionGapItem {
+			return nil, errors.New("native: a role frame's last sequence is its copy's stored predecessor, and it names no catch-up request, retention gap, withheld copy or retention gap item")
 		}
 		if lastSequence, err = stored.requiredSequence(HeaderRolePredecessor); err != nil {
 			return nil, err
@@ -774,7 +781,7 @@ func BuildServiceFrame(in ServiceFrame) (Headers, error) {
 		HeaderField{HeaderFrame, in.Kind},
 		HeaderField{HeaderFrameRequest, request},
 	)
-	if in.Withheld {
+	if in.Withheld || in.RetentionGapItem {
 		if mailboxKindOf(in.Stored.Subject) != MailboxKindSession {
 			return nil, refusal(RefusalInvalidHeader, HeaderNatsSubject)
 		}
@@ -788,6 +795,9 @@ func BuildServiceFrame(in ServiceFrame) (Headers, error) {
 			}
 		}
 	}
+	if in.RetentionGapItem {
+		headers = append(headers, HeaderField{HeaderMarker, MarkerGap}, HeaderField{HeaderGapKind, GapKindRetention})
+	}
 	if in.RetentionGap {
 		headers = append(headers, HeaderField{HeaderGapKind, GapKindRetention}, HeaderField{HeaderGapFirstSeq, sequence})
 	}
@@ -795,8 +805,8 @@ func BuildServiceFrame(in ServiceFrame) (Headers, error) {
 		headers = append(headers, HeaderField{HeaderGapKind, GapKindWithheld}, HeaderField{HeaderGapFirstSeq, sequence})
 	}
 	// The frame's own reader takes the block as it is, refusing a name the stored copy and a gap,
-	// or the two gaps, both write. The builder writes headers alone, and a withheld gap's body is
-	// empty.
+	// or two gaps, both write. The builder writes headers alone, and the body of a withheld gap or
+	// a retention gap item is empty.
 	built, err := newFrameReader(headers.Map())
 	if err != nil {
 		return nil, err

@@ -53,7 +53,8 @@ type PredecessorSeq struct {
 // ProgressReport is the progress field of a tail check or inherited-read request.
 type ProgressReport []PredecessorSeq
 
-// PredecessorMail is the tail check's predecessor_mail answer, true when inherited mail is available.
+// PredecessorMail is the tail check's predecessor_mail answer, true when inherited mail is
+// available, or a retention gap item an inherited read sends in the place of a copy not for N.
 type PredecessorMail bool
 
 // InheritedReadRequest is an inherited-read request: its id, which each catch-up frame of the read

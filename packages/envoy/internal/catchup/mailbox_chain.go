@@ -48,27 +48,30 @@ func (c *mailboxChain) lastOn(subject string) uint64 {
 	return c.start
 }
 
-// chainRecord is a record a read delivers: whether a retention gap comes before it, and whether it
-// gives a frame, which a term marker does not.
+// chainRecord is a record a read delivers: whether a retention gap comes before it, the missing
+// predecessor that gap is told for, and whether it gives a frame, which a term marker does not.
 type chainRecord struct {
-	msg   bus.SubjectMessage
-	gap   bool
-	frame bool
+	msg     bus.SubjectMessage
+	gap     bool
+	missing mailboxLink
+	frame   bool
 }
 
 // chainOutcome is what the check of one record the read returned gives the read: the records a
 // re-read found that the read passed over, which it delivers first, in sequence order; whether a
-// retention gap comes before the record itself; and whether the record gives a frame.
+// retention gap comes before the record itself, and the missing predecessor it is told for; and
+// whether the record gives a frame.
 type chainOutcome struct {
 	healed    []chainRecord
 	retention bool
+	missing   mailboxLink
 	frame     bool
 }
 
 // deliveries is each record o delivers, in sequence order: the healed ones, then msg, the record
 // whose check gave o.
 func (o chainOutcome) deliveries(msg bus.SubjectMessage) []chainRecord {
-	return append(o.healed, chainRecord{msg: msg, gap: o.retention, frame: o.frame})
+	return append(o.healed, chainRecord{msg: msg, gap: o.retention, missing: o.missing, frame: o.frame})
 }
 
 // mailboxLink is a predecessor a mailbox record names: its sequence, 0 for a record that starts
@@ -113,12 +116,13 @@ func (s *Service) chainStep(ctx context.Context, conn *bus.Client, c *mailboxCha
 		if err != nil {
 			return chainOutcome{}, err
 		}
-		out.healed = append(out.healed, chainRecord{msg: record, gap: gap, frame: givesFrame(record)})
+		out.healed = append(out.healed, chainRecord{msg: record, gap: gap, missing: link, frame: givesFrame(record)})
 		healed = healed || record.Sequence == predecessor.seq
 	}
 	if out.retention, err = s.settleLink(ctx, conn, c, msg, predecessor); err != nil {
 		return chainOutcome{}, err
 	}
+	out.missing = predecessor
 	if healed {
 		s.countReadMiss(ReadMissMailbox, ReadMissHealed)
 	}

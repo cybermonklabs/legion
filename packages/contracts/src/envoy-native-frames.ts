@@ -1682,6 +1682,10 @@ export type ServiceFrameInput =
        *  context's own mailbox that catch-up withholds because the context's token no longer lists
        *  the copy's project. */
       readonly withheld?: boolean;
+      /** Whether this frame stands as a retention gap item in the place of `stored`, a copy of a
+       *  predecessor's mailbox in an inherited read that is not for the successor, before which
+       *  the predecessor check told a retention gap. */
+      readonly retentionGapItem?: boolean;
     }
   | {
       readonly kind: "role";
@@ -1693,7 +1697,7 @@ export type ServiceFrameInput =
     };
 
 // The builder writes a header block alone: its body is the stored copy's, which no frame judges but
-// a withheld gap's, and that one is empty.
+// a withheld gap's, and that one is empty, as a retention gap item's is.
 const NO_BODY = new Uint8Array(0);
 
 /**
@@ -1705,15 +1709,18 @@ const NO_BODY = new Uint8Array(0);
  * the read's retention gap, `Envoy-Gap-Kind: retention` and `Envoy-Gap-First-Seq`, the copy's own
  * sequence. A catch-up frame that stands as a withheld gap carries none of the stored copy's
  * `Envoy-` headers and ends with `Envoy-Gap-Kind: withheld` and `Envoy-Gap-First-Seq`, the
- * withheld copy's sequence; its message has an empty body. A catch-up frame's `Nats-Last-Sequence`
+ * withheld copy's sequence; its message has an empty body. A catch-up frame that stands as a
+ * retention gap item (`retentionGapItem`) carries none of the stored copy's `Envoy-` headers and
+ * ends with `Envoy-Marker: gap` and `Envoy-Gap-Kind: retention`, at the copy's own `Nats-Subject`
+ * and `Nats-Sequence`; its message has an empty body too. A catch-up frame's `Nats-Last-Sequence`
  * is the request chain's previous frame; a role frame's is the copy's stored
  * `Envoy-Role-Predecessor`, so a role frame of a copy without one is refused. The stored copy's
  * `Nats-` headers and its own `Envoy-Mailbox-Stream-Id` are not carried, nor an `Envoy-` header the
  * contract does not name, so the block keeps `serviceFrameHeaderMaxBytes` of the cap the copy was
  * written under. A stored copy the frame's decoder would refuse is refused here, naming the same
- * header, and so is a retention gap or a withheld gap on any frame but a catch-up frame of a
- * session mailbox's data copy: a withheld gap in the place of a role mailbox's copy is refused for
- * its `Nats-Subject`, and one in the place of a marker for its `Envoy-Marker`.
+ * header, and so is a retention gap, a withheld gap or a retention gap item on any frame but a
+ * catch-up frame of a session mailbox's data copy: one in the place of a role mailbox's copy is
+ * refused for its `Nats-Subject`, and one in the place of a marker for its `Envoy-Marker`.
  */
 export function buildServiceFrame(input: ServiceFrameInput): FrameResult<NativeHeaders> {
   return attempt(() => {
@@ -1728,6 +1735,7 @@ export function buildServiceFrame(input: ServiceFrameInput): FrameResult<NativeH
       request = `${input.holder}.${formatSequence(input.holderGeneration)}.${formatSequence(input.holderEpoch)}`;
     }
     const withheld = input.kind === "catchup" && input.withheld === true;
+    const gapItem = input.kind === "catchup" && input.retentionGapItem === true;
     const sequence = formatSequence(input.stored.sequence);
     const headers: [string, string][] = [
       [NATS_STREAM_HEADER, ENVOY_MAILBOXES_STREAM],
@@ -1739,7 +1747,7 @@ export function buildServiceFrame(input: ServiceFrameInput): FrameResult<NativeH
       [FRAME_HEADER, input.kind],
       [FRAME_REQUEST_HEADER, request],
     ];
-    if (withheld) {
+    if (withheld || gapItem) {
       if (mailboxKindOf(input.stored.subject) !== "session") {
         refuse("invalid_header", NATS_SUBJECT_HEADER);
       }
@@ -1750,6 +1758,7 @@ export function buildServiceFrame(input: ServiceFrameInput): FrameResult<NativeH
         if (value !== undefined) headers.push([name, value]);
       }
     }
+    if (gapItem) headers.push([MARKER_HEADER, "gap"], [GAP_KIND_HEADER, "retention"]);
     if (input.kind === "catchup" && input.retentionGap === true) {
       headers.push([GAP_KIND_HEADER, "retention"], [GAP_FIRST_SEQ_HEADER, sequence]);
     }
