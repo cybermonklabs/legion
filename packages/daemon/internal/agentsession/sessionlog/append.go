@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
@@ -591,23 +592,27 @@ func (h *lockedHead) applyCall(ctx context.Context, tx pg.Tx, through door, ev e
 	return seq, false, nil
 }
 
-// appendCallError maps the append function's private SQLSTATEs to the log's errors.
+// appendCallError translates the PostgreSQL boundary's append refusal into the log's error.
 func appendCallError(err error) error {
+	refusal := fault.Postgres(fault.SessionLogAppend, err)
+	if refusal == nil {
+		return err
+	}
 	var db *pgconn.PgError
 	if !errors.As(err, &db) {
 		return err
 	}
 	var reason error
-	switch db.Code {
-	case "P1001":
+	switch refusal.Code {
+	case "invalid_write":
 		reason = ErrWriter
-	case "P1002":
+	case "not_planned":
 		reason = ErrNotPlanned
-	case "P1003":
+	case "already_started":
 		reason = ErrStarted
-	case "P1004":
+	case "result_exists":
 		reason = ErrResultExists
-	case "P1005":
+	case "cancelled":
 		reason = ErrCancelled
 	default:
 		return err
