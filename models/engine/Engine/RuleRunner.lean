@@ -39,6 +39,7 @@ structure NativeState where
   workerSources : WorkerDueSource.State := {}
   drain : NativeDrain.State := {}
   duties : NativeDuties.State := {}
+  firstDeliveryAt : Table (NativeDuties.Duty × SessionId) Nat := fun _ => none
   finalization : NativeFinalization.State := {}
   releaseEnds : Table Nat Unit := fun _ => none
   releasePending : Table SessionId (Nat × StartClock) := fun _ => none
@@ -47,6 +48,17 @@ structure NativeState where
   releaseDebt : ReleaseDebt := {}
   choice : NativeChoice.State := {}
   pendingRelease : Option (Nat × ReleaseActor) := none
+
+def NativeState.captureDutyInput (s : NativeState) (next : NativeDuties.State)
+    (finalization : NativeFinalization.State) (duty : NativeDuties.Duty) (attempt : SessionId)
+    (now : Nat) : NativeState :=
+  let address := (duty, attempt)
+  { s with
+    duties := next
+    finalization
+    firstDeliveryAt := if (s.duties.reads address).isNone && (next.reads address).isSome &&
+        (s.firstDeliveryAt address).isNone then
+      put s.firstDeliveryAt address (some now) else s.firstDeliveryAt }
 
 def NativeState.recordReleaseEnd (s : NativeState) (release : Fleet.Release) (episode : Nat) : NativeState :=
   if release = .active episode then { s with releaseEnds := put s.releaseEnds episode (some ()) }
@@ -175,6 +187,7 @@ structure Rules where
   readsGitBeforeSend : Bool := false
   request : RequestTransport.Variant := .original
   parent : ParentCapacityControls.Variant := .original
+  replacesUnread : Bool := false
 
 /-- A planted fault makes dispatching an owed start depend on the protected head.
     The correct engine receives only the recorded start intent. -/
@@ -757,7 +770,11 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (architect : s.fleet.fleet.engine.world.currentArchitect owed.key attempt)
       (nudged : s.fleet.fleet.engine.world.daemon.nudged id = some nudge)
       (noPersonWait : ¬ s.fleet.fleet.engine.world.openPersonWait owed.key)
-      (due : nudge + limits.replace owed.key.issue ≤ s.fleet.now)
+      (due : (∃ delivered,
+        s.native.duties.reads (.work id, attempt) = some owed.key ∧
+        s.native.firstDeliveryAt (.work id, attempt) = some delivered ∧
+        max nudge delivered + limits.replace owed.key.issue ≤ s.fleet.now) ∨
+        (rules.replacesUnread = true ∧ nudge + limits.replace owed.key.issue ≤ s.fleet.now))
       (notRetained : s.native.workers.retained (id, owed.deadline) = none) :
       Step rules s .daemon (.replaceSilent id attempt) { s with
         fleet := { s.fleet with
@@ -783,7 +800,7 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (keepsMode : s.keepsMode fleet) :
       Step rules s p (.dutyInput duty attempt) { s with
         fleet
-        native := { s.native with duties := next, finalization } }
+        native := s.native.captureDutyInput next finalization duty attempt s.fleet.now }
   | trainInput (s : State) {p event next fleet}
       (move : NativeFinalization.Intake s.native.finalization s.fleet p event next fleet)
       (keepsMode : s.keepsMode fleet) :
@@ -856,6 +873,24 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (current : s.fleet.fleet.engine.world.dispatch.issues attempt.key.issue = some row)
       (older : attempt.key.epoch < row.row.basis.epoch) (live : attempt.phase ≠ .ended) :
       Step rules s .daemon (.retireOlder id) { s with fleet := NativeTiming.retireOlder s.fleet id attempt }
+
+theorem Step.replacedDeliveredDuty {s t : State} {p id attempt}
+    (step : Step {} s p (.replaceSilent id attempt) t) :
+    ∃ owed limit nudged delivered, s.native.limits = some limit ∧
+      (NativeDuties.world s.fleet).dispatch.obligations id = some owed ∧
+      (NativeDuties.world t.fleet).dispatch.obligations id = some owed ∧
+      (NativeDuties.world s.fleet).daemon.nudged id = some nudged ∧
+      (NativeDuties.world t.fleet).daemon.nudged id = some nudged ∧
+      s.native.duties.reads (.work id, attempt) = some owed.key ∧
+      s.native.firstDeliveryAt (.work id, attempt) = some delivered ∧
+      max nudged delivered + limit.replace owed.key.issue ≤ s.fleet.now := by
+  cases step with
+  | replaceSilent _ _ owed limit nudge configured duty _ _ _ nudged _ due _ =>
+    rcases due with ⟨delivered, read, sample, elapsed⟩ | ⟨impossible, _⟩
+    · exact ⟨owed, limit, nudge, delivered, configured, duty, duty, nudged, nudged, read, sample, elapsed⟩
+    · cases impossible
+
+#print axioms Step.replacedDeliveredDuty
 
 theorem Step.retireOlderEffect {rules : Rules} {s t : State} {p id}
     (step : Step rules s p (.retireOlder id) t) :
