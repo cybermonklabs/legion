@@ -427,6 +427,7 @@ var writerRows = []writerRow{
 	onBarrierRig("repository cache: refreshLive", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.refreshLive(ctx)
 	}),
+	onOwner("store: ReleaseIdleIssue, through the unowned pass", unownedReleaseOwner),
 	onBarrierRig("store: ReleaseIdleIssueTx in its caller's transaction", nil, func(ctx context.Context, rig *barrierRig) error {
 		return inRunnerStandIn(ctx, rig, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := rig.st.ReleaseIdleIssueTx(ctx, tx, testpg.Project, "TEST-1", func(pods.IdleView) (store.IdleReleaseMark, error) {

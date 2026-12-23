@@ -41,7 +41,11 @@ func migrateAllBut(t *testing.T, store *Store, version int) {
 
 // The migration adds project_pause_stops.pod_uid and its partial index: every stop row the upgrade
 // finds names no pod (NULL), and the rows stay as they were. Nothing on this release reads or
-// writes the column: its pause stops cover no pod. The way back the header gives drops the index
+// writes the column: its pause stops cover no pod. So the test checks the migration alone, as main
+// has it: the operator's pause of LEGION and its two stop rows are seeded with SQL in the columns
+// the table holds, the implementer's of LEGION-208 stopped and the tester's of LEGION-209 open, as
+// main's pause wrote them, and no store code of this release writes a stop row of its own (such as
+// the controller's, 20261222232927). The way back the header gives drops the index
 // and the column and deletes its version row, the stop rows staying, and the roll forward runs the
 // migration again, every row naming no pod again. The negative control is the store before the
 // migration, whose table holds no such column.
@@ -53,11 +57,15 @@ func TestMigrationPauseStopPodAddsTheColumnNullOnEveryRowAndItsWayBackDropsIt(t 
 	if _, err := store.pool.Exec(ctx, `update project_pause_stops set pod_uid = ''`); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("update project_pause_stops set pod_uid before the migration = %v, want the column unknown: the fixture is not the old shape", err)
 	}
-	seedPauseClaims(t, store)
-	pause, _ := pauseLegion(t, store, pausedAt)
-	if _, err := store.pool.Exec(ctx, `update project_pause_stops set ended_at = $2, ended_as = 'stopped'
-		where pause_id = $1 and claim = 'legion-legion-legion-208-implementer'`, pause.ID, pausedAt.Add(time.Minute)); err != nil {
-		t.Fatalf("end the implementer's stop as the release before records it: %v", err)
+	if _, err := store.pool.Exec(ctx, `with pause as (
+			insert into project_pauses (project, began_at, by_kind, reason) values ('LEGION', $1, 'operator', 'the model provider is down')
+			returning id)
+		insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at, ended_at, ended_as)
+		select pause.id, 'LEGION', claim, issue, role, $1, ended_at, ended_as from pause, (values
+			('legion-legion-legion-208-implementer', 'LEGION-208', 'implementer', $2::timestamptz, 'stopped'),
+			('legion-legion-legion-209-tester', 'LEGION-209', 'tester', null, null)) stop(claim, issue, role, ended_at, ended_as)`,
+		pausedAt, pausedAt.Add(time.Minute)); err != nil {
+		t.Fatalf("seed the pause and its stops as the release before records them: %v", err)
 	}
 	const shape = `select issue || ' ' || coalesce(ended_as, 'open') || ' ' || coalesce(pod_uid, '<null>')
 		from project_pause_stops order by issue`

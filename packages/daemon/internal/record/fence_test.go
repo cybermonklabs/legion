@@ -127,7 +127,7 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 		{"pull_request: a row moved from A to B", &trees, []string{settledHead(1),
 			`update pull_request_settled_heads set number = 2 where number = 1`}, false},
 		{"pull_request: a row deleted from B", &trees, []string{`delete from pull_requests where number = 2`}, false},
-		{"exclusive: a row", &trees, []string{`insert into listener_reports (project, ready_at) values ('TEST', now())`}, false},
+		{"exclusive: a row", &trees, []string{`insert into dispatch_issue_refills (project) values ('TEST')`}, false},
 		{"project release under a tree scope", &trees, []string{`insert into project_releases (project, started_at, bound_at) values ('test', now(), now())`}, false},
 		{"project release without a fence", nil, []string{`insert into project_releases (project, started_at, bound_at) values ('test', now(), now())`}, true},
 		{"open: a row", &trees, []string{`insert into processed_events (source, event_id) values ('github', 'e-1')`}, true},
@@ -137,7 +137,7 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 		{"none: a row of A", &none, []string{`insert into issue_holds (issue, held_at) values ('A-1', now())`}, false},
 		{"none: a state_admission row", &none, []string{outboxRow("state_admission", "A-1")}, true},
 		{"nothing taken: a row of B", nil, []string{`update issues set title = 'b.' where key = 'B-1'`}, true},
-		{"nothing taken: an exclusive row", nil, []string{`insert into listener_reports (project, ready_at) values ('TEST', now())`}, true},
+		{"nothing taken: an exclusive row", nil, []string{`insert into dispatch_issue_refills (project) values ('TEST')`}, true},
 	} {
 		if verdict := fenceVerdict(writeUnder(ctx, st, write.scope, "", write.writes...), write.passes); verdict != "" {
 			t.Errorf("%s: %s", write.name, verdict)

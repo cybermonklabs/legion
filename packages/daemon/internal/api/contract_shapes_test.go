@@ -1734,7 +1734,22 @@ var optionalKeysNoLongerWritten = map[answerKeyPath]string{
 		"agentActionsContract takes the key as optional (z.literal(true).optional())",
 	{answer: AnswerAgentAction, path: "suspensionHeldBy"}: "claim-suspension-removed (20261222232935): no suspension is held; every reader since " +
 		"agentActionsContract takes the key as optional",
+	{answer: AnswerRefusal, path: "heldPods"}:            heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*"}:          heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.issue"}:    heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.pause"}:    heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.heldAt"}:   heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.claims"}:   heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.claims.*"}: heldPodsNoLongerWritten,
 }
+
+// heldPodsNoLongerWritten is why no reader requires the refusal's `heldPods` or a path below it,
+// each a row of optionalKeysNoLongerWritten.
+const heldPodsNoLongerWritten = "idle-release-removed (20261222232932): no pause holds a pod after the project's resume, so no " +
+	"refusal names a held pod; only a project release's PROJECT_PAUSED refusal while a pod was held ever carried the key " +
+	"(api.PauseFailure's `heldPods,omitempty`), and every reader since projectReleaseContract takes it as optional " +
+	"(heldPods: z.array(legionPauseHeldPod).optional() in the contracts' LegionPauseFailureResponse; the daemon client " +
+	"reads a refusal's code and sentence alone)"
 
 // Each row of optionalKeysNoLongerWritten is a key path a record describes and no body carries,
 // so a key that a body writes again, or that no record ever described, is no row of it. The

@@ -86,9 +86,14 @@ func newReleaseDeliveryRig(t *testing.T, boot ...supervise.Claim) *releaseDelive
 // the outbox and the supervisor's durable-state callback, the daemon's own, as attach wires them.
 // A second call is a restart over the same database: the outbox runs on the new supervisor, and
 // the test supervises each claim again as the store held it.
+//
+// The runtime provisions each claim's workspace in its own pod (InPod), as the Sandbox runtime
+// does: a project release releases Sandboxes, and an outbox start of a queued claim that kept its
+// session provisions nothing on the daemon's host under that runtime (provisionWorkspace).
 func (r *releaseDeliveryRig) boot(t *testing.T, claims ...supervise.Claim) {
 	t.Helper()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	rt.InPod = true
 	sup.deps.Clock = r.clock
 	stopped, err := readReleaseStoppedClaims(context.Background(), r.st, "legion", claims, quietLogger())
 	if err != nil {
@@ -131,7 +136,7 @@ func (r *releaseDeliveryRig) recordEndedRelease(t *testing.T, endedAt time.Time,
 }
 
 // stoppedByRelease is role's claim on LEGION-208 as a project release leaves it in the store:
-// suspended with the source `project_release`, on the session it ran in.
+// queued with the release's mark (claims.release_stopped), on the session it ran in.
 func stoppedByRelease(t *testing.T, role claim.Role) supervise.Claim {
 	t.Helper()
 	return supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role), Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
@@ -192,7 +197,7 @@ func (r *releaseDeliveryRig) endsUndelivered(t *testing.T, when string, attempts
 // row's kind's: a role message is published once, refused, and finished undelivered
 // (endsUndelivered). A phase-ended message or a hook prompt (kept) is its own row's to keep
 // (publishKeptToRole): published once and refused, it waits for a session to hold the role within
-// its hour, but for a role whose claim failed or retired (ended), which no session holds again, so
+// its hour, but for a role whose claim failed (ended), which no session holds again, so
 // its row ends before any publish (keptRoleMessageEnded).
 func (r *releaseDeliveryRig) nobodyHolds(t *testing.T, kept, ended bool, when string, attemptsBefore, deliveredBefore int) {
 	t.Helper()
@@ -216,7 +221,7 @@ func (r *releaseDeliveryRig) nobodyHolds(t *testing.T, kept, ended bool, when st
 	}
 	switch {
 	case ended && held != 0:
-		t.Fatalf("%s: %d kept message rows left, want the row ended: no session of a failed or retired claim holds the role again", when, held)
+		t.Fatalf("%s: %d kept message rows left, want the row ended: no session of a failed claim holds the role again", when, held)
 	case !ended && (held != 1 || !strings.Contains(lastError, "waits for a session to hold")):
 		t.Fatalf("%s: %d kept message rows left with %q, want the row waiting for a session to hold the role", when, held, lastError)
 	}
@@ -442,14 +447,15 @@ func TestAMergeForwardMessageHeldThroughAProjectReleaseWaitsForTheBootsStart(t *
 // The wake pacing can hold the boot's start of a claim the project release stopped for longer than
 // an hour over a wave, the claim launching with no process all that time. A role message, a
 // phase-ended message and a hook prompt held for it each wait for that start as a delivery waits
-// for any launch the pacing parked (launchParked): the row runs again at the start's turn or
-// parkedWakeBound on, whichever comes first, on a routine wait, rather than climbing its backoff
-// to 64 s and warning at every attempt from the seventh for as long as the park lasts. Each
-// delivery reads that park in its own place, so each has its own negative control. A role message
-// reads it in awaitsBootStart alone (launchParked), so awaitsBootStart without that read has its
-// row wait on its backoff with the start's own sentence. A phase-ended message and a hook prompt
-// read it in their claim's one read (claimWake.parked), which deliveryWake waits on before
-// claimWake.bootStart, so deliveryWake reading claimWake.bootStart first does the same to theirs.
+// for any launch the pacing parked (parkedLaunch): the row runs again at the start's turn or
+// parkedWakeBound on, whichever comes first, on a routine wait (parkedWait), rather than climbing
+// its backoff to 64 s and warning at every attempt from the seventh for as long as the park lasts.
+// Each delivery reads that park in its own place, so each has its own negative control. A role
+// message reads it in awaitsBootStart alone (parkedLaunch), so awaitsBootStart without that read
+// has its row wait on its backoff with the start's own sentence. A phase-ended message and a hook
+// prompt read it in their claim's one read (deliveryLaunchOf, claimLaunch.parked), which
+// publishKeptToRole waits on before claimLaunch.bootStart, so publishKeptToRole reading
+// claimLaunch.bootStart first does the same to theirs.
 func TestADeliveryHeldThroughAProjectReleaseWaitsOutThePacingOfItsStart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range releaseDeliveries {
@@ -571,9 +577,10 @@ func TestADeliveryForAClaimThatHeldItsRoleSinceTheReleaseEndsAfterARestart(t *te
 // The boot's start of a phase owner the project release stopped names the owner's phase, and the
 // issue can leave that phase, or the role's phases row move to a later entry, before the start
 // runs: a red CI moves the issue back while the start waits its turn. That start is the claim's one
-// start, so the outbox starts the claim anyway, resumed by rule and with no task, as the boot starts
-// a role of an earlier phase, rather than finish the row and leave the claim suspended by the
-// release with every delivery for it waiting. The same start of a claim no release stopped still
+// start, so the outbox starts the claim anyway, on the session it kept and with no task
+// (record.ReleaseStoppedStart), as the boot starts a role of an earlier phase, rather than finish
+// the row and leave the claim queued with the release's mark and every delivery for it waiting.
+// The same start of a claim no release stopped still
 // finishes without acting, and so does a start queued for news alone of a claim the release
 // stopped, which is never that claim's start (workflow.StartsWork): the boot writes the claim's
 // own start beside it.
@@ -648,7 +655,7 @@ func TestABootStartOfAStoppedPhaseOwnerStartsItAfterItsIssueLeftThePhase(t *test
 // tester's fail moves its issue back to implementing, and the implementer's start takes out the
 // tester's start the release held (workflow.StartOrOwe, record.Store.EnqueueStart).
 // That start was the stopped tester's one start, so the same write leaves the tester a start of
-// its own, and the claim launches, resumed by rule and with no task, as the outbox's phase fence
+// its own, and the claim launches, on the session it kept and with no task, as the outbox's phase fence
 // would have started it, while the implementer's start waits for the issue's slot.
 func TestAStartTakenOutByAnotherRolesStartStillStartsTheClaimTheProjectReleaseStopped(t *testing.T) {
 	t.Parallel()
@@ -720,9 +727,9 @@ func TestADeliveryForAClaimNoReleaseStoppedEndsWhenNobodyHoldsItsRole(t *testing
 }
 
 // A claim the boot found stopped by the project release that will not come back holds no row: one
-// that has failed, one that has retired, and one an operator or the daemon has suspended since
-// each leave the row to the rule for a role nobody holds (nobodyHolds), under which a kept
-// message to a failed or retired claim ends before any publish.
+// that has failed, and one another end has queued again since, which cleared the release's mark (a
+// stop, a close, the daemon's own end), each leave the row to the rule for a role nobody holds
+// (nobodyHolds), under which a kept message to a failed claim ends before any publish.
 func TestADeliveryStopsWaitingForAStoppedClaimThatWillNotComeBack(t *testing.T) {
 	t.Parallel()
 	for _, tc := range releaseDeliveries {

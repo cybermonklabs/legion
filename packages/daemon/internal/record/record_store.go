@@ -641,7 +641,9 @@ type Store interface {
 	// claims.release_stopped set (supervise.Claim.ProjectReleased), whether or not it is over, its
 	// token, issue and role. It is what the boot reads the claims the project release stopped by
 	// (workflow's booted, its start of every such claim), whatever their role and wherever their
-	// issue stands, since the release lists them nowhere else the boot reads.
+	// issue stands, since the release lists them nowhere else the boot reads. The read is through
+	// claims_release_stopped, which holds the marked claims alone; the daemon builds it while it
+	// serves (store.Store.BuildClaimIndexes), and a boot before that build ends scans claims.
 	//
 	// project is the claim project token (claim.ProjectToken), as ProjectClaims takes it. A claim
 	// on no issue — the project's own controller — is left out, since it stands in no tree and

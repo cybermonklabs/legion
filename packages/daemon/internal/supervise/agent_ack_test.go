@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A running claim that records no agent takes the start's agent as that session's once the agent has
@@ -74,7 +75,7 @@ func TestTheAgentIsRecordedOnlyOnceThePromptIsAcknowledged(t *testing.T) {
 			t.Fatalf("the task after the turn started with the send in flight = %+v, want it confirmed", p)
 		}
 		gated.release <- struct{}{}
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		if got := h.claim(); got.SessionAgent != keyAgentB {
 			t.Fatalf("after the turn-first acknowledgement the claim records agent %q, want %q", got.SessionAgent, keyAgentB)
 		}
@@ -104,7 +105,7 @@ func TestTheAgentIsRecordedOnlyOnceThePromptIsAcknowledged(t *testing.T) {
 			}
 		}
 		gated.release <- struct{}{}
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		if got := h.claim(); got.SessionAgent != keyAgentB {
 			t.Fatalf("after the acknowledgement that followed its turn the claim records agent %q, want %q", got.SessionAgent, keyAgentB)
 		}
@@ -135,7 +136,7 @@ func TestTheAgentIsRecordedOnlyOnceThePromptIsAcknowledged(t *testing.T) {
 			t.Fatalf("after the prompt result the claim records agent %q, want %q", got.SessionAgent, keyAgentB)
 		}
 		gated.release <- struct{}{}
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		if stored := h.store.load(h.token); stored.SessionAgent != keyAgentB {
 			t.Fatalf("the store holds agent %q after the prompt result, want %q", stored.SessionAgent, keyAgentB)
 		}
@@ -164,7 +165,7 @@ func TestTheAgentIsRecordedOnlyOnceThePromptIsAcknowledged(t *testing.T) {
 			t.Fatalf("after the provider-error result the claim records agent %q, want %q", got.SessionAgent, keyAgentB)
 		}
 		gated.release <- struct{}{}
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		if stored := h.store.load(h.token); stored.SessionAgent != keyAgentB {
 			t.Fatalf("the store holds agent %q after the provider-error result, want %q", stored.SessionAgent, keyAgentB)
 		}

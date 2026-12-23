@@ -33,12 +33,11 @@ import (
 // release before writes phases.last_handoff, which phase_handoff_report drops, and st.Migrate
 // applies both at the boot as a real upgrade does. The round counts' drop (no_round_count) is left
 // out too: the release before writes phases.rounds, which it drops. The tree fence installs
-// triggers on task_attestations and submitted_reviews, so boot also applies it after those
-// pending tables exist, and shared_return_reports_fence and blocker_merge_reads, whose triggers
-// call the fence's function, after the fence.
+// triggers on task_attestations and submitted_reviews, so the store also withholds the fence and
+// what it holds back with it (newOldDefaultStepsRig, namesWithheldWithTheFence), and boot applies
+// them after those pending tables exist.
 var joinMigrations = []string{"_plan_step_together.up.sql", "_join_reports.up.sql", "_task_attestations.up.sql",
-	"_submitted_reviews.up.sql", "_phase_handoff_report.up.sql", "_no_round_count.up.sql", "_tree_fence.up.sql",
-	"_shared_return_reports_fence.up.sql", "_blocker_merge_reads.up.sql"}
+	"_submitted_reviews.up.sql", "_phase_handoff_report.up.sql", "_no_round_count.up.sql"}
 
 // oldDefaultStepsRig is the walk's rig on the store the release before leaves: the two issues
 // that release left on its default steps (inFlightRig's walks, the first in testing and the second
@@ -148,13 +147,13 @@ func (r *stepRecordsRig) testerBeforeReviewer() error {
 }
 
 // newOldDefaultStepsRig is the store the release before leaves (storeBefore, every embedded
-// migration but joinMigrations),
+// migration but joinMigrations and those withheld with the fence),
 // seeded with an issue in testing and an issue in implementing, each on that release's default
 // steps (seedInFlight, seedOldDefaultSteps), with this release's two migrations still pending.
 func newOldDefaultStepsRig(t *testing.T) *oldDefaultStepsRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
-	st, dsn := storeBefore(t, joinMigrations...)
+	st, dsn := storeBefore(t, append(slices.Clone(joinMigrations), namesWithheldWithTheFence(t)...)...)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "OD" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}

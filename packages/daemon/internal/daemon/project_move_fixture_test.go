@@ -229,21 +229,27 @@ func (m *projectMove) awaitController(t *testing.T) {
 // can still reach its role after newProjectMove returns, and the role's turn then moves its claim
 // from ready to idle. A subtest's snapshot of the claims taken before that turn (dryRun's, which
 // asserts that the dry run moved no claim) would read the turn as the dry run's.
+//
+// The boot's start of the pod the rig holds back (unstarted) is in flight on purpose as well: its
+// launch waits in its wake for a launcher the pod never starts (awaitLaunchInFlight), so its wake,
+// its start and any task that start gave it are left out of what settles here.
 func (m *projectMove) awaitSettled(t *testing.T) {
 	t.Helper()
 	r := m.rig
-	turn := r.token(m.turn)
-	idleRigEventually(t, "the setup's wakes all run: none waiting, no start queued, and no delivery held but the turn's", func() bool {
-		if waiting := r.api.state().WakesWaiting; len(waiting) != 0 {
-			return false
+	turn, unstarted := r.token(m.turn), r.token(m.unstarted)
+	idleRigEventually(t, "the setup's wakes all run: none waiting, no start queued, and no delivery held but the turn's and the held-back pod's", func() bool {
+		for _, waiting := range r.api.state().WakesWaiting {
+			if waiting.Claim != unstarted {
+				return false
+			}
 		}
 		for _, issue := range m.issues() {
-			if len(r.outboxRowsOf(issue.key, record.OutboxKindSupervise)) != 0 {
+			if issue.key != m.unstarted.key && len(r.outboxRowsOf(issue.key, record.OutboxKindSupervise)) != 0 {
 				return false
 			}
 		}
 		for token, c := range r.claimsByToken() {
-			if token != turn && c.Pending != nil {
+			if token != turn && token != unstarted && c.Pending != nil {
 				return false
 			}
 		}

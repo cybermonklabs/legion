@@ -148,8 +148,7 @@ func (e *Engine) sessionStoreFault(ctx context.Context, tx pgx.Tx, fact intake.S
 // claimWriteRefused tells who must know that the store refused a claim write for good
 // (intake.ClaimWriteRefused): the architect the notice's walk reaches, unless the claim is the
 // tree root's own architect, and the controller, in a row of its own (noticeWithController, or
-// that row alone where no architect is told). The roles told are those a run of provider errors
-// tells (the daemon's providerErrorRunReached):
+// that row alone where no architect is told):
 //
 //   - a phase worker's claim tells the architect that owns the issue and the controller;
 //   - the tree root's architect's own claim tells the controller alone, since its notice would

@@ -132,8 +132,14 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 // started it again (SessionWakeTask); the outbox finishes it without acting once the claim runs
 // again (internal/daemon's sessionWakeStale). It answers whether held is such an architect of a
 // tree that runs, so the caller asks no retro's wake of it.
+//
+// A claim the project release stopped (supervise.Claim.ProjectReleased) is not woken here: the
+// daemon's next boot starts it (startReleaseStopped), and a wake queued at the message would be
+// the start that boot counts as covering the claim. The caller asks retroWake of it, which leaves
+// such a claim of a root in the workflow to the boot too.
 func (e *Engine) sessionWake(ctx context.Context, tx pgx.Tx, held supervise.Claim, fact intake.ListenerWake) (bool, error) {
-	if held.Role != claim.RoleArchitect || held.State != supervise.StateQueued || held.Session == "" || !claim.IsTreeRoot(held.Issue, held.Tree) {
+	if held.Role != claim.RoleArchitect || held.State != supervise.StateQueued || held.Session == "" || held.ProjectReleased() ||
+		!claim.IsTreeRoot(held.Issue, held.Tree) {
 		return false, nil
 	}
 	root, err := e.store.Issue(ctx, tx, held.Issue)

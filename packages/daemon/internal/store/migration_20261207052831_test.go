@@ -40,13 +40,28 @@ const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's 
 // either; 20261221115720_experiment_owner_plan_selections, whose backfill reads the generation and
 // plan version the step runs add; the tree fence, which protects sign-offs and selections;
 // 20261222161205_shared_return_reports_fence and 20261222161319_blocker_merge_reads, whose triggers
-// call the fence's function. A test of main's order migrates every other embedded migration first,
-// then applies these.
+// call the fence's function. The claim words' migrations, idleReleaseRemovedVersion and every one
+// above it, were never on main either (notOnMain), and they drop tables the fence names, so the
+// upgrade applies them after it. A test of main's order migrates every other embedded migration
+// first, then applies these.
 var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, ownerPlanSelectionVersion, treeFenceVersion, sharedReturnReportsFenceVersion, blockerMergeReadsVersion}
 
-// notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
+// notOnMain says whether migration is one a database main migrated never ran: one of
+// notOnMainVersions, or a claim words' migration (idleReleaseRemovedVersion and above).
 func notOnMain(migration migrations.Migration) bool {
-	return slices.Contains(notOnMainVersions, migration.Version)
+	return slices.Contains(notOnMainVersions, migration.Version) || migration.Version >= idleReleaseRemovedVersion
+}
+
+// notOnMainCount is how many migrations of all a database main migrated never ran (notOnMain): the
+// number the upgrade of such a database applies.
+func notOnMainCount(all []migrations.Migration) int {
+	count := 0
+	for _, migration := range all {
+		if notOnMain(migration) {
+			count++
+		}
+	}
+	return count
 }
 
 // stepRunsKey is the columns of the primary key of step_starts, in order.
@@ -435,7 +450,7 @@ func runPullRequests(t *testing.T, store *Store, issues ...string) []string {
 // task's branch, as the record chooses it (record's ownOnBranch over pickOwnRow), in the order a
 // fresh database applies it, by its stamp before the step commits, and in the order main's database
 // does, every migration main ran recorded first and then this one with the migrations above it that
-// main never ran either (notOnMainVersions). Of the pull requests of
+// main never ran either (notOnMain). Of the pull requests of
 // stepRunsPullRequestsBefore, every run of the acme/widgets issue names acme/widgets#44, the lowest of its
 // repository's open rows onto the default branch, never the linked acme/gadgets#3 of another
 // repository on the same branch name, the closed #39 or #40 onto a base of its own; every run of
@@ -473,9 +488,9 @@ func TestTheStepRunMigrationNamesEachRunsTaskOwnPullRequest(t *testing.T) {
 		{"main's database, every migration main ran recorded", func(t *testing.T, store *Store) int {
 			mains := slices.DeleteFunc(slices.Clone(all), notOnMain)
 			if _, err := store.migrate(ctx, mains); err != nil {
-				t.Fatalf("migrate as main did, every migration but %v: %v", notOnMainVersions, err)
+				t.Fatalf("migrate as main did, every migration but %v and the claim words': %v", notOnMainVersions, err)
 			}
-			return len(notOnMainVersions)
+			return notOnMainCount(all)
 		}},
 	} {
 		t.Run(order.name, func(t *testing.T) {

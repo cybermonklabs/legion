@@ -568,6 +568,10 @@ func TestProjectReleaseHoldsADeliveryAndANoticeUntilTheNextBoot(t *testing.T) {
 			Tree: "LEGION-208", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}
 		putOutboxIssue(t, pool, records, root)
 		sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+		// The runtime provisions each claim's workspace in its own pod (InPod), as the Sandbox
+		// runtime a project release releases does: the start of a queued claim that kept its
+		// session then provisions nothing on the daemon's host (the outbox's provisionWorkspace).
+		rt.InPod = true
 		token := mustClaimToken(t, root.Key, claim.RoleTester)
 		machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: root.Key, Role: claim.RoleTester,
 			Generation: 1, State: supervise.StateQueued, Session: "ses_tester", SessionFile: "/sessions/tester.jsonl"}, "")

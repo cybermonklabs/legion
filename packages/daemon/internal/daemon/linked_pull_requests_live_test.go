@@ -18,8 +18,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // The whole-daemon tests of the pull requests an issue links in Dispatch (dispatch://INFRA-5910
@@ -48,14 +50,14 @@ const (
 // release's stepRunsMigration, legacyReviewerRunsMigration, generationBoundsMigration,
 // signOffTimeMigration, noRoundCountMigration and ownerPlanSelectionMigration. Main holds none of
 // them: the step runs depend on the rekey; the generation bounds, sign-off time, round-count
-// cleanup and owner-plan backfill depend on the step runs. Skip the tree fence too: it protects
-// tables those migrations create; and sharedReturnReportsFenceMigration and
-// blockerMergeReadsMigration, whose triggers call the fence's function. The daemon's boot applies
-// the missing migrations in version order.
+// cleanup and owner-plan backfill depend on the step runs. Skip the tree fence too, with what it
+// holds back (withheldWithTheFence): it protects tables those migrations create, and the claim
+// words' migrations drop tables it names. The daemon's boot applies the missing migrations in
+// version order. So the store holds main's columns of a claim, and a seed writes a claim in them
+// (seedArchitectAsMain), not through this release's writers.
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
 // not the order main merged them in, and main holds migrations numbered above the rekey that a
-// store of main's records and this release's writers need (20261205154717's claims.starting_since,
-// which AdmitClaim writes, among them).
+// store of main's records needs (20261205154717's claims.starting_since among them).
 func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -65,10 +67,13 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	}
 	widened := false
 	for _, migration := range all {
+		if withheldWithTheFence(migration.Version) {
+			continue
+		}
 		switch migration.Version {
 		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
 			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
-			ownerPlanSelectionMigration, treeFenceMigration, sharedReturnReportsFenceMigration, blockerMergeReadsMigration:
+			ownerPlanSelectionMigration:
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -136,6 +141,30 @@ func (r *stepRecordsRig) seedAsMain(at phase.Phase, status, rank string, seq int
 	}
 }
 
+// seedArchitectAsMain records, as seedArchitect does, the issue's lifecycle under the workflow and
+// its architect's claim a launch a previous daemon began and never recorded, which the boot
+// relaunches; but it writes the claim with plain SQL in main's columns, as main's AdmitClaim wrote
+// such a launch: the store of migrateBeforePullRequestRekey lacks the columns this release's
+// writers name (claims.end_kept_task and claims.release_stopped among them), which the boot's
+// migrations add.
+func (r *stepRecordsRig) seedArchitectAsMain() {
+	t := r.t
+	t.Helper()
+	ctx := context.Background()
+	life, err := r.st.OpenTreeLifecycle(ctx, r.project, r.key, treelifecycle.AuthorityWorkflow)
+	if err != nil {
+		t.Fatalf("open the lifecycle of %s: %v", r.key, err)
+	}
+	architect := r.token(claim.RoleArchitect)
+	if _, err := r.st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		launch_failures, prompt_failures, prompt_retires, uncertain_streak, boot_token_hash, tree_epoch, starting_since)
+		values ($1, $2, $3, $3, 'architect', 1, '', '', 'launching', 0, 0, 0, 0, $4, $5, now())`,
+		string(architect), r.project, r.key, supervise.HashBootToken("interrupted-"+randomSuffix(t)), life.Epoch); err != nil {
+		t.Fatalf("record the architect's unfinished launch on %s as main's daemon did: %v", r.key, err)
+	}
+	writePrompt(t, r.cfg, architect)
+}
+
 // implementerRow is the claim, the handoff commit and the entry of the issue's implementer's
 // phases row.
 func (r *stepRecordsRig) implementerRow() string {
@@ -187,7 +216,7 @@ func TestARunningIssueKeepsItsPhaseWhenALinkedPullRequestJoinsTheSet(t *testing.
 			stand := stands[len(before)]
 			linked := r.linkInDispatch(r.linkedNumber(), nil)
 			r.seedAsMain(stand.at, stand.status, created.Rank, linked.LastSeq, spec)
-			r.seedArchitect()
+			r.seedArchitectAsMain()
 			before[r.key] = r.implementerRow()
 			return true
 		})

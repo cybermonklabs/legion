@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The registration deadline relaunches the claim, so it suspends the unregistered process and never
@@ -46,7 +47,7 @@ func TestAStopOfARootsArchitectReleasesItAsAWorkersStopDoes(t *testing.T) {
 
 			h.must(RequestStop{Claim: rootToken, By: by})
 
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			if got := len(h.calls("Release")); got != releases+1 {
 				t.Fatalf("the root after a stop by the %s was released %d times, want once", by, got-releases)
 			}

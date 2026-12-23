@@ -37,6 +37,17 @@ type claimIndex struct {
 // those writes stay HOT (TestNoIndexOfClaimsReadsAColumnATurnStepOrSuspensionWrites). A database
 // that built it before 20261222232929_claims_over reads `NOT retired`, which that migration's
 // rename of the column makes `NOT over`, so the build keeps it.
+//
+// claims_release_stopped holds the claims a project release stopped (claims.release_stopped,
+// 20261222232931_claims_release_stopped), which record.Postgres.ProjectReleasedClaims reads at the
+// boot, where claims_project would read every claim the project ever held, over ones included,
+// since that read takes over claims too. The mark stands only from the release's stop to the
+// claim's next launch or end, so the index holds a release's claims and no more. It reads
+// release_stopped, which no write of a turn or a step changes, so those writes stay HOT
+// (TestNoIndexOfClaimsReadsAColumnATurnStepOrSuspensionWrites), and keeps one entry for each row
+// version, as claims_architect does. Until its build ends, which the first boot after the upgrade
+// does not wait for, that read scans claims. The way back of 20261222232931 drops the column, and
+// with it the index.
 var claimIndexes = []claimIndex{{
 	name:      "claims_architect",
 	build:     `create index concurrently if not exists claims_architect on claims (tree) with (deduplicate_items = off) where role = 'architect' and not over`,
@@ -44,6 +55,14 @@ var claimIndexes = []claimIndex{{
 	method:    "btree",
 	key:       "tree",
 	predicate: "((role = 'architect'::text) AND (NOT over))",
+	options:   "deduplicate_items=off",
+}, {
+	name:      "claims_release_stopped",
+	build:     `create index concurrently if not exists claims_release_stopped on claims (project) with (deduplicate_items = off) where release_stopped`,
+	drop:      `drop index concurrently if exists claims_release_stopped`,
+	method:    "btree",
+	key:       "project",
+	predicate: "release_stopped",
 	options:   "deduplicate_items=off",
 }}
 
@@ -108,8 +127,8 @@ const claimIndexRead = `select pg_describe_object('pg_class'::regclass, c.oid, 0
 // ends, and the build leaves its index INVALID, which the next call drops and builds again.
 //
 // The way back from a release that builds an index here is `drop index concurrently if exists`
-// of its name, claims_architect's today: an older release builds nothing and keeps any INVALID
-// leftover a stopped build left.
+// of its name, claims_architect's and claims_release_stopped's today: an older release builds
+// nothing and keeps any INVALID leftover a stopped build left.
 func (s *Store) BuildClaimIndexes(ctx context.Context) error {
 	config := s.pool.Config().ConnConfig.Copy()
 	config.Tracer = nil

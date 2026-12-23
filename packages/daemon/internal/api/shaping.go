@@ -2791,11 +2791,11 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 }
 
 // placedByPod is whether the answer id, written as body, places a caller that states no contract
-// by the claims of its pod: true for the release records, for a refusal whose body is a
-// PauseFailure or a PlanRefusal, for a registration, a role's or the controller's, that carries
-// `replaces`, for the controller's registration that carries `watchedWorkflows` or
-// `repositorySkills`, and for an agent action's answer that carries `phaseNotRestarted` or
-// `claim`, and false for every other answer. Those answers' shapes moved at pauseContract, at
+// by the claims of its pod: true for the owed answer, for a refusal whose body is a PauseFailure
+// or a PlanRefusal, for a registration, a role's or the controller's, that carries `replaces`,
+// for the controller's registration that carries `watchedWorkflows` or `repositorySkills`, and
+// for an agent action's answer that carries `phaseNotRestarted` or `claim`, and false for every
+// other answer. Those answers' shapes moved at the step-run waits entry, at pauseContract, at
 // OwnerPlanContract, at the replaces, claim start, claim-identities, watched-workflows and
 // repository-role entries, and their writers answer from no snapshot of their own, so writeAnswer
 // reads the claims for them (placingClaims). A registration
