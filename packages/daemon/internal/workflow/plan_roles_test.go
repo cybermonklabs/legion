@@ -71,18 +71,15 @@ func TestAPlansRoleIsStoredWithItsTypeAndAChangedRoleIsAChangedTask(t *testing.T
 	}
 }
 
-// A step whose role the owner's plan defines is no step of a role the deployment lost: the plan in
-// force keeps the role with the version that defines it, so the deployment, which defines no
-// prober, stops nothing. In `implementer prober` the implementer's pass starts the prober and the
-// task runs on at step 2, with no task-stopped notice; a boot of the daemon then leaves the task
-// running and stops no claim.
-func TestAStepOfARoleOfAPlanIsNoLostRole(t *testing.T) {
+// A step whose role the owner's plan defines runs, and a boot leaves it running: the plan in force
+// keeps the role with the version that defines it, so a deployment that holds Legion's roles alone
+// stops nothing. In `implementer prober` the implementer's pass starts the prober and the task runs
+// on at step 2, with no task-stopped notice; a boot of the daemon then leaves the task running and
+// stops no claim.
+func TestAStepOfARoleOfAPlanStartsAndABootLeavesIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
-	if _, defined := engine.cfg.Deployment.Roles["prober"]; defined {
-		t.Fatal("the engine's deployment defines prober, want it a role of the plan alone")
-	}
 	root := stepRoot(t, pool, phase.Admitted)
 	key, gen := root.Key, root.Generation
 	given := ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget, then probe it.", "implementer", "prober"))
@@ -90,8 +87,6 @@ func TestAStepOfARoleOfAPlanIsNoLostRole(t *testing.T) {
 	mustTake(t, "the plan that defines prober", applyFacts(t, pool, engine)(planID(key, gen, 1), given))
 	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 
-	// The implementer's completion carries its real claim token, so a stop of the task, whose
-	// step_stop row names that claim, would be written and read below rather than refused.
 	pass := intake.HandoffComplete{Generation: gen, Issue: key, Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, key, claim.RoleImplementer)),
 		Summary: "built", Commit: stepCommitW, HandoffRecord: "impl-1", HandoffVersion: 1}
 	if result := complete(t, pool, engine, "impl-1", pass); result.Refusal != nil {

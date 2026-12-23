@@ -13,13 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// basePushPhases is the phase each issue seedBasePushTree records is in, which a push to a base
-// leaves exactly as it is.
 var basePushPhases = map[string]phase.Phase{
 	"LEGION-208": phase.Reviewing, "LEGION-209": phase.Testing, "LEGION-210": phase.Testing, "LEGION-211": phase.Testing,
 }
 
-// basesMoved is the commit each recorded pull request's base was last pushed to, by issue.
 func basesMoved(t *testing.T, pool *pgxpool.Pool) map[string]string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select issue, base_moved from pull_requests order by issue")
@@ -41,8 +38,6 @@ func basesMoved(t *testing.T, pool *pgxpool.Pool) map[string]string {
 	return moved
 }
 
-// assertBasesMoved fails unless each recorded pull request's base was last pushed to the commit
-// want names it, by issue.
 func assertBasesMoved(t *testing.T, pool *pgxpool.Pool, want map[string]string) {
 	t.Helper()
 	got := basesMoved(t, pool)
@@ -56,8 +51,6 @@ func assertBasesMoved(t *testing.T, pool *pgxpool.Pool, want map[string]string) 
 	}
 }
 
-// assertPhasesLeftAsThey fails unless every issue of the tree is still in the phase it was seeded
-// in: a base that moved decides nothing of a phase.
 func assertPhasesLeftAsThey(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	for issue, want := range basePushPhases {
@@ -72,9 +65,6 @@ func assertPhasesLeftAsThey(t *testing.T, pool *pgxpool.Pool) {
 	assertOutboxKinds(t, pool, []string{})
 }
 
-// seedBasePushTree records a root and three children, each with a pull request: two open on main,
-// one open on a release branch and one closed on main, so a push to main has exactly two open pull
-// requests to reach and two rows it must leave alone.
 func seedBasePushTree(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	root := "LEGION-208"

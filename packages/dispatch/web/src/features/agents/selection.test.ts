@@ -19,7 +19,6 @@ function agent(sessionID: string): Agent {
   };
 }
 
-// Two sessions the filter matches and one it hides; "gone" is selected but no longer listed.
 const matching = [agent("planner"), agent("reviewer")];
 const listed = [...matching, agent("tester")];
 
@@ -31,7 +30,6 @@ test("the header state reads none, some or all of the matching agents, never the
   const state = (selected: string[]) =>
     matchingSelection(listed, matching, new Set(selected), true).state;
   expect(state([])).toBe("none");
-  // A selection the filter hides, or one gone from the list, cannot make the header mixed.
   expect(state(["tester", "gone"])).toBe("none");
   expect(state(["planner", "tester"])).toBe("some");
   expect(state(["planner", "reviewer"])).toBe("all");
@@ -39,38 +37,29 @@ test("the header state reads none, some or all of the matching agents, never the
 });
 
 test("the header count scopes the selected count to the matching rows and names every other selected session by why it is not matching", () => {
-  // Nothing selected anywhere.
   expect(summary([])).toBe("2 matching");
-  // Some or all of the matching rows, and nothing else.
   expect(summary(["planner"])).toBe("1 of 2 matching selected");
   expect(summary(["planner", "reviewer"])).toBe("2 of 2 matching selected");
-  // Matching rows selected, plus a selected row the filter hides.
   expect(summary(["planner", "tester"])).toBe(
     "1 of 2 matching selected · 1 more selected outside the filter"
   );
-  // A selection wholly outside the filter never reads like an empty one.
   expect(summary(["tester"])).toBe("2 matching · 1 selected outside the filter");
-  // No filter set: every listed row matches, and a selected session that left the registry is
-  // no longer listed, not outside a filter.
   expect(summary(["planner", "reviewer", "gone"], matching)).toBe(
     "2 of 2 matching selected · 1 more selected, no longer listed"
   );
   expect(summary(["gone"], matching)).toBe("2 matching · 1 selected, no longer listed");
-  // Both kinds at once name both.
   expect(summary(["planner", "tester", "gone"])).toBe(
     "1 of 2 matching selected · 1 more selected outside the filter · 1 more selected, no longer listed"
   );
 });
 
 test("a selected session missing from a current list is no longer listed, and one missing from a list that is not current is of unknown state", () => {
-  // The same selection over the same rows; only whether the list is current differs.
   expect(summary(["planner", "gone"])).toBe(
     "1 of 2 matching selected · 1 more selected, no longer listed"
   );
   const unknown = summary(["planner", "gone"], listed, false);
   expect(unknown).toBe("1 of 2 matching selected · 1 more selected, state unknown");
   expect(unknown).not.toContain("no longer listed");
-  // `more` follows the rule the other parts use, and a row the filter hides still reads apart.
   expect(summary(["gone"], listed, false)).toBe("2 matching · 1 selected, state unknown");
   expect(summary(["planner", "tester", "gone"], listed, false)).toBe(
     "1 of 2 matching selected · 1 more selected outside the filter · 1 more selected, state unknown"

@@ -16,7 +16,7 @@ import (
 )
 
 // The issue stands at step, on a plan whose tasks a, `implementer checker`, and b, `implementer
-// critic`, each run at their step 2, a step of a role the deployment defines, whose agents are
+// critic`, each run at their step 2, a step of a role the issue's plan defines, whose agents are
 // named checker and critic, and whose task c, `implementer`, needs both and so merges. b's pull
 // request #45 holds the implementer's ask of the merge forward of its head, made at step and not
 // landed, and a has no pull request. The owed route reads each claim's position on the copy of the
@@ -27,6 +27,7 @@ import (
 // The fault it catches is a position read for another task: the critic's stored run names b,
 // so only b's pull request may hold that claim's completion.
 func TestTheOwedAnswerOfOneTaskAtStepReadsTheHoldOfThatTasksPullRequestAlone(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	ctx, records := context.Background(), record.NewStore()
 	st := testStore(t)
@@ -81,8 +82,6 @@ func TestTheOwedAnswerOfOneTaskAtStepReadsTheHoldOfThatTasksPullRequestAlone(t *
 			MergeForward: &record.MergeForward{Head: "head-b", Base: "main", Phase: phase.Step, Role: claim.RoleImplementer, Why: record.ConflictCheckNotGreen}}); err != nil {
 			return err
 		}
-		// The issue stands at step over its plan rows (recordtest.SeedAt): a write of the issue alone
-		// (recordtest.WriteIssue) moves no copy of where it stands, so it would read at admitted, with no running step.
 		_, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
 			Project: testProject, Title: key, Generation: 1, Status: "in_progress"}, phase.Step)
 		return err
@@ -90,8 +89,6 @@ func TestTheOwedAnswerOfOneTaskAtStepReadsTheHoldOfThatTasksPullRequestAlone(t *
 		t.Fatalf("seed the plan and b's pull request of %s: %v", key, err)
 	}
 	s := &server{pool: st.Pool(), records: records, project: testProject}
-	// owedOf is the claim of the agent named for role, serving run 1, and the owed route's position
-	// of that claim.
 	owedOf := func(role claim.Role) (supervise.Claim, completionPosition) {
 		t.Helper()
 		token, err := claim.AgentToken(testProject, key, claim.Agent(role))

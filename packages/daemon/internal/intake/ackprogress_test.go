@@ -179,7 +179,8 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *
 	// Watched before the daemon opens, so no signal of the held fact's can be made before the
 	// subscription that counts it exists.
 	progress := watchProgressSignals(t, js)
-	spec := consumerSpec(&lockedBuffer{})
+	logs := &lockedBuffer{}
+	spec := consumerSpec(logs)
 	// The fake Dispatch the backlog's events are read back from.
 	feed := newDispatchFeed()
 	spec.ReadDispatchEvent = feed.read
@@ -282,6 +283,31 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *
 	if signals := progress(from.Add(spec.AckWait), until); signals < 1 {
 		t.Errorf("the daemon made no progress signal for the held fact between %s after it was held and its release %s later, want at least one: nothing reported it in progress past its acknowledgement window",
 			spec.AckWait, until.Sub(from))
+	}
+
+	const heldFactLine = "an intake fact outlived its acknowledgement window and was held in progress while it ran"
+	written := logs.String()
+	// The keeper holds the first event publishHeldBacklog sends. Other events can also
+	// take longer than the window on a loaded machine.
+	const heldEvent = "dispatch-1"
+	var heldLine string
+	count := 0
+	for line := range strings.SplitSeq(written, "\n") {
+		if strings.Contains(line, heldFactLine) && logValue(line, "event_id") == heldEvent {
+			count++
+			heldLine = line
+		}
+	}
+	if count != 1 {
+		t.Fatalf("the consumer logged %d long handlings of %s, want one:\n%s", count, heldEvent, written)
+	}
+	for key, want := range map[string]string{"consumer": dispatchConsumerName(spec.Project), "delivered": "1"} {
+		if got := logValue(heldLine, key); got != want {
+			t.Errorf("the held fact's %s = %q, want %q: %s", key, got, want, heldLine)
+		}
+	}
+	if logValue(heldLine, "took") == "" {
+		t.Errorf("the held fact's line names no took: %s", heldLine)
 	}
 
 	mu.Lock()
@@ -765,91 +791,6 @@ func TestTheProgressSignalsHandlerIsCutAtItsLimit(t *testing.T) {
 	for _, attribute := range []string{"consumer=", "event_id=", "fact=intake.DispatchIssue", "limit=" + spec.HandlerLimit.String()} {
 		if !strings.Contains(line, attribute) {
 			t.Errorf("the cut handler's line carries no %s, which is what names the cut: %s", attribute, line)
-		}
-	}
-}
-
-// heldFactLine is the line consumeMessage writes for a fact whose handling outlived the
-// acknowledgement window, which the row below is here for.
-const heldFactLine = "an intake fact outlived its acknowledgement window and was held in progress while it ran"
-
-// This line is the only thing in the daemon that reports how long a fact took: nothing else times
-// one, and the consumer-lag warning beside it (lagWatch) speaks five minutes late and names no
-// duration. The issue's after-merge check reads the line in production
-// (dispatch://INFRA-1530), so a change that dropped it, or that left its attributes behind, would
-// go unnoticed until that deploy; hence a row of its own, under the name the check selects.
-//
-// Its count is of log lines rather than of deliveries, and what makes it sound at consumerSpec's
-// 200 ms window, which this row keeps, is the delivery mechanism (ConsumerSpec.HandlerLimit's
-// comment in consume.go). It rests as well on heldOnce.hold returning at once for every delivery
-// after the first, so a redelivered copy is handled in milliseconds and outlives no window of
-// its own.
-//
-//nolint:paralleltest // its one line holds only while the keeper ticks inside consumerSpec's 200 ms window and a redelivered copy is handled within it: a margin the load of tests beside it can eat.
-func TestAFactHeldPastItsAcknowledgementWindowSaysSoOnceWithHowLongItTook(t *testing.T) {
-	pool := migratedPool(t)
-	js, stream := testJetStream(t)
-	logs := &lockedBuffer{}
-	spec := consumerSpec(logs)
-	feed := newDispatchFeed()
-	spec.ReadDispatchEvent = feed.read
-	// Far above the hold below, so the limit cuts nothing: a cut handler is the warn line beside
-	// this one, and that is the row above's claim.
-	spec.HandlerLimit = time.Minute
-	consumers, err := OpenConsumers(testwait.Context(t), js, testpg.ForProject(pool), spec)
-	if err != nil {
-		t.Fatalf("OpenConsumers: %v", err)
-	}
-	// One fact, so the one line the row counts is the one fact's.
-	publishIssueEvent(t, js, feed, "CAPTURE-340", 1)
-
-	held := newHeldOnce()
-	defer runConsumers(t, consumers, handlerFunc(func(ctx context.Context, _ pgx.Tx, _ Fact) (Result, error) {
-		held.hold(ctx)
-		return Result{}, nil
-	}))()
-	// Three windows of this row's own 200 ms, as each row above holds three of its own two
-	// seconds, so the handling outlasts the window by a margin no scheduling delay closes.
-	// releaseAfter returns once the fact is held, so the delivery has happened by the time the
-	// waits below start.
-	held.releaseAfter(t, 3*spec.AckWait)
-
-	// consumeMessage writes the line between the handler's end and the one acknowledgement, so a
-	// consumer with nothing left to acknowledge has written it. Waiting on the line itself would
-	// turn a dropped line into a timeout instead of the failure below.
-	assertNoAckPending(t, stream, dispatchConsumerName(spec.Project))
-
-	written := logs.String()
-	line := logLine(written, heldFactLine)
-	if line == "" {
-		t.Fatalf("no line says a fact outlived its acknowledgement window, and one was held for %s of a %s window, in:\n%s",
-			3*spec.AckWait, spec.AckWait, written)
-	}
-	if said := strings.Count(written, heldFactLine); said != 1 {
-		t.Errorf("%d lines say a fact outlived its acknowledgement window, want one for the one fact: the line is the fact's, not the progress keeper's tick's, in:\n%s", said, written)
-	}
-	// The consumer the held fact was delivered by, by value: the fact this row publishes is an
-	// issue event, which the Dispatch durable alone carries (its filter, consume.go), and the
-	// check reads the line per consumer. A line carrying consumer="" is the metadata read above
-	// the line failing (consume.go), and names no durable at all.
-	if said := logValue(line, "consumer"); said != dispatchConsumerName(spec.Project) {
-		t.Errorf("the held fact's line says consumer=%s, want %s, the Dispatch durable that carried the held fact: %s", said, dispatchConsumerName(spec.Project), line)
-	}
-	// One delivery, by value: this count is the delivery that wrote the line, and the line is
-	// written by the handling that outlived the window, which is the held message's first
-	// delivery. A redelivery would be a delivery of its own, which heldOnce releases at once, so
-	// its handling outlives no window and writes no line of its own to be read here. That is
-	// what makes the count of lines above sound at this row's 200 ms window, and this value
-	// rests on the same reading. A delivered=0 is the metadata read of consume.go failing, and
-	// reads as a held fact nothing ever delivered.
-	if said := logValue(line, "delivered"); said != "1" {
-		t.Errorf("the held fact's line says delivered=%s, want 1, the held copy's own first delivery: %s", said, line)
-	}
-	// How long it took is a measurement, and the event id is the fixture's, so the row asks that
-	// each is reported and not what it reads.
-	for _, attribute := range []string{"event_id=", "took="} {
-		if !strings.Contains(line, attribute) {
-			t.Errorf("the held fact's line carries no %s, which is what an operator reads it for: %s", attribute, line)
 		}
 	}
 }

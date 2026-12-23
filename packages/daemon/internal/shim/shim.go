@@ -24,6 +24,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -31,6 +32,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -39,6 +41,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redial"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/subreaper"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const (
@@ -185,8 +188,6 @@ type Config struct {
 	// whether or not this is set, so the reaper never takes the exit of Oh My Pi, of the secrets
 	// keygen or renewer, of a command the daemon asked for, of the git and jj that make a task's
 	// working copy, or of the warm-up's codegraph.
-	// TestEveryChildTheShimWaitsForStartsThroughItsGuard reads every start the shim's process
-	// reaches.
 	ReapOrphans bool
 	// LeakCheckDir is where the pod's launcher installed the shared public leak check, which
 	// spawnOnce reads (leakguard.Installed) before the wrapped process is started; empty is
@@ -646,11 +647,12 @@ func (s *shim) spawnOnce() bool {
 		s.finish(1, errors.New("session evidence startup was cancelled before spawning the agent"))
 		return false
 	}
-	cmd := exec.Command(s.cfg.Argv[0], s.cfg.Argv[1:]...)
+	argv, session := agentSession(s.cfg.Argv, s.cfg.Env)
+	cmd := exec.Command(argv[0], argv[1:]...)
 	// The agent's exec alone loads the preload a microVM pod's launcher names in the shim's own
 	// environment, which makes the agent not dumpable (shimwire.PreloadedAgentEnv); the shim's other
 	// children start from s.cfg.Env, whose BUN_OPTIONS no preload is added to.
-	cmd.Env = shimwire.PreloadedAgentEnv(s.cfg.Env, s.cfg.ProviderEnv, os.Getpid())
+	cmd.Env = agentSessionEnv(shimwire.PreloadedAgentEnv(s.cfg.Env, s.cfg.ProviderEnv, os.Getpid()), session)
 	cmd.Env = shimwire.WithoutEnv(cmd.Env, shimwire.WarmCodegraphEnv)
 	if s.cfg.WarmCodegraph != nil {
 		cmd.Env = append(cmd.Env, shimwire.WarmCodegraphEnv+"=1")
@@ -686,6 +688,68 @@ func (s *shim) spawnOnce() bool {
 	go s.pump(stdout, pumped)
 	go s.reap(cmd, stdout, pumped)
 	return true
+}
+
+// sessionIDVariable names the session the agent runs as, which jj's vws working copy and
+// pi-legion's hook send on each call to the pod's vwsd (lattice.vws.v1's Request.session_id).
+const sessionIDVariable = "LEGION_SESSION_ID"
+
+// agentSession is the command the shim starts the agent with, and the session id it starts Oh My
+// Pi with (sessionOf). Where argv names no session and env's LEGION_WORKSPACE is a virtual-mode
+// pod's (under workspace.VirtualRoot), the shim chooses one and adds `--session-id <id>`, so every
+// session of that pod has an id its calls to vwsd name: a virtual-mode pod's image takes the flag,
+// which `legion probe-image --virtual-workspace` holds it to. Anywhere else argv is kept as it
+// is: the daemon's image probe holds an image to the flag only under an exchange audience, so an
+// Oh My Pi there may refuse it, and nothing outside a virtual-mode pod reads the id.
+func agentSession(argv, env []string) ([]string, string) {
+	if id := sessionOf(argv); id != "" {
+		return argv, id
+	}
+	if rel, err := filepath.Rel(workspace.VirtualRoot, shimwire.EnvValue(env, "LEGION_WORKSPACE")); err != nil || !filepath.IsLocal(rel) {
+		return argv, ""
+	}
+	id := claudelaunch.NewSessionID()
+	return append(slices.Clip(argv), "--session-id", id), id
+}
+
+// agentSessionEnv is env, the agent's environment, with sessionIDVariable set to session, and with
+// no value of it at all where session is "": a value from the shim's environment or a provider's
+// file names no session of this agent's.
+func agentSessionEnv(env []string, session string) []string {
+	env = shimwire.WithoutEnv(env, sessionIDVariable)
+	if session != "" {
+		env = append(env, sessionIDVariable+"="+session)
+	}
+	return env
+}
+
+// sessionOf is the session id argv starts Oh My Pi with (internal/runtime/sandbox's agentArgv):
+// the value of --session-id or --resume, either written as one argument with = or as two. A
+// --resume value that is a session file, which the launcher puts in place of an id it looked up
+// (internal/launcher's resumeArgv) and which a resume of a recorded file names, gives the id its
+// name holds: Oh My Pi names each file `<timestamp>_<id>.jsonl`, and its ids hold no `_`; Claude
+// Code names its transcript `<id>.jsonl`. A fresh launch that names no session is "".
+func sessionOf(argv []string) string {
+	for i, arg := range argv {
+		for _, flag := range []string{"--session-id", "--resume"} {
+			value, joined := strings.CutPrefix(arg, flag+"=")
+			switch {
+			case joined:
+			case arg == flag && i+1 < len(argv):
+				value = argv[i+1]
+			default:
+				continue
+			}
+			if stem, file := strings.CutSuffix(filepath.Base(value), ".jsonl"); file {
+				if _, id, timestamped := strings.Cut(stem, "_"); timestamped {
+					stem = id
+				}
+				value = stem
+			}
+			return value
+		}
+	}
+	return ""
 }
 
 // pump carries OMP's stdout to the daemon, frame by frame and unchanged, after the dedupe has

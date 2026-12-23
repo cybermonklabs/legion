@@ -14,17 +14,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 )
 
-// trailerCommit runs `git <args…>` in dir with env and stdin through `legion git --real <git>`,
-// the pod's form, and answers its exit status and stderr.
 func trailerCommit(t *testing.T, legion, git, dir string, env []string, stdin string, args ...string) (int, string) {
 	t.Helper()
 	code, _, stderr := trailerRun(t, dir, env, stdin, legion, append([]string{"git", "--real", git, "--"}, args...)...)
 	return code, stderr
 }
 
-// assertTrailersAdded fails unless wrapped is alone with each of lines added once: each line is in
-// wrapped once more than in alone, and wrapped without the last copy of each, and both without the
-// blank lines at their ends, is alone. With no lines, wrapped must be alone.
 func assertTrailersAdded(t *testing.T, alone, wrapped string, lines []string) {
 	t.Helper()
 	if len(lines) == 0 {
@@ -85,7 +80,6 @@ func TestGitWrapperTrailerAgreesWithGitOnEveryMessageForm(t *testing.T) {
 			}
 		}
 	}
-	// noWriter is a FIFO that nothing writes: a read of it waits for ever.
 	noWriter := func(name string) func(t *testing.T, dir string) {
 		return func(t *testing.T, dir string) {
 			t.Helper()
@@ -95,22 +89,15 @@ func TestGitWrapperTrailerAgreesWithGitOnEveryMessageForm(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name string
-		// setup runs in the repository with git alone before the commit. {files} in a word is a
-		// directory of the case's own, outside the repository, and files writes into it.
-		setup [][]string
-		files func(t *testing.T, dir string)
-		// args is the command after the setup, `git` left out. stdin is its standard input: a
-		// pipe, or a regular file that holds it when stdinFile is true.
+		name      string
+		setup     [][]string
+		files     func(t *testing.T, dir string)
 		args      []string
 		stdin     string
 		stdinFile bool
-		// fifo, when it is not empty, runs the command under bash with ` <(printf %s <fifo>)`
-		// after args.
-		fifo string
-		// commits is whether git alone commits, and lines what the wrapper adds then.
-		commits bool
-		lines   []string
+		fifo      string
+		commits   bool
+		lines     []string
 	}{
 		{name: "step 2: --amend", setup: base, args: []string{"commit", "--amend", "--allow-empty"}, commits: true, lines: pair},
 		{name: "step 4: a new file and -m base", setup: [][]string{{"sh", "-c", "echo one > f"}, {"add", "f"}},
@@ -205,10 +192,6 @@ func TestGitWrapperTrailerAgreesWithGitOnEveryMessageForm(t *testing.T) {
 			for i, arg := range tc.args {
 				args[i] = strings.ReplaceAll(arg, "{files}", dir)
 			}
-			// outcome runs the case once and says whether it made a commit. Exit status 0 alone does
-			// not say so: `git commit -h` exits 129 on git 2.47.3 and 0 on git 2.56.1 (this file's
-			// `-h` case, on CI's runner), and makes no commit on either. A case made a commit when it
-			// exited 0 and the repository has a HEAD.
 			outcome := func(wrapper bool) (code int, committed bool, text string) {
 				repo := trailerRepo(t, git)
 				for _, step := range tc.setup {
@@ -294,10 +277,6 @@ func TestGitWrapperTrailerHandsGitTheMessageFromItsStart(t *testing.T) {
 		Device, Inode uint64
 		Read          string
 	}
-	// commit runs `legion git --real <stand-in> -- commit <args…> <file>` under bash, with stdin
-	// and the session's variables, in a new repository whose HEAD is a commit `base`, and answers
-	// what the stand-in printed. The wrapper adds the lines only after it read the text, so a run
-	// with no line added fails.
 	commit := func(t *testing.T, stdin io.Reader, file string, args ...string) report {
 		t.Helper()
 		repo := trailerRepo(t, git)
@@ -432,7 +411,7 @@ func TestGitWrapperTrailerTakesTheSessionDispatchActsAs(t *testing.T) {
 	}{
 		{"LEGION_ROLE unset", []string{"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=dispatch-id"}, []string{"Omp-Session: dispatch-id"}},
 		{"LEGION_ROLE=Bogus, outside the role grammar", []string{"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=dispatch-id", "LEGION_ROLE=Bogus"}, []string{"Omp-Session: dispatch-id"}},
-		{"LEGION_ROLE=checker, a role a deployment defines", []string{"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=dispatch-id", "LEGION_ROLE=checker"},
+		{"LEGION_ROLE=checker, a role an issue's plan defines", []string{"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=dispatch-id", "LEGION_ROLE=checker"},
 			[]string{"Omp-Session: dispatch-id", "Legion-Role: checker"}},
 		{"LEGION_ROLE=controller", []string{"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=dispatch-id", "LEGION_ROLE=controller"},
 			[]string{"Omp-Session: dispatch-id", "Legion-Role: controller"}},

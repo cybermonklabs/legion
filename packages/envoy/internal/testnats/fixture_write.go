@@ -58,8 +58,6 @@ func AwaitWrite(t testing.TB, what string, write func(context.Context) error) er
 				return err
 			}
 			if ctx.Err() != nil {
-				// No stream took the write within this send's wait: a send with no answer, which
-				// keeps the answer it last drew, so a wait that gives up names it.
 				last = fmt.Errorf("%w; the last send was answered: %w", ctx.Err(), err)
 				return last
 			}
@@ -67,8 +65,6 @@ func AwaitWrite(t testing.TB, what string, write func(context.Context) error) er
 	})
 }
 
-// noStreamTook reports whether err is nats.go's "no response from stream", from either of its
-// JetStream packages.
 func noStreamTook(err error) bool {
 	return errors.Is(err, natsgo.ErrNoStreamResponse) || errors.Is(err, jetstream.ErrNoStreamResponse)
 }

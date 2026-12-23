@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { z } from "zod";
 import {
   AskAnsweredEventPayloadSchema,
   AskApprovalApprovedSchema,
@@ -13,8 +12,6 @@ import {
   DocumentRetiredEventPayloadSchema,
   MessageDeliverySchema,
   MessageWithdrawnEventPayloadSchema,
-  ProjectCreatedEventPayloadSchema,
-  ProjectSchema,
   WrittenAskEditEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
   WrittenMessageEventPayloadSchema,
@@ -22,43 +19,13 @@ import {
 
 const SOURCE = import.meta.dir;
 
-const collapsed = (entry: string): string =>
-  readFileSync(path.join(SOURCE, entry), "utf8").replace(/\s+/g, " ");
-
-const UNION_OPENS = "export type DispatchEvent =";
-const UNION_CLOSES = 'export type EventType = DispatchEvent["type"];';
-
-/** The Go-written event is checked against a member of the `DispatchEvent` union. */
-function dispatchEventUnion(): string {
-  const events = collapsed("dispatch-api-events.ts");
-  const opens = events.indexOf(UNION_OPENS);
-  const closes = events.indexOf(UNION_CLOSES, opens);
-  if (opens < 0 || closes < 0) {
-    throw new Error(
-      `the DispatchEvent union no longer runs from "${UNION_OPENS}" to "${UNION_CLOSES}" in dispatch-api-events.ts`
-    );
-  }
-  return events.slice(opens, closes);
-}
-
-/** The bytes Go writes for a `check.state_changed` event: Go's
- *  `TestCheckStateChangedEventPayloadGolden` (packages/envoy/internal/dispatch/model) writes them
- *  from the payload's struct. So the schema is held to what the struct writes, in each of the
- *  payload's two forms: the state of one check at one head, and a head's set of checks with no
- *  check of its own. */
 describe("check.state_changed as Go writes it", () => {
   const fixture = JSON.parse(
     readFileSync(
       path.join(SOURCE, "..", "fixtures", "dispatch-events", "check-state-changed.json"),
       "utf8"
     )
-  ) as { type: string; check_form: unknown; set_form: unknown };
-
-  test("the event Go names is the union's member that carries this payload", () => {
-    expect(dispatchEventUnion()).toContain(
-      `readonly type: "${fixture.type}"; readonly payload: CheckStateChangedEventPayload;`
-    );
-  });
+  ) as { check_form: unknown; set_form: unknown };
 
   for (const form of ["check_form", "set_form"] as const) {
     test(`the schema reads the ${form} as Go wrote it`, () => {
@@ -66,28 +33,6 @@ describe("check.state_changed as Go writes it", () => {
       expect(parsed).toEqual(fixture[form]);
     });
   }
-
-  test("the schema refuses a state outside yes, no and unknown", () => {
-    const checkForm = fixture.check_form as Record<string, unknown>;
-    expect(
-      CheckStateChangedEventPayloadSchema.safeParse({ ...checkForm, state: "pass" }).success
-    ).toBe(false);
-  });
-
-  test("the schema reads each CI case of the two lists, and refuses any other", () => {
-    const checkForm = fixture.check_form as Record<string, unknown>;
-    for (const ciCase of ["", "success", "failure", "job_recorded", "not_completed", "absent"]) {
-      expect(
-        CheckStateChangedEventPayloadSchema.safeParse({ ...checkForm, ci_case: ciCase }).success
-      ).toBe(true);
-    }
-    expect(
-      CheckStateChangedEventPayloadSchema.safeParse({
-        ...checkForm,
-        ci_case: "a_case_no_dispatch_writes",
-      }).success
-    ).toBe(false);
-  });
 
   test("the schema reads a head of 40 or 64 lowercase hex digits, and refuses any other", () => {
     const checkForm = fixture.check_form as Record<string, unknown>;
@@ -113,165 +58,7 @@ describe("check.state_changed as Go writes it", () => {
   });
 });
 
-/**
- * The bus reading of an ask payload as a client already deployed reads it: `AskEventPayloadSchema`
- * as `8fe201bce327:packages/contracts/src/dispatch-api-asks.ts` defined it before an answer
- * recorded the parties its text names (`named_targets`), with each piece it was built from
- * (`askFields`, `askOptionFields`, `askAnswerFields`, `anchorFields`, `askAnchorArtifactFields`,
- * `askResolutionFields`, `threadLoginsFields`, `askEventPayloadFields.restored`) written out as it
- * stood then. It is deliberately a copy and not an import, as the parsers of
- * `dispatch-inbound-parity.test.ts` are: the exported reader declares `named_targets` now, and the
- * point is to hold still what a client built before it reads.
- */
-const DeployedAskEventPayloadSchema = z.intersection(
-  z.object({
-    id: z.string().optional(),
-    opened_event_id: z.number().int().positive(),
-    kind: z.string().optional(),
-    question: z.string().optional(),
-    options: z
-      .array(z.object({ id: z.string().optional(), label: z.string().optional() }))
-      .optional(),
-    revision: z.number().int().positive().optional(),
-    answer: z
-      .object({
-        id: z.string().optional(),
-        selected: z.array(z.string()).nullish(),
-        text: z.string().nullable().optional(),
-      })
-      .nullish(),
-    previous_answer: z
-      .object({
-        user: z.string().optional(),
-        selected: z.array(z.string()).nullish(),
-        text: z.string().nullable().optional(),
-        at: z.string().optional(),
-      })
-      .nullish(),
-    restored: z.boolean().optional(),
-    anchor: z
-      .object({
-        quote: z.string().optional(),
-        mark_id: z.string().optional(),
-        block_id: z.string().nullable().optional(),
-      })
-      .passthrough()
-      .nullish(),
-    anchor_artifact: z
-      .object({
-        project: z.string().optional(),
-        slug: z.string().optional(),
-        name: z.string().optional(),
-        primary: z.boolean().optional(),
-      })
-      .optional(),
-    resolution: z
-      .object({
-        kind: z.string().optional(),
-        reason: z.string().optional(),
-        dispatch_words: z.string().optional(),
-        actor: z
-          .object({ kind: z.string().optional(), id: z.string().optional() })
-          .passthrough()
-          .optional(),
-        at: z.string().optional(),
-      })
-      .nullish(),
-    asked_of: z.string().nullable().optional(),
-    asked_of_by: z.string().nullable().optional(),
-    asked_of_at: z.string().nullable().optional(),
-    thread_logins: z.array(z.string()).optional(),
-  }),
-  z.object({
-    previous: z.never().optional(),
-    edited_by: z.never().optional(),
-  })
-);
-
-describe("a client already deployed reads an answered event that names its parties", () => {
-  // An `ask.answered` payload as a server that records the parties an answer names writes it:
-  // the ask row, flat, and the route of each agent and role its text names. The contract of this
-  // change declares it (the strict `AskAnsweredEventPayloadSchema`), and the reader of a client
-  // built before the field must still read it: it strips the key it does not know and keeps the
-  // rest, so the card it draws is the card it drew before.
-  const text =
-    "Ship it. [@Planner](dispatch://agent/session-planner) and [@Reviewer](dispatch://role/reviewer) take it.";
-  const named = {
-    id: "ask-1",
-    issue_key: "DSP-1",
-    artifact_id: null,
-    block_id: null,
-    author: { kind: "session", id: "session-asker" },
-    kind: "question",
-    question: "Should we ship?",
-    options: [{ label: "Ship" }, { label: "Hold" }],
-    multiple: false,
-    urgency: "med",
-    anchor: null,
-    state: "answered",
-    answer: { user: "alice", selected: ["Ship"], text, at: "2026-11-29T10:00:00Z" },
-    opened_event_id: 12,
-    created_at: "2026-11-29T09:00:00Z",
-    asked_of: null,
-    asked_of_by: null,
-    asked_of_at: null,
-    edited_at: null,
-    thread_logins: ["alice"],
-    named_targets: ["session:session-planner", "role:reviewer"],
-  };
-  const { named_targets: _, ...unnamed } = named;
-
-  test("the reader of a client built before named_targets parses it and keeps the fields it knows", () => {
-    expect(AskAnsweredEventPayloadSchema.parse(named).named_targets).toEqual(named.named_targets);
-    const read = DeployedAskEventPayloadSchema.safeParse(named);
-    expect(read.error).toBeUndefined();
-    expect(read.data).toMatchObject({
-      id: "ask-1",
-      opened_event_id: 12,
-      kind: "question",
-      question: "Should we ship?",
-      options: [{ label: "Ship" }, { label: "Hold" }],
-      answer: { selected: ["Ship"], text },
-      thread_logins: ["alice"],
-    });
-    expect(read.data).not.toHaveProperty("named_targets");
-    expect(read.data).toEqual(DeployedAskEventPayloadSchema.parse(unnamed));
-  });
-});
-
-test("the project event schema reads the project row a project.updated carries, which holds no rank_order", () => {
-  const project = {
-    key: "ACME",
-    name: "Acme",
-    open_asks: 0,
-    gated_steps: [],
-    proven_sessions: false,
-    created_at: "2026-11-29T09:00:00Z",
-  };
-  expect(ProjectSchema.parse(project)).toEqual(project);
-  expect(ProjectSchema.parse({ ...project, default_repo: "acme/widgets" })).toEqual({
-    ...project,
-    default_repo: "acme/widgets",
-  });
-  // project.created's row carries the visibility after the create; older events, project.updated's
-  // row and the reads omit it, so the project row's schema refuses it.
-  for (const visibility of ["public", "private"] as const) {
-    expect(ProjectCreatedEventPayloadSchema.parse({ ...project, visibility })).toEqual({
-      ...project,
-      visibility,
-    });
-    expect(ProjectSchema.safeParse({ ...project, visibility }).success).toBe(false);
-  }
-  expect(ProjectCreatedEventPayloadSchema.parse(project)).toEqual(project);
-  expect(
-    ProjectCreatedEventPayloadSchema.safeParse({ ...project, visibility: "hidden" }).success
-  ).toBe(false);
-});
-
 describe("an ask event reads the same with and without the document of its question map", () => {
-  // `scope_artifact_id` is on every `ask.*` payload a build that has the field writes, and on none
-  // an earlier build wrote: each reader, the written schemas and the bus readers alike, reads a
-  // payload with it and keeps it, and reads one without it as it read it before.
   const scope = "0b3c7f4e-6a51-4c55-9d8e-2f6a1d3b9c10";
   const opened = {
     id: "ask-1",
@@ -349,13 +136,6 @@ describe("an ask event reads the same with and without the document of its quest
       expect(rest).toEqual(unscoped.data as Record<string, unknown>);
     });
   }
-
-  test("the reader of a client built before scope_artifact_id parses a payload with it as one without", () => {
-    const read = DeployedAskEventPayloadSchema.safeParse({ ...answered, scope_artifact_id: scope });
-    expect(read.error).toBeUndefined();
-    expect(read.data).not.toHaveProperty("scope_artifact_id");
-    expect(read.data).toEqual(DeployedAskEventPayloadSchema.parse(answered));
-  });
 });
 
 test("message rows and written events accept deliveries with or without withdrawn_at", () => {

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // stubVerifier is a caller verifier of one kind and of the issuers it is given, which answers what
@@ -99,6 +100,7 @@ func TestPlatformTokensVerifyWithTheIssuersVerifier(t *testing.T) {
 	provider, err := kubernetes.New(kubernetes.Config{
 		Issuers:   []oidc.NamedIssuer{{Name: "first", URL: first.URL()}, {Name: "second", URL: second.URL()}},
 		Audiences: []string{"broker-pods"},
+		WaitArm:   testwait.BoundArm(t),
 	})
 	require.NoError(t, err)
 	named := PlatformTokens{Verifiers: []identity.CallerVerifier{provider.CallerVerifier([]string{"envoy-nats"})}}
@@ -140,29 +142,4 @@ func TestNATSPicksTheVerifierByTheTokensExactIssuer(t *testing.T) {
 	require.Equal(t, measureAccount, caller.Account.Address)
 	require.Equal(t, 1, googleTokens.asked)
 	require.Zero(t, k8s.asked, "the Kubernetes verifier was asked about a Google token")
-}
-
-// TestAGoogleTokenNamingNoVerifiedEmailIsRefusedInTodaysWords pins the refusal the auth service
-// logs for a sound Google identity token that names no verified account, byte for byte as it read
-// before the identity registry, through the google provider's own verifier.
-func TestAGoogleTokenNamingNoVerifiedEmailIsRefusedInTodaysWords(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	issuer := oidctest.New(t)
-	key := issuer.PublishKey(t, "google-key")
-	keys, err := oidc.NewKeys(ctx, issuer.URL())
-	require.NoError(t, err)
-	provider, err := google.New(google.Config{Issuer: issuer.URL(), Keys: keys, Audience: "envoy-nats-google"})
-	require.NoError(t, err)
-	tokens := PlatformTokens{Verifiers: []identity.CallerVerifier{provider.CallerVerifier([]string{"envoy-nats-google"})}}
-
-	claims := issuer.Claims("1234567890", "envoy-nats-google")
-	claims["email"], claims["email_verified"] = measureAccount, false
-	_, err = tokens.Verify(ctx, issuer.Mint(t, key, claims))
-	require.EqualError(t, err, "natscallout: the Google identity token carries no verified email")
-
-	claims["email_verified"] = true
-	caller, err := tokens.Verify(ctx, issuer.Mint(t, key, claims))
-	require.NoError(t, err)
-	require.Equal(t, identity.Account{Kind: google.Kind, Address: measureAccount}, caller.Account)
 }

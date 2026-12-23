@@ -51,7 +51,6 @@ const base: DeliveryPR = {
   url: "https://github.com/acme/widgets/pull/1",
 };
 
-/** `count` pull requests by `author`, numbered from `from`. */
 function byAuthor(author: string, count: number, from: number): DeliveryPR[] {
   return Array.from({ length: count }, (_, i) => ({
     ...base,
@@ -61,13 +60,10 @@ function byAuthor(author: string, count: number, from: number): DeliveryPR[] {
   }));
 }
 
-/** The chart width that fits `lanes` lane columns beside the Deploys/fails column. */
 function widthFor(lanes: number): number {
   return LEFT_AXIS_WIDTH + RIGHT_SLIDER_WIDTH + MIN_LANE_WIDTH_PX * (lanes + 1);
 }
 
-// Six authors, busiest first: a (6), b (5), c (4), d (3), e (2), f (1), plus two pull requests
-// with no issue, which colour by priority under the No issue placeholder.
 const prs = [
   ...byAuthor("a", 6, 1),
   ...byAuthor("b", 5, 100),

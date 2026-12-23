@@ -11,18 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The deploy recorder takes its issue's owner lock before it marks the pull request's row
-// (recordDeployedEvent), so when another writer of the issue holds that lock the pass waits for
-// it holding no transaction id. The shape it replaced marked the row first and met the issue's
-// lock inside issue.deployed's append, which waits with a transaction id already open.
-//
-// TestXidWindowDeployedEventRecorded cannot tell the two apart: with nobody holding the issue's
-// lock both run the same three statements inside their window, the marking update, the batch
-// appending issue.deployed (whose first statement is that lock) and the COMMIT, and a wait inside
-// the append is statement time, not a gap. Only holding the lock and asking what the waiter holds
-// does. The recorder runs on a connection of its own, and the test reads that backend alone, both
-// for the wait (storetest.WaitForQueuedBehind) and for its transaction id (holdsTransactionID):
-// another backend queued on the lock answers for neither.
 func TestTheDeployRecorderWaitsForTheIssuesOwnerLockHoldingNoTransactionID(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
