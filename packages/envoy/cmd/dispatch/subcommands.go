@@ -16,6 +16,7 @@ import (
 
 	"github.com/pmezard/go-difflib/difflib"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -36,13 +37,16 @@ import (
 // after the name and what the settings table read.
 type subcommand struct {
 	name string
-	run  func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int
+	run  subcommandRun
 }
 
+type subcommandRun func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int
+
 // subcommands are every argument envoy-dispatch takes in place of serving: runSubcommand both
-// dispatches on this table and names it, in this order, when it refuses an argument.
+// dispatches on this table and names it, in this order, when it refuses an argument. The run of
+// each subcommand that connects to NATS is wrapped in writesLines.
 var subcommands = []subcommand{
-	{"ci-purge", ciPurge},
+	{"ci-purge", writesLines(ciPurge)},
 	{"backfill-block-ids", func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		origins, err := rebuildRefsOrigins(env, loadServerURL(env))
 		if err != nil {
@@ -79,9 +83,9 @@ var subcommands = []subcommand{
 		}
 		return rebuildRefs(ctx, env.get("DATABASE_URL"), serverURL, origins, stdout)
 	}},
-	{"redeliver-webhooks", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
+	{"redeliver-webhooks", writesLines(func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return redeliverWebhooks(ctx, args, env, stdout)
-	}},
+	})},
 	{"census", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return census(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
@@ -137,6 +141,30 @@ var subcommands = []subcommand{
 	{"openapi", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeOpenAPIDocument(args, stdout, stderr)
 	}},
+}
+
+// writesLines runs run, the run of a subcommand that connects to NATS, inside the process's Log,
+// so that each JetStream answer the subcommand handles has its line, as the server's answers do,
+// and stops the Log before it returns run's code, so that the process exits with every line it
+// queued written. The Log starts with the options envoy-dispatch's own run puts in ctx
+// (runDispatchCommand): a test that runs the subcommand in its own process puts none and starts
+// no Log, since a process starts one Log in its life.
+func writesLines(run subcommandRun) subcommandRun {
+	return func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		if marks, ok := ctx.Value(logOptionsKey{}).([]eventline.Option); ok {
+			startLines(marks)
+			defer eventline.Stop()
+		}
+		return run(ctx, args, env, stdout, stderr)
+	}
+}
+
+type logOptionsKey struct{}
+
+// withLogOptions is ctx with marks, the options a subcommand that connects to NATS starts the
+// process's Log with (writesLines).
+func withLogOptions(ctx context.Context, marks []eventline.Option) context.Context {
+	return context.WithValue(ctx, logOptionsKey{}, marks)
 }
 
 func writeRegistry[T any](name, key string, args []string, rows func() []T, stdout, stderr io.Writer) int {

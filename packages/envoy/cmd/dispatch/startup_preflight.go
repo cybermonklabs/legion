@@ -90,7 +90,7 @@ func prepareStartup() *startupState {
 
 	signals, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	ctx, cancel := context.WithCancel(signals)
-	return &startupState{
+	state := &startupState{
 		env:         env,
 		boot:        boot,
 		envoyConfig: envoyConfig,
@@ -105,6 +105,8 @@ func prepareStartup() *startupState {
 		// it (listenWhileStarting) before the parts that count on it are built.
 		met: metrics.New(),
 	}
+	context.AfterFunc(signals, func() { state.signalledAt() })
+	return state
 }
 
 func defaultDataDir() (string, error) {

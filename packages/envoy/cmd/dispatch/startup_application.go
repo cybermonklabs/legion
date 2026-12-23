@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"log/slog"
-	"os"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
@@ -93,13 +92,13 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 		}
 		if err != nil {
 			slog.Error("dispatch: run the parent status repair", "error", err)
-			os.Exit(1)
+			startup.exit(1)
 		}
 		releaseEnv.ProjectOwnerFallback = boot.ProjectOwnerFallback
 		// Boot pass.
 		if err := releasePasses[projectOwnersReleasePass].run(ctx, releaseEnv); err != nil {
 			slog.Error("dispatch: give every project an owner", "error", err)
-			os.Exit(1)
+			startup.exit(1)
 		}
 	}
 	startup.appCtx = appCtx

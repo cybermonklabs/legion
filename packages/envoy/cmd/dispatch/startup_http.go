@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log/slog"
 	"net"
-	"os"
 	"sync"
 	"time"
 
@@ -39,7 +38,7 @@ func (state *startupState) listenWhileStarting() {
 	listener, err := listenDispatch(state.boot)
 	if err != nil {
 		slog.Error("dispatch: listen", "addr", state.boot.ListenAddr, "error", err)
-		os.Exit(1)
+		state.exit(1)
 	}
 	state.listener = listener
 	state.gate = newReadinessGate(state.met.Handler())
@@ -69,9 +68,10 @@ func (state *startupState) stopEarlyHTTP() {
 }
 
 // exitBoot ends a boot that will not serve: it cancels the boot's context, stops a step-on
-// process's starting server and deregisters a registration already made. main's deferred stops do
-// not run on os.Exit. A step-on process that a signal stopped exits 0, since it stopped before
-// opening its application routes; every other exit here is 1.
+// process's starting server, deregisters a registration already made and stops the process's Log
+// (exit), since main's deferred stops do not run on os.Exit. A step-on process that a signal
+// stopped exits 0, since it stopped before opening its application routes; every other exit here
+// is 1.
 func (state *startupState) exitBoot() {
 	state.cancel()
 	state.stopEarlyHTTP()
@@ -80,9 +80,9 @@ func (state *startupState) exitBoot() {
 	}
 	if state.boot.MigrateStep && state.signals.Err() != nil {
 		slog.Info("dispatch: stopped before opening application routes")
-		os.Exit(0)
+		state.exit(0)
 	}
-	os.Exit(1)
+	state.exit(1)
 }
 
 // registerBeforeLoops registers a step-on process before the issuers' discovery, the outbox, the
@@ -431,7 +431,7 @@ func (state *startupState) serve() {
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
-		os.Exit(1)
+		state.exit(1)
 	}
 }
 

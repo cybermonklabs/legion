@@ -84,12 +84,12 @@ func (startup *startupState) openDatabase() {
 		database, err = openServerStore(ctx, boot)
 		if err != nil {
 			slog.Error("dispatch: open database", "error", err)
-			os.Exit(1)
+			startup.exit(1)
 		}
 		// Boot pass.
 		if err := database.MigrateForServing(ctx); err != nil {
 			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
-			os.Exit(1)
+			startup.exit(1)
 		}
 	}
 	// A rollback of the text_trees partitioning leaves text_trees a plain table with its partitioning
@@ -214,7 +214,7 @@ func (startup *startupState) openDatabase() {
 		} {
 			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {
 				slog.Error(pass.failure, "error", err)
-				os.Exit(1)
+				startup.exit(1)
 			}
 		}
 
@@ -228,7 +228,7 @@ func (startup *startupState) openDatabase() {
 		// Boot pass.
 		if err := releasePasses[dashboardReleasePass].run(ctx, releaseEnv); err != nil {
 			slog.Error("dispatch: publish dashboard assets", "error", err)
-			os.Exit(1)
+			startup.exit(1)
 		}
 	}
 

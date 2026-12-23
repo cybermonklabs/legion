@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -67,26 +68,21 @@ func main() {
 		os.Exit(1)
 	}
 	if len(os.Args) > 1 {
-		os.Exit(runCommand(os.Args[1:], marks))
+		os.Exit(runDispatchCommand(os.Args[1:], marks))
 	}
 	startup := prepareStartup()
 	startup.intakeLimits = limits
 	startLines(marks)
-	defer eventline.Stop()
+	defer startup.stopLines()
 	runDispatch(startup)
 }
 
-// runCommand runs the subcommand args names in place of the server. redeliver-webhooks, the one
-// subcommand that connects to NATS, starts the process's Log first, as the server does, so its
-// JetStream answers' lines are written, and stops it before the process exits, so none it queued
-// is lost; every other subcommand writes no line.
-func runCommand(args []string, marks []eventline.Option) int {
+// runDispatchCommand runs the subcommand args names in place of the server, with the options of
+// the process's Log in its context, which a subcommand that connects to NATS starts its Log with
+// (writesLines).
+func runDispatchCommand(args []string, marks []eventline.Option) int {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
-	if args[0] == "redeliver-webhooks" {
-		startLines(marks)
-		defer eventline.Stop()
-	}
-	return runSubcommand(context.Background(), args, processSettings(), os.Stdout, os.Stderr)
+	return runSubcommand(withLogOptions(context.Background(), marks), args, processSettings(), os.Stdout, os.Stderr)
 }
 
 // startLines starts the process's Log (eventline.Start), named by the host name, the pod's: the
@@ -98,6 +94,38 @@ func startLines(marks []eventline.Option) {
 		slog.Warn("dispatch: the event lines name no replica: the host name could not be read", "error", err)
 	}
 	eventline.Start(eventline.Dispatch, replica, marks...)
+}
+
+// stopLines stops the server's Log, writing what it still holds queued (eventline.StopBy). On a
+// stop that a signal began it gives up exitAfterLines before stopGrace has passed since the
+// signal, so the exit still comes before the runtime's kill; on any other exit it waits as long as
+// eventline.Stop does.
+func (state *startupState) stopLines() {
+	if signalled := state.signalledAt(); !signalled.IsZero() {
+		eventline.StopBy(signalled.Add(stopGrace - exitAfterLines))
+		return
+	}
+	eventline.Stop()
+}
+
+// exit stops the server's Log (stopLines) and exits with code. Each exit of the server after its
+// Log starts takes it, since os.Exit runs no deferred call, main's stop of the Log among them.
+func (state *startupState) exit(code int) {
+	state.stopLines()
+	os.Exit(code)
+}
+
+// signalledAt is when a signal stopped the process, which starts the stop's budget (stopGrace),
+// and zero where none did: signals ended by stopSignals has no signal for its cause. The first
+// call after the signal takes the time, and prepareStartup makes one as the signal ends signals
+// (context.AfterFunc), so every later call reads that time and not its own.
+func (state *startupState) signalledAt() time.Time {
+	if cause := context.Cause(state.signals); cause == nil || errors.Is(cause, context.Canceled) {
+		return time.Time{}
+	}
+	now := time.Now()
+	state.signalled.CompareAndSwap(nil, &now)
+	return *state.signalled.Load()
 }
 
 // runDispatch serves Dispatch from startup, the state prepareStartup resolved, until it stops:

@@ -54,8 +54,10 @@ type startupState struct {
 	// at every exit of the boot, so only signals says whether a signal stopped the process.
 	signals     context.Context
 	stopSignals context.CancelFunc
-	ctx         context.Context
-	cancel      context.CancelFunc
+	// signalled is when the signal came (signalledAt), nil before it.
+	signalled atomic.Pointer[time.Time]
+	ctx       context.Context
+	cancel    context.CancelFunc
 
 	// In step-on mode (DISPATCH_MIGRATE_STEP=on) listenWhileStarting makes the listener, the
 	// server, its request observer and the readiness gate after the publisher's stream check, and
