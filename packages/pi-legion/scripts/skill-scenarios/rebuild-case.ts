@@ -179,7 +179,7 @@ const PlanningWorld = z.strictObject(
      * (rebuild.ts runStagedCase), while the owner still works in a checkout of `commit`. Absent,
      * both come from `commit`. */
     served: commitId.optional(),
-    /** The roles the deployment defines beyond Legion's own, each once by name: the one fact a
+    /** The roles the issues' plans define beyond Legion's own, each once by name: the one fact a
      * case of B3 changes (owner-cases.ts), which `fact` names. The stage stages them with the rest
      * of the world, and a run of owner-cases gives the owner's launch each role, its prompt in a
      * file of the run's own (owner-cases-run.ts). */
@@ -250,7 +250,7 @@ export const CaseWorld = z
         code: "custom",
         path: ["fact"],
         message:
-          "world.fact must name the one fact the case changed where world.roles gives the deployment's roles: each role, its type and the part of the issue it checks",
+          "world.fact must name the one fact the case changed where world.roles gives repository roles: each role, its type and the part of the issue it checks",
       });
     }
     // Acts go with a catch-up world alone, and every catch-up world names them, since its case
@@ -280,7 +280,7 @@ export function servedCommit(world: CaseWorld): string | undefined {
   return world.moment === "planning" ? world.served : undefined;
 }
 
-/** The roles the deployment defines beyond Legion's own, which only a planning world gives
+/** The roles the issues' plans define beyond Legion's own, which only a planning world gives
  * (`roles`), or undefined where the world gives none. */
 export function deploymentRoles(world: CaseWorld): DeploymentRole[] | undefined {
   return world.moment === "planning" ? world.roles : undefined;

@@ -25,9 +25,9 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // `POST /legion/v1/handoff/complete` answers a completion of such an issue `409 PLAN_SINKS_HELD`,
 // unspent, with words that name the plan's version and ask its architect for a new version, then
 // tell the worker to keep its work and send the same completion again once that version is
-// registered (record.PlanSinksHeldInstruction, which `plan-sinks-held.json` gives the plugins' tool
-// text); it records nothing. Its shape is the one every refusal has, so a caller below this entry is
-// answered the code as any other refusal code, which no plugin enumerates. The issue's architect is
+// registered (record.PlanSinksHeldInstruction); it records nothing. Its shape is the one every
+// refusal has, so a caller below this entry is answered the code as any other refusal code, which
+// no plugin enumerates. The issue's architect is
 // told the same words once, in a `held` notice whose `reason` is `plan-sinks`. Every other call that
 // moves such an issue's work or records an act of it (phase backward, signoff, retro report, stop
 // task, report and withdraw defect, close root, wait, retry or escalate, restart) is answered the

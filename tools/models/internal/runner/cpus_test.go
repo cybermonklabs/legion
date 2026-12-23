@@ -9,7 +9,6 @@ import (
 	"testing"
 )
 
-// cgroupRoot writes files, by path below it, into a cgroup mount of the test's own.
 func cgroupRoot(t *testing.T, files map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
@@ -39,19 +38,15 @@ func TestCgroupCPUs(t *testing.T) {
 		ok         bool
 	}{
 		{"cgroup v2, a quota of 8", "0::/\n", map[string]string{"cpu.max": "800000 100000\n"}, 8, true},
-		// The box this was measured on: its processes sit in cgroups below the root that grants 8,
-		// and Go reads the process's own cgroup alone.
 		{"cgroup v2, the root's quota above the process's cgroup", "0::/box.scope\n", map[string]string{"cpu.max": "800000 100000\n", "box.scope/cpu.max": "max 100000\n"}, 8, true},
 		{"cgroup v2, the process's own quota below the root's", "0::/box.scope\n", map[string]string{"cpu.max": "800000 100000\n", "box.scope/cpu.max": "400000 100000\n"}, 4, true},
 		{"cgroup v2, a quota between the two", "0::/slice/job.scope\n", map[string]string{"cpu.max": "max 100000\n", "slice/cpu.max": "200000 100000\n"}, 2, true},
 		{"cgroup v2, 2.5 CPUs", "0::/\n", map[string]string{"cpu.max": "250000 100000\n"}, 3, true},
 		{"cgroup v2, no quota", "0::/box.scope\n", map[string]string{"cpu.max": "max 100000\n", "box.scope/cpu.max": "max 100000\n"}, 0, false},
 		{"cgroup v2, not a quota and a period", "0::/\n", map[string]string{"cpu.max": "800000\n"}, 0, false},
-		// q+p-1 overflows int64 here; the ceiling is 1<<62, held to int.
 		{"cgroup v2, a quota near the int64 limit", "0::/\n", map[string]string{"cpu.max": "9223372036854775807 2\n"}, min(1<<62, math.MaxInt), true},
 		{"cgroup v2, a path that leads out of the mount reads the root", "0::/../../outside\n", map[string]string{"cpu.max": "300000 100000\n"}, 3, true},
 		{"no membership read reads each root", "", map[string]string{"cpu.max": "300000 100000\n"}, 3, true},
-		// Legion issue pods mount cgroup v1, where no cpu.max exists.
 		{"cgroup v1, a quota of 3", v1Root, map[string]string{"cpu/cpu.cfs_quota_us": "300000\n", "cpu/cpu.cfs_period_us": "100000\n"}, 3, true},
 		{"cgroup v1, the pod's quota below the root's", "4:cpu,cpuacct:/pod\n", map[string]string{"cpu/cpu.cfs_quota_us": "-1\n", "cpu/cpu.cfs_period_us": "100000\n", "cpu/pod/cpu.cfs_quota_us": "200000\n", "cpu/pod/cpu.cfs_period_us": "100000\n"}, 2, true},
 		{"cgroup v1, no quota", v1Root, map[string]string{"cpu/cpu.cfs_quota_us": "-1\n", "cpu/cpu.cfs_period_us": "100000\n"}, 0, false},
@@ -97,9 +92,6 @@ func TestUsableCPUsTakesTheLeast(t *testing.T) {
 	}
 }
 
-// distinctCPUs sets CPUs, for the test, to a count that neither runtime.NumCPU nor GOMAXPROCS
-// gives, and returns it as text, so a check that passes Go's own count where it should pass CPUs
-// fails on a box with no CPU quota too, as on a CI runner. No test of the package runs in parallel.
 func distinctCPUs(t *testing.T) string {
 	t.Helper()
 	previous := CPUs
