@@ -53,7 +53,9 @@ def NativeState.captureDutyInput (s : NativeState) (next : NativeDuties.State)
     (finalization : NativeFinalization.State) (duty : NativeDuties.Duty) (attempt : SessionId)
     (now : Nat) : NativeState :=
   let address := (duty, attempt)
-  { s with duties := next, finalization
+  { s with
+    duties := next
+    finalization
     firstDeliveryAt := if (s.duties.reads address).isNone && (next.reads address).isSome &&
         (s.firstDeliveryAt address).isNone then
       put s.firstDeliveryAt address (some now) else s.firstDeliveryAt }
@@ -871,6 +873,24 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (current : s.fleet.fleet.engine.world.dispatch.issues attempt.key.issue = some row)
       (older : attempt.key.epoch < row.row.basis.epoch) (live : attempt.phase ≠ .ended) :
       Step rules s .daemon (.retireOlder id) { s with fleet := NativeTiming.retireOlder s.fleet id attempt }
+
+theorem Step.replacedDeliveredDuty {s t : State} {p id attempt}
+    (step : Step {} s p (.replaceSilent id attempt) t) :
+    ∃ owed limit nudged delivered, s.native.limits = some limit ∧
+      (NativeDuties.world s.fleet).dispatch.obligations id = some owed ∧
+      (NativeDuties.world t.fleet).dispatch.obligations id = some owed ∧
+      (NativeDuties.world s.fleet).daemon.nudged id = some nudged ∧
+      (NativeDuties.world t.fleet).daemon.nudged id = some nudged ∧
+      s.native.duties.reads (.work id, attempt) = some owed.key ∧
+      s.native.firstDeliveryAt (.work id, attempt) = some delivered ∧
+      max nudged delivered + limit.replace owed.key.issue ≤ s.fleet.now := by
+  cases step with
+  | replaceSilent _ _ owed limit nudge configured duty _ _ _ nudged _ due _ =>
+    rcases due with ⟨delivered, read, sample, elapsed⟩ | ⟨impossible, _⟩
+    · exact ⟨owed, limit, nudge, delivered, configured, duty, duty, nudged, nudged, read, sample, elapsed⟩
+    · cases impossible
+
+#print axioms Step.replacedDeliveredDuty
 
 theorem Step.retireOlderEffect {rules : Rules} {s t : State} {p id}
     (step : Step rules s p (.retireOlder id) t) :
