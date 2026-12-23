@@ -201,8 +201,8 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 // pull request GitHub's auto-merge merged on the bot's post, before the bot's call sent its
 // message; a stack's layer, since merge-async sends none; or any squash sent with no message. A
 // merge whose answer the bot lost went out with its message and logs nothing. commits are the
-// layers' squash commits as the bot read them (readChain), one for each layer. Both the landing
-// (landed) and the settling of a journal (settleMerges) call it as they confirm a unit.
+// layers' squash commits as the bot read them (readChain), one for each layer. The landing (landed)
+// calls it as it confirms a unit, and the settling of a journal through noteSettledTrailers.
 func (b *Bot) noteMissingTrailers(s Staging, layers []MergeLayer, commits []Commit) {
 	for i, layer := range layers {
 		want := landMessage(s, Member{Number: layer.Number, Head: layer.Head})
@@ -212,6 +212,31 @@ func (b *Bot) noteMissingTrailers(s Staging, layers []MergeLayer, commits []Comm
 		b.log().Info("dispatch: merge bot: a pull request landed with no Train-Run or Train-Member trailer",
 			"repo", s.Repo, "staging", s.ID, "number", layer.Number, "head", layer.Head, "commit", layer.Commit, "run", lastRun(s))
 	}
+}
+
+// noteSettledTrailers is noteMissingTrailers for the unit of journal row a, which the settling of a
+// journal (settleMerges) has just confirmed: found done, or a stack merge GitHub answered merged. It
+// reads a's staging for the run the layers' trailers should name, after the confirmation, so no
+// read holds a confirmation back. Where the read fails (Warn, with its error) or the store no
+// longer holds the staging (Info), the run is unknown: the bot says so once for the row, naming its
+// layers, and judges no layer's trailers.
+func (b *Bot) noteSettledTrailers(ctx context.Context, repo string, a MergeAction, layers []MergeLayer, commits []Commit) {
+	s, found, err := b.Stagings.Staging(ctx, repo, a.Staging)
+	if err != nil || !found {
+		numbers := make([]int, len(layers))
+		for i, layer := range layers {
+			numbers[i] = layer.Number
+		}
+		const unknown = "dispatch: merge bot: a merge found done is confirmed with its trailers unjudged, since its staging's run is unknown"
+		if err != nil {
+			b.log().Warn(unknown, "repo", repo, "staging", a.Staging, "layers", numbers, "error", err)
+		} else {
+			b.log().Info(unknown, "repo", repo, "staging", a.Staging, "layers", numbers)
+		}
+		return
+	}
+	s.Repo, s.ID = repo, a.Staging
+	b.noteMissingTrailers(s, layers, commits)
 }
 
 // ownMerge counts the contiguous lower layers that merged at their tested heads, each as one
@@ -669,16 +694,10 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 				return settlement{}, err
 			}
 			if reason == "" {
-				// The staging names the run whose trailers each layer's squash should carry.
-				s, _, err := b.Stagings.Staging(ctx, repo, a.Staging)
-				if err != nil {
-					return settlement{}, err
-				}
-				s.Repo, s.ID = repo, a.Staging
 				if err := store.ConfirmMerge(ctx, a.ID, layers, !found.merged[a.Request]); err != nil {
 					return settlement{}, err
 				}
-				b.noteMissingTrailers(s, layers, commits)
+				b.noteSettledTrailers(ctx, repo, a, layers, commits)
 				continue
 			}
 			if err := store.RefuseMerge(ctx, a.ID, RefusedMergedOutside, "merged outside the landing: "+reason); err != nil {

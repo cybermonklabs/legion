@@ -205,8 +205,8 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 			return answer, nil
 		}
 		// The whole head, not a prefix: the staging chain has one parent per commit, so its subjects
-		// are where a reader of the chain (the release relay of legion#12457) finds which head each
-		// commit staged. The subject ends with ` (#<number>)`, which merge-group-entries.sh reads.
+		// are where a reader of the chain (main-bypass-check.sh, under legion#12457) finds which head
+		// each commit staged. The subject ends with ` (#<number>)`, which merge-group-entries.sh reads.
 		message := fmt.Sprintf("merge bot staging: %s (#%d)\n", member.Head, member.Number)
 		tip, err = g.squashMessage(ctx, tip, merged.tree, message)
 		if err != nil {
