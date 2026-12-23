@@ -469,6 +469,62 @@ test("beside the mod, a write request that is not sent clears the Send's handoff
   expect(driver.dispatch.handoffs).toEqual(["record 1", "clear 1", "record 1"])
 })
 
+// In a pane, a write that ended unanswered leaves the record handed with its write unknown, and a
+// restart keeps it so: a Stop after the restart withdraws nothing and leaves the Send unknown, and
+// the cannot-tell reply posts once the bound has passed. Control: a restart that reads such a
+// record as one never handed over, which a Stop withdraws.
+test("in a pane, a Stop after a restart within the bound leaves a Send whose write ended unanswered unknown, and it gets the cannot-tell reply at its bound", async () => {
+  const variant = { kind: "plain", mode: "bridge" } as const
+  const order = labelledOrder({ host: "claude", ...variant }, [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "write-unanswered@0.1",
+    "restart-within-bound@0.1",
+    "stop@1.1",
+    "stop-answer@1.1",
+    "clock@1.1",
+  ])
+  const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+  expect(result.observed).toMatchObject({
+    written: 0,
+    replyPosts: 1,
+    dispatch: { writeReceipt: "none" },
+  })
+})
+
+// Beside the bridge that takes receipts, which the plugin reaches through its own inbox notifier,
+// the session keeps each reservation's receipt and no records. A Send the bridge answers taken
+// gets its write receipt at the bridge's settled line. The bridge keeps a line queued whatever
+// becomes of the connection it came on, and outlives the plugin, so a line whose connection ended
+// unanswered is still the bridge's after a restart, and a Stop then withdraws it untaken and names
+// it. Control: a restart that leaves that line's Send unknown, as beside a bridge that keeps no
+// queue.
+for (const [name, labels, observed] of [
+  [
+    "a Send the bridge answers taken gets its write receipt at the settled line",
+    ["write@0.1"],
+    { written: 1, replyPosts: 0, dispatch: { writeReceipt: "written" } },
+  ],
+  [
+    "a Stop after a restart withdraws a line the bridge still holds from before it, and names it",
+    ["write-unanswered@0.1", "restart-within-bound@0.1", "stop@1.1", "stop-answer@1.1", "pass@1.1"],
+    { written: 0, replyPosts: 0, dispatch: { stored: "withdrawn" } },
+  ],
+] as const) {
+  test(`beside a bridge that takes receipts, ${name}`, async () => {
+    const variant = { kind: "plain", mode: "receipts" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      ...labels,
+    ])
+    const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+    expect(result.observed).toMatchObject(observed)
+  })
+}
+
 // In a pane whose released bridge writes each row under an id of its own, only the row's words tie
 // it to the Send. A Send the bridge answers taken takes the row of its words, and gets its write
 // receipt. A Send whose write may have run unseen, its line left unanswered or a restart cutting

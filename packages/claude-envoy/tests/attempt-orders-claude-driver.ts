@@ -111,13 +111,20 @@ import {
   CLAUDE_ENVOY_USER_AGENT,
   createChannelDelivery,
 } from "../src/envoy-channel-server"
-import { type InboxRows, InboxUnansweredError, inboxLineRows } from "../src/legion-inbox"
+import {
+  createInboxNotifier,
+  type InboxNotifier,
+  type InboxRows,
+  InboxUnansweredError,
+  inboxLineRows,
+} from "../src/legion-inbox"
 import { ModRequestNotSentError, ModRequestUnansweredError } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import type { TmuxPaneInput } from "../src/session-title"
 import { createUserTurnRouter, type UserTurnRouter } from "../src/user-turn-router"
 import {
+  lateRowsUnread,
   readUserTurnState,
   restoredNativeCandidates,
   STOP_SAVE_RETRY_MS,
@@ -126,10 +133,11 @@ import {
   userTurnState,
   userTurnStateFile,
 } from "../src/user-turn-state"
+import { ReceiptsBridge } from "./attempt-orders-receipts-bridge"
 
 export interface ClaudeOrderVariant {
   readonly kind: AttemptKind
-  readonly mode: Extract<AttemptHandoffMode, "bridge" | "mod-prompt" | "released">
+  readonly mode: Extract<AttemptHandoffMode, "bridge" | "mod-prompt" | "released" | "receipts">
 }
 
 /** Claude Code's four variants the covers enumerate: each kind of Send through the bridge and
@@ -338,6 +346,8 @@ interface ClaudeProcess {
   readonly tmuxStop: ClaudeStop | undefined
   /** The notice a queued slash Send waits behind (`QUEUE_NOTICE`). */
   readonly notice: HeldCall<ChannelNotificationOutcome> | undefined
+  /** Ends the inbox notifier's receipts connection and its reconnects when the process dies. */
+  readonly lifetime: AbortController
   /** The turn state's sync of a Send's transcript row (`countedRowSync`). */
   readonly transcriptSync: CountedRowSync
   dead: boolean
@@ -602,6 +612,8 @@ export class ClaudeOrderDriver implements HostDriver {
   /** The reads of the transcript a restore or a recovery pass has under way, whose file I/O takes
    *  turns of the event loop. */
   #readsInFlight = 0
+  /** The receipts host's bridge, which outlives every process of the session. */
+  #bridge: ReceiptsBridge | undefined
   #acknowledged = false
   /** The continuations settlement already ran from the state it stands in. */
   readonly #continuations = new Continuations<`frame#${number}` | "heartbeat">()
@@ -626,6 +638,11 @@ export class ClaudeOrderDriver implements HostDriver {
       // A live Claude session already has a native transcript, even before this Send arrives.
       mkdirSync(dirname(driver.#transcript), { recursive: true })
       appendFileSync(driver.#transcript, "")
+      if (variant.mode === "receipts") {
+        driver.#bridge = await ReceiptsBridge.start(driver.#bridgePath, (content) =>
+          driver.nativeInputs.push(content),
+        )
+      }
       driver.#processes.push(await driver.#startProcess())
       return driver
     } catch (error) {
@@ -633,6 +650,28 @@ export class ClaudeOrderDriver implements HostDriver {
       jest.useRealTimers()
       throw error
     }
+  }
+
+  /** The plugin's own inbox notifier on `bridge`, telling the bridge of each line it writes, so a
+   *  flush waits for the bridge to read it. */
+  #receiptsInbox(bridge: ReceiptsBridge, signal: AbortSignal, warnings: string[]): InboxNotifier {
+    const notifier = createInboxNotifier(this.#bridgePath, this.#bridgePath, this.#bridgePath, {
+      signal,
+      log: (line) => warnings.push(line),
+      now: () => this.#now,
+    })
+    return {
+      ...notifier,
+      notification: (line) => {
+        if (line.eventId !== undefined) bridge.expect(line.eventId)
+        return notifier.notification(line)
+      },
+    }
+  }
+
+  /** The socket of the receipts host's bridge. */
+  get #bridgePath(): string {
+    return join(this.#directory, "inbox.sock")
   }
 
   /** Whether the session is a pane, whose bridge's inbox holds each person's line. */
@@ -691,13 +730,23 @@ export class ClaudeOrderDriver implements HostDriver {
     const readFails = this.#readFails
     this.#readFails = false
     const nativeRows =
-      this.#inPane && restoredNativeCandidates(restored).length > 0
+      this.#inPane &&
+      (restoredNativeCandidates(restored).length > 0 ||
+        (this.mode === "receipts" && lateRowsUnread(restored)))
         ? readFails
           ? { read }
           : await read()
         : undefined
     const transcriptSync = countedRowSync(this.#transcript)
-    const state = userTurnState(file, restored, () => this.#now, nativeRows, transcriptSync.rowSync)
+    const state = userTurnState(
+      file,
+      restored,
+      () => this.#now,
+      nativeRows,
+      transcriptSync.rowSync,
+      this.mode === "receipts" ? { receiptBridge: true } : undefined,
+    )
+    const lifetime = new AbortController()
     // This process's own fetch: a request it sent before a restart never wakes the next one.
     const processFetch = this.dispatch.fetch
     const warnings: string[] = []
@@ -739,26 +788,29 @@ export class ClaudeOrderDriver implements HostDriver {
       log: (text) => warnings.push(text),
       // The driver's guarded bridge writes the line under the attempt's own row id, which its fake
       // transcript holds beside no row an earlier release wrote, so its guard never holds a line
-      // back; the released bridge writes it under an id of its own (rows `message`).
-      ...(this.#inPane
-        ? {
-            inbox: {
-              rows: this.#rows,
-              notification: (line: ChannelNotification): Promise<ChannelNotificationOutcome> => {
-                const call = new HeldCall<ChannelNotificationOutcome>()
-                this.nativeInputs.push(line.content)
-                lines.push({
-                  call,
-                  messageId: line.messageId ?? "",
-                  uuid: inboxLineRows(line, line.eventId ?? "", this.#rows).uuid,
-                  content: line.content,
-                  unreached: false,
-                })
-                return call.promise
+      // back; the released bridge writes it under an id of its own (rows `message`). The receipts
+      // host's bridge is reached through the plugin's own inbox notifier.
+      ...(this.#bridge !== undefined
+        ? { inbox: this.#receiptsInbox(this.#bridge, lifetime.signal, warnings) }
+        : this.#inPane
+          ? {
+              inbox: {
+                rows: this.#rows,
+                notification: (line: ChannelNotification): Promise<ChannelNotificationOutcome> => {
+                  const call = new HeldCall<ChannelNotificationOutcome>()
+                  this.nativeInputs.push(line.content)
+                  lines.push({
+                    call,
+                    messageId: line.messageId ?? "",
+                    uuid: inboxLineRows(line, line.eventId ?? "", this.#rows).uuid,
+                    content: line.content,
+                    unreached: false,
+                  })
+                  return call.promise
+                },
               },
-            },
-          }
-        : {}),
+            }
+          : {}),
     })
     // A slash Send of this process waits in the queue behind a notice Claude Code is taking. A
     // command a dead process already queued or started has its record, and never starts again.
@@ -820,6 +872,7 @@ export class ClaudeOrderDriver implements HostDriver {
             })
           : undefined,
       notice,
+      lifetime,
       transcriptSync,
       dead: false,
     }
@@ -904,6 +957,11 @@ export class ClaudeOrderDriver implements HostDriver {
       line.call.answer({ outcome: "withdrawn", reason: BRIDGE_WITHDREW })
       byBridge.push(line.messageId)
     }
+    for (const held of this.#bridge?.unanswered() ?? []) {
+      if (held.unreached) continue
+      this.#bridge?.withdraw(held, BRIDGE_WITHDREW)
+      byBridge.push(held.line.message ?? "")
+    }
     const withdrawals = await marked.finish(byBridge)
     if (withdrawals === undefined) {
       throw new Error("the Stop's records were on disk only past its switch point")
@@ -930,7 +988,13 @@ export class ClaudeOrderDriver implements HostDriver {
   /** Claude Code takes the bridge's line into a step, or writes the prompt's row. */
   write(): Promise<void> {
     const process = this.#live
-    if (this.#inPane) {
+    if (this.#bridge !== undefined) {
+      const held = this.#bridge.unanswered()[0]
+      if (held !== undefined) {
+        this.#writeRow(held.line.uuid)
+        this.#bridge.take(held)
+      }
+    } else if (this.#inPane) {
       const line = process.lines.find((held) => !held.call.answered)
       if (line !== undefined) this.#take(line)
     } else {
@@ -945,7 +1009,11 @@ export class ClaudeOrderDriver implements HostDriver {
    *  late, and the mod never writes it; each later request for the same Envoy event is late too. */
   writeUnanswered(): Promise<void> {
     const process = this.#live
-    if (this.#inPane) {
+    if (this.#bridge !== undefined) {
+      const held = this.#bridge.unanswered()[0]
+      if (held === undefined) throw new Error("The bridge holds no line to leave unanswered")
+      this.#bridge.hangUp(held)
+    } else if (this.#inPane) {
       const line = process.lines.find((held) => !held.call.answered)
       if (line === undefined) throw new Error("The bridge holds no line to leave unanswered")
       line.call.fail(
@@ -963,7 +1031,12 @@ export class ClaudeOrderDriver implements HostDriver {
   /** The bridge's line of the Send is out of a Stop's reach: on its way to the bridge, or being
    *  taken by Claude Code as the cancel comes. */
   lineUnreached(): Promise<void> {
-    const line = this.#live.lines.find((held) => !held.call.answered)
+    const held = this.#bridge?.unanswered()[0]
+    if (held !== undefined) {
+      held.unreached = true
+      return Promise.resolve()
+    }
+    const line = this.#live.lines.find((each) => !each.call.answered)
     if (line === undefined) throw new Error("The bridge holds no line out of a Stop's reach")
     line.unreached = true
     return Promise.resolve()
@@ -1083,6 +1156,8 @@ export class ClaudeOrderDriver implements HostDriver {
 
   async #restart(clockMoves: number): Promise<void> {
     this.#live.dead = true
+    this.#live.lifetime.abort()
+    this.#bridge?.dropConnections()
     void this.#live.transcriptSync.rowSync.close().catch(() => undefined)
     resetUserTurnAcceptsForTests()
     this.#moveClock(clockMoves)
@@ -1133,6 +1208,7 @@ export class ClaudeOrderDriver implements HostDriver {
         this.#writes.settled(this.#live.state.idle()) &&
         this.#live.transcriptSync.inFlight() === 0 &&
         this.#readsInFlight === 0 &&
+        (this.#bridge?.settled() ?? true) &&
         // A Stop whose save failed waits for its retry on a timer the fake clock holds.
         (this.#stopping === undefined || this.#savesRefused),
       "the Claude Code session to reach its next external gate",
@@ -1174,6 +1250,7 @@ export class ClaudeOrderDriver implements HostDriver {
       [...this.#carded],
       this.#commandRuns,
       process.lines.map((line) => line.call.answered),
+      this.#bridge?.held.map((held) => held.answered),
       process.mod.prompts.map((prompt) => [prompt.call.answered, prompt.rowWritten]),
       process.mod.commands.map((call) => call.answered),
       process.notice?.answered,
@@ -1205,7 +1282,13 @@ export class ClaudeOrderDriver implements HostDriver {
    */
   async settle(): Promise<boolean> {
     const process = this.#live
-    const line = process.lines.find((held) => !held.call.answered)
+    const held = this.#bridge?.unanswered()[0]
+    if (held !== undefined) {
+      this.#writeRow(held.line.uuid)
+      this.#bridge?.take(held)
+      return true
+    }
+    const line = process.lines.find((each) => !each.call.answered)
     if (line !== undefined) {
       this.#take(line)
       return true
@@ -1247,7 +1330,11 @@ export class ClaudeOrderDriver implements HostDriver {
   }
 
   async close(): Promise<void> {
-    for (const process of this.#processes) process.dead = true
+    for (const process of this.#processes) {
+      process.dead = true
+      process.lifetime.abort()
+    }
+    await this.#bridge?.close()
     jest.clearAllTimers()
     setSystemTime()
     jest.useRealTimers()
