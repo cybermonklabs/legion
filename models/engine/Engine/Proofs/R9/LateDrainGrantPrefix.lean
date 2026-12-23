@@ -27,7 +27,7 @@ private def appendGrantSender {rules : Rules} (p : FairContinuation.Prefix rules
     by_cases before : n < 8
     · have now : n ≤ 8 := by omega
       have next : n + 1 ≤ 8 := by omega
-      simpa only [min_eq_left now, min_eq_left next, ite_eq_left before, ite_eq_left now, ite_eq_left next]
+      simpa only [Nat.min_eq_left now, Nat.min_eq_left next, ite_eq_left before, ite_eq_left now, ite_eq_left next]
         using p.valid n before
     · have atSender : n = 8 ∨ n = 9 ∨ n = 10 := by omega
       rcases atSender with rfl | rfl | rfl
@@ -62,8 +62,8 @@ theorem growingLateReceiptPrefix (merge : OpaqueMerge.State) :
   let boot := appendGrantSender p offered arrived received offer arrival accept
   refine ⟨boot, received, rfl, rfl, rfl, rfl, (fun _ => rfl), ?_, (fun _ => rfl), (fun _ => rfl), ?_, rfl, ?_, ?_, wires⟩
   · intro n before
-    change (if n ≤ 8 then {} else _) = {}
-    rw [if_pos before]
+    change (if n ≤ 8 then ({} : RuleRunner.SenderState) else _) = {}
+    rw [ite_eq_left before]
   · intro n
     change (if n < 8 then (growingLatePrefix merge).senderEvent n else _) = _
     by_cases earlier : n < 8 <;> simp [earlier, growingLatePrefix]
@@ -102,8 +102,8 @@ theorem fixedLateReceiptPrefix (merge : OpaqueMerge.State) :
   let boot := appendGrantSender p offered arrived received offer arrival accept
   refine ⟨boot, received, rfl, rfl, rfl, rfl, (fun _ => rfl), ?_, (fun _ => rfl), (fun _ => rfl), ?_, ?_, ?_, wires⟩
   · intro n before
-    change (if n ≤ 8 then {} else _) = {}
-    rw [if_pos before]
+    change (if n ≤ 8 then ({} : RuleRunner.SenderState) else _) = {}
+    rw [ite_eq_left before]
   · intro n
     change (if n < 8 then none else _) = _
     rfl

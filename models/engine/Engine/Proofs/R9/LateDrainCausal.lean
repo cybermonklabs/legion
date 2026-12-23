@@ -209,7 +209,7 @@ private theorem latePrefixCarriesRelease {rules side : Rules} (p : Prefix rules 
     (state : ∀ n, p.state n = q.state (min n 8))
     (ready : ∀ n ≤ 8, (fleet (q.state n)).release = .ready 0) : p.ReleaseCarry := by
   intro n _ ep active _
-  rw [state, ready _ (min_le_right ..)] at active
+  rw [state, ready _ (Nat.min_le_right ..)] at active
   cases active
 
 theorem growingIsSingleFault : SingleFault growing := by
@@ -274,7 +274,7 @@ theorem pairedFrozenLateDutyControl (merge : OpaqueMerge.State) : FrozenLateDuty
     obtain ⟨negativeState, negativeSender⟩ := negativePrefix.1 m inside
     have early : m ≤ 8 := by omega
     refine ⟨?_, positiveSender.trans ((prefixSenderGood m early).trans ((prefixSenderBad m early).symm.trans negativeSender.symm))⟩
-    rw [positiveState, negativeState, prefixStateGood, prefixStateBad, min_eq_left early]
+    rw [positiveState, negativeState, prefixStateGood, prefixStateBad, Nat.min_eq_left early]
     rcases m with _ | _ | _ | _ | _ | extra <;> first | rfl | omega
   · intro m before
     have inside : m < 11 := by omega
