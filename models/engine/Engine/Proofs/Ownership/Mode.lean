@@ -154,7 +154,7 @@ private theorem startQueue {s : NativeDrain.State} {f t : TimedFleet.State}
     change (if decide (id = id ∧ ticket.key.issue = ticket.key.issue ∧ f.starts id = none) &&
       (t.starts id).any (fun t => decide (t.key = ticket.key)) then
       ((NativeDrain.world f).dispatch.issues ticket.key.issue).map
-        (fun x => ⟨id, .start, NativeDrain.issueMode x, x.modeEpoch⟩) else none) = _
+        (fun x => (⟨id, .start, NativeDrain.issueMode x, x.modeEpoch⟩ : OpaqueModeDrain.Effect)) else none) = _
   all_goals simp [known, fresh, written]
 
 theorem writtenStartHasStamp (r : Runner Original) (n : Nat) (id : SessionId) (ticket : StartClock)
@@ -230,6 +230,7 @@ theorem sendConsumesStartStamp (r : Runner Original) (input : InputTrace) (n iss
   obtain ⟨attempt, found, owns⟩ := known
   have exactAttempt := Option.some.inj (pending.2.2.symm.trans found)
   subst attempt
+  change ticket.key.issue = issue at owns
   have consumed : NativeDrain.captureCommit (timed (r.state n)) (timed (r.state (n+1)))
       (.send id) issue (.start, id) = true := by
     simp [NativeDrain.captureCommit, NativeDrain.world, onWire, pending.2.2, owns, posted]
@@ -243,6 +244,25 @@ theorem sendConsumesStartStamp (r : Runner Original) (input : InputTrace) (n iss
   simp [NativeDrain.State.afterFleet, NativeDrain.captureQueue, NativeDrain.world,
     pending.2.2, queued, owns, onWire]
 
+theorem consumedAttemptMode (r : Runner Original) (input : InputTrace) (n issue id : Nat)
+    (configured : (r.state n).native.limits.isSome = true)
+    (effect : OpaqueModeDrain.Effect) (receipt : (project r input).effectAt n issue effect)
+    (attempt : ∀ event, (r.event n).capturedFleet = some event → event = .send id ∨ event = .connected id) :
+    ∃ row, (world (r.state n)).dispatch.issues issue = some row ∧
+      row.stepless = true ∧ row.modeEpoch = effect.epoch := by
+  have exactReceipt : CapturedModeCommit r n issue effect := by simpa [project, configured] using receipt
+  obtain ⟨⟨event, label, captured⟩, queued, _, _⟩ := exactReceipt
+  have valid := r.nativeStepAt n _ rfl (by intro a sender; rw [sender] at label; cases label)
+  rw [originalPolicy] at valid
+  have permits := (valid.captureEdge configured label).1
+  obtain ⟨x, found, active, _, _, stepless⟩ := (permits.2.2 issue (NativeDrain.address effect) captured).1 effect queued
+  have read := active.resolve_right (by intro impossible; cases impossible.1)
+  have usesA2 : x.stepless = true := by
+    rcases attempt _ label with rfl | rfl <;> exact stepless
+  exact ⟨x, found, usesA2, read.2.2.2.1⟩
+
+#print axioms consumedAttemptMode
+
 #print axioms sendConsumesStartStamp
 
 private theorem configuredConnectionLabel {s t : RuleRunner.State} {p event id}
@@ -255,11 +275,11 @@ private theorem configuredConnectionLabel {s t : RuleRunner.State} {p event id}
   case gap =>
     cases ‹GapControls.Event› <;> simp at captured
     subst_vars
-    have guard : Original.permitsNativeGap s (.fleet (.connected id)) _ := by assumption
+    obtain ⟨_, guard⟩ : ∃ next, Original.permitsNativeGap s (.fleet (.connected id)) next := ⟨_, by assumption⟩
     simp [RuleRunner.Rules.permitsNativeGap, RuleRunner.Rules.permitsNativeFleet, configured] at guard
   all_goals
     subst_vars
-    have guard : Original.permitsNativeFleet s (.connected id) _ := by assumption
+    obtain ⟨_, guard⟩ : ∃ next, Original.permitsNativeFleet s (.connected id) next := ⟨_, by assumption⟩
     simp [RuleRunner.Rules.permitsNativeFleet, configured] at guard
 
 private theorem coreReadyWrites {w next : World} {id : SessionId} {a : Attempt}
@@ -301,6 +321,7 @@ theorem readyConsumesExecutionStamp (r : Runner Original) (input : InputTrace) (
   obtain ⟨attempt, found, owns⟩ := known
   have exactAttempt := Option.some.inj (pending.2.2.symm.trans found)
   subst attempt
+  change ticket.key.issue = issue at owns
   have consumed : NativeDrain.captureCommit (timed (r.state n)) (timed (r.state (n+1)))
       (.connected id) issue (.executionGrant, id) = true := by
     simp [NativeDrain.captureCommit, NativeDrain.world, pending.2.2, settle, running, owns]
