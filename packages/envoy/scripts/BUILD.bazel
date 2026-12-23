@@ -1,7 +1,7 @@
 load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
-load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
@@ -136,6 +136,22 @@ harness_test(
     ],
     deadline = 900,
     tags = ["x86_64"],
+)
+
+go_test(
+    name = "card_questions_posts_test",
+    srcs = [
+        "card-questions-posts.go",
+        "card-questions-posts_test.go",
+    ],
+    data = ["card_questions.py"],  # keep
+    services = ["postgres"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+    ],
 )
 
 # Job test-x86_64: the corpus copy's launch and stopped-container refusal, with stand-in storage and

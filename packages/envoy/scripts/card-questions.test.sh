@@ -364,14 +364,26 @@ if url.path == "/api/v1/search/results":
     count = int(open(state).read() or 0) if os.path.exists(state) else 0
     open(state, "w").write(str(count + 1))
     answer = {"results": [{"kind": "issue", "id": "DEMO-1", "href": "/issues/DEMO-1"},
-                          {"kind": "comment", "id": "c1", "href": "/issues/DEMO-1#comment-c1"}],
-              "total": 2, "limit": 20, "offset": 0, "took_ms": 1500 + count}
+                          {"kind": "comment", "id": "c1", "href": "/issues/DEMO-1#comment-c1"},
+                          {"kind": "message", "id": "m-root", "href": "/issues/DEMO-1#message-m-root"},
+                          {"kind": "message", "id": "m-reply", "href": "/issues/DEMO-1#message-m-reply"},
+                          {"kind": "ask", "id": "q1", "href": "/issues/DEMO-1#ask-q1"}],
+              "total": 5, "limit": 20, "offset": 0, "took_ms": 1500 + count}
     if os.environ.get("STUB_MISSING"):
         answer["results"].append({"kind": "message", "id": "m-gone", "href": "/issues/DEMO-1#message-m-gone"})
     if count < int(os.environ.get("STUB_DEGRADED", "0")):
         answer["degraded"] = "meaning_timeout"
     print(json.dumps(answer))
     sys.exit(0)
+root = {"id": "m-root", "issue_key": "DEMO-1", "body": "The north gate is closed."}
+reply = {"id": "m-reply", "issue_key": "DEMO-1", "body": "The south gate is open.", "in_reply_to": "m-root"}
+thread = {"message": root, "replies": [reply]}
+if path == "/api/v1/messages/m-reply":
+    mode = os.environ.get("STUB_REPLY")
+    if mode == "absent":
+        thread["replies"] = []
+    elif mode == "duplicate":
+        thread["replies"].append(reply)
 canned = {
     "/api/v1/issues/DEMO-1": {"key": "DEMO-1", "project": "DEMO", "title": "The pager handover", "status": "in_progress",
                               "assignee": "ada@example.test", "rank": "0|b", "created_by": {"kind": "user", "id": "ada@example.test"},
@@ -386,6 +398,12 @@ canned = {
                                                           {"id": "b-body", "type": "paragraph", "from": 15, "to": 52}]},
     "/api/v1/comments/c1": {"comment": {"id": "c1", "issue_key": "DEMO-1", "author": {"kind": "user", "id": "ada@example.test"},
                                         "body": "It's handed over at 06:00.", "created_at": "2026-12-19T11:00:00Z"}},
+    "/api/v1/messages/m-root": thread,
+    "/api/v1/messages/m-reply": thread,
+    "/api/v1/asks/q1": {"ask": {"id": "q1", "issue_key": "DEMO-1", "question": "Which gate?",
+                                "options": [{"label": "South", "description": "The open gate"}],
+                                "answer": {"text": "Use the south gate", "selected": ["South"]},
+                                "urgency": "normal", "state": "answered"}},
     "/api/v1/projects": [{"key": "OTHER", "name": "Other"}, {"key": "DEMO", "name": "Demo", "gated_steps": []}],
 }
 if path not in canned:
@@ -407,9 +425,13 @@ status="$(read_corpus "$WORK/read")"
 seen="$(jq -r '[(.reads | length), (.reads | map(.answer.took_ms) | join(","))] | @tsv' "$WORK/read/frozen-search.jsonl" 2>/dev/null || true)"
 items="$(jq -r '"\(.kind):\(.id)"' "$WORK/read/items.jsonl" 2>/dev/null | sort | tr '\n' ' ' || true)"
 judge "$([ "$status" = 0 ] && [ "$seen" = "$(printf '2\t1500,1501')" ] &&
-  [ "$items" = "comment:c1 document:a1 issue:DEMO-1 project:DEMO " ] && echo 0 || echo 1)" \
+  [ "$items" = "ask:q1 comment:c1 document:a1 issue:DEMO-1 message:m-reply message:m-root project:DEMO " ] && echo 0 || echo 1)" \
   "read keeps each question's reads with their took_ms, and every item the hits name" \
   "exit $status, reads $seen, items $items: $(tail -n 3 "$WORK/read/stdout")"
+judge "$(jq -e -s '[.[] | select(.kind == "message") | [.id, .read.message.id, .read.message.body]]
+  | sort == [["m-reply","m-reply","The south gate is open."],["m-root","m-root","The north gate is closed."]]' \
+  "$WORK/read/items.jsonl" >/dev/null && echo 0 || echo 1)" \
+  "read keeps the matched reply itself, not the surrounding thread" "the captured message identities or bodies differ"
 status="$(read_corpus "$WORK/read-retried" STUB_DEGRADED=1)"
 seen="$(jq -r '.reads | map(.answer.took_ms) | join(",")' "$WORK/read-retried/frozen-search.jsonl" 2>/dev/null || true)"
 judge "$([ "$status" = 0 ] && [ "$seen" = "1501,1502" ] && echo 0 || echo 1)" \
@@ -425,6 +447,12 @@ status="$(read_corpus "$WORK/read-missing" STUB_MISSING=1)"
 judge "$([ "$status" = 2 ] && grep -q '^UNKNOWN.*could not be read' "$WORK/read-missing/stdout" && echo 0 || echo 1)" \
   "a hit whose item answers 404 makes read print UNKNOWN and exit 2" \
   "exit $status: $(tail -n 3 "$WORK/read-missing/stdout")"
+for case in absent duplicate; do
+  status="$(read_corpus "$WORK/read-$case" "STUB_REPLY=$case")"
+  judge "$([ "$status" = 2 ] && grep -q 'matching message' "$WORK/read-$case/stdout" && echo 0 || echo 1)" \
+    "read refuses a $case reply ID even when its thread read succeeded" \
+    "exit $status: $(tail -n 3 "$WORK/read-$case/stdout")"
+done
 
 # 8. load's SQL, as written for the corpus read above.
 status=0
@@ -438,6 +466,32 @@ grep -q "'It''s handed over at 06:00.'" "$WORK/corpus.sql" || checks=1
 judge "$([ "$status" = 0 ] && [ "$checks" = 0 ] && echo 0 || echo 1)" \
   "load's SQL writes the issue's claim and children, each block's text cut by its byte range under production's id, and a quoted body as it was" \
   "exit $status, checks $checks: $(cat "$WORK/load-sql.err")"
+judge "$(grep -q "insert into messages .*values ('m-root', 'DEMO-1', .*'The north gate is closed.'" "$WORK/corpus.sql" &&
+  grep -q "insert into messages .*values ('m-reply', 'DEMO-1', .*'The south gate is open.'" "$WORK/corpus.sql" &&
+  echo 0 || echo 1)" "load writes the root and the reply with their own IDs and bodies" \
+  "$(grep 'insert into messages' "$WORK/corpus.sql")"
+mkdir "$WORK/legacy"
+jq -s -c '
+  (.[] | select(.id == "m-root").read.message) as $root
+  | (.[] | select(.id == "m-reply").read.message) as $reply
+  | .[]
+  | if .kind == "message" then .read = {message: $root, replies: [$reply]} else . end
+' "$WORK/read/items.jsonl" >"$WORK/legacy/items.jsonl"
+status=0
+python3 "$SCRIPT_DIR/card_questions.py" load-sql --corpus "$WORK/legacy" >"$WORK/legacy.sql" || status=$?
+judge "$([ "$status" = 0 ] &&
+  grep -q "insert into messages .*values ('m-reply', 'DEMO-1', .*'The south gate is open.'" "$WORK/legacy.sql" &&
+  echo 0 || echo 1)" "load also writes the exact reply from a saved full thread" "exit $status"
+for mutation in '.read.replies = []' '.read.replies += .read.replies'; do
+  mkdir -p "$WORK/bad-post"
+  jq -c "if .id == \"m-reply\" then $mutation else . end" "$WORK/legacy/items.jsonl" >"$WORK/bad-post/items.jsonl"
+  status=0
+  python3 "$SCRIPT_DIR/card_questions.py" load-sql --corpus "$WORK/bad-post" \
+    >"$WORK/bad-post.sql" 2>"$WORK/bad-post.err" || status=$?
+  judge "$([ "$status" = 2 ] && [ ! -s "$WORK/bad-post.sql" ] &&
+    grep -q '^UNKNOWN.*matching message' "$WORK/bad-post.err" && echo 0 || echo 1)" \
+    "load refuses an invalid saved thread with no stdout SQL ($mutation)" "exit $status"
+done
 
 # 8b. verify, over a stand-in server answering the corpus's reads as a loaded server does, and the
 # stored blocks as the database holds them: production's block texts pass; a block whose stored
@@ -454,8 +508,8 @@ for item in items:
         answers["/api/v1/issues/" + item["id"]] = item["read"]
     elif item["kind"] == "document":
         answers["/api/v1/artifacts/%s/versions/%d" % (item["id"], item["text"]["version"])] = item["text"]
-    elif item["kind"] in ("comment", "message"):
-        answers["/api/v1/%ss/%s" % (item["kind"], item["id"])] = item["read"]
+    elif item["kind"] == "comment":
+        answers["/api/v1/comments/" + item["id"]] = item["read"]
 
 
 class Server(http.server.BaseHTTPRequestHandler):
@@ -489,15 +543,46 @@ done
 printf '[{"a": "a1", "b": "b-head", "t": "# Spec — v2"}, {"a": "a1", "b": "b-body", "t": "The night watch hands the pager over."}]' \
   >"$WORK/blocks.json"
 sed 's/hands the pager/passes the pager/' "$WORK/blocks.json" >"$WORK/blocks-wrong.json"
+cat >"$WORK/posts.json" <<'JSON'
+{"messages": [{"id": "m-root", "body": "The north gate is closed."},
+              {"id": "m-reply", "body": "The south gate is open."}],
+ "asks": [{"id": "q1", "node_present": true, "question": "Which gate?",
+           "options": [{"label": "South", "description": "The open gate"}],
+           "answer": {"text": "Use the south gate", "selected": ["South"]}}]}
+JSON
 for case in blocks blocks-wrong; do
   status=0
   python3 "$SCRIPT_DIR/card_questions.py" verify --corpus "$WORK/read" --base "http://127.0.0.1:$(cat "$WORK/loaded-port")" \
-    --blocks "$WORK/$case.json" >"$WORK/verify-$case.out" 2>&1 || status=$?
+    --blocks "$WORK/$case.json" --stored-posts "$WORK/posts.json" >"$WORK/verify-$case.out" 2>&1 || status=$?
   want=0
   [ "$case" = blocks ] || want=2
   judge "$([ "$status" = "$want" ] && { [ "$want" = 0 ] || grep -q '^UNKNOWN' "$WORK/verify-$case.out"; } && echo 0 || echo 1)" \
     "verify with $case: exit $want, each stored block held to production's text" \
     "exit $status: $(tail -n 3 "$WORK/verify-$case.out")"
+done
+status=0
+python3 "$SCRIPT_DIR/card_questions.py" verify --corpus "$WORK/legacy" --stored-posts "$WORK/posts.json" \
+  >"$WORK/verify-legacy.out" 2>&1 || status=$?
+judge "$([ "$status" = 0 ] && grep -q '"message": 2' "$WORK/verify-legacy.out" && echo 0 || echo 1)" \
+  "verify reads the exact messages from a saved full thread" "exit $status: $(cat "$WORK/verify-legacy.out")"
+jq '.asks[0].node_present = false' "$WORK/posts.json" >"$WORK/posts-missing-node.json"
+status=0
+python3 "$SCRIPT_DIR/card_questions.py" verify --corpus "$WORK/read" --stored-posts "$WORK/posts-missing-node.json" \
+  >"$WORK/verify-node.out" 2>&1 || status=$?
+judge "$([ "$status" = 2 ] && grep -q 'no live ask node' "$WORK/verify-node.out" && echo 0 || echo 1)" \
+  "verify refuses an ask with a matching row answer but no live node" "exit $status: $(cat "$WORK/verify-node.out")"
+for mutation in \
+  '.messages[1].body = .messages[0].body' \
+  '.asks[0].question = "Wrong gate?"' \
+  '.asks[0].options[0].description = "The closed gate"' \
+  '.asks[0].answer.selected = ["North"]'; do
+  jq "$mutation" "$WORK/posts.json" >"$WORK/posts-wrong.json"
+  status=0
+  python3 "$SCRIPT_DIR/card_questions.py" verify --corpus "$WORK/legacy" --stored-posts "$WORK/posts-wrong.json" \
+    >"$WORK/verify-posts.out" 2>&1 || status=$?
+  judge "$([ "$status" = 2 ] && grep -q 'stored card projection differs' "$WORK/verify-posts.out" && echo 0 || echo 1)" \
+    "verify refuses a changed stored card projection ($mutation)" \
+    "exit $status: $(cat "$WORK/verify-posts.out")"
 done
 
 # 9. Grading.

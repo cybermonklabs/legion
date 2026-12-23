@@ -179,6 +179,7 @@ case "$command" in
     done
     [[ -n "$corpus" && -f "${corpus}/items.jsonl" ]] || usage
     command -v psql >/dev/null || unknown "psql is required"
+    command -v go >/dev/null || unknown "go is required to read the loaded ask graph"
     build_binary
     # The server migrates the database it is given as it starts, so one start makes the schema the
     # corpus is written into; the second reads the corpus back.
@@ -191,14 +192,19 @@ case "$command" in
       { tail -n 20 "${corpus}/load.log" >&2; unknown "the corpus could not be loaded; the end of its log is above"; }
     start_server "${corpus}/load-verify.log"
     python3 "$measure" verify --corpus "$corpus" --base "$server"
-    # The card reads a hit's passage from each block's stored text, which no route serves: it is
-    # read from the database as the server, which has run meanwhile, left it.
+    # Read the block and post projections from the rows the card uses, not from a thread's root
+    # or an ask history that this corpus does not load.
     stop_server
     pg_url_run "$DATABASE_URL" psql -X -At -v ON_ERROR_STOP=1 -c "select coalesce(json_agg(json_build_object('a', t.artifact_id, 'b', t.block_id, 't', t.text)), '[]')
       from (select distinct on (artifact_id, block_id) artifact_id, block_id, text from document_block_texts
             order by artifact_id, block_id, version desc) t" >"${workdir}/blocks.json" 2>"${workdir}/blocks.err" ||
       { cat "${workdir}/blocks.err" >&2; unknown "the stored blocks could not be read"; }
-    python3 "$measure" verify --corpus "$corpus" --blocks "${workdir}/blocks.json"
+    (cd "${root}/packages/envoy" && GOWORK=off go run ./scripts/card-questions-posts.go) >"${workdir}/posts.sql" ||
+      unknown "the stored post query could not be built"
+    pg_url_run "$DATABASE_URL" psql -X -At -v ON_ERROR_STOP=1 -f "${workdir}/posts.sql" \
+      >"${workdir}/posts.json" 2>"${workdir}/posts.err" ||
+      { cat "${workdir}/posts.err" >&2; unknown "the stored posts could not be read"; }
+    python3 "$measure" verify --corpus "$corpus" --blocks "${workdir}/blocks.json" --stored-posts "${workdir}/posts.json"
     ;;
   ask)
     passed=()

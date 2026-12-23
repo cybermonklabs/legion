@@ -80,8 +80,8 @@ def shown(text, cited):
     return body
 
 
-def unknown(reason):
-    print("UNKNOWN: " + reason)
+def unknown(reason, *, file=None):
+    print("UNKNOWN: " + reason, file=file)
     sys.exit(2)
 
 
@@ -248,6 +248,17 @@ def meaning_control(reader, args):
     return control
 
 
+def message_by_id(thread, ident):
+    matches = []
+    root = thread.get("message")
+    if root is not None and root.get("id") == ident:
+        matches.append(root)
+    matches.extend(reply for reply in thread.get("replies") or [] if reply.get("id") == ident)
+    if len(matches) != 1:
+        raise ValueError("message %s: expected one matching message in its thread, found %d" % (ident, len(matches)))
+    return matches[0]
+
+
 def read_items(reader, wanted, slugs):
     """Every item the hits and the answers' holders name, as goingItemText reads it for its kind,
     and what those reads name in turn: an issue's primary document, a document's, comment's, ask's
@@ -289,7 +300,15 @@ def read_items(reader, wanted, slugs):
             if read.get("issue_key"):
                 queue.append(("issue", read["issue_key"]))
         else:
-            body = read.get(kind) or {}
+            if kind == "message":
+                try:
+                    body = message_by_id(read, ident)
+                except ValueError as failed:
+                    missing.append({"kind": kind, "id": ident, "why": str(failed)})
+                    continue
+                item["read"] = {"message": body}
+            else:
+                body = read.get(kind) or {}
             if body.get("issue_key"):
                 queue.append(("issue", body["issue_key"]))
             for field in ("artifact_id", "block_artifact_id"):
@@ -430,7 +449,7 @@ def load_sql(args):
                       lit(body.get("created_at")), "null" if on_issue else document_or_null(body.get("artifact_id")),
                       lit(body.get("block_id")), document_or_null(body.get("block_artifact_id"))))
     for ident, item in sorted(by_kind.get("message", {}).items()):
-        body = item["read"].get("message") or {}
+        body = message_by_id(item["read"], ident)
         if body.get("issue_key") not in rows:
             continue
         out.append("insert into messages (id, issue_key, author, body, created_at, target, edited_at, deleted_at) "
@@ -483,22 +502,28 @@ def block_texts(text):
             for block in text.get("blocks") or []}
 
 
+def ask_card_fields(ask):
+    answer = ask.get("answer") or {}
+    options = [(option.get("label"), option.get("description")) for option in ask.get("options") or []]
+    return ask.get("question"), options, answer.get("text") or "", answer.get("selected") or []
+
+
 def verify(args):
-    """With --base, reads back through the local server every item production answered, and holds
-    what the card reads of it to production's read: an issue's status, assignee, claim holder and
-    children's statuses; the stored markdown of a document's version, which the card's body is cut
-    from; and a comment's and a message's body. With --blocks, holds each block's stored text
-    (document_block_texts), which the card reads a hit's passage by, to production's, from the
-    database's own rows as the server left them: no route serves those rows, and the text route
-    renders the document service's tree, which a slice of production does not hold."""
+    """Compare issue facts, document versions and comment bodies through the local server.
+    Check blocks, messages and asks against database rows keyed by the card's hit IDs."""
     items = jsonl(os.path.join(args.corpus, "items.jsonl"))
-    problems, checked, unread = [], {}, 0
+    problems, checked = [], {}
     stored = None
     if args.blocks:
         stored = {}
         with open(args.blocks, encoding="utf-8") as rows:
             for row in json.load(rows) or []:
                 stored.setdefault(row["a"], {})[row["b"]] = row["t"]
+    posts = None
+    if args.stored_posts:
+        with open(args.stored_posts, encoding="utf-8") as rows:
+            snapshot = json.load(rows)
+        posts = {kind: {row["id"]: row for row in snapshot[kind + "s"]} for kind in ("ask", "message")}
 
     def read_back(path):
         status, local = request("GET", args.base + path, args.person)
@@ -510,6 +535,23 @@ def verify(args):
     for item in items:
         kind, ident, read = item["kind"], item["id"], item["read"]
         quoted = urllib.parse.quote(ident)
+        if kind in ("ask", "message"):
+            if posts is not None:
+                local = posts[kind].get(ident)
+                if local is None:
+                    problems.append("%s %s: no stored row" % (kind, ident))
+                elif kind == "ask" and local.get("node_present") is not True:
+                    problems.append("ask %s: no live ask node" % ident)
+                else:
+                    if kind == "message":
+                        matches = local["body"] == message_by_id(read, ident)["body"]
+                    else:
+                        matches = ask_card_fields(local) == ask_card_fields(read["ask"])
+                    if not matches:
+                        problems.append("%s %s: stored card projection differs" % (kind, ident))
+                    else:
+                        checked[kind] = checked.get(kind, 0) + 1
+            continue
         if kind == "document" and stored is not None:
             theirs, ours = block_texts(item["text"]), stored.get(ident, {})
             differ = [block for block, text in theirs.items() if ours.get(block) != text]
@@ -534,22 +576,16 @@ def verify(args):
                 continue
             if local.get("markdown") != item["text"].get("markdown"):
                 problems.append("document %s: its stored markdown differs from production's" % ident)
-        elif kind in ("comment", "message"):
-            local = read_back("/api/v1/%ss/%s" % (kind, quoted))
+        elif kind == "comment":
+            local = read_back("/api/v1/comments/" + quoted)
             if local is None:
                 continue
-            if (local.get(kind) or {}).get("body") != (read.get(kind) or {}).get("body"):
-                problems.append("%s %s: its body differs from production's" % (kind, ident))
-        elif kind == "ask":
-            # The ask read loads the ask's history of events, which the slice does not hold; the
-            # card reads an ask's question, options and answer from its row alone.
-            unread += 1
-            continue
+            if (local.get("comment") or {}).get("body") != (read.get("comment") or {}).get("body"):
+                problems.append("comment %s: its body differs from production's" % ident)
         else:
             continue
         checked[kind] = checked.get(kind, 0) + 1
-    print("read back: %s; %d differ; %d asks not read back (their read needs their events)"
-          % (json.dumps(checked, sort_keys=True), len(problems), unread))
+    print("read back: %s; %d differ" % (json.dumps(checked, sort_keys=True), len(problems)))
     for problem in problems[:40]:
         print("  " + problem)
     if problems or not checked:
@@ -919,6 +955,7 @@ def main():
     verifying.add_argument("--base")
     verifying.add_argument("--person", default="card-questions@example.test")
     verifying.add_argument("--blocks")
+    verifying.add_argument("--stored-posts")
     checking = commands.add_parser("check-seeds")
     checking.add_argument("--questions", required=True)
     checking.add_argument("--frozen-hits", required=True)
@@ -953,7 +990,7 @@ def main():
         {"read": read_corpus, "load-sql": load_sql, "verify": verify, "check-seeds": check_seeds, "ask": ask,
          "grade-file": grade_file, "score": score}[args.command](args)
     except Exception as failed:  # pylint: disable=broad-exception-caught
-        unknown("%s failed: %r" % (args.command, failed))
+        unknown("%s failed: %r" % (args.command, failed), file=sys.stderr if args.command == "load-sql" else None)
 
 
 main()

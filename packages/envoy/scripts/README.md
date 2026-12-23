@@ -2125,23 +2125,22 @@ where no model can be called, and production's embedder does not answer a develo
   words (`keywords_only=false`, limit 20), read `--reads` times with each read's time and
   `took_ms`; every item those hits and the `where` column name, as the card reads each kind (an
   issue with its status, assignee, claim, children and primary document; a document's newest text
-  with its blocks; a comment, an ask or a message); and each project. A read that answers degraded
-  is read again, up to three tries. One that stays degraded makes the corpus UNKNOWN (exit 2), and
-  so does an item the hits or `where` name that could not be read (a hit of a kind the card reads no
-  body of is not one), and a failed meaning control: one query whose hit production finds with
+  with its blocks; a comment, an ask or the exact message named by a hit, not its thread root);
+  and each project. If all three tries are degraded, the corpus is UNKNOWN (exit 2). So is an
+  unread item named by a hit or `where` (except a hit of a kind with no body), or a failed
+  meaning control: one query whose hit production finds with
   `keywords_only=false` and does not find with `keywords_only=true`. `manifest.json` says which
   projects, how many items of each kind, and when they were read.
 - `load` migrates the empty database by starting the server once, writes the slice into it with
   production's keys, ids, block ids and read times, each block's text cut by its byte range of the
-  markdown's UTF-8, and then starts the server again and reads each item back through it. It also
-  takes the loaded documents out of the server's re-index queues and records each as indexed and
-  stated at its version: the server's block and references passes would otherwise cut each
-  document again from a tree the slice does not hold, give its unnamed blocks new ids and write
-  production's as deleted. Each block's stored text is checked against the database's own rows
-  once the server has run, not read back through it: the card reads those rows, no route serves
-  them, and the text route renders the document service's tree, which answers an empty document
-  here. A status, assignee, claim holder, child's status, document text, block text or body that
-  differs from production's read is UNKNOWN.
+  markdown's UTF-8, and then starts the server again to check issue facts, document versions and
+  comment bodies. It also takes the loaded documents out of the server's re-index queues and
+  records each as indexed and stated at its version: the server's block and references passes
+  would otherwise cut each document again from a tree the slice does not hold, give its unnamed
+  blocks new IDs and write production's as deleted. Readback checks block text and message bodies
+  in the database. For asks it checks the question and option text, requires a live graph node,
+  and reads the answer through the same projection as the card. A missing node or a mismatch is
+  UNKNOWN. The graph projection needs Go even when `--binary` supplies a prebuilt server.
 - `ask` first checks that the frozen answers can seed every question as the server takes them: a
   line with no words or no read, a degraded read, a read with no `took_ms` of zero or more, a
   question named twice, and a question with no answer are UNKNOWN before any server starts. It
