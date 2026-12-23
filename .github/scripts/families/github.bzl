@@ -156,11 +156,15 @@ def github_targets():
     tool_harness_test(
         name = "main_bypass_tree_test",
         src = "main-bypass-tree.test.sh",
-        data = [
+        parts = "--list-parts",
+        shard_count = 2,
+        timeout = "long",
+        data = native.glob(["testdata/main-bypass-check/**"]) + [
             "ci-route.sh",
             "gh-read.sh",
             "main-bypass-check.sh",
             "test-lib.sh",
+            "//:.github/workflows/ci.yaml",
             "//:.github/workflows/main-bypass-check.yaml",
         ],
         tools = ["git", "jq", "yq"],
