@@ -18,6 +18,18 @@
 # TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows preserves the priority guard.
 # BASE has no preview parent field. Omit the preview-only classification: 20261222T191513Z-1f2c3faa0d1a-2b36/pod.log:27405.
 # With the preview-only classification: 20261222T194616Z-00f8bfeacb34-055a/pod.log:314.
+# Repaired fixtures preserve the hand-over, retro, and read-only checks:
+# TestAHandOverQueuedBehindTheMarkedWriteKeepsItsFenceAgainstScratchDispatch records the root's pass before the existing person-close and fence assertions.
+# Group 1 passes at BASE in 20261223T041228Z-5b70d2ad1add-f22d; the head's hand-over consumes the retained fence in 20261223T041202Z-5b70d2ad1add-062b (artifact bazel-test.log:6714–6715).
+# TestRigDaemon's retro-closed cases record the issue's pass before the existing person-close and retro assertions.
+# Group 4 passes at head in 20261223T042327Z-5b70d2ad1add-0197.
+# e2e_full_shard_27's "an editable row shows it takes typing under the pointer and at focus, and a comment row and a closed issue's block show neither" records all passes and unfolds the passing check before the same read-only assertions.
+# Without unfolding, attachment of the closed check row fails in 20261223T035503Z-5b70d2ad1add-2f35/pod.log:746–820. The same browser case passes in 20261223T041158Z-5b70d2ad1add-582e (artifact bazel-test.log:56).
+# TestTheSweepPassesOverARowAHeadWriteHolds preserves the independent sweep and now checks that the request's commit hook is not called.
+# TestTheHeadsAttributedReadsAreTheFormsOfTheirHeadsStatement preserves the writer/answered SQL construction. The expanded guard uses named forms introduced by this refactor; BASE runs the original form guard.
+# BASE: copied sweep and original SQL guard pass in 20261223T045904Z-5b70d2ad1add-ccd5/pod.log:23–24.
+# Reattach the request commit hook and give the newest-head read the wrong answered SQL parameters.
+# Both named guards fail in 20261223T045904Z-74e5093068ec-620e/pod.log:21–24 and pass after restoring the code at :25–26.
 go packages/envoy/internal/dispatch/api ^TestACloseIsRefusedWhileACheckHasNoPass$ packages/envoy/internal/dispatch/api/close_checks_test.go
 go packages/envoy/internal/dispatch/api ^TestACloseIsRefusedWhileACheckFailsOnAnIssueWithAMergedPullRequest$ packages/envoy/internal/dispatch/api/close_checks_test.go
 go packages/envoy/internal/dispatch/api ^TestACloseIsTakenOnceAnInapplicableCheckIsRemoved$ packages/envoy/internal/dispatch/api/close_checks_test.go
@@ -32,13 +44,7 @@ go packages/envoy/internal/dispatch/api ^TestTheChecksRefusalNamesEachCheckAndTh
 go packages/envoy/internal/dispatch/api ^TestAnAfterMergeCheckWithNoPassHoldsTheClose$ packages/envoy/internal/dispatch/api/close_checks_test.go
 go packages/envoy/internal/dispatch/api ^TestTheCloseReadsEachCheckAtItsComparedHead$ packages/envoy/internal/dispatch/api/close_checks_test.go
 go packages/envoy/internal/dispatch/api ^TestLinkingAMergedPullRequestAndClosingInOnePatchChangesNeitherField$ packages/envoy/internal/dispatch/api/close_checks_test.go
-go packages/envoy/internal/dispatch/api ^TestV1CodesAreTheCodesOfC8a44f97$ packages/envoy/internal/dispatch/api/testdata/v1-codes.txt
-go packages/envoy/internal/dispatch/api ^TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites$/^v1$ packages/contracts/schemas/dispatch-openapi/components/schemas/StatusChangeInput.json packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues%2F%7Bkey%7D%2Fstatus-change.json packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues%2F%7Bkey%7D%2Fstatus-writes.json packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues%2F%7Bkey%7D.json
-#
-# The sg8 ask-rewrite snapshot exception ended when the train repaired that unrelated route.
-# The separate v2 snapshot row below copies only the close-gate schema edits.
-#
-go packages/envoy/internal/dispatch/api ^TestTheV2DocumentListsEveryCodeItCanAnswer$ packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CHECKS_CHANGED.json packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CHECKS_NOT_PASSING.json packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CHECKS_UNREADABLE.json packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CLOSE_BASIS_CHANGED.json
+# Retired: main deleted TestV1CodesAreTheCodesOfC8a44f97 with testdata/v1-codes.txt, TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites (v1 and v2), TestTheV2DocumentListsEveryCodeItCanAnswer, and TestWritePathStatementCounts with write_path_statements_test.go.
 go packages/envoy/internal/dispatch/api ^TestACloseDoesNotUseAPassSupersededByAConcurrentFail$ packages/envoy/internal/dispatch/api/close_checks_test.go
 go packages/envoy/internal/dispatch/api ^TestACascadeRereadsVerificationAfterSettlingAPendingBrowserEdit$ packages/envoy/internal/dispatch/api/close_checks_test.go
 go packages/envoy/internal/dispatch/api ^TestAnUnreadableAfterMergeComparisonHoldsTheClose$ packages/envoy/internal/dispatch/api/close_checks_test.go
@@ -50,9 +56,11 @@ go packages/envoy/internal/dispatch/api ^TestAStatusChangeDryRunStoresNoHeadItDi
 go packages/envoy/internal/dispatch/api ^TestACloseWhoseInputsChangeOnEveryAttemptAnswers503$ packages/envoy/internal/dispatch/api/close_checks_test.go
 go packages/envoy/internal/dispatch/api ^TestEveryPatchMemberButTheStatusOnesIsRefusedBesideAV2StatusChange$ packages/envoy/internal/dispatch/api/v2_status_change_fields_test.go
 go packages/envoy/internal/dispatch/api ^TestAChangedCloseBasisTakesPrecedenceOverAnUnreadableCurrentCheck$ packages/envoy/internal/dispatch/api/close_checks_test.go
-go packages/envoy/internal/dispatch/api ^TestWritePathStatementCounts$ packages/envoy/internal/dispatch/api/write_path_statements_test.go
 go packages/envoy/internal/dispatch/delivery ^TestAStaleCompareCannotOverwriteStoredBranchMembership$ packages/envoy/internal/dispatch/delivery/pull_request_heads_test.go
 e2e scripts/e2e/check-states.sh done-reads-checks scripts/e2e/check-states.sh packages/daemon/internal/daemon/check_states_live_done_reads_checks_test.go packages/daemon/internal/daemon/check_states_live_github_test.go
-go packages/envoy/internal/dispatch/api ^TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites$/^v2$ packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CHECKS_CHANGED.json packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CHECKS_NOT_PASSING.json packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CHECKS_UNREADABLE.json packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CLOSE_BASIS_CHANGED.json packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fstatus-writes.json packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D.json packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Flegion-outages.json
 go packages/envoy/internal/dispatch/api ^TestAKeyedCloseCanRetryAfterDiscoveryAndAnUnreadableCheck$ packages/envoy/internal/dispatch/api/request_keys_test.go packages/envoy/internal/dispatch/api/close_checks_test.go packages/envoy/internal/dispatch/api/results_test.go
 go packages/envoy/internal/dispatch/api ^TestAKeyedCloseReplaysAConflict$ packages/envoy/internal/dispatch/api/request_keys_test.go packages/envoy/internal/dispatch/api/close_checks_test.go packages/envoy/internal/dispatch/api/results_test.go
+# The copied assertion gets 200 instead of 409 at BASE: 20261223T045827Z-5b70d2ad1add-2af5/pod.log:1012–1013,1662.
+# The selected production-check case passes at head: 20261223T045948Z-74e5093068ec-f117/pod.log:1122.
+go packages/daemon/internal/daemon ^TestAnIssueClosesWhenTheChecksOfItsGoalPass$/^a_project_that_runs_a_production_check$ packages/daemon/internal/daemon/done_by_checks_test.go
+go packages/envoy/internal/lint/errorbody ^TestOnlyAnEmptyRouteBodyMarkerSitsOutsideTheWriter$ packages/envoy/internal/lint/errorbody/errorbody_test.go packages/envoy/internal/lint/errorbody/testdata/src/github.com/sjawhar/envoy/internal/dispatch/api/server.go
