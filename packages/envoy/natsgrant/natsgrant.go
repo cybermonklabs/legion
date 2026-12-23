@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -799,7 +800,7 @@ func Session(sessionID string) (Permissions, error) {
 // SessionToken reports whether id is one NATS subject token that names nothing but itself:
 // non-empty, and holding no '.', '*', '>', whitespace or control character.
 func SessionToken(id string) bool {
-	return bus.SubjectToken(id)
+	return native.ValidSubjectToken(id)
 }
 
 // MachineIDToken is SessionToken's rule with the dot allowed: whether id can name the machine a

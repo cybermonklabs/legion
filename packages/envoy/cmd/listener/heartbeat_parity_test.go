@@ -161,6 +161,7 @@ func parityRowEdgeDropped(t *testing.T) {
 	url := testnats.URL(t)
 	edge, met := newEdgeHeartbeatRig(t, url, true, io.Discard)
 	second, secondMet := newEdgeHeartbeatRig(t, url, false, io.Discard)
+	second.caller = edge.caller
 	wire := watchCauseWire(t, url)
 	s := newCauseSession(t, "parity_edge", privIssues)
 	if _, err := edge.deps.registry.Upsert(store.Interest{SessionID: s.id, MachineID: "shared-listener"}, []string{slack}); err != nil {
@@ -172,6 +173,36 @@ func parityRowEdgeDropped(t *testing.T) {
 	awaitPulled(t, edge.consumers, []string{s.id})
 	unchanged, _ := edgeRegistration(t, edge, met, wire, s, token, "the heartbeat that finds the session kept", wantUnchangedPath)
 	full, _ := edgeRegistration(t, second, secondMet, wire, s, second.personToken(s.id, "PRIV"), "a second edge listener's full registration of the same body", wantFullPath)
+	var firstReply, fullReply listenerwire.SubscribeResponse
+	if json.Unmarshal([]byte(first.raw), &firstReply) != nil || json.Unmarshal([]byte(full.raw), &fullReply) != nil {
+		t.Fatal("could not decode a full registration answer")
+	}
+	if firstReply.RegistrationProof == "" || fullReply.RegistrationProof == "" ||
+		firstReply.RegistrationProof == fullReply.RegistrationProof ||
+		firstReply.RegistrationProofRevision == nil || fullReply.RegistrationProofRevision == nil ||
+		*fullReply.RegistrationProofRevision <= *firstReply.RegistrationProofRevision ||
+		firstReply.RegistrationProofBucket == "" || fullReply.RegistrationProofBucket != firstReply.RegistrationProofBucket {
+		t.Fatal("the second full registration must return a fresh proof and a later revision in the same bucket")
+	}
+	heartbeatFields := registrationKeyFields(t, []byte(unchanged.raw))
+	fullFields := registrationKeyFields(t, []byte(full.raw))
+	for _, field := range []string{"registration_proof", "registration_proof_revision", "registration_proof_bucket"} {
+		if _, present := heartbeatFields[field]; present {
+			t.Fatalf("the unchanged heartbeat returned %s", field)
+		}
+		delete(fullFields, field)
+	}
+	for i, fields := range []map[string]json.RawMessage{heartbeatFields, fullFields} {
+		body, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal("could not encode a proofless registration answer")
+		}
+		if i == 0 {
+			unchanged.raw = string(body)
+		} else {
+			full.raw = string(body)
+		}
+	}
 	requireSameAnswer(t, unchanged, full)
 }
 

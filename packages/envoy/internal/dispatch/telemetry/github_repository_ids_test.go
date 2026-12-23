@@ -110,8 +110,7 @@ func busRows(t *testing.T, envelopes []contracts.Envelope) string {
 	return rows.String()
 }
 
-func TestTwoRepositoriesOfOneNameReadAsTwo(t *testing.T) {
-	store := migratedStore(t)
+func twoRepositoriesOfOneNameReadAsTwo(t *testing.T, store *telemetrytest.Store) {
 	ctx := t.Context()
 	if err := telemetry.StoreSnapshot(ctx, store.Client(telemetrytest.Schema), []telemetry.Visibility{
 		{Project: "PB", Visibility: model.ProjectPublic, EventID: 1},

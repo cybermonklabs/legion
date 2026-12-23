@@ -38,7 +38,7 @@ func (m *sessionDelivery) bindingHeld() bool {
 	return ok && relay.owned.Load()
 }
 
-func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID, admissionToken string, body listenerwire.SubscribeRequest, requested, projects []string, brokerToken bool, principal string, admission session.Admission, hold *edgeTopicHold) (registeredSession, *deliveryRefusal, error) {
+func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID, admissionToken string, body listenerwire.SubscribeRequest, requested, projects []string, brokerToken bool, principal, keyThumbprint string, admission session.Admission, hold *edgeTopicHold) (registeredSession, *deliveryRefusal, error) {
 	m := d.consumers
 	if m == nil {
 		return registeredSession{}, nil, nil
@@ -51,7 +51,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID, admissi
 	}
 	defer unlock()
 	kept, generation := m.registrations.get(body.SessionID)
-	if kept == nil || !m.bindingHeld() || !admission.Holds(projects) || !kept.sameRequest(body) || kept.resumesAnotherStream(body) ||
+	if kept == nil || !m.bindingHeld() || !admission.Holds(projects, keyThumbprint) || !kept.sameRequest(body) || kept.resumesAnotherStream(body) ||
 		kept.machineID != machineID || kept.principal != principal || !slices.Equal(kept.projects, projects) || kept.brokerToken != brokerToken || m.grantRefused() {
 		return registeredSession{}, nil, nil
 	}

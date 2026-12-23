@@ -14,13 +14,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -481,9 +481,7 @@ func EdgeDeliverSubject(tokenID, sessionID string) (string, error) {
 
 // SubjectToken reports whether id is one literal NATS subject token.
 func SubjectToken(id string) bool {
-	return id != "" && !strings.ContainsFunc(id, func(r rune) bool {
-		return r == '.' || r == '*' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r)
-	})
+	return native.ValidSubjectToken(id)
 }
 
 // RelayReplyPrefix begins the receipt family of the edge listeners: an edge machine's relay frame

@@ -49,7 +49,7 @@ func TestRegistrationRechecksBeforeClearingAnotherPrincipal(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Run("refusal preserves the bound principal", func(t *testing.T) {
-		_, err := known.AdmitRegistration(t.Context(), id, "person:other", nil, func(held string) error {
+		_, err := known.AdmitRegistration(t.Context(), id, "person:other", nil, func(held string, _ Admission) error {
 			if held != principal {
 				t.Fatalf("guard saw %q, want %q", held, principal)
 			}
@@ -60,7 +60,7 @@ func TestRegistrationRechecksBeforeClearingAnotherPrincipal(t *testing.T) {
 		}
 	})
 	t.Run("control without an active binding", func(t *testing.T) {
-		if _, err := known.AdmitRegistration(t.Context(), id, "person:other", nil, func(string) error { return nil }); err != nil {
+		if _, err := known.AdmitRegistration(t.Context(), id, "person:other", nil, func(string, Admission) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 		if got := storedPrincipal(t, known, id); got != "" {
