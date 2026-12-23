@@ -134,7 +134,8 @@ def Boots {rules : Rules} (r : Runner rules) : Prop :=
     s.fleet = { fleet := { engine := { world := {}, capacity } }, startLimit, backoffCap }) ∧
   (∃ mode, s.mode = OpaqueModeDrain.initial mode) ∧
   (∀ c, s.gap = some c → c = (GapControls.initial s.fleet).cursor) ∧
-  (∀ c, s.request = some c → c = { id := c.id }) ∧ r.sender 0 = {}
+  (∀ c, s.request = some c → c = { id := c.id }) ∧ r.sender 0 = {} ∧
+  s.native = { limits := s.native.limits }
 
 -- Recognize both routings of a timed input; neither is a projected run.
 def timedEvent : RuleRunner.Event → Option TimedFleet.Event
@@ -1167,7 +1168,7 @@ private def configuredIdle (limits : Limits) (merge : OpaqueMerge.State) : Runne
 theorem everyConfigurationCanBoot (limits : Limits) (merge : OpaqueMerge.State) :
     ∃ r : Runner Original, ∃ input, Boots r ∧ FitsInputs r input ∧ r.limits = limits := by
   refine ⟨configuredIdle limits merge, ⟨fun _ => none, fun _ => none, limits⟩, ?_, ?_, rfl⟩
-  · refine ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl⟩
+  · refine ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
     · simp [configuredIdle]
     · simp [configuredIdle]
   · simp [FitsInputs, configuredIdle, InputTrace.at, Seen, timedEvent]
