@@ -139,10 +139,10 @@ theorem continuousAccountableReaderGetsDuty (r : Runner Original) (input : Input
   obtain ⟨m, after, quiet⟩ := Proofs.R9.nextQuietSample r limits k
     (fun j => (r.configurationIsImmutable j).trans configured)
   obtain ⟨owed, live, fresh, reader⟩ := remains m (Nat.le_trans later after)
-  refine ⟨m, after, owed, live, fresh, reader, Or.inr (Or.inl ?_)⟩
+  refine ⟨m, after, owed, live, fresh, reader, ?_⟩
   have original : r.policy m = Original := by simp [Runner.policy]
   rw [original]
-  simp [RuleRunner.Rules.allowsNormal, quiet]
+  exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))
 
 #print axioms continuousAccountableReaderGetsDuty
 
