@@ -590,47 +590,105 @@ private theorem abortKeepsStartStamp (merge : OpaqueMerge.State) :
   rw [eq]
   rfl
 
-private theorem cannotRetireAtSameRun {s t : RuleRunner.State} {id : Nat}
-    {a : Attempt} {x : Issue}
-    (attempt : (world s).daemon.attempts id = some a)
-    (issue : (world s).dispatch.issues a.key.issue = some x) (same : a.key = x.key a.key.issue) :
+private abbrev nudgeLabel : TimedFleet.Event := .base (.engine (.engine (.nudgeArchitect 4)))
+private def incumbent : Attempt := ⟨key, .architect, .running⟩
+private def resumedRow : Issue := {checkedRow with modeEpoch := 2}
+
+private def postAbortNudged (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := tick (abortLive merge)
+  let f := NativeTiming.mapDaemon s.fleet fun d => {d with nudged := put d.nudged 4 (some s.fleet.now)}
+  {s with fleet := f, native := s.native.captureFleet s.fleet nudgeLabel f}
+
+private theorem postAbortNudgeEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (tick (abortLive merge)) .daemon (.fleet nudgeLabel) (postAbortNudged merge) := by
+  let s := tick (abortLive merge)
+  let f := (postAbortNudged merge).fleet
+  have actual : TimedFleet.Step s.fleet .daemon nudgeLabel f :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
+      (.nudgeArchitect _ 4 1 ⟨key, 0, 1⟩ 3 rfl rfl (Nat.le_refl 1) rfl rfl) rfl) trivial trivial) trivial trivial
+  have drain : Original.permitsDrainFleet s nudgeLabel f := by
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible; cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible; cases kind <;> cases impossible
+  exact .fleet s (.native actual) (by intro i h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
+
+private def retiredIncumbent (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := postAbortNudged merge
+  {s with fleet := NativeTiming.retireOlder s.fleet 3 incumbent}
+
+private theorem retiresPostAbortIncumbent (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (postAbortNudged merge) .daemon (.retireOlder 3) (retiredIncumbent merge) := by
+  let s := postAbortNudged merge
+  have stale : s.staleNativeIncumbent 3 incumbent :=
+    ⟨rfl, rfl, ⟨resumedRow, rfl, rfl, rfl, rfl, rfl⟩, ⟨key, .architect, 1⟩, 0, rfl, rfl, rfl,
+      abortKeepsStartStamp merge, by change 0 < 2; decide⟩
+  exact .retireOlder s 3 incumbent resumedRow rfl rfl (Or.inr stale) (by decide)
+
+private theorem nextArchitectOwed (merge : OpaqueMerge.State) :
+    ArchitectOwed (retiredIncumbent merge) key := by
+  let s := retiredIncumbent merge
+  refine ⟨⟨resumedRow, slot, List.mem_cons_self .., rfl, rfl, rfl, Or.inl rfl, ?_, Or.inr ⟨_, rfl⟩⟩,
+    ?_, ⟨resumedRow, rfl, rfl, rfl, rfl, rfl⟩⟩
+  · rintro ⟨_, _, absent, _⟩
+    cases absent
+  · rintro ⟨id, a, found, _, _, phase⟩
+    by_cases same : id = 3
+    · subst id
+      have exactAttempt : (⟨key, .architect, .ended⟩ : Attempt) = a := Option.some.inj found
+      subst a
+      rcases phase with running | pending <;> contradiction
+    · change put (put (put (fun _ => none) 3 (some (⟨key, .architect, .pending⟩ : Attempt)))
+        3 (some ⟨key, .architect, .running⟩)) 3 (some ⟨key, .architect, .ended⟩) id = some a at found
+      simp [put, same] at found
+
+/-- The same actual abort cut that stranded work on the old rule can now
+retire its old-mode incumbent. The exact run, slot, recorded result, native
+receipt history, duty clock and prior nudge survive; a new architect is owed. -/
+theorem retireOldModeAfterActualAbort (merge : OpaqueMerge.State) :
+    ∃ drained returned due after,
+      RuleRunner.Path Original (late merge) drained ∧
+      RuleRunner.Step Original drained .dispatch (.drain (.abortSwitch 0 1)) returned ∧
+      RuleRunner.Path Original returned due ∧
+      (world due).currentArchitect key 3 ∧ RuleRunner.Step Original due .daemon (.retireOlder 3) after ∧
+      (world after).daemon.attempts 3 = some ⟨key, .architect, .ended⟩ ∧
+      (timed after).results = (timed due).results ∧ after.native = due.native ∧
+      (after.native.drain.ledger after.fleet 0).epoch = 2 ∧
+      (fleet after).occupied = (fleet due).occupied ∧ slot ∈ (fleet after).occupied ∧
+      DutyOpen after key duty ∧ DutyClock after duty = DutyClock (late merge) duty ∧
+      (world after).daemon.nudged 4 = some 1 ∧ ArchitectOwed after key := by
+  refine ⟨settleLive merge, abortLive merge, postAbortNudged merge, retiredIncumbent merge,
+    completeLiveEffects merge, abortLiveEdge merge, ?_, ⟨rfl, rfl⟩, retiresPostAbortIncumbent merge,
+    rfl, rfl, rfl, rfl, rfl, List.mem_cons_self .., ⟨_, rfl, rfl, rfl⟩, rfl, rfl, nextArchitectOwed merge⟩
+  exact .next (.next .initial (clockEdge (abortLive merge) (limits := {}) rfl rfl rfl rfl)) (postAbortNudgeEdge merge)
+
+private theorem cannotRetireCurrentGeneration {s t : RuleRunner.State} {id modeEpoch : Nat} {a : Attempt} {x : Issue}
+    (found : (world s).daemon.attempts id = some a)
+    (issue : (world s).dispatch.issues a.key.issue = some x)
+    (sameRun : a.key.epoch = x.row.basis.epoch)
+    (mode : (s.native.drain.ledger s.fleet a.key.issue).epoch = modeEpoch)
+    (stamp : (s.native.drain.rows a.key.issue).effects (.start, id) = some ⟨id, .start, .a2, modeEpoch⟩) :
     ¬ RuleRunner.Step Original s .daemon (.retireOlder id) t := by
   intro edge
-  obtain ⟨_, other, row, found, current, older, _, _⟩ := edge.retireOlderEffect
-  have aEq := Option.some.inj (found.symm.trans attempt)
-  subst other
-  have rowEq := Option.some.inj (current.symm.trans issue)
+  obtain ⟨_, actual, row, stored, read, older, _, _⟩ := edge.retireOlderEffect
+  have aEq := Option.some.inj (stored.symm.trans found)
+  subst actual
+  have rowEq := Option.some.inj (read.symm.trans issue)
   subst row
-  exact (Nat.ne_of_lt older) (congrArg EscalationKey.epoch same)
+  rcases older with run | ⟨_, _, _, _, old, _, _, _, stamped, earlier⟩
+  · exact (Nat.ne_of_lt run) sameRun
+  · have eq := congrArg OpaqueModeDrain.Effect.epoch (Option.some.inj (stamped.symm.trans stamp))
+    exact (Nat.ne_of_lt earlier) (eq.trans mode.symm)
 
-/-- Actual abort to A2 retains the unread duty and an incumbent stamped at
-epoch zero. The issue has gone to mode epoch two but not to a new run:
-the incumbent blocks allocation and is neither an active reader nor a
-candidate for the older-run retirement handler. -/
-theorem abortWithStaleIncumbentBlocksNativeResume (merge : OpaqueMerge.State) :
-    ∃ before settled after,
-      RuleRunner.Step Original (fenced merge) .dispatch (.duties (.check key subject (some .holds) 4)) before ∧
-      RuleRunner.Path Original before settled ∧
-      RuleRunner.Step Original settled .dispatch (.drain (.abortSwitch 0 1)) after ∧
-      DutyOpen after key duty ∧ DutyClock after duty = DutyClock before duty ∧
-      (world after).currentArchitect key 3 ∧ ¬ ActiveDeliveryReader after key 3 ∧
-      ¬ ArchitectOwed after key ∧ (∀ next, ¬ RuleRunner.Step Original after .daemon (.retireOlder 3) next) := by
-  let s := abortLive merge
-  have incumbent : (world s).currentArchitect key 3 := ⟨rfl, rfl⟩
-  refine ⟨late merge, settleLive merge, s, lateEdge merge, completeLiveEffects merge, abortLiveEdge merge,
-    ⟨_, rfl, rfl, rfl⟩, rfl, incumbent, ?_, ?_, ?_⟩
-  · rintro (unconfigured | ⟨_, stamped | unrecorded⟩)
-    · cases unconfigured
-    · change (s.native.drain.rows 0).effects start = some ⟨3, .start, .a2, 2⟩ at stamped
-      cases (abortKeepsStartStamp merge).symm.trans stamped
-    · cases unrecorded.1
-  · intro owed
-    exact owed.2.1 ⟨3, ⟨key, .architect, .running⟩, incumbent.2, rfl, rfl, Or.inl rfl⟩
-  · intro next
-    exact cannotRetireAtSameRun (a := ⟨key, .architect, .running⟩)
-      (x := {checkedRow with modeEpoch := 2}) incumbent.2 rfl rfl
+/-- The same genuine start before the fence does not retire: neither its
+pending nor its running current-generation sample qualifies. -/
+theorem currentNativeAttemptIsNotRetired (merge : OpaqueMerge.State) (t : RuleRunner.State) :
+    (¬ RuleRunner.Step Original (RuleRunner.grantLaunchState merge 5) .daemon (.retireOlder 3) t) ∧
+    ¬ RuleRunner.Step Original (R9.dutyDepartureState merge 8) .daemon (.retireOlder 3) t := by
+  exact ⟨cannotRetireCurrentGeneration (a := ⟨key, .architect, .pending⟩) rfl rfl rfl rfl rfl,
+    cannotRetireCurrentGeneration (a := incumbent) rfl rfl rfl rfl rfl⟩
 
-#print axioms abortWithStaleIncumbentBlocksNativeResume
+#print axioms retireOldModeAfterActualAbort
+#print axioms currentNativeAttemptIsNotRetired
 
 end
 end Engine.V7.Contracts.Proofs.R9ADelivery
