@@ -183,6 +183,9 @@ const CodeRoleNotKept = "role_not_kept"
 // mirror. Every other 500 of those routes leaves the code out.
 const CodeMalformedRecord = "malformed_record"
 
+// CodeLegionAgentNotFound marks a session registry 404 for a missing or hidden Legion entry.
+const CodeLegionAgentNotFound = "legion_agent_not_found"
+
 // ReadsHeader is the request header in which a client of the send and the publish routes names
 // the answers it reads beyond the whole envelope every client release reads, as a comma-separated
 // list of tokens; the listener reads it on those two routes alone. ReadsKeyTaken is the one token

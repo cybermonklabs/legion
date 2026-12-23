@@ -202,21 +202,7 @@ func (s *server) followerRoleProject(ctx context.Context, token string) (string,
 	if !isFollowerControllerRole(token) {
 		return "", nil
 	}
-	// A Dispatch project key need not be the project token its daemon uses for role claims.
-	var project string
-	err := s.deps.Store.Pool.QueryRow(ctx, `
-		select s.project from legion_settings s
-		join legion_current st on st.project = s.project and st.issue_key = $2 and st.field = $3
-		where 'legion-' || regexp_replace(lower(st.value->>'project'), '[^a-z0-9]', '', 'g') || '-controller' = $1
-		order by s.project
-		limit 1`, token, legion.AdmissionKey, legion.FieldSettings).Scan(&project)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("read the project of a follower's controller role: %w", err)
-	}
-	return project, nil
+	return legion.ReadControllerProject(ctx, s.deps.Store.Pool, token)
 }
 
 func isFollowerControllerRole(token string) bool {

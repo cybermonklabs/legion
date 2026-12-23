@@ -329,8 +329,8 @@ func refuseRegistryWrite(w http.ResponseWriter, r *http.Request, logger *logging
 
 // legionAgentSessionHandler serves /v1/legion/agents/sessions/<session_id>. GET answers the
 // session's entry, its replacement within its role token, whether it is live and whether its
-// project answers, or `404 {"error":"unknown legion agent <id>"}` when the bucket holds no entry
-// for it, or when the read's scope does not show it: the edge's (edgeScope.showsAgentConfirmed), or
+// project answers, or a 404 with CodeLegionAgentNotFound when the bucket holds no entry
+// for it or when the read's scope does not show it: the edge's (edgeScope.showsAgentConfirmed), or
 // on every other listener a broker token's private rule, which hides an agent of a private project
 // the token does not name (privateHold.agentRefusal) and answers 503 private_projects_unknown while
 // it cannot tell. PUT records the one entry its body holds, whose session_id must be the path's, and
@@ -371,7 +371,10 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 				}
 			}
 			if errors.Is(err, legionagents.ErrNotFound) {
-				writeJSONError(w, http.StatusNotFound, "unknown legion agent "+sessionID)
+				writeJSON(w, http.StatusNotFound, listenerwire.APIError{
+					Code:  listenerwire.CodeLegionAgentNotFound,
+					Error: "unknown legion agent " + sessionID,
+				})
 				return
 			}
 			var answering bool

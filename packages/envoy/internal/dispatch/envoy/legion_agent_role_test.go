@@ -19,6 +19,9 @@ func TestLegionAgentRoleDistinguishesAbsenceFromAnUnreadRegistry(t *testing.T) {
 	}{
 		{"stopped agent", `{"session_id":"ses-example","legion_project":"private","issue":"PRIV-42","role":"tester","role_token":"legion-private-priv-42-tester","title":"Legion tester","harness":"omp","started_at":"2026-10-26T03:15:00Z","recorded_at":"2026-10-26T03:15:00Z","replaced_by":null,"replaced_at":null,"live":false,"answering":false}`, http.StatusOK, token, nil},
 		{"not registered", `{"error":"unknown legion agent ses-example"}`, http.StatusNotFound, "", ErrNotFound},
+		{"marked absence with different wording", `{"code":"legion_agent_not_found","error":"no visible registry entry"}`, http.StatusNotFound, "", ErrNotFound},
+		{"unrelated marked error with legacy wording", `{"code":"route_not_found","error":"unknown legion agent ses-example"}`, http.StatusNotFound, "", ErrUnavailable},
+		{"absence marker with an unavailable status", `{"code":"legion_agent_not_found","error":"still loading"}`, http.StatusServiceUnavailable, "", ErrUnavailable},
 		{"another session named in the refusal", `{"error":"unknown legion agent ses-other"}`, http.StatusNotFound, "", ErrUnavailable},
 		{"route unavailable", `404 page not found`, http.StatusNotFound, "", ErrUnavailable},
 		{"registry unavailable", `{"error":"envoy: the legion agent registry did not answer"}`, http.StatusServiceUnavailable, "", ErrUnavailable},

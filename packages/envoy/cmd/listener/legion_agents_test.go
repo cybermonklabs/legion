@@ -202,8 +202,10 @@ func TestLegionAgentRoutesAnswerAnAbsence(t *testing.T) {
 	t.Parallel()
 	l := newLegionListener(t, setupPublishTestClient(t))
 	l.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents/sessions/ses-tester", legionEntry("ses-tester", "INFRA-448", "tester", "2026-10-26T03:15:00Z"))
-	if got := l.want(t, http.StatusNotFound, http.MethodGet, "/v1/legion/agents/sessions/ses-unknown", ""); strings.TrimSpace(got) != `{"error":"unknown legion agent ses-unknown"}` {
-		t.Fatalf("404 body = %s", got)
+	got := l.want(t, http.StatusNotFound, http.MethodGet, "/v1/legion/agents/sessions/ses-unknown", "")
+	var refusal struct{ Code, Error string }
+	if err := json.Unmarshal([]byte(got), &refusal); err != nil || refusal.Code != "legion_agent_not_found" || refusal.Error != "unknown legion agent ses-unknown" {
+		t.Fatalf("404 body = %s, decode error = %v", got, err)
 	}
 	for target, want := range map[string]string{
 		"/v1/legion/agents/roles/legion-infra-infra-448-reviewer": `{"entries":[],"answering":false}`,

@@ -1065,8 +1065,11 @@ func (c *Client) LegionAgentRole(ctx context.Context, sessionID string) (string,
 	case http.StatusOK:
 	case http.StatusNotFound:
 		var refusal listenerwire.APIError
-		if err := json.NewDecoder(response.Body).Decode(&refusal); err == nil && refusal.Error == "unknown legion agent "+sessionID {
-			return "", ErrNotFound
+		if err := json.NewDecoder(response.Body).Decode(&refusal); err == nil {
+			if refusal.Code == listenerwire.CodeLegionAgentNotFound ||
+				(refusal.Code == "" && refusal.Error == "unknown legion agent "+sessionID) {
+				return "", ErrNotFound
+			}
 		}
 		return "", fmt.Errorf("%w: GET %s returned an unrecognized 404", ErrUnavailable, route)
 	default:

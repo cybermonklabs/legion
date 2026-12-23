@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -111,6 +112,28 @@ func newFollowerReachFixture(t *testing.T, rosterUnavailable bool) followerReach
 		t.Fatalf("post root comment: %d %s", created.Code, created.Body.String())
 	}
 	return followerReachFixture{handler: handler, database: database, server: served, askID: askID, askV2ID: askV2ID, root: decodeBody[model.Comment](t, created).ID}
+}
+
+func TestFollowerControllerRoleUsesTheDaemonsProjectName(t *testing.T) {
+	t.Parallel()
+	f := newFollowerReachFixture(t, false)
+	for _, key := range []string{privateTestProject, "TEST"} {
+		if _, err := legion.PutSettings(t.Context(), f.database.Pool, key, "http://localhost/state", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedExec(t, f.database, "controller project names", `insert into legion_observations (project, issue_key, field, value)
+		values ($1, $2, $3, '{"project":"Another/Daemon"}'), ('TEST', $2, $3, '{"project":123}')`,
+		privateTestProject, legion.AdmissionKey, legion.FieldSettings)
+	for _, tc := range []struct{ role, project string }{
+		{"legion-anotherdaemon-controller", privateTestProject},
+		{"legion-priv-controller", ""},
+		{"legion-123-controller", ""},
+	} {
+		if got, err := f.server.followerRoleProject(t.Context(), tc.role); err != nil || got != tc.project {
+			t.Errorf("project for %q = (%q, %v), want (%q, nil)", tc.role, got, err, tc.project)
+		}
+	}
 }
 
 func (f followerReachFixture) writePaths() []string {
