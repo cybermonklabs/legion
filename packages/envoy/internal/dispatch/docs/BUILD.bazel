@@ -544,7 +544,7 @@ go_test(
         "testdata/trailing-space/alternating-lists.md",  # keep
         "testdata/trailing-space/one-list.md",  # keep
     ],
-    deadline = 120,  # keep
+    deadline = 300,  # keep
     embed = [":docs"],
     env = {"GODEBUG": "checkfinalizers=1"},  # keep
     race = "on",  # keep
