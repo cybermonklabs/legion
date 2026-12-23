@@ -48,8 +48,6 @@ var (
 	waitingRowLockClause = regexp.MustCompile(`\bfor\s+(?:update|no\s+key\s+update|share|key\s+share)\b(?:\s+of\s+[a-z_"][a-z0-9_."]*(?:\s*,\s*[a-z_"][a-z0-9_."]*)*)?(\s+(?:skip\s+locked|nowait)\b)?`)
 	// constantSelect is a select whose one column is a constant, which returns no data.
 	constantSelect = regexp.MustCompile(`^select (?:\d+|true|false|null|'[^']*')(?: as [a-z_]+)?(?: (?:from|where|for|limit)\b|$)`)
-	// setsLockTimeout is a statement that sets lock_timeout.
-	setsLockTimeout = regexp.MustCompile(`\bset(?:_config\(\s*'lock_timeout'| local lock_timeout\b| lock_timeout\b)`)
 )
 
 // takesALockThatWaits reports whether statement, normalised (normalSQL), takes a lock that waits

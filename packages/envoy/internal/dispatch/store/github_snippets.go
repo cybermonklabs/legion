@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // GitHubSnippets is the shared byte cache, authority records and finite read leases. No method
@@ -268,7 +269,7 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 	}
 	if len(result.Files) > 0 {
 		// Serialize only cache publication and pruning, never an HTTP read or a cache hit.
-		if err := lockSnippetCachePublication(ctx, tx); err != nil {
+		if _, err := advisorystore.LockGitHubSnippetCache().Exec(ctx, tx); err != nil {
 			return false, err
 		}
 		for _, f := range result.Files {
@@ -307,11 +308,4 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 		return false, err
 	}
 	return true, tx.Commit(ctx)
-}
-
-// lockSnippetCachePublication takes the lock that serializes the snippet cache's publication and
-// pruning, waiting past the role's default statement_timeout (ExecLockWait): another Publish holds
-// it through the inserts and prunes of its whole transaction.
-func lockSnippetCachePublication(ctx context.Context, tx pgx.Tx) error {
-	return ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0)`)
 }

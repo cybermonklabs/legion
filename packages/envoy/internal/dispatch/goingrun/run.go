@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const (
@@ -23,8 +24,6 @@ const (
 
 	kept            = 7 * 24 * time.Hour
 	queuedPerPerson = 20
-	personLock      = `select pg_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
-	tryPersonLock   = `select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 
 	// Read paths use the same window as the sweep, based on the newest run of the conversation.
 	visibleRun = `r.id = $1::uuid and r.author_login = $2 and r.state is not null and
@@ -38,11 +37,13 @@ var (
 	ErrNotEnded  = errors.New("the run has not ended")
 )
 
-// lockPersonRuns takes, for the rest of tx, the lock of login's runs: another create or renewal for
-// that person holds it to its commit. The wait lifts the session's default statement_timeout while
-// keeping any bound the transaction set of its own (store.ExecLockWait).
+// lockPersonRuns takes, for the rest of tx, the lock of login's runs (advisorystore.GoingRuns):
+// another create or renewal for that person holds it to its commit. The wait lifts the session's
+// default statement_timeout while keeping any bound the transaction set of its own, as every
+// registry take that waits does (advisorystore's lockwait.go).
 func lockPersonRuns(ctx context.Context, tx pgx.Tx, login string) error {
-	return store.ExecLockWait(ctx, tx, personLock, login)
+	_, err := advisorystore.LockGoingRuns(login).Exec(ctx, tx)
+	return err
 }
 
 // Context is the page and optional item named on the command bar when the person asked.

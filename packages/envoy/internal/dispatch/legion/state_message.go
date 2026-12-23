@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // part is one held message of a transaction the daemon split over several (legion_event_parts,
@@ -117,7 +118,8 @@ func recordEvents(ctx context.Context, tx pgx.Tx, project string, at time.Time, 
 // after a rollback, when none are current.
 func clearBootGenerations(ctx context.Context, tx pgx.Tx, project string, at time.Time) (bool, error) {
 	batch := &pgx.Batch{}
-	QueueLockObservations(batch)
+	var locks advisorystore.Batch
+	QueueLockObservations(batch, &locks)
 	var tracked bool
 	batch.Queue(`
 		with generations as (
@@ -133,7 +135,7 @@ func clearBootGenerations(ctx context.Context, tx pgx.Tx, project string, at tim
 	`, project, FieldGeneration, at).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&tracked)
 	})
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := locks.Send(ctx, tx, batch).Close(); err != nil {
 		return false, fmt.Errorf("clear %s's previous run's generations: %w", project, err)
 	}
 	return tracked, nil

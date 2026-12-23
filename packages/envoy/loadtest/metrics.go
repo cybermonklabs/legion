@@ -13,7 +13,9 @@ import (
 	"strings"
 )
 
-const metricsPrefix = "dispatch_"
+const advisoryLockPrefix = "envoy_dispatch_advisory_lock_"
+
+var metricsPrefixes = []string{"dispatch_", advisoryLockPrefix}
 
 func metricKey(name string, labels map[string]string) string {
 	if len(labels) == 0 {
@@ -34,7 +36,7 @@ func metricKey(name string, labels map[string]string) string {
 
 var labelEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
 
-func parseMetrics(r io.Reader, prefix string) (map[string]float64, error) {
+func parseMetrics(r io.Reader, prefixes ...string) (map[string]float64, error) {
 	out := map[string]float64{}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<16), 1<<20)
@@ -47,7 +49,7 @@ func parseMetrics(r io.Reader, prefix string) (map[string]float64, error) {
 		if err != nil {
 			return nil, fmt.Errorf("line %d: %w", n, err)
 		}
-		if strings.HasPrefix(name, prefix) {
+		if slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.HasPrefix(name, prefix) }) {
 			out[metricKey(name, labels)] = value
 		}
 	}
@@ -148,12 +150,12 @@ func scrapeMetrics(base string) (map[string]float64, error) {
 		return nil, err
 	}
 	defer body.Close()
-	m, err := parseMetrics(body, metricsPrefix)
+	m, err := parseMetrics(body, metricsPrefixes...)
 	if err != nil {
 		return nil, fmt.Errorf("GET %s: %w", redactURL(url), err)
 	}
 	if len(m) == 0 {
-		return nil, fmt.Errorf("GET %s: no %s* series", redactURL(url), metricsPrefix)
+		return nil, fmt.Errorf("GET %s: no series of %s*", redactURL(url), strings.Join(metricsPrefixes, "* or "))
 	}
 	return m, nil
 }
@@ -173,7 +175,7 @@ func histogramPct(buckets []histBucket, p float64) (float64, bool) {
 	if total <= 0 {
 		return 0, false
 	}
-	rank := math.Floor(p/100*(total-1)) + 1
+	rank := max(math.Ceil(p/100*total), 1)
 	for _, b := range bs {
 		if b.count >= rank {
 			return b.le, true
@@ -204,20 +206,24 @@ type poolMetrics struct {
 	Checkouts         *float64 `json:"checkouts"`
 }
 
-func summarizeMetrics(ss []sample, answered int) metricsSummary {
-	var out metricsSummary
-	var ok []sample
+func inWindowScrapes(ss []sample) (ok []sample, skipped int) {
 	for _, s := range ss {
 		if !s.InWindow {
 			continue
 		}
 		if slices.Contains(s.FailedReads, readMetrics) || s.Metrics == nil {
-			out.Skipped++
+			skipped++
 			continue
 		}
-		out.Scraped++
 		ok = append(ok, s)
 	}
+	return ok, skipped
+}
+
+func summarizeMetrics(ss []sample, answered int) metricsSummary {
+	var out metricsSummary
+	ok, skipped := inWindowScrapes(ss)
+	out.Scraped, out.Skipped = len(ok), skipped
 	if len(ok) == 0 {
 		return out
 	}

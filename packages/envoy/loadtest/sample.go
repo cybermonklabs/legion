@@ -69,6 +69,7 @@ type sampler struct {
 	pulls       *pullSpy
 	mu          sync.Mutex
 	samples     []sample
+	locks       lockScrapes
 	exits       map[string]stackExit
 	restarting  string
 }
@@ -443,7 +444,7 @@ func (s *sampler) loop(ctx context.Context, winStart, winEnd time.Time, lg *log.
 			s.mu.Unlock()
 			return
 		}
-		s.samples = append(s.samples, sm)
+		s.keep(sm)
 		s.mu.Unlock()
 		ticks.Next()
 	}
@@ -504,6 +505,20 @@ func (s *sampler) all() []sample {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]sample(nil), s.samples...)
+}
+
+func (s *sampler) keep(sm sample) {
+	locks := takeLockSeries(sm.Metrics)
+	if sm.InWindow && sm.Metrics != nil {
+		s.locks.add(locks)
+	}
+	s.samples = append(s.samples, sm)
+}
+
+func (s *sampler) advisoryLocks() lockScrapes {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.locks
 }
 
 var shortClient = &http.Client{Timeout: 10 * time.Second}

@@ -343,7 +343,7 @@ func testCrossRankContention(t *testing.T) {
 		waiter := r.rankKeyWaiter("BB", "cancelled wait", answer)
 		var traced uint32
 		for _, s := range trace.of("cancelled wait") {
-			if strings.Contains(s.SQL, "pg_advisory_xact_lock($1::bigint)") {
+			if strings.Contains(s.SQL, "pg_advisory_xact_lock(hashtext('issue-rank:'") {
 				traced = s.PID
 			}
 		}
@@ -516,7 +516,7 @@ func testCrossRankEqualMoveLockOrder(t *testing.T) {
 		{"the dependency lock", func(sql string) bool {
 			return strings.Contains(sql, "hashtext('dispatch-issue-dependencies'), hashtext($1)")
 		}},
-		{"the owner locks", func(sql string) bool { return sql == store.OwnerLockStatement }},
+		{"the owner locks", func(sql string) bool { return sql == storetest.OwnerLockStatement }},
 		{"the board rank key tries", func(sql string) bool { return strings.Contains(sql, "pg_try_advisory_xact_lock") }},
 		{"the run's rank write", func(sql string) bool { return strings.Contains(sql, "update issues set rank = w.rank") }},
 		{"the commit", func(sql string) bool { return strings.EqualFold(strings.TrimSpace(sql), "commit") }},

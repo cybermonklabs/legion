@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -46,7 +47,8 @@ type stackPorts struct {
 	Listener    int `json:"listener"`
 	Dispatch    int `json:"dispatch"`
 	Pprof       int `json:"pprof"`
-	Metrics     int `json:"metrics"`
+
+	Metrics json.RawMessage `json:"metrics,omitempty"`
 }
 
 type stackPIDs struct {
@@ -82,7 +84,7 @@ func loadStack(path string) (*stackFile, error) {
 		{"name", st.Name == ""}, {"dispatch_token", st.DispatchToken == ""}, {"listener_token", st.ListenerToken == ""},
 		{"ports.postgres", st.Ports.Postgres == 0}, {"ports.nats", st.Ports.NATS == 0},
 		{"ports.nats_monitor", st.Ports.NATSMonitor == 0}, {"ports.listener", st.Ports.Listener == 0},
-		{"ports.dispatch", st.Ports.Dispatch == 0}, {"ports.pprof", st.Ports.Pprof == 0}, {"ports.metrics", st.Ports.Metrics == 0},
+		{"ports.dispatch", st.Ports.Dispatch == 0}, {"ports.pprof", st.Ports.Pprof == 0},
 	} {
 		if field.empty {
 			missing = append(missing, field.name)
@@ -92,6 +94,14 @@ func loadStack(path string) (*stackFile, error) {
 		return nil, fmt.Errorf("stack file %s lacks %s", path, strings.Join(missing, ", "))
 	}
 	return &st, nil
+}
+
+func warnRetiredStackKeys(path string, st *stackFile) {
+	if st == nil || len(st.Ports.Metrics) == 0 {
+		return
+	}
+	slog.Warn("loadgen: ports.metrics is retired. Read ports.dispatch instead. Dispatch serves /metrics on its API port.",
+		"file", path, "field", "ports.metrics", "replacement", "ports.dispatch", "would_refuse", true)
 }
 
 type endpoints struct {
@@ -125,7 +135,7 @@ func (f *endpointFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.nats, "nats", "", "NATS URL (default: the stack's)")
 	fs.StringVar(&f.natsMon, "nats-mon", "", "NATS monitoring URL (default: the stack's)")
 	fs.StringVar(&f.pprof, "pprof", "", "Dispatch pprof base URL (default: the stack's)")
-	fs.StringVar(&f.metrics, "metrics", "", "Dispatch metrics base URL, which serves /metrics (default: the stack's; optional with -allow-foreign)")
+	fs.StringVar(&f.metrics, "metrics", "", "Dispatch base URL that serves /metrics (default: the stack's Dispatch API; optional with -allow-foreign)")
 	f.pgGiven.register(fs, "pg", &f.pg, pgValueRefusal, "direct Postgres URL of the dispatch database, with no password in it (default: the stack's)")
 	fs.StringVar(&f.pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
 	fs.StringVar(&f.tokenFile, "token-file", "", "file holding the Dispatch agent bearer (default: the stack's)")
@@ -461,6 +471,7 @@ func (f endpointFlags) resolve() (endpoints, error) {
 			return endpoints{}, fmt.Errorf("read stack: %w", err)
 		}
 	}
+	warnRetiredStackKeys(path, st)
 	e, err := resolveEndpoints(f, st)
 	e.stack = path
 	return e, err
@@ -493,7 +504,7 @@ func resolveEndpoints(f endpointFlags, st *stackFile) (endpoints, error) {
 		{"-nats", f.nats, local("nats", sv.Ports.NATS), &e.nats, false},
 		{"-nats-mon", strings.TrimRight(f.natsMon, "/"), local("http", sv.Ports.NATSMonitor), &e.natsMon, false},
 		{"-pprof", strings.TrimRight(f.pprof, "/"), local("http", sv.Ports.Pprof), &e.pprof, false},
-		{"-metrics", strings.TrimRight(f.metrics, "/"), local("http", sv.Ports.Metrics), &e.metrics, true},
+		{"-metrics", strings.TrimRight(f.metrics, "/"), local("http", sv.Ports.Dispatch), &e.metrics, true},
 		{"-pg", f.pg, fmt.Sprintf("postgres://postgres@127.0.0.1:%d/dispatch?sslmode=disable", sv.Ports.Postgres), &e.pg, false},
 		{"-token-file", f.token, sv.DispatchToken, &e.token, false},
 		{"-listener-token-file", f.listenerToken, sv.ListenerToken, &e.listenerToken, false},
