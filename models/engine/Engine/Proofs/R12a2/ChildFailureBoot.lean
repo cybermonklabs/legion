@@ -43,7 +43,7 @@ private theorem createStep (s : RuleRunner.State) (i : IssueId) (link : Option I
       trivial trivial) trivial trivial
   refine .fleet _ (.native raw) (by intro j tracked; rw [detached] at tracked; cases tracked) ungapped
     trivial (.inl rfl) ?_ ?_
-  · simp [Rules.permitsNativeFleet, cfg, Rules.allowsNormal, unbuffered, createEvent]
+  · simp [Rules.permitsNativeFleet, cfg, Rules.allowsNormal, unbuffered]
   · rw [Rules.permitsDrainFleet, cfg]
     refine ⟨?_, ?_, ?_⟩
     · intro j row found
