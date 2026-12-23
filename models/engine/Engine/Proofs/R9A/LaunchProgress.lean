@@ -1,6 +1,7 @@
 import Engine.Proofs.R9A.AuthoredStart
 import Engine.Proofs.R9A.SendOrigin
 import Engine.Proofs.Ownership.Release
+import Engine.Proofs.R9A.ReleaseService
 
 namespace Engine.V7.Contracts.Proofs.R9A
 
@@ -10,6 +11,39 @@ private theorem safetyAt {r : Runner Original} (input : InputTrace) {limits : Li
     (configured : (r.state 0).native.limits = some limits) (n id : Nat) (ticket : StartClock)
     (written : StartWritten r n id ticket) : SubmittedStart r (project r input) n id ticket :=
   writtenStartWasSubmitted r (project r input) limits configured n id ticket written
+
+/-- With the retry due and release open, the absence of a live or replacing
+architect supplies the exact no-duplicate part of the offer. -/
+theorem dueArchitectIsOffered {r : Runner Original} {b : Boundary} {n : Nat} {key : EscalationKey}
+    (owed : ArchitectOwed (r.state n) key) (openRelease : (fleet (r.state n)).startsOpen)
+    (due : ((fleet (r.state n)).engine.retries key |>.getD {}).nextAt ≤ (timed (r.state n)).now) :
+    OfferedStart r b n key := by
+  obtain ⟨row, found, _, stepless, _⟩ := owed.2.2
+  refine ⟨owed, openRelease, due, row, found, stepless, ?_⟩
+  intro id a stored atKey live _ architect
+  have phase : a.phase = .running ∨ a.phase = .pending := by
+    cases phase : a.phase with
+    | pending => exact Or.inr rfl
+    | running => exact Or.inl rfl
+    | ended => exact (live phase).elim
+  exact owed.2.1 ⟨id, a, stored, atKey, architect, phase⟩
+
+/-- A persistent due architect debt yields a recurring runnable offer:
+operator service opens starts again even if a later release intervenes. -/
+theorem stableDueArchitectRecurs (r : Runner Original) (b : Boundary)
+    (boot : Boots r) (service : Temporal r) {limits : Limits} (configured : (r.state 0).native.limits = some limits)
+    (n : Nat) (key : EscalationKey)
+    (owed : ∀ m ≥ n, ArchitectOwed (r.state m) key ∧
+      ((fleet (r.state m)).engine.retries key |>.getD {}).nextAt ≤ (timed (r.state m)).now) :
+    ∀ k ≥ n, ∃ m ≥ k, LaunchRunnable r b m (.architect key) := by
+  intro k later
+  obtain ⟨m, after, openRelease⟩ := releaseOffersOpenSample r boot service configured k
+  obtain ⟨debt, due⟩ := owed m (Nat.le_trans later after)
+  obtain ⟨_, _, _, _, _, _, _, noWait, _⟩ := debt.1
+  exact ⟨m, after, dueArchitectIsOffered debt openRelease due, noWait⟩
+
+#print axioms dueArchitectIsOffered
+#print axioms stableDueArchitectRecurs
 
 /-- The scheduler serves the exact keyed architect opportunity, and the
 actual fresh ticket is the one this edge wrote. -/

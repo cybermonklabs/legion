@@ -138,6 +138,22 @@ theorem stableCurrentEventuallyPassesEpochGate (r : Runner Original) (boot : Boo
       exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet])))
   exact noEnd (m + 1) (Nat.le_trans after (Nat.le_succ _)) _ ended rfl
 
+/-- The launch's current view and the native epoch gate together imply
+the exact reconnect guard; neither an arbitrary snapshot nor the absence
+of a running reader alone suffices. -/
+theorem viewedKeyPassesNewAct (s : TimedFleet.State) (cursor : GapControls.Cursor) (key : EscalationKey)
+    (seen : ∃ status, cursor.observed.issues key.issue = some (status, key.epoch))
+    (noOlder : Original.permitsEpoch s key) : (cursor.withFleet s).beforeNewAct key := by
+  refine ⟨seen, ?_⟩
+  rintro ⟨id, attempt, status, epoch, found, sameIssue, running, viewed, smaller⟩
+  obtain ⟨currentStatus, currentView⟩ := seen
+  have sameEpoch : epoch = key.epoch :=
+    congrArg Prod.snd (Option.some.inj (viewed.symm.trans currentView))
+  have valid := noOlder.resolve_right (by intro impossible; cases impossible)
+  have ended := valid id attempt found sameIssue (sameEpoch ▸ smaller)
+  cases running.symm.trans ended
+
+#print axioms viewedKeyPassesNewAct
 #print axioms stableCurrentEventuallyPassesEpochGate
 
 end Engine.V7.Contracts.Proofs.R9A
