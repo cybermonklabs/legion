@@ -24,6 +24,14 @@ func (s *server) postWorkDecision(w http.ResponseWriter, r *http.Request) {
 	kinds := make([]string, len(body.Actions))
 	ids := make([]string, len(body.Actions))
 	locksWorkTree := false
+	var workSources []string
+	key := r.PathValue("key")
+	project := legionProjectOf(key)
+	addSource := func(source *string) {
+		if source != nil && *source != key && legionProjectOf(*source) == project {
+			workSources = append(workSources, *source)
+		}
+	}
 	for i, action := range body.Actions {
 		var head struct {
 			ActionID     string  `json:"action_id"`
@@ -36,11 +44,25 @@ func (s *server) postWorkDecision(w http.ResponseWriter, r *http.Request) {
 		}
 		kinds[i], ids[i] = head.Kind, head.ActionID
 		locksWorkTree = locksWorkTree || head.Kind == "plan_select" || (head.Kind == "session_request" && head.TaskIssueKey != nil)
+		addSource(head.TaskIssueKey)
+		if head.Kind == "plan_select" {
+			var plan engineevent.EnginePlanSelectAction
+			if err := json.Unmarshal(action, &plan); err != nil {
+				writeError(w, r, apicode.StatusWriteInput, "invalid plan selection")
+				return
+			}
+			for _, task := range plan.Tasks {
+				for _, need := range task.Needs {
+					addSource(need.IssueKey)
+				}
+			}
+		}
 	}
 	s.commitEngineRequest(w, r, r.PathValue("key"), engineRequest{
 		ID: body.RequestID, Kind: "work_decision", RunEpoch: body.RunEpoch,
 		ModeEpoch: body.ModeEpoch, ExpectedRevision: body.ExpectedRevision, MayClose: slices.Contains(kinds, "close"),
-		LocksWorkTree: locksWorkTree,
+		LocksWorkTree:    locksWorkTree,
+		WorkSourceIssues: workSources,
 	}, func(_ context.Context, _ pgx.Tx, issue engineIssue, actor model.Actor) (string, error) {
 		if actor.Credential.Holds(model.ScopeLegionStatus) {
 			writer := issueWriter{actor: actor, credential: actor.Credential, callerProject: projectOfWorkActor(actor)}
