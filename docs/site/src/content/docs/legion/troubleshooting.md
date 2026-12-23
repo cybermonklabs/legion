@@ -1701,7 +1701,9 @@ So the daemon tells the step again, with one more `owner-step`, while the run of
 - at each boot, after the boot's fact, for an acceptance a release before left with no owner at work: a run it started under the architect above, or an owner it left failed. The daemon runs that repair at every boot, where it releases pods and where it does not (tmux, or `idle_minutes: 0`), and tries it again until it lands; a later boot finds nothing more to repair. Where the daemon releases pods, the first wake tick after the boot also arms the backstop of an owner that a release before released with none.
 
 So a notice that reached no turn, or that the listener refused, opens a silence of its own, and the next pass after that silence tells the step once more.
-No report of an architect names a later reminder, so the periodic pass tells the step once the silence bound passes, unless the architect's last report names background work of its own still running.
+The architect's own plugin asks for the step too: its boot and each of its settles arm a timer, at `resumeMs` (2 minutes by default) after a boot and at `reminderMs` (5 minutes) after a settle, that asks the daemon for the task it records for the architect (`POST /legion/v1/claims/task`) and sends that task into the session, uncounted.
+A timer that finds no task recorded asks again at `reminderMs` for as long as the architect is between turns, so an acceptance that opens after that timer asked is still sent its step.
+While a timer that will send is armed the architect's report names its time, which the periodic pass reads as a reason for the quiet, as it reads background work of the architect's own still running; a timer that only asks again reports no time, so the periodic pass tells the step when the silence bound passes.
 Each telling again writes one line to the daemon's log, `workflow: the owner of an acceptance that no turn heard is told it again`, with the issue, the run and the path that told it.
 
 An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.
