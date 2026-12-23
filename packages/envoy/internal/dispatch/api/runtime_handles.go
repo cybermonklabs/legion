@@ -61,10 +61,12 @@ func readRuntimeHandle(ctx context.Context, tx pgx.Tx, project, handle string) (
 	var requested []string
 	err := tx.QueryRow(ctx, `select w.issue_key, w.request_id::text, w.task_id, w.role, w.model, w.brief, w.checkout, w.inputs,
 		w.run_epoch, w.mode_epoch, w.state, w.run_epoch = i.run_epoch and w.mode_epoch = i.mode_epoch
+			and not exists(select 1 from work_review_rounds v where v.request_id=w.request_id and v.state='superseded'),
+		(select jsonb_build_object('round_id',v.round_id,'pull_requests',v.pull_requests) from work_review_rounds v where v.request_id=w.request_id)
 		from work_session_requests w join issues i on i.key = w.issue_key
 		where w.runtime_handle = $1 and i.project_key = $2`, handle, project).
 		Scan(&result.IssueKey, &result.RequestID, &result.TaskID, &result.Role, &result.Model, &result.Brief, &result.Checkout,
-			&requested, &result.RunEpoch, &result.ModeEpoch, &state, &current)
+			&requested, &result.RunEpoch, &result.ModeEpoch, &state, &current, &result.ReviewRound)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return result, errorf(apicode.NotFound, "runtime handle not found")
 	}

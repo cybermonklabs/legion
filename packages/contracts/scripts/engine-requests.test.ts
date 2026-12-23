@@ -387,3 +387,15 @@ for (const [file, source] of [
     }
   });
 }
+
+test("a review handle pins an opaque round and the exact pull request heads", async () => {
+  const records = await Bun.file(new URL("../fixtures/engine-requests/records.json", import.meta.url)).json();
+  const validateRuntime = validator("engine-records", "EngineRuntimeHandle");
+  const [old, pinned] = records.EngineRuntimeHandle;
+  expect(validateRuntime(old)).toBe(true);
+  expect(pinned.review_round.pull_requests[0]).toEqual({
+    repo: "example/widgets", number: 27, head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  });
+  expect(validateRuntime(pinned), ajv.errorsText(validateRuntime.errors)).toBe(true);
+  expect(validateRuntime({ ...pinned, review_round: { ...pinned.review_round, pull_requests: [] } })).toBe(false);
+});

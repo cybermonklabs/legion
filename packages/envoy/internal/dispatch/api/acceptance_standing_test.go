@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 func TestEngineAcceptancesFollowTheBoundPullRequestHead(t *testing.T) {
@@ -84,5 +86,43 @@ func TestEngineAcceptancesFollowTheBoundPullRequestHead(t *testing.T) {
 	published, err := settler.publish(t.Context(), key, nil, 0, computed)
 	if err != nil || len(published) != 1 || published[0].Type != "evidence.standing_changed" {
 		t.Fatalf("the moved head should publish one standing change: %+v (%v)", published, err)
+	}
+}
+
+func TestAcceptanceCarryDistinguishesBaseMergesOwnChangesAndUnread(t *testing.T) {
+	t.Parallel()
+	const repo = "example/project"
+	accepted, target, base := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	for _, row := range []struct {
+		name, standing           string
+		baseOnly, legacy, unread bool
+	}{{"base merges", "holds", true, false, false}, {"legacy worker", "holds", false, true, false},
+		{"own changes", "stale", false, false, false}, {"worker unavailable", "unread", false, false, true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			handler := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if row.unread {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				var in conflicts.ForwardMergeRequest
+				pair := conflicts.ForwardMergePair{From: accepted, To: target}
+				if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Repo != repo || in.Base != base ||
+					len(in.Pairs) != 1 || in.Pairs[0] != pair {
+					t.Errorf("unexpected carry request: %+v, %v", in, err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(conflicts.ForwardMergeResponse{Answers: []conflicts.ForwardMergeAnswer{{
+					Pair: pair, BaseMergesOnly: row.baseOnly, ForwardMergeOnly: row.legacy, ConflictMerges: []string{},
+				}}})
+			}))
+			t.Cleanup(handler.Close)
+			gate := NewGateReader(Deps{}, conflicts.NewClient(handler.URL, nil))
+			gate.contents = map[string]gateContentsToken{repo: {value: "test-only-fixture", expires: time.Now().Add(time.Hour)}}
+			if got := gate.acceptanceStandingOf(t.Context(), "WORK-1", repo, &target, &base, &accepted); got != row.standing {
+				t.Fatalf("standing=%s, want %s", got, row.standing)
+			}
+		})
 	}
 }

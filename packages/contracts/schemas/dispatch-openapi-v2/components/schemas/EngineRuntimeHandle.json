@@ -40,6 +40,9 @@
     "request_id": {
       "type": "string"
     },
+    "review_round": {
+      "$ref": "#/components/schemas/EngineRuntimeReviewRound"
+    },
     "role": {
       "type": "string"
     },

@@ -145,6 +145,12 @@
       "task_id": "review",
       "step_id": null,
       "role": "reviewer",
+      "review_round": {
+        "round_id": "00000000-0000-4000-8000-000000000220",
+        "pull_requests": [
+          { "repo": "example/widgets", "number": 27, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+        ]
+      },
       "role_definition": null,
       "model": null,
       "brief": "Review the result.",

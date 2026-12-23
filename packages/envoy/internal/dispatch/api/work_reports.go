@@ -15,7 +15,7 @@ import (
 const (
 	workReportAwaiting = "awaiting_receipt"
 	workReportCredited = "credited"
-	workReportLate = "late"
+	workReportLate     = "late"
 )
 
 func (s *server) postWorkReport(w http.ResponseWriter, r *http.Request) {
@@ -103,8 +103,15 @@ func readWorkReportProof(ctx context.Context, tx pgx.Tx, issue engineIssue, in e
 }
 
 func (s *server) recordWorkReport(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, in engineevent.EngineWorkReportRequest, proof workReportProof) (engineevent.EngineHTTPAnswer, error) {
+	reason, err := validateReviewReport(ctx, tx, issue, in)
+	if err != nil {
+		return engineevent.EngineHTTPAnswer{}, err
+	}
+	if reason != "" {
+		return engineAnswerRefused(reason), nil
+	}
 	var report engineevent.EngineWorkReport
-	err := tx.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		select payload from work_reports
 		where issue_key = $1 and session_request_id = $2::text::uuid and session_attempt = $3::text::uuid
 	`, issue.Key, in.SessionRequestID, *in.SessionAttempt).Scan(&report)
@@ -125,9 +132,9 @@ func (s *server) recordWorkReport(ctx context.Context, tx pgx.Tx, issue engineIs
 		Summary: in.Summary, Evidence: in.Evidence, Attests: in.Attests, FailedTasks: in.FailedTasks, Rating: in.Rating,
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into work_reports (issue_key, report_id, task_id, session_request_id, session_attempt, state, payload)
-		values ($1, $2::text::uuid, $3, $4::text::uuid, $5::text::uuid, $6, $7::jsonb)
-	`, issue.Key, report.ReportID, report.TaskID, report.RequestID, *report.SessionAttempt, proof.state, report); err != nil {
+		insert into work_reports (issue_key, report_id, task_id, session_request_id, session_attempt, state, payload, review_round_id)
+		values ($1, $2::text::uuid, $3, $4::text::uuid, $5::text::uuid, $6, $7::jsonb, $8::text::uuid)
+	`, issue.Key, report.ReportID, report.TaskID, report.RequestID, *report.SessionAttempt, proof.state, report, in.RoundID); err != nil {
 		return engineevent.EngineHTTPAnswer{}, err
 	}
 	switch proof.state {
@@ -199,6 +206,9 @@ func (s *server) creditWorkReport(ctx context.Context, tx pgx.Tx, issue engineIs
 	`, issue.Key, report.ReportID, *report, report.RequestID, report.TaskID); err != nil {
 		return err
 	}
+	if err := s.creditReviewReceipt(ctx, tx, issue, actor, *report, revision); err != nil {
+		return err
+	}
 	return s.appendWorkReportRecorded(ctx, tx, issue, actor, *report)
 }
 
@@ -218,9 +228,9 @@ func (s *server) appendWorkReportRecorded(ctx context.Context, tx pgx.Tx, issue 
 	}
 	p.Evidence.StartCommit, p.Evidence.EndCommit, p.Evidence.Link = report.Evidence.StartCommit, report.Evidence.EndCommit, report.Evidence.Link
 	p.Evidence.PullRequests = make([]struct {
-		Repo engineevent.RepositoryKey `json:"repo"`
-		Number int64 `json:"number"`
-		Head engineevent.CommitKey `json:"head"`
+		Repo   engineevent.RepositoryKey `json:"repo"`
+		Number int64                     `json:"number"`
+		Head   engineevent.CommitKey     `json:"head"`
 	}, len(report.Evidence.PullRequests))
 	for i, pr := range report.Evidence.PullRequests {
 		p.Evidence.PullRequests[i] = pr

@@ -26,6 +26,8 @@ func EngineWorkEvent(row model.Event, runEpoch int64, mode string, modeEpoch int
 		fields = []string{"holds", "basis_revision", "verification_version"}
 	case engineevent.EngineEventEvidenceStandingChanged:
 		fields = []string{"evidence_id", "standing"}
+	case engineevent.EngineEventReviewReadyChanged:
+		fields = []string{"round_id", "state"}
 	case engineevent.EngineEventRequestAnswered:
 		answer, ok := row.Payload.(engineevent.EngineRequestAnswerPayload)
 		if !ok {

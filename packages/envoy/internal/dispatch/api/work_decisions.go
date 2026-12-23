@@ -194,6 +194,15 @@ func (s *server) applyWorkAction(ctx context.Context, tx pgx.Tx, issue engineIss
 			action.Role, action.Model, action.WorkLabel, action.AgentKey, issue.RunEpoch, issue.ModeEpoch, handle, action.Brief, action.Checkout, workList(action.Inputs)); err != nil {
 			return result, "", err
 		}
+		if action.Role == "reviewer" {
+			pinned, err := s.attachReviewRound(ctx, tx, issue, actor, requestID, action)
+			if err != nil {
+				return result, "", err
+			}
+			if !pinned {
+				return result, "revision_moved", nil
+			}
+		}
 		if _, err := tx.Exec(ctx, `update work_actions set request_id = $2 where action_id = $1`, id, requestID); err != nil {
 			return result, "", err
 		}

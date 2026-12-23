@@ -205,6 +205,19 @@
         { "$ref": "#/$defs/EngineRuntimeFixInput" }
       ]
     },
+    "EngineRuntimeReviewRound": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["round_id", "pull_requests"],
+      "properties": {
+        "round_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
+        "pull_requests": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "engine-requests.schema.json#/$defs/EnginePullRequestHead" }
+        }
+      }
+    },
     "EngineRuntimeHandle": {
       "type": "object",
       "additionalProperties": false,
@@ -227,6 +240,7 @@
       ],
       "properties": {
         "runtime_handle": { "$ref": "engine-events.schema.json#/$defs/RuntimeHandleKey" },
+        "review_round": { "$ref": "#/$defs/EngineRuntimeReviewRound" },
         "issue_key": { "$ref": "engine-events.schema.json#/$defs/IssueKey" },
         "request_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
         "task_id": { "$ref": "engine-events.schema.json#/$defs/TaskKey" },
