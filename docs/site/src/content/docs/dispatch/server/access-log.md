@@ -28,6 +28,8 @@ A `500` the handler named also records its answer's `code`.
 An unreadable document writes a WARN line: `dispatch: API document outside Proof schema` for a stored tree outside the schema, `dispatch: API document history cannot load` for unloadable history, or `dispatch: API refused a document too large to store` for an oversized write.
 A schema refusal from a tree the server produced is logged at ERROR instead.
 A document holding an unknown element writes a separate warning naming those elements; an unknown enum value is named by its block and attribute, not its text.
+The caller lookup of `POST /auth/logout`, `POST /api/v2/rum/forward` and `GET /api/github/rest/` writes a WARN line, `dispatch: caller lookup failed`, when it answers a `5xx`, with the route, the answer's `code` and the same structured error fields.
+A client that closes one of those requests during its caller lookup leaves no such line: its access-log line reads `499`, beside one DEBUG line.
 
 Handler error lines never contain the error's message, which can quote private document text even after formatting loses the identifying error chain.
 [`docs.LoggedFault`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/logged_fault.go) owns the structured error fields: fixed refusal and sentinel classes, SQLSTATE and constraint names without row values, and Go types in outermost-first order.

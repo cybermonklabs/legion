@@ -57,6 +57,14 @@ func standInEventLog(ctx *AppContext, head int64) {
 // the person the header names unknown to the create.
 func storeRouter(t *testing.T, database *store.Store) http.Handler {
 	t.Helper()
+	return storeRouterWith(t, database, func(people *peoplestore.PgPeopleStore) identity.Identity {
+		return identity.HeaderIdentity{People: people}
+	})
+}
+
+// storeRouterWith is storeRouter with the identity signIn builds over the database's people.
+func storeRouterWith(t *testing.T, database *store.Store, signIn func(*peoplestore.PgPeopleStore) identity.Identity) http.Handler {
+	t.Helper()
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
@@ -64,7 +72,7 @@ func storeRouter(t *testing.T, database *store.Store) http.Handler {
 	ctx, err := BuildAppContext(AppContextOptions{
 		SigningKey: testSigningKey,
 		People:     people,
-		Identity:   identity.HeaderIdentity{People: people},
+		Identity:   signIn(people),
 		Store:      database,
 		Docs:       documents,
 		Events:     broker,

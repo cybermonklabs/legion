@@ -105,6 +105,12 @@
 // The caller lookup returns 401 NO_IDENTITY if there is no sign-in, 503 SIGNIN_UNAVAILABLE if
 // issuer confirmation is unavailable, and 500 IDENTITY_ERROR if identity lookup fails.
 //
+// The caller lookup of POST /auth/logout, POST /api/v2/rum/forward and GET /api/github/rest/
+// logs "dispatch: caller lookup failed" at WARN when it answers a 5xx, with the route, the code
+// and the cause as docs.LoggedFault names it, never the error's text, which can name the person. A
+// client that closes the request during the lookup is answered the same, and the access log
+// records 499 with one DEBUG line in place of that WARN line.
+//
 // Logout returns 500 SESSION_FAILED if it cannot end the sessions.
 //
 // For a cookie-authenticated logout, the origin guard returns 403 ORIGIN_REFUSED for an untrusted

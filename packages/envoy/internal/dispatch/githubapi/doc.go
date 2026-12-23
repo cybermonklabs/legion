@@ -7,6 +7,14 @@
 // GET /api/github/rest/ requires a person’s browser identity or a trusted harness header. It does
 // not accept a bearer token as the caller’s identity.
 //
+// The route signs its caller in first, and answers 401 NO_IDENTITY, 503 SIGNIN_UNAVAILABLE or 500
+// IDENTITY_ERROR when that fails. A 5xx of the sign-in logs "dispatch: caller lookup failed" at
+// WARN with the route, the code and the cause's kind, never the error's text. On a server with a
+// database it then reads whether the caller is a restricted member, whom it refuses 403
+// RESTRICTED_MEMBER; a failed read returns 500 INTERNAL and logs at ERROR with the cause's kind. A
+// client that closes the request during the sign-in or that read is answered the same, the access
+// log records 499, and the close logs at DEBUG in place of the WARN or ERROR line.
+//
 // Dispatch reads with the GitHub App installation that covers the repository.
 //
 // The proxy serves only repos/{owner}/{repo}/pulls/{number}, repos/{owner}/{repo}/issues/{number},

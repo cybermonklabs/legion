@@ -18,8 +18,14 @@ type logBuffer = logtest.Buffer
 
 // routeLines are the access-log lines logged holds for route, in order.
 func routeLines(logged *logBuffer, route string) []string {
+	return routeLinesIn(logged.String(), route)
+}
+
+// routeLinesIn are the access-log lines written holds for route, in order: a part of a log, such
+// as the lines one request wrote.
+func routeLinesIn(written, route string) []string {
 	var lines []string
-	for _, line := range strings.Split(logged.String(), "\n") {
+	for _, line := range strings.Split(written, "\n") {
 		if strings.Contains(line, `msg="`+accesslog.Message+`"`) && strings.Contains(line, " route="+route+" ") {
 			lines = append(lines, line)
 		}
