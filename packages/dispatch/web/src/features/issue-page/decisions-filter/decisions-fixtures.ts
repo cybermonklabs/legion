@@ -13,38 +13,17 @@ import type { TreeNode } from "../issue-tree";
 import type { NodeType } from "../page-words";
 import type { DecisionsAsk } from "./decisions-parts";
 
-/**
- * What the Decisions filter's two unit tests are given: one issue, one tree, one decisions read
- * and the issue's asks, built by hand, so the model and the body are read without a server
- * (`decisions-parts.test.ts`, `DecisionsFilterBody.drawn.test.tsx`).
- *
- * The addresses are the ones this issue would answer with: a statement is a block of the spec,
- * an agent's decision a `decision` block of the spec, a person's decision the answered ask
- * itself, named by the ask's own address, or a `decision` block whose `decided_by` names the
- * person, and an ask its own id, so a tie resolves through the page's own rule for addressing a
- * node (`target-naming.ts`'s `treeContext`) and not through a rule written here.
- *
- * The issue's key, a decision's address and one agent's decision as a case writes it are the
- * decision card's own fixture (`decision-card/decision-fixture.ts`), which its tests read without
- * importing this file (R22). This file builds on them and exports none of them: a test that wants
- * one imports it from there.
- */
-
 export const SPEC_SLUG = "spec";
 
-/** Who is reading, whose own words read as theirs (R34). */
 export const READER = "alice";
 export const READER_ACTOR: Actor = { id: READER, kind: "user" };
 
-/** The agent that asks the questions and writes the decisions, by the title its session stamps
- *  on a write, which is the name the page draws it by. */
 export const AGENT: Actor = {
   id: "session-architect",
   kind: "session",
   origin: { session_title: "Architect" },
 };
 
-/** One document of the issue. */
 export function artifact(id: string, slug: string, primary = false): Artifact {
   return {
     created_at: "2026-11-05T00:00:00Z",
@@ -62,12 +41,8 @@ export function artifact(id: string, slug: string, primary = false): Artifact {
   };
 }
 
-/** The issue's spec, whose `decision` blocks are the agent's decisions: the document a Keep is
- *  written against and a Change is anchored in. */
 export const SPEC_DOCUMENT = artifact("artifact-spec", SPEC_SLUG, true);
 
-/** The issue, with its spec and no decisions document, which is all the addressing rule reads
- *  of it. */
 export function issueDetails(): IssueDetails {
   return {
     advances: [],
@@ -140,13 +115,10 @@ export function issueTree(children: readonly TreeNode[]): TreeNode {
   return node({ children: [...children], id: KEY, type: "issue" });
 }
 
-/** The address of one block of the issue's spec: a statement, or an agent's decision. */
 export const specRef = (block: string) => `dispatch://${KEY}/spec#b-${block}`;
 
-/** The address of one ask of the issue, which is a person's decision once it is answered. */
 export const askRef = (id: string) => `dispatch://${KEY}/ask/${id}`;
 
-/** One statement of the spec, by its block id. */
 export function statement(block: string, partial: Partial<TreeNode> = {}): TreeNode {
   return node({
     id: `${SPEC_SLUG}#b-${block}`,
@@ -157,7 +129,6 @@ export function statement(block: string, partial: Partial<TreeNode> = {}): TreeN
   });
 }
 
-/** One question of the issue, asked by the agent, as the tree holds it. */
 export function ask(id: string, partial: Partial<TreeNode> = {}): TreeNode {
   return node({
     at: "2026-11-10T08:00:00Z",
@@ -170,12 +141,10 @@ export function ask(id: string, partial: Partial<TreeNode> = {}): TreeNode {
   });
 }
 
-/** A question nobody has answered, whose turn is the reader's unless `waiting` says not. */
 export function openAsk(id: string, waiting = true, partial: Partial<TreeNode> = {}): TreeNode {
   return ask(id, { question: true, state: "open", waiting, ...partial });
 }
 
-/** A question a person answered, with their answer on it as the tree holds one. */
 export function answeredAsk(
   id: string,
   answer: { at: string; by?: Actor; selected?: string[]; text: string },
@@ -193,7 +162,6 @@ export function answeredAsk(
   });
 }
 
-/** How one ask was closed, as the asks read answers it beside the ask. */
 export function closing(
   id: string,
   resolution: Partial<AskResolutionWithTrees> & { at: string; kind: string }
@@ -201,7 +169,6 @@ export function closing(
   return { id, resolution: { actor: READER_ACTOR, reason: "", ...resolution } };
 }
 
-/** One agent's decision, a `decision` block of the spec, as the tree draws it. */
 export function decisionNode(block: string, partial: Partial<TreeNode> = {}): TreeNode {
   return node({
     id: `${SPEC_SLUG}#b-${block}`,
@@ -212,9 +179,6 @@ export function decisionNode(block: string, partial: Partial<TreeNode> = {}): Tr
   });
 }
 
-/** One `shaped` tie, as today's read carries it: a link from a block of the decision to the
- *  node `ref` names. Its `changed_since_tie` says the opposite of `stale`, so a reader of the
- *  wrong fact draws the wrong state. */
 export function shaped(ref: string, stale = false): DecisionLink {
   return {
     changed_since_tie: !stale,
@@ -236,8 +200,6 @@ export function shaped(ref: string, stale = false): DecisionLink {
   };
 }
 
-/** A person's decision, as the decisions read answers it: the answered ask `id` itself, named by
- *  the ask's own address, whose words are its question; it never waits for review. */
 export function personDecision(id: string, partial: Partial<Decision> = {}): Decision {
   return decision("", {
     asks: [id],
@@ -251,12 +213,6 @@ export function personDecision(id: string, partial: Partial<Decision> = {}): Dec
   });
 }
 
-/** The entry the decisions read answers beside `row` (`api/decisions.go`'s `decisionEntry`): an
- *  agent's decision by the block node of `spec`, the issue's spec, that holds it, with the asks its
- *  `from_ask` settles, a person's by the ask's own node, and each member the node holds none of
- *  null. Its `decided_by` is the row's where the case names one, else the server's for the node:
- *  the person who answered an ask, by the `person` kind the server names a person with, and the
- *  agent's session for a block. */
 export function entryOf(row: MadeDecision, spec: SpecDocument = SPEC_DOCUMENT): DecisionEntry {
   const person = row.kind === "person";
   const block = `${spec.ref_key}#${row.block_id}`;
@@ -306,17 +262,8 @@ export function entryOf(row: MadeDecision, spec: SpecDocument = SPEC_DOCUMENT): 
   };
 }
 
-/** The spec document an entry's block stands in, which the decisions read names by its own id
- *  (`DecisionEntry.document`): `SPEC_DOCUMENT` for this file's issue, the spec of its own issue
- *  read for a case that builds another. */
 type SpecDocument = Pick<Artifact, "id" | "ref_key" | "slug">;
 
-/** The decisions read over `made`, as this build's server answers it (`api/decisions.go`): an
- *  entry for each, which is all a reader of this build reads of it, so the old `decisions` member
- *  holds none of them, and no decisions document, which is retired. Each agent's entry names the
- *  document its block stands in, `spec`, by the id a Change's anchor names it by
- *  (`decisionDocumentId`), so a case whose issue read has a spec of its own passes it here: a
- *  server names no document of another issue. */
 export function decisionsRead(
   made: readonly MadeDecision[],
   spec: SpecDocument = SPEC_DOCUMENT

@@ -1,10 +1,3 @@
-/**
- * An answered ask opened from Done (dispatch://INFRA-8121/spec, R1 and R4): the reading column's
- * frame and head, the Inbox's own ask card read from the ask itself - or, while the reader has
- * the ask's thread dismissed, that thread as the thread column draws it (`AskThreadPane`) - and
- * the record of the reader's answers and replies on it, every field the Answered by you page
- * drew of them. The drawer's card draws the same, with the controls a thread's card offers.
- */
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { type MouseEvent, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
 
@@ -55,15 +48,8 @@ import { CardOpenLink, ThreadCardControls } from "./ThreadRowCard";
 
 const WORDS = DONE_WORDS.record;
 
-/** What the reading column of an answered ask is of. */
 const PANE_LABEL = "Selected answered ask";
 
-/** The reading column's head for an answered ask: the issue or document it belongs to, whose
- *  link opens that issue or document itself, as the Answered by you page's did; **Open page** -
- *  the ask's own page, which `o` follows; **Copy ref**; Move to Inbox while its thread is
- *  dismissed; and the row's own act line without Change answer - Agree, and why the answer
- *  cannot change where it cannot - since the ask's card under the head draws its own Change
- *  answer. On a phone the head stands in the reading view's More (`PaneHead`). */
 function AnsweredPaneHead({ answered }: { answered: AnsweredAsk }): ReactNode {
   const [newest] = answered.entries;
   const reference = answeredReferenceRoute(answered);
@@ -84,15 +70,6 @@ function AnsweredPaneHead({ answered }: { answered: AnsweredAsk }): ReactNode {
   );
 }
 
-/**
- * The ask's own card, as the Inbox draws an ask (`AskCard`), read from the ask itself under the
- * key the card's own thread read shares (`useInboxAskRead`). In the reading column its result is
- * what an open of the row waits on, drawn once that read answers; the drawer's card reads no
- * open. Change answer opens it in its change form, seeded with the current answer
- * (`mode="change"`), a fresh form for each press, which takes the focus once unless the reader
- * has moved it elsewhere meanwhile; the Answered by you page opened the same form under its row.
- * A save closes the form, and the answers read puts the new answer first.
- */
 function DoneAskCard({ answered }: { answered: AnsweredAsk }): ReactNode {
   const view = useContext(DoneViewContext);
   const { open, thread } = useInboxAskRead(answered.id);
@@ -124,11 +101,6 @@ function DoneAskCard({ answered }: { answered: AnsweredAsk }): ReactNode {
   );
 }
 
-/** The card for one press of Change answer, or for none: the press opens the change form once,
- *  when the card is first drawn for it. A card drawn again for the same press - the reader went
- *  to another row and came back after saving or cancelling - opens no form, since the press it
- *  stands for is spent (`DoneView.changeOwed`). The change it opened is on until its form closes
- *  or the card goes (`DoneView.changeEnded`). */
 function PressedCard({
   ask,
   changing,
@@ -139,7 +111,6 @@ function PressedCard({
   owner: DocumentOwner | undefined;
 }): ReactNode {
   const view = useContext(DoneViewContext);
-  // Read once, as the card is first drawn: whether its press still owes a form.
   const [opens] = useState(
     () => changing !== undefined && view?.changeOwed(changing.press) === true
   );
@@ -164,19 +135,12 @@ function PressedCard({
   );
 }
 
-/** What an answer of the record is now: the ask's current one, or "Changed since" for one
- *  replaced since - a later answer of the reader's on the ask stands above it in the record
- *  (`replaced`), whatever became of the ask after it, or the ask is answered and holds another
- *  answer. The reader's newest answer of an ask closed or open again is neither: the row's
- *  reason says what became of it. */
 function answerState(entry: MyAnswerRow, replaced: boolean): string | undefined {
   if (entry.current) return WORDS.current;
   if (replaced || entry.ask_state === "answered") return DONE_WORDS.unchangeable.changed;
   return undefined;
 }
 
-/** Who made an answer of the record, in its line: the reader, or the agent that made it through
- *  an approve-scoped token of theirs (`TokenAgent`). */
 function AnswerBy({ entry }: { entry: MyAnswerRow }): ReactNode {
   const token = entry.through_token;
   if (token !== undefined && answeredThroughApproveToken(entry)) {
@@ -190,13 +154,6 @@ function AnswerBy({ entry }: { entry: MyAnswerRow }): ReactNode {
   return (entry.answer?.selected ?? []).includes(REQUEST_CHANGES) ? WORDS.changes : WORDS.approved;
 }
 
-/**
- * One answer or reply of the record, in the fields the Answered by you page's row drew: an
- * answer's picked options in the answer's own labels and the text written with it, or a reply
- * with its edited or deleted mark; then who made it and when, what the answer is now ("current",
- * or "Changed since" for one replaced since, `answerState`), and "Agreed" on the answer the
- * reader's mark endorses.
- */
 function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolean }): ReactNode {
   const view = useContext(DoneViewContext);
   const source = textSourceOf("ask", entry.ask_id, entry.owner.issue?.key);
@@ -301,9 +258,6 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
   );
 }
 
-/** **Your answers and replies**: every entry of the answers read for this ask, newest first,
- *  whatever the ask's state now. An answer under a later answer of the reader's is one they
- *  replaced. */
 function DoneRecord({ answered }: { answered: AnsweredAsk }): ReactNode {
   return (
     <section aria-label={WORDS.label} className="mt-4" data-done-record={answered.id}>
@@ -327,10 +281,6 @@ function DoneRecord({ answered }: { answered: AnsweredAsk }): ReactNode {
   );
 }
 
-/** What a click inside Done's column or card of `answered` does on its way to the ask's card: a
- *  press of the card's own Change answer keeps the row at its place (`DoneView.keepPlace`), as
- *  the row's Change answer does, so the list keeps its place after a save (R4). The card is the
- *  Inbox's own and knows nothing of Done, so the press is heard as it passes. */
 function useKeepPlaceOnChange(answered: AnsweredAsk): (event: MouseEvent) => void {
   const view = useContext(DoneViewContext);
   return (event) => {
@@ -341,19 +291,9 @@ function useKeepPlaceOnChange(answered: AnsweredAsk): (event: MouseEvent) => voi
   };
 }
 
-/**
- * The reading column of an answered ask: its head, then the ask, then the record under it. The
- * ask is its own card (`DoneAskCard`); while the reader has its thread dismissed it is that
- * thread as the thread column draws an ask's thread (`AskThreadPane`) - the card with its thread
- * and its read mark, or a decision block's ask inside its document - save while a press of
- * Change answer is on for it, when the card stands in its change form there instead. The card's
- * own Change answer is the column's one, and keeps the row's place (`useKeepPlaceOnChange`).
- */
 export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode {
   const view = useContext(DoneViewContext);
   const keepPlace = useKeepPlaceOnChange(answered);
-  // The thread column's document draws again only for a change of what it is handed
-  // (`DocumentPane`), so the frame is kept while the row it is built from is.
   const frame = useMemo<AskThreadFrame>(
     () => ({
       after: <DoneRecord answered={answered} />,
@@ -364,9 +304,6 @@ export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode
   );
   const thread = answered.thread === undefined ? undefined : inboxThreadRow(answered.thread);
   const changeOn = view?.changing?.askId === answered.id && view.changing.open;
-  // `contents`: the column's frame lays out as if the element that hears the press were not here.
-  // A document owner of its own, so a decision's document, and the Change answer of the card in
-  // its block, are drawn inside that element rather than by the column's owner beside it.
   if (thread?.kind === "ask" && !changeOn) {
     return (
       <div className="contents" onClickCapture={keepPlace}>
@@ -390,15 +327,6 @@ export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode
   );
 }
 
-/**
- * The drawer's card of an answered ask, which reads no column: the act line, Agree or why the
- * answer cannot change; the ask's card in place, with its own Change answer, the card's one,
- * which `r` presses and which keeps the row's place (`useKeepPlaceOnChange`) - or, while the
- * reader has its thread dismissed and no press of Change answer is on for it, that thread as a
- * thread's card draws it (`ThreadBody`), the ask's card in it; the record; and the card's
- * controls: **Open**, the ask's own page, and with a dismissed thread the thread card's own
- * three, Open, Mark read and Move to Inbox (`ThreadCardControls`).
- */
 export function AnsweredCard({ answered }: { answered: AnsweredAsk }): ReactNode {
   const view = useContext(DoneViewContext);
   const keepPlace = useKeepPlaceOnChange(answered);

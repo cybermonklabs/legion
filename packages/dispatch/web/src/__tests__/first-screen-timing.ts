@@ -43,29 +43,6 @@ export function spyOnRum(user: "changed" | "navigation") {
   };
 }
 
-export function observeWithListeners(observeBrowserTimings: () => void): () => void {
-  const listeners: Parameters<typeof window.addEventListener>[] = [];
-  const addListener = window.addEventListener.bind(window);
-  const listen = spyOn(window, "addEventListener").mockImplementation(
-    (...args: Parameters<typeof window.addEventListener>) => {
-      listeners.push(args);
-      addListener(...args);
-    }
-  );
-  const remove = () => {
-    for (const args of listeners) window.removeEventListener(...args);
-  };
-  try {
-    observeBrowserTimings();
-  } catch (error) {
-    remove();
-    throw error;
-  } finally {
-    listen.mockRestore();
-  }
-  return remove;
-}
-
 export function elementTimingObserver() {
   const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
   const observer = Object.getOwnPropertyDescriptor(globalThis, "PerformanceObserver");

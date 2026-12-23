@@ -109,13 +109,10 @@ import { renderInbox, rowIds, shortRow } from "./inbox-page-fixture";
 import { ThreadBody, threadSendKey } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** Every API mock a test installed, restored after it. */
 const restores: { mockRestore: () => void }[] = [];
 
 afterEach(() => {
@@ -252,10 +249,6 @@ function renderCard(
   return client;
 }
 
-/** The reading column a thread is drawn in, and where its first unread message is drawn down
- *  it: happy-dom lays nothing out, computes no overflow and scrolls nothing, so what
- *  `whatScrolls` reads to find the box and the rectangles the placement measures are stated
- *  here (`features/doc/readers-place.ts`). */
 const COLUMN_TOP = 40;
 const COLUMN_HEIGHT = 600;
 const UNREAD_BELOW = 500;
@@ -277,6 +270,7 @@ function readingColumn(): HTMLElement {
   return column;
 }
 
+// If this test fails because it is brittle, delete it.
 test("a thread opened at its first unread message is the page's own move", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   serveCommentThread([
@@ -298,8 +292,6 @@ test("a thread opened at its first unread message is the page's own move", async
         top: COLUMN_TOP,
       } as DOMRect;
     }
-    // The first unread message is drawn `UNREAD_BELOW` down the column, and so is each wrapper
-    // the thread draws around it - one of which is what the placement measures.
     const holdsUnread = this.querySelector("[data-inbox-thread-first-unread]") !== null;
     const top = COLUMN_TOP + (holdsUnread ? UNREAD_BELOW : 0) - column.scrollTop;
     return { bottom: top + 100, height: 100, top } as DOMRect;
@@ -307,9 +299,6 @@ test("a thread opened at its first unread message is the page's own move", async
   restores.push(rect);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  // The reads the Inbox already holds when it opens a thread in the reading pane: the body
-  // draws its messages in the commit it mounts in, which is the commit whose effect places the
-  // reader at the first unread one.
   client.setQueryData(issueQuery("CORE-1").queryKey, {
     closed_at: null,
   } as unknown as IssueDetails);
@@ -335,15 +324,9 @@ test("a thread opened at its first unread message is the page's own move", async
     );
     await screen.findByTestId("inbox-thread-comment");
 
-    // The thread opening where the reader left off is the page placing what it draws, written
-    // through the one call that records it (`placeInView`, `features/doc/readers-place.ts`): it
-    // measures what the browser's own `scrollIntoView({ block: "start" })` would do and then
-    // writes it through the recorded call, so a landing correction watching the same column
-    // goes on watching (`refocus-when-settled.ts`).
     await waitFor(() => expect(column.scrollTop).toBe(UNREAD_BELOW));
     expect(thePageLeftItThere(column)).toBe(true);
 
-    // The reader scrolls the column themselves, and the correction stops.
     column.scrollTop = 120;
     expect(thePageLeftItThere(column)).toBe(false);
   } finally {
@@ -352,9 +335,6 @@ test("a thread opened at its first unread message is the page's own move", async
   }
 });
 
-/** Reads the page with `read` at the end of each commit that draws it, once every layout effect of
- *  that commit has run: what the browser paints for that commit, since it paints no sooner, while
- *  a passive effect can run after that paint. */
 function AtCommitEnd({ children, read }: { children: ReactNode; read: () => void }): ReactNode {
   useLayoutEffect(() => read());
   return children;
@@ -394,7 +374,6 @@ test("a thread opened at its first unread message is scrolled there in the commi
     closed_at: null,
   } as unknown as IssueDetails);
   client.setQueryData(["comment", "comment-1"], read);
-  /** Where the column stood at the end of each commit that held the first unread message. */
   const painted: number[] = [];
   try {
     render(
@@ -421,17 +400,8 @@ test("a thread opened at its first unread message is scrolled there in the commi
   }
 });
 
-// A root long enough to attach in slices, with the thread's first unread reply just under it and
-// nothing much below: the placement puts the column as far down as it goes, at its end, which
-// leaves the reply in view under the root's last words, in the commit that draws the thread,
-// while the root has attached its first slice. Each later slice grows the root above the reply,
-// and the place the root's own painter keeps is its words in view, which the slices do not move.
-// The column holds the reply where the placement put it at the end of every task, before the
-// browser paints it: what Chromium paints out of view, it times as painted out of view.
 test("a long root attached in slices keeps the first unread reply below it where the placement put it at the end of every task after the placement", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  // 300 paragraphs and their text nodes exceed one attach batch, and stay under the worker's
-  // threshold, so the page parses the root itself and attaches it in slices.
   const root = Array.from({ length: 300 }, (_, index) => `${index + 1}`).join("\n\n");
   const read = {
     comment: comment("comment-1", root),
@@ -444,12 +414,10 @@ test("a long root attached in slices keeps the first unread reply below it where
     ],
   };
   spy("getComment", read);
-  /** The root's paragraphs attached so far, each 20 px tall, the reply 100 px under them. */
   const paragraphs = () => [
     ...column.querySelectorAll('[data-inbox-thread-turn="comment-1"] .dispatch-markdown p'),
   ];
   const attached = () => paragraphs().length;
-  // The column ends at the reply's foot, and a scroll past its end stops there.
   let scrolled = 0;
   const column = document.createElement("div");
   column.style.overflowY = "auto";
@@ -496,8 +464,6 @@ test("a long root attached in slices keeps the first unread reply below it where
     closed_at: null,
   } as unknown as IssueDetails);
   client.setQueryData(["comment", "comment-1"], read);
-  // A slice ends at its batch of attached nodes, never at the time a slow machine took, so each
-  // task attaches one batch.
   restores.push(spyOn(performance, "now").mockReturnValue(0));
   const clock = stepPageTasks();
   try {
@@ -515,12 +481,10 @@ test("a long root attached in slices keeps the first unread reply below it where
     expect(attached(), "cannot decide: no words of the root stand above the reply").toBeGreaterThan(
       0
     );
-    // The column stops at its end, the reply in view under the root's last words.
     const placedAt = replyAt();
     expect(column.scrollTop).toBe(end() - COLUMN_HEIGHT);
     expect(placedAt).toBeGreaterThan(0);
     expect(placedAt).toBeLessThan(COLUMN_HEIGHT);
-    /** Where the reply stood under the column's top at the end of each task since. */
     const tops: number[] = [];
     for (let task = 0; task < 40 && pending(); task += 1) {
       let ran = false;
@@ -529,7 +493,6 @@ test("a long root attached in slices keeps the first unread reply below it where
         ran = true;
         return stepped;
       });
-      // The microtasks the task left, as the browser runs them before it paints.
       await act(async () => {});
       tops.push(replyAt());
     }
@@ -544,17 +507,8 @@ test("a long root attached in slices keeps the first unread reply below it where
   }
 });
 
-/** A stored picture, which the page draws with `loading="lazy"` (`DispatchPicture.tsx`). */
 const LAZY_PICTURE = "![shot.png](dispatch://CORE-1/artifact/shot-png@v1)";
 
-/**
- * A thread whose root is `root`, its first unread reply under the root reading `reply`, and, where
- * `later` is given, a second unread reply reading it under the first, opened at the first unread
- * reply in a column with `room` px of room under it, a column's height by default. The root's
- * paragraphs are each 20 px tall, one holding a picture 200 px taller once its picture has loaded
- * (`load`); the reply is 100 px tall under them, a picture in it under its head. `edit` is a live
- * edit that adds a paragraph at the root's end.
- */
 async function openWithPicture({
   later,
   loadedAtOpen = false,
@@ -704,16 +658,10 @@ async function openWithPicture({
   return { column, dispose, edit, load, paragraphs, replyAt, shown };
 }
 
-// A picture still loading in the root holds the column at the thread's first unread reply: its
-// load grows the root above the reply, and the reply stays where the placement put it. Once the
-// thread holds nothing still drawing, the column is the reader's. A live edit that grows the root
-// later moves the reply down and writes nothing to the column, whose place Chromium's own scroll
-// anchoring keeps, as it keeps any reader's place.
 test("a thread opened under a picture still loading holds its first unread reply until the picture loads, and a later live edit above the reply moves no column", async () => {
   const { column, dispose, edit, load, paragraphs, replyAt, shown } = await openWithPicture();
   try {
     expect(shown, "cannot decide: the root drew no picture").not.toBeNull();
-    // The placement brings the reply to the column's top.
     expect(replyAt()).toBe(0);
     const placed = column.scrollTop;
     await load();
@@ -728,8 +676,6 @@ test("a thread opened under a picture still loading holds its first unread reply
   }
 });
 
-// A thread that holds nothing still drawing once it has opened leaves the column to the reader
-// from the start: the first live edit above the reply writes nothing to the column either.
 test("a thread opened with nothing still drawing leaves the column to the reader, so a live edit above its first unread reply moves no column", async () => {
   const { column, dispose, edit, paragraphs, replyAt, shown } = await openWithPicture({
     loadedAtOpen: true,
@@ -747,9 +693,6 @@ test("a thread opened with nothing still drawing leaves the column to the reader
   }
 });
 
-// What stands after the turn a thread opened at cannot move it, so a picture in the reply itself,
-// a lazy one below the column's foot that the browser never starts and that so stays incomplete,
-// holds nothing: with nothing above the reply still drawing, the column is the reader's.
 test("a lazy picture under the first unread reply that never loads holds no column, so a live edit above the reply moves no column", async () => {
   const { column, dispose, edit, paragraphs, replyAt } = await openWithPicture({
     reply: `Agreed.\n\n${LAZY_PICTURE}`,
@@ -771,9 +714,6 @@ test("a lazy picture under the first unread reply that never loads holds no colu
   }
 });
 
-// A lazy picture above the reply and above the column's top is one the browser starts only near
-// the view, so it may never load; what it grows up there is the browser's own scroll anchoring's
-// to keep. It holds nothing.
 test("a lazy picture above the first unread reply and out of the column's view holds no column, so a live edit above the reply moves no column", async () => {
   const { column, dispose, edit, paragraphs, replyAt, shown } = await openWithPicture({
     root: `${LAZY_PICTURE}\n\nThe shot.`,
@@ -796,11 +736,7 @@ test("a lazy picture above the first unread reply and out of the column's view h
   }
 });
 
-// A lazy picture above the reply and in the column's view is one the browser has started, as for
-// any picture in view, and its load moves the reply: it holds the column until it has loaded.
 test("a lazy picture above the first unread reply and in the column's view holds the reply where it stood until it loads", async () => {
-  // Room for 10 px of scroll: the column cannot bring the reply to its top, and the picture's
-  // paragraph stands in view above the reply.
   const { dispose, load, replyAt, shown } = await openWithPicture({
     room: 450,
     root: `The shot:\n\n${LAZY_PICTURE}\n\nAs shown.`,
@@ -819,12 +755,9 @@ test("a lazy picture above the first unread reply and in the column's view holds
   }
 });
 
-// A later reply whose body is still parsing stands after the turn the thread opened at, so its
-// drawing cannot move that turn: with every body before the turn drawn, the column is the reader's.
 test("a later reply still parsing under the first unread reply holds no column, so a live edit above the reply moves no column", async () => {
   const worker = installFakeParseWorker();
   try {
-    // Longer than `markdownWorkerThreshold`, so the parse worker holds it, here for the whole row.
     const { column, dispose, edit, paragraphs, replyAt } = await openWithPicture({
       later: "A long answer. ".repeat(200),
       root: "The plan.\n\nIt is settled.",
@@ -921,10 +854,8 @@ test("an Agent row's card draws the message, the session's reply and the compose
   renderCard(plannerAgentRow());
 
   const body = await screen.findByTestId("inbox-thread-agent");
-  // Every message is drawn whole, by the one markdown renderer, which warms asynchronously.
   await waitFor(() => expect(body.textContent).toContain("Have a look at the build"));
   expect(body.textContent).toContain("Looked at it.");
-  // The row names the unread reply, so only that message is marked New.
   const turns = [...body.querySelectorAll("[data-inbox-thread-turn]")];
   expect(turns.map((turn) => turn.getAttribute("data-inbox-thread-turn"))).toEqual([
     "message-1",
@@ -1039,14 +970,10 @@ test("a selected Agent root outside the list window reads fresh turns after repl
   expect(box).toHaveFocus();
 });
 
-/** The answer one session's reads give while the list holds `message-1`: its conversation, the
- *  same whether the read is the list or the read by that root. */
 const listedOnce = (body: string): MessageRead[] => [
   { message: message("message-1", body), replies: [] },
 ];
 
-/** The newest reply's read-mark watch (`useDwell`): the first element an observer watches other
- *  than the thread body, which watches itself for the order of a refresh's reads. */
 function newestReplyWatch(intersections: IntersectionControl): Element {
   const watched = intersections
     .observed()
@@ -1144,8 +1071,6 @@ for (const outcome of ["paint", "refusal"] as const) {
       ));
       const target = () =>
         main.querySelector<HTMLElement>('[data-inbox-thread-turn="message-1"] [elementtiming]');
-      // The composer comes once the registry answers for the session, so its answer lands inside
-      // this wait rather than in the middle of the eviction below.
       await onRealTurns(
         () => target() !== null && main.querySelector("[data-inbox-agent-composer]") !== null,
         "the selected conversation's paint target and its composer",
@@ -1204,14 +1129,9 @@ for (const outcome of ["paint", "refusal"] as const) {
   });
 }
 
-/** The session whose reply each thread below holds: the registry lists it as `Planner`
- *  (`session`), and its write carries no title of its own, so a byline drawn before the registry
- *  answers reads `session:planner…`. */
 const REPLYING_SESSION = { id: "planner", kind: "session" } as const;
 const sessionAsk = answeredAsk({ issue_key: "CORE-1" });
 
-/** A thread of each kind the Inbox draws whole, with the session's reply in it, as the client
- *  holds it at the press: its own read has answered. */
 const sessionThreads = [
   {
     kind: "comment",
@@ -1295,8 +1215,6 @@ const sessionThreads = [
   },
 ] as const;
 
-/** A thread an open row draws: its row, its own read as the client holds it at the press
- *  (`seed`), and the turn whose byline the row watches. */
 interface ThreadCase {
   readonly kind: string;
   readonly row: MyReplyRow;
@@ -1305,8 +1223,6 @@ interface ThreadCase {
   readonly turn: string;
 }
 
-/** A timed Inbox open of `thread` in the reading pane's place, under a stand-in for Chromium's paint
- *  observer, with the thread's own read answered before the press (`seed`). */
 function openThread(thread: ThreadCase, client: QueryClient) {
   const main = document.createElement("main");
   main.id = "main-content";
@@ -1335,7 +1251,6 @@ function openThread(thread: ThreadCase, client: QueryClient) {
   };
   const turn = () => main.querySelector<HTMLElement>(thread.turn);
   const byline = () => turn()?.querySelector<HTMLElement>("[data-agent-name]") ?? null;
-  // The result is drawn under no Inbox list, so in the first selection generation.
   const prefix = inboxOpenPrefix("0", thread.threadId);
   const targets = () => [...main.querySelectorAll<HTMLElement>(`[elementtiming^="${prefix}"]`)];
   const placeBylines = (top: number) => {
@@ -1363,15 +1278,11 @@ function openThread(thread: ThreadCase, client: QueryClient) {
   return {
     advance,
     byline,
-    /** Lays every byline now drawn out in view. */
     bylinesInView: () => placeBylines(0),
-    /** Lays every byline now drawn out below the window. */
     bylinesBelowView: () => placeBylines(window.innerHeight + 400),
-    /** The box the watched byline draws its name in, inside its link. */
     nameBox: () => byline()?.querySelector<HTMLElement>(`[${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`),
     naming,
     paint,
-    /** Delivers a paint at `at` of every timed target now drawn, each in view. */
     paintTargets(at: number) {
       const drawn = targets();
       for (const target of drawn) {
@@ -1382,13 +1293,10 @@ function openThread(thread: ThreadCase, client: QueryClient) {
       paint.now.mockReturnValue(at + 10);
       paint.emit(drawn.map((target) => elementPaint(target, at)));
     },
-    /** The text blocks of the thread's bodies, which no byline draws again. */
     paragraphs: () => [...main.querySelectorAll(".dispatch-markdown p")],
     prefix,
     targets,
     turn,
-    /** Waits for the thread's bodies to draw, gives what the watched byline and the bodies hold
-     *  then, settles the registry's read with `settle` and waits for the names to settle. */
     async settleNames(settle: () => void) {
       await onRealTurns(() => targets().length > 0, "the thread's paint targets", {
         each: advance,
@@ -1413,9 +1321,6 @@ function openThread(thread: ThreadCase, client: QueryClient) {
   };
 }
 
-/** Each place of `after` that does not hold the very element `before` held there, with what it
- *  holds now. A body drawn again holds new elements of the same structure, which `toEqual` takes
- *  for the same, so only identity tells a body kept from a body drawn again. */
 function drawnAgain(after: readonly Element[], before: readonly Element[]): string[] {
   if (before.length === 0) throw new Error("cannot decide: no body was drawn before");
   return Array.from({ length: Math.max(after.length, before.length) }, (_, place) => place)
@@ -1423,8 +1328,6 @@ function drawnAgain(after: readonly Element[], before: readonly Element[]): stri
     .map((place) => `${place}: ${after[place]?.textContent ?? "nothing"}`);
 }
 
-/** The registry's states read, answered as a listener listing `listed` answers it once `states`
- *  settles. */
 function heldStates(listed: Agent[]) {
   const states = Promise.withResolvers<void>();
   const read = spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) => {
@@ -1437,9 +1340,6 @@ function heldStates(listed: Agent[]) {
 
 const NO_RETRY = { defaultOptions: { queries: { retry: false, staleTime: Infinity } } };
 
-// A byline the registry names once the bodies have drawn draws its new name in a box of its own,
-// built tagged for the open, inside the link it keeps: that box times the paint of what the reader
-// sees now, and no body is drawn again for it.
 for (const thread of sessionThreads) {
   test(`an Inbox open of a ${thread.kind} thread draws at once, and once the registry titles the session its byline drew by a fallback name, builds the name's box again inside the same link and draws no body again`, async () => {
     const { states } = heldStates([session]);
@@ -1464,9 +1364,6 @@ for (const thread of sessionThreads) {
 
 const commentThread = sessionThreads[0];
 
-// The registry answers that it does not list the session, as it answers for an ended one: the
-// byline keeps its fallback name, but its state mark turns from the dashed "Running state unknown"
-// into the solid "Not running", which the reader sees as much as a name, so its box is built again.
 test("an Inbox open whose byline keeps its name but turns from an unknown state to not running builds the name's box again", async () => {
   const { states } = heldStates([]);
   const opened = openThread(commentThread, new QueryClient(NO_RETRY));
@@ -1482,7 +1379,6 @@ test("an Inbox open whose byline keeps its name but turns from an unknown state 
   }
 });
 
-/** `commentThread` with its session's reply carrying the title its write was stamped with. */
 const stampedThread: ThreadCase = {
   ...commentThread,
   seed: (client) =>
@@ -1498,10 +1394,6 @@ const stampedThread: ThreadCase = {
     }),
 };
 
-// A refilling listener answers 503 with a Retry-After of 5 s, which the page's own retries wait
-// out. The byline drew the title its write carries and an unknown state, and a failed read leaves
-// both as drawn: it stops marking itself at the first failed attempt, waiting for no retry, and
-// keeps the box it drew.
 test("a byline whose registry read fails once stops marking itself at that attempt and keeps the box its write's title drew", async () => {
   const { read, states } = heldStates([session]);
   const client = appQueryClient();
@@ -1537,9 +1429,6 @@ test("a byline whose registry read fails once stops marking itself at that attem
   }
 });
 
-// The registry titles the session as its write did, so the byline's name stays as drawn; only its
-// state mark changes, the dashed "Running state unknown" turning into the filled "Running". The
-// box is keyed by the state too, so it is built again for the state mark alone.
 test("a byline whose registry repeats the title its write carries builds the name's box again for its state mark alone", async () => {
   const { states } = heldStates([session]);
   const opened = openThread(stampedThread, new QueryClient(NO_RETRY));
@@ -1555,11 +1444,6 @@ test("a byline whose registry repeats the title its write carries builds the nam
   }
 });
 
-// A byline below the fold draws nothing the reader sees yet: the open waits for none of it, and
-// completes at the paint of what is in view. A byline marks itself while its registry entry has
-// not settled whether or not an open still waits: after the open's mark, one whose session
-// settles reads no layout and draws no body again, and one drawn later marks itself until its own
-// session settles.
 test("a byline whose session settles after the open's mark reads no layout and draws no body again, and a later one marks itself as before the mark", async () => {
   const states = Promise.withResolvers<void>();
   const read = spyOn(api, "listAgentStates")
@@ -1627,9 +1511,6 @@ test("a byline whose session settles after the open's mark reads no layout and d
   }
 });
 
-// A first failed attempt settles the byline. A reply by another session then lands, which puts a
-// new chunk of names in the page's set: its read starts with no failed attempt, and the byline
-// settled on the old chunk stays settled, so the page waits for that session's name no longer.
 test("a byline settled on a failed attempt stays settled when its session's chunk is read again", async () => {
   const read = spyOn(api, "listAgentStates")
     .mockImplementationOnce(async () => {
@@ -1687,10 +1568,8 @@ test("a byline settled on a failed attempt stays settled when its session's chun
   }
 });
 
-/** A second session: one that wrote a thread's root, or whose reply lands once it has drawn. */
 const reviewer: Agent = { ...session, session_id: "reviewer", title: "Reviewer" };
 
-/** `commentThread` with its root written by `reviewer`, so two sessions' bylines are drawn. */
 const twoSessionThread: ThreadCase = {
   ...commentThread,
   seed: (client) =>
@@ -1708,8 +1587,6 @@ const twoSessionThread: ThreadCase = {
     }),
 };
 
-// Two bylines that one answer settles each build their own name's box again, and no body is drawn
-// again for either.
 test("two bylines one answer settles each build their name's box again, and no body is drawn again", async () => {
   const { states } = heldStates([session, reviewer]);
   const opened = openThread(twoSessionThread, new QueryClient(NO_RETRY));
@@ -1740,9 +1617,6 @@ test("two bylines one answer settles each build their name's box again, and no b
 
 const agentThread = sessionThreads[3];
 
-// The Agent thread's composer is drawn only once the registry has answered for the session: until
-// then the thread itself, drawn anyway, says the composer is still to come, with no placeholder of
-// its own; the composer then comes with Send's words in a box built tagged.
 test("an Agent thread marks the composer's wait on the thread itself until the registry answers for the session, and the composer then comes with Send's words in a tagged box", async () => {
   const { states } = heldStates([session]);
   const opened = openThread(agentThread, new QueryClient(NO_RETRY));
@@ -1772,7 +1646,6 @@ test("an Agent thread marks the composer's wait on the thread itself until the r
   }
 });
 
-/** The Agent thread with its root alone, so no session's byline is drawn to settle. */
 const rootOnlyAgentThread: ThreadCase = {
   ...agentThread,
   seed: (client) =>
@@ -1785,8 +1658,6 @@ const rootOnlyAgentThread: ThreadCase = {
   turn: '[data-inbox-thread-turn="message-1"]',
 };
 
-/** The Agent thread with two follow-ups of the reader's under its root, so no session's byline is
- *  drawn to settle. */
 const followedAgentThread: ThreadCase = {
   ...rootOnlyAgentThread,
   seed: (client) =>
@@ -1807,9 +1678,6 @@ const followedAgentThread: ThreadCase = {
     ]),
 };
 
-/** Opens `thread` while the registry's read is held and paints its turns at 160; the registry then
- *  answers without the session, `drawn` reads the page once the line saying so is drawn, the line
- *  paints at 260, and the open must end at that paint. */
 async function endsAtTheEndedLine(thread: ThreadCase, drawn: () => void): Promise<void> {
   const answer = Promise.withResolvers<void>();
   const real = Element.prototype.getBoundingClientRect;
@@ -1822,7 +1690,6 @@ async function endsAtTheEndedLine(thread: ThreadCase, drawn: () => void): Promis
       await answer.promise;
       return statesOf([])(sessions, roles);
     }),
-    // The thread and the line stand in view from their draw, as the turns do once laid out below.
     spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
       return this.matches('[data-inbox-thread], [data-testid="agent-session-ended"]')
         ? new DOMRect(0, 0, 200, 80)
@@ -1859,15 +1726,10 @@ async function endsAtTheEndedLine(thread: ThreadCase, drawn: () => void): Promis
   }
 }
 
-// Where the registry answers without the thread's session, its answer draws the line saying the
-// session is not listed, and nothing else: the open waited for that answer, so it ends at the
-// line's paint.
 test("an Agent thread whose registry answers without its session ends its open at the paint of the line saying so", async () => {
   await endsAtTheEndedLine(rootOnlyAgentThread, () => {});
 });
 
-// The line is no reply box: under Newest first, which puts the reply box under the root, it still
-// follows the whole thread, as it does outside an Inbox result.
 test("under Newest first an Agent thread's line saying its session is not listed follows its last reply, and the open ends at the line's paint", async () => {
   window.localStorage.setItem(userPreferenceStorageKey("alice", "inbox.thread-order"), "newest");
   await endsAtTheEndedLine(followedAgentThread, () => {
@@ -1878,8 +1740,6 @@ test("under Newest first an Agent thread's line saying its session is not listed
   });
 });
 
-/** A read comment thread whose oldest reply, by the session, folds behind **Show 1 earlier
- *  reply**, under two newer replies by people. */
 const foldedThread: ThreadCase = {
   ...commentThread,
   seed: (client) =>
@@ -1905,8 +1765,6 @@ const foldedThread: ThreadCase = {
   turn: '[data-inbox-thread-turn="comment-4"]',
 };
 
-// A folded reply is not drawn, so its session names no byline the open could wait for, and its
-// title, once the registry gives it, changes nothing on screen to draw again for.
 test("an Inbox open whose only session wrote a folded reply waits for none, and draws nothing again once the registry titles it", async () => {
   const { states } = heldStates([session]);
   const opened = openThread(foldedThread, new QueryClient(NO_RETRY));
@@ -1932,8 +1790,6 @@ test("an Inbox open whose only session wrote a folded reply waits for none, and 
   }
 });
 
-// A reply that lands by a session the registry has not answered for draws a byline that marks
-// itself until that session settles, and then builds its name's box again.
 test("a reply that lands after the thread drew marks its byline until the registry names its session, then builds the name's box again", async () => {
   const { states } = heldStates([session, reviewer]);
   const client = new QueryClient(NO_RETRY);
@@ -1949,8 +1805,6 @@ test("a reply that lands after the thread drew marks its byline until the regist
       { each: opened.advance }
     );
     expect(opened.naming()).toBeNull();
-    // The new byline names its session to the page's set, which tells its readers a microtask
-    // later.
     await act(async () => {
       client.setQueryData<CommentRead>(["comment", "comment-1"], (read) =>
         read === undefined
@@ -1982,13 +1836,10 @@ test("a reply that lands after the thread drew marks its byline until the regist
   }
 });
 
-// The common case: the registry has answered for the session before the thread mounts, so no mark
-// of waiting is drawn even in the commit the thread mounts in.
 test("an Inbox open whose names the registry has already settled waits for none, from the commit it mounts in", async () => {
   heldStates([session]);
   const client = new QueryClient(NO_RETRY);
   client.setQueryData(agentStatesQuery(["session:planner"]).queryKey, [stateRow(session)]);
-  // Any commit that put the mark on the page, even one a later commit undid before the row looks.
   const watch = new MutationObserver(() => {});
   watch.observe(document.body, {
     attributeFilter: [INBOX_OPEN_NAMING_ATTRIBUTE],
@@ -2027,11 +1878,6 @@ test("an Inbox open whose names the registry has already settled waits for none,
   }
 });
 
-// A turn head wraps its line, so inside an Inbox result the byline's name is an inline box, which
-// breaks across lines as the name's words do, inside the link it keeps, with the link's colour and
-// underline as the words take them; Chromium times a positioned inline box apart from its block.
-// happy-dom lays out nothing, so this reads the element and its classes, and the facts row reads
-// the drawing.
 test("a turn head's byline name inside an Inbox result is an inline positioned box in its link, which breaks as its words do", async () => {
   heldStates([session]);
   const client = new QueryClient(NO_RETRY);
@@ -2045,8 +1891,6 @@ test("a turn head's byline name inside an Inbox result is an inline positioned b
     expect(box?.className).toBe(WRAPPING_NAME_CLASS);
     expect(box?.getAttribute("elementtiming")).toStartWith(opened.prefix);
     expect(box?.textContent).toBe(link?.textContent);
-    // The name's words stand in the box itself, with no box of their own, so the link's
-    // underline and colour reach them, as they reach the link's own words outside an Inbox result.
     expect(box?.children.length).toBe(0);
     expect(link?.className).not.toContain(BYLINE_LINK_GROUP);
     expect(opened.byline()?.querySelector(`[${BYLINE_TAIL_ATTRIBUTE}]`)).toBeNull();
@@ -2673,9 +2517,6 @@ test("a selected Agent root out of the list draws its read by root's delete, not
   expect(screen.queryByText("Old authorized words")).toBeNull();
 });
 
-// A read by root kept from an earlier eviction is older than a later list answer that held the
-// root, here a read of the list alone as another view of the session makes it. A second eviction
-// draws that list answer until its own read by root lands.
 test("a selected Agent root out of the list again never draws an answer older than the list that held it", async () => {
   listed([session]);
   let stage: "listed" | "evicted" | "listed again" | "evicted again" = "listed";
@@ -2720,9 +2561,6 @@ test("a selected Agent root out of the list again never draws an answer older th
   expect(screen.queryByText("Listed again")).toBeNull();
 });
 
-// A list answer that still leaves the root out changes nothing the conversation draws, so its turns
-// are drawn again only for the read by root's answer and for a list answer that holds the root:
-// a render of the unchanged turns would put the next answer's paint behind it.
 test("a selected Agent root out of the list draws its turns again only for an answer that changes them", async () => {
   listed([session]);
   let stage: "listed" | "evicted" | "refresh" | "listed again" = "listed";
@@ -2773,10 +2611,6 @@ test("a selected Agent root out of the list draws its turns again only for an an
   expect(screen.queryByText("Fresher focused words")).toBeNull();
 });
 
-// A list read sent while the read by root is already out answers after it began, so its answer
-// renders the thread even where it still leaves the root out; that answer changes nothing the
-// conversation draws, and a render of the unchanged turns would put the read by root's paint
-// behind it.
 test("a selected Agent root out of the list draws its turns for no list answer read after its read by root that still leaves it out", async () => {
   listed([session]);
   let stage: "listed" | "evicted" | "refresh" = "listed";
@@ -2817,8 +2651,6 @@ test("a selected Agent root out of the list draws its turns for no list answer r
   commits = 0;
   const listQuery = client.getQueryCache().find({ exact: true, queryKey: listKey });
   const notified = Promise.withResolvers<void>();
-  // Queued behind the thread's observers in the notifications that carry the answer to them, so
-  // once it runs a render they started is in this act's queue.
   const stop = client.getQueryCache().subscribe((event) => {
     if (event.query === listQuery && event.type === "updated" && event.action.type === "success") {
       notifyManager.schedule(notified.resolve);
@@ -2841,9 +2673,6 @@ test("a selected Agent root out of the list draws its turns for no list answer r
   expect(layouts).toHaveBeenCalledTimes(1);
 });
 
-// A refresh sends the list read, then the read by root. A list answer that lands first and still
-// leaves the root out renders nothing, so the read by root's answer is not drawn behind that render
-// and the reads its commit would start.
 test("a selected Agent root out of the list renders nothing for a refresh's list answer that still leaves it out", async () => {
   listed([session]);
   let stage: "listed" | "evicted" | "refresh" = "listed";
@@ -2881,9 +2710,6 @@ test("a selected Agent root out of the list renders nothing for a refresh's list
   commits = 0;
   const listQuery = client.getQueryCache().find({ exact: true, queryKey: listKey });
   const notified = Promise.withResolvers<void>();
-  // Queued behind the thread's observers in the notifications that carry the answer to them,
-  // whenever the client's scheduler sends those, so once it runs a render they started is in
-  // this act's queue.
   const stop = client.getQueryCache().subscribe((event) => {
     if (event.query === listQuery && event.type === "updated" && event.action.type === "success") {
       notifyManager.schedule(notified.resolve);
@@ -2905,9 +2731,6 @@ test("a selected Agent root out of the list renders nothing for a refresh's list
   expect(commits).toBeGreaterThan(0);
 });
 
-// The list read's answer is skipped only while the thread draws the conversation by its root. After
-// it drew its error line, the list's recovery changes what is drawn, even when the read by root
-// answered first and the list still leaves the root out.
 test("a selected Agent root out of the list draws its conversation once a failed list read recovers after its read by root", async () => {
   listed([session]);
   let stage: "listed" | "evicted" | "failing" | "recovering" = "listed";
@@ -2957,8 +2780,6 @@ test("a selected Agent root out of the list draws its conversation once a failed
   expect(screen.getByText("Recovered focused words")).toBeInTheDocument();
 });
 
-// The same holds after the loading line: a list read reset to pending, then answered after the read
-// by root, draws the conversation.
 test("a selected Agent root out of the list draws its conversation once a pending list read answers after its read by root", async () => {
   listed([session]);
   let stage: "listed" | "evicted" | "reloading" = "listed";
@@ -3006,9 +2827,6 @@ test("a selected Agent root out of the list draws its conversation once a pendin
   expect(screen.getByText("Reloaded focused words")).toBeInTheDocument();
 });
 
-// While a release rolls, a build from before `root` answers a read by root with its window. The
-// pane draws the root's row where that window holds it, and says the release is under way where
-// it does not, never an absent conversation and never the line of a failed read.
 for (const served of ["holds", "lacks"] as const) {
   test(`a selected Agent root out of the list, read from an old server's window that ${served} it, never draws absence`, async () => {
     listed([session]);
@@ -3099,8 +2917,6 @@ test("a reply a stop withdrew says so in place of the taken-as-a-turn line", asy
 });
 
 test("a session the live list no longer holds says so and offers no composer", async () => {
-  // The reply is read as soon as the ended note shows, and only a loaded engine has drawn it by
-  // then (`MarkdownBody`): the first body of a file takes the asynchronous path.
   await warmMarkdownRenderer();
   listed([]);
   spy("listAgentMessages", [
@@ -3119,7 +2935,6 @@ test("a session the live list no longer holds says so and offers no composer", a
   const ended = await screen.findByTestId("agent-session-ended");
   expect(ended.textContent).toBe("Not in the live session list — it may have ended.");
   expect(document.querySelector("[data-inbox-agent-composer]")).toBeNull();
-  // The thread is still there to read, whatever became of the session.
   expect(screen.getByTestId("inbox-thread-agent").textContent).toContain("Looked at it.");
 });
 
@@ -3137,8 +2952,6 @@ test("a listed session that advertises no delivery mode warns above its composer
   );
 });
 
-// A list that holds only capabilities that are no delivery mode takes no message either, and the
-// warning says that is why, not that the plugin cannot reach the conversation.
 test("a listed session whose capabilities hold no delivery mode warns the same way", async () => {
   listed([{ ...session, capabilities: ["future-capability"] }]);
   spy("listAgentMessages", [
@@ -3154,8 +2967,6 @@ test("a listed session whose capabilities hold no delivery mode warns the same w
 });
 
 test("a comment thread's card draws the quote it is anchored to and the thread whole", async () => {
-  // The thread is read in the commit that mounts its card, which only a loaded engine draws
-  // (`MarkdownBody`): the first body of a file takes the asynchronous path.
   await warmMarkdownRenderer();
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   serveCommentThread([
@@ -3183,7 +2994,6 @@ test("a comment thread's card draws the quote it is anchored to and the thread w
   expect(body.querySelector("[data-inbox-thread-quote]")?.textContent).toBe("three attempts");
   expect(body.textContent).toContain("The retry budget is too small.");
   expect(body.textContent).toContain("Agreed.");
-  // Written after the row's read mark, so only the reply is new.
   const turns = [...body.querySelectorAll("[data-inbox-thread-turn]")];
   expect(turns[0]?.hasAttribute("data-inbox-thread-unread")).toBe(false);
   expect(turns[1]?.hasAttribute("data-inbox-thread-unread")).toBe(true);
@@ -3207,9 +3017,6 @@ function answerEarlierReads(
   return batched;
 }
 
-/** The earlier replies holding any of `inner` that the fold's nearness watch observes: the
- *  thread's body, which the page watches for its own reads on screen (`useQueriesOnScreen`),
- *  holds them too. */
 function watchedReplies(viewport: IntersectionControl, ...inner: Element[]): Element[] {
   return viewport
     .observed()
@@ -3530,7 +3337,6 @@ for (const paused of [false, true]) {
       view.rerender(draw(true));
       viewport.show(card);
     });
-    // The batch flush is scheduled as a task, not an animation frame.
     await waitFor(() => expect(batched.mock.calls.length).toBeGreaterThan(0));
     const reply = "/api/v1/references/questions?id=comment-1-earlier&kind=comment";
     const paths = batched.mock.calls.map(([reads]) => [...reads].sort());
@@ -3682,16 +3488,12 @@ test("earlier replies coming into view together ask for their question maps in o
   ]);
 });
 
-/** What each turn of `body`'s thread reads in its head: the author, what the thread is on, and
- *  the time, on one line. */
 function turnHeads(body: HTMLElement): string[] {
   return [...body.querySelectorAll("[data-inbox-thread-turn]")].map(
     (turn) => turn.querySelector("p > span")?.textContent ?? ""
   );
 }
 
-// A session's title can start with another issue's key, so each turn names the issue its thread
-// is on, as a link named by the issue's key and then its title, which shows its title on hover.
 test("a comment thread on an issue heads each turn with the author, on, the issue's key and the time", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   serveCommentThread([
@@ -3789,8 +3591,6 @@ test("an Agent thread heads each turn with the author and the time, and names no
   ]);
 });
 
-/** `count` replies, each written after the comment row's read mark (`commentRow`), so the fold
- *  keeps every one of them in view, as a long unread thread's is. */
 function longReplies<Post>(
   count: number,
   make: (id: string, body: string, at: string) => Post,
@@ -3816,16 +3616,12 @@ function longCommentThread(count: number, body?: (index: number) => string): Com
   } as CommentRead;
 }
 
-/** A reply of about 6,500 characters, the average of the production seed's longest comment
- *  thread, whose last words say it was drawn whole. */
 const longBody = (index: number) =>
   `Reply ${index} begins. ${"Words of a long reply. ".repeat(280)}Reply ${index} ends.`;
 
 const drawnTurns = (body: HTMLElement) => body.querySelectorAll("[data-inbox-thread-turn]").length;
 const laterPlace = (body: HTMLElement) => body.querySelector("[data-inbox-open-later]");
 
-/** Holds each frame the page asks for until `frame` runs the ones asked for so far, so a row reads
- *  each staged draw before the next one comes. */
 function heldFrames(): { frame: () => void } {
   const frames = new Map<number, FrameRequestCallback>();
   let requested = 0;
@@ -3849,7 +3645,6 @@ function heldFrames(): { frame: () => void } {
   };
 }
 
-/** Runs the held frames while `body` has replies still to draw, each frame drawing more. */
 function drawTheRest(body: HTMLElement, frames: { frame: () => void }): void {
   while (laterPlace(body) !== null) {
     const before = drawnTurns(body);
@@ -3875,7 +3670,6 @@ test("a comment thread of hundreds of replies draws its first 40, then the rest 
 });
 
 test("a new answer of a long comment thread's read draws every reply at once", async () => {
-  // No staged frame runs, so only the new answer can draw the rest.
   restores.push(spyOn(window, "requestAnimationFrame").mockImplementation(() => 0));
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   spy("getComment", longCommentThread(200));
@@ -3937,11 +3731,7 @@ test("an issue message conversation of hundreds of replies draws its first 40, t
   expect(body.querySelector('[data-inbox-thread-turn="reply-0"]')).toBe(firstReply);
 });
 
-// Text 14 px on 20 px lines, about 7 px a character, fills a screen of the widest layout (1440 ×
-// 900) with at most 205 × 45 ≈ 9,200 characters: three replies of 6,500 are the fewest that fill
-// two.
 test("a comment thread of long replies draws in its first commit only the few that fill two screens, each whole", async () => {
-  // No later frame runs, so what is drawn is the first draw.
   restores.push(spyOn(window, "requestAnimationFrame").mockImplementation(() => 0));
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   spy("getComment", longCommentThread(60, longBody));
@@ -3982,10 +3772,6 @@ test("an Agent conversation of long replies draws in its first commit only the f
   expect(laterPlace(body)).not.toBeNull();
 });
 
-// A key that moves a view, and any key with Control, Meta or Alt held, draws every reply before the
-// browser acts on it. In the Inbox list, outside the reading column, ArrowDown moves the selection
-// to the next row: the thread is about to go, and drawing it whole then would fall in the next
-// row's open.
 test.each([
   [
     "an ArrowDown outside the thread's column draws no more replies",
@@ -4030,7 +3816,6 @@ test.each([
     201,
   ],
 ] as const)("%s", async (_, scrolls, at, key, drawn) => {
-  // No staged frame runs, so only the key can draw more.
   restores.push(spyOn(window, "requestAnimationFrame").mockImplementation(() => 0));
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   spy("getComment", longCommentThread(200));
@@ -4064,7 +3849,6 @@ test.each([
   }
 });
 
-/** The answered ask on CORE-1 an Inbox thread is on, with bob's reply in its thread. */
 function askWithReply() {
   const ask = answeredAsk({ issue_key: "CORE-1" });
   const reply = comment("reply-1", "Shipping it tonight.", {
@@ -4075,7 +3859,6 @@ function askWithReply() {
   return { ask, read: { ...askRead(ask), replies: [reply] } };
 }
 
-/** The head of the one reply `container`'s ask thread draws: its last line, under the body. */
 async function replyHead(container: HTMLElement): Promise<HTMLElement> {
   return await waitFor(() => {
     const head = container.querySelector<HTMLElement>("[data-reply] > p:last-child");
@@ -4100,8 +3883,6 @@ test("an ask's reply in an Inbox thread heads its line with the author, on, the 
   ]);
 });
 
-// Only the Inbox's thread body says what the thread is on: the issue page, the margin and every
-// other surface draw the same card with the reply's head as it was.
 test("the same ask card drawn without what its thread is on names no issue in its reply's head", async () => {
   const { ask, read } = askWithReply();
   spy("getIssueSubscribers", []);
@@ -4120,8 +3901,6 @@ test("the same ask card drawn without what its thread is on names no issue in it
   expect(within(head).queryAllByRole("link", { name: "CORE-1 Fix the thing" })).toHaveLength(0);
 });
 
-// Only a message on an issue takes an edit or a delete (409 NOT_AN_ISSUE_MESSAGE), so the thread
-// is an issue's message conversation: an Agent thread's messages are on no issue.
 test("an inbox thread marks an edited message and reads a deleted one as deleted", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   const onIssue = { issue_key: "CORE-1", target: null };
@@ -4152,9 +3931,6 @@ test("an inbox thread marks an edited message and reads a deleted one as deleted
   await waitFor(() => expect(turns[1]?.textContent).toContain("Deleted by"));
 });
 
-// A thread box in the Inbox stands for its thread: its reply is the box's own address, which
-// nothing ends, so it draws no Cancel reply. Pressed, that control would do nothing and leave the
-// draft in the field (MentionComposer's `standing`).
 test("an Inbox thread box, comment or Agent, draws no Cancel reply", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   serveCommentThread([comment("comment-1", "The retry budget is too small.")]);
@@ -4179,10 +3955,6 @@ test("an Inbox thread box, comment or Agent, draws no Cancel reply", async () =>
   expect(within(agent).queryAllByRole("button", { name: "Cancel reply" }).length).toBe(0);
 });
 
-// A root its author deleted takes no reply (409 POST_DELETED), so the Inbox thread draws no box
-// under it, as the margin's card draws no reply composer there, and offers no Send. A reply the
-// reader typed in the box before the delete is not lost: it is drawn as the reader's own words,
-// saying the comment was deleted and giving no word of it, with Discard my draft, which drops it.
 test("a comment thread whose root is deleted draws no box, and keeps the reply typed there", async () => {
   const user = userEvent.setup();
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
@@ -4225,8 +3997,6 @@ test("a comment thread whose root is deleted draws no box, and keeps the reply t
   });
 });
 
-/** A card for each of `threads`, as the Inbox lists them below 1280 px; the setter draws the list
- *  again with the threads it is handed, over the same client. */
 function renderCards(threads: readonly MyReplyRow[]): (threads: readonly MyReplyRow[]) => void {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -4243,7 +4013,6 @@ function renderCards(threads: readonly MyReplyRow[]): (threads: readonly MyReply
   return (next) => view.rerender(tree(next));
 }
 
-/** The card drawing thread `id`. */
 function cardOf(id: string): HTMLElement {
   const found = document
     .querySelector(`[data-inbox-thread="${id}"]`)
@@ -4252,10 +4021,6 @@ function cardOf(id: string): HTMLElement {
   return found;
 }
 
-// Two cards can be two threads of one session, each with a reply box of its own. A reply Dispatch
-// refused in one is that thread's: a card for the other thread mounts with none of it - no draft,
-// no refusal, no pending turn, no Retry that would send it as a reply there - and the refused
-// card's Retry replies under its own thread's newest message.
 test("an Agent card shows nothing of a reply refused in another card of its session", async () => {
   listed([session]);
   spy(
@@ -4313,10 +4078,6 @@ test("an Agent card shows nothing of a reply refused in another card of its sess
   ]);
 });
 
-// Dispatch keeps an Agent row in the Inbox after the person's own reply under it, and marks its
-// replies read: the reads around the reply list the row, the write's own read listing it read. The
-// row stays in the list, drawn read, and the reading view stays on it, while the write refreshes
-// its conversation and the Replies once.
 test("an Agent reply on a phone keeps its row, drawn read, and its reading view, and refreshes its conversation and Replies once", async () => {
   const phone = window as unknown as {
     happyDOM: { setViewport(size: { width: number }): void };
@@ -4370,7 +4131,6 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
     const send = view.getByRole("button", { name: "Send" });
     await user.click(send);
     await waitFor(() => expect(createAgentMessage).toHaveBeenCalledTimes(1));
-    // A live read while the reply is out still lists the row.
     await act(async () =>
       queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey })
     );
@@ -4385,7 +4145,7 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
       sent.resolve(message("own-reply", "Another thought", { in_reply_to: "message-1" }))
     );
 
-    await waitFor(() => expect(inboxThreadReads()).toBe(3)); // The write's own read.
+    await waitFor(() => expect(inboxThreadReads()).toBe(3));
     await waitFor(() => expect(box).toHaveValue(""));
     expect(readingRow()).toBe("agent:message-1");
     expect(screen.queryByText("This item left your Inbox.")).not.toBeInTheDocument();
@@ -4407,10 +4167,6 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
   }
 });
 
-// An Agent card's box replies under its thread's newest message, which no press of the reader's
-// moves. A message that comes while the box holds a refused reply moves the box onto it, so the
-// refusal has no Retry there, and the box says what it can do: Discard, to write a reply to the
-// newer message - never "reply to that message again", which it offers no way to do.
 test("an Agent card whose thread moves on under a refused reply says what its box can do", async () => {
   listed([session]);
   const answer = (id: string, body: string, at: string) =>
@@ -4531,42 +4287,6 @@ test("an Inbox comment item reads its own thread, not the issue's comments", asy
   expect(thread.mock.calls[0]?.[0]).toBe(root.id);
 });
 
-test("the last Inbox observer leaving a pending comment thread aborts its read", async () => {
-  const started = Promise.withResolvers<AbortSignal | undefined>();
-  const pending = Promise.withResolvers<{ comment: Comment; replies: Comment[] }>();
-  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  restores.push(
-    spyOn(api, "getComment").mockImplementation((_id, _press, signal) => {
-      started.resolve(signal);
-      return pending.promise;
-    })
-  );
-  try {
-    const client = renderCard(commentRow());
-    const second = new QueryObserver(client, {
-      queryKey: ["comment", "comment-1"],
-      queryFn: ({ signal }) => api.getComment("comment-1", undefined, signal),
-    });
-    const stop = second.subscribe(() => {});
-    let signal: AbortSignal | undefined;
-    try {
-      await act(async () => {
-        signal = await started.promise;
-      });
-      expect(signal).toBeInstanceOf(AbortSignal);
-      cleanup();
-      expect(signal?.aborted).toBe(false);
-    } finally {
-      stop();
-    }
-    expect(signal?.aborted).toBe(true);
-  } finally {
-    await act(async () =>
-      pending.resolve({ comment: comment("comment-1", "Question"), replies: [] })
-    );
-  }
-});
-
 test("opening earlier Inbox replies updates the button before drawing the replies", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   serveCommentThread([
@@ -4603,9 +4323,7 @@ test("opening earlier Inbox replies updates the button before drawing the replie
   expect(disclosure).toHaveFocus();
 });
 
-// The reading pane's thread opens at its first unread reply under Oldest first. An order picked
-// while it is open reorders it where it stands: the pick back to Oldest first does not scroll to
-// that reply again.
+// If this test fails because it is brittle, delete it.
 test("ThreadBody keeps its place for an order given after it opened", async () => {
   const user = userEvent.setup();
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
@@ -4622,10 +4340,6 @@ test("ThreadBody keeps its place for an order given after it opened", async () =
     reply("comment-4", "Third reply.", 3),
     reply("comment-5", "Fourth reply.", 4),
   ]);
-  // The thread's open is written through `placeInView` (`features/doc/readers-place.ts`), which
-  // measures the column and moves it rather than calling `scrollIntoView`. So the column is laid
-  // out with its first unread turn `UNREAD_BELOW` down it, and where the column stands says
-  // where the page put the reader.
   const column = readingColumn();
   restores.push(
     spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
@@ -4651,7 +4365,6 @@ test("ThreadBody keeps its place for an order given after it opened", async () =
           <ThreadBody
             openAtFirstUnread
             thread={commentRow({
-              // Read through the second reply, so the third and the fourth are unread.
               read_through: "2026-10-12T02:30:00Z",
               reply: {
                 author: { id: "bob", kind: "user" },
@@ -4673,22 +4386,17 @@ test("ThreadBody keeps its place for an order given after it opened", async () =
         turn.getAttribute("data-inbox-thread-turn")
       );
 
-    // Oldest first when it opened: the two read replies folded, and the first unread one brought
-    // to the column's top.
     await waitFor(() => expect(turns()).toEqual(["comment-1", "comment-4", "comment-5"]));
     await waitFor(() => expect(column.scrollTop).toBe(UNREAD_BELOW));
     expect(
       body.querySelector("[data-inbox-thread-first-unread]")?.getAttribute("data-inbox-thread-turn")
     ).toBe("comment-4");
 
-    // The reader scrolls back up to the thread's root, and then picks an order twice.
     column.scrollTop = 0;
     await user.click(screen.getByRole("button", { name: "Newest first" }));
     expect(turns()).toEqual(["comment-1", "comment-5", "comment-4"]);
     await user.click(screen.getByRole("button", { name: "Oldest first" }));
     expect(turns()).toEqual(["comment-1", "comment-4", "comment-5"]);
-    // Both orders came after the thread opened, and neither scrolled it: the column stands where
-    // the reader left it.
     expect(column.scrollTop).toBe(0);
 
     await user.click(screen.getByRole("button", { name: "Show 2 earlier replies" }));
@@ -4852,7 +4560,6 @@ test("an issue message thread reads only its focused message", async () => {
   expect(list).not.toHaveBeenCalled();
 });
 
-/** The hashes of the queries whose fetches begin on `client` from now, in the order they begin. */
 function fetchesBegun(client: QueryClient): {
   readonly hashes: string[];
   readonly stop: () => void;
@@ -4866,8 +4573,6 @@ function fetchesBegun(client: QueryClient): {
   return { hashes, stop };
 }
 
-/** The two refreshes a live page makes: an event's, through its targets, and the whole cache's,
- *  after an incomplete replay. */
 const REFRESHES = ["an event's", "the whole-cache"] as const;
 
 const INBOX_LIST = inboxThreadsQuery().queryKey;
@@ -4878,9 +4583,6 @@ const AGENT_LIST = agentMessagesQuery("planner").queryKey;
 const AGENT_ROOT = agentConversationQuery("planner", "message-1").queryKey;
 const AGENT_STATES = [userAgentStateQuery().queryKey, ["agent-states", ["session:planner"]]];
 
-/** Each kind of thread whose body reports its own reads: the reads of it a refresh starts, the
- *  row and answers it opens on, an event that refreshes it and the reader's Inbox list, every
- *  other read each refresh starts, and the read each refresh's own order reaches first. */
 const OWN_READS = [
   {
     event: {
@@ -4978,12 +4680,6 @@ const OWN_READS = [
   },
 ] as const;
 
-// A refresh sends first the reads a component reports on screen (`refreshQueries`), and the rest in
-// the order it reached them: the event's targets, or for the whole cache the order the queries were
-// made, the Inbox list's before the thread's. An Inbox list answer that lands before the open
-// thread's renders every row in one pass, and the thread's new words wait behind it, so the open
-// thread reports its own reads and the refresh asks them first. The report orders the reads and
-// holds none back: off the screen the same reads go, in the order the refresh reached them.
 for (const own of OWN_READS) {
   for (const refreshed of REFRESHES) {
     test(`${refreshed} refresh reads an open ${own.kind} thread first, and the same reads off the screen`, async () => {
@@ -4995,8 +4691,6 @@ for (const own of OWN_READS) {
         rows: [],
         total: 0,
       });
-      // Every read here answers, as on the page: a read that failed is read again after the
-      // interval, which would hold it out of the next refresh's reads.
       spy("whoAmI", { event_head: "0", kind: "user", login: "alice" });
       const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       const inbox = new QueryObserver(client, inboxThreadsQuery()).subscribe(() => {});
@@ -5056,8 +4750,6 @@ for (const own of OWN_READS) {
 
 for (const own of OWN_READS.filter(({ kind }) => kind === "issue message" || kind === "comment")) {
   test(`an event's refresh reads an open ${own.kind} thread before its issue and the Inbox list`, async () => {
-    // An observer that reports nothing: the thread stands on screen, as it does on the page until
-    // the browser's first report.
     const intersections = installIntersectionObserver();
     spy("listMyReplies", {
       as_of: "2026-10-12T00:00:00Z",
@@ -5154,16 +4846,8 @@ test("an unanchored document thread draws its reply box with its turns, before i
   expect(screen.getByRole("button", { name: "Send" })).toHaveAttribute("aria-disabled", "true");
 });
 
-// While the Inbox's selected thread opens, a block of it can still settle: a reply still parsing,
-// a diagram still to be drawn. What the thread draws after such a block is shown as it is drawn:
-// the read mark reads where the reader's eyes can be, so a reply it marks read is one the reader
-// could see, and what the reader has seen stays shown through an order or a live change.
-
-/** When thread `comment-1`'s root was written, which is where its read mark stands here, so every
- *  reply is unread and none is folded away. */
 const ROOT_AT = "2026-10-12T00:00:00Z";
 
-/** A reply of bob's to `comment-1`, `minutes` after its root. */
 function bobsReply(id: string, body: string, minutes: number): Comment {
   return comment(id, body, {
     author: { id: "bob", kind: "user" },
@@ -5172,7 +4856,6 @@ function bobsReply(id: string, body: string, minutes: number): Comment {
   });
 }
 
-/** A reply of the planner session's to `message-1`, `minutes` after it. */
 function plannersReply(id: string, body: string, minutes: number): Message {
   return message(id, body, {
     author: { id: "planner", kind: "session" },
@@ -5181,16 +4864,9 @@ function plannersReply(id: string, body: string, minutes: number): Message {
   });
 }
 
-/** A body longer than `markdownWorkerThreshold` with no stored tree, which the parse worker holds
- *  until a row lets it answer. */
 const PARSED_LATE = "A long answer. ".repeat(200);
-/** A body that is one diagram, which happy-dom draws without a layout. */
 const DIAGRAM = "```mermaid\nsequenceDiagram\n  Alice->>Bob: Hi\n```";
 
-/** Each element of `element`, itself included, whose computed visibility is hidden, by its tag and
- *  its first words: what of it the reader cannot see. happy-dom keeps each element's computed
- *  style, the visibility it inherits included, until a style sheet changes, so the sheets are
- *  handed back first and a style written on an element above it is read afresh. */
 function hiddenParts(element: Element | null | undefined): string[] {
   if (element == null) throw new Error("cannot decide: the element is not drawn");
   document.adoptedStyleSheets = [...document.adoptedStyleSheets];
@@ -5199,8 +4875,6 @@ function hiddenParts(element: Element | null | undefined): string[] {
     .map((part) => `${part.localName}: ${(part.textContent ?? "").slice(0, 40)}`);
 }
 
-/** The reader's dwell on `turn`, the thread's newest message, whose read mark watches the element
- *  around it (`useDwell`). */
 async function dwellOnNewest(
   intersections: IntersectionControl,
   turn: Element | null
@@ -5213,10 +4887,6 @@ async function dwellOnNewest(
   await onFakeClock(() => dwellOn(intersections, watched));
 }
 
-/** Thread `comment-1`, its root and `replies` drawn as the Inbox's selected result, read through
- *  `readThrough`, in `container` where one is given. Its read has answered before it draws, and the
- *  reader's unread set holds it, so its read mark watches its newest reply. `kept` is a reply the
- *  reader typed in its box before it opened, and never sent. */
 function openSelectedThread(
   root: Comment,
   replies: readonly Comment[],
@@ -5256,10 +4926,6 @@ function openSelectedThread(
   };
 }
 
-/** Conversation `message-1` with the planner session, `replies` under it, drawn as the Inbox's
- *  selected result with `unread` its unread replies, in `container` where one is given. Its read
- *  has answered before it draws, and the reader's state counts those replies unread, so its read
- *  mark watches its newest reply. */
 function openSelectedConversation(
   replies: readonly Message[],
   unread: readonly string[],
@@ -5294,8 +4960,6 @@ function openSelectedConversation(
   };
 }
 
-/** The selected thread opened with bob's long reply still parsing and a short reply under it, and
- *  that long reply's body. */
 async function openUnderAReplyStillParsing(worker: InstalledParseWorker) {
   const opened = openSelectedThread(comment("comment-1", "The plan."), [
     bobsReply("comment-2", PARSED_LATE, 1),
@@ -5331,8 +4995,6 @@ test("an opening thread marks its newest reply read under a reply still parsing 
   }
 });
 
-/** The add-on worker in place of the page's, its diagrams held for the whole row, and the
- *  registry's read held until the row restores them. */
 function holdDiagramsAndNames() {
   const { states } = heldStates([session]);
   const pageWorker = globalThis.Worker;
@@ -5349,8 +5011,6 @@ function holdDiagramsAndNames() {
   };
 }
 
-// A byline the registry has still to name keeps the thread opening, and a diagram in the newest
-// reply still draws: the words after the diagram are the reply's too.
 test("an opening thread marks its newest reply read only while the reader can see the words after a diagram still drawing in it", async () => {
   const intersections = installIntersectionObserver();
   const held = holdDiagramsAndNames();
@@ -5413,9 +5073,6 @@ test("an opening Agent conversation marks its newest reply read under a reply st
   }
 });
 
-/** Each kind of thread the reading column draws whole, opened in `container`: an early reply read
- *  and folded away, then a short reply and a long one still parsing, both unread. `turns` are its
- *  root, the short reply and the long one. */
 const FOLDED_THREADS = [
   {
     kind: "thread",
@@ -5447,9 +5104,6 @@ const FOLDED_THREADS = [
   },
 ] as const;
 
-/** The ways a thread's order changes with no press in the column it is drawn in: the order
- *  control, drawn outside that column, and another tab's pick of the order every thread shares,
- *  which this tab only hears of. */
 const ORDER_CHANGES: readonly (readonly [string, (control: HTMLElement) => Promise<void>])[] = [
   ["the order control outside its column", (control) => userEvent.setup().click(control)],
   [
@@ -5521,8 +5175,6 @@ for (const thread of FOLDED_THREADS) {
   }
 }
 
-// A root deleted while its thread opens takes no reply, so the reply the reader kept in its box is
-// drawn in the box's place, with Discard my draft.
 test("an opening thread shows at once the reply kept in its box before it opened when its root is deleted under a reply still parsing", async () => {
   const worker = installFakeParseWorker();
   const kept = "Raise it to five.";

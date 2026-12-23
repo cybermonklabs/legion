@@ -1,10 +1,3 @@
-/**
- * The reading column's own pick of a row against the row the reader picks, at 1440 px.
- * The thread read (`api.listMyReplies`) is held until a row lands it (`holdThreadsRead`), and the
- * column picks a row by itself only once every row the list will draw has arrived (`rowsReady`,
- * `pane-selection.ts`). It picks its first row only where the reader picked none, or on the
- * browser's Back onto an entry that names no row.
- */
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event cannot send bare travel, a cancelled touch, or a move with its settle timer held.
@@ -35,15 +28,12 @@ import {
   shortRow,
 } from "./inbox-page-fixture";
 
-// The column draws its question through the shared renderer, whose Markdown engine loads lazily,
-// and the rows run in random order, so the file loads the engine before its first row.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
 installInboxApiMocks();
 
-/** Whether the history entry the page is on says the column picked its row by itself. */
 function DefaultPickProbe() {
   const { state } = useHistoryEntry();
   return (
@@ -57,8 +47,6 @@ function pickedBy(): string | null {
   return screen.getByTestId("default-pick").textContent;
 }
 
-/** The width the Inbox shows its reading column from (`READING_PANE_QUERY`, 1280 px). happy-dom
- *  answers `matchMedia` from the window it is given, so the window is the whole fixture. */
 function widenToReadingPane(): () => void {
   const window_ = window as unknown as {
     happyDOM: { setViewport(size: { width: number }): void };
@@ -69,11 +57,8 @@ function widenToReadingPane(): () => void {
   return () => window_.happyDOM.setViewport({ width: was });
 }
 
-/** The Inbox page a row reads, and what it holds of it. */
 interface MountedInbox {
-  /** Has the asks' read answer `ask-a`, `ask-b` and `ask-c` from now on, and asks it again. */
   readonly addAskC: () => Promise<void>;
-  /** Unmounts the page and puts back every answer it was mounted with. */
   readonly end: () => void;
   readonly land: (rows: readonly MyReplyRow[]) => Promise<void>;
   readonly refuse: (error: Error) => Promise<void>;
@@ -81,8 +66,6 @@ interface MountedInbox {
   readonly queryClient: QueryClient;
 }
 
-/** The Inbox page at 1440 px, on the last of `paths`: its asks `ask-a` then `ask-b` answer at
- *  once, and its thread read waits for the row to land it. */
 function inboxAt(paths: readonly string[]): MountedInbox {
   const narrow = widenToReadingPane();
   const askA = inboxIssue("ask-a", "CORE-1", "Which approach?");
@@ -128,30 +111,23 @@ function inboxAt(paths: readonly string[]): MountedInbox {
   };
 }
 
-/** A short row's age: the one part of it that is neither its owner link nor a control, so a
- *  press there reaches the row itself (`e2e/inbox-pane.ts`'s `selectRow`). */
 function ageOf(id: string): HTMLElement {
   const age = shortRow(id).querySelector<HTMLElement>("time");
   if (age === null) throw new Error(`${id} has no age to press`);
   return age;
 }
 
-/** The asks are drawn and the thread read is out, so the column has picked no row. */
 async function asksDrawnThreadsOut(): Promise<void> {
   await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
   expect(selectedIds()).toEqual([]);
   expect(screen.queryByTestId("inbox-pane")).not.toBeInTheDocument();
 }
 
-/** Lands the thread read, and waits for the commit that draws its row: the column settles in
- *  that commit, its rows all there. */
 async function landThreads(inbox: MountedInbox): Promise<void> {
   await inbox.land([replyRow("c1")]);
   await waitFor(() => expect(rowIds()).toContain("reply:c1"));
 }
 
-/** Holds only the motion timers armed by this move; reads and user-event keep their real clock.
- *  Running the saved callbacks lets the pointer settle without depending on runner speed. */
 function travelOverList(target: HTMLElement): () => void {
   const realTimeout = window.setTimeout.bind(window);
   const settles: (() => void)[] = [];
@@ -221,10 +197,8 @@ test("a press made with the pointer at rest keeps the thread read that answers u
     const user = userEvent.setup();
     await asksDrawnThreadsOut();
     const age = ageOf("ask-b");
-    // Split pointer actions let the answer land while this stationary press stays down.
     await user.pointer({ keys: "[MouseLeft>]", target: age });
     await inbox.land([replyRow("c1")]);
-    // A default pane here would move the row out from under a real browser's release.
     expect(selectedIds()).toEqual([]);
     expect(screen.queryByTestId("inbox-pane")).not.toBeInTheDocument();
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);
@@ -249,8 +223,6 @@ test("a row the reader picked, its address drawn, stays selected when the column
     expect(selectedIds()).toEqual(["ask-b"]);
     expect(address()).toBe("/?item=ask-b&assignee=everyone");
 
-    // The asks' read answers again with one more row: the list changes, and the column settles
-    // again against it.
     await inbox.addAskC();
     await waitFor(() => expect(rowIds()).toContain("ask-c"));
     expect(selectedIds()).toEqual(["ask-b"]);
@@ -395,7 +367,6 @@ test("an own Answer held before the first thread read keeps its hand-off until a
     act(() => send.focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
-    // A touch has no compatibility mousedown yet. Cancel it below without moving Send's focus;
     // user-event cannot express that interrupted press.
     fireEvent.pointerDown(ageOf("ask-b"), { button: 0, pointerType: "touch" });
     await act(async () => {
@@ -476,7 +447,6 @@ for (const [order, title] of [
         expect(dismiss).not.toHaveBeenCalled();
         expect(control).toHaveFocus();
       }
-      // A completed click cancels the old read and starts a distinct read after its write.
       const afterWrite = threads.nextRead();
       await user.pointer({ keys: "[/MouseLeft]", target: control });
       await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
@@ -497,7 +467,6 @@ for (const [order, title] of [
       await waitFor(() => expect(rowIds()).toEqual(["reply:c2"]));
       await within(shortRow("reply:c2")).findByText("The post-write read was adopted.");
       expect(selectedIds()).toEqual(["reply:c2"]);
-      // The head has a focus hand-off; the list-row control has no such policy.
       if (surface === "column head") {
         await waitFor(() => expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus());
       }

@@ -1,21 +1,3 @@
-/**
- * A thread of the Inbox, drawn whole: a long one in the frames after its first
- * (`threads/staged-replies.tsx`).
- *
- * One element for the four shapes a Reply or an Agent row comes in — a comment thread, an issue
- * message conversation, an ask's thread, and a one-off message to an agent session — read when it
- * is shown, every message rendered whole with `MarkdownBody`, laid out by the one order-and-
- * collapse rule (`threads/thread-layout.ts`), each message the reader has not read marked
- * **New**, and ending in the composer of the thread's own page, so a reply sent from here goes
- * where one sent there goes. The reading pane draws it - beside the list from 1280 px, in place
- * of the list below - the drawer's card draws it, and inside a document it is drawn in the slot
- * under the block it is anchored to (`ThreadPane.tsx`).
- *
- * What is unread is the row's own answer, never a count this module works out: a Reply row
- * carries the thread's read mark (`read_through`) and an Agent row the ids of its unread replies.
- * Nothing here marks anything read.
- */
-
 import {
   inboxThreadRow,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
@@ -136,32 +118,19 @@ import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { replyDraft } from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
 
-/** One message of a thread, whatever route it was read from. A flattened view model, so the two
- *  marks a corrected post carries are read into it rather than from the row. */
 interface ThreadTurn {
   readonly id: string;
   readonly author: Actor;
   readonly body: string;
   readonly created_at: string;
-  /** Which record the turn is, so its body is drawn as that record's own text: the comment or
-   *  the issue message the route it was read from answered with. */
   readonly kind: "comment" | "message";
-  /** The issue that record is on; null for a direct message. */
   readonly issue: string | null;
-  /** The post's deletion, null for one nobody deleted. */
   readonly deleted: PostDeletion | null;
-  /** When the post's author last replaced its body; null for one nobody edited. */
   readonly edited: string | null;
-  /** The reading Go sent with `body`, which the turn draws rather than parsing the markdown
-   *  again (`MarkdownBody`). */
   readonly tree?: DisplayTree;
-  /** Drawn under the body: an Agent reply the session took as a turn of its live conversation
-   *  says so there. */
   readonly note?: ReactNode;
 }
 
-/** The text a thread in a document is anchored to, which a card and the pane's fall-back show in
- *  place of the document itself. */
 function ThreadQuote({ thread }: { thread: MyReplyRow }): ReactNode {
   if (thread.kind === "agent") return null;
   const quote = thread.anchor?.quote;
@@ -171,7 +140,7 @@ function ThreadQuote({ thread }: { thread: MyReplyRow }): ReactNode {
       className={`mt-2 border-l-2 pl-2 text-sm ${quoteAccentBorder} ${quoteBodyText}`}
       data-inbox-thread-quote=""
     >
-      {/* The document's own words, as they are: the reading list's `anchor-quote`. */}
+      {}
       {quote}
     </blockquote>
   );
@@ -183,9 +152,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
   turn,
   unread,
 }: {
-  /** Whether this is the first unread message of the thread, which the pane opens scrolled to. */
   first?: boolean;
-  /** What the thread is on, named in the head between the author and the time (`ThreadOn`). */
   threadOn: OpenAskOwner | null;
   turn: ThreadTurn;
   unread: boolean;
@@ -228,8 +195,6 @@ const ThreadTurnView = memo(function ThreadTurnView({
   );
 });
 
-/** A long fold need not mount every Markdown body in the click's task. The button changes
- *  immediately, and each frame lets the reader see and use the thread while the fold fills. */
 const EARLIER_REPLIES_PER_FRAME = 16;
 
 function ThreadEarlierReplies({
@@ -238,8 +203,6 @@ function ThreadEarlierReplies({
   turnView,
 }: {
   folded: readonly ThreadTurn[];
-  /** Called as the fold opens, before its first group mounts: the thread's staged replies are
-   *  drawn first, so the fold opens over the whole thread (`useStagedReplies`). */
   onOpen: () => void;
   turnView: (turn: ThreadTurn) => ReactNode;
 }): ReactNode {
@@ -278,11 +241,6 @@ function ThreadEarlierReplies({
   );
 }
 
-/**
- * The thread as it is drawn: the root, the replies in the reader's order with the oldest read
- * ones folded behind **Show N earlier replies**, and the composer at the end of that order, next
- * to the newest message. `threadLayout` is the only rule here; this draws what it answers.
- */
 function ThreadTurns({
   composer,
   composerWaits = false,
@@ -296,28 +254,13 @@ function ThreadTurns({
   unread,
 }: {
   composer: ReactNode;
-  /** Whether the composer is still to come, once the agent registry settles for the thread's
-   *  session: the thread, drawn anyway, then says so (`INBOX_OPEN_NAMING_ATTRIBUTE`), so a part
-   *  of the result still to change is not taken as drawn. */
   composerWaits?: boolean;
-  /** When the answer the turns come from was read, so a later answer is drawn whole at once
-   *  (`useStagedReplies`). */
   dataAt: number;
-  /** The read mark's watch, placed on the thread's newest message: once that message has been
-   *  on screen long enough (`useDwell`), the thread is read. */
   markNewest: DwellRef;
-  /** Whether the thread opens at its first unread message, which the reading pane's own thread
-   *  body and its fall-backs do under **Oldest first**, and which a thread drawn inside a
-   *  document the pane has placed and a card never do. A thread the column's document owner
-   *  draws tells it where it opens (`DocumentThreadPlacementContext`), which scrolls it; any other
-   *  scrolls it into view itself. */
   openAtFirstUnread: boolean;
-  /** The thread's replies, oldest first. */
   replies: readonly ThreadTurn[];
   root: ThreadTurn | undefined;
   threadId: string;
-  /** What the thread is on, which each message's head names: its issue or project document
-   *  (`threadOwner`), or null for an Agent row's, which is on neither. */
   threadOn: OpenAskOwner | null;
   unread: ReadonlySet<string>;
 }): ReactNode {
@@ -329,23 +272,11 @@ function ThreadTurns({
     replies,
     unread,
   });
-  // The thread opens where the reader left off: under Oldest first its first unread message is
-  // at the top of the column, since everything above it has been read. Newest first already puts
-  // the newest message first, so it opens where it stands. The order the thread opened in
-  // decides this. An order picked while the thread is open reorders it where it stands and
-  // scrolls nothing.
   const openedIn = useRef({ order, threadId });
   if (openedIn.current.threadId !== threadId) openedIn.current = { order, threadId };
   const openedOldestFirst = openedIn.current.order === "oldest";
   const openAt = openAtFirstUnread && openedOldestFirst ? threadId : undefined;
   const placement = use(DocumentThreadPlacementContext);
-  // The document owner is told again each time the thread comes to stand alone, under either
-  // order, since it opens a thread standing alone as the pane opens one, and lets the column go
-  // after that. It is told the thread's own turn under its block too, where its block took it in
-  // the commit that selects it, so it opens there where its section does not show that turn's
-  // start (`PaneDocument`). Told in the commit that draws the turns, so the scroll that brings the
-  // first unread one into view comes before the browser paints what it brings: what Chromium paints
-  // out of view, it times as painted out of view, and times no more.
   useLayoutEffect(() => {
     if (placement !== undefined) {
       placement.opened(threadId, openedOldestFirst ? firstUnread.current : null);
@@ -357,18 +288,11 @@ function ThreadTurns({
     placeInView(unreadFrom, { block: "start" });
     return holdTheOpeningTurn(unreadFrom);
   }, [openAt, openAtFirstUnread, openedOldestFirst, placement, threadId]);
-  /** The first message of the thread, in drawn order, that the reader has not read. */
   const firstUnreadId = [...(root === undefined ? [] : [root]), ...shown].find((turn) =>
     unread.has(turn.id)
   )?.id;
-  // The thread's newest message, whatever order it is drawn in: the one the read mark watches.
-  // Every message is drawn and an unread one is never folded away, so it is on the page once the
-  // staging has drawn it.
   const newestId = (replies.at(-1) ?? root)?.id;
   const later = useRef<HTMLDivElement>(null);
-  // The first draw holds the first unread message wherever the layout effect above reads it: the
-  // turn a thread standing alone scrolls to, and the turn it tells the document owner under Oldest
-  // first, standing alone or under its block.
   const { drawn, finish } = useStagedReplies(
     shown,
     openAt !== undefined || (placement !== undefined && openedOldestFirst)
@@ -394,8 +318,6 @@ function ThreadTurns({
       </div>
     </div>
   );
-  // The fold and what it holds are one block, drawn furthest from the newest message: under the
-  // root in Oldest first, at the foot of the thread in Newest first (`thread-layout.ts`).
   const fold = (
     <ThreadEarlierReplies
       folded={folded}
@@ -423,30 +345,16 @@ function ThreadTurns({
   );
 }
 
-/** Where a thread's reads and its composer are addressed: the issue it sits on, or the project
- *  document it was written in. */
 type ThreadOwner = Extract<ComposerOwner, { kind: "issue" } | { kind: "artifact" }>;
 
-/** The name the thread's reply is sent under: one per thread, so a reply still out or refused is
- *  shown by whichever surface mounts the composer again (`held-sends.ts`), and by no box drawn for
- *  another thread - an Agent row's thread too, though its session has threads besides. The draft
- *  matrix's Inbox files seed a stopped reply under it. */
 export function threadSendKey(threadId: string): readonly unknown[] {
   return [INBOX_THREAD_SEND, threadId];
 }
 
-/** Ask reply and answer text live under the ask rather than the displayed row's id. */
 export function askReplyWritten(askId: string): boolean {
   return replyDraft(askId) !== "" || answerDraft(askId) !== "";
 }
 
-/** Whether a send of the reader's from the thread's own box handed its words back: Dispatch
- *  refused it, or the reader stopped it, and the box shows its words again with the refusal
- *  (`held-sends.ts`). An ask's thread replies from the ask's card instead, whose words are the
- *  ask's drafts and whose refusal the Inbox records itself (`askSendRefused` in
- *  `own-send-landing.ts`), so this answers for no ask. The Inbox reads it apart from the words
- *  (`replyUnderWay` in `Inbox.tsx`): the refusal comes while the press that made the send is
- *  still live there. */
 export function threadSendRefused(client: QueryClient, thread: MyReplyRow): boolean {
   return (
     thread.kind !== "ask" &&
@@ -454,15 +362,6 @@ export function threadSendRefused(client: QueryClient, thread: MyReplyRow): bool
   );
 }
 
-/** Whether the reader holds words for the thread's box that no send of theirs holds, as the box
- *  drawn for the thread again would show them: an ask's thread draws the ask's card, whose reply
- *  and answer drafts are the ask's (`reply-drafts.ts`, `answer-drafts.ts`); every other thread's
- *  box shows the send held under its name, else the draft kept there (`threadSendKey`,
- *  `unsent-drafts.ts`). A send still out holds the words itself, and while it is out the Inbox's
- *  own send rules keep the form (`own-send-landing.ts`'s `held`), so it counts for none here. A
- *  send Dispatch refused or the reader stopped puts its words back in the box, so it counts
- *  (`threadSendRefused`). Read once, at the commit that drops the thread's row (`paneRow` in
- *  `pane-selection.ts`). */
 export function threadReplyWritten(client: QueryClient, thread: MyReplyRow): boolean {
   if (thread.kind === "ask") {
     return askReplyWritten(thread.thread_id);
@@ -473,15 +372,8 @@ export function threadReplyWritten(client: QueryClient, thread: MyReplyRow): boo
   return (unsentDraftsOf(client).read(composerNameOf(sendKey))?.body ?? "") !== "";
 }
 
-/**
- * The read mark a Reply row's thread carries: the dwell rule the thread's own pages already use
- * (`useMarkThreadRead`, `features/shell/useDwell.ts`) over the row's own newest write. The
- * returned ref goes on the newest message. Reading a thread takes it out of no list - it stays in
- * the Inbox until it is dismissed - so the mark is all this does.
- */
 function useThreadRead(thread: MyReplyThreadRow, owner: RepliesOwner | undefined): DwellRef {
   return useMarkThreadRead({
-    // A row the reader has already read needs no mark, and reads no unread set to decide it.
     enabled: thread.unread,
     newestShownAt: thread.reply.created_at,
     owner,
@@ -489,11 +381,8 @@ function useThreadRead(thread: MyReplyThreadRow, owner: RepliesOwner | undefined
   }).ref;
 }
 
-/** The replies an Agent thread marks when nothing has dwelled yet. */
 const NO_REPLIES: readonly MessageWithTrees[] = [];
 
-/** What an Agent thread reads of its session's list answer: the props that answer notifies it of.
- *  A query given `notifyOnChangeProps` tracks no reads of its own, so they are named here. */
 const LIST_PROPS_READ: (keyof QueryObserverResult)[] = [
   "data",
   "dataUpdatedAt",
@@ -502,13 +391,6 @@ const LIST_PROPS_READ: (keyof QueryObserverResult)[] = [
   "isSuccess",
 ];
 
-/**
- * An Agent row's read mark. Its replies are read by id (`useMarkShownRepliesRead`), never by
- * moving the session's own read mark, so a reply in the live conversation or in another thread
- * of the same session stays unread. The watch is the Reply rows' dwell rule, on the thread's
- * newest message, and it marks the unread replies the row names among the ones drawn - every
- * one of them at or before that newest message, since the body draws the thread whole.
- */
 function useAgentThreadRead(
   thread: MyReplyAgentRow,
   replies: readonly MessageWithTrees[],
@@ -538,8 +420,6 @@ function useAgentThreadRead(
     [writes, thread.session.id]
   );
   const unreadIds = thread.unread_reply_ids;
-  // Which set of unread replies has dwelled, as `useMarkThreadRead` keeps which reply has: a
-  // reply that arrives while the thread is on screen is read only once it has dwelled too.
   const seen = `${thread.thread_id} ${unreadIds.join(" ")}`;
   const [read, setRead] = useState<string | undefined>(undefined);
   const ref = useDwell({
@@ -554,8 +434,6 @@ function useAgentThreadRead(
   return ref;
 }
 
-/** A reply thread's quote target and read marks are the same for comments and issue messages.
- *  Each caller supplies its own composer because message replies can also target an agent. */
 function QuotableReplyThread({
   composer,
   dataAt,
@@ -604,15 +482,11 @@ function CommentThreadBody({
   owner: given,
   thread,
 }: {
-  /** The project of the document an unanchored root is in: its own read names the document's
-   *  id, so its reply box and read mark need not wait for the document's read. */
   documentProject?: string;
   openAtFirstUnread: boolean;
   owner: ThreadOwner | undefined;
   thread: MyReplyThreadRow;
 }): ReactNode {
-  // Quote reply on the thread's words goes into its box, while the thread takes a reply and none
-  // is out (`threads/quote-reply.ts`).
   const { sending } = useSending(threadSendKey(thread.thread_id));
   const options = inboxCommentQuery(thread.thread_id);
   const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.comment);
@@ -638,9 +512,6 @@ function CommentThreadBody({
     () => (comments.data?.replies ?? []).map(commentTurn),
     [comments.data?.replies]
   );
-  // A document owner waits on this thread's content before it builds its document, but for a read
-  // still out past the open's target, which has nothing drawn for the build to delay; a read given
-  // up is content it will never have.
   const placement = use(DocumentThreadPlacementContext);
   const gaveUp = comments.isError;
   const out = comments.isPending;
@@ -660,22 +531,12 @@ function CommentThreadBody({
     <QuotableReplyThread
       composer={
         postDeletion(root) !== null ? (
-          // A root its author deleted takes no reply (`409 POST_DELETED`), so the thread draws no
-          // box under it, as the margin's card draws no reply composer there: a reply the reader
-          // kept for it is drawn itself, with Discard my draft (`KeptReplyToDeleted`).
           <KeptReplyToDeleted
             actor={root.author}
             mutationKey={threadSendKey(thread.thread_id)}
             parentKind="comment"
           />
         ) : owner === undefined ? null : (
-          // Keyed by the thread its send is named for (`threadSendKey`): the column draws this
-          // body for one thread after another, and the composer holds the uploads made in it -
-          // an upload's refusal and its Retry with them - so the next thread is drawn with a
-          // composer of its own, never under this one's refusal. What the reader typed and did
-          // not send waits under the same name (`standing`), for the box drawn when the column
-          // comes back to this thread. The key names the composer too: the thread's root is
-          // drawn beside it under the thread's id, and siblings are told apart by their keys.
           <MentionComposer
             box="inbox-thread-reply"
             closed={issue.data !== undefined && issue.data.closed_at !== null}
@@ -733,8 +594,6 @@ function messageTurn(message: MessageWithTrees, note?: ReactNode): ThreadTurn {
   };
 }
 
-/** An issue message conversation: the root message the row names and every reply under it, as the
- *  issue's Conversation reads them. */
 function MessageThreadBody({
   issueKey,
   openAtFirstUnread,
@@ -759,22 +618,18 @@ function MessageThreadBody({
   const root = read.message;
   const rootTurn = messageTurn(root);
   const replies = (read.replies ?? []).map((message) => messageTurn(message));
-  // A reply into a targeted thread is delivered as the thread's newest attempt was, which is how
-  // the issue's Conversation addresses one.
   const last = newestAttempt([read.message, ...(read.replies ?? [])]);
   const target = root.target;
   return (
     <QuotableReplyThread
       composer={
         postDeletion(root) !== null ? (
-          // A deleted root takes no reply, as a comment thread's does (`CommentThreadBody`).
           <KeptReplyToDeleted
             actor={root.author}
             mutationKey={threadSendKey(thread.thread_id)}
             parentKind="message"
           />
         ) : (
-          // Keyed by the thread, as a comment thread's composer is (`CommentThreadBody`).
           <MentionComposer
             box="inbox-thread-reply"
             closed={issue.data !== undefined && issue.data.closed_at !== null}
@@ -812,12 +667,6 @@ function MessageThreadBody({
   );
 }
 
-/** The thread of an ask: the ask's own card, which draws the question, its answer and its
- *  exchange, and answers or replies in place. The card draws the thread whole, so the mark
- *  watches the card itself rather than one message inside it: the newest write is in it, and
- *  the dwell rule reads a card taller than the screen as the screen filling with it. The card
- *  marks nothing itself, so which of the replies are unread is this row's own answer, passed
- *  down: without it the card would fold by count alone and hide replies this mark then reads. */
 function AskThreadBody({
   artifactId,
   thread,
@@ -846,11 +695,7 @@ function AskThreadBody({
   }
   return (
     <div className="mt-2" data-inbox-thread={thread.thread_id} ref={markNewest}>
-      {/* Keyed by the ask: the column draws this body for one ask's thread after another, and
-          the card holds the writes it made - an upload, an unfollow, an unsubscribe - each with
-          its refusal and its Retry, so the next ask is drawn with a card of its own, never under
-          this one's refusal. Its answer, question back, reply, decline and hand-on are the
-          Inbox's, by ask, so the card drawn for an ask shows that ask's own. */}
+      {}
       <AskCard
         ask={read.data.ask}
         initialThread={read.data}
@@ -865,10 +710,8 @@ function AskThreadBody({
   );
 }
 
-/** What the live view says of a session its list no longer holds. */
 const ENDED_SESSION_LINE = "Not in the live session list — it may have ended.";
 
-/** Links the live view for a message the session accepted or a stop withdrew. */
 function LiveTurnNote({
   sessionId,
   withdrawn,
@@ -893,12 +736,6 @@ function LiveTurnNote({
   );
 }
 
-/**
- * What an Agent thread draws of the answer its body chose: the turns, the composer, and the line of
- * a session the live list no longer holds. Drawn again only when a prop changes: a list answer that
- * still leaves the root out changes none, and drawing the turns and the composer again for it would
- * put the render of the next answer, which does change them, behind that work.
- */
 const AgentThreadView = memo(function AgentThreadView({
   dataAt,
   live,
@@ -917,8 +754,6 @@ const AgentThreadView = memo(function AgentThreadView({
   const read = useE2EDrawnValue(answered);
   const sessionId = thread.session.id;
   const agent = registeredAgent(live.agents, sessionId);
-  // The composer is drawn once the registry knows the session. Inside an Inbox result the thread
-  // says the composer is still to come while the registry has not settled for it.
   const endedBox = useInboxOpenElementTiming();
   const scoped = endedBox !== undefined;
   const names = useMemo(() => ({ sessions: [sessionId] }), [sessionId]);
@@ -940,8 +775,6 @@ const AgentThreadView = memo(function AgentThreadView({
     );
   };
   const turns = read === undefined ? [] : [read.message, ...(read.replies ?? [])].map(turn);
-  // The warning of a session whose capabilities hold no delivery mode; undefined for one that
-  // takes a mode.
   const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
   return (
     <>
@@ -974,10 +807,7 @@ const AgentThreadView = memo(function AgentThreadView({
                     </p>
                   </>
                 ) : null}
-                {/* Keyed by the thread, as a comment thread's composer is (`CommentThreadBody`), and
-                  its send named by it (`threadSendKey`): the draft, its uploads and its reply out
-                  or refused are this thread's, and the session's other sends it shows are the
-                  ones answering this thread. */}
+                {}
                 <AgentMessageComposer
                   agent={agent}
                   hold={hold}
@@ -1004,18 +834,12 @@ const AgentThreadView = memo(function AgentThreadView({
           unread={unreadWrites(thread, turns)}
         />
       </QuotableText>
-      {/* A session the live list no longer holds takes no message at all, so the thread shows
-          what the live view shows and offers no composer, as the Agents page's "Replied, no
-          longer connected" rows do. */}
+      {}
       {!ended ? null : endedBox === undefined ? (
         <p className={endedClass} data-testid="agent-session-ended">
           {ENDED_SESSION_LINE}
         </p>
       ) : (
-        // Inside an Inbox result the line is part of the thread's result, marked by the thread
-        // (`inboxOpenResultSelector`), and a box of its own built again for each generation: the
-        // open waits for the registry to settle the session, and the line is what that settle
-        // draws.
         <InboxOpenTextBox
           attributes={{
             "data-inbox-thread-ended": thread.thread_id,
@@ -1033,12 +857,6 @@ const AgentThreadView = memo(function AgentThreadView({
   );
 });
 
-/**
- * A one-off message the reader sent an agent session, with every message under it: the reader's
- * own follow-ups included, and a reply the session took as a turn of its live conversation saying
- * so. The composer replies under the thread's newest message, in the mode the Agents page uses for
- * a reply in that thread (`exchangeDelivery`), so a reply sent here behaves as one sent there.
- */
 function AgentThreadBody({
   openAtFirstUnread,
   thread,
@@ -1048,9 +866,6 @@ function AgentThreadBody({
 }): ReactNode {
   const sessionId = thread.session.id;
   const client = useQueryClient();
-  // The render orders the list read and the read by root by their fetches, so the clock must run
-  // before either read starts: a query's fetch starts once its observer subscribes, after the
-  // layout effects.
   useLayoutEffect(() => {
     trackQueryFetches(client);
   }, [client]);
@@ -1058,12 +873,6 @@ function AgentThreadBody({
   const focusedOptions = agentConversationQuery(sessionId, thread.thread_id);
   const listOrder = fetchOrder(client, options.queryKey).answered;
   const focusedOrder = fetchOrder(client, focusedOptions.queryKey);
-  // While the thread draws the conversation by its root, a list answer that still leaves the root
-  // out, read before the read by root began, changes nothing drawn: the thread stays drawn by its
-  // root (`byRoot`) from the same answer (`since`), and no read by root is owed. Such an answer
-  // renders nothing, so the read by root's answer landing just after it is not drawn behind that
-  // render and the reads its commit would start. After the loading line or an error line, the
-  // list's answer changes what is drawn, so it renders.
   const rootId = thread.thread_id;
   const drewByRoot = useRef(false);
   const listDrawsNothing = useCallback(() => {
@@ -1105,11 +914,7 @@ function AgentThreadBody({
   });
   const live = useAgentStates({ sessions: [sessionId] });
   const listed = messages.data?.find((candidate) => candidate.message.id === thread.thread_id);
-  // The list is a window of the newest fifty conversations and the unread ones, so marking this
-  // conversation's replies read can leave its root out. That says nothing of the conversation,
-  // which is then read by its root.
   const evicted = messages.isSuccess && listed === undefined;
-  // The root can re-enter the window in an earlier-started request's late answer.
   const byRoot = evicted || Math.max(focusedOrder.answered, focusedOrder.refused) > listOrder;
   const [readMark, setReadMark] = useState({ root: thread.thread_id, landed: false });
   if (readMark.root !== thread.thread_id) {
@@ -1119,8 +924,6 @@ function AgentThreadBody({
   const focused = useQuery({
     ...focusedOptions,
     enabled: byRoot || marked,
-    // The marked query joins the next refresh without a cold fetch shifting its throttle phase.
-    // An earlier eviction's answer still needs a fresh read when the list drops the root again.
     staleTime: byRoot ? 0 : Number.POSITIVE_INFINITY,
   });
   useEffect(() => {
@@ -1128,8 +931,6 @@ function AgentThreadBody({
       void focused.refetch({ cancelRefetch: false });
     }
   }, [marked, evicted, focusedOrder.started, listOrder, focused.refetch]);
-  // The last list answer that held the conversation stays drawn while the read by root is out.
-  // Keep its identity too: the open can still be waiting for that answer's native paint.
   const held = useRef<
     | {
         readonly order: number;
@@ -1165,8 +966,6 @@ function AgentThreadBody({
       ? focused.dataUpdatedAt
       : (last?.at ?? 0)
     : messages.dataUpdatedAt;
-  // Read before the loading branches, because the mark below is a hook: the thread's own
-  // conversation in the answer that draws it, which is undefined until that read lands.
   const read: MessageRead | undefined =
     byRoot && !answered
       ? last?.read
@@ -1195,8 +994,6 @@ function AgentThreadBody({
     return <LoadingSkeleton label="Opening the conversation" />;
   }
   if (refused && isNotOfferedYet(focused.error)) {
-    // A build from before `root` answered its window without this conversation: say the release
-    // is under way, since a read again reaches the newer build once the roll ends.
     return (
       <p className={`mt-2 text-sm ${dangerText}`} role="status">
         {NO_ROUTE_ROLLING_RELEASE_MESSAGE}
@@ -1218,25 +1015,14 @@ function AgentThreadBody({
   );
 }
 
-/** The composer has nothing to close here: the thread's reply box is the thread's, not a reply
- *  the reader opened and can leave. */
 function noReturn(): void {}
 
 export interface ThreadBodyProps {
-  /** Whether the thread scrolls its first unread message into view when it opens: the reading
-   *  pane's own thread body and its fall-backs under **Oldest first**, never a thread drawn
-   *  inside a document the pane has placed, and never a card. */
   openAtFirstUnread?: boolean;
-  /** Whether the text the thread is anchored to is drawn above it, which a card and the pane's
-   *  fall-back do in place of the document. */
   quote?: boolean;
   thread: MyReplyRow;
 }
 
-/** The reads a thread's own body draws from. It reports them on screen, so a refresh asks them
- *  before the issue's and the Inbox list's (`refreshQueries`): an Inbox list answer that lands
- *  first renders every row in one pass, which the thread's new words would wait behind. An ask's
- *  card reports its own read. */
 function ownReads(row: MyReplyThreadRow | MyReplyAgentRow): readonly QueryKey[] {
   if (row.kind === "agent") {
     return [
@@ -1253,21 +1039,15 @@ function ownReads(row: MyReplyThreadRow | MyReplyAgentRow): readonly QueryKey[] 
   return [inboxCommentQuery(row.thread_id).queryKey];
 }
 
-/** A Reply or an Agent row's thread, whichever shape it is. */
 export function ThreadBody({
   openAtFirstUnread = false,
   quote = false,
   thread,
 }: ThreadBodyProps): ReactNode {
-  // The route answers both kinds of row under one schema, so the row is read as the shape its
-  // own kind names first. An Agent row is on no issue and in no document, so it has neither of
-  // these; its own body needs neither.
   const row = inboxThreadRow(thread);
   const [, ownReadsRef] = useQueriesOnScreen(ownReads(row));
   const document = row.kind === "agent" ? undefined : row.document;
   const anchor = row.kind === "agent" ? undefined : row.anchor;
-  // An anchored root carries the document id its composer needs; an unanchored one finds it
-  // through the document's own project/slug read, shared with its page.
   const artifact = useProjectArtifact(
     document === undefined || anchor !== undefined
       ? undefined
