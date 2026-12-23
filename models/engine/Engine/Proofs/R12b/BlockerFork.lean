@@ -281,7 +281,7 @@ private theorem stopFamilyKeepsMode {w : World} {issue j : IssueId} {x y : Issue
   · subst j
     have equal : x = y := Option.some.inj (root.symm.trans found)
     subst y
-    exact ⟨_, by simp [World.stopFamily, Issue.key, put], rfl, rfl⟩
+    exact ⟨x.withStop (x.key issue) actor, by simp [World.stopFamily, Issue.key, put], rfl, rfl⟩
   · by_cases child : w.stopDescendant issue j
     · by_cases done : y.row.status = .done
       · exact ⟨y, by simp [World.stopFamily, Issue.key, put, same, child, found, done], rfl, rfl⟩
