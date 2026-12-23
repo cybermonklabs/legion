@@ -841,8 +841,8 @@ what changed is how long a silent bus can hold them.
 
 | Path | Bus work | Bound | A call that did not answer |
 | --- | --- | --- | --- |
-| `/webhook/github`, a check_suite or check_run | CI record writes (`cistore.Store.Record`, `RecordSuite`) | each record 4 s (`cistore.RecordWait`: the wait for a write it queues behind and its own 2 s write budget), every KV call included; all of it ends when GitHub drops the delivery or at the route's write deadline | `503 service unavailable`, as a failed record |
-| `/webhook/github`, any other event | publishes | the request, the route's write deadline, and the bus's 5 s a publish | `503 service unavailable` |
+| `/webhook/github`, a check_suite or check_run | CI record writes (`cistore.Store.Record`, `RecordSuite`) | each record 4 s (`cistore.RecordWait`: the wait for a write it queues behind and its own 2 s write budget), every KV call included; the request's work stops at least 500 ms before the socket's write deadline | `503 service unavailable`, as a failed record |
+| `/webhook/github`, any other event | publishes | the request and its work deadline, at least 500 ms before the socket's write deadline; each publish also has the bus's own limit (2 s for the CI lane, 5 s for the other publishes) | `503 service unavailable` |
 | `/webhook/slack` | publishes | 2.5 s from the handler's start (`webhook.SlackAnswerBudget`), inside the 3 s Slack waits | `503 service unavailable` |
 | `/healthz` | flush, each cache's KV ping, the durable consumer's info read | 3 s from the request's start, shared (`healthzBudget`) | `503 unhealthy` naming the dependency and `context deadline exceeded`, so the container health check fails, as it did when the 10 s wait outran it; a check that answered with a failure keeps its answer (`200 degraded` or `503 unhealthy`) |
 | `/healthz`, the KV watch rebuild | none: the stall the bus client recorded for its reconnect hooks (`bus.Client.HookStall`) | a minute of hooks due with no run that succeeded (`bus.RepairGrace`) | `200 degraded`, `KV watch rebuild unavailable: <last rewatch error> (no rebuild has succeeded for 1m0s)`, the stall alone when no run has failed behind it; when the last failure is the fixed naming mode's read of the cutover marker (`bus.ErrMarkerRead`), whose hook runs after the rebuild, `cutover marker read unavailable: <the read's error> (no read has succeeded for 1m0s)` with `"bucket": "envoy_session_consumers"` and `"key": "envoy.bucket"`; deliberately not a refusal, since the ECS container health check and GKE's readiness probe both read `/healthz` on a single task, so refusing would replace or unroute the only listener and its replacement would rebuild into the same failing rewatch with caches that warm up empty, losing the fanout messages the running task's stale caches still place, and the state pages through the `<N>-reconnect-hooks-stalled` alarm on the bus's ERROR `envoy nats reconnect hooks have not succeeded` instead; a shorter stall keeps the answer the checks above gave, since the bus runs the hooks again within seconds of a failed run |
@@ -1811,13 +1811,21 @@ That forward is stored only: one copy on the holder's agent subject under its ow
 reached on the stream's acknowledgement of the copy and on nothing else, with no receipt from
 any holder, since the holder reads the copy from its own session consumer; a forward the stream
 did not acknowledge stays pending in the outbox and is retried.
-The listener's role lane names its own forward by the same rule with one exception
-(`roleForward.msgID`): the forward's dedupe key and the agent subject when the original
-envelope's dedupe key, before the forward's `envoy.role.forward.` prefix is added, names its
-event, and the envelope's `event_id` and the agent subject otherwise, since two distinct
-envelopes can share a key their sender chose.
+The listener's role lane names its own forward (`roleForward.msgID`) by that rule when the
+original envelope's dedupe key, before the forward's `envoy.role.forward.` prefix is added, names
+its event. When the key begins with `legion-outbox:`, the Legion daemon's outbox key space, the
+forward is named by the forward's dedupe key together with a hash of the envelope's
+`payload_summary` and `payload` (`bus.MsgIDKey`) and the agent subject: the daemon republishes a
+row's same bytes after a crash, which this names as one message, while outbox ids restart with a
+new daemon store and a caller can choose such a key, which this keeps apart. Any other forward is
+named by the envelope's `event_id` and the agent subject, since two distinct envelopes can share a
+key their sender chose.
 So the stream stores one copy of a message per recipient however often it is forwarded, and
-two messages under one key as two.
+two messages under one key as two. Upgrade every Legion daemon before the listener: a daemon that
+composes a retried notice again sends other bytes under the same key where the text's source
+changed between tries, which this listener names as another message and can deliver again, where a
+listener that names an outbox message by its key alone drops the retry
+([Contract discipline](../../../docs/kubernetes/contract-discipline.md#contract-discipline)).
 
 When a role delivery has no holder, or the stream stored no forward for the holder it found,
 Envoy emits an envelope on `notifications.envoy.exceptions.<original-topic>`. So does a role-lane

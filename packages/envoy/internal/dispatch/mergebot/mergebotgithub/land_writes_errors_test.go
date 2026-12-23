@@ -28,13 +28,13 @@ func TestLandWriteErrorsLeaveNoPartOfACredentialAtACut(t *testing.T) {
 		w.WriteHeader(status)
 		_, _ = fmt.Fprint(w, body)
 	}), nil, &brokerGrants{})
-	_, err := writes.SquashMerge(t.Context(), repo, 7, head, false)
+	_, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false)
 	var refusal *mergebot.MergeRefusal
 	if err == nil || errors.As(err, &refusal) || strings.Contains(err.Error(), placeholder[:4]) || !strings.Contains(err.Error(), "[redacted]…") {
 		t.Fatalf("a 502 repeating the placeholder across the cut answered %v; want an error of unknown outcome ending [redacted]… with no part of the placeholder", err)
 	}
 	status = http.StatusUnprocessableEntity
-	_, err = writes.SquashMerge(t.Context(), repo, 7, head, false)
+	_, err = writes.SquashMerge(t.Context(), repo, 7, head, "", false)
 	if !errors.As(err, &refusal) || strings.Contains(refusal.Reason, placeholder[:4]) || !strings.Contains(refusal.Reason, "[redacted]") {
 		t.Fatalf("a 422 repeating the placeholder across the cut answered %v; want a refusal whose reason holds no part of the placeholder", err)
 	}

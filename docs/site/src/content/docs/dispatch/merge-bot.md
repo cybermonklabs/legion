@@ -283,9 +283,13 @@ policy is independent of the bot's freshness cutoff.
 
 The store admits one in-flight staging per repository. Its inputs are an explicit base and an
 ordered sequence of pull-request numbers and immutable heads. The worker creates one squash
-commit per member in that order and returns each commit, the final commit and its tree. For a
-stacked member it first checks that the upper head contains its recorded lower head, then merges
-using that lower head as the merge base.
+commit per member in that order, each with one parent, the commit before it, and returns each
+commit, the final commit and its tree. Each commit's subject is
+`merge bot staging: <head> (#<number>)`, with the member's whole 40-hex head: the chain has one
+parent per commit, so its subjects are where a reader of it finds which head each commit staged,
+and `merge-group-entries.sh` reads the number at the subject's end. For a stacked member it first
+checks that the upper head contains its recorded lower head, then merges using that lower head as
+the merge base.
 
 The bot writes each numbered push intent before sending it. A contents-write installation token
 is used for the worker's fetch/build, push and later ref deletion; it is not persisted in staging
@@ -326,6 +330,33 @@ cooldown-blocked half stays pending, and another eligible half can proceed. Fres
 failures also leave the half pending while the latest group's ready members can be considered.
 A half whose heads are proven changed or closed is retired under version-fenced publication
 locks.
+
+When the bot consumes a half, each member that the half's selection or a fresh read of its head
+left out leaves the split with a `not_ready` departure. The bot tells the member's issue. The
+departure is no exclusion. The bot writes it in the same transaction as the consume: the start of
+the half's staging, the consume of a half emptied by eligibility, or the retirement of an obsolete
+half. A half that stays pending records nothing. One case is the fallback to the latest group's
+members after unreadable heads. Its members are judged again when the half is consumed.
+
+The departure's test names the cause. It is one of these:
+
+- the group's left-out reason and fact at that head;
+- the group's evidence at that head (`verdicts`): the window's rendered verdict, whatever it is,
+  or, for a draft or a pull request whose trunk is not the default branch, that snapshot fact
+  (the window judges neither);
+- a new head, with the old and new heads;
+- a unit hold or cooldown;
+- a fresh read that failed (the error goes to the log, not to the issue);
+- the layer below, which left;
+- an excluded head (`left_staging`);
+- for a pull request absent from the window's read, that the read behind the group did not
+  include it.
+
+A member that closed or merged is not told. The group keeps evidence only for the members of
+in-flight stagings and pending halves. A half is part of a staging that was in flight until its
+split, so a half consumed with a group recorded before the split still finds its members'
+evidence. The evidence and each left-out row's head are part of the group: a pass that changes
+either records a new group. A line that changes for any other open pull request does not.
 
 See [splitStaging and startStaging](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging.go),
 [ReadStagingSelection and SelectStagingCandidates](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_selection.go),
@@ -568,15 +599,29 @@ each unit not merged yet it:
    of the unit's heads, and records the post on the row. No request to the broker stands between
    the post and the merge.
 6. Merges. A plain pull request merges through `PUT /repos/{owner}/{repo}/pulls/{number}/merge`
-   with `merge_method` `squash` and `sha` pinned to the tested head. GitHub squashes onto the
-   branch as it stands at the call, so the bot reads its squash commit's parent: where it is not
-   the commit the bot read, the merge is still the bot's own, and the landing stops there. A
-   GitHub stack's unit merges through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call
-   on its top layer, squash and pinned the same way, with no `merge_action`; GitHub lands one squash
+   with `merge_method` `squash`, `sha` pinned to the tested head, and `commit_message` of two
+   lines, `Train-Run: <run>` and `Train-Member: #<number> <tested head>`, where the run is the run
+   of the staging's last push, whose result the staging ended on. The title stays the
+   repository's squash setting's. These are the trailers `main-bypass-check.sh` reads (its part
+   14, exactly one of each). Where that push has no run, the request sends no `commit_message`,
+   and the bot logs that at Info before the call. GitHub squashes onto the branch as it stands at
+   the call, so the bot reads its squash commit's parent: where it is not the commit the bot read,
+   the merge is still the bot's own, and the landing stops there. A GitHub stack's unit merges
+   through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call on its top layer, squash
+   and pinned the same way, with no `merge_action` and no `commit_message`: `merge-async` takes
+   one message for every layer, so it cannot name each layer's member, and the layers' squash
+   commits carry no trailers. The bot logs that at Info before the call. GitHub lands one squash
    commit per layer, in stack order. The bot makes no call for a lower layer, and reads the request
-   at each later step until GitHub answers `merged` or `failed`. A stack's unit in a repository
-   that `DISPATCH_MERGE_BOT_STACKS` does not name stops the landing as `stack_not_proven`, before
-   any post on its heads.
+   at each later step until GitHub answers `merged` or `failed`. When it counts a merge as its own
+   whose squash commit's message does not end with that pull request's trailer pair, such as a
+   stack's layer or a merge GitHub's auto-merge made on the bot's post, it logs `a pull request
+   landed with no Train-Run or Train-Member trailer` at Info. A later settling of the journal (the
+   sweep, or a rollback) confirms such a merge first, then reads its staging for the run; where
+   that read fails it logs `a settled merge is confirmed with its trailers unjudged, since its
+   staging's run is unknown` once, at Warn with the error, and where the store no longer holds the
+   staging it logs the same line once at Info, judging no layer's trailers. A stack's unit in a
+   repository that `DISPATCH_MERGE_BOT_STACKS` does not name stops the landing as
+   `stack_not_proven`, before any post on its heads.
 
 The merges carry that grant's placeholder, and the check posts carry the grant of
 `GITHUB_DISPATCH_CHECKS`, each through the airlock proxy as App 5341240. After the last unit
@@ -783,8 +828,21 @@ go run ./cmd/merge-groups --repo <clone> --base <commit> [--main <commit>] \
 `number` and `head` must be present. Set `"required": true` or pass `--first 42,57` to reserve
 places in round 1. Each `--first` number must be in `candidates.json`.
 `--base` is the commit the rounds land on. `--main` defaults to `--base`; give the default
-branch's tip explicitly when `--base` is a synthetic chain. The chain must contain `--main`;
-if the default branch has moved beyond it, build a new chain from that tip.
+branch's tip explicitly when `--base` is a synthetic chain. The chain must contain `--main`, or
+hold a commit with its tree, as a chain does once the default branch has taken the squash commits
+of a group the chain tested and the chain has gone on from that tested commit. In the second case
+the planner writes a bridge, a commit of `--base`'s tree whose parents are `--base` and `--main`,
+lands the rounds on it and names it in the plan's `bridge` (`commit`, `from`, `match`, the commit
+of `--base`'s history with `--main`'s tree); round 1's chain stands on it, so a push of the chain
+head pushes the bridge too. If the default branch has moved beyond that, build a new chain from
+its tip.
+On a synthetic base, which includes a bridge, a candidate rides only where its squash onto the
+default branch makes the tree the plan tests. That squash merges over the candidate's fork from
+`--main`, which can be older than the fork the plan merges over, as it is for a candidate that
+merged a chain commit; a stacked layer's squash does the same once the layers below it have
+landed and it targets the default branch. Where the two merges differ, the candidate is
+`base-conflict` with `merge-base`, naming the files where they differ, and its owner merges the
+base once it has landed on the default branch.
 Each candidate's head must be in the clone. The plan goes to standard output as JSON,
 and a summary to standard error.
 If a candidate's head differs between the candidate and open lists, refresh both lists and
@@ -797,6 +855,15 @@ check approvals again at the new head before you retry.
   It marks that part and round as approximate rather than claiming it proved the largest set.
   The path filter skips pairs without a shared file or file/directory overlap. Those pairs can
   still conflict if Git infers a directory rename.
+- A candidate with no lower layer that shares several merge bases with a synthetic base, as one
+  does that merged both a chain commit and a branch that merged an earlier chain, merges as
+  `git merge-tree --write-tree <base> <head>` does, over a virtual base built from all of them.
+  Two merge bases that conflict with each other leave conflict markers in that virtual base, so
+  Git conflicts in those files whatever either side holds. Only there does the planner take the
+  merge over the candidate's fork from `--main` instead: where the candidate holds one merge base's
+  version of each such file, that merge keeps the chain's version of them, and it equals Git's
+  merge in every other file. Otherwise Git's conflict stands, so a candidate's own change, such as
+  a revert, is never dropped. A stacked layer keeps the merge bases its lower layers give it.
 - Round 1 is checked as a chain of real merges. Dependencies land first, then migration stamps,
   then required candidates and their prerequisites, then rank and pull request number. The plan
   fails if the required members conflict with one another. A required candidate that cannot
@@ -808,18 +875,20 @@ check approvals again at the new head before you retry.
 - `--migrations` sets the file pattern used for migration ordering. When dependencies force an
   older stamp to land after a newer one in the same directory, or the base already has a newer
   stamp, the plan lists the stamp to renumber.
-- An owner may need to merge the base, update from a lower layer's branch, or merge round 1's
-  chain head. For conflicts with the chain, `members` lists confirmed pair conflicts when
-  available. Otherwise, it lists members that changed the conflicting files or their directory.
+- An owner may need to merge the base once it has landed on the default branch, or update from a
+  lower layer's branch. A later-round candidate that conflicts with round 1 is
+  `round-1-conflict` with `wait`: its owner merges the default branch once round 1 has landed
+  there. For conflicts with round 1, `members` lists confirmed pair conflicts when available.
+  Otherwise, it lists members that changed the conflicting files or their directory.
 - For `fork-points`, `merge-main` means merge the default branch. With `merge-base-branch`,
   merge the lower branch identified in `members`, which may be below the candidate's base branch.
 
-While round 1 runs in continuous integration, round 2's owners merge its chain head and obtain
-approval at the new heads. Refresh the open pull request list and write only the candidates
-approved at their current heads to `round-2-candidates.json`. Use the default branch's tip for
-`--main` and the first chain's head for `--base`. Pass the pull requests squashed into that base
-with `--landed`. The original head identifies a stacked layer, and the squash commit tells the
-planner when that layer entered the chain. Both commits must exist in the clone.
+No owner merges a chain head. While round 1 runs in continuous integration, plan the next round
+on its chain: refresh the open pull request list and write only the candidates approved at their
+current heads to `round-2-candidates.json`. Use the default branch's tip for `--main` and the
+first chain's head for `--base`. Pass the pull requests squashed into that base with `--landed`.
+The original head identifies a stacked layer, and the squash commit tells the planner when that
+layer entered the chain. Both commits must exist in the clone.
 
 ```sh
 jq '[.chain.links[] | {number, head, head_branch, commit}]' plan.json > landed.json
@@ -836,12 +905,12 @@ It leaves the candidate out in these cases:
 
 - The candidate's shared fork does not contain the squash of a landed lower layer,
   or it has a landed lower layer but no single shared fork at or after its fork from `--main`.
-  With `base-conflict` and `merge-base`, merge the current `--base` into the candidate's branch.
-  `members` names the landed lower layer.
+  With `base-conflict` and `merge-base`, merge the base into the candidate's branch once it has
+  landed on the default branch. `members` names the landed lower layer.
 - An active lower layer anywhere in the stack is itself on a landed pull request. With
-  `base-conflict` and `merge-base`, `members` names that active layer. Once it lands, merge
-  the current `--base` into the candidate's branch. Merging the lower branch does not bring in
-  its squash.
+  `base-conflict` and `merge-main`, `members` names that active layer. Once it has landed on the
+  default branch, merge the default branch into the candidate's branch. Merging the lower branch
+  does not bring in its squash.
 - The candidate forked from an older revision of an active lower layer listed in `members`,
   and the base is a synthetic chain, the lower is itself stacked, or the old revision has no
   single merge base with `--main`. With `base-conflict` and `merge-base-branch`, merge that

@@ -877,7 +877,9 @@ func TestGitHubAppMintReadsARetriedRevokesRefusalAsRevoked(t *testing.T) {
 // minted the token by the time it answers, so an answer Mint could not read whole would leave a
 // token neither released nor revoked. At githubname.MaxNarrowedRepositories, with each object eight
 // times GitHub's size (an answer over 4 MiB, past the 1 MiB other calls read to), Mint reads it,
-// checks it and releases the token.
+// checks it and releases the token. Its attempts run on a Retry whose Bound never ends them: the
+// answer's size decides the result, not how long a loaded machine takes to write and read 4 MiB
+// (the bound has its own test, TestAppOperationsGiveUpOnAStalledGitHubAfterOneAttempt).
 func TestGitHubAppMintReadsTheAnswerToAScopeAtTheMaximum(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
@@ -892,7 +894,9 @@ func TestGitHubAppMintReadsTheAnswerToAScopeAtTheMaximum(t *testing.T) {
 		}
 		return status, answer
 	})
-	app := secrets.GitHubApp{Base: github.server.URL, HTTP: github.server.Client()}
+	app := secrets.GitHubApp{Base: github.server.URL, HTTP: github.server.Client(), Retry: &secrets.Retry{
+		Bound: func(time.Duration, func()) func() bool { return func() bool { return true } },
+	}}
 	names := make([]string, githubname.MaxNarrowedRepositories)
 	for i := range names {
 		names[i] = fmt.Sprintf("ada/repo-%03d", i)

@@ -42,7 +42,7 @@ func TestPrepareMergeTakesTheMergesGrantAhead(t *testing.T) {
 		return slices.Clone(grants.asked)
 	}
 	ahead := asked()
-	if _, err := writes.SquashMerge(prepared, repo, 7, head, true); err != nil {
+	if _, err := writes.SquashMerge(prepared, repo, 7, head, "", true); err != nil {
 		t.Fatal(err)
 	}
 	if after := asked(); !slices.Equal(ahead, []string{brokertokens.GITHUB_MERGE_BOT_LAND_WORKFLOWS}) || !slices.Equal(after, ahead) {
@@ -54,13 +54,13 @@ func TestPrepareMergeTakesTheMergesGrantAhead(t *testing.T) {
 	if want := "Bearer " + placeholder(brokertokens.GITHUB_MERGE_BOT_LAND_WORKFLOWS); !slices.Equal(sent, []string{want}) {
 		t.Fatalf("the merge on the prepared context sent %v; want %q", sent, want)
 	}
-	if _, err := writes.SquashMerge(t.Context(), repo, 7, head, true); err != nil {
+	if _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writes.SquashMerge(prepared, "acme/gadgets", 7, head, true); err != nil {
+	if _, err := writes.SquashMerge(prepared, "acme/gadgets", 7, head, "", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writes.SquashMerge(prepared, repo, 7, head, false); err != nil {
+	if _, err := writes.SquashMerge(prepared, repo, 7, head, "", false); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{brokertokens.GITHUB_MERGE_BOT_LAND_WORKFLOWS, brokertokens.GITHUB_MERGE_BOT_LAND_WORKFLOWS,

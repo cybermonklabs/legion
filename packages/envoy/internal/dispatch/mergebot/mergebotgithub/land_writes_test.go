@@ -120,26 +120,29 @@ func TestEventRunsKeepsTheOriginalAttemptAfterARerun(t *testing.T) {
 	}
 }
 
-// The bot reads a commit's root tree, its parents and when it was committed: the committer date
-// of the squash commit its own merge call made is when that layer landed.
-func TestLandReadsTheCommitsTreeParentsAndCommitterDate(t *testing.T) {
+// The bot reads a commit's root tree, its parents, when it was committed and its message: the
+// committer date of the squash commit its own merge call made is when that layer landed, and the
+// message says whether the squash carries the layer's Train-Run and Train-Member trailers.
+func TestLandReadsTheCommitsTreeParentsCommitterDateAndMessage(t *testing.T) {
+	message := "A change (#7)\n\nTrain-Run: 41\nTrain-Member: #7 " + head
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/acme/widgets/git/commits/"+head {
 			t.Errorf("unexpected %s", r.URL)
 			w.WriteHeader(404)
 			return
 		}
-		_, _ = fmt.Fprintf(w, `{"sha":%q,"tree":{"sha":%q},"parents":[{"sha":%q}],"committer":{"name":"GitHub","email":"noreply@github.com","date":"2026-12-07T10:00:05+01:00"}}`, head, other, other)
+		_, _ = fmt.Fprintf(w, `{"sha":%q,"tree":{"sha":%q},"parents":[{"sha":%q}],"committer":{"name":"GitHub","email":"noreply@github.com","date":"2026-12-07T10:00:05+01:00"},"message":%q}`, head, other, other, message)
 	})
 	commit, err := mergebotgithub.New(client).Commit(t.Context(), repo, head)
-	if err != nil || commit.Tree != other || !reflect.DeepEqual(commit.Parents, []string{other}) || !commit.CommittedAt.Equal(time.Date(2026, 12, 7, 9, 0, 5, 0, time.UTC)) {
+	if err != nil || commit.Tree != other || !reflect.DeepEqual(commit.Parents, []string{other}) || !commit.CommittedAt.Equal(time.Date(2026, 12, 7, 9, 0, 5, 0, time.UTC)) || commit.Message != message {
 		t.Fatalf("commit=%+v err=%v", commit, err)
 	}
 }
 
-// The bot's merges squash and pin the tested head, under the land profile's placeholder, and the
-// stack merge sends no merge_action: GitHub refuses a GitHub App the merge_queue action. A 4xx answer
-// merged nothing; a 5xx leaves the merge's outcome unknown.
+// The bot's merges squash and pin the tested head, under the land profile's placeholder; the
+// squash merge sends its message as commit_message, and none where it has none; and the stack merge
+// sends no merge_action: GitHub refuses a GitHub App the merge_queue action. A 4xx answer merged
+// nothing; a 5xx leaves the merge's outcome unknown.
 func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 	var bodies []map[string]any
 	status := http.StatusOK
@@ -171,7 +174,8 @@ func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 		}
 	})
 	writes := mergebotgithub.NewLandWrites(client, nil, &brokerGrants{})
-	if commit, err := writes.SquashMerge(t.Context(), repo, 7, head, false); err != nil || commit != other {
+	message := "Train-Run: 41\nTrain-Member: #7 " + head
+	if commit, err := writes.SquashMerge(t.Context(), repo, 7, head, message, false); err != nil || commit != other {
 		t.Fatalf("squash merge = %q, %v", commit, err)
 	}
 	request, err := writes.MergeStack(t.Context(), repo, 8, head, false)
@@ -181,18 +185,33 @@ func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 	if state, err := writes.StackMerge(t.Context(), repo, 8, request); err != nil || state.Status != mergebot.StackMergeMerged || state.Commit != other {
 		t.Fatalf("stack merge result = %+v, %v", state, err)
 	}
-	for _, body := range bodies {
-		if _, action := body["merge_action"]; action || body["merge_method"] != "squash" || body["sha"] != head || len(body) != 2 {
-			t.Fatalf("merge request body %v, want squash pinned to %s and no merge_action", body, head)
+	if len(bodies) != 2 {
+		t.Fatalf("merge request bodies %v, want the squash merge's and the stack merge's", bodies)
+	}
+	for i, body := range bodies {
+		keys := 2
+		if i == 0 {
+			// The squash merge sends its message as commit_message, and no commit_title: GitHub's
+			// title stays the repository's squash setting's.
+			keys = 3
+			if body["commit_message"] != message {
+				t.Fatalf("squash merge body %v, want commit_message %q", body, message)
+			}
+		}
+		if _, action := body["merge_action"]; action || body["merge_method"] != "squash" || body["sha"] != head || len(body) != keys {
+			t.Fatalf("merge request body %v, want squash pinned to %s, %d keys and no merge_action", body, head, keys)
 		}
 	}
 	status = http.StatusMethodNotAllowed
 	var refusal *mergebot.MergeRefusal
-	if _, err := writes.SquashMerge(t.Context(), repo, 7, head, false); !errors.As(err, &refusal) {
+	if _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false); !errors.As(err, &refusal) {
 		t.Fatalf("a 405 = %v, want a refusal", err)
 	}
+	if _, sent := bodies[len(bodies)-1]["commit_message"]; sent {
+		t.Fatalf("a squash merge with no message sent %v, want no commit_message", bodies[len(bodies)-1])
+	}
 	status = http.StatusBadGateway
-	if _, err := writes.SquashMerge(t.Context(), repo, 7, head, false); err == nil || errors.As(err, &refusal) {
+	if _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false); err == nil || errors.As(err, &refusal) {
 		t.Fatalf("a 502 = %v, want an error of unknown outcome", err)
 	}
 }
@@ -214,7 +233,7 @@ func TestLandWritesTakeAnEndedGrantsProxyAnswerAsUnknown(t *testing.T) {
 	})
 	writes := mergebotgithub.NewLandWrites(client, nil, &brokerGrants{})
 	merges := map[string]func() error{
-		"squash merge": func() error { _, err := writes.SquashMerge(t.Context(), repo, 7, head, false); return err },
+		"squash merge": func() error { _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false); return err },
 		"stack merge":  func() error { _, err := writes.MergeStack(t.Context(), repo, 8, head, false); return err },
 	}
 	for name, merge := range merges {

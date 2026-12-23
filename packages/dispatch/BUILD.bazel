@@ -1,4 +1,5 @@
 load("@bazel_skylib//lib:shell.bzl", "shell")
+load("//bazel/bun:census.bzl", "CENSUS_MODULE_EXTENSIONS")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
@@ -518,30 +519,41 @@ bun_script_test(
     directory = "",
 )
 
-# The guidance group finds citations in every tracked file; the names group
-# (web/scripts/census/groups/names.ts) reads the imports of every tracked file and greps them all
-# for the package's old name, since a file anywhere in the repository can break two of its rules;
-# the scripts group reads workflows, guides and both packages. Keep the whole tree and its index,
-# as the native census does, with the install, whose typescript the names group parses imports
-# with, in this test's private copy. It reads the index (ls-files, a work-tree grep) and commits
-# nothing, so the index holds object ids alone (git_index = "ids"): git add's compressed object of
-# each of the tree's 36,836 files took 232 s of a CPU-starved run where the ids took 21 s. A copy of
-# the tree and three groups that read all of it are the check's own work, and they grow with a leg's
-# load (a loaded arm64 leg ran out of 300 s in the scripts group, INFRA-7852), so it has the 900 s
-# deadline of the other tests that walk the whole tree: textcheck's walks, the api repository walk,
-# the daemon's api census and the models runner.
+# The census follows paths from the index of its private copy, not the caller's checkout.
+# Include possible test-support imports and CI shell commands so a new reference is visible
+# without making unrelated packages inputs to this test.
 bun_script_test(
     name = "census_structure",
+    size = "small",
     bun_args = [
         "--group",
-        "guidance",
-        "--group",
-        "names",
+        "manifests",
         "--group",
         "scripts",
     ],
-    data = ["//:tree"],
-    deadline = 900,
+    data = ["BUILD.bazel"] + glob(
+        [
+            "**/AGENTS.md",
+            "**/README.md",
+            "**/docs/*.md",
+            "**/scripts/**",
+            "**/tools/**",
+            "**/package.json",
+        ] + [
+            directory + "/**/*." + extension
+            for directory in [
+                "e2e/__tests__",
+                "web/src",
+            ]
+            for extension in CENSUS_MODULE_EXTENSIONS
+        ],
+        allow_empty = True,
+    ) + [
+        "//.github/scripts:all_files",
+        "//:github_workflows",
+        "//:testing_rule_guides",
+        "//packages/proof-editor:census_scripts_inputs",
+    ],
     git_index = "ids",
     script = "census:structure",
 )

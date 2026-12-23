@@ -144,6 +144,10 @@ func (fs *fakeServers) start(_ context.Context, c checker.Command, port int) (Se
 	if got := c.Args[len(c.Args)-1]; port != 0 || got != "--port=0" {
 		return nil, fmt.Errorf("server command %v with port %d, want --port=0 and 0, the kernel's choice", c.Args, port)
 	}
+	// The server's JVM gets the collector's malformed domain, so it asks DNS nothing.
+	if !strings.Contains(c.Env["JVM_ARGS"], statisticsOptInDomain) {
+		return nil, fmt.Errorf("server command %v with JVM_ARGS %q, which lacks %s", c.Args, c.Env["JVM_ARGS"], statisticsOptInDomain)
+	}
 	f := &fakeServer{pid: 1000 + len(fs.servers), port: 41000 + len(fs.servers)}
 	fs.commands, fs.servers = append(fs.commands, c), append(fs.servers, f)
 	return f, nil
@@ -179,7 +183,7 @@ func withFakeServers(t *testing.T, s *session) *fakeServers {
 // endpointOf is the port a transpile's --server-endpoint names, or "".
 func endpointOf(c checker.Command) string {
 	for _, arg := range c.Args {
-		if v, ok := strings.CutPrefix(arg, "--server-endpoint=localhost:"); ok {
+		if v, ok := strings.CutPrefix(arg, "--server-endpoint=127.0.0.1:"); ok {
 			return v
 		}
 	}
