@@ -9,7 +9,7 @@ import (
 
 // The attestation-head fence (containsAttestationHeads) holds only for a task that implements or
 // merges; the first such task after a tester is held to every head the tester's fence would ask.
-// The route is the copy's Cores/Workflow/Witnesses/SiblingTesters.lean, fact for fact: w implements;
+// In this fixture, w implements;
 // t and v test w, each needing only w; m needs t and v, and merges. Each tester completes at its own
 // commit, and the engine answers each tester's read with its own head and w, with no attestation:
 // key, as neither head holds the other's commit. Read for every task, the fence holds t and v passed
@@ -25,7 +25,7 @@ func siblingTesterTask(id, joined string) Task {
 		JoinAttempt: 1}
 }
 
-// siblingTestersStart is the copy's p0: w passed at hw, the read of its own head standing; each
+// siblingTestersStart sets up w passed at hw, the read of its own head standing; each
 // tester's run open in generation 3, its report owed; m not started.
 func siblingTestersStart() State {
 	return State{Issue: "L-7", Tree: "L-7", Generation: 3, Owner: "L-7/architect", Attests: true, MovedAt: 100,
@@ -62,8 +62,8 @@ func siblingTestersClose(s State, at core.Time) State {
 	return s
 }
 
-// completeButFence is every part of t's completion but the attestation-head fence (the copy's
-// AttestHeadScope.CompleteButFence), so a case whose close turns on the fence alone shows it does.
+// completeButFence checks every part of t's completion except the attestation-head fence,
+// so a case whose close turns on that fence can isolate it.
 func completeButFence(s State, t Task) bool {
 	return inputsDone(s.Tasks, t) && joinedCurrent(s.Tasks, t) && taskAttested(s, t.ID) && attesterCovered(s, t) &&
 		passedHeadCurrent(s, t)
@@ -118,8 +118,7 @@ func TestSiblingTestersFinish(t *testing.T) {
 	}
 }
 
-// TestAttestationHeadScope holds the fence's scope on the sheet's states, the copy's
-// Witnesses/SiblingTesters.sD and Faults/SiblingHeadsWait.implCase: w implements and is done at hw;
+// TestAttestationHeadScope checks the fence when w implements and is done at hw;
 // v tests w and is done; t passed, its join holding w at hw and its own head but no
 // attestation:w:v:1, the head v read w at. In each case t's read stands for the inputs the loader
 // gives it, the sibling's attestation head among them, and every other part of its completion holds,
