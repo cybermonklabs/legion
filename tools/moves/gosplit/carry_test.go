@@ -30,13 +30,13 @@ const (
 )
 
 func modelMap() manifest.Manifest {
-	program := func(name string) []string {
-		return []string{"go", "run", name, "common.go", "-local", "example.com/m", "table", modelFile}
+	program := func(binary string) []string {
+		return []string{binary, "-local", "example.com/m", "table", modelFile}
 	}
 	return manifest.Manifest{
 		ID: moveID, Kind: manifest.FileSplit,
 		Sources: []string{modelFile}, Destinations: []string{"pkg/model/model_*.go"},
-		Splitter: program("split.go"), Joiner: program("join.go"),
+		Splitter: program(splitBin), Joiner: program(joinBin),
 		Reads:  []string{modelFile},
 		Writes: []string{modelFile, "pkg/model/model_*.go"},
 	}
@@ -53,9 +53,6 @@ func commitMove(t *testing.T, dir, tab string) {
 	registry := manifest.RegistryDir + "/" + moveID
 	mapped := testrepo.Commit(t, dir, map[string]string{
 		registry + "/manifest.json": string(data) + "\n",
-		registry + "/split.go":      string(splitSource),
-		registry + "/join.go":       string(joinSource),
-		registry + "/common.go":     string(commonSource),
 		registry + "/table":         tab,
 	}, nil, "the map")
 	r, err := gitx.Open(ctx, dir)
