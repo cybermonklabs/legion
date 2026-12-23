@@ -347,6 +347,23 @@ export class InboxUnansweredError extends Error {
   }
 }
 
+/** The words a released `legion claude-bridge` answers a line it wrote with, where Claude Code ended
+ *  the step before echoing the line (v30 `bridge.go:76`, `errNotTaken`). That bridge sends no code
+ *  with them, so only these exact words tell this answer, after which the line may have run, from
+ *  a refusal that wrote nothing. */
+export const RELEASED_NOT_TAKEN = "Claude Code ended the step without taking the delivery"
+
+/** The bridge's refusal of a line in `RELEASED_NOT_TAKEN`'s exact words, with no code. Beside a
+ *  released bridge the line may have run, as one the bridge left unanswered may; beside a bridge
+ *  that journals its lines the same words follow a proved non-take, and read as any refusal does. */
+export class InboxNotTakenError extends Error {
+  override readonly name = "InboxNotTakenError"
+
+  constructor(id: string) {
+    super(`the Legion inbox refused delivery ${id}: ${RELEASED_NOT_TAKEN}`)
+  }
+}
+
 /** The lasting drop a bridge names on its answer that Claude Code did not take a line, or on the
  *  `refused` line of a held one (`drop`): `hook`, where a `UserPromptSubmit` hook dropped the line
  *  from Claude Code's queue or blocked it at its turn's start, and `prompt_check`, where Claude Code
@@ -460,7 +477,7 @@ function rehandedRow(row: unknown, uuid: string): string | undefined {
 
 /** The error a refused line rejects with; `markedSend` is a line of a person's Send marked
  *  `take_receipts`. */
-function refusal(
+export function refusal(
   id: string,
   answer: Record<string, unknown>,
   line: string,
@@ -480,6 +497,9 @@ function refusal(
   }
   const drop = lastingDrop(answer["drop"])
   if (answer["ok"] === false && drop !== undefined) return new InboxDropError(id, drop, reason)
+  if (answer["ok"] === false && code === undefined && reason === RELEASED_NOT_TAKEN) {
+    return new InboxNotTakenError(id)
+  }
   return new Error(`the Legion inbox refused delivery ${id}: ${reason}`)
 }
 

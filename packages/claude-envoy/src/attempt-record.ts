@@ -59,6 +59,11 @@ export type RowNaming = (typeof ROW_NAMINGS)[number]
 export const WRITE_HISTORIES = ["open", "refused", "unknown", "failed"] as const
 export type WriteHistory = (typeof WRITE_HISTORIES)[number]
 
+/** What a host's answer that ended one write says that write wrote: `nothing` where the host shows
+ *  the Send never reached Claude Code, and `maybe` wherever it cannot, as for a failure after the
+ *  host may have taken it, or an answer that says nothing of it. */
+export type WriteClass = "nothing" | "maybe"
+
 /** Why an attempt cannot be told. The frame waits on the three a recovery pass answers (`unsynced`,
  *  `conflict`, `unknown`) and posts the reply itself on the others.
  *  - `link`: a Send handed over with a held row's link, after a restart.
@@ -67,10 +72,11 @@ export type WriteHistory = (typeof WRITE_HISTORIES)[number]
  *  - `words`: a Send resting on a row of its words, after a restart.
  *  - `missing`: no row of the Send's own: a sync found it missing, or a file of receipt states
  *    alone restored the Send (`restoredRecords` in `./user-turn-state`).
- *  - `unguarded`: in a pane whose bridge takes no receipts and writes no row under the attempt's
- *    own id, a Send handed over before a restart, or, live, a lone Send of its words whose row
- *    did not come by its bound. No row can ever move it to written, so the answer is final in
- *    practice.
+ *  - `unguarded`: a Send handed over that no guard keeps from being written twice: in a pane whose
+ *    bridge takes no receipts and writes no row under the attempt's own id, one handed over before
+ *    a restart, or, live, a lone Send of its words whose row did not come by its bound; and a Send
+ *    the mod answered with a failure after which it may have written (`wrote` `failed`). No row
+ *    can ever move it to written, so the answer is final in practice.
  *  - `same-words`: a Send of a group of Sends of the same words in flight whose rows did not all
  *    come by the group's end: no row can say whose it is, so the answer is final, and a row that
  *    comes after it gives no receipt. */
@@ -434,15 +440,25 @@ function stopMayWithdraw(attempt: AttemptRecord | undefined, live: Live): boolea
   return attempt.state === "withdrawn" && attempt.posted !== true && idle(live)
 }
 
-/** Whether the record shows that no write of its Send may have run: this release saved it, and
- *  no write went out (`wrote` absent) or the latest was refused having written nothing with none
- *  before it that may have written (`refused`). An earlier release's record shows nothing of its
- *  writes (`earlierRelease`), and a record saved reserved again after a refusal can carry an
- *  earlier write that may have written (`unknown`, `failed`). */
+/** Whether the record shows that no write of its Send may have run unseen: this release saved it,
+ *  and no write went out (`wrote` absent), the one that went out is still the only one (`open`), or
+ *  the latest was refused having written nothing with none before it that may have written
+ *  (`refused`). An earlier release's record shows nothing of its writes (`earlierRelease`), and a
+ *  record whose write ended unanswered, was cut short or failed may have had a write run
+ *  (`unknown`, `failed`). */
 function noOfferMayHaveWritten(record: AttemptRecord): boolean {
   return (
-    record.earlierRelease !== true && (record.wrote === undefined || record.wrote === "refused")
+    record.earlierRelease !== true &&
+    (record.wrote === undefined || record.wrote === "open" || record.wrote === "refused")
   )
+}
+
+/** Whether nothing of the Send was written: the host's answer that ended its write says that write
+ *  wrote nothing (`answer`), and the record shows no earlier write that may have run
+ *  (`noOfferMayHaveWritten`). Every answer that tells the person the Send never ran, or takes back
+ *  its hand-over, reads this, so none follows a write that may have run. */
+export function nothingWritten(record: AttemptRecord | undefined, answer: WriteClass): boolean {
+  return answer === "nothing" && (record === undefined || noOfferMayHaveWritten(record))
 }
 
 /** The cannot-tell answer for `cause`. */
@@ -492,6 +508,7 @@ function decideAttempt(input: DecideInput, attempt: AttemptRecord | undefined): 
     case "handed":
       if (live.holds) return answer("taken", "nothing")
       if ((attempt.links?.length ?? 0) > 0) return untold("link")
+      if (attempt.wrote === "failed") return untold("unguarded")
       // A Send handed over that no process holds was handed over before a restart; where nothing
       // guards its second write, whether Claude Code has it cannot be told.
       if (input.unguardedPane === true) return untold("unguarded")

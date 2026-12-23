@@ -41,16 +41,30 @@ import {
   type ModSessionState,
   type ModUnreadMessage,
   type ModWithdrawal,
+  type ModWriteClass,
   RECOVERY_MARKER_PREFIX,
 } from "../hooks/mod-protocol"
 import { rememberBounded } from "./bounded-set"
 import { claudeCommandOutput, claudeEchoedCommandLine } from "./claude-rows"
-import type { ModLink } from "./mod-link"
+import { type ModLink, writeClass } from "./mod-link"
 import type { TmuxPaneInput } from "./session-title"
 
 const COMPOSER_TIMEOUT_MS = 3_000
 
-export class ComposerSendRefused extends Error {}
+/** The mod's refusal of a person's Send, with what it wrote (`ModWriteClass`), which its reader
+ *  takes by `writeClass` (`./mod-link`). */
+export class ModSendRefused extends Error {
+  readonly wrote: ModWriteClass
+
+  constructor(message: string, wrote: ModWriteClass) {
+    super(message)
+    this.wrote = wrote
+  }
+}
+
+/** The refusal of the guarded recovery of a person's Send the session dropped as
+ *  `HOST_STOPPED`: what the recovery wrote replaces what that drop wrote. */
+export class ComposerSendRefused extends ModSendRefused {}
 
 export type ModStopEvent =
   | { readonly kind: "state"; readonly state: ModSessionState | undefined }
@@ -324,6 +338,7 @@ export function modSession(options: ModSessionOptions): ModSession {
   const recover = async (
     recovery: ComposerRecovery,
     beforeCommand?: (token: string) => void,
+    entered?: () => void,
   ): Promise<ComposerRecoveryResult> => {
     const pane = options.pane
     if (pane === undefined) throw new Error("this session has no verified tmux pane")
@@ -361,6 +376,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         signal,
       )
       if (!sent) throw new Error("the composer changed before the guarded Enter")
+      entered?.()
       const result = await link.request(
         "composer.finish",
         { token, sent },
@@ -568,31 +584,43 @@ export function modSession(options: ModSessionOptions): ModSession {
       }
       if (answer.deny !== undefined) {
         let reason = answer.deny
+        let wrote = writeClass(answer)
         if (
           answer.as === "prompt" &&
           reason === HOST_STOPPED &&
           recordRecovered !== undefined &&
           !text.startsWith("/")
         ) {
+          let entered = false
           try {
-            const result = await recover({
-              kind: "prompt",
-              marker: `${RECOVERY_MARKER_PREFIX}${randomUUID()}`,
-              text,
-              messageId,
-              ...(eventId === undefined ? {} : { eventId }),
-            })
+            const result = await recover(
+              {
+                kind: "prompt",
+                marker: `${RECOVERY_MARKER_PREFIX}${randomUUID()}`,
+                text,
+                messageId,
+                ...(eventId === undefined ? {} : { eventId }),
+              },
+              undefined,
+              () => {
+                entered = true
+              },
+            )
             if (result.kind === "prompt") {
               await recordRecovered(result.uuid)
               return undefined
             }
             reason = result.kind === "refused" ? result.reason : "the guarded prompt wrote no row"
+            // A recovery that ends with no row may have submitted the prompt.
+            wrote = result.kind === "refused" ? writeClass(result) : "maybe"
           } catch (error) {
             reason = messageFor(error)
+            // Until its Enter key is sent the recovery puts nothing into the session.
+            wrote = entered ? "maybe" : "nothing"
           }
-          throw new ComposerSendRefused(reason)
+          throw new ComposerSendRefused(reason, wrote)
         }
-        const refusal = new Error(`the session dropped the prompt: ${reason}`)
+        const refusal = new ModSendRefused(`the session dropped the prompt: ${reason}`, wrote)
         // A prompt the session dropped is the person's to be told about: their own words were
         // refused, and Dispatch is where they are waiting. A row it refused is this server's
         // failure to write, and the frame is left for Envoy to send again.

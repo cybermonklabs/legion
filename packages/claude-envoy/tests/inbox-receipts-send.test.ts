@@ -121,7 +121,8 @@ interface Line {
  *  Claude Code, in that order. `reportTake` adds the bridge's report of the take (`taken`) to each
  *  answer with a code, as an answer coded transcript_unread carries it where evidence other than
  *  the Send's row proves the take. As the bridge does, it sends a taken line only on a receipts
- *  connection whose opening line lists taken in its reads. */
+ *  connection whose opening line lists taken in its reads. `refuseWith` sets the words of a
+ *  refusal with no code. */
 async function bridge(
   path: string,
   code: string | undefined,
@@ -135,6 +136,7 @@ async function bridge(
   let refusingOthers = false
   let askingHandoffs = false
   let takenReport: object | undefined
+  let refusalText = "Claude Code did not take this delivery"
   let takes = 0
   const lines: Line[] = []
   const written: Line[] = []
@@ -200,7 +202,7 @@ async function bridge(
         if (take && line.message !== undefined) takes += 1
         const notTaken = {
           ok: false,
-          error: "Claude Code did not take this delivery",
+          error: refusalText,
           ...(dropping === undefined ? {} : { drop: dropping }),
         }
         const answer = take
@@ -284,6 +286,9 @@ async function bridge(
     },
     reportTake: (taken: object) => {
       takenReport = taken
+    },
+    refuseWith: (text: string) => {
+      refusalText = text
     },
     settle: (about?: Line, row?: string) =>
       receipt({ kind: "settled", ...(row === undefined ? {} : { row_uuid: row }) }, about),
@@ -2880,6 +2885,35 @@ test("a person's Send this session holds reserved that the bridge refuses with n
     expect(inbox.takes()).toBe(0)
     expect(session.replies).toEqual([])
     expect(await savedReceipt(directory)).toBe("reserved")
+  } finally {
+    await session.close()
+  }
+})
+
+// The same where the bridge refuses each line in the words a released bridge gives a line it wrote
+// whose step ended before Claude Code echoed it: beside a bridge that takes receipts those words
+// follow a proved non-take, so each frame sent again hands the Send over again, and with no line
+// of it held a Stop withdraws it by its record. Control: the rule for a released bridge's not-taken
+// answer applied beside this bridge, which leaves the line as one the bridge may hold
+// (`not-taken-beside-guarded`).
+test("a person's Send this session holds reserved that the bridge refuses in a released bridge's not-taken words is handed over again at each frame, stays reserved, and a Stop withdraws it", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), undefined)
+  inbox.refuseWith("Claude Code ended the step without taking the delivery")
+  const session = await pane(directory, undefined, { stops: true })
+  try {
+    for (let delivered = 1; delivered <= 2; delivered += 1) {
+      expect(await session.deliver(delivered)).toBe("nak")
+    }
+    expect(inbox.sends()).toHaveLength(2)
+    expect(inbox.takes()).toBe(0)
+    expect(session.replies).toEqual([])
+    expect(await savedReceipt(directory)).toBe("reserved")
+    expect(await session.turnStop().stopTurn("bridge-turn")).toEqual({
+      outcome: "stopped",
+      withdrawn: [MESSAGE],
+      withdrawn_attempts: [1],
+    })
   } finally {
     await session.close()
   }

@@ -884,6 +884,10 @@ export interface RecordTurnState extends TurnState {
    *  write refused, keeping the person's wait start: its write was refused and wrote nothing, so no
    *  host holds it. */
   unhand(key: string): Promise<void>
+  /** Saves that the mod answered the write of the handed attempt `key` with a failure after which it
+   *  may have written (`AttemptRecord.wrote` `failed`): the record stays handed. Kept in memory
+   *  where the save fails, and any later save carries it. */
+  writeFailed(key: string): Promise<void>
   /** Saves the record of the handed attempt `key` as `prompt-taken`, before its frame's
    *  acknowledgement: the mod took the Send as a prompt. A save that fails rejects and keeps the
    *  state in memory, which a redelivered frame saves again; a record already `prompt-taken` is
@@ -2952,6 +2956,12 @@ function recordTurnState(
             }
           : undefined,
       ),
+    writeFailed(key) {
+      const record = records.get(key)
+      if (record?.state !== "handed") return settled
+      setRecord(key, { ...record, wrote: "failed" })
+      return write()
+    },
     promptTaken(key) {
       const record = records.get(key)
       if (record === undefined) return settled

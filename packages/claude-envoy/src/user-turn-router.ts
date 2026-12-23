@@ -81,8 +81,10 @@ import {
   decide,
   type FrameAnswer,
   type Live,
+  nothingWritten,
   owedUnknownMark,
   supersedesCannotTell,
+  type WriteClass,
 } from "./attempt-record"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import {
@@ -97,11 +99,12 @@ import {
   type InboxHold,
   InboxLegacyConflictError,
   type InboxNotifier,
+  InboxNotTakenError,
   type InboxTakenReport,
   InboxUnansweredError,
   inboxLineUUID,
 } from "./legion-inbox"
-import { ModRequestNotSentError, ModRequestUnansweredError } from "./mod-link"
+import { ModRequestNotSentError, ModRequestUnansweredError, writeClass } from "./mod-link"
 import { ComposerSendRefused, type ModSession } from "./mod-session"
 import type { TakenMessage } from "./taken-messages"
 import {
@@ -1046,6 +1049,13 @@ function pickedEffort(value: string): ModEffort | undefined {
   if (named !== undefined) return named
   const number = Number(value)
   return value !== "" && Number.isFinite(number) ? number : undefined
+}
+
+/** What a failure of the mod's write of a Send wrote (`writeClass`, `./mod-link`): a request that
+ *  never left this process wrote nothing, and an error that names no class may have written. */
+function modWriteClass(error: unknown): WriteClass {
+  if (error instanceof ModRequestNotSentError) return "nothing"
+  return error instanceof Error ? writeClass(error) : "maybe"
 }
 
 export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRouter {
@@ -2484,6 +2494,24 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       records.unhand(key).catch((error: unknown) => {
         warn(`could not save attempt ${key} back to reserved: ${messageFor(error)}`)
       })
+    /** Keeps the record of this Send handed where its write ended with an answer after which
+     *  something of it may have been written (`nothingWritten`), so no frame hands it over again:
+     *  a Stop that covered it leaves it unknown, whose cannot-tell reply waits for its bound, and
+     *  any other is saved as one the mod's failure may have written where `wrote` says so
+     *  (`RecordTurnState.writeFailed`). */
+    const keepHanded = async (records: RecordTurnState, wrote: WriteClass): Promise<void> => {
+      if (records.coveredByStop(key)) {
+        await records.coverUnanswered(key).catch((saveError: unknown) => {
+          warn(`could not save attempt ${key} unknown after a Stop: ${messageFor(saveError)}`)
+        })
+      } else if (wrote === "maybe") {
+        await records.writeFailed(key).catch((saveError: unknown) => {
+          warn(
+            `could not save that the mod may have written attempt ${key}: ${messageFor(saveError)}`,
+          )
+        })
+      }
+    }
     // A saved outcome settles the frame before the picture load, whose pictures it would hand
     // nobody. A Stop's withdrawal settles nothing here: the bridge queue's guard (`guardWrite`),
     // or else the write's own read (`begin`), answers it.
@@ -2616,6 +2644,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         if (state.kind !== "record") throw new Error("a terminal session keeps records")
         let recovered = false
         let dropped = false
+        /** A drop after which something of the Send may have been written, and what it wrote. */
+        let keptDrop = undefined as
+          | { readonly error: unknown; readonly wrote: WriteClass }
+          | undefined
         const started = await begin((expected) => {
           writingSends.add(expected)
           return session.deliver({
@@ -2642,6 +2674,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             },
             failed: (error) => {
               forgetRow(expected)
+              const wrote = modWriteClass(error)
+              if (!nothingWritten(state.record(key), wrote)) {
+                keptDrop = { error, wrote }
+                return
+              }
               dropped = true
               void answer(delivery, typedInputReply(turn.body, { error: messageFor(error) }))
             },
@@ -2671,9 +2708,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           if (late) rememberBoundedEntry(lateAnswered, key, started.expected, AWAITED_ROWS_MAX)
           endWrite(started.expected)
           if (late) throw error
+          const wrote = modWriteClass(error)
+          if (!nothingWritten(state.record(key), wrote)) {
+            await keepHanded(state, wrote)
+            throw error
+          }
           state.uncover(key)
           if (!(error instanceof ComposerSendRefused)) {
-            // Any other failure wrote nothing.
             await unhand(state)
             throw error
           }
@@ -2689,6 +2730,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             )
           })
           return "refused"
+        }
+        if (keptDrop !== undefined) {
+          endWrite(started.expected)
+          await keepHanded(state, keptDrop.wrote)
+          throw keptDrop.error
         }
         state.uncover(key)
         lateAnswered.delete(key)
@@ -2740,8 +2786,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           // it without a confirming transcript read. No frame of the attempt hands it over again,
           // and recovery answers it (`UserTurnState.legacyConflict`). A connection that ended
           // before the bridge answered left the line with the bridge, which may still hand it to
-          // Claude Code. Otherwise the inbox did not take the Send, so no row of it is held: a
-          // frame of the attempt sent again hands it over again.
+          // Claude Code, and a released bridge's not-taken answer leaves its line so too: it
+          // follows a write whose step ended before Claude Code echoed the line, which may still
+          // have run. Otherwise the inbox did not take the Send, so no row of it is held: a frame
+          // of the attempt sent again hands it over again.
           if (error instanceof InboxLegacyConflictError) {
             // Beside a bridge that takes receipts this process syncs no row, so a Send's own row
             // it recorded is no durable write, and the bridge's transcript_unread leaves it
@@ -2784,14 +2832,17 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             }
           }
           forgetRow(started.expected)
+          const unanswered =
+            error instanceof InboxUnansweredError ||
+            (paneWordsTake && error instanceof InboxNotTakenError)
           // Where only its words tie a row to the Send, any row of those words may be its while the
           // bridge may still write it: it stays among the Sends of those words in flight, late,
           // before its write's end decides the rows held for them.
-          if (paneWordsTake && error instanceof InboxUnansweredError && !state.coveredByStop(key)) {
+          if (paneWordsTake && unanswered && !state.coveredByStop(key)) {
             rememberBoundedEntry(lateAnswered, key, started.expected, AWAITED_ROWS_MAX)
           }
           endWrite(started.expected)
-          if (error instanceof InboxUnansweredError) {
+          if (unanswered) {
             // No Stop may withdraw the Send by this session's own record: a record stays handed,
             // and beside a bridge that takes receipts the state notes the line as written. One a
             // Stop covered while its line waited is left unknown, resting on its line's own row

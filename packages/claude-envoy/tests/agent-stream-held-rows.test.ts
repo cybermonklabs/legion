@@ -301,14 +301,14 @@ test.each([
   [
     "a row held while a Send wrote is drawn untagged when the session refuses the Send's row",
     [sdkRow("row-typed")],
-    { as: "row", deny: "the session is busy" },
+    { as: "row", deny: "the session is busy", wrote: "nothing" },
     "rejected",
     [["u:row-typed", undefined]],
   ],
   [
     "a row held while a Send wrote is drawn untagged when the session drops the Send's prompt",
     [sdkRow("row-typed")],
-    { as: "prompt", deny: "a hook blocked it" },
+    { as: "prompt", deny: "a hook blocked it", wrote: "nothing" },
     "taken",
     [["u:row-typed", undefined]],
   ],

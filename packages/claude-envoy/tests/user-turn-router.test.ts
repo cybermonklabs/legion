@@ -73,8 +73,13 @@ import {
   createChannelDelivery,
 } from "../src/envoy-channel-server"
 import { inboxAttemptUUID } from "../src/inbox-uuid"
-import { type InboxRows, InboxUnansweredError } from "../src/legion-inbox"
-import { ModRequestUnansweredError, startModLink } from "../src/mod-link"
+import { type InboxRows, InboxUnansweredError, refusal } from "../src/legion-inbox"
+import {
+  ModRequestFailedError,
+  ModRequestNotSentError,
+  ModRequestUnansweredError,
+  startModLink,
+} from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import type { TmuxPaneInput } from "../src/session-title"
@@ -891,7 +896,11 @@ for (const [name, body] of [
     // A prompt the session refused is the person's to be told about: their own words were
     // dropped, and Dispatch is where they are waiting. A bang line is also a prompt in Claude.
     const mod = fakeMod({
-      "session.message": () => ({ as: "prompt", deny: "a UserPromptSubmit hook blocked it" }),
+      "session.message": () => ({
+        as: "prompt",
+        deny: "a UserPromptSubmit hook blocked it",
+        wrote: "nothing",
+      }),
     })
     const session = await harness({
       link: mod.link,
@@ -929,6 +938,7 @@ for (const failure of ["composer refusal", "dropped prompt"] as const) {
           as: "prompt",
           deny:
             failure === "composer refusal" ? HOST_STOPPED : "a UserPromptSubmit hook blocked it",
+          wrote: "nothing",
         }),
       })
       const session = await harness({
@@ -999,7 +1009,7 @@ test("a dropped prompt's error reply waits for the attempt owner, and a concurre
     "session.message": () => {
       // The native request starts under the owner; this action takes it before the denial comes.
       holding = actOnAttempt(key, () => release.promise)
-      return { as: "prompt", deny: "a UserPromptSubmit hook blocked it" }
+      return { as: "prompt", deny: "a UserPromptSubmit hook blocked it", wrote: "nothing" }
     },
   })
   const session = await harness({
@@ -1336,8 +1346,12 @@ test.each([
 /** The answers that end a Send's write other than as a prompt: the row it names, a row the
  *  session refuses, and a prompt it drops. */
 const NAMES_ITS_ROW = { as: "row", uuid: "row-second" } as const
-const REFUSES_THE_ROW = { as: "row", deny: "the session is busy" } as const
-const DROPS_THE_PROMPT = { as: "prompt", deny: "a UserPromptSubmit hook blocked it" } as const
+const REFUSES_THE_ROW = { as: "row", deny: "the session is busy", wrote: "nothing" } as const
+const DROPS_THE_PROMPT = {
+  as: "prompt",
+  deny: "a UserPromptSubmit hook blocked it",
+  wrote: "nothing",
+} as const
 
 // Schedule A, in a terminal session: the mod takes the first Send as a prompt, which names no
 // row, so it waits for a row of its words, and a second Send of the same words is still writing
@@ -2551,6 +2565,359 @@ test("in a Legion pane, a Send whose write a restart cut and whose next offer th
     expect(cannotTell()).toMatchObject([{ delivery: { id: MESSAGE, attempt: 1 } }])
   } finally {
     await restarted.close()
+  }
+})
+
+/** The released bridge's answer to a line whose step ended before Claude Code echoed it, in that
+ *  bridge's own words, which carry no code. */
+const RELEASED_NOT_TAKEN = "Claude Code ended the step without taking the delivery"
+
+/** The error the Legion inbox rejects a line of `MESSAGE` with where the bridge refused it in
+ *  `text`, with no code, as the inbox reads that answer (`refusal`). */
+const bridgeRefusal = (text: string): Error =>
+  refusal(MESSAGE, { ok: false, error: text }, "the line")
+
+// In a Legion pane beside a released bridge, the bridge writes a Send's line and its step ends
+// before Claude Code echoes it, so the bridge answers the line not taken, in words that carry no
+// code. The line may have run, so the Send stays handed, and its frame that comes back gives the
+// bridge no second line. Controls: today's plain refusal, which puts the record back to reserved
+// and writes the line again (`not-taken-unhands`); a constant one character off the bridge's words
+// (`not-taken-text-off`).
+test("in a Legion pane beside a released bridge, a Send whose line the bridge answered not taken stays handed, and its frame gives the bridge no second line", async () => {
+  const key = `${MESSAGE}#1`
+  const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
+  const live = await harness({
+    link: fakeMod({}).link,
+    dispatch: pendingReceiptDispatch(),
+    inbox: async (line) => {
+      lines.push(line)
+      throw bridgeRefusal(RELEASED_NOT_TAKEN)
+    },
+    inboxRows: "message",
+  })
+  try {
+    await expect(live.router.route(frame(personSends("ship it")))).rejects.toThrow(
+      RELEASED_NOT_TAKEN,
+    )
+    expect(live.state.record(key)).toMatchObject({ state: "handed" })
+    await live.router.route(frame(personSends("ship it"))).catch(() => undefined)
+    await live.router.idle()
+    expect(lines).toHaveLength(1)
+    expect(live.state.record(key)?.state).not.toBe("reserved")
+  } finally {
+    await live.close()
+  }
+})
+
+// The released bridge's not-taken words are matched exactly, and only beside a released bridge: a
+// refusal one character off them, one that holds them among other words, a refusal in other words
+// and Claude Code's exit each keep today's path, which puts the record back to reserved, so the
+// frame that comes back writes the line again; so does the same refusal beside a bridge that
+// writes each line under the attempt's own id, whose not-taken answer follows a proved non-take.
+// Controls: a match of any refusal that carries no code (`not-taken-any-refusal`); the rule beside
+// a bridge that writes each line under the attempt's own id (`not-taken-beside-guarded`).
+test.each([
+  ["words one character off the not-taken words", `${RELEASED_NOT_TAKEN}.`, "message"],
+  [
+    "words that hold the not-taken words among others",
+    `the bridge: ${RELEASED_NOT_TAKEN}`,
+    "message",
+  ],
+  ["other words", "the bridge refused the line", "message"],
+  ["Claude Code's exit", "Claude Code has exited", "message"],
+  [
+    "the not-taken words, beside a bridge that writes each line under the attempt's own id",
+    RELEASED_NOT_TAKEN,
+    "attempt",
+  ],
+] as const)(
+  "in a Legion pane, a bridge's refusal in %s puts the record back to reserved, and the frame writes the line again",
+  async (_name, text, inboxRows) => {
+    const key = `${MESSAGE}#1`
+    const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
+    const live = await harness({
+      link: fakeMod({}).link,
+      dispatch: pendingReceiptDispatch(),
+      inbox: async (line) => {
+        lines.push(line)
+        throw bridgeRefusal(text)
+      },
+      inboxRows,
+    })
+    try {
+      await expect(live.router.route(frame(personSends("ship it")))).rejects.toThrow(text)
+      expect(live.state.record(key)).toMatchObject({ state: "reserved", wrote: "refused" })
+      await expect(live.router.route(frame(personSends("ship it")))).rejects.toThrow(text)
+      expect(lines).toHaveLength(2)
+    } finally {
+      await live.close()
+    }
+  },
+)
+
+// The same answer, then a restart whose read of the transcript is still pending when a Stop comes
+// beside the person's retry, whose line is at the bridge, and the bridge answers that it withdrew a
+// line of the message. The record shows that a write of attempt 1 may have run, so the Stop
+// withdraws and names only the retry, and leaves attempt 1 alone. Control: today's plain refusal,
+// whose record goes back to reserved with its write refused, which the Stop then withdraws during
+// the read (`not-taken-unhands`).
+test("in a Legion pane beside a released bridge, a Send whose line the bridge answered not taken, restored with a pending transcript read, is not withdrawn by a Stop beside its retry", async () => {
+  let clock = 1_000_000
+  const key = `${MESSAGE}#1`
+  const directory = turnDirectory()
+  const first = await harness({
+    link: fakeMod({}).link,
+    directory,
+    dispatch: pendingReceiptDispatch(),
+    inbox: async () => {
+      throw bridgeRefusal(RELEASED_NOT_TAKEN)
+    },
+    inboxRows: "message",
+    now: () => clock,
+  })
+  await expect(first.router.route(frame(personSends("ship it")))).rejects.toThrow(
+    RELEASED_NOT_TAKEN,
+  )
+  await first.close()
+  resetUserTurnAcceptsForTests()
+  clock += 1_000
+  const again: Parameters<ChannelNotifier["notification"]>[0][] = []
+  const restarted = await harness({
+    link: fakeMod({}).link,
+    directory,
+    dispatch: pendingReceiptDispatch(),
+    inbox: async (line) => {
+      again.push(line)
+      return new Promise(() => undefined)
+    },
+    inboxRows: "message",
+    nativeRows: { read: async () => new Set<string>() },
+    now: () => clock,
+  })
+  try {
+    expect(restarted.state.transcriptUnread(key)).toBe(true)
+    void restarted.router
+      .route(
+        frame(personSends("ship it", { messageId: MESSAGE, attempt: 2, eventId: "evt-retry" })),
+      )
+      .catch(() => undefined)
+    await waitFor(async () => again.length === 1, "the retry's line to the bridge")
+    const stop = stopChannel(restarted, true).markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([])
+    expect(await stop.finish([MESSAGE])).toEqual([{ id: MESSAGE, attempt: 2 }])
+    expect(restarted.state.withdrawal(key)).toBeUndefined()
+  } finally {
+    await restarted.close()
+  }
+})
+
+/** A mod answer of a Send's write that fails as `message` says, naming what it wrote (`wrote`). */
+const failedWrite =
+  (message: string, wrote: "nothing" | "maybe" | undefined): Answer<"session.message"> =>
+  () => {
+    throw new ModRequestFailedError(message, wrote)
+  }
+
+/** The mod's failure where its engine's submit threw after it may have taken the prompt. */
+const SUBMIT_THREW = "the mod could not session.message: the engine's submit threw"
+
+// In a terminal session the mod answers a Send's write with a failure after which it may have
+// written: its engine's submit threw, its answer was longer than Claude Code posts, or an older
+// mod failed and named nothing of what it wrote. The Send stays handed with that failure saved,
+// and its frame that comes back hands the mod no second write. Control: today's unhand of any
+// failure, after which the frame writes the Send again (`maybe-failure-unhands`).
+test.each([
+  ["its engine's submit threw", SUBMIT_THREW, "maybe"],
+  [
+    "its answer was longer than Claude Code posts",
+    "the mod could not session.message: the answer is 4194305 characters, more than the 4194304 Claude Code posts",
+    "maybe",
+  ],
+  ["an older mod's failure names nothing of what it wrote", SUBMIT_THREW, undefined],
+] as const)(
+  "in a terminal session, a Send whose write the mod failed where %s stays handed, and its frame hands the mod no second write",
+  async (_name, message, wrote) => {
+    const key = `${MESSAGE}#1`
+    const live = await sameWordsSession([failedWrite(message, wrote)])
+    try {
+      await expect(live.send(MESSAGE)).rejects.toThrow(message)
+      expect(live.session.state.record(key)).toMatchObject({ state: "handed", wrote: "failed" })
+      await live.send(MESSAGE).catch(() => undefined)
+      await live.session.router.idle()
+      expect(handedOver(live)).toEqual([MESSAGE])
+      expect(live.session.replies.filter((reply) => reply.body !== undefined)).toEqual([])
+    } finally {
+      await live.session.close()
+    }
+  },
+)
+
+// The same failure, then a restart whose read of the transcript is still pending when a Stop
+// comes. A write of the Send may have run, so the Stop neither withdraws nor names it, and its
+// frame hands the mod no second write. Control: today's unhand of any failure, whose record a Stop
+// during the pending read withdraws at once (`maybe-failure-unhands`).
+test("in a terminal session, a Send whose write the mod failed after it may have written, restored with a pending transcript read, is not withdrawn by a Stop during the read, and is handed over no second time", async () => {
+  const key = `${MESSAGE}#1`
+  const directory = turnDirectory()
+  const first = await sameWordsSession([failedWrite(SUBMIT_THREW, "maybe")], { directory })
+  await expect(first.send(MESSAGE)).rejects.toThrow(SUBMIT_THREW)
+  await first.session.close()
+  resetUserTurnAcceptsForTests()
+  const restarted = await sameWordsSession([], {
+    directory,
+    nativeRows: { read: async () => new Set<string>() },
+  })
+  const channel = stopChannel(restarted.session)
+  try {
+    expect(restarted.session.state.transcriptUnread(key)).toBe(true)
+    const stop = channel.markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([])
+    expect(await stop.finish([])).toEqual([])
+    expect(restarted.session.state.withdrawal(key)).toBeUndefined()
+    await restarted.send(MESSAGE).catch(() => undefined)
+    await restarted.session.router.idle()
+    expect(handedOver(restarted)).toEqual([])
+  } finally {
+    await restarted.session.close()
+  }
+})
+
+// In a terminal session the engine drops a person's Send as stopped, and the guarded recovery
+// sends its Enter key, after which its finish fails: the recovery may have submitted the prompt,
+// so no refusal reply posts, the Send stays handed, and its frame that comes back hands the mod no
+// second write. A recovery that fails before its Enter key is sent still posts its refusal, as the
+// rows of a failed pane guard show. Control: every failed recovery read as one that wrote nothing
+// (`failed-recovery-wrote-nothing`).
+test("in a terminal session, a Send whose guarded recovery failed after its Enter key was sent gets no refusal reply, stays handed, and its frame hands the mod no second write", async () => {
+  const key = `${MESSAGE}#1`
+  const mod = fakeMod({
+    "session.message": () => ({ as: "prompt", deny: HOST_STOPPED, wrote: "nothing" }),
+    "composer.prepare": () => ({}),
+    "composer.ready": () => ({ ready: true }),
+    "composer.finish": () => {
+      throw new Error("the composer's finish got no answer")
+    },
+  })
+  const session = await harness({
+    link: mod.link,
+    accept: () => ({ ...accepted("ship it"), write_receipt: "pending" }),
+    pane: {
+      verify: async () => undefined,
+      key: async (_, { ready, current, beforeWrite }) => {
+        if (!(await ready()) || !current()) return false
+        beforeWrite()
+        return true
+      },
+    },
+  })
+  try {
+    await expect(session.router.route(frame(personSends("ship it")))).rejects.toThrow(
+      "the composer's finish got no answer",
+    )
+    expect(session.state.record(key)).toMatchObject({ state: "handed", wrote: "failed" })
+    await session.router.route(frame(personSends("ship it"))).catch(() => undefined)
+    await session.router.idle()
+    expect(mod.madeOf("session.message")).toHaveLength(1)
+    expect(
+      session.replies.filter((reply) => reply.error === "the composer's finish got no answer"),
+    ).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
+/** The mod link's refusal of a request that never left this process before its bound. */
+const notSent = (): ModRequestNotSentError =>
+  new ModRequestNotSentError("the mod request session.message was not sent before its timeout")
+
+// In a terminal session the mod took a Send's write and the server ended before its answer came,
+// so the restarted process reads that write as cut short: it may have written. The restarted
+// process hands the Send over again under the same event id, which the mod writes once, and that
+// offer never reaches the mod. That offer wrote nothing, but the earlier one may have, so the
+// record stays handed and no reply posts. Control: today's unhand of any failure, which puts the
+// record back to reserved (`not-sent-unhands`).
+test("in a terminal session, an offer that never reached the mod after a write a restart cut short leaves the record handed, with no reply", async () => {
+  const key = `${MESSAGE}#1`
+  const directory = turnDirectory()
+  const first = await writingSession(directory)
+  await first.session.close()
+  resetUserTurnAcceptsForTests()
+  const restarted = await sameWordsSession(
+    [
+      () => {
+        throw notSent()
+      },
+    ],
+    { directory },
+  )
+  try {
+    await expect(restarted.send(MESSAGE)).rejects.toThrow(ModRequestNotSentError)
+    expect(restarted.mod.madeOf("session.message").map(({ eventId }) => eventId)).toEqual([
+      `evt-${MESSAGE}`,
+    ])
+    expect(restarted.session.state.record(key)).toMatchObject({
+      state: "handed",
+      wrote: "unknown",
+    })
+    await restarted.session.router.idle()
+    expect(restarted.session.replies).toEqual([])
+  } finally {
+    await restarted.session.close()
+  }
+})
+
+// The same with a Stop: the restarted process hands the Send over again, a Stop comes while that
+// offer waits, and the offer then fails having never reached the mod. The earlier write may have
+// run, so the Stop names nothing of the Send, and the cover it made leaves the Send unknown, whose
+// cannot-tell reply waits for the Send's bound; no refusal reply posts and nothing is written a
+// second time. Control: today's unhand of any failure, after which the Stop withdraws and names
+// the Send (`not-sent-unhands`).
+test("in a terminal session, a Stop while an offer after a write a restart cut short waits, which then never reaches the mod, names nothing of the Send, whose cannot-tell reply waits for its bound", async () => {
+  let clock = 1_000_000
+  const key = `${MESSAGE}#1`
+  const directory = turnDirectory()
+  const first = await sameWordsSession([pendingAnswer().answer], { directory, now: () => clock })
+  void first.send(MESSAGE).catch(() => undefined)
+  await waitFor(async () => first.mod.madeOf("session.message").length === 1, "the write")
+  await first.session.close()
+  resetUserTurnAcceptsForTests()
+  clock += 1_000
+  const offer = Promise.withResolvers<never>()
+  void offer.promise.catch(() => undefined)
+  const restarted = await sameWordsSession([() => offer.promise], {
+    directory,
+    now: () => clock,
+  })
+  const channel = stopChannel(restarted.session)
+  try {
+    const sending = restarted.send(MESSAGE)
+    await waitFor(
+      async () => restarted.mod.madeOf("session.message").length === 1,
+      "the second offer",
+    )
+    const stop = channel.markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([])
+    offer.reject(notSent())
+    await expect(sending).rejects.toThrow(ModRequestNotSentError)
+    expect(await stop.finish([])).toEqual([])
+    expect(restarted.session.state.withdrawal(key)).toBeUndefined()
+    expect(restarted.session.state.record(key)).toMatchObject({
+      state: "cannot-tell",
+      cause: "unknown",
+      posted: false,
+    })
+    await restarted.session.recover()
+    expect(cannotTellOn(restarted, MESSAGE)).toBe(0)
+    clock = 1_001_000 + UNKNOWN_SEND_BOUND_MS
+    await restarted.session.recover()
+    await restarted.session.router.idle()
+    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
+    expect(
+      restarted.session.replies.filter((reply) => reply.error === NATIVE_WRITE_REFUSED_REPLY),
+    ).toEqual([])
+    expect(handedOver(restarted)).toEqual([MESSAGE])
+  } finally {
+    await restarted.session.close()
   }
 })
 
@@ -8425,7 +8792,11 @@ test("the Stop's error reply owed on a Send whose first reply Dispatch refused i
   const key = `${MESSAGE}#1`
   const requests: string[] = []
   const mod = fakeMod({
-    "session.message": () => ({ as: "prompt", deny: "a UserPromptSubmit hook blocked it" }),
+    "session.message": () => ({
+      as: "prompt",
+      deny: "a UserPromptSubmit hook blocked it",
+      wrote: "nothing",
+    }),
   })
   const session = await harness({
     directory: receiptDirectories(),
@@ -9247,7 +9618,7 @@ test("after a tmux stop, a message with a picture enters as its text alone and i
 test("only the exact stopped prompt refusal reaches the pane guard, and a failed guard records no delivery", async () => {
   for (const deny of [HOST_STOPPED, `${HOST_STOPPED}.`]) {
     let guarded = 0
-    const mod = fakeMod({ "session.message": () => ({ as: "prompt", deny }) })
+    const mod = fakeMod({ "session.message": () => ({ as: "prompt", deny, wrote: "nothing" }) })
     const session = await harness({
       link: mod.link,
       accept: () => accepted("do not type this"),
