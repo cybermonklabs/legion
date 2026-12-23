@@ -252,10 +252,10 @@ go_test(
         }),
     },  # keep
     deps = [
-        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",
@@ -305,7 +305,6 @@ go_test_part(
     ],
     services = ["postgres"],
 )
-
 
 # gazelle:exclude replay_anchor_test.go
 # gazelle:exclude replay_edit_test.go
