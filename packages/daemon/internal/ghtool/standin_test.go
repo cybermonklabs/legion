@@ -31,10 +31,8 @@ import (
 // a loaded machine makes slow is not stopped at a product bound. Under -timeout 0 the product's
 // bounds hold.
 //
-// Only TestMain makes the stand-in of a copy a test starts: in a build of these tests without it,
-// such a copy runs the tests, each of which starts copies that run them again. standInGH refuses
-// to link a copy in such a process (standInCopyRefusal), and TestACopyStartedAsGhRunsAsTheStandIn
-// fails in such a build by name.
+// Only TestMain makes the stand-in of a copy a test starts. standInGH refuses to link a copy
+// from a process already started under the name gh so a missing hook does not recurse.
 func TestMain(m *testing.M) {
 	if startedAsTheStandIn() {
 		os.Exit(standIn())

@@ -8,7 +8,7 @@ declared files, with the declared Bun install published in it. Run by hand, such
 the daemon package's `-tags e2e` test binary, a nats-server and loopbackhost with the host go, and
 reads the PostgreSQL LEGION_TEST_PG_DSN names. The target hands it each of those instead:
 
-- the driver, //packages/daemon/internal/daemon:rig_binary, in LEGION_E2E_DRIVER;
+- the driver (by default //packages/daemon/internal/daemon:rig_binary), in LEGION_E2E_DRIVER;
 - nats-server 2.15.4, the release packages/envoy pins and the lib builds, in LEGION_E2E_NATS_BIN;
 - loopbackhost, which claims the broker's loopback address, in LEGION_E2E_LOOPBACKHOST;
 - the Envoy commands its driver starts (the envoy argument), Bazel's builds in testbuild's
@@ -26,6 +26,7 @@ fixture_proof_test makes one entry script that judges committed fixtures a test:
 """
 
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
+load(":composed-readers.bzl", "composed_readers")
 
 _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
 _NATS_SERVER = "//bazel/tools:nats_server_2_15_4"
@@ -58,7 +59,7 @@ _DISPATCH_CLI = [
 def _runfile(label):
     return "$(rlocationpath %s)" % label
 
-def daemon_proof_test(script, size, deadline, envoy = [], cli = False, legion = False, tools = [], data = [], env = {}):
+def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], cli = False, legion = False, tools = [], data = [], env = {}, driver = _DRIVER, **kwargs):
     """The entry script scripts/e2e/<script> as the test <its name less .sh, - as _>_test.
 
     A proof whose driver runs a program of the checkout under bun (cli) runs from the tree of its
@@ -77,17 +78,19 @@ def daemon_proof_test(script, size, deadline, envoy = [], cli = False, legion = 
       tools: tools beyond jj, and beyond bun, bun_checkout and source_tree for cli.
       data: files the script reads beyond lib/live-daemon-proof.sh's, and the CLI's for cli.
       env: variables beyond those that hand the run its inputs.
+      driver: the Go test binary that drives the proof.
+      **kwargs: forwarded to the selected test wrapper.
     """
     name = script[:-len(".sh")].replace("-", "_") + "_test"
     given = {variable: _runfile(_ENVOY_COMMANDS[variable]) for variable in envoy}
     given.update({
-        "LEGION_E2E_DRIVER": _runfile(_DRIVER),
+        "LEGION_E2E_DRIVER": _runfile(driver),
         "LEGION_E2E_LOOPBACKHOST": _runfile(_LOOPBACKHOST),
         "LEGION_E2E_NATS_BIN": _runfile(_NATS_SERVER),
         "LEGION_TEST_BUILD_BAZEL": "1",
     })
     declared = [
-        _DRIVER,
+        driver,
         _LOOPBACKHOST,
         _NATS_SERVER,
         # The checkout's go.work, which the driver stats to find its root.
@@ -108,6 +111,7 @@ def daemon_proof_test(script, size, deadline, envoy = [], cli = False, legion = 
             env = given,
             services = ["postgres"],
             tools = ["jj"] + tools,
+            **kwargs
         )
         return
     with_tools_test(
@@ -124,6 +128,7 @@ def daemon_proof_test(script, size, deadline, envoy = [], cli = False, legion = 
             for name in ["gh", "git", "tmux"]
             if name not in tools
         ] + tools,
+        **kwargs
     )
 
 # The entry scripts whose proof needs the daemon, its broker and its database alone: each runs the
@@ -236,6 +241,17 @@ def live_proofs():
             legion = getattr(proof, "legion", False),
             data = getattr(proof, "data", []),
         )
+    composed_readers()
+    daemon_proof_test(
+        script = "composed-workflows.sh",
+        size = "medium",
+        deadline = _DEADLINES["medium"],
+        envoy = ["LEGION_TEST_BUILD_DISPATCH"],
+        tools = ["gh", "git", "jq", "tmux"],
+        data = [":composed_previous"],
+        env = {"LEGION_E2E_COMPOSED_BUILD": _runfile(":composed_previous")},
+        cli = True,
+    )
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",
         judges = ["consumer-lag-judge.sh", "consumer-lag-sample.sh"],
