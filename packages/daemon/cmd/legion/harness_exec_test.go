@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -17,6 +18,10 @@ func TestHarnessExecsItsSibling(t *testing.T) {
 	dir := t.TempDir()
 	legion := filepath.Join(dir, "legion")
 	if err := copyFixtureExecutable(fixtureExecutable(t, "LEGION_TEST_FIXTURE_CLI"), legion); err != nil {
+		t.Fatal(err)
+	}
+	// The CLI fixture reads adjacent wait bounds; an empty file keeps the product's bounds.
+	if err := os.WriteFile(legion+".deadline", nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	sibling := filepath.Join(dir, "legion-harness")
@@ -31,7 +36,7 @@ printf '%s\n' "$$" "$LEGION_HANDOFF_TEST" "$input" "$@"
 printf '%s\n' 'diagnostic' >&2
 exit 37
 `
-	if err := os.WriteFile(sibling, []byte(body), 0o700); err != nil {
+	if err := execfile.Write(sibling, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(testwait.Context(t), legion, "harness", "run", "--example", "two words", "", "--", "-x")

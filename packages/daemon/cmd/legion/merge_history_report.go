@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/cli"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -53,7 +54,7 @@ func newMergeHistoryReportCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&candidates.progress, "progress", "", "the private file the candidate reads save their progress in, and resume from (required with --read-candidates)")
 	cmd.Flags().StringVar(&candidates.githubAPI, "github-api", "", "GitHub's REST root the candidate reads ask (default: https://api.github.com)")
 	cmd.Flags().IntVar(&candidates.maxGets, "max-gets", 0, "the most GET attempts this run's candidate reads make, at most one pass's eight (default: eight); a count is one attempt, and a links read against a Dispatch that does not serve the issue row read sends up to three GETs for that one attempt")
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
+	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
 		return runMergeHistoryReport(ctx, *configPath, *project, *repos, candidates, stdout, stderr)
 	})
 	return cmd

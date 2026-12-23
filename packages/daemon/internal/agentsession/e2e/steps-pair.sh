@@ -51,7 +51,7 @@ build_side() (
 	mkdir -p "$out" "$TMPDIR"
 	if ! (
 		go build -o "$bin/legion" ./cmd/legion &&
-		go build -o "$bin/legion-harness" ./cmd/legion-harness &&
+		{ [[ ! -d ./cmd/legion-harness ]] || go build -o "$bin/legion-harness" ./cmd/legion-harness; } &&
 		go build -o "$bin/legion-toolwrap" ./cmd/legion-toolwrap &&
 		go build -o "$bin/mockmodel" "./$e2e/mockmodel" &&
 		go build -o "$bin/historyfixture" "./$e2e/historyfixture" &&
@@ -73,7 +73,9 @@ run_side() (
 	trap ': >"$scratch/barrier/$side.done"' EXIT
 	cd -- "$tree/packages/daemon/$e2e"
 	export LEGION_HARNESS_E2E_LEGION=$bin/legion
-	export LEGION_HARNESS_E2E_HARNESS=$bin/legion-harness
+	if [[ -x $bin/legion-harness ]]; then
+		export LEGION_HARNESS_E2E_HARNESS=$bin/legion-harness
+	fi
 	export LEGION_HARNESS_E2E_TOOLWRAP=$bin/legion-toolwrap
 	export LEGION_HARNESS_E2E_MOCKMODEL=$bin/mockmodel
 	export LEGION_HARNESS_E2E_HISTORYFIXTURE=$bin/historyfixture

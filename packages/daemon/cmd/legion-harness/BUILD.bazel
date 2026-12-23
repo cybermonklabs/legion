@@ -38,7 +38,10 @@ go_library(
         "main.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion-harness",
-    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/access",
         "//packages/daemon/internal/agentsession/agentdef",
@@ -49,6 +52,7 @@ go_library(
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/tools",
         "//packages/daemon/internal/agentsession/toolwrap",
+        "//packages/daemon/internal/cli",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
         "//packages/envoy/legionacp",
@@ -72,7 +76,7 @@ go_binary(
 
 # keep
 go_test(
-    name = "harness_cli_runtime_test",
+    name = "legion-harness_test",
     size = "small",
     timeout = "short",
     srcs = [
@@ -89,9 +93,8 @@ go_test(
         anchored(HARNESS_CLI_RUNTIME_TESTS),
         "-test.parallel=4",
     ],
-    data = [
-        "testdata/tree.golden",
-        "//packages/daemon/cmd/legion-toolwrap",
+    data = glob(["testdata/**"]) + [
+        "//packages/daemon/cmd/legion-toolwrap",  # keep
     ],
     deadline = 55,
     embed = [":legion-harness_lib"],
@@ -134,7 +137,7 @@ go_test_part(
     name = "harness_cli_config_test",
     size = "small",
     timeout = "short",
-    of = "harness_cli_runtime_test",
+    of = "legion-harness_test",
     args = [
         "-test.run",
         anchored(HARNESS_CLI_CONFIG_TESTS),

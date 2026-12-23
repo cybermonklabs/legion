@@ -7,8 +7,8 @@
 # //.github/scripts:go_release_notices runs it, with the record of each binary it built
 # (families/release.bzl there): a file named <command>_<os>_<arch> that holds the binary's SHA-256.
 #
-# What it covers, per release target: `legion` (release.yaml's legion_build job), over
-# `release-push.sh legion-targets`; the listener and the agent-secrets pair
+# What it covers, per release target: Legion and both companions (release.yaml's legion_build job),
+# over `release-push.sh legion-targets`; the listener and the agent-secrets pair
 # (release-envoy-listener.yaml), over the envoy list of .github/go-release-targets.json; the
 # agent-secrets client, over .github/agent-secrets-client-targets.json; and every envoy-infra
 # command (release-envoy-infra.yaml), over .github/envoy-infra-targets.json. Each notices file is
@@ -19,8 +19,8 @@
 # ubuntu-24.04-arm is not the release's (the loop below says why that leaves them the same).
 #
 # Writing notices loads packages without type-checking them, so the commands no other target
-# compiles for every release target are compiled too, by Bazel before the test starts: `legion` for
-# each of its targets, linked with the release's -X list, the darwin agent-secrets client, and every
+# compiles for every release target are compiled too, by Bazel before the test starts: Legion's
+# three archive commands with the release's -X list, the darwin agent-secrets client and every
 # command of packages/envoy/infra/cmd for each envoy-infra target, each with cgo off, as their release
 # builds set CGO_ENABLED=0. A compile error on one platform, or an -X the linker refuses, fails the
 # pull request rather than the release after the merge. This script fails when a target list names a
@@ -55,6 +55,7 @@ cd "$(dirname "$0")/../.."
 
 legion=$(.github/scripts/release-push.sh legion-targets)
 mapfile -t legion <<<"$legion"
+legion_commands=(legion legion-harness legion-toolwrap)
 arches=$(jq -r '.envoy[]' .github/go-release-targets.json) ||
   fail "could not read targets from .github/go-release-targets.json (.envoy)"
 client_targets=$(jq -r '.["agent-secrets-client"][]' .github/agent-secrets-client-targets.json) ||
@@ -68,7 +69,9 @@ fi
 
 # The binaries the lists name, against the ones Bazel built.
 expected=()
-for target in "${legion[@]}"; do expected+=("legion_${target/\//_}"); done
+for target in "${legion[@]}"; do
+  for command in "${legion_commands[@]}"; do expected+=("${command}_${target/\//_}"); done
+done
 for target in $client_targets; do expected+=("cipher_${target/\//_}"); done
 for command in $infra_commands; do
   for target in $infra_targets; do expected+=("${command##*/}_${target/\//_}"); done
@@ -133,7 +136,7 @@ for target in "${legion[@]}"; do
   (
     export CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}"
     cd packages/daemon
-    ../../scripts/go-third-party-notices.sh "$notices/legion-${target%/*}-${target#*/}" ./cmd/legion
+    ../../scripts/go-third-party-notices.sh "$notices/legion-${target%/*}-${target#*/}" "${legion_commands[@]/#/./cmd/}"
   )
 done
 for arch in $arches; do

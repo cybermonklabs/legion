@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/gateway"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/cli"
 )
 
 // harnessCommands are the constructors of `legion harness`'s commands, in the order they were
@@ -38,7 +39,7 @@ func init() {
 // newHarnessCommand is `legion harness`, the agent harness: sessions that are ordered event logs
 // in a Postgres database of their own, served to clients over ACP.
 func newHarnessCommand(stdout, stderr io.Writer) *cobra.Command {
-	cmd := group(&cobra.Command{Use: "harness", Short: "run the agent harness: sessions kept as event logs in Postgres, served over ACP"})
+	cmd := cli.Group(&cobra.Command{Use: "harness", Short: "run the agent harness: sessions kept as event logs in Postgres, served over ACP"})
 	for _, newCommand := range harnessCommands {
 		cmd.AddCommand(newCommand(stdout, stderr))
 	}
@@ -163,14 +164,14 @@ func newHarnessGatewayCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "gateway",
 		Short: "serve the harness's sessions over ACP on --stdio or --listen, with the drivers in other processes",
-		Args:  noArguments,
+		Args:  cli.NoArguments,
 	}
 	var flags harnessFlags
 	flags.register(cmd)
 	var routes routeFlags
 	routes.register(cmd)
 	registerHarnessConfig(cmd, &routes.models, &flags)
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
+	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
 		if err := runHarnessGateway(ctx, flags, routes, cmd.InOrStdin(), stdout, logger); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(stderr, "legion harness gateway: %v\n", err)

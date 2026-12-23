@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
+	"github.com/sjawhar/legion/daemon/internal/cli"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -32,20 +33,20 @@ func newReopenedReportCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "reopened-report --config <controller.yaml> --issue <KEY>...",
 		Short: "report, for each issue the controller reopened, whether its owner wrote checks or withdrew the request before the change ended",
-		Args:  noArguments,
+		Args:  cli.NoArguments,
 	}
 	configPath := cmd.Flags().String("config", "", "path to the operator-side controller.yaml, whose Dispatch credential the report reads with (required)")
 	issues := cmd.Flags().StringArray("issue", nil, "an issue the controller reopened (repeat it for each issue, at least one)")
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
+	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
 		if *configPath == "" {
-			return refuse(cmd, "--config is required")
+			return cli.Refuse(cmd, "--config is required")
 		}
 		if len(*issues) == 0 {
-			return refuse(cmd, "--issue is required: name each issue the controller reopened")
+			return cli.Refuse(cmd, "--issue is required: name each issue the controller reopened")
 		}
 		for _, key := range *issues {
 			if !legionclaim.IsIssueKey(key) {
-				return refuse(cmd, "--issue %q is no issue key", key)
+				return cli.Refuse(cmd, "--issue %q is no issue key", key)
 			}
 		}
 		return runReopenedReport(ctx, *configPath, *issues, os.Getenv, stdout, stderr)

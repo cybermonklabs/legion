@@ -104,6 +104,7 @@ go_test(
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/legionacp",
+        "//packages/envoy/programfile",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",

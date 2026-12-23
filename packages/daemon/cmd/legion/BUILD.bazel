@@ -93,6 +93,7 @@ go_library(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudebridge",
         "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/cli",
         "//packages/daemon/internal/clock",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/daemon",
@@ -376,6 +377,7 @@ go_test(
         "//packages/daemon:docker/githooks/prepush-check",  # keep
         "//packages/daemon:docker/jj",  # keep
         "//packages/daemon/cmd/legion-harness",  # keep
+        "//packages/daemon/cmd/legion-toolwrap",  # keep
         # The stand-in curl of the credential helper's and gh's tests serves
         # leakguard/testdata/fork-read/*.http (forkReadFixture).
         "//packages/daemon/internal/leakguard:all_files",  # keep
@@ -399,7 +401,6 @@ go_test(
         "resources:memory:3000",
         "x86_64",
     ],  # keep
-    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/api",
@@ -486,7 +487,6 @@ go_test(
         "//packages/envoy/testtransport",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
-        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_spf13_cobra//:cobra",
@@ -508,10 +508,9 @@ go_test_part(
         "-test.run",
         anchored(["TestHarnessExecsItsSibling"]),
     ],
-    data = [":legion_cli_fixture"],
     deadline = 55,
-    env = {"LEGION_TEST_FIXTURE_CLI": "$(rlocationpath :legion_cli_fixture)"},
     services = [],
+    shared = True,
     tags = [],
 )
 

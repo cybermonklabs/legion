@@ -3558,9 +3558,11 @@ echo "Case: go-release-notices.sh refuses each failed target list read"
 mkdir -p "$nf/packages/daemon" "$nf/packages/envoy/infra" "$nf/scripts" "$nf/bin"
 cat > "$nf/scripts/go-third-party-notices.sh" <<'NOTICES'
 #!/usr/bin/env bash
-printf 'notices %s %s %s %s\n' "$CGO_ENABLED" "$GOOS" "$GOARCH" "$1" >> "$CALLS"
+out=$1
+shift
+printf 'notices %s %s %s %s %s\n' "$CGO_ENABLED" "$GOOS" "$GOARCH" "$out" "$*" >> "$CALLS"
 if [ "$GOOS/$GOARCH" = "${FAIL_NOTICES:-}" ]; then exit 1; fi
-printf 'notice\n' > "$1"
+printf 'notice\n' > "$out"
 NOTICES
 chmod +x "$nf/scripts/go-third-party-notices.sh"
 cat > "$nf/bin/go" <<'GO'
@@ -3603,7 +3605,8 @@ done
 release_ldflags='-X main.revision=0000000000000000000000000000000000000000 -X main.release=v0.0.0 -X main.piLegionVersion=0.0.0 -X main.piEnvoyVersion=0.0.0 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1:'
 digest=$(printf '%064d' 7)
 mkdir -p "$nf/built"
-for name in legion_linux_amd64 legion_darwin_arm64 cipher_darwin_arm64 envoy-infra_linux_amd64 \
+legion_records=(legion{,-harness,-toolwrap}_{linux_amd64,darwin_arm64})
+for name in "${legion_records[@]}" cipher_darwin_arm64 envoy-infra_linux_amd64 \
   pulumi-resource-envoy-infra_linux_amd64; do
   printf '%s\n' "$digest" > "$nf/built/$name"
 done
@@ -3630,13 +3633,16 @@ echo "Case: go-release-notices.sh holds release-build-legion.sh's link command t
 # Bazel built the binaries before the test, so the script runs no go build: it runs link mode with
 # a recording go of its own, which the logging go on PATH never sees.
 printf '{"legion":["linux/amd64","darwin/arm64"],"envoy":[]}\n' > "$nf/.github/go-release-targets.json"
-records=(legion_linux_amd64 legion_darwin_arm64)
+records=("${legion_records[@]}")
 notices_run notices-legion
-check "two legion targets with a record each: exits 0 (got $rc: $err)" "$(is "$rc" 0)"
-check "each target's notices, with CGO_ENABLED 0 and its GOOS and GOARCH, and no go command (calls: ${calls//$'\n'/; })" \
-  "$(is "$calls" "$(printf 'notices 0 linux amd64 %s\nnotices 0 darwin arm64 %s' "$nd/legion-linux-amd64" "$nd/legion-darwin-arm64")")"
-check "names each record it read, with its SHA-256" \
-  "$(is "$(grep -c "^legion_\(linux_amd64\|darwin_arm64\) sha256:$digest\$" <<<"$out")" 2)"
+check "two Legion targets with three records each: exits 0 (got $rc: $err)" "$(is "$rc" 0)"
+legion_packages='./cmd/legion ./cmd/legion-harness ./cmd/legion-toolwrap'
+check "each target's notices cover all three commands with its own GOOS and GOARCH, CGO_ENABLED 0 and no go command (calls: ${calls//$'\n'/; })" \
+  "$(is "$calls" "$(printf 'notices 0 linux amd64 %s %s\nnotices 0 darwin arm64 %s %s' "$nd/legion-linux-amd64" "$legion_packages" "$nd/legion-darwin-arm64" "$legion_packages")")"
+for record in "${legion_records[@]}"; do
+  check "prints $record and its SHA-256 exactly once" \
+    "$(is "$(grep -Fxc "$record sha256:$digest" <<<"$out")" 1)"
+done
 
 echo "Case: a link command the built legion does not match stops the script before any notice"
 notices_run notices-ldflags LEGION_RELEASE_LDFLAGS="${release_ldflags% -X *}"
@@ -3649,12 +3655,12 @@ check "an empty LEGION_RELEASE_LDFLAGS: exits 1, naming it (got $rc)" \
   "$(is "$rc|$(contains "$err" 'LEGION_RELEASE_LDFLAGS')|$(written)" '1|true|0')"
 
 echo "Case: a target list and the built binaries that differ stop the script before any notice"
-records=(legion_linux_amd64)
+records=("${legion_records[0]}" "${legion_records[@]:2}")
 notices_run notices-missing
 check "a legion target with no record: exits 1 (got $rc)" "$(is "$rc" 1)"
 check "names the missing binary" "$(contains "$err" '^  legion_darwin_arm64$')"
 check "writes no notice (calls: ${calls//$'\n'/; })" "$(is "$(written)|$calls" '0|')"
-records=(legion_linux_amd64 legion_darwin_arm64 cipher_darwin_arm64)
+records=("${legion_records[@]}" cipher_darwin_arm64)
 notices_run notices-unlisted
 check "a record no target list names: exits 1 (got $rc)" "$(is "$rc" 1)"
 check "names the unlisted binary" "$(contains "$err" '^  cipher_darwin_arm64$')"
@@ -3662,26 +3668,26 @@ check "writes no notice" "$(is "$(written)" 0)"
 
 echo "Case: each command of packages/envoy/infra/cmd needs its binary for each envoy-infra target"
 printf '{"envoy-infra":["linux/amd64"]}\n' > "$nf/.github/envoy-infra-targets.json"
-records=(legion_linux_amd64 legion_darwin_arm64 envoy-infra_linux_amd64 pulumi-resource-envoy-infra_linux_amd64)
+records=("${legion_records[@]}" envoy-infra_linux_amd64 pulumi-resource-envoy-infra_linux_amd64)
 notices_run notices-infra
 check "both listed commands built: exits 0 (got $rc: $err)" "$(is "$rc" 0)"
 check "lists the commands, then writes each command's notices with CGO_ENABLED 0 (calls: ${calls//$'\n'/; })" \
   "$(is "$(grep -v '^notices 0 \(linux amd64\|darwin arm64\) .*/legion-' <<<"$calls")" \
-    "$(printf 'go -C packages/envoy/infra list ./cmd/...\nnotices 0 linux amd64 %s\nnotices 0 linux amd64 %s' \
+    "$(printf 'go -C packages/envoy/infra list ./cmd/...\nnotices 0 linux amd64 %s ./cmd/pulumi-resource-envoy-infra\nnotices 0 linux amd64 %s ./cmd/envoy-infra' \
       "$nd/pulumi-resource-envoy-infra-linux-amd64" "$nd/envoy-infra-linux-amd64")")"
-records=(legion_linux_amd64 legion_darwin_arm64 envoy-infra_linux_amd64)
+records=("${legion_records[@]}" envoy-infra_linux_amd64)
 notices_run notices-infra-missing
 check "a listed command with no binary: exits 1, naming it, writing no notice (got $rc)" \
   "$(is "$rc|$(contains "$err" '^  pulumi-resource-envoy-infra_linux_amd64$')|$(written)" '1|true|0')"
 printf '{"envoy-infra":[]}\n' > "$nf/.github/envoy-infra-targets.json"
 
 echo "Case: a failed notices write stops the script"
-records=(legion_linux_amd64 legion_darwin_arm64)
+records=("${legion_records[@]}")
 notices_run notices-fail FAIL_NOTICES=darwin/arm64
 check "a failed darwin/arm64 notices write: exits non-zero printing nothing (got $rc|$out)" \
   "$(is "$([ "$rc" -ne 0 ] && echo failed)|$out" 'failed|')"
 check "its last call is the failed write (calls: ${calls//$'\n'/; })" \
-  "$(is "${calls##*$'\n'}" "notices 0 darwin arm64 $nd/legion-darwin-arm64")"
+  "$(is "${calls##*$'\n'}" "notices 0 darwin arm64 $nd/legion-darwin-arm64 $legion_packages")"
 check "linux/amd64's notices are written, darwin/arm64's are not" \
   "$(is "$([ -f "$nd/legion-linux-amd64" ] && echo written)|$([ -e "$nd/legion-darwin-arm64" ] && echo written)" 'written|')"
 

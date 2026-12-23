@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
+	"github.com/sjawhar/legion/daemon/internal/cli"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
@@ -358,7 +359,7 @@ func newHarnessRunCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "run",
 		Short: "run the gateway, a driver and an executor in this process and serve ACP on --stdio or --listen",
-		Args:  noArguments,
+		Args:  cli.NoArguments,
 	}
 	var hf harnessFlags
 	var df driverFlags
@@ -368,7 +369,7 @@ func newHarnessRunCommand(stdout, stderr io.Writer) *cobra.Command {
 	df.register(cmd)
 	ef.register(cmd)
 	registerHarnessConfig(cmd, &df.models, &hf)
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
+	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
 		if err := runHarness(ctx, hf, df, ef, cmd.InOrStdin(), stdout, logger); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(stderr, "legion harness run: %v\n", err)
@@ -525,7 +526,7 @@ func newHarnessDriverCommand(_, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "driver",
 		Short: "drive the harness's sessions, with the gateway and the executors in other processes",
-		Args:  noArguments,
+		Args:  cli.NoArguments,
 	}
 	var dsnFile, toolUser string
 	var df driverFlags
@@ -533,7 +534,7 @@ func newHarnessDriverCommand(_, stderr io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&toolUser, "tool-user", "", "validate the configured non-root Unix tool user at startup; in split mode the executor runs workspace tools")
 	df.register(cmd)
 	registerHarnessConfig(cmd, &df.models, nil)
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
+	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
 		if err := runHarnessDriver(ctx, dsnFile, df, toolUser, logger); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(stderr, "legion harness driver: %v\n", err)
@@ -583,7 +584,7 @@ func newHarnessExecutorCommand(_, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "executor",
 		Short: "run the tools of the harness's sessions beside a workspace, for drivers in other processes",
-		Args:  noArguments,
+		Args:  cli.NoArguments,
 	}
 	var dsnFile, id, listen, tokenFile, url string
 	var ef executorFlags
@@ -594,7 +595,7 @@ func newHarnessExecutorCommand(_, stderr io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&url, "executor-url", "", "the URL drivers reach this executor at; http://<the address it listens on> when empty")
 	ef.register(cmd)
 	registerHarnessConfig(cmd, nil, nil)
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
+	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
 		if err := runHarnessExecutor(ctx, dsnFile, id, listen, tokenFile, url, ef, logger); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(stderr, "legion harness executor: %v\n", err)
@@ -699,12 +700,12 @@ func newHarnessMigrateCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "migrate",
 		Short: "bring the harness log's schema forward, with a login that owns it",
-		Args:  noArguments,
+		Args:  cli.NoArguments,
 	}
 	var dsnFile string
 	cmd.Flags().StringVar(&dsnFile, "postgres-dsn-file", "", "the file holding the DSN of the harness's own Postgres database, as a login that owns its schema")
 	registerHarnessConfig(cmd, nil, nil)
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
+	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
 		if dsnFile == "" {
 			fmt.Fprintln(stderr, "legion harness migrate: --postgres-dsn-file names no file")
 			return 1

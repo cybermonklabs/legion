@@ -132,14 +132,14 @@ func legionBuildInputs(t *testing.T, root string, targets []string) (packages, m
 	gocmd := filepath.Join(runtime.GOROOT(), "bin", "go")
 	if _, err := os.Stat(gocmd); err != nil {
 		if gocmd, err = exec.LookPath("go"); err != nil {
-			t.Fatalf("no go command to list legion's packages with: %v", err)
+			t.Fatalf("no go command to list the Legion release binaries' packages with: %v", err)
 		}
 	}
 	repo := realPath(t, root)
 	fromRoot := func(file string) string {
 		rel, err := filepath.Rel(repo, realPath(t, file))
 		if err != nil || !filepath.IsLocal(rel) {
-			t.Fatalf("%s, a module file legion's build reads, is outside the repository %s", file, repo)
+			t.Fatalf("%s, a module file the Legion release binaries' build reads, is outside the repository %s", file, repo)
 		}
 		return filepath.ToSlash(rel)
 	}
@@ -167,10 +167,10 @@ func legionBuildInputs(t *testing.T, root string, targets []string) (packages, m
 			}
 		}
 		if found == 0 {
-			t.Fatalf("go list -deps ./cmd/legion for %s names no envoy package, so this row would compare nothing", target)
+			t.Fatalf("go list -deps for Legion release binaries on %s names no Envoy package, so this row would compare nothing", target)
 		}
 		if len(gomods) == 0 {
-			t.Fatalf("go list -deps ./cmd/legion for %s names no first-party module, so this row would compare no go.mod", target)
+			t.Fatalf("go list -deps for Legion release binaries on %s names no first-party module, so this row would compare no go.mod", target)
 		}
 		for gomod := range gomods {
 			moduleFiles[gomod] = append(moduleFiles[gomod], target)

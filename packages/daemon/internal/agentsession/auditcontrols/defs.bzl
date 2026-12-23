@@ -46,7 +46,7 @@ _TESTS = {
     "gateway": struct(label = _HARNESS + "gateway:gateway_test", attrs = {"services": ["postgres"]}),
     "leancopy": struct(label = "//packages/daemon/internal/core/agentsession/leancopy:leancopy_test", attrs = {}),
     "legion_harness_config": struct(label = _LEGION_HARNESS + ":harness_cli_config_test", attrs = _HARNESS_CLI_ATTRS),
-    "legion_harness_runtime": struct(label = _LEGION_HARNESS + ":harness_cli_runtime_test", attrs = _HARNESS_CLI_ATTRS),
+    "legion_harness_runtime": struct(label = _LEGION_HARNESS + ":legion-harness_test", attrs = _HARNESS_CLI_ATTRS),
     "sessionlog": struct(label = _HARNESS + "sessionlog:sessionlog_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"]}),
     "sim": struct(label = _HARNESS + "sim:sim_test", attrs = {"tags": ["block-network", "x86_64"]}),
 }

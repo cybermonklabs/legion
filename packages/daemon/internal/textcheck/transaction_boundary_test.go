@@ -24,8 +24,8 @@ import (
 // The transaction boundary of the daemon: every transaction, every connection taken from a pool
 // and every statement on a pool or a connection goes through store.Transact or
 // store.TransactWith, whatever its SQL. The guard type-checks every package of the module that
-// the legion binary links and lists each call outside that boundary. It parses no SQL: a read
-// outside a write's transaction runs in a read-only TransactWith, where PostgreSQL itself refuses
+// the Legion and harness binaries link and lists each call outside that boundary. It parses no SQL:
+// a read outside a write's transaction runs in a read-only TransactWith, where PostgreSQL itself refuses
 // every write to a table or a sequence (store's TestAReadOnlyTransactionRefusesEveryWrite).
 
 const (
@@ -133,7 +133,7 @@ var excludedPackages = map[string]string{
 	"internal/ompsessions": "one connection, and no second one to read an outcome on",
 }
 
-// linkedPackages lists the module's packages linked by the daemon and harness binaries.
+// linkedPackages lists the module's packages linked by the Legion and harness binaries.
 // Run go in dir; if ctx ends, Wait gives a child holding go's output one second to close the pipe.
 func linkedPackages(ctx context.Context, dir string) ([]string, error) {
 	list := exec.CommandContext(ctx, "go", "list", "-deps", "-f", "{{.ImportPath}}", "./cmd/legion", "./cmd/legion-harness")
@@ -166,10 +166,9 @@ func boundaryLines(t *testing.T, dir string) ([]string, error) {
 	if len(expected) == 0 {
 		return nil, errors.New("UNKNOWN: go list named no package of the module")
 	}
-	// loadSpan bounds the load: it type-checks the whole of ./cmd/legion, past 300 s on 2 busy CPUs
-	// (the textcheck_go_list_test target in BUILD.bazel, which takes a long timeout for it), longer
-	// than testwait.DefaultSpan. Its context stops the load's go list; the type-check reads no
-	// context, so the wait for Load is bounded by the same span itself.
+	// Loading the packages linked by Legion and the harness can take more than 300 s on 2 busy CPUs,
+	// longer than testwait.DefaultSpan. The context stops the load's go list, but not the type-check,
+	// so the wait for Load uses the same span.
 	loadSpan := testwait.Span(15 * time.Minute)
 	cfg := &packages.Config{
 		Context: testwait.Context(t, loadSpan),
@@ -177,7 +176,7 @@ func boundaryLines(t *testing.T, dir string) ([]string, error) {
 		Dir:     dir,
 	}
 	var loaded []*packages.Package
-	testwait.Returns(t, "go/packages to load and type-check the daemon's linked packages", func() {
+	testwait.Returns(t, "go/packages to load and type-check the packages linked by Legion and the harness", func() {
 		loaded, err = packages.Load(cfg, expected...)
 	}, loadSpan)
 	errored := 0

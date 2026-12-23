@@ -20,8 +20,17 @@ func harnessInvocation(args []string) bool {
 	if args[0] == "harness" {
 		return true
 	}
-	return len(args) > 1 && args[1] == "harness" &&
-		(args[0] == "help" || args[0] == "__complete" || args[0] == "__completeNoDesc")
+	if len(args) < 2 {
+		return false
+	}
+	switch args[0] {
+	case "help":
+		return args[1] == "harness"
+	case cobra.ShellCompRequestCmd, cobra.ShellCompNoDescRequestCmd:
+		return args[1] == "harness" || args[1] == "help" && len(args) > 2 && args[2] == "harness"
+	default:
+		return false
+	}
 }
 
 func newHarnessProxy() *cobra.Command {
