@@ -147,6 +147,19 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
     | .timeout id => s.fleet.sent id = some ()
     | .base (.engine (.enqueue key)) => NativeTiming.parentEnvelope s.fleet t key limits
     | .finishRelease episode => s.native.releaseEnds episode = some ()
+    | .base (.engine (.engine (.authorAsk id attempt))) =>
+      ∃ ask, t.fleet.engine.world.agents.personAskIntents id = some ask ∧
+        s.fleet.current ask.key ∧ s.fleet.fleet.hasAdmittedSlot ask.key ∧
+        s.fleet.fleet.engine.world.currentArchitect ask.key attempt
+    | .base (.engine (.engine (.declarePersonWait issue id attempt))) =>
+      ∃ ask, s.fleet.fleet.engine.world.dispatch.personAsks id = some ask ∧ ask.key.issue = issue ∧
+        s.fleet.current ask.key ∧ s.fleet.fleet.hasAdmittedSlot ask.key ∧
+        s.fleet.fleet.engine.world.currentArchitect ask.key attempt
+    | .base (.engine (.engine (.acceptPersonWait issue))) =>
+      ∃ id ask, s.fleet.fleet.engine.world.agents.personWaitIntents issue = some id ∧
+        s.fleet.fleet.engine.world.dispatch.personAsks id = some ask ∧ ask.key.issue = issue ∧
+        t.fleet.engine.world.daemon.personWaits issue = some id ∧
+        s.fleet.current ask.key ∧ s.fleet.fleet.hasAdmittedSlot ask.key
     | .base (.engine (.engine (.answerAsk _))) | .parentDelivered .. => False
     | .base (.admission (.eligibility _)) => False
     | .base (.engine (.engine (.basisRecorded issue))) =>

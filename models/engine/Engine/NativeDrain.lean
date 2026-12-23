@@ -82,7 +82,7 @@ private def authors (f t : TimedFleet.State) (e : TimedFleet.Event)
   | .base (.terminal (.submit rid)), .request =>
       decide (rid = id ∧ f.fleet.finalRequests id = none) &&
         ((t.fleet.finalRequests id).any fun r => decide (r.key.issue = i))
-  | .base (.engine (.engine (.authorAsk rid))), .request =>
+  | .base (.engine (.engine (.authorAsk rid _))), .request =>
       decide (rid = id ∧ b.agents.personAskIntents id = none) &&
         ((c.agents.personAskIntents id).any fun r => decide (r.key.issue = i))
   | .base (.engine (.engine (.waitDeclared wi))), .wait dl =>

@@ -682,12 +682,14 @@ private def answered : State := withWorld alone { alone.fleet.engine.world with
     obligations := put (fun _ => none) 7 (some ⟨root, 0, 1⟩) } }
 
 private theorem reachedDeclared : Reachable declared := by
-  have author : Step running .agent (.base (.engine (.engine (.authorAsk 3)))) askedIntent :=
-    liftWorld (.authorAsk _ 3 0 humanAsk active rfl rfl rfl rfl) rfl trivial trivial trivial trivial
+  have author : Step running .agent (.base (.engine (.engine (.authorAsk 3 8)))) askedIntent :=
+    liftWorld (.authorAsk _ 3 0 8 humanAsk active rfl rfl rfl rfl ⟨rfl, rfl⟩ (by decide))
+      rfl trivial trivial trivial trivial
   have commit : Step askedIntent .dispatch (.base (.engine (.engine (.commitAsk 3)))) asked :=
     liftWorld (.commitAsk _ 3 humanAsk active rfl rfl rfl rfl) rfl trivial trivial trivial trivial
-  have declare : Step asked .agent (.base (.engine (.engine (.declarePersonWait 0)))) declared :=
-    liftWorld (.declarePersonWait _ 3 0 humanAsk active rfl rfl rfl rfl) rfl trivial trivial trivial trivial
+  have declare : Step asked .agent (.base (.engine (.engine (.declarePersonWait 0 3 8)))) declared :=
+    liftWorld (.declarePersonWait _ 3 0 8 humanAsk active rfl rfl rfl rfl ⟨rfl, rfl⟩ (by decide))
+      rfl trivial trivial trivial trivial
   exact .next (.next (.next reachedRunning author) commit) declare
 
 private theorem waitStep : Step declared .daemon (.base (.engine (.engine (.acceptPersonWait 0)))) waits :=

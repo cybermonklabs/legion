@@ -264,8 +264,9 @@ inductive Event where
   | attemptEnded (attempt : SessionId) | replacementFailed (key : EscalationKey)
   | sampleDeadlock (capacity : Nat) | reboot
   | nudgeArchitect (obligation : Nat)
-  | authorAsk (id : Nat) | commitAsk (id : Nat) | answerAsk (id : Nat)
-  | declarePersonWait (issue : IssueId) | acceptPersonWait (issue : IssueId) | wakePersonWait (issue : IssueId)
+  | authorAsk (id : Nat) (attempt : SessionId) | commitAsk (id : Nat) | answerAsk (id : Nat)
+  | declarePersonWait (issue : IssueId) (id : Nat) (attempt : SessionId)
+  | acceptPersonWait (issue : IssueId) | wakePersonWait (issue : IssueId)
   deriving DecidableEq, Repr
 
 -- Every writer of the current design takes this transition. Historical
@@ -402,10 +403,11 @@ inductive Move : World → Part → Event → World → Prop where
       (live : s.daemon.attempts attemptId = some ⟨owed.key, .architect, .running⟩) :
       Move s .daemon (.nudgeArchitect id) { s with daemon := { s.daemon with
         nudged := put s.daemon.nudged id (some now) } }
-  | authorAsk (s : World) (id actor : Nat) (ask : PersonAsk) (x : Issue)
+  | authorAsk (s : World) (id actor : Nat) (attempt : SessionId) (ask : PersonAsk) (x : Issue)
       (found : s.dispatch.issues ask.key.issue = some x) (custody : actor = x.custody.architect)
-      (epoch : ask.key = x.key ask.key.issue) (fresh : s.agents.personAskIntents id = none) :
-      Move s .agent (.authorAsk id) { s with agents := { s.agents with
+      (epoch : ask.key = x.key ask.key.issue) (fresh : s.agents.personAskIntents id = none)
+      (current : s.currentArchitect ask.key attempt) (held : ask.key.issue ∈ s.daemon.slots) :
+      Move s .agent (.authorAsk id attempt) { s with agents := { s.agents with
         personAskIntents := put s.agents.personAskIntents id (some ask) } }
   | commitAsk (s : World) (id : Nat) (ask : PersonAsk) (x : Issue)
       (authored : s.agents.personAskIntents id = some ask)
@@ -419,11 +421,12 @@ inductive Move : World → Part → Event → World → Prop where
       Move s .dispatch (.answerAsk id) { s with dispatch := { s.dispatch with
         personAnswers := put s.dispatch.personAnswers id (some ())
         obligations := put s.dispatch.obligations obligation (some ⟨ask.key, now, deadline⟩) } }
-  | declarePersonWait (s : World) (id actor : Nat) (ask : PersonAsk) (x : Issue)
+  | declarePersonWait (s : World) (id actor : Nat) (attempt : SessionId) (ask : PersonAsk) (x : Issue)
       (openAsk : s.dispatch.personAsks id = some ask)
       (found : s.dispatch.issues ask.key.issue = some x) (custody : actor = x.custody.architect)
-      (epoch : ask.key = x.key ask.key.issue) :
-      Move s .agent (.declarePersonWait ask.key.issue) { s with agents := { s.agents with
+      (epoch : ask.key = x.key ask.key.issue)
+      (current : s.currentArchitect ask.key attempt) (held : ask.key.issue ∈ s.daemon.slots) :
+      Move s .agent (.declarePersonWait ask.key.issue id attempt) { s with agents := { s.agents with
         personWaitIntents := put s.agents.personWaitIntents ask.key.issue (some id) } }
   | acceptPersonWait (s : World) (i : IssueId) (id : Nat)
       (sent : s.agents.personWaitIntents i = some id) (unrecorded : s.daemon.personWaits i = none) :

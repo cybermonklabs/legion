@@ -109,7 +109,9 @@ theorem parentRequestWithoutDispatchFairness :
 private def ask : PersonAsk := ⟨rootKey, 8, .workDecision 11⟩
 private def asking : World := {
   dispatch := { root.dispatch with personAsks := put root.dispatch.personAsks 3 (some ask) }
-  daemon := root.daemon }
+  daemon := { root.daemon with
+    attempts := put root.daemon.attempts 0 (some ⟨rootKey, .architect, .running⟩)
+    architectAuthority := put root.daemon.architectAuthority rootKey (some 0) } }
 private def declared : World := { asking with agents := { asking.agents with
   personWaitIntents := put asking.agents.personWaitIntents 0 (some 3) } }
 private def waiting : World := { declared with daemon := { declared.daemon with
@@ -121,14 +123,14 @@ private def woken : World := { answered with daemon := { answered.daemon with
   personWaits := put answered.daemon.personWaits 0 none } }
 
 theorem personWaitAndWakeControl :
-    Move asking .agent (.declarePersonWait 0) declared ∧
+    Move asking .agent (.declarePersonWait 0 3 0) declared ∧
     Move declared .daemon (.acceptPersonWait 0) waiting ∧
     waiting.openPersonWait rootKey ∧ waiting.daemon.slots = [0] ∧
     (∀ t, ¬ Step { world := waiting } .daemon (.retryArchitect rootKey 1) t) ∧
     Move waiting .dispatch (.answerAsk 3) answered ∧
     Move answered .daemon (.wakePersonWait 0) woken ∧ woken.daemon.personWaits 0 = none := by
   have person : waiting.openPersonWait rootKey := ⟨3, ask, rfl, rfl, rfl, rfl⟩
-  refine ⟨.declarePersonWait asking 3 0 ask baseIssue rfl rfl rfl rfl,
+  refine ⟨.declarePersonWait asking 3 0 0 ask baseIssue rfl rfl rfl rfl ⟨rfl, rfl⟩ (by decide),
     .acceptPersonWait declared 0 3 rfl rfl, person, rfl,
     fun _ => r9B_noReplacementDuringPersonWait person,
     .answerAsk waiting 3 11 5 10 ask rfl rfl rfl, .wakePersonWait answered 0 3 rfl rfl, rfl⟩
