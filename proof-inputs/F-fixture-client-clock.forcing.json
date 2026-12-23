@@ -1,0 +1,5 @@
+{
+  "internal/testnats/nats.go": "F-fixture-client-clock--nats.go.patch",
+  "internal/testnats/response_gate.go": "F-fixture-client-clock--response-gate-add.patch",
+  "internal/testnats/hold_dial.go": "F-fixture-client-clock--hold_dial.go.patch"
+}

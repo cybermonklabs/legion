@@ -1,0 +1,45 @@
+--- a/internal/kvwatch/complete.go
++++ b/internal/kvwatch/complete.go
+@@ -8,12 +8,33 @@
+ 
+ import (
+ 	"context"
++	"fmt"
+ 	"log/slog"
++	"os"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ )
++
++// forcingG3Once prints the G3-reread-unfollowed-register forcing's marker once, the first time the forcing
++// runs (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-reread-unfollowed-register") })
++}
++
++// forcingG3Follows is G3-reread-unfollowed-register: only the watcher's first read, generation 1, restores
++// following when it completes; a re-read leaves the copy not following.
++func forcingG3Follows(generation uint64) bool {
++	if generation > 1 {
++		forcingG3Fired()
++		return false
++	}
++	return true
++}
+ 
+ // tellScanEnded tells a cache that asks (ScanEnd) that generation's scan has ended at its nil,
+ // under applyMu as the other hooks are called, while generation is still current.
+ func (w *Watcher) tellScanEnded(generation uint64, read Read) {
+@@ -174,7 +195,7 @@
+ 		w.reading = false
+ 	}
+ 	if completes {
+-		w.following = true
++		w.following = forcingG3Follows(generation)
+ 		w.completedOnce = true
+ 		w.staleSince = time.Time{}
+ 		w.advanceApplied(read.Epoch, read.LastSeq)

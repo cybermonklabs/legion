@@ -1,0 +1,42 @@
+--- a/internal/session/known_open.go
++++ b/internal/session/known_open.go
+@@ -1,6 +1,9 @@
+ package session
+ 
+ import (
++	"os"
++	"sync"
++	"syscall"
+ 	"context"
+ 	"errors"
+ 	"fmt"
+@@ -39,6 +42,21 @@
+ 		return nil, err
+ 	}
+ 	s := newKnownSessions(conn, opts)
++	// C-4947-known-277: the open holds 5 s after newKnownSessions and before openKnownBucket sends
++	// the bucket's lookup. The hold is a system call, so it takes 5 s of the machine's real clock
++	// and none of a synctest bubble's clock, which moves only while every goroutine of the bubble
++	// is durably blocked: a slow machine, not a slow open.
++	forcingOnce.Do(func() {
++		fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-known-277")
++		hold := syscall.Timespec{Sec: 5}
++		for {
++			var left syscall.Timespec
++			if syscall.Nanosleep(&hold, &left) == nil {
++				break
++			}
++			hold = left
++		}
++	})
+ 	kv, err := s.openBucket(ctx, conn)
+ 	if err != nil {
+ 		s.logger().Warn("the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket",
+@@ -156,3 +174,7 @@
+ 	}
+ 	return kv, nil
+ }
++
++// forcingOnce runs the C-4947-known-277 forcing once, and prints its marker then (forced-run.sh).
++var forcingOnce sync.Once
++
