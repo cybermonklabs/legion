@@ -4,6 +4,19 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 bun_test(
+    name = "bun_test_daemon_go_job_patch",
+    size = "small",
+    srcs = ["daemon-go-job-patch.test.ts"],
+    bun_args = ["scripts/e2e/lib/daemon-go-job-patch.test.ts"],
+    data = [
+        "//packages/test-fixtures:srcs",
+        "//scripts:e2e/daemon-go-job.yaml",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_worker_tar",
     size = "small",
     srcs = ["worker-tar.test.ts"],

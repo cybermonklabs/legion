@@ -211,6 +211,11 @@ exports_files(
 )
 
 exports_files(
+    ["e2e/daemon-go-job.yaml"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
 )
