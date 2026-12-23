@@ -155,7 +155,7 @@ func keptReaderCount(row, param string) string {
 		return `coalesce(` + row + `.deltas[array_position(` + row + `.keys, ` + key + `)], 0)`
 	}
 	return row + `.count + ` +
-		part(`'a' || (`+graphstore.BoundAuthorKeySQL(param)+`)::text`) + ` +
+		part(`'a' || (`+graphstore.BoundAuthorKeySQL(param)+`)::text`) + " + " +
 		part(`'c' || (`+graphstore.BoundCredentialKeySQL(param)+`)::text`)
 }
 
