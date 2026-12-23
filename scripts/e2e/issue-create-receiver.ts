@@ -1,5 +1,3 @@
-// Credential and CLI half of issue_create_receiver_e2e_test.go. Credentials stay on stdin or
-// in private scratch. Stdout holds only structured evidence; no upstream diagnostic is printed.
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -39,7 +37,6 @@ const input = z
   .parse(await Bun.stdin.json());
 const cli = join(input.root, "packages/envoy-client/bin/dispatch.ts");
 const secretFile = join(input.private, "secrets.json");
-// A public project beside RCVR, which no credential of the proof names.
 const OTHER_PROJECT = "RCVO";
 const issueSchema = z.object({
   key: z.string(),
@@ -137,9 +134,6 @@ function personEnvironment(): Env {
     [DEVICE_LOGIN_FILE_VAR]: join(input.private, "person-login.json"),
   };
 }
-// The two pods of the project's one worker account: each pod's session, the token Kubernetes
-// projects for it for each audience, and the directory of its role's own key. Registration and
-// every trade of the pod read the same entry.
 type Pod = {
   label: string;
   session: string;
@@ -166,7 +160,6 @@ const replacementPod = {
   session: "receiver-controller-replacement",
   keyDirectory: "replacement-key",
 };
-// A pod's role trades the token Kubernetes projects for its pod, proved with the role's own key.
 function podEnvironment(pod: Pod): Env {
   return {
     ...environment(pod.session),
@@ -249,8 +242,6 @@ async function authenticated(
     body
   );
 }
-// A pod's scopes are the behavior under test, not a precondition of the rest: a pod check records
-// its result with prerequisite false and the run goes on to the pod's creates.
 async function introspect(
   client: BrokerTokenClient,
   label: string,
@@ -368,8 +359,6 @@ async function cliCreates() {
 
 async function seed() {
   stage = "real-cli-sign-in";
-  // The Go fixture obtained the browser cookie through OIDC. The CLI gets its own consented
-  // credential: person+p0 alone, never the browser's implicitly complete model scope set.
   const login = await runCLI(
     [
       "login",
@@ -425,9 +414,6 @@ async function seed() {
   await whoami("consented-person", person, ["person", "p0"]);
 
   stage = "real-personal-token-mint";
-  // Mint as the same person's real OIDC browser session: the token API requires approve,
-  // which a consented Dispatch CLI sign-in intentionally cannot hold.
-  // All pre-migration rows are actual API mints, including a credential holding no scope.
   for (const [name, scopes] of input.scopeCase
     ? []
     : ([
@@ -459,7 +445,6 @@ async function seed() {
     default_assignee: input.person,
   });
   need(project.response.status === 201, "real-api-create-public-project");
-  // A second public project: the controller's token may write there, but not create.
   const other = await browser("POST", "/api/v1/projects", {
     key: OTHER_PROJECT,
     name: "Receiver proof, another project",
@@ -504,8 +489,6 @@ async function seed() {
   await unrelatedPublicProjectRead();
 }
 
-// registerPod makes the pod's role key and registers the pod's session, bound to that key's
-// thumbprint, as the daemon registers each role it starts.
 async function registerPod(pod: Pod) {
   const directory = join(input.private, pod.keyDirectory);
   await mkdir(directory, { mode: 0o700 });
@@ -529,7 +512,6 @@ async function registerPod(pod: Pod) {
   );
 }
 
-// enforced is the status a row's own-project create must get with enforcement on.
 type Row = {
   name: string;
   client: BrokerTokenClient | string;
@@ -616,8 +598,6 @@ async function matrix() {
       }
     }
   }
-  // The controller's issue-create names RCVR alone: with enforcement on, it creates nowhere else,
-  // though its token may write in another public project.
   for (const path of createPaths) {
     await create(controllerRow, {
       project: OTHER_PROJECT,
@@ -720,9 +700,6 @@ async function scopeMatrix() {
   await unrelatedPublicProjectRead();
 }
 
-// create records one create as row. A 201 must add exactly that issue to the project; a 403 must
-// be ISSUE_CREATE_SCOPE_REQUIRED naming issue-create, with nothing written and, where refusal is
-// given, with those words in the reason.
 async function create(
   row: Row,
   options: {
@@ -784,7 +761,6 @@ async function create(
       names_scope: reason.includes("issue-create"),
     };
   }
-  // Always read after each operation, including unexpected success under a control.
   const [afterList, afterCounts] = await Promise.all([listIssues(project), counts()]);
   const created = afterList.filter(
     (issue) => !beforeList.some((before) => before.key === issue.key)

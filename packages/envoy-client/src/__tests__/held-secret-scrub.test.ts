@@ -8,11 +8,6 @@ import { messageFor } from "../errors";
 import { tradeFailureReason } from "../nats-credential";
 import { createEnvoyClient } from "../transport";
 
-// The backstop under every rule that names no peer's text: each line the clients print passes the
-// scrub of the secrets this process holds (`@legion/contracts/held-secrets`). A server at the wrong
-// URL, Dispatch's, the listener's or the broker's, can echo what it was sent inside a refusal the
-// client prints as guidance; the echo, whole or a run of 10 or more of its characters, prints as
-// `<withheld>` (#4140, the scrub).
 const secret = (prefix: string) => `${prefix}${randomBytes(24).toString("base64url")}`;
 const echoes = (held: string) =>
   [
@@ -53,9 +48,6 @@ describe("a server that echoes what it was sent", () => {
     async (part) => {
       const token = secret("env_");
       const shown = part === "whole" ? token : token.slice(4, 18);
-      // The listener's own refusal, its error JSON, whose text the message prints as the listener
-      // wrote it; a body that is not its error JSON is named through the excerpt, which redacts the
-      // bearer before the scrub sees it (transport.test.ts).
       const fetchImpl = (async () =>
         Response.json(
           { error: `no session holds ${shown}` },
@@ -76,9 +68,6 @@ describe("a server that echoes what it was sent", () => {
     }
   );
 
-  // An Envoy URL with user info and no credential: Bun's own fetch sends the user info as
-  // `Authorization: Basic <base64 of user:password>`, and a listener at the wrong URL echoes the
-  // header it got. The client holds the URL's user info, so the line prints neither.
   test("a listener echoing the Basic header Bun built from the URL's user info prints none of it", async () => {
     const pw = `pw-${randomBytes(12).toString("hex")}`;
     const listener = Bun.serve({
@@ -92,7 +81,6 @@ describe("a server that echoes what it was sent", () => {
     try {
       const client = createEnvoyClient({
         baseUrl: `http://operator:${pw}@127.0.0.1:${listener.port}`,
-        // The runtime's own fetch, which builds the Basic header from the URL.
         fetch: ((input: string | URL | Request, init?: RequestInit) =>
           fetch(input, init)) as unknown as Parameters<typeof createEnvoyClient>[0]["fetch"],
         retry: false,
