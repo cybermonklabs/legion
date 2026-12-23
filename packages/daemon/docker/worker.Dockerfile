@@ -80,7 +80,14 @@ COPY packages/test-fixtures/package.json packages/test-fixtures/package.json
 COPY packages/envoy/internal/dispatch/pmdoc/gen/package.json packages/envoy/internal/dispatch/pmdoc/gen/package.json
 COPY docs/site/package.json docs/site/package.json
 COPY scripts/package.json scripts/package.json
-RUN bun install --frozen-lockfile --ignore-scripts
+RUN start=$(date +%s); \
+    BUN_CONFIG_HTTP_IDLE_TIMEOUT=30 timeout --kill-after=5s 540s bun install --frozen-lockfile --ignore-scripts || { \
+      status=$?; \
+      if [ "$status" -eq 124 ] || { [ "$status" -eq 137 ] && [ $(($(date +%s) - start)) -ge 540 ]; }; then \
+        echo "worker image, root workspace install: bun install did not finish within its 540 s bound" >&2; \
+      fi; \
+      exit "$status"; \
+    }
 RUN --mount=type=bind,source=packages/daemon/docker/resolve-playwright-core.mjs,target=/tmp/resolve-playwright-core.mjs \
     set -eu; \
     core="$(bun /tmp/resolve-playwright-core.mjs /repo/packages/dispatch/package.json)"; \
@@ -89,11 +96,25 @@ RUN --mount=type=bind,source=packages/daemon/docker/resolve-playwright-core.mjs,
 WORKDIR /opt/omp-plugins
 COPY packages/daemon/docker/omp-plugins/package.json packages/daemon/docker/omp-plugins/bun.lock ./
 COPY packages/daemon/docker/omp-plugins/patches patches
-RUN bun install --frozen-lockfile --ignore-scripts
+RUN start=$(date +%s); \
+    BUN_CONFIG_HTTP_IDLE_TIMEOUT=30 timeout --kill-after=5s 120s bun install --frozen-lockfile --ignore-scripts || { \
+      status=$?; \
+      if [ "$status" -eq 124 ] || { [ "$status" -eq 137 ] && [ $(($(date +%s) - start)) -ge 120 ]; }; then \
+        echo "worker image, Oh My Pi plugins install: bun install did not finish within its 120 s bound" >&2; \
+      fi; \
+      exit "$status"; \
+    }
 WORKDIR /opt/codegraph-cli
 COPY packages/daemon/docker/codegraph/package.json packages/daemon/docker/codegraph/bun.lock ./
 RUN mkdir -p /out \
-    && bun install --frozen-lockfile --ignore-scripts \
+    && start=$(date +%s) \
+    && { BUN_CONFIG_HTTP_IDLE_TIMEOUT=30 timeout --kill-after=5s 480s bun install --frozen-lockfile --ignore-scripts || { \
+      status=$?; \
+      if [ "$status" -eq 124 ] || { [ "$status" -eq 137 ] && [ $(($(date +%s) - start)) -ge 480 ]; }; then \
+        echo "worker image, CodeGraph CLI install: bun install did not finish within its 480 s bound" >&2; \
+      fi; \
+      exit "$status"; \
+    }; } \
     && cp -a node_modules/@colbymchenry/codegraph-linux-x64 /out/codegraph \
     && /out/codegraph/bin/codegraph --version \
     && /out/codegraph/node --version > /out/codegraph-node-version

@@ -161,6 +161,7 @@ bun_test(
     tmpdir_left_empty = True,
     tools = [
         "nats_servers",
+        "tmux",
         "zsh",
     ],
 )
