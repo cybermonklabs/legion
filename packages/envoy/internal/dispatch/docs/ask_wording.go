@@ -4,9 +4,9 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The bound an ask's wording stands inside, in one place for the two doors into it: a document's
@@ -16,11 +16,9 @@ import (
 
 // validateWrittenAskBlocks is why the asks of tree may not be written, nil where they may: the
 // content rule for markdown written in whole over every ask in it, then each ask's wording
-// against the bound it shares. It is what a write of whole markdown is held to - an upload, a
-// repair, a rebuild of a caller's markdown - so every door into a document refuses the wording a
-// route refuses, and none of them can leave an ask nobody may answer. The wording is read
-// leniently (parseAskBlockLeniently): an ask with no question is the content rule's refusal and
-// the parse's, not this bound's.
+// against the shared question-and-options bound. The wording is read leniently
+// (parseAskBlockLeniently): an ask with no question is the content rule's refusal and the
+// parse's, not this bound's.
 func validateWrittenAskBlocks(tree *pmdoc.Node) error {
 	return validateAskBlocks(tree, pmdoc.AskWrittenContentError)
 }
@@ -58,19 +56,17 @@ func validateAskBlocks(tree *pmdoc.Node, content func(*pmdoc.Node) error) error 
 
 // AskWordingUnits is how much of its bound an ask's wording spends: its question and every
 // option's label and description, in UTF-16 units, each part's own text with nothing counted
-// between them. An ask written in a document and one opened through a route are measured the
-// same way, so neither can carry a wording the other would refuse.
+// between them. The routes and document ask blocks use it for the same combined bound.
 func AskWordingUnits(question string, options []model.AskOption) int {
-	units := itemblocks.Units16(question)
+	units := text.Units16(question)
 	for _, option := range options {
-		units += itemblocks.Units16(option.Label) + itemblocks.Units16(option.Description)
+		units += text.Units16(option.Label) + text.Units16(option.Description)
 	}
 	return units
 }
 
 // askWordingTooLong is why block's wording passes contracts.DispatchEventBodyMax, nil where it
-// stands inside it. An ask block opens an ask like any other, and its ask.answered event
-// carries the same wording, so a document writes none a route would refuse.
+// stands inside it. The answer event carries the block's wording too.
 func askWordingTooLong(block askBlock) error {
 	units := AskWordingUnits(block.question, block.options)
 	if units <= contracts.DispatchEventBodyMax {

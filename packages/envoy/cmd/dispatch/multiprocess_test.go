@@ -465,7 +465,7 @@ func (r *sessionRig) registerHolder(t *testing.T, role, holder string) {
 // claimRole writes holder's claim of role in the role-claim bucket, a hard claim that takes the
 // role from whoever held it.
 func (r *sessionRig) claimRole(role, holder string) error {
-	_, err := r.roles.SetRole(holder, holderMachineID, role, false)
+	_, _, err := r.roles.SetRole(holder, holderMachineID, role, false)
 	return err
 }
 
@@ -3927,7 +3927,9 @@ func requireOneBinderThroughout(t *testing.T, pair *dispatchPair, js natsgo.JetS
 // build takes (delivery.intakeHoldName), and so what holds every process but one off it; a name
 // of each process's own would hold nobody off. The Legion state intake's hold is of that shape
 // too, and one per durable like the delivery durables' two: it runs through the same held durable
-// (delivery.NewHeldDurable) in every process with NATS.
+// (delivery.NewHeldDurable) in every process with NATS. So is the CI intake's hold of dispatch-ci,
+// which every process with NATS tries for by that name (delivery.StartCIIntake). The names are in
+// the query's order.
 func requireOneHoldPerDurable(t *testing.T, pair *dispatchPair) {
 	t.Helper()
 	rows, err := pair.database.Pool.Query(context.Background(),
@@ -3939,8 +3941,8 @@ func requireOneHoldPerDurable(t *testing.T, pair *dispatchPair) {
 	if err != nil {
 		t.Fatalf("read the intakes' holds: %v", err)
 	}
-	want := make([]string, 0, len(deliveryDurables)+1)
-	for _, durable := range append(slices.Clone(deliveryDurables), bus.DispatchLegionStateDurable) {
+	want := make([]string, 0, len(deliveryDurables)+2)
+	for _, durable := range append(slices.Clone(deliveryDurables), bus.DispatchCIDurable, bus.DispatchLegionStateDurable) {
 		want = append(want, "delivery-intake-"+durable)
 	}
 	if !slices.Equal(held, want) {
@@ -4486,8 +4488,8 @@ const (
 // pretending: refs-forms-result is a timer loop whose passes, on a database owing nothing, are
 // a read of each of its four live queues and a count of each, and one pass of its bootstrap queue,
 // which it then stops reading, so whether the two processes' passes meet is luck;
-// issue-ask-repair's first leased pass is one IssueAskRepairInterval (10 min) in, the
-// boot's repair taking no lease; suggestion-outcomes is held only by the keyed writes'
+// issue-ask-repair takes the lease for a full first sweep at startup, with no held work on this
+// fixture to make the two startup sweeps overlap; suggestion-outcomes is held only by the keyed writes'
 // maintenance sweep now (api.RunMaintenanceSweep, the suggestion outcome sweep taking no lease),
 // which no longer touches write_suggestions, the table this row once held it by, and whose first
 // leased pass is one MaintenanceSweepInterval (1 min) in on a phase of each process's own
@@ -4611,7 +4613,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	requireLeasedOncePerPeriod(t, pair, "search-term-stats")
 	for _, unobserved := range []struct{ lease, why string }{
 		{"refs-forms-result", "a timer loop whose passes, on a database owing nothing, are one read of each of refs_forms_owed, refs_decisions_forms_owed, refs_store_forms_owed and refs_result_forms_owed and one count of each, with one such pass of the bootstrap queue refs_decisions_forms_seed_owed, which the duty then stops reading, so whether the two processes' passes meet is luck"},
-		{"issue-ask-repair", "its first leased pass is one IssueAskRepairInterval (10 min) after each process started"},
+		{"issue-ask-repair", "each process takes the lease for a full startup sweep, but this fixture holds no repair work to make the sweeps overlap"},
 		{"suggestion-outcomes", "only the keyed writes' maintenance sweep holds it, which no longer touches write_suggestions; api.TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners holds its lease"},
 		{"architecture-import", "its first pass is jittered over SyncInterval (5 min) and each process draws its own"},
 		{"delivery-reconcile", "its first pass is jittered over ReconcileInterval (5 min) and each process draws its own"},
@@ -5107,7 +5109,7 @@ func TestAKeyRotationKeepsPeopleSignedInAcrossTwoProcesses(t *testing.T) {
 
 	lapseConfirmation(t, pair.database)
 	refreshes := issuer.Refreshes()
-	requireWhoami(t, pair, pair.a, signedInOnB, "the cookie B minted, once the confirmation lapsed")
+	requireWhoamiOnceTheEntryEnds(t, pair, pair.a, signedInOnB, "the cookie B minted, once the confirmation lapsed", func() bool { return issuer.Refreshes() != refreshes })
 	if got := issuer.Refreshes(); got != refreshes+1 {
 		t.Fatalf("A answered a lapsed confirmation with %d refreshes at the issuer, want 1", got-refreshes)
 	}
@@ -5115,7 +5117,7 @@ func TestAKeyRotationKeepsPeopleSignedInAcrossTwoProcesses(t *testing.T) {
 
 	lapseConfirmation(t, pair.database)
 	refreshes = issuer.Refreshes()
-	requireWhoami(t, pair, pair.b, signedInOnB, "its own cookie, once the confirmation A renewed lapsed")
+	requireWhoamiOnceTheEntryEnds(t, pair, pair.b, signedInOnB, "its own cookie, once the confirmation A renewed lapsed", func() bool { return issuer.Refreshes() != refreshes })
 	if got := issuer.Refreshes(); got != refreshes+1 {
 		t.Fatalf("B answered a lapsed confirmation with %d refreshes at the issuer, want 1: it did not refresh with the token A sealed", got-refreshes)
 	}
@@ -5134,8 +5136,25 @@ func requireWhoami(t *testing.T, pair *dispatchPair, p *dispatchProcess, session
 	}
 }
 
+// requireWhoamiOnceTheEntryEnds is requireWhoami on p once refreshed holds: p keeps the answer a
+// cookie resolved to for up to identity.IdentityCacheTTL, so a confirmation lapseConfirmation dated
+// back reaches p's requests once the entry p's last request on session kept has ended
+// (whoamiOnceTheEntryEnds), and the refresh the first request after that asks the issuer for is
+// what refreshed watches for. Every answer until then is the kept one, 200 naming the person.
+func requireWhoamiOnceTheEntryEnds(t *testing.T, pair *dispatchPair, p *dispatchProcess, session *http.Cookie, what string, refreshed func() bool) {
+	t.Helper()
+	answer, status := whoamiOnceTheEntryEnds(t, p, session, pair.name(p)+" to read "+what, func(status int) bool {
+		return status != http.StatusOK || refreshed()
+	})
+	if status != http.StatusOK || !strings.Contains(answer, cookiePerson) {
+		t.Fatalf("%s answered whoami on %s with %d %s, want 200 naming %s:\n%s",
+			pair.name(p), what, status, answer, cookiePerson, p.Output.String())
+	}
+}
+
 // lapseConfirmation dates cookiePerson's last confirmation two hours back, past the hour a
-// confirmation stands, so the next request either process answers for them refreshes it.
+// confirmation stands, so the first request either process answers for them once its own kept
+// answer has ended refreshes it (requireWhoamiOnceTheEntryEnds).
 func lapseConfirmation(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(),
@@ -5287,7 +5306,7 @@ func TestAStagedKeyRotationAcrossThreeAppliesKeepsPeopleSignedIn(t *testing.T) {
 	// readable. Nothing in the roll itself rewrites a seal, which is why this is worth showing.
 	lapseConfirmation(t, pair.database)
 	refreshes := issuer.Refreshes()
-	requireWhoami(t, pair, pair.a, underK0, "the cookie minted at [0], once the confirmation lapsed")
+	requireWhoamiOnceTheEntryEnds(t, pair, pair.a, underK0, "the cookie minted at [0], once the confirmation lapsed", func() bool { return issuer.Refreshes() != refreshes })
 	if got := issuer.Refreshes(); got != refreshes+1 {
 		t.Fatalf("A answered a lapsed confirmation with %d refreshes at the issuer, want 1", got-refreshes)
 	}
@@ -5336,17 +5355,17 @@ const (
 	fleetBuildC2 = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
 )
 
-// fleetQuiet is how long a step that must announce nothing is watched: two passes of the
-// announcer (startup.Interval, five seconds) and a second more, so every live process has passed
-// at least once since the step and a pass that would announce has had its chance to.
-const fleetQuiet = 2*5*time.Second + time.Second
-
 // server.started goes out once each time every live process comes to serve one build, never per
 // process start: two processes stamped C1 put one envelope on the stream; B restarted on C1 puts
 // none; B replaced by a C2 binary while A still runs C1 is a roll halfway through and puts none;
 // A replaced by C2 completes it and puts one for C2. Each process's /healthz fleet_commit follows
-// the announcements, whichever build that process itself runs. Each announcement row the two
-// builds' own main wrote lists refs.TupleKinds, the relation kinds graph_edges' tuple arm renders.
+// the announcements, whichever build that process itself runs. Each announcement row stores the
+// tuple kinds and the event kinds and fields that the server passes to its announcer.
+//
+// Each process announces at the change of the registry's members that makes the fleet agree, and
+// each step is read after the pass it caused that would have announced: the new process's first
+// pass, after its registration, which sets its fleet_commit from null (waitForFleetCommit). The
+// announcements are then read once every one is published (requireFleetAnnounced).
 func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -5384,24 +5403,20 @@ func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 	}
 
 	a, b := start(c1), start(c1)
-	waitForAnnouncements(t, announced, fleetBuildC1)
 	waitForFleetCommit(t, fleetBuildC1, a, b)
+	requireFleetAnnounced(t, pair.database, announced, fleetBuildC1)
 
 	b = replace(b, "B", c1)
-	time.Sleep(fleetQuiet)
-	requireAnnouncements(t, announced(), fleetBuildC1)
+	waitForFleetCommit(t, fleetBuildC1, a, b)
+	requireFleetAnnounced(t, pair.database, announced, fleetBuildC1)
 
 	b = replace(b, "B", c2)
-	time.Sleep(fleetQuiet)
-	requireAnnouncements(t, announced(), fleetBuildC1)
 	waitForFleetCommit(t, fleetBuildC1, a, b)
+	requireFleetAnnounced(t, pair.database, announced, fleetBuildC1)
 
 	a = replace(a, "A", c2)
-	waitForAnnouncements(t, announced, fleetBuildC1, fleetBuildC2)
-	requireAnnouncedBuildLists(t, pair.database, fleetBuildC1, fleetBuildC2)
 	waitForFleetCommit(t, fleetBuildC2, a, b)
-	time.Sleep(fleetQuiet)
-	requireAnnouncements(t, announced(), fleetBuildC1, fleetBuildC2)
+	requireFleetAnnounced(t, pair.database, announced, fleetBuildC1, fleetBuildC2)
 }
 
 // requireAnnouncedBuildLists reads server_build_announcements in seq order and requires one row
@@ -5457,14 +5472,22 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 	}
 }
 
-// waitForAnnouncements waits up to thirty seconds for the stream to hold as many server.started
-// envelopes as commits names, then requires them to be those (requireAnnouncements).
-func waitForAnnouncements(t *testing.T, announced func() []contracts.Envelope, commits ...string) {
+// requireFleetAnnounced waits until server_build_announcements holds no unpublished row, then
+// requires its rows to be one per commit of commits, each with the build's lists
+// (requireAnnouncedBuildLists), and the stream to hold their envelopes and no other
+// (requireAnnouncements). A process's fleet_commit names an announcement once its insert has
+// committed, before the pass publishes it, so the stream is read once every row is published.
+func requireFleetAnnounced(t *testing.T, database *store.Store, announced func() []contracts.Envelope, commits ...string) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for len(announced()) < len(commits) && time.Now().Before(deadline) {
-		time.Sleep(200 * time.Millisecond)
-	}
+	testwait.Until(t, "every row of server_build_announcements to be published", func() (int, bool) {
+		var unpublished int
+		if err := database.Pool.QueryRow(context.Background(),
+			`select count(*) from server_build_announcements where published_at is null`).Scan(&unpublished); err != nil {
+			t.Fatalf("count the unpublished announcements: %v", err)
+		}
+		return unpublished, unpublished == 0
+	})
+	requireAnnouncedBuildLists(t, database, commits...)
 	requireAnnouncements(t, announced(), commits...)
 }
 
@@ -5487,13 +5510,13 @@ func requireAnnouncements(t *testing.T, got []contracts.Envelope, commits ...str
 	}
 }
 
-// waitForFleetCommit waits up to fleetQuiet for every one of processes to report want as its
-// /healthz fleet_commit: each refreshes it on its announcer's pass.
+// waitForFleetCommit waits for every one of processes to report want as its /healthz
+// fleet_commit. A process sets it at its announcer's first pass, after its registration, and again
+// at each pass a change of the registry's members or an announcement's insert wakes.
 func waitForFleetCommit(t *testing.T, want string, processes ...*dispatchProcess) {
 	t.Helper()
-	deadline := time.Now().Add(fleetQuiet)
 	for _, process := range processes {
-		for {
+		testwait.Until(t, fmt.Sprintf("%s to answer fleet_commit %s", process.url("/healthz"), want), func() (string, bool) {
 			response, err := http.Get(process.url("/healthz"))
 			if err != nil {
 				t.Fatalf("GET /healthz: %v", err)
@@ -5506,14 +5529,12 @@ func waitForFleetCommit(t *testing.T, want string, processes ...*dispatchProcess
 			if err != nil {
 				t.Fatalf("decode /healthz: %v", err)
 			}
-			if health.FleetCommit != nil && *health.FleetCommit == want {
-				break
+			fleet := "null"
+			if health.FleetCommit != nil {
+				fleet = *health.FleetCommit
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("/healthz fleet_commit = %v, want %s", health.FleetCommit, want)
-			}
-			time.Sleep(200 * time.Millisecond)
-		}
+			return fleet, fleet == want
+		})
 	}
 }
 
