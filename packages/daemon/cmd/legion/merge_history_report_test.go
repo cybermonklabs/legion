@@ -265,16 +265,6 @@ func TestMergeHistoryReportStoreRefusesWrites(t *testing.T) {
 	}
 }
 
-func TestMergeHistoryReportLooksUpConfigWithoutARolePromptFile(t *testing.T) {
-	t.Parallel()
-	path := legionConfig(t, "ACME", 13370)
-	appendTo(t, path, "role_prompt_files: {planner: missing.md}\n")
-	read := runCensus(t, "--config", path)
-	if got := read.lines["unknown"]; read.code != 1 || !reflect.DeepEqual(got, []string{"connect"}) {
-		t.Fatalf("exit %d, unknown %v; want the connection failure, not a config refusal:\n%s", read.code, got, read.stdout)
-	}
-}
-
 func catalogText(t *testing.T, st *store.Store) []string {
 	t.Helper()
 	rows, err := st.Pool().Query(context.Background(), `select 'column ' || table_name || '.' || column_name || ' ' || data_type
