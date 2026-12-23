@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/modelreplay"
@@ -30,11 +31,21 @@ const (
 var traceModule = regexp.MustCompile(`(?m)^module (\w+Trace) \{`)
 
 func TestTheClientMachineFollowsTheDeliveryPromiseModel(t *testing.T) {
+	t.Parallel()
 	modules := traceModules(t)
 	quint := modelreplay.Quint(t)
+	var mu sync.Mutex
 	totalTraces, totalSteps, totalActions := 0, 0, 0
+	// The modules run in parallel, so the totals are whole only once each module's subtest ends.
+	t.Cleanup(func() {
+		t.Logf("model %s seed %s: %d trace modules, %d traces, %d steps, %d of them actions before the closing stutters",
+			model, seed, len(modules), totalTraces, totalSteps, totalActions)
+	})
 	for _, module := range modules {
 		t.Run(module, func(t *testing.T) {
+			// Nearly all of a module's time is its single-threaded Quint run, which writes its traces
+			// to a directory of its own and shares no state with another module's.
+			t.Parallel()
 			opts := modelreplay.RunOptions{Main: model, Module: module, Seed: seed, Traces: traces, Samples: samples, Steps: steps}
 			read := quint.Run(t, opts)
 			if len(read) != traces {
@@ -46,15 +57,15 @@ func TestTheClientMachineFollowsTheDeliveryPromiseModel(t *testing.T) {
 				n += len(trace.States) - 1
 				actions += actionSteps(trace)
 			}
+			mu.Lock()
 			totalTraces += len(read)
 			totalSteps += n
 			totalActions += actions
+			mu.Unlock()
 			t.Logf("model %s module %s seed %s: %d traces, %d steps, %d of them actions before the trace's closing stutters",
 				model, module, seed, len(read), n, actions)
 		})
 	}
-	t.Logf("model %s seed %s: %d trace modules, %d traces, %d steps, %d of them actions before the closing stutters",
-		model, seed, len(modules), totalTraces, totalSteps, totalActions)
 }
 
 // actionSteps counts the steps of trace that take an action of the system, not the stutter that
