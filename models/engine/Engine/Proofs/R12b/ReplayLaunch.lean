@@ -32,6 +32,7 @@ private theorem trackedNative {s : RuleRunner.State} {t : TimedFleet.State} {e :
     case base action =>
       cases action <;> try exact native.2
       case admission a => cases a <;> exact native.2
+      case work a => cases a <;> exact native.2
       case engine a =>
         cases a <;> try exact native.2
         case engine e => cases e <;> exact native.2
@@ -91,6 +92,7 @@ theorem originalFleetCanTrack {s t : RuleRunner.State} {p : Part} {e : TimedFlee
     | native real original => exact lift real (RuleRunner.State.keepsModeAtOfKeepsMode mode) original native drain
     | observed o => cases o <;> exact (nativeOnly trivial).elim
     | dropsOverdueChildDuty => contradiction
+  | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
 
 private def published (cursor : GapControls.Cursor) : GapControls.Cursor :=
   { cursor with published := cursor.published + 1 }
