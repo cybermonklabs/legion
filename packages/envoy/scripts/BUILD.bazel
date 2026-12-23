@@ -241,11 +241,13 @@ _FORCED_ORDER_LINKED = [
     "./consumernames",
     "./cmd/listener",
     "./internal/dispatch/legion",
+    "./cmd/dispatch",
 ]
 
 _FORCED_ORDER_LINKED_SOURCES = [
     ":forced_order_linked_go_srcs",
     "//:go_work",
+    "//packages/envoy/cmd/dispatch:all_files",
     "//packages/envoy/cmd/listener:all_files",
     "//packages/envoy/consumernames:all_files",
     "//packages/envoy/internal/bus:all_files",
@@ -385,6 +387,7 @@ go_srcs(
     name = "forced_order_linked_go_srcs",
     testonly = True,
     deps = [
+        "//packages/envoy/cmd/dispatch:dispatch_test",
         "//packages/envoy/cmd/listener:listener_test",
         "//packages/envoy/consumernames:consumernames_test",
         "//packages/envoy/internal/bus:bus_test",
