@@ -441,7 +441,9 @@ and a psql named `dispatch-e2e-pg-activity` samples `pg_stat_activity` there
 every 20 ms into `pg-activity-<i>.tsv` (its script is `pg-activity.sql`): each
 backend that is not idle and each server process that is not resting, with its
 wait event and, for a lock, the backends that block it, beside the sampler's
-own row, whose gaps are time the sampler got no CPU. The directory outlives the
+own row, whose gaps are time the sampler got no CPU. Every line of that file is
+a row: psql's own words, such as the "Cancel request sent" the run's stop can
+make it say, go to `pg-activity-<i>.log`. The directory outlives the
 run, red or green. A run that sets it without `DISPATCH_E2E_PG_BIN` is refused.
 `e2e/acceptance/inbox-open-press.sh` sets it to `$OUT/postgres` with
 `PG_DIAG=1`.
