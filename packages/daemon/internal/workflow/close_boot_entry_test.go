@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A boot must not substitute its own time for the migration's entry.
 func TestTheBootWritesNoEntryOfAClose(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")

@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 )
 
-// A refusal and a failure post the bot records again keep the time it first recorded them, which
-// GET /api/v2/merge-bot/journal answers as refused_at and failure_posted_at.
 func TestMergeBotJournalKeepsTheFirstTimeOfARepeatedRefusalAndFailure(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)
@@ -45,8 +43,6 @@ func TestMergeBotJournalKeepsTheFirstTimeOfARepeatedRefusalAndFailure(t *testing
 	}
 }
 
-// A refusal must name its kind: the bot refuses to record one of kind "", which the journal's
-// check admits only for a row no refusal stopped, and the row keeps no refusal.
 func TestMergeBotJournalRefusesToRecordARefusalWithNoKind(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)
@@ -63,10 +59,6 @@ func TestMergeBotJournalRefusesToRecordARefusalWithNoKind(t *testing.T) {
 	}
 }
 
-// A refusal that the release before refused_kind recorded, its words and no kind, takes its kind
-// when the bot records the same refusal again, and keeps the null refused_at that release left:
-// the bot did not see when that release refused it. A refusal of another kind, or with other
-// words, is refused and changes nothing.
 func TestMergeBotJournalTakesTheKindOfARefusalAnEarlierReleaseRecorded(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)

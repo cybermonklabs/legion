@@ -161,19 +161,6 @@ func ksStartedNoAgent(t *testing.T, pool *pgxpool.Pool, admission *Admission, ma
 	}
 }
 
-// The controller's tick starts a kept request's change on a child in verifying while the child's
-// tree is not live and its root does not linger; no agent starts on that tree while it is not
-// live, and the child's phase worker starts only on the child's slot. After the person takes the
-// label off the root that waits for its slot, the blockers close and free both slots; nothing up to
-// here queues a start on the root or the child. The tick's judge (workflow's judgeEachOnChecks,
-// startChangeIfDue and StartNextChange) opens generation 2 carrying the request and leaves the
-// child at admitted. The same tick's admission pass, and the pass of the next tick, give it no slot
-// and queue no start on the root or the child, although a slot is free, since a first phase is
-// offered only in a tree that runs (record.Waiting). The control reads the same things: the label
-// comes back, the tree is live, the root's promotion queues a start on the root, and by the next
-// tick the child holds a slot, has started its first phase (the tree's design gate stands
-// approved), and the outbox holds the start of that phase's worker, waiting for the slot
-// (record.SuperviseRequest.NeedsSlot).
 func TestAKeptChildChangeTheTickStartsInATreeThatIsNotLiveRunsNoAgentOutsideASlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

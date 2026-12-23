@@ -13,13 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A parent on the line of the retro beside the merge has its own #42 open from its branch onto
-// staging, a branch of no issue. It passes its review while a Dispatch child is open, so it is held
-// from merging, and #42 merges onto staging: the issue's merge, since staging is no other issue's
-// branch (OtherIssueBase, stackedMergePath). #43 then opens from the same branch. A pull request of
-// the branch that opens after the merge replaces no row (D1), so the merge of #42 stays the issue's
-// merge, whatever base #43 targets: once Dispatch shows the child done, the release takes it with
-// no merger started.
 func TestAPullRequestOpenedOntoAnotherBaseAfterAHeldParentsMergeLeavesItsMergeStanding(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

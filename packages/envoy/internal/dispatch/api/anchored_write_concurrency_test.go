@@ -27,11 +27,6 @@ func withDeadline(t *testing.T, handler http.Handler) http.Handler {
 	})
 }
 
-// Anchoring a comment or an ask stamps a mark in the live document while the handler's
-// transaction is open. That transaction holds one pooled connection, and the document work must
-// take none from the same pool: as soon as concurrent anchored writes fill it, a handler that
-// needs a second connection waits for one its own peers can only release by finishing, and the
-// server never recovers. Real callers reach this whenever enough agents comment on one issue.
 func TestConcurrentAnchoredWritesDoNotWedgeTheirPool(t *testing.T) {
 	t.Parallel()
 	const maxConns = 4
@@ -97,12 +92,6 @@ func (g *gatedMarkQuote) MarkQuote(
 	return g.API.MarkQuote(ctx, artifactID, mark, quote, occurrence)
 }
 
-// The other holders that wait are the document settlements: each opens its own transaction and
-// locks the same issue row an anchored write locks first (lockArtifactOwner), before it knows
-// whether it has work. Two of them, one anchored write holding the row, and one more write
-// queued behind it fill a four-connection pool - small on purpose, because the cycle this
-// pins closes at any size and four reaches it with four callers - so the write in the middle
-// must finish without asking that pool for anything else.
 func TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool(t *testing.T) {
 	t.Parallel()
 	const maxConns = 4

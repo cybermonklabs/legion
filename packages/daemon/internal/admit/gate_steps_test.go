@@ -19,17 +19,6 @@ import (
 
 const criteriaDoc = "artifact-criteria"
 
-// A step the deployment gates that nobody has registered holds the tree's work and asks nobody:
-// the root keeps its slot, it does not enter awaiting_person, and no phase starts, because the
-// record knows no document of that step to hand to a person. The same root with that step
-// registered and still closed enters awaiting_person, which is what tells the two apart. Neither
-// tells the controller anything (#4065). It keeps its row through either, since a started
-// issue holds one of the cap's slots while it stands in a phase that keeps one (record.KeepsSlot),
-// as admitted and awaiting_person do, and this root stands in admitted with a gate that has never
-// opened, or in awaiting_person, throughout: those are two of the three roots that keep their row
-// even while they wait on another issue (blockers.waitsOf), and the third, a queued root carrying
-// the row it held in another tree, is not driven here. It starts once the step is registered and
-// approved.
 func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 	t.Parallel()
 	steps := []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}
@@ -82,9 +71,6 @@ func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 	})
 }
 
-// A hand-over carries a copy of every step of its old root's gate, each keeping its own step, so
-// a tree gated on several steps arrives approved on each of them as the old root was, and the new
-// root's phases run on from where the old tree left them.
 func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -145,10 +131,6 @@ func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 	}
 }
 
-// A step nobody has registered holds the tree's work and nothing more: the wait a registered
-// step after it raised still reaches the person, and the root keeps the row it holds through
-// that wait (record.KeepsSlot). Reading the unregistered step as the step the person has would
-// leave this root with no wait left to answer while a person holds its approval request.
 func TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -167,10 +149,6 @@ func TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
 }
 
-// The approval a re-admission keeps for the next architect's start carries the step it is of, so
-// the start names the document the person reviewed. Under the criteria step and the spec, with
-// the Verification document approved below its latest version, that architect is sent to the
-// Verification document at the Verification document's versions, not to the spec.
 func TestGatedStepsKeepTheStaleApprovalOfItsOwnDocument(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -197,18 +175,6 @@ func TestGatedStepsKeepTheStaleApprovalOfItsOwnDocument(t *testing.T) {
 	assertStartApproval(t, architectStartRows(t, pool), record.DesignStepCriteria, 2, 3)
 }
 
-// The deployment's step list is read at the boot, before the catch-up applies what Dispatch
-// recorded while the daemon was down, so the pass that advances the trees a dropped step
-// released decides no tree whose root a hold holds. Such a root's gated document stands at the
-// version the record still shows, which the architect has revised since: started there, the tree
-// would run on a version nobody approved, and nothing moves a running phase back. Held, it waits
-// for the pass after its catch-up's release, which reads what the catch-up applied and leaves it
-// where it stands. With nothing held — the same boot, the same record — that pass is what starts
-// the root, which is what it is for.
-//
-// The step a shorter list drops here is spec, the one step a list can drop and read no row of: a
-// list that names spec and not criteria still gates a tree on the criteria row its root
-// registered (record.TreeSteps), and no step joins a list that names criteria.
 func TestABootOnAShorterListHoldsARootItsCatchUpHasNotReached(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

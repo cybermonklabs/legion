@@ -31,10 +31,6 @@ func lastIssueEventPayload(t *testing.T, database *store.Store, key string) map[
 	return payload
 }
 
-// An issue's repository: its own when set, else its nearest ancestor's, else the project's default,
-// else none; every list row, the detail and every issue event carry both the own field and the
-// resolved one. Its own is any `owner/name`, whether or not it is any project's default. Only a
-// value that is not `owner/name` is refused.
 func TestIssueRepoResolvesThroughParentsThenTheProjectDefault(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -123,8 +119,6 @@ func TestIssueRepoResolvesThroughParentsThenTheProjectDefault(t *testing.T) {
 	}
 }
 
-// A project with no default and an issue chain naming none resolves to none: null on list, detail and
-// events, never an error.
 func TestIssueRepoResolvesToNoneWithoutADefault(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -157,9 +151,6 @@ func createChain(t *testing.T, handler http.Handler, project, parent string, len
 	return keys
 }
 
-// An issue may sit at most parentDepthCap (32) links below its root. At that depth it still
-// resolves to the repository its root names, in its detail, every list row and its creation
-// event; an issue one link deeper is refused, 409 PARENT_INPUT.
 func TestIssueCreateRefusesAParentPastTheDepthCap(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -190,8 +181,6 @@ func TestIssueCreateRefusesAParentPastTheDepthCap(t *testing.T) {
 	}
 }
 
-// A reparent counts the moved issue's subtree: it is refused when the subtree's deepest issue
-// would sit more than 32 links below its new root, even though neither chain alone is that deep.
 func TestIssuePatchRefusesAReparentPastTheDepthCap(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -209,10 +198,6 @@ func TestIssuePatchRefusesAReparentPastTheDepthCap(t *testing.T) {
 	}
 }
 
-// A parent already past the cap is past the walk's bound too, so the refusal says "more than 32
-// links" rather than the bound's number. An earlier release's API could build such a chain;
-// migration 0113 refuses to apply while one exists, so after it only a direct database write, or an
-// earlier release left serving against the rollout rule, makes one. This test writes one directly.
 func TestIssueParentRefusalPastTheCapSaysMoreThan32Links(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -239,11 +224,6 @@ func TestIssueParentRefusalPastTheCapSaysMoreThan32Links(t *testing.T) {
 	}
 }
 
-// The repository walk stops at the depth cap, so a list costs at most parentDepthCap+1 steps per
-// issue however deep a chain is. A chain past the cap fails its issues' reads by name, never giving
-// the project's default, and fails them fast. An earlier release's API could build one; migration
-// 0113 refuses to apply while one exists, so after it only a direct database write, or an earlier
-// release left serving against the rollout rule, makes one. This test writes one directly.
 func TestIssueRepoWalkStopsAtTheDepthCap(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -316,8 +296,6 @@ func TestIssueRepoWalkStopsAtTheDepthCap(t *testing.T) {
 	t.Logf("listed DEEP (refused) in %s", time.Since(started))
 }
 
-// A parent chain that loops (which no API write can make) has no answer: the read fails loudly
-// rather than giving the project's default.
 func TestIssueRepoRefusesToResolveALoopedParentChain(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -335,7 +313,6 @@ func TestIssueRepoRefusesToResolveALoopedParentChain(t *testing.T) {
 	}
 }
 
-// The claim and its release are issue events too, and carry the repository as the others do.
 func TestIssueRepoRidesTheClaimEvents(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -353,7 +330,6 @@ func TestIssueRepoRidesTheClaimEvents(t *testing.T) {
 	}
 }
 
-// A closed issue takes no repository write, as it takes no other field but its rank and components.
 func TestIssueRepoIsRefusedOnAClosedIssue(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

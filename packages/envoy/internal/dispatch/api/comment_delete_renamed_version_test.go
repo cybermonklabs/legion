@@ -7,14 +7,6 @@ import (
 	"testing"
 )
 
-// The architect's ruling of 2026-11-20 09:18Z on dispatch://INFRA-1523: the delete of a comment
-// whose accepted suggestion named a document version after the comment's body renames that
-// version (renameAcceptedVersion), and no event of the document says so, so a reader holding the
-// document's versions - the web app's cached issue read - kept the old name, the comment's words,
-// once its refetch failed. The delete's own comment.deleted names the version and the name it took
-// (renamed_version), as the events table stores it and as the event log reads it. That name quotes
-// the suggestion's quote and replacement, the document's own text since the accept, and none of
-// the comment's body.
 func TestTheDeleteOfAnAcceptedSuggestionNamesTheVersionItRenamed(t *testing.T) {
 	t.Parallel()
 	_, handler, database := browserDocumentService(t)

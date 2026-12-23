@@ -31,9 +31,6 @@ func (p completionPosition) attestationPlace() record.TaskPlace {
 	return p.at
 }
 
-// AttestationCaller is the caller kind (githubrate.WithCaller) of an attesting completion's reads
-// of its inputs' ancestry (readAttestation), which the daemon's rate reading counts its calls on
-// each installation by.
 const AttestationCaller = "attestation"
 
 func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, req HandoffCompleteRequest, role claim.Role) (*intake.AttestationRead, bool) {

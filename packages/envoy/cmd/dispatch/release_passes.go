@@ -58,7 +58,7 @@ const (
 // releasePasses lists the passes a release must complete before it serves: `envoy-dispatch
 // migrate` runs each in this order, and a step-off boot runs each before it listens.
 // readiness.Check keeps one done read per readiness.Pass* name for `migrate wait` and /readyz.
-// TestMigrateWaitTimesOutNamingEveryMissingPrerequisite cross-checks the two lists.
+// TestMigrateWaitNamesEveryMissingPrerequisite cross-checks the two lists.
 // Other boot passes and background work do not gate release readiness.
 var releasePasses = [...]releasePass{
 	// document_search (migration 20261101182447) holds each document's latest search vector,

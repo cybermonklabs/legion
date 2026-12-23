@@ -1686,3 +1686,52 @@ func startSink(t *testing.T) (addr string, accepted chan *net.TCPConn) {
 	}()
 	return listener.Addr().String(), accepted
 }
+
+func TestLegionFullSuiteInstallationTokenPostsOnlyItsStatusContext(t *testing.T) {
+	rules := testRules()
+	rules.Kinds[0].Allow = []proxyrules.Allow{
+		{Method: http.MethodGet, PathPrefix: "/repos/cybermonklabs/legion/commits/"},
+		{Method: http.MethodPost, PathPrefix: "/repos/cybermonklabs/legion/statuses/", Operation: "legion-full-suite-status"},
+	}
+	r := newRuledRig(t, rules, Options{GitHubAPIHost: boundHost})
+	r.grants.setValues(testGrantID, map[string]requests.AirlockSecret{
+		workerName: {Type: "github-app", GitHubValue: "token", Slots: map[string]string{requests.SlotValue: workerValue}},
+	})
+	c := r.client(workerPlaceholder)
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	const statusPath = "/repos/cybermonklabs/legion/statuses/" + sha
+	const readPath = "/repos/cybermonklabs/legion/commits/" + sha + "/statuses?per_page=100"
+	call := func(method, path, body string) (*http.Response, string) {
+		return r.do(c, method, "https://"+boundHost+path, body, "Authorization", "Bearer "+workerPlaceholder, "Content-Type", "application/json")
+	}
+	if res, text := call(http.MethodGet, readPath, ""); res.StatusCode != http.StatusOK {
+		t.Fatalf("read prior statuses = %d %s", res.StatusCode, text)
+	}
+	const good = `{"state":"success","context":"legion/full-suite","target_url":"https://example.test/job","description":"passed"}`
+	if res, text := call(http.MethodPost, statusPath, good); res.StatusCode != http.StatusOK {
+		t.Fatalf("post full-suite status = %d %s", res.StatusCode, text)
+	}
+	before := len(r.service.Requests())
+	if before != 2 {
+		t.Fatalf("GitHub stand-in saw %d calls, want the read and the scoped status", before)
+	}
+	for _, tc := range []struct{ name, path, body string }{
+		{"other context", statusPath, `{"state":"success","context":"ci-ok"}`},
+		{"missing context", statusPath, `{"state":"success"}`},
+		{"duplicate context", statusPath, `{"state":"success","context":"ci-ok","context":"legion/full-suite"}`},
+		{"wrong case", statusPath, `{"state":"success","Context":"legion/full-suite"}`},
+		{"other repository", strings.Replace(statusPath, "/legion/", "/other/", 1), good},
+		{"other route", "/repos/cybermonklabs/legion/check-runs", good},
+		{"invalid commit", "/repos/cybermonklabs/legion/statuses/main", good},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, text := call(http.MethodPost, tc.path, tc.body)
+			if res.StatusCode != http.StatusForbidden {
+				t.Errorf("post = %d %s, want 403", res.StatusCode, text)
+			}
+			if got := len(r.service.Requests()); got != before {
+				t.Errorf("GitHub stand-in saw %d calls, want only the %d permitted ones", got, before)
+			}
+		})
+	}
+}

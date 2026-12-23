@@ -146,13 +146,6 @@ func (d reachDoor) reaches(state supervise.ClaimState) bool {
 }
 
 // If this test fails because it is brittle, delete it.
-// The refusal of a claim a suspension is held over names the asking door's own live states,
-// over every state the hold can find the claim in. The fresh session's are three and the
-// compaction's two, so one sentence shared by both doors is short by `registered` at one of
-// them, which is the fault this test exists to catch (refuseHeldSuspension). The states are
-// read off the rendered sentence by clause, so the check holds whatever the wording around
-// them is, and the code each state takes is asserted with them, since the sentence changed and
-// the code did not.
 func TestTheHeldSuspensionRefusalNamesEachDoorsOwnLiveStates(t *testing.T) {
 	t.Parallel()
 	all := claimStates(t)
@@ -202,13 +195,6 @@ func TestTheHeldSuspensionRefusalNamesEachDoorsOwnLiveStates(t *testing.T) {
 	}
 }
 
-// Three whole refusals, written out here rather than composed from the constants the route
-// splices into them. A composed expectation cannot see a constant that stopped being a noun
-// phrase: round 25 grew controllerKeeperName a trailing clause, every composed case still
-// matched, and the rendered sentence read "... suspension holds starts it again instead". The
-// state is ready for the two worker rows, which is the hold the clauses of this refusal have
-// to state without denying each other: the claim is ready now, held now, and reached by
-// neither door while the hold stands.
 func TestTheHeldSuspensionRefusalReadsWholeAtEachDoor(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

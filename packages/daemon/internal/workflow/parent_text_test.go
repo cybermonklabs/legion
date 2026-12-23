@@ -12,22 +12,6 @@ import (
 
 const requirementOne = "dispatch://ACME-1/spec#b-r1"
 
-// A running task's parent is read from the plan document, never from a row: register_plan reads
-// the version in force before a later version's fact and the fact carries what it read
-// (intake.PlanGiven.Held), which heldPlan compares the later version with. Version 1 gives task a
-// the parent requirementOne. Version 2 gives a the same parent and a new text while its first step
-// runs, and it is taken: a goes on at its step on its steps with its counts and holds version 2's
-// text. Version 3 moves a under another block, and it is refused, naming a (plan.RunningChange),
-// with a's parent read from version 2 as the fact carries it. A give whose read is of version 1,
-// which is no longer in force, is refused as a plan in force that changed after the read
-// (intake.HeldPlanChanged), and changes nothing.
-//
-// The faults it catches: a parent read from anywhere but the fact (its control: heldPlan taking no
-// tree from read, under which version 2 reads as a parent added to a running task and is
-// refused), and a read of a version no longer in force compared as if it were the plan in force
-// (its control: compareVersion without its check of HeldPlan.Reads, under which the give of the
-// stale read is compared with version 2's rows and its read's tree, and refused as a parent moved
-// rather than as a plan in force that changed).
 func TestARunningTasksParentIsReadFromTheFactAndAStaleReadIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

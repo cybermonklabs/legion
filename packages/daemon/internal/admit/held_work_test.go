@@ -101,16 +101,6 @@ func workStarts(t *testing.T, pool *pgxpool.Pool, issue string) int {
 	return n
 }
 
-// The fifth path that resumes work, a re-admission's promotion (startMidPhaseMembers), read
-// against the two holds of an owner's plan (workflow's TestAStoppedTaskAndAHeldParentGetNoWork
-// reads the other four). A member held in either has no owner, since held has no role
-// (record.Issue.RunWorkerAt), so no phase worker of it is started and no start carries it work; a role of it
-// that has run comes back with no task, as each held member's does today. Nor does its step start
-// again: the stopped task's step, task a's step 2, ended stopped when its owner stopped it, and it
-// stays so until a later version of the plan starts the task again, and a parent held for its
-// children has started no retro (workflow's StartStepRecord). The twin is the same tree on the
-// default plan its seed writes: its member held from testing by a failed claim and its member in
-// retro each start their step again, and the one in retro gets its implementer's phase work, as today.
 func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 	t.Parallel()
 	t.Run("a stopped task and a parent held for its children", func(t *testing.T) {
@@ -167,13 +157,6 @@ func sameHoldSince(got, want *time.Time) bool {
 	return got.Equal(*want)
 }
 
-// A promotion of a root held at no act with an unknown hold origin tells its architect what the
-// record knows: held, with no phase worker, actor or reason invented. The root and its task keep
-// that hold, so the held slot policy still applies, not the admitted policy of a task at no act.
-// The task datum is the step-run migration's output; workflow's
-// TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade proves that upgrade and
-// reconciliation produce it. Here the admission's own startMidPhaseMembers builds and queues the
-// notice and walks the root through its member-start path, without starting a worker or step.
 func TestAPromotionPreservesAHeldRootsUnknownOriginWithoutStartingAStep(t *testing.T) {
 	t.Parallel()
 	heldKeeps, admittedKeeps := keepingNoSlotIn(phase.Admitted), keepingNoSlotIn(phase.Held)

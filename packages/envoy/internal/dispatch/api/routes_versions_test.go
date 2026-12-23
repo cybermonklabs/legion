@@ -16,11 +16,6 @@ func madeUpRow() routeRow {
 	}
 }
 
-// A row a later change adds says nothing about versions and is served in both, at /api/v1 and at
-// /api/v2 (R2: "a row added after this change is served in both versions by one declaration"),
-// each path decoded and gated alike (TestABothVersionRowIsDecodedAndGatedAtBothPaths); one that
-// names onlyV2, as a row that answers for /api/v1 routes which keep their own answer does, is served at
-// /api/v2 alone. Each mount carries the row's columns.
 // If this test fails because it is brittle, delete it.
 func TestARowWithNoVersionsIsServedInBothVersions(t *testing.T) {
 	t.Parallel()
@@ -46,9 +41,6 @@ func TestARowWithNoVersionsIsServedInBothVersions(t *testing.T) {
 	}
 }
 
-// A mount whose
-// column is missing refuses to mount where a v1 row's missing side-map entry does (register): a
-// write with no write class, a route with no shape, an id wildcard with no id facts.
 func TestARowMissingAColumnRefusesToMount(t *testing.T) {
 	t.Parallel()
 	served := &server{}

@@ -155,12 +155,6 @@ func takenAndRefused(t *testing.T, answers <-chan *httptest.ResponseRecorder) (*
 	return taken[0], refused[0]
 }
 
-// A file's or a picture's version carries a token, which the artifact's reads state beside it
-// and `dispatch doc-read` prints: an upload replacing that version names it, as one replacing a
-// document's does. The upload naming the version that stands is taken; one naming a version
-// since replaced is refused 409 PRECONDITION_FAILED with the token and number of the version
-// that stands, in words naming the artifact's kind, and writes nothing, its object in a file
-// store included.
 func TestFileUploadNamesTheTokenOfTheVersionItReplaces(t *testing.T) {
 	t.Parallel()
 	forEachFileUpload(t, func(t *testing.T, c fileUpload) {
@@ -206,11 +200,6 @@ func TestFileUploadNamesTheTokenOfTheVersionItReplaces(t *testing.T) {
 	})
 }
 
-// Two uploads naming the token of the one version that stands, sent together, are one write
-// after the other under the owner's lock: the first is taken and the second, which reads the
-// version the first wrote, is refused. The test holds that lock while both arrive and wait for it,
-// so each has passed every check made before the lock, the file store's included, by the time
-// either reads the version it replaces.
 func TestTwoFileUploadsNamingOneTokenTakeOne(t *testing.T) {
 	t.Parallel()
 	forEachFileUpload(t, func(t *testing.T, c fileUpload) {
@@ -247,9 +236,6 @@ func TestTwoFileUploadsNamingOneTokenTakeOne(t *testing.T) {
 	})
 }
 
-// A first upload of a file under a name its owner holds nothing under replaces no version, so a
-// token it names names nothing: it is refused as a document's first upload naming one is, and
-// nothing is written.
 func TestFirstFileUploadNamingABaseIsRefused(t *testing.T) {
 	t.Parallel()
 	forEachFileUpload(t, func(t *testing.T, c fileUpload) {
@@ -275,8 +261,6 @@ func TestFirstFileUploadNamingABaseIsRefused(t *testing.T) {
 	})
 }
 
-// A version stored with no hash carries no token: the reads state none, an upload naming any
-// token is refused 409 as a first upload naming one is, and one naming none is taken.
 func TestAFileVersionStoredWithNoHashCarriesNoToken(t *testing.T) {
 	t.Parallel()
 	forEachFileUpload(t, func(t *testing.T, c fileUpload) {
@@ -302,8 +286,6 @@ func TestAFileVersionStoredWithNoHashCarriesNoToken(t *testing.T) {
 	})
 }
 
-// A document's version carries no file token, whatever its row holds: a document's token is its
-// live tree's, which a hash in its version row does not change.
 func TestADocumentVersionCarriesNoFileToken(t *testing.T) {
 	t.Parallel()
 	handler, database := uploadBaseHandler(t)
@@ -324,10 +306,6 @@ func TestADocumentVersionCarriesNoFileToken(t *testing.T) {
 	}
 }
 
-// The reads that list a cited file with its versions state each version's token as the artifact's
-// own read does: a document of another issue citing the file lists it among its outgoing
-// references, and that issue's references list it among their members. The citing document is
-// another issue's: the same citation from the file's own issue lists no member.
 func TestReferenceReadsStateAFileVersionsToken(t *testing.T) {
 	t.Parallel()
 	handler, _ := uploadBaseHandler(t)
@@ -361,8 +339,6 @@ func TestReferenceReadsStateAFileVersionsToken(t *testing.T) {
 	}
 }
 
-// A file's upload is held to the precondition an upload can mean, as a document's is: the token
-// of the version it replaces and nothing else.
 func TestFileUploadNamingABlocksBaseIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, _ := uploadBaseHandler(t)
@@ -384,10 +360,6 @@ func TestFileUploadNamingABlocksBaseIsRefused(t *testing.T) {
 	}
 }
 
-// A file replaced naming no token is taken unchecked, as a document replaced naming none is, and
-// counted on its own counter, so the refusal that comes back for documents can cover files once
-// every client sends a token. A replacement naming the standing token is checked and not counted,
-// a first upload replaces nothing and is not counted, and a document's counter counts none of it.
 func TestFileReplacementWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()

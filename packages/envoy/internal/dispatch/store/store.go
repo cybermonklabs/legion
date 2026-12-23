@@ -863,9 +863,8 @@ func (s *Store) vacuumRewritten(ctx context.Context, locking pgmigrate.Locking, 
 // it starts is waited out only if it ends inside the deployer's 60-second deadline. That read ends
 // within those 60 seconds, since each try's own timeout is the smaller of 60 seconds and the time
 // the deadline leaves; a migration still holding the key then is not waited out at all - that read
-// fails and the deployer refuses to deploy rather than read behind a held key. A change of key must
-// change both: TestTheDeployerTakesTheMigrationKeyThisPackageDefines reads the script's own key and
-// fails when only one of the two moves.
+// fails and the deployer refuses to read behind a held key. Keep this key and the script's
+// key in sync.
 const migrationLockKey int64 = 8150001
 
 // migrationKeyName is how an error names migrationLockKey.

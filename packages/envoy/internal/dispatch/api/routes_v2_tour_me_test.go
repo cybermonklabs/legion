@@ -365,15 +365,6 @@ func (tour *routeTour) threadVersion(t *testing.T, root string) int64 {
 	return version
 }
 
-// TestV2MarksAnswerWhatEachKindStores holds the mark kinds of the route map's section
-// (e) to what each stores (a message mark's dismissal is the tour's step "message dismissed as the
-// page drew it"): a mark nobody wrote reads as its target's default; a mark written through PATCH
-// /api/v2/me/marks/{kind}/{id} answers, and reads back through GET of the same mark, its kind's own
-// fields as written (an issue's pinned items, a document's read version, an agent's pin, an ask's
-// snooze and its un-snooze, a thread's dismissal and its restore), the write's answer being the
-// read's bytes with the write's recipients after its last member (write_recipients); an issue
-// mark whose seq is not above the stored one is 409 STATE_STALE carrying the stored mark and
-// changes nothing; and GET /api/v2/me/marks lists a mark under its kind and its id alone.
 // If this test fails because it is brittle, delete it.
 func TestV2MarksAnswerWhatEachKindStores(t *testing.T) {
 	t.Parallel()
@@ -445,11 +436,6 @@ func TestV2MarksAnswerWhatEachKindStores(t *testing.T) {
 	}
 }
 
-// TestV2BulkMarksWriteAllOrNothing: PATCH /api/v2/me/marks writes every item in one transaction, so
-// a request whose second item the database refuses - a snooze already past by the database's
-// clock, a reply id that is no message of the session, neither of which any check before the
-// write can see - answers that refusal and leaves its first item, an issue's pin, as it was, with
-// no event appended for it; the same request with a second item the database takes writes both.
 func TestV2BulkMarksWriteAllOrNothing(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -513,10 +499,6 @@ func TestV2BulkMarksWriteAllOrNothing(t *testing.T) {
 	}
 }
 
-// TestV2BulkMarksOfOnePersonAtOnceBothLand: two bulk writes by one person that name the same marks
-// in opposite orders, sent at once, both land, round after round: the caller's own lock orders the
-// two (writeMarksIn), where each taking the first of its rows and waiting for the one the other
-// took first would end one of them in a deadlock Postgres breaks with a 500.
 // If this test fails because it is brittle, delete it.
 func TestV2BulkMarksOfOnePersonAtOnceBothLand(t *testing.T) {
 	t.Parallel()
@@ -550,13 +532,6 @@ func TestV2BulkMarksOfOnePersonAtOnceBothLand(t *testing.T) {
 	}
 }
 
-// TestV2BulkMarksAndTheV1InboxWritesOfOnePersonAtOnceAllLand: a bulk write of one person's marks
-// under /api/v2, their Mark all read, their Dismiss (or its restore) and their conversation state
-// under /api/v1, all over the same Reply threads and the same session's Agent threads with
-// replies to read and to prune, sent at once, all land, round after round. Each takes that
-// person's mark rows in an order of its own; the person's marks lock (lockPersonMarks) holds the
-// bulk write and the conversation state, and lets the mark-all and the dismissal, which the
-// Inbox's lock order already orders, run beside each other.
 // If this test fails because it is brittle, delete it.
 func TestV2BulkMarksAndTheV1InboxWritesOfOnePersonAtOnceAllLand(t *testing.T) {
 	t.Parallel()

@@ -27,11 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A root in triage is the controller's to triage once it is handed to Legion, so an observation of
-// the unrecorded root that carries the label wakes the controller: its creation with the label, or
-// the edit that adds it, since the dashboard creates an issue without labels. A root in triage
-// without the label is someone else's and wakes nobody. The stream's redelivery of an event adds
-// nothing, and the root is not recorded.
 func TestAnUnrecordedRootInTriageWakesTheControllerWhenItCarriesTheLabel(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -55,13 +50,6 @@ func TestAnUnrecordedRootInTriageWakesTheControllerWhenItCarriesTheLabel(t *test
 }
 
 // If this test fails because it is brittle, delete it.
-// A person's legion label on an unrecorded root in triage is the handover itself: the daemon
-// queues the root's todo through its outbox, observed at triage so the delivery writes nothing once
-// the status moved, and wakes nobody for it. While that row is pending a second observation of the
-// same root — an edit of it, or the stream's redelivery under another event id — queues no second
-// row and no wake either: the pending row carries the same write. The root is not recorded: the
-// daemon's own todo, once Dispatch echoes it, records it as any labelled todo root. The queue is
-// logged once, as the event's.
 func TestAPersonsLabelOnAnUnrecordedRootInTriageIsQueuedByTheDaemon(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -102,10 +90,6 @@ func personHandoverLines(t *testing.T, logged *bytes.Buffer, issue, source strin
 	return lines
 }
 
-// A child created in triage is its parent's architect's, and a recorded root set back to triage is
-// a human's move on work the daemon already holds: neither wakes the controller for triage, and a
-// person's label on either queues nothing — a child runs in its tree, and a recorded root a person
-// moved back to triage is never queued again.
 func TestNoTriageWakeForAChildOrARecordedRoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -135,10 +119,6 @@ func TestNoTriageWakeForAChildOrARecordedRoot(t *testing.T) {
 	}
 }
 
-// An issue under a Dispatch parent of another project is at the top of a tree of its own, since
-// that parent's own project's daemon runs the parent's tree: a person's label on such an unrecorded
-// issue in triage queues its todo as the person's handover, as it does for a root. An issue under a
-// parent of its own project is a child, and a person's label on it queues nothing.
 func TestAPersonsLabelQueuesATriageRootUnderAParentOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -167,8 +147,6 @@ func TestAPersonsLabelQueuesATriageRootUnderAParentOfAnotherProject(t *testing.T
 	}
 }
 
-// The stream can redeliver a NAK'd issue.created after a later event, under another event id,
-// recorded the root: by then the root is the daemon's, so the late creation wakes nobody.
 func TestALateCreationOfARecordedRootWakesNobody(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -182,9 +160,6 @@ func TestALateCreationOfARecordedRootWakesNobody(t *testing.T) {
 	}
 }
 
-// Legion admits only an issue handed to it. A root or an orphan in todo without the legion label is
-// someone else's work in a project Legion shares: it is not recorded, takes no slot, and nothing is
-// written or started for it. The label, in any case and among any others, hands it over.
 func TestOnlyAnIssueCarryingTheLegionLabelIsAdmitted(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -210,8 +185,6 @@ func TestOnlyAnIssueCarryingTheLegionLabelIsAdmitted(t *testing.T) {
 	})
 }
 
-// Among the roots handed to Legion the waiting line is Dispatch rank order, as it was; an unlabeled
-// root ranked above them all has no place in it and takes no slot when one frees.
 func TestTheWaitingLineRanksOnlyLabeledRootsInDispatchOrder(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -232,8 +205,6 @@ func TestTheWaitingLineRanksOnlyLabeledRootsInDispatchOrder(t *testing.T) {
 	assertWaiting(t, pool, []string{"LEGION-C"})
 }
 
-// A child is its tree's: under a root handed to Legion, a child needs no label of its own. It joins
-// the root's tree and takes no slot, as every child does.
 func TestAnUnlabeledChildOfAnAdmittedRootRunsInItsTree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -249,9 +220,6 @@ func TestAnUnlabeledChildOfAnAdmittedRootRunsInItsTree(t *testing.T) {
 	assertWaiting(t, pool, nil)
 }
 
-// Taking the label off a waiting root drops it from the line, as moving it out of todo does, and
-// putting the label back queues it again. Taking it off a root already running changes nothing: the
-// label hands work to Legion, and taking it off gives back no slot of a tree it is running.
 func TestTakingTheLabelOffAWaitingRootDequeuesItButStopsNoRunningTree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -275,9 +243,6 @@ func TestTakingTheLabelOffAWaitingRootDequeuesItButStopsNoRunningTree(t *testing
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-NEXT", Index: 0, AdmittedAt: fixedNow}})
 }
 
-// The boot read applies the same rule as the stream: an unlabeled todo root is not recorded, a
-// labeled one is admitted, a waiting root whose label was taken off while the daemon was down leaves
-// the line, and a lingering root set back to todo without the label is not re-admitted.
 func TestReconcileAdmitsOnlyLabeledRoots(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -303,12 +268,6 @@ func TestReconcileAdmitsOnlyLabeledRoots(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// The boot listing queues a person's handover as the stream would have: a root the listing shows
-// in triage with the label, whose setter the listing's preparation read from the log as a person,
-// gets one todo row observed at triage, logged as the listing's, and nothing is recorded. One whose
-// label a session set gets nothing at boot — no row and no wake, as before: the controller's own
-// start triages it. A second boot while the row is still pending — the delivery not yet made —
-// queues no second row and logs no second line.
 func TestReconcileQueuesAPersonsLabelOnAnUnrecordedRootInTriage(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -357,9 +316,6 @@ func TestReconcileQueuesAPersonsLabelOnAnUnrecordedRootInTriage(t *testing.T) {
 	}
 }
 
-// A lingering root set back to todo without the label is not re-admitted: its generation stands and
-// its tree keeps lingering, so the linger still closes it. The label, added while the root stays in
-// todo, re-admits it.
 func TestReadmissionWaitsForTheLabel(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -383,10 +339,6 @@ func TestReadmissionWaitsForTheLabel(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: lingering.Key, Index: 0, AdmittedAt: fixedNow}})
 }
 
-// A child of a lingering tree set back to todo is an orphan, admitted as a root of its own once it
-// carries the label. Without the label it stays its old tree's, and the label, added while it stays
-// in todo, admits it then. A child waiting in a live tree gains nothing from the label: it runs under
-// its tree, as before.
 func TestALabelAddedToAReopenedChildOfALingeringTreeAdmitsItAsAnOrphan(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -452,11 +404,6 @@ func TestALabelAddedToAReopenedChildOfALingeringTreeAdmitsItAsAnOrphan(t *testin
 	}
 }
 
-// A child of a lingering tree reopened without the label is recorded todo with its old phase left
-// at done, and stays there: nothing re-enters it until its root is re-admitted. The root's
-// re-admission, once labeled, is what makes the tree live again, and it must re-enter this child
-// too, not only the ones a live tree's own todo observation reaches — the child keeps its old
-// tree's key, not become an orphan root of its own, since it never carried the label itself.
 func TestReadmissionReentersAChildStrandedTodoWithoutTheLabel(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -486,11 +433,6 @@ func TestReadmissionReentersAChildStrandedTodoWithoutTheLabel(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 }
 
-// A child stranded while its root merely waits, not lingers — the root's label taken off drops its
-// tree from live, and a reopen of the child without its own label is declined the same way — is
-// re-entered once the root's label returns and the root is actually promoted, the same path that
-// re-enters one stranded under a re-admitted lingering root: promote's reenterStrandedChildren does
-// not care why the tree was not live before, only that the candidate it is promoting now makes it so.
 func TestPromotingAWaitingRootReentersAChildStrandedWhileItsLabelWasOff(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

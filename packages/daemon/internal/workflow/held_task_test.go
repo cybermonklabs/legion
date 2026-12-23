@@ -46,22 +46,6 @@ func assertRuns(t *testing.T, tasks map[string]record.PlanTask, task string, pla
 	}
 }
 
-// A stored failed-claim hold (heldByFailure) holds only the task of its agent's step.
-// retry_or_escalate and the operator's retry of a held claim release that task alone:
-// task a implements and task b is at its review, each step its own agent's, and c, which needs
-// both, waits; b took a branch of its own, whose pull request is #45, and a the issue's own, whose
-// pull request is #42. The hold of b's reviewer, reviewer-2, holds b at its review, a runs on, and
-// the issue stands in implementing with no hold. a's implementation then moves a to its review,
-// whose entry makes the reviewer's phases row run a's step. The operator's retry of reviewer-2's
-// claim releases b at its review and starts reviewer-2 again, told b's own pull request #45. A
-// second hold of reviewer-2 holds b again, the owner's escalation, which names no claim, holds b for
-// that reason, and a retry that names no claim while b alone is held releases it. With a's reviewer
-// and b's both held, the issue stands held from the review; a retry naming each held task in turn
-// releases it and starts its agent, told its own pull request.
-//
-// The fault it catches is a hold judged by the claim the reviewer's phases row names, which runs
-// whichever task's review entered last and names the reviewer's own claim while no completion wrote
-// one.
 func TestAFailedClaimsHoldReleasesItsTaskAndTheOtherGoesOn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -142,15 +126,6 @@ func TestAFailedClaimsHoldReleasesItsTaskAndTheOtherGoesOn(t *testing.T) {
 	}
 }
 
-// A stored failed-claim hold (heldByFailure) on the plan's only task also holds the issue,
-// since no other task runs. Task a, `implementer reviewer`, is held at its review, and the
-// issue is held from reviewing. The operator's retry releases a and restarts its reviewer
-// with the issue's pull request #42. After a second hold, escalation records its reason and the
-// held notice names `task a, step 2` just as it would for a plan with several tasks (heldSummary).
-// A retry that names no claim releases the one held task.
-//
-// The fault it catches is a held notice of a plan of one task that names no task (its control:
-// heldSummary answering "" for a plan of one task, so the summary is empty).
 func TestAFailedClaimsHoldOfThePlansOneTaskIsReleasedAndNamesIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -193,18 +168,6 @@ func TestAFailedClaimsHoldOfThePlansOneTaskIsReleasedAndNamesIt(t *testing.T) {
 	}
 }
 
-// A later version of the plan of an issue held at the release by a failed claim counts its
-// held task as one that runs: LEGION-208, of one task, `implementer tester reviewer`, held
-// from testing, its task at its tester's step held as the upgrade leaves the running task of an
-// issue held then (store migration 20261204000100_task_held: held, with the issue's hold reason,
-// none for a failed claim; seeded through seedAt's hold, holdFrom, over the plan the test writes
-// first). A version that changes the task's steps is refused, naming the task, and writes nothing.
-// The owner's retry then releases the hold, and the task goes on at its step, the tester started
-// again.
-//
-// The fault it catches is a held task read as one that does not run, whose steps a version may
-// change (its control: compareVersion refusing a change of a running task alone, under which Legion
-// takes the version).
 func TestAVersionThatChangesTheTaskOfAnIssueHeldAtTheReleaseIsRefusedAsBefore(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -250,17 +213,6 @@ func heldReview(t *testing.T, pool *pgxpool.Pool, key string, generation uint64)
 	standAsRows(t, pool, key)
 }
 
-// A held task's step is among its issue's running steps, held (record.RunningStep.Held), and no
-// reader of the steps that take work reads it (OpenStepsOf): task a runs at its implementer's step
-// and task b stands held at its reviewer's, each step its own agent's, and c, which needs both,
-// waits (heldReview). The ready of the reviewer's claim, up between turns with nothing pending, is
-// given no task, since no open step is the reviewer's (readyStep); and a CI settlement of the
-// issue's pull request wakes a's released implementer and not b's released reviewer
-// (settlementWakeRoles).
-//
-// The fault it catches is a held step read as one that takes work (its control: OpenStepsOf keeping
-// held steps, under which the ready queues the reviewer's start and the settlement wakes the
-// reviewer).
 func TestAHeldTasksStepTakesNoWork(t *testing.T) {
 	t.Parallel()
 	t.Run("the ready of its worker is given no task", func(t *testing.T) {
@@ -303,28 +255,6 @@ func TestAHeldTasksStepTakesNoWork(t *testing.T) {
 	})
 }
 
-// A task held by a failed claim holds its issue only where no other task runs, and the write that
-// puts the issue in held dates that hold at the engine's clock (record.Hold.Since, holdBegan), as
-// every move into held does. The plan seedRolesAToE writes, where the first step starts a and b and
-// b's pass leaves b done and starts c at its reviewer's step, is read three ways. In the
-// first, a failed claim of c's reviewer while a runs holds c alone: the issue stands where a runs,
-// with no hold and no time. An hour later a's implementation passes, a is done with no task
-// running, and the move leaves the issue held for c's failed claim, which its write dates at the
-// move. In the second, the owner's stop of a leaves c running; the failed claim of c's reviewer an
-// hour later puts the issue in held for a's stop and c's failed claim, which its write dates at the
-// failure, not at the stop, which held no issue. In the third, a's implementer fails too, which
-// holds the issue for both failed claims at that moment. d, which needs a and c, waits at no act,
-// and stands at admitted, not held (TaskScope.standing), as a task that waits while another task
-// has started does. The owner's stop of d an hour later leaves the issue held, so its hold keeps
-// the moment it began.
-//
-// heldByFailure seeds the stored failed-claim holds for these cases.
-//
-// The fault it catches is a hold of the issue that begins at no moment, or at a write that found
-// the issue held already (its controls: arrive dating only a hold it was given, which leaves the
-// first hold with no time; and stopTask reading where the stopped task stood for the phase the
-// issue stood in, `left := s.at()` for `left := stood.Phase`, under which d's stop reads admitted
-// and dates the third hold again at the stop).
 func TestTheIssueHeldForAFailedClaimOfATaskIsDatedWhereItsWriteHoldsIt(t *testing.T) {
 	t.Parallel()
 	later := stepClock.Add(time.Hour)

@@ -1,7 +1,5 @@
 //go:build e2e
 
-// Session request readers shared by the native role proofs.
-
 package daemon
 
 import (
@@ -9,7 +7,6 @@ import (
 	"strings"
 )
 
-// firstMessage is the text of a request's first message, joining its text blocks.
 func firstMessage(m roleProfileMessages) string {
 	if len(m.Messages) == 0 {
 		return ""
@@ -40,11 +37,6 @@ func firstMessage(m roleProfileMessages) string {
 	return strings.Join(texts, "\n")
 }
 
-// latestSessionText is the text of a request's user messages from the last one its harness's
-// session start wrote (a Claude Code `SessionStart` system reminder) onward: where Claude Code lists
-// the skills and agent types that session offers. A resumed session's request also carries its
-// earlier starts, whose lists are not this launch's. With no such message it is every user
-// message's text.
 func latestSessionText(m roleProfileMessages) string {
 	texts := make([]string, len(m.Messages))
 	from := 0
