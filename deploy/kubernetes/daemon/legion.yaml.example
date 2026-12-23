@@ -304,7 +304,7 @@ projects:
 #                                      # fires when the counts of the moves it counts, added up,
 #                                      # are a whole multiple of it. roles are the roles it
 #                                      # writes to, at least one, each implementer, tester,
-#                                      # reviewer, planner, merger or a role of `roles`. The
+#                                      # reviewer, planner or merger. The
 #                                      # architect is refused, since the daemon's own wake to an
 #                                      # architect is a notice.
 #                                      # The words are prompt here or prompt_file below, never
@@ -351,7 +351,7 @@ github_apps:
     app_id: "100002"
     private_key_command: cat ./review-app.pem
 # worker_backends:                     # a phase worker's role (planner, implementer, tester, reviewer,
-#   implementer: claude                # merger, or a role of roles) on omp, the default, or claude:
+#   implementer: claude                # or merger) on omp, the default, or claude:
 #                                      # Claude Code under `legion claude-bridge`, which runs under either
 #                                      # runtime. In a pod, as in this file, the worker image carries the
 #                                      # claude-envoy plugin and Claude Code's pin, not Claude Code. Each
@@ -361,14 +361,13 @@ github_apps:
 #                                      # environment. Legion holds no model route for it either: put
 #                                      # ANTHROPIC_API_KEY in provider_keys (pod.env refuses a
 #                                      # credential-shaped name) and ANTHROPIC_BASE_URL and
-#                                      # ANTHROPIC_MODEL in runtime.kubernetes.pod.env. A role of roles
-#                                      # that names a model is launched with --model and that model.
+#                                      # ANTHROPIC_MODEL in runtime.kubernetes.pod.env.
 # role_config_files:                   # Oh My Pi overlays one role names and no other: here a model
 #   implementer: [/etc/legion-operator-roles/fallback.yml] # fallback chain (retry.modelFallback and
 #   tester: [/etc/legion-operator-roles/fallback.yml]      # retry.fallbackChains) for the roles whose
 #   merger: [/etc/legion-operator-roles/fallback.yml]      # output a machine checks. Keys: an issue
 #                                      # role (architect, planner, implementer, tester, reviewer,
-#                                      # merger, or a role of roles), or controller under controller: daemon;
+#                                      # merger), or controller under controller: daemon;
 #                                      # values: absolute paths, named in that role's PI_CONFIG_FILES after
 #                                      # pod.env's (or runtime.tmux.pi_config_files). Under runtime:
 #                                      # kubernetes each file
@@ -385,7 +384,7 @@ github_apps:
 #                                      # turn was serving goes back to waiting and the session comes
 #                                      # back and is sent it again, with nothing charged to the
 #                                      # claim. Keys: an issue role (architect, planner, implementer,
-#                                      # tester, reviewer, merger, or a role of roles), or controller;
+#                                      # tester, reviewer or merger), or controller;
 #                                      # values: a decimal number of hours, and 0 the backstop off for
 #                                      # that role, which nothing else does. A role left out runs on
 #                                      # twice the bound
@@ -530,6 +529,23 @@ runtime:
     #                                  # launch that installs nothing, and legion claims suspend,
     #                                  # then legion claims resume, of its claim moves it at once
     #                                  # where the resume installs nothing.
+    #   virtual:                       # optional: microVM issue pods that mount a virtual workspace
+    #                                  # at /vws/workspaces/<owner>/<repo>/<issue>, served by a
+    #                                  # privileged vws sidecar, in place of a checkout. The image
+    #                                  # must hold vwsd at /opt/lattice/bin/vwsd. Refused beside
+    #                                  # microvm.keep_volume: true, which would not keep a virtual
+    #                                  # pod's edits jj has not snapshotted (a-virtual-workspace.md).
+    #     issues: [WIDGETS-12]         # exact issue keys, each named once. Each must run in a microVM.
+    #     repositories: [acme/widgets] # every issue of each. Refused unless type is microvm.
+    #     disk_size: 64Gi              # the raw block device each such pod claims on the microvm
+    #                                  # storage_class. The default is 64Gi.
+    #     listing: whole               # whole or lazy. The default is whole.
+    #     git_cache: https://git-cache-serving.git-cache.svc.cluster.local
+    #                                  # the git cache's base URL (INFRA-4651), which serves each
+    #                                  # repository at /<owner>/<name> and checks each pod's GitHub
+    #                                  # lease; the pod trusts the CA in ConfigMap git-cache-client.
+    #                                  # The default is the value shown.
+    #                                  # A change applies to each issue's next pod.
     # repository_cache:                # the cache pod of each repository a live record names, which every issue pod's feed is
     #   volume: 20Gi                   # filled from before GitHub is asked for the rest: the cache's own volume,
     #   refresh_minutes: 10            # holding a bare clone; how often it fetches GitHub; how long it outlives

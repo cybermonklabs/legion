@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
-// The daemon answers whether a newer run replaced a cancelled run of a watched workflow from one
-// read of the workflow's runs on the run's branch, as the implement App: replaced exactly when a
-// run with a larger id, of an event the entry names, started before the cancelled run ended. A run
-// that started after the end, one of another event, an older run, and a list with none of these
-// are no replacement; a read GitHub refuses is the reader's error, so the alert says the read was
-// not made. The request names the workflow file, the branch and the token's App and owner.
 func TestAWatchedRunIsReplacedOnlyByANewerRunOfAnEntrysEventThatStartedBeforeItEnded(t *testing.T) {
 	t.Parallel()
 	ended := time.Date(2026, 11, 30, 5, 0, 0, 0, time.UTC)

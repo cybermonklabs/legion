@@ -1,8 +1,3 @@
-// A hook's read with this machine's device login, as the hook rows meet it: a login whose first
-// refresh is never answered in time, so only a process still running when the refresh is sent
-// again keeps the login; a record of the broker requests a hook's own process makes; and the row
-// that ends a hook while it waits on the detached reader, as its host would.
-
 import { expect } from "bun:test"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
@@ -18,14 +13,6 @@ import { settled, until } from "@legion/test-fixtures/wait"
 import { READER_LOCK, READER_OUTCOME } from "../hooks/detached-reader"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
-/**
- * A device login at `login`, with no access token kept, so its first trade refreshes it, made at a
- * stand-in broker that holds each refresh's answer until it has been sent two
- * (`refreshesBeforeAnswer`): the first answer stands for one that never reached its client. The
- * refresh's own bound (`BROKER_REQUEST_MS`, half the trade attempt, which `env` names as
- * `attemptMs`) then sends it again with the same refresh token, and that answer is kept. A process
- * that exits before that bound has spent the refresh token and kept nothing, and its lock stays.
- */
 export async function loginRefreshedOnSecondSend(
   login: string,
   attemptMs: number,
@@ -48,9 +35,6 @@ export async function loginRefreshedOnSecondSend(
   }
 }
 
-/** What became of the login at `login` that `loginRefreshedOnSecondSend` made: how many refreshes
- *  `broker` was sent and minted, whether the file now holds the second's answer in place of the
- *  refresh token it was made with, and whether a lock is left beside it. */
 export async function keptLogin(
   login: string,
   broker: DeviceLoginBroker,
@@ -73,7 +57,6 @@ export async function keptLogin(
   }
 }
 
-/** What `keptLogin` reads of a process that kept the refreshed login and let go of its lock. */
 export const KEPT_ON_SECOND_SEND = {
   refreshesSent: 2,
   minted: 2,
@@ -81,8 +64,6 @@ export const KEPT_ON_SECOND_SEND = {
   lockLeft: false,
 } as const
 
-/** Settles once the session's detached reader under `state` has written what it read and let go
- *  of the session's reader lock, so a row removes nothing it still writes to. */
 export async function readerDone(state: string, session: string): Promise<void> {
   const directory = join(state, "sessions", session)
   await until(
@@ -91,13 +72,6 @@ export async function readerDone(state: string, session: string): Promise<void> 
   )
 }
 
-/**
- * A `--preload` that records each request a process makes to the broker its environment names
- * (`AGENT_SECRETS_URL`), one `<pid> <url>` line in the file `HOOK_BROKER_FETCHES` names, and the
- * file it records to. Only the process given the preload records: a process it starts runs without
- * it. Bun loads a preload as a module, so it is written where Bun can load one from
- * (`bunModuleRoot`). `remove` deletes both.
- */
 export async function brokerRequestRecorder(): Promise<{
   readonly preload: string
   readonly env: Readonly<Record<string, string>>
@@ -132,8 +106,6 @@ export async function brokerRequestRecorder(): Promise<{
   }
 }
 
-/** Process `pid`'s parent pid and whether it still runs (no zombie), from `/proc/<pid>/stat`;
- *  undefined once no process has that pid. */
 function procStat(pid: number): { readonly parent: number; readonly running: boolean } | undefined {
   let stat: string
   try {
@@ -146,12 +118,6 @@ function procStat(pid: number): { readonly parent: number; readonly running: boo
   return { parent: Number(fields[1]), running: !state.startsWith("Z") && !state.startsWith("X") }
 }
 
-/**
- * `root` and each process whose parent chain leads to it, read from every `/proc/<pid>/stat`: the
- * processes runs of Claude Code 2.1.332, 2.1.336, 2.1.339, 2.1.347, 2.1.351 and 2.1.352 sent
- * SIGTERM at a hook's timeout, a child in a session of its own included. A scan of /proc, since
- * that walk by parent pid is the host's own rule this row holds a hook to.
- */
 export function processTree(root: number): number[] {
   const parents = new Map<number, number>()
   for (const entry of readdirSync("/proc")) {
@@ -168,17 +134,6 @@ export function processTree(root: number): number[] {
   return tree
 }
 
-/**
- * The row for a hook whose read uses the device login, ended by its host while it still waits on
- * the session's detached reader: `tree`, SIGTERM to every process whose parent chain leads to the
- * hook, as the runs of Claude Code named at `processTree` did at a hook's timeout; `group`,
- * SIGKILL to the hook's process group, as Codex's source does at a timeout or a cancel
- * (codex-rs/hooks/src/engine/command_runner.rs, `ProcessTreeGuard`). The hook (`args`, after
- * `bun`, with `input` on stdin) runs in a group of its own, as both hosts start one. Once the
- * reader holds the session's lock and the hook still runs, the reader must be no process of the
- * hook's tree; after the kill, the hook's own process must have sent the broker nothing, and the
- * reader must send the refresh again (6 s on), keep its answer and let go of the login's lock.
- */
 export async function hostKillsWaitingHook(options: {
   readonly name: string
   readonly args: readonly string[]
@@ -222,9 +177,7 @@ export async function hostKillsWaitingHook(options: {
       for (const pid of processTree(run.pid)) {
         try {
           process.kill(pid, "SIGTERM")
-        } catch {
-          // The process ended before its signal.
-        }
+        } catch {}
       }
     }
     await settled(`${options.name}'s end`, run.exited)

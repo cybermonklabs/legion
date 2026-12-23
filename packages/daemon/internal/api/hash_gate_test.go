@@ -28,23 +28,12 @@ import (
 )
 
 const (
-	// hashGateDocument is the document every GET body of the hash-gate fixtures reads.
 	hashGateDocument = "00000000-0000-4000-8000-000000000001"
-	// standingSHA256 is artifact.json's content_sha256 and current_sha256: the approved version's
-	// digest, which the latest version's matches. owedSHA256 is artifact-owed.json's
-	// content_sha256, the approved version's digest, beside a current_sha256 Dispatch still owes.
-	standingSHA256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	owedSHA256     = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	// hashGateSince is the event sequence Dispatch shows the root at, which register_gate reads
-	// before the approval.
-	hashGateSince = 7
+	standingSHA256   = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	owedSHA256       = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	hashGateSince    = 7
 )
 
-// hashGateApproval is one GET body of packages/contracts/fixtures/hash-gate (R1 of
-// dispatch://INFRA-6065) as dispatch's own client reads it, the daemon's reader of that contract.
-// The fixtures hold the document's id, its name and its approval alone, so change, nil for none,
-// adds to the approval what else a row's read shows (who reviewed, where and when) and moves the
-// versions it needs, and the body names the issue carrying the document, as every read does.
 func hashGateApproval(t *testing.T, name, issue string, change func(approval map[string]any)) dispatch.Approval {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "hash-gate", name))
@@ -98,9 +87,6 @@ func atVersions(approved, latest int, then ...func(map[string]any)) func(map[str
 	}
 }
 
-// hashGateRoot is the Dispatch of the register_gate rows: the tree root LEGION-208 at event
-// sequence hashGateSince with no parent, so no view fact is read, carrying the fixtures' document
-// with approval as its approval read.
 func hashGateRoot(approval dispatch.Approval) *statusRecorder {
 	return &statusRecorder{
 		issues:    map[string]dispatch.Issue{basisR: {Key: basisR, LastSeq: hashGateSince, Status: "in_progress", Labels: []string{"legion"}}},
@@ -135,39 +121,13 @@ func onlyRegistration(t *testing.T, added []intake.Fact) intake.GateRegistered {
 	return fact
 }
 
-// withoutReadTime is fact with its verdict mark's time cleared, the one field of a registration
-// the call's own clock gives, which a row asserts apart.
 func withoutReadTime(fact intake.GateRegistered) intake.GateRegistered {
 	fact.VerdictMark.At = time.Time{}
 	return fact
 }
 
-// Each register_gate read and each basis registration asks Dispatch whether an approval stands
-// through one predicate (dispatch.Approval.Stands, R5 of dispatch://INFRA-6065), read from the
-// hash-gate fixtures through dispatch's own client, and the state answers a gated step by the
-// standing the daemon last told (record.ToldStanding):
-//
-//   - register_gate on an approval of version 1 that Dispatch reports standing at its latest
-//     version 2 carries that approval at version 1 and Dispatch's verdict true, marked by the read
-//     (the root's sequence before the read, the read's own time), and the gate opens; with the
-//     digest owed it carries the approval of version 1 with its reviewer, as the gate seed records
-//     it (intake.ReadApproval, R3's "A read"), and no verdict, and the gate stays closed at
-//     version 2; the fill's digest of version 2 that then opens it, before the gate seed runs, is
-//     told as the approval of version 1 that Dispatch reports current for version 2, never as an
-//     approval of version 2; from a Dispatch that sends no digest field the registration keeps
-//     the older approval without opening the step or recording a hash verdict.
-//     The fact's id names what the read found of the digest, so a read whose only change is the
-//     filled digest is a fact of its own, while a version-mode read keeps today's id.
-//   - A standing approval of the root's own document below its latest version opens the step as
-//     today's approval of that version does, so the call registers no basis. A basis names the
-//     ancestor's latest version whose approval Dispatch reports standing, and an older version is
-//     refused with BASIS_VERSION_MISMATCH.
-//   - Each refusal that names an ancestor's approval names the version a person approved and,
-//     where it stands below the latest version, that Dispatch reports it current for that latest
-//     version, never an approval of a latest version no person approved.
-//   - GatedStepViewsOf answers `approved` with approvedVersion below currentVersion, and a step
-//     whose newer version owes its digest keeps the word it was last told.
 func TestHashGateRegistrationsTakeDispatchVerdict(t *testing.T) {
+	t.Parallel()
 	person := dispatch.Actor{Kind: "user", ID: "person"}
 	reviewedAt := time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)
 	standingID := fmt.Sprintf("gate:%s:1:spec:%s:2:%d:digest-owed:false:current:%s", basisR, hashGateDocument, hashGateSince, standingSHA256)
@@ -257,8 +217,6 @@ func TestHashGateRegistrationsTakeDispatchVerdict(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("read the role messages: %v", err)
 		}
-		// The registration of version 2 at a row that held nothing told the gate closed; the
-		// opening the digest gives is told after it.
 		opened := slices.DeleteFunc(slices.Clone(bodies), func(body string) bool { return !strings.HasPrefix(body, "The design gate of LEGION-208 opened") })
 		if len(opened) == 0 || slices.ContainsFunc(opened, func(body string) bool {
 			return !strings.Contains(body, named) || strings.Contains(body, "approved version 2")

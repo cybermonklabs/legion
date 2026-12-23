@@ -6,17 +6,11 @@ import (
 	"testing"
 )
 
-// workflows is every workflow of the hold's table, in the design's order.
 func workflows() []Workflow {
 	return []Workflow{WorkflowCutover, WorkflowRollback, WorkflowSelectionRecovery, WorkflowBucketsCreate, WorkflowBucketsRecreate,
 		WorkflowBucketsRestore, WorkflowStreamsUpdate, WorkflowHubRestore, WorkflowStreamsCensus}
 }
 
-// Assumption A2, as Decide stands: a command's own pending intent admits it again (its rerun after a
-// crash), so a second process running the same command at once is admitted, while any other command
-// is refused ErrBusy. The journal does not hold the operator to one command at a time; Admit's and
-// CommandAbort's docs say so. Fails if Decide refuses a command its own intent: a rerun after a
-// crash would then be refused for good.
 func TestASecondProcessRunningTheSameCommandIsAdmitted(t *testing.T) {
 	running := Done{Workflow: WorkflowCutover, Ops: []Operation{{Command: CommandSet, State: StateIntent},
 		{Command: CommandSet, State: StateDone}, {Command: "replay", State: StateIntent}}}
@@ -28,9 +22,6 @@ func TestASecondProcessRunningTheSameCommandIsAdmitted(t *testing.T) {
 	}
 }
 
-// admittedOps is a record in which command c of w has every entry it needs before its admission:
-// hold set's intent and done, a done hold prove first for an epochal command, and each command it
-// requires done.
 func admittedOps(w Workflow, c string) []Operation {
 	ops := []Operation{{Command: CommandSet, State: StateIntent}, {Command: CommandSet, State: StateDone}}
 	if Epochal(w, c) {
@@ -45,11 +36,6 @@ func admittedOps(w Workflow, c string) []Operation {
 	return ops
 }
 
-// No command strands a hold. For every workflow and every command, once the command's intent is
-// written and the command can never succeed, its own stop is admitted (it is Stoppable), and after
-// that stop hold abort is admitted, in hub-restore after a done hold prove too; and while any other
-// command's intent is pending, abort is refused ErrBusy. Fails if a command a check can refuse after
-// its intent is not Stoppable: the count of stranded commands is not 0.
 func TestEveryCommandHasAWayOut(t *testing.T) {
 	stranded, checked := 0, 0
 	for _, w := range workflows() {
@@ -90,11 +76,6 @@ func TestEveryCommandHasAWayOut(t *testing.T) {
 	t.Logf("%d commands checked, %d stranded", checked, stranded)
 }
 
-// No command is admitted once the hold has ended: a done hold release or hold abort ends the
-// journal, and Decide refuses every command after it, so a process that read the row as held
-// before another process ended the hold writes no intent: the journal's compare-and-swap refuses
-// its write, and its second decision refuses the command. Fails if Decide reads a done release or
-// abort as an entry like any other: replay after a complete cutover and a done release is admitted.
 func TestNoCommandIsAdmittedAfterTheHoldEnded(t *testing.T) {
 	op := func(c, s string) Operation { return Operation{Command: c, State: s} }
 	set := []Operation{op(CommandSet, StateIntent), op(CommandSet, StateDone)}
@@ -125,11 +106,6 @@ func TestNoCommandIsAdmittedAfterTheHoldEnded(t *testing.T) {
 	t.Logf("%d commands asked after a done release or abort", ended)
 }
 
-// A run cut after its intent shows in the journal as two intents of one command in a row, with no
-// stop or done between: the first run ended with no entry, so what it left is unknown, and the
-// rerun's stop cannot speak for it. Decide counts such a command as changed, so hold release is
-// refused over a stop recording unchanged, and hold abort still ends the hold. Fails if unchanged
-// reads intents as nothing: release is admitted.
 func TestACutRunCountsAsAChange(t *testing.T) {
 	op := func(c, s string) Operation { return Operation{Command: c, State: s} }
 	for _, x := range []struct {
@@ -152,10 +128,6 @@ func TestACutRunCountsAsAChange(t *testing.T) {
 	}
 }
 
-// Decide refuses in the order its doc gives: each case below meets two refusals, or one that a
-// later check would answer otherwise, and the first in the doc's order must be the answer. Fails if
-// the code's order and the doc's part: with EndIsFinal's check after ErrBusy, the first case
-// answers ErrBusy.
 func TestDecideRefusesInItsDocumentedOrder(t *testing.T) {
 	op := func(c, s string) Operation { return Operation{Command: c, State: s} }
 	set := []Operation{op(CommandSet, StateIntent), op(CommandSet, StateDone)}
@@ -192,12 +164,6 @@ func TestDecideRefusesInItsDocumentedOrder(t *testing.T) {
 	}
 }
 
-// In hub-restore, after a done hold prove, hold abort is admitted once a command's latest entry
-// after that prove is a stop, as in every other workflow, and hold release stays refused:
-// hub-restore's completion includes its clean census. With no stop since the prove, a done prove
-// still excludes abort, and another command's stop from before the latest prove counts for
-// nothing. Fails if the exclusion stands after a stop: abort answers ErrExcluded; and if any stop
-// lifts it: the census's stop from before a second prove admits abort.
 func TestHubRestoreAbortFollowsAStopAfterAProve(t *testing.T) {
 	op := func(c, s string) Operation { return Operation{Command: c, State: s} }
 	proved := []Operation{op(CommandSet, StateIntent), op(CommandSet, StateDone), op(CommandProve, StateIntent), op(CommandProve, StateDone)}
@@ -219,12 +185,6 @@ func TestHubRestoreAbortFollowsAStopAfterAProve(t *testing.T) {
 	}
 }
 
-// Rule (1) and rule (2) of the hold's design (V67r3-1), as the table admits them. An abort whose
-// disk check found the done prove's disk gone writes a stop naming it; after that stop a new hold
-// prove is admitted (restored onto another disk), and its done opens a new epoch that Proven reads;
-// and abort is admitted again after its own stop, whether written before that new prove or after.
-// Fails if abort's own stop does not lift a done prove's exclusion: the abort after the new prove
-// answers ErrExcluded.
 func TestHubRestoreAbortReturnsAfterItsOwnStop(t *testing.T) {
 	op := func(c, s string) Operation { return Operation{Command: c, State: s} }
 	gone := Operation{Command: CommandAbort, State: StateStop, Outputs: map[string]string{stopLeftKey: LeftUnchanged,
