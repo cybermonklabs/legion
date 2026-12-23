@@ -581,30 +581,6 @@ func TestACompactionOfAStoppedControllerNamesItsKeeperRatherThanFreshSession(t *
 	}
 }
 
-// A controller that failed under OpenAI's cyber-policy refusal is no exception: an earlier daemon
-// held it and its keeper retried it no more, but no hold is left, so the keeper starts it again as
-// any failed controller, and the refusal names the keeper, as the stopped controller's above does.
-func TestACompactionOfAControllerFailedForCyberPolicyNamesItsKeeper(t *testing.T) {
-	h := compactHarness(t, nil)
-	token := claim.ControllerToken(testProject)
-	if _, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
-		Token: token, Project: testProject, Role: claim.RoleController, Generation: 1, State: supervise.StateFailed,
-		Session: "ses_controller", SessionFile: "/tmp/controller.jsonl", FailureCause: supervise.CauseCyberPolicy,
-		Failure: "a provider error that cannot clear ended this claim's turn: OpenAI's cyber_policy refusal of this session's content",
-	}, ""); err != nil {
-		t.Fatalf("create the failed controller: %v", err)
-	}
-
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
-
-	refusedSaying(t, recorder, http.StatusConflict, claimNotRunning,
-		string(token)+" is failed, so it runs no Oh My Pi session to compact; "+
-			controllerKeeperName+" starts it again instead")
-	if strings.Contains(recorder.Body.String(), "legion claims retry") {
-		t.Errorf("the refusal is %s, want it to name no operator's retry: the keeper retries this controller", recorder.Body)
-	}
-}
-
 // A claim whose launch has not registered yet has no agent to ask at all.
 func TestACompactionIsRefusedForAClaimWhoseLaunchIsInFlight(t *testing.T) {
 	h := compactHarness(t, nil)
@@ -831,5 +807,29 @@ func TestACompactionsReasonIsBoundedBeforeItReachesTheCaller(t *testing.T) {
 	}
 	if !strings.HasSuffix(answer.Reason, "…") {
 		t.Fatalf("the answer's reason is %q, want the cut marked so a reader sees the sentence did not end", answer.Reason)
+	}
+}
+
+// A controller that failed under OpenAI's cyber-policy refusal is no exception: an earlier daemon
+// held it and its keeper retried it no more, but no hold is left, so the keeper starts it again as
+// any failed controller, and the refusal names the keeper, as the stopped controller's above does.
+func TestACompactionOfAControllerFailedForCyberPolicyNamesItsKeeper(t *testing.T) {
+	h := compactHarness(t, nil)
+	token := claim.ControllerToken(testProject)
+	if _, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+		Token: token, Project: testProject, Role: claim.RoleController, Generation: 1, State: supervise.StateFailed,
+		Session: "ses_controller", SessionFile: "/tmp/controller.jsonl", FailureCause: supervise.CauseCyberPolicy,
+		Failure: "a provider error that cannot clear ended this claim's turn: OpenAI's cyber_policy refusal of this session's content",
+	}, ""); err != nil {
+		t.Fatalf("create the failed controller: %v", err)
+	}
+
+	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
+
+	refusedSaying(t, recorder, http.StatusConflict, claimNotRunning,
+		string(token)+" is failed, so it runs no Oh My Pi session to compact; "+
+			controllerKeeperName+" starts it again instead")
+	if strings.Contains(recorder.Body.String(), "legion claims retry") {
+		t.Errorf("the refusal is %s, want it to name no operator's retry: the keeper retries this controller", recorder.Body)
 	}
 }

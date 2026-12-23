@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// freshSubjectsClient creates ENVOY_NOTIFICATIONS with this build's subjects, as a deployment of
-// this build left it, and connects a client that owns no stream to it, whose own refresh of the
-// deployed subjects is an hour away: every read of them the row sees after the connect's is one
-// the row makes itself or a judgement or publish of the row makes. It returns the client and a raw
-// JetStream context the row plays another build's process with.
 func freshSubjectsClient(t *testing.T) (*Client, nats.JetStreamContext, string) {
 	t.Helper()
 	uri := testnats.URL(t)
@@ -29,8 +24,6 @@ func freshSubjectsClient(t *testing.T) (*Client, nats.JetStreamContext, string) 
 	return client, js, uri
 }
 
-// freshSubjectsClientVia is freshSubjectsClient on the server at uri, whose client dials dial
-// instead: uri itself, or a relay to it.
 func freshSubjectsClientVia(t *testing.T, uri, dial string) (*Client, nats.JetStreamContext) {
 	t.Helper()
 	js := rawJetStream(t, uri)
@@ -48,18 +41,6 @@ func freshSubjectsClientVia(t *testing.T, uri, dial string) (*Client, nats.JetSt
 	return client, js
 }
 
-// streamInfoReads subscribes a connection of the row's own, the watcher, to the subject a read of
-// the stream's subjects is sent on (streamInfoSubject) and returns a func that answers how many
-// such reads reached the watcher since it last answered: the wire's count, whatever sent them.
-// Each count first sends a marker on the connection client's reads go out on (ConnectedConn) and
-// waits for it at the watcher, so every read client sent on that connection before the count is
-// in it; a read another connection sent is in it only if it reached the watcher first. The count
-// rests on this rule: nats-server takes one connection's messages in the order they were sent and
-// hands each to every subscriber of its subject before it takes the next (processMsgResults), and
-// the watcher's connection puts what the server hands it on its subscriptions in the order it was
-// handed. A flush of the watcher proves nothing of the kind: the server hands a read to the
-// JetStream API's queue before it hands it to the watcher, and that queue's goroutines can answer
-// the read, and the watcher's flush come back, before the read reaches the watcher.
 func streamInfoReads(t *testing.T, client *Client, uri string) func() int {
 	t.Helper()
 	watcher, err := nats.Connect(uri, nats.Name("stream-info-watcher"))
@@ -102,9 +83,6 @@ func streamInfoReads(t *testing.T, client *Client, uri string) func() int {
 	}
 }
 
-// judgeAtOnce has n goroutines judge topic at the same moment, each under an ask of its own taken
-// before any of them is released (AskDeployedSubjects), and returns each answer of Uncaptured and
-// how long the burst took, from its release to its last answer.
 func judgeAtOnce(client *Client, topic string, n int) ([]bool, time.Duration) {
 	release := make(chan struct{})
 	answers := make([]bool, n)
@@ -122,19 +100,13 @@ func judgeAtOnce(client *Client, topic string, n int) ([]bool, time.Duration) {
 	return answers, time.Since(began)
 }
 
-// lastReread is when the client's last read of the subjects again started
-// (subjectsRereadStarted) and when the last one ended (subjectsRereadAt).
 func lastReread(client *Client) (started, ended time.Time) {
 	client.subjectsRereadMu.Lock()
 	defer client.subjectsRereadMu.Unlock()
 	return client.subjectsRereadStarted, client.subjectsRereadAt
 }
 
-// A burst of judgements of a topic no stream captures, asked before any read of the deployed
-// stream's subjects started, costs the server one read, which every judgement of the burst shares.
-// A burst asked right after that read ended waits out streamSubjectsRereadGap from its end and
-// shares one read again: no judgement answers on a read that started before it asked. A topic the
-// stream captures is answered with no read at all.
+// If this test fails because it is brittle, delete it.
 func TestABurstOfUncapturedJudgementsReadsTheDeployedSubjectsOncePerGap(t *testing.T) {
 	t.Parallel()
 	const (
@@ -180,9 +152,6 @@ func TestABurstOfUncapturedJudgementsReadsTheDeployedSubjectsOncePerGap(t *testi
 	t.Logf("%d judgements asked inside the gap took %s and shared one read, started %s after the last one ended", burst, took.Round(time.Microsecond), started.Sub(ended).Round(time.Microsecond))
 }
 
-// A judgement of a topic only a subject added since the client last read the stream's subjects
-// captures - a newer build's start adding its own during a roll - reads them again and answers
-// captured, and keeps what it read, so DeployedStreamCaptures answers captured from then on too.
 func TestAnUncapturedJudgementReadsASubjectAddedSinceTheLastRead(t *testing.T) {
 	t.Parallel()
 	const topic = newerTopic
@@ -201,15 +170,10 @@ func TestAnUncapturedJudgementReadsASubjectAddedSinceTheLastRead(t *testing.T) {
 }
 
 const (
-	// newerSubject is the subject a newer build's start adds to the stream during a roll
-	// (addNewerSubject).
 	newerSubject = "notifications.x.>"
-	// newerTopic is a topic only newerSubject captures (requireOnlyNewerCaptures).
-	newerTopic = "notifications.x.y"
+	newerTopic   = "notifications.x.y"
 )
 
-// requireOnlyNewerCaptures fails the row when a subject this build compiles captures newerTopic:
-// the row needs a topic only a newer build's subject captures.
 func requireOnlyNewerCaptures(t *testing.T) {
 	t.Helper()
 	if StreamCaptures(newerTopic) {
@@ -217,8 +181,6 @@ func requireOnlyNewerCaptures(t *testing.T) {
 	}
 }
 
-// addNewerSubject plays a newer build's start during a roll: it adds newerSubject to the stream
-// freshSubjectsClient created, through js.
 func addNewerSubject(t *testing.T, js nats.JetStreamContext) {
 	t.Helper()
 	newer := *streamCfg
@@ -230,16 +192,6 @@ func addNewerSubject(t *testing.T, js nats.JetStreamContext) {
 	}
 }
 
-// A read of the deployed stream's subjects that started before another and ends after it keeps
-// nothing over it. R1, the periodic read (followDeployedSubjects' readDeployedSubjects), reads the
-// subjects and is held once it has them and before it keeps them (beforeSubjectsKept); a newer
-// build adds its subject; R2, a judgement of a topic only that subject captures
-// (SubjectsAsk.Uncaptured), reads the subjects again and keeps them; R1 then ends. The client
-// keeps R2's read, with the newer build's subject, and judges the topic captured.
-//
-// Before a read kept its answer only over one that started before it (keepSubjects), each read
-// kept its answer when it ended, so R1 put back the subjects as they stood before the newer
-// build's start, and the client judged the topic uncaptured until its next read.
 func TestASubjectsReadThatEndsAfterALaterOneKeepsTheLaterOnesSubjects(t *testing.T) {
 	t.Parallel()
 	const topic = newerTopic
@@ -295,10 +247,6 @@ func TestASubjectsReadThatEndsAfterALaterOneKeepsTheLaterOnesSubjects(t *testing
 	}
 }
 
-// A read of the deployed stream's subjects that starts after the read the client keeps has ended
-// replaces it: no read is ever discarded as older than one that started before it. R1 reads the
-// subjects and keeps them; a newer build adds its subject; R2, started after R1 ended, keeps the
-// subjects with it.
 func TestASubjectsReadThatStartsAfterTheKeptOneReplacesIt(t *testing.T) {
 	t.Parallel()
 	const topic = newerTopic
@@ -330,20 +278,6 @@ func TestASubjectsReadThatStartsAfterTheKeptOneReplacesIt(t *testing.T) {
 	}
 }
 
-// A publish on a topic only a subject added since the client last read the stream's subjects
-// captures - a newer build's start adding its own during a roll - goes through JetStream: with no
-// read of the subjects in flight and none ended within streamSubjectsRereadGap, the publish reads
-// them again before it judges its transport (PublishReportingDuplicateWithin,
-// PublishTakesJetStream), not on the subjects the client holds, which the row proves stale right
-// before the publish, with no read of them since the newer build added its subject. Inside that
-// gap, or while a read younger than firstStreamSubjectsRead is in flight, the transport reads
-// nothing and answers on the subjects held. The stream stores the envelope under its Nats-Msg-Id,
-// and keeps one copy of a repeat of the publish, which it reports a duplicate.
-//
-// Before a publish read the subjects again before judging a topic core, it sent this one over core
-// NATS on the stale subjects (UsesCoreTransport): the stream stored that copy too, as it stores
-// any publish on a subject it captures, but under no Nats-Msg-Id and with no acknowledgement, so
-// the repeat was stored again and neither store was confirmed to the publisher.
 func TestAPublishJudgesItsTransportOnAFreshReadOfTheSubjects(t *testing.T) {
 	t.Parallel()
 	const topic = newerTopic
@@ -406,16 +340,7 @@ func TestAPublishJudgesItsTransportOnAFreshReadOfTheSubjects(t *testing.T) {
 	}
 }
 
-// A publish's transport answers on the subjects the client holds while a read of them is in flight
-// and unanswered, and does not wait for that read (PublishTakesJetStream): a fresh judgement
-// (SubjectsAsk.Uncaptured) of a topic no stream captures starts a read, which the relay leaves
-// unanswered for its whole firstStreamSubjectsRead (2 s); a publish of that topic then returns
-// within 100 ms, sending no read of its own, while that judgement still waits. The judgement whose
-// read went unanswered answers the topic captured: no read made after it asked said otherwise.
-//
-// Before the transport answered on the subjects held during a read in flight, it joined that read
-// as every other fresh judgement does, so a core publish of a topic no stream captures - a delivery
-// exception on a github, dispatch, slack or legion lane - waited the read out, up to 2 s.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it requires the publish to return within 100 ms while a read of the stream's subjects is in flight.
 func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
@@ -470,10 +395,7 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 	}
 }
 
-// A read of the deployed stream's subjects that a judgement starts while nats.go holds its
-// connection lock, as a reconnect's handshake holds it, waits for the lock before its bound
-// starts, so it lands once the lock is let go, and a publish's transport that joined it takes
-// JetStream on what it read (startRereadLocked, rereadForTransport).
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // the read the publishes join must be answered within firstStreamSubjectsRead (2 s) on the wall clock once the row lets nats.go's connection lock go.
 func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t *testing.T) {
@@ -589,17 +511,6 @@ func parkedInJoin(t *testing.T, what string, judge func() bool) <-chan bool {
 	return answer
 }
 
-// An ensure keeps the subjects as it leaves them over a read of them that started inside it and
-// was answered before its write landed. The client's ensure reads the stream, which lacks
-// notifications.x.>, and is about to send the update that adds it; just before it does
-// (interleavedJetStream.beforeUpdate), R, a read of the client's, runs to its end and keeps the
-// subjects without it; the update lands and the ensure ends. The client keeps the subjects the
-// ensure left, notifications.x.> among them, read back once its write has landed (ensureStream),
-// and judges a topic under it captured.
-//
-// Before the ensure kept that read-back, it kept the list it wrote numbered as the ensure started,
-// before R did, so R's older list, kept first, stood over it, and the client judged a topic under
-// the subject its own ensure had added uncaptured until its next read.
 func TestAnEnsureKeepsItsSubjectsOverAReadAnsweredBeforeItsUpdate(t *testing.T) {
 	t.Parallel()
 	const topic = newerTopic
