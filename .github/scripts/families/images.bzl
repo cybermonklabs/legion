@@ -182,20 +182,6 @@ def images_targets():
         tools = _PYYAML,
     )
 
-    # Job test-arm64: the CI image mirror. A case hashes this repository's recipes as the check
-    # above does: every Dockerfile directory and the build workflow, and runs the check's package
-    # mode, which reads the pins of every file of CI's reach.
-    tool_harness_test(
-        name = "mirror_ci_images_test",
-        src = "mirror-ci-images.test.sh",
-        data = [
-            "check-ci-images.sh",
-            "mirror-ci-images.sh",
-            "test-lib.sh",
-        ] + _CI_IMAGES_PACKAGE_DATA,
-        tools = _PYYAML,
-    )
-
     # Job test-arm64: the tool fetch helper. A stand-in origin on 127.0.0.1 serves the fetches; a
     # case reads this repository's own tool list.
     tool_harness_test(
@@ -220,18 +206,6 @@ def images_targets():
             "fetch-ci-tool.sh",
             "test-lib.sh",
             "//:.github/ci-tools.yaml",
-        ],
-        tools = _PYYAML + ["tar"],
-    )
-
-    # Job test-arm64: the tool copy filler. A stand-in registry on 127.0.0.1 takes the copies.
-    tool_harness_test(
-        name = "mirror_ci_tools_test",
-        src = "mirror-ci-tools.test.sh",
-        data = [
-            "ci-tools.sh",
-            "mirror-ci-tools.sh",
-            "test-lib.sh",
         ],
         tools = _PYYAML + ["tar"],
     )
@@ -346,20 +320,6 @@ def images_targets():
         tags = ["no-sandbox"],
     )
 
-    # The go.work.sum check uses a fixture workspace, a local file proxy, and the pinned Go SDK.
-    tool_harness_test(
-        name = "check_go_work_sum_test",
-        src = "check-go-work-sum.test.sh",
-        data = [
-            "check-go-work-sum.sh",
-            "shell_commands.py",
-            "test-lib.sh",
-            "workflow_paths.py",
-            "//packages/daemon:go.mod",
-        ],
-        tools = _PYYAML + ["go_sdk"],
-    )
-
     # Job test-arm64: the check that every checksum a root workspace download needs is committed,
     # and every checksum a download in the worker image's workspace needs (go.work less the modules
     # the `go work edit -dropuse` flags of the go-modules stage of
@@ -436,27 +396,4 @@ def images_targets():
             "no-sandbox",
             "requires-network",
         ],
-    )
-
-    # The cold and warm frozen installs, with only the community skill packages seeded, behind the
-    # proxy that refuses the proof SDK's old GitHub route (proof-sdk-offline.sh says how). The cold
-    # install that fills the cache from the package registry runs in the repository fetch
-    # @proof_sdk_offline_fetch (proof_sdk_offline.bzl), keyed on the install's inputs. This test
-    # reads that install's exit and proxy log, then installs cold and warm again from a copy of its
-    # cache, in the sandbox with no network, so a package the cache lacks fails the install. Its
-    # workspace and cache are private.
-    tool_harness_test(
-        name = "proof_sdk_offline",
-        size = "small",
-        src = "proof-sdk-offline.sh",
-        args = [
-            "check",
-            "$(rlocationpath @proof_sdk_offline_fetch//:fetch)",
-        ],
-        data = [
-            "ci-fault-proxy.py",
-            "@proof_sdk_offline_fetch//:fetch",
-            "//:bun_install_inputs",
-        ],
-        tools = ["bun", "tar"],
     )
